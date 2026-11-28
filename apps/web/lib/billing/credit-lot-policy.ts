@@ -193,24 +193,15 @@ export function splitLegacyBalance(input: LegacySplitInput): LegacyLotSeed[] {
     });
   }
 
+  // Credit the ledger cannot attribute to a source never expired before
+  // lots existed, so it gets the longest standard window instead of the
+  // shorter plan or free windows.
   if (remaining > 0) {
-    seeds.push(
-      input.isPaidPlan
-        ? {
-            kind: "plan",
-            cents: remaining,
-            expiresAt: later(
-              input.planPeriodEnd
-                ? planLotExpiry(input.planPeriodEnd)
-                : expiryForNewLot("free", now),
-            ),
-          }
-        : {
-            kind: "free",
-            cents: remaining,
-            expiresAt: floor,
-          },
-    );
+    seeds.push({
+      kind: "gifted",
+      cents: remaining,
+      expiresAt: later(expiryForNewLot("gifted", now)),
+    });
   }
 
   return seeds;

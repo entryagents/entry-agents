@@ -690,6 +690,10 @@ export async function recordBillableUsage(
 
   const costMicros = Math.max(1, Math.round(costUsd * 1_000_000));
   return db.transaction(async (tx) => {
+    // Take the user row lock before touching billing_usage_events: its FK
+    // holds a shared lock on the user, and two parallel charges upgrading
+    // that lock would deadlock.
+    await prepareLots(tx, userId);
     const [inserted] = await tx
       .insert(billingUsageEvents)
       .values({
@@ -716,7 +720,6 @@ export async function recordBillableUsage(
       };
     }
 
-    await prepareLots(tx, userId);
     const [current] = await tx
       .select({
         balance: users.creditBalanceCents,
