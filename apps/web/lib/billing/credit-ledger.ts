@@ -1255,16 +1255,19 @@ export async function getUserCreditBreakdown(
   let freeCreditCents = Math.min(remaining, trialSum);
   remaining -= freeCreditCents;
 
-  const planCreditCents = isPaidPlan
+  let planCreditCents = isPaidPlan
     ? Math.min(remaining, planAllowanceCents)
     : 0;
   remaining -= planCreditCents;
 
-  // Any leftover balance above the active plan allowance (for example,
-  // carried-over balance from a previous tier or free plan) goes into
-  // freeCreditCents so Monthly plan credit never exceeds the plan's grant.
+  // Any remaining balance from rolled-over subscription grants belongs to
+  // planCreditCents on paid plans (never Free credit).
   if (remaining > 0) {
-    freeCreditCents += remaining;
+    if (isPaidPlan) {
+      planCreditCents += remaining;
+    } else {
+      freeCreditCents += remaining;
+    }
   }
 
   const latestTopUpAt = activeTopUpRows[0]?.createdAt ?? null;

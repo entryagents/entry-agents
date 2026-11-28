@@ -126,13 +126,6 @@ function StoryChapterTrigger({
             : "border-(--l-border) bg-transparent hover:border-(--l-fg-5) hover:bg-(--l-surface)/40"
         }`}
       >
-        {active && (
-          <motion.span
-            layoutId="story-active-rail"
-            transition={{ type: "spring", duration: 0.42, bounce: 0.14 }}
-            className="absolute inset-y-4 left-0 w-[2.5px] rounded-full bg-(--l-accent)"
-          />
-        )}
         <div className="flex items-center gap-2.5 text-xs font-mono text-(--l-fg-3)">
           <span
             className={`grid size-7 place-items-center rounded-lg border transition-colors ${
