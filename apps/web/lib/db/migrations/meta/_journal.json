@@ -589,6 +589,13 @@
       "when": 1795786967259,
       "tag": "0083_wealthy_the_anarchist",
       "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1795895819492,
+      "tag": "0084_chubby_james_howlett",
+      "breakpoints": true
     }
   ]
 }

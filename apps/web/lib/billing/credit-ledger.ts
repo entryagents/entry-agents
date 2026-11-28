@@ -1,9 +1,17 @@
 import "server-only";
 
-import { and, desc, eq, gte, isNull, lt, or, sql } from "drizzle-orm";
+import { and, eq, gte, isNull, lt, or, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { db } from "@/lib/db/client";
 import { billingUsageEvents, creditTransactions, users } from "@/lib/db/schema";
+import { lotKindForTransaction } from "./credit-lot-policy";
+import {
+  addLot,
+  expirePlanLots,
+  prepareLots,
+  spendFromLots,
+  summarizeLots,
+} from "./credit-lots";
 import {
   type EntryWindowMode,
   getPlanDefinition,
@@ -43,8 +51,7 @@ export async function getUserBillingState(
 
   const effectiveIsAdmin = opts?.isAdmin ?? row.isAdmin ?? false;
   if (!opts?.skipAutoRevert && !effectiveIsAdmin) {
-    const { shouldAutoRevertToFree, expiredGrantCentsOnPlanEnd } =
-      await import("@/lib/billing/plans");
+    const { shouldAutoRevertToFree } = await import("@/lib/billing/plans");
     if (shouldAutoRevertToFree(row.plan, row.billingCycleAnchor)) {
       const previousPlan = row.plan;
       const atomicResult = await db.transaction(async (tx) => {
@@ -58,39 +65,21 @@ export async function getUserBillingState(
           .where(and(eq(users.id, userId), sql`${users.plan} != 'free'`))
           .returning({
             balance: users.creditBalanceCents,
-            pool: users.planGrantBalanceCents,
           });
 
         if (!revertedUser) {
           return null;
         }
 
-        const expired = expiredGrantCentsOnPlanEnd(
-          revertedUser.balance,
-          revertedUser.pool,
+        const prepared = await prepareLots(tx, userId);
+        const ended = await expirePlanLots(
+          tx,
+          userId,
+          prepared.balanceCents,
+          "Subscription ended - unused plan credit expired",
         );
-        const [updated] = await tx
-          .update(users)
-          .set({
-            creditBalanceCents:
-              expired > 0
-                ? sql`${users.creditBalanceCents} - ${expired}`
-                : revertedUser.balance,
-            planGrantBalanceCents: 0,
-          })
-          .where(eq(users.id, userId))
-          .returning({ creditBalanceCents: users.creditBalanceCents });
-
-        if (expired > 0) {
-          await tx.insert(creditTransactions).values({
-            id: nanoid(),
-            userId,
-            type: "grant_expiry",
-            amountCents: -expired,
-            balanceAfterCents: updated.creditBalanceCents,
-            description: "Subscription ended - unused plan credit expired",
-          });
-        }
+        const expired = prepared.expiredCents + ended.expiredCents;
+        const updated = { creditBalanceCents: ended.balanceCents };
 
         return {
           expiredCents: expired,
@@ -140,52 +129,17 @@ export async function getUserBillingState(
 export async function expireGrantPoolOnPlanEnd(
   userId: string,
 ): Promise<{ expiredCents: number; balanceAfterCents: number }> {
-  const { expiredGrantCentsOnPlanEnd } = await import("@/lib/billing/plans");
   return db.transaction(async (tx) => {
-    const [row] = await tx
-      .select({
-        balance: users.creditBalanceCents,
-        pool: users.planGrantBalanceCents,
-      })
-      .from(users)
-      .where(eq(users.id, userId));
-
-    if (!row) {
-      return { expiredCents: 0, balanceAfterCents: 0 };
-    }
-
-    const expired = expiredGrantCentsOnPlanEnd(row.balance, row.pool);
-    if (expired <= 0) {
-      if (row.pool > 0) {
-        await tx
-          .update(users)
-          .set({ planGrantBalanceCents: 0 })
-          .where(eq(users.id, userId));
-      }
-      return { expiredCents: 0, balanceAfterCents: row.balance };
-    }
-
-    const [updated] = await tx
-      .update(users)
-      .set({
-        creditBalanceCents: sql`${users.creditBalanceCents} - ${expired}`,
-        planGrantBalanceCents: 0,
-      })
-      .where(eq(users.id, userId))
-      .returning({ creditBalanceCents: users.creditBalanceCents });
-
-    await tx.insert(creditTransactions).values({
-      id: nanoid(),
+    const prepared = await prepareLots(tx, userId);
+    const ended = await expirePlanLots(
+      tx,
       userId,
-      type: "grant_expiry",
-      amountCents: -expired,
-      balanceAfterCents: updated.creditBalanceCents,
-      description: "Subscription ended - unused plan credit expired",
-    });
-
+      prepared.balanceCents,
+      "Subscription ended - unused plan credit expired",
+    );
     return {
-      expiredCents: expired,
-      balanceAfterCents: updated.creditBalanceCents,
+      expiredCents: ended.expiredCents,
+      balanceAfterCents: ended.balanceCents,
     };
   });
 }
@@ -234,21 +188,29 @@ async function applyLedgerEntry(
   opts: LedgerEntryOptions = {},
 ): Promise<number> {
   return db.transaction(async (tx) => {
-    // Usage debits consume the subscription-grant pool FIRST (see
-    // planGrantBalanceCents on users): unspent grant credit is what
-    // dies with the subscription, so it must be spent before top-up
-    // money. Other entry types leave the pool alone (grants grow it,
-    // expiry zeroes it, top-ups/refunds never touch it).
-    const grantPoolConsumed =
-      type === "usage_debit" && amountCents < 0
-        ? sql`LEAST(${-amountCents}, ${users.planGrantBalanceCents})`
-        : sql`0`;
+    // Lots are the source of truth for expiry and spend order: debits take
+    // free credit first, then the lot that expires soonest.
+    const prepared = await prepareLots(tx, userId);
+    if (amountCents < 0) {
+      await spendFromLots(tx, userId, -amountCents);
+    } else {
+      const kind = lotKindForTransaction(type);
+      if (kind) {
+        await addLot(tx, userId, {
+          kind,
+          cents: amountCents,
+          balanceBeforeCents: prepared.balanceCents,
+          plan: prepared.plan,
+          billingCycleAnchor: prepared.billingCycleAnchor,
+          billingReference: opts.billingReference,
+        });
+      }
+    }
 
     const [updated] = await tx
       .update(users)
       .set({
         creditBalanceCents: sql`${users.creditBalanceCents} + ${amountCents}`,
-        planGrantBalanceCents: sql`${users.planGrantBalanceCents} - ${grantPoolConsumed}`,
       })
       .where(eq(users.id, userId))
       .returning({ creditBalanceCents: users.creditBalanceCents });
@@ -754,10 +716,10 @@ export async function recordBillableUsage(
       };
     }
 
+    await prepareLots(tx, userId);
     const [current] = await tx
       .select({
         balance: users.creditBalanceCents,
-        grantPool: users.planGrantBalanceCents,
         accruedMicros: users.billingAccruedMicros,
       })
       .from(users)
@@ -768,7 +730,9 @@ export async function recordBillableUsage(
     const totalMicros = current.accruedMicros + costMicros;
     const chargedCents = Math.floor(totalMicros / 10_000);
     const remainderMicros = totalMicros % 10_000;
-    const grantConsumed = Math.min(chargedCents, current.grantPool);
+    if (chargedCents > 0) {
+      await spendFromLots(tx, userId, chargedCents);
+    }
     const nextBalance = current.balance - chargedCents;
 
     const [updated] = await tx
@@ -776,7 +740,6 @@ export async function recordBillableUsage(
       .set({
         billingAccruedMicros: remainderMicros,
         creditBalanceCents: nextBalance,
-        planGrantBalanceCents: current.grantPool - grantConsumed,
       })
       .where(eq(users.id, userId))
       .returning({ creditBalanceCents: users.creditBalanceCents });
@@ -824,13 +787,29 @@ export async function grantSubscriptionRenewal(
 ): Promise<number> {
   const plan = getPlanDefinition(planId);
   const balance = await db.transaction(async (tx) => {
+    const newAnchor = new Date();
+    const prepared = await prepareLots(tx, userId);
+    // Unspent plan credit from the previous cycle ends at renewal.
+    const ended = await expirePlanLots(
+      tx,
+      userId,
+      prepared.balanceCents,
+      "Previous plan credit expired at renewal",
+    );
+    await addLot(tx, userId, {
+      kind: "plan",
+      cents: plan.creditGrantCents,
+      balanceBeforeCents: ended.balanceCents,
+      plan: planId,
+      billingCycleAnchor: newAnchor,
+      billingReference,
+    });
     const [updated] = await tx
       .update(users)
       .set({
         plan: planId,
-        billingCycleAnchor: new Date(),
+        billingCycleAnchor: newAnchor,
         creditBalanceCents: sql`${users.creditBalanceCents} + ${plan.creditGrantCents}`,
-        planGrantBalanceCents: sql`${users.planGrantBalanceCents} + ${plan.creditGrantCents}`,
       })
       .where(eq(users.id, userId))
       .returning({ creditBalanceCents: users.creditBalanceCents });
@@ -1005,159 +984,32 @@ export async function downgradeToFreeOnSubscriptionEnd(
   return { downgraded: true, userId: row.id };
 }
 
-const NINETY_DAYS_MS = 90 * 24 * 60 * 60 * 1000;
-
 /**
- * Expires any unspent top-up credit from top-ups purchased more than 90 days
- * ago. If a user's non-grant balance (`creditBalanceCents - planGrantBalanceCents`)
- * exceeds the sum of active (<=90d) top-ups (plus any signup trial on free plan),
- * the excess old top-up credit is expired and recorded as a `topup_expiry`
- * ledger entry.
+ * Expires every credit lot past its date (free 30 days, gifted and purchased
+ * 90 days, plan credit at the end of its billing cycle) and records one
+ * `grant_expiry` ledger entry per kind.
  */
 export async function expireStaleTopUps(
   userId: string,
 ): Promise<{ expiredCents: number }> {
-  const cutoff = new Date(Date.now() - NINETY_DAYS_MS);
-
   return db.transaction(async (tx) => {
-    const [userRow] = await tx
-      .select({
-        plan: users.plan,
-        creditBalanceCents: users.creditBalanceCents,
-        planGrantBalanceCents: users.planGrantBalanceCents,
-      })
-      .from(users)
-      .where(eq(users.id, userId))
-      .limit(1);
-
-    if (!userRow) {
-      return { expiredCents: 0 };
-    }
-
-    const nonGrantBalance = Math.max(
-      0,
-      userRow.creditBalanceCents - userRow.planGrantBalanceCents,
-    );
-    if (nonGrantBalance <= 0) {
-      return { expiredCents: 0 };
-    }
-
-    const [sums] = await tx
-      .select({
-        oldTopUpCents: sql<number>`coalesce(sum(case when ${creditTransactions.type} = 'topup' and ${creditTransactions.createdAt} < ${cutoff.toISOString()}::timestamptz then ${creditTransactions.amountCents} else 0 end), 0)::int`,
-        activeTopUpCents: sql<number>`coalesce(sum(case when ${creditTransactions.type} = 'topup' and ${creditTransactions.createdAt} >= ${cutoff.toISOString()}::timestamptz then ${creditTransactions.amountCents} else 0 end), 0)::int`,
-        trialCents: sql<number>`coalesce(sum(case when ${creditTransactions.type} = 'signup_trial' then ${creditTransactions.amountCents} else 0 end), 0)::int`,
-      })
-      .from(creditTransactions)
-      .where(eq(creditTransactions.userId, userId));
-
-    const oldTopUpCents = sums?.oldTopUpCents ?? 0;
-    if (oldTopUpCents <= 0) {
-      return { expiredCents: 0 };
-    }
-
-    const activeTopUpCents = sums?.activeTopUpCents ?? 0;
-    const trialAllowance =
-      userRow.plan === "free"
-        ? Math.max(
-            0,
-            sums?.trialCents && sums.trialCents > 0 ? sums.trialCents : 100,
-          )
-        : 0;
-    const maxValidNonGrantCents = activeTopUpCents + trialAllowance;
-
-    const expiredCents = Math.max(0, nonGrantBalance - maxValidNonGrantCents);
-    if (expiredCents <= 0) {
-      return { expiredCents: 0 };
-    }
-
-    const [updated] = await tx
-      .update(users)
-      .set({
-        creditBalanceCents: sql`${users.creditBalanceCents} - ${expiredCents}`,
-      })
-      .where(eq(users.id, userId))
-      .returning({ creditBalanceCents: users.creditBalanceCents });
-
-    if (!updated) {
-      return { expiredCents: 0 };
-    }
-
-    await tx.insert(creditTransactions).values({
-      id: nanoid(),
-      userId,
-      type: "grant_expiry",
-      amountCents: -expiredCents,
-      balanceAfterCents: updated.creditBalanceCents,
-      description: "Top-up credit expired after 90 days",
-    });
-
-    return { expiredCents };
+    const prepared = await prepareLots(tx, userId);
+    return { expiredCents: prepared.expiredCents };
   });
 }
 
 /**
- * Calculates a user's active, unspent top-up credit balance and 90-day expiry
- * timestamp. Also enforces 90-day top-up expiry first so stale top-ups are
- * removed from `users.creditBalanceCents`.
+ * Active, unspent purchased credit and the date the soonest purchased lot
+ * expires.
  */
 export async function getUserTopUpBalance(userId: string): Promise<{
   balanceCents: number;
   expiresAt: string | null;
 }> {
-  await expireStaleTopUps(userId);
-
-  const cutoff = new Date(Date.now() - NINETY_DAYS_MS);
-
-  const [state, topUpRows] = await Promise.all([
-    getUserBillingState(userId),
-    db
-      .select({
-        amountCents: creditTransactions.amountCents,
-        createdAt: creditTransactions.createdAt,
-      })
-      .from(creditTransactions)
-      .where(
-        and(
-          eq(creditTransactions.userId, userId),
-          eq(creditTransactions.type, "topup"),
-          gte(creditTransactions.createdAt, cutoff),
-        ),
-      )
-      .orderBy(desc(creditTransactions.createdAt)),
-  ]);
-
-  if (!state || topUpRows.length === 0) {
-    return { balanceCents: 0, expiresAt: null };
-  }
-
-  const totalActiveTopUpPurchased = topUpRows.reduce(
-    (acc, r) => acc + Math.max(0, r.amountCents),
-    0,
-  );
-  // Actual remaining unspent top-up credit cannot exceed total balance minus
-  // the current subscription grant pool.
-  const nonGrantBalanceCents = Math.max(
-    0,
-    state.creditBalanceCents - state.planGrantBalanceCents,
-  );
-  const unspentTopUpCents = Math.min(
-    totalActiveTopUpPurchased,
-    nonGrantBalanceCents,
-  );
-
-  if (unspentTopUpCents <= 0) {
-    return { balanceCents: 0, expiresAt: null };
-  }
-
-  const latestCreatedAt = topUpRows[0]?.createdAt ?? new Date();
-  const expiresAt = new Date(
-    latestCreatedAt.getTime() + NINETY_DAYS_MS,
-  ).toISOString();
-
+  const breakdown = await getUserCreditBreakdown(userId);
   return {
-    balanceCents: unspentTopUpCents,
-    expiresAt,
+    balanceCents: breakdown.purchasedCreditCents,
+    expiresAt: breakdown.purchasedExpiresAt,
   };
 }
 
@@ -1167,121 +1019,65 @@ export interface UserCreditBreakdown {
   freeCreditCents: number;
   giftedCreditCents: number;
   purchasedCreditCents: number;
+  planExpiresAt: string | null;
+  freeExpiresAt: string | null;
+  giftedExpiresAt: string | null;
   purchasedExpiresAt: string | null;
 }
 
+const EMPTY_BREAKDOWN: UserCreditBreakdown = {
+  totalBalanceCents: 0,
+  planCreditCents: 0,
+  freeCreditCents: 0,
+  giftedCreditCents: 0,
+  purchasedCreditCents: 0,
+  planExpiresAt: null,
+  freeExpiresAt: null,
+  giftedExpiresAt: null,
+  purchasedExpiresAt: null,
+};
+
 /**
- * Separates a user's total available credit balance into four distinct buckets
- * that always sum strictly to `totalBalanceCents`:
- *   1. Purchased credit (active 90-day wallet top-ups)
- *   2. Gifted credit (net positive admin top-ups / `admin_adjustment`)
- *   3. Free credit (`signup_trial` and any non-plan rollover)
- *   4. Monthly plan credit (capped at the active paid plan's monthly grant)
- *
- * Spend consumes Monthly plan credit first, then Free, then Gifted, then
- * Purchased, so non-expiring/purchased pools stay intact and Monthly plan
- * credit never displays above the current plan's grant (e.g. after upgrading).
+ * Splits a user's balance by credit lot kind. Every lot carries its own
+ * expiry; usage spends free first, then whichever lot expires soonest
+ * (see `credit-lot-policy.ts`). Reading reconciles lots and expires any that
+ * are past their date.
  */
 export async function getUserCreditBreakdown(
   userId: string,
   opts: { isAdmin?: boolean } = {},
 ): Promise<UserCreditBreakdown> {
-  await expireStaleTopUps(userId);
+  // Applies auto-revert for lapsed plans before lots are read.
+  const state = await getUserBillingState(userId, { isAdmin: opts.isAdmin });
+  if (!state) return EMPTY_BREAKDOWN;
 
-  const cutoff = new Date(Date.now() - NINETY_DAYS_MS);
+  const lots = await db.transaction(async (tx) => {
+    await prepareLots(tx, userId);
+    return summarizeLots(tx, userId);
+  });
 
-  const [state, groupedRows, activeTopUpRows] = await Promise.all([
-    getUserBillingState(userId, { isAdmin: opts.isAdmin }),
-    db
-      .select({
-        type: creditTransactions.type,
-        totalCents: sql<number>`coalesce(sum(${creditTransactions.amountCents}), 0)::int`,
-      })
-      .from(creditTransactions)
-      .where(eq(creditTransactions.userId, userId))
-      .groupBy(creditTransactions.type),
-    db
-      .select({
-        amountCents: creditTransactions.amountCents,
-        createdAt: creditTransactions.createdAt,
-      })
-      .from(creditTransactions)
-      .where(
-        and(
-          eq(creditTransactions.userId, userId),
-          eq(creditTransactions.type, "topup"),
-          gte(creditTransactions.createdAt, cutoff),
-        ),
-      )
-      .orderBy(desc(creditTransactions.createdAt)),
-  ]);
-
-  if (!state) {
+  const byKind = new Map(lots.map((l) => [l.kind, l]));
+  const pick = (kind: "plan" | "free" | "gifted" | "purchased") => {
+    const lot = byKind.get(kind);
     return {
-      totalBalanceCents: 0,
-      planCreditCents: 0,
-      freeCreditCents: 0,
-      giftedCreditCents: 0,
-      purchasedCreditCents: 0,
-      purchasedExpiresAt: null,
+      cents: lot?.remainingCents ?? 0,
+      expiresAt: lot ? lot.expiresAt.toISOString() : null,
     };
-  }
-
-  const totalBalanceCents = Math.max(0, state.creditBalanceCents);
-  const planDef = getPlanDefinition(state.plan);
-  const isPaidPlan = state.plan !== "free";
-  const planAllowanceCents = isPaidPlan ? planDef.creditGrantCents : 0;
-
-  const totalsByType = new Map<string, number>();
-  for (const row of groupedRows) {
-    totalsByType.set(row.type, Number(row.totalCents) || 0);
-  }
-
-  const activeTopUpSum = activeTopUpRows.reduce(
-    (sum, r) => sum + Math.max(0, r.amountCents),
-    0,
-  );
-  const netGiftedSum = Math.max(0, totalsByType.get("admin_adjustment") ?? 0);
-  const trialSum = Math.max(0, totalsByType.get("signup_trial") ?? 0);
-
-  let remaining = totalBalanceCents;
-
-  const purchasedCreditCents = Math.min(remaining, activeTopUpSum);
-  remaining -= purchasedCreditCents;
-
-  const giftedCreditCents = Math.min(remaining, netGiftedSum);
-  remaining -= giftedCreditCents;
-
-  let freeCreditCents = Math.min(remaining, trialSum);
-  remaining -= freeCreditCents;
-
-  let planCreditCents = isPaidPlan
-    ? Math.min(remaining, planAllowanceCents)
-    : 0;
-  remaining -= planCreditCents;
-
-  // Any remaining balance from rolled-over subscription grants belongs to
-  // planCreditCents on paid plans (never Free credit).
-  if (remaining > 0) {
-    if (isPaidPlan) {
-      planCreditCents += remaining;
-    } else {
-      freeCreditCents += remaining;
-    }
-  }
-
-  const latestTopUpAt = activeTopUpRows[0]?.createdAt ?? null;
-  const purchasedExpiresAt =
-    purchasedCreditCents > 0 && latestTopUpAt
-      ? new Date(latestTopUpAt.getTime() + NINETY_DAYS_MS).toISOString()
-      : null;
+  };
+  const plan = pick("plan");
+  const free = pick("free");
+  const gifted = pick("gifted");
+  const purchased = pick("purchased");
 
   return {
-    totalBalanceCents,
-    planCreditCents,
-    freeCreditCents,
-    giftedCreditCents,
-    purchasedCreditCents,
-    purchasedExpiresAt,
+    totalBalanceCents: plan.cents + free.cents + gifted.cents + purchased.cents,
+    planCreditCents: plan.cents,
+    freeCreditCents: free.cents,
+    giftedCreditCents: gifted.cents,
+    purchasedCreditCents: purchased.cents,
+    planExpiresAt: plan.expiresAt,
+    freeExpiresAt: free.expiresAt,
+    giftedExpiresAt: gifted.expiresAt,
+    purchasedExpiresAt: purchased.expiresAt,
   };
 }

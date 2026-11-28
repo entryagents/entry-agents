@@ -709,6 +709,33 @@ export const creditTransactions = pgTable(
   (table) => [index("credit_transactions_user_id_idx").on(table.userId)],
 );
 
+// --- Billing: credit lots. Every grant is its own bucket with an expiry;
+// usage spends free first, then the soonest-expiring lot. Sum of
+// remainingCents always equals max(users.creditBalanceCents, 0). ---
+export const creditLots = pgTable(
+  "credit_lots",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    kind: text("kind", {
+      enum: ["plan", "free", "gifted", "purchased"],
+    }).notNull(),
+    originalCents: integer("original_cents").notNull(),
+    remainingCents: integer("remaining_cents").notNull(),
+    expiresAt: timestamp("expires_at").notNull(),
+    billingReference: text("billing_reference"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("credit_lots_user_id_expires_at_idx").on(
+      table.userId,
+      table.expiresAt,
+    ),
+  ],
+);
+
 // --- Billing: idempotency + audit log for inbound provider webhooks ---
 // `eventKey` is the dedupe value: the Bachs `event.id` (evt_...) for
 // delivery dedupe, or a derived key like `collection.succeeded:{checkout}`

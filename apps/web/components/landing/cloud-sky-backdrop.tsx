@@ -35,8 +35,8 @@ function buildCloudSprite(isDark: boolean): HTMLCanvasElement {
     { x: 192, y: 66, r: 52, a: 0.46 },
   ];
 
-  const rgb = isDark ? "232, 241, 255" : "255, 255, 255";
-  const rim = isDark ? "168, 202, 238" : "216, 234, 252";
+  const rgb = isDark ? "240, 240, 238" : "255, 255, 255";
+  const rim = isDark ? "190, 188, 184" : "228, 226, 222";
 
   for (const puff of puffs) {
     const grad = ctx.createRadialGradient(

@@ -17,6 +17,7 @@ import {
   type EntryWindowMode,
 } from "@/lib/billing/plans";
 import { findUserIdByBillingCustomerCode } from "@/lib/billing/credit-ledger";
+import { addLot, expirePlanLots, prepareLots } from "@/lib/billing/credit-lots";
 
 export interface ChargeOutcome {
   reference: string;
@@ -77,6 +78,15 @@ export async function processChargeSuccess(
     }
 
     if (isTopup) {
+      const prepared = await prepareLots(tx, userId);
+      await addLot(tx, userId, {
+        kind: "purchased",
+        cents: topupCents!,
+        balanceBeforeCents: prepared.balanceCents,
+        plan: prepared.plan,
+        billingCycleAnchor: prepared.billingCycleAnchor,
+        billingReference: outcome.reference,
+      });
       const [updated] = await tx
         .update(users)
         .set({
@@ -99,6 +109,22 @@ export async function processChargeSuccess(
     } else {
       const plan = getPlanDefinition(planId!);
       const newAnchor = new Date();
+      const prepared = await prepareLots(tx, userId);
+      // Unspent plan credit from the previous cycle ends at renewal.
+      const ended = await expirePlanLots(
+        tx,
+        userId,
+        prepared.balanceCents,
+        "Previous plan credit expired at renewal",
+      );
+      await addLot(tx, userId, {
+        kind: "plan",
+        cents: plan.creditGrantCents,
+        balanceBeforeCents: ended.balanceCents,
+        plan: planId!,
+        billingCycleAnchor: newAnchor,
+        billingReference: outcome.reference,
+      });
       const [updated] = await tx
         .update(users)
         .set({
@@ -106,8 +132,7 @@ export async function processChargeSuccess(
           billingSubscriptionCode: outcome.subscriptionId ?? undefined,
           plan: planId!,
           billingCycleAnchor: newAnchor,
-          creditBalanceCents: sql`greatest(0, ${users.creditBalanceCents} - ${users.planGrantBalanceCents}) + ${plan.creditGrantCents}`,
-          planGrantBalanceCents: plan.creditGrantCents,
+          creditBalanceCents: sql`${users.creditBalanceCents} + ${plan.creditGrantCents}`,
         })
         .where(eq(users.id, userId))
         .returning({ creditBalanceCents: users.creditBalanceCents });
