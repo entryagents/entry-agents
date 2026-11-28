@@ -16,7 +16,6 @@ import {
 import {
   AnimatePresence,
   motion,
-  useMotionTemplate,
   useMotionValue,
   useReducedMotion,
 } from "motion/react";
@@ -58,10 +57,8 @@ export function AppMockup() {
   const [copied, setCopied] = useState(false);
   const [mobilePane, setMobilePane] = useState<"chat" | "inspector">("chat");
 
-  // Subtle monochrome pointer hairline spotlight on desktop hover (zero React re-renders)
   const pointerX = useMotionValue(540);
   const pointerY = useMotionValue(120);
-  const pointerBg = useMotionTemplate`radial-gradient(540px circle at ${pointerX}px ${pointerY}px, rgba(186, 230, 253, 0.16), transparent 65%)`;
 
   const scenario = PREVIEW_SCENARIOS[scenarioId];
 
@@ -201,13 +198,6 @@ export function AppMockup() {
       onMouseMove={handleMouseMove}
       className="group/bezel relative min-w-0 rounded-[20px] border border-(--l-border) bg-(--l-surface)/55 p-1.5 shadow-(--l-window-shadow) backdrop-blur-md"
     >
-      {/* Subtle desktop cursor hairline illumination */}
-      <motion.div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 hidden rounded-[20px] opacity-0 transition-opacity duration-300 group-hover/bezel:opacity-100 md:block"
-        style={{ background: pointerBg }}
-      />
-
       <div className="relative min-w-0 overflow-hidden rounded-[14px] border border-(--l-panel-border) bg-(--l-panel)">
         <div className="grid min-w-0 md:grid-cols-[minmax(0,1fr)_336px] lg:grid-cols-[232px_minmax(0,1fr)_364px]">
           <WorkspaceSidebarPreview
