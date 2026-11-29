@@ -1,38 +1,36 @@
+import Image from "next/image";
 import { cn } from "@/lib/utils";
 
 /**
- * Quiet decorative cloud touch for public page headers.
- * Place inside a `relative` container; it is absolutely positioned,
- * non-interactive, and uses currentColor-free tinted neutrals.
+ * Cloud sky band for public page headers, the same photo the landing hero
+ * uses, faded out toward the content. Place inside a `relative` container;
+ * it is absolutely positioned and non-interactive.
  */
 export function CloudBackdrop({ className }: { className?: string }) {
   return (
     <div
       aria-hidden
       className={cn(
-        "pointer-events-none absolute inset-x-0 top-0 z-0 h-64 overflow-hidden text-stone-500 opacity-[0.08] dark:text-stone-300 dark:opacity-[0.07]",
+        "pointer-events-none absolute inset-x-0 top-0 z-0 h-[26rem] overflow-hidden opacity-60 [mask-image:linear-gradient(to_bottom,black_0%,black_35%,transparent_100%)] dark:opacity-45",
         className,
       )}
     >
-      <svg
-        className="absolute -top-6 right-[-4rem] h-48 w-[28rem] md:right-[6%]"
-        viewBox="0 0 448 192"
-        fill="currentColor"
-      >
-        <circle cx="140" cy="120" r="56" />
-        <circle cx="206" cy="92" r="64" />
-        <circle cx="276" cy="116" r="52" />
-        <rect x="84" y="116" width="244" height="60" rx="30" />
-      </svg>
-      <svg
-        className="absolute top-24 left-[-3rem] h-28 w-64 md:left-[8%]"
-        viewBox="0 0 256 112"
-        fill="currentColor"
-      >
-        <circle cx="96" cy="66" r="34" />
-        <circle cx="140" cy="52" r="40" />
-        <rect x="56" y="64" width="150" height="36" rx="18" />
-      </svg>
+      <Image
+        src="/images/hero-cloud-light.jpg"
+        alt=""
+        fill
+        sizes="100vw"
+        className="object-cover dark:hidden"
+        style={{ objectPosition: "56% 30%" }}
+      />
+      <Image
+        src="/images/hero-cloud-dark.jpg"
+        alt=""
+        fill
+        sizes="100vw"
+        className="hidden object-cover dark:block"
+        style={{ objectPosition: "56% 30%" }}
+      />
     </div>
   );
 }

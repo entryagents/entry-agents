@@ -85,7 +85,7 @@ export function LandingNav({
             showSignIn && (
               <Link
                 href={signInHref}
-                className="inline-flex h-8 items-center rounded-lg border border-(--l-border) bg-(--l-surface)/80 px-3 text-xs font-medium text-(--l-fg) backdrop-blur-sm transition-[border-color,background-color,transform] duration-150 hover:border-(--l-fg-4) hover:bg-(--l-surface) active:scale-[0.98]"
+                className="hidden h-8 items-center rounded-lg border border-(--l-border) bg-(--l-surface)/80 px-3 text-xs md:inline-flex font-medium text-(--l-fg) backdrop-blur-sm transition-[border-color,background-color,transform] duration-150 hover:border-(--l-fg-4) hover:bg-(--l-surface) active:scale-[0.98]"
               >
                 Sign in
               </Link>
