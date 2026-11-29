@@ -1,3 +1,4 @@
+import { CloudBackdrop } from "@/components/cloud-backdrop";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { LandingFooter } from "@/components/landing/footer";
@@ -49,7 +50,8 @@ const SECTIONS = [
 
 export default function PrivacyPage() {
   return (
-    <div className="landing min-h-dvh overflow-x-clip bg-(--l-bg) text-(--l-fg)">
+    <div className="landing relative min-h-dvh overflow-x-clip bg-(--l-bg) text-(--l-fg)">
+      <CloudBackdrop />
       <LandingNav showSignIn />
       <main className="mx-auto max-w-[1080px] px-4 pb-24 pt-24 sm:px-6 sm:pt-32 md:pt-36">
         <p className="font-mono text-xs text-(--l-fg-3)">Legal</p>

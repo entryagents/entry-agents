@@ -147,7 +147,7 @@ export function WorkspaceSidebarPreview({
                             </span>
                             {chat.unread && !active ? (
                               <span
-                                className="mr-0.5 size-2 shrink-0 rounded-full bg-blue-500 ring-4 ring-blue-500/20"
+                                className="mr-0.5 size-2 shrink-0 rounded-full bg-stone-500 ring-4 ring-stone-500/20"
                                 aria-label="Unread activity"
                               />
                             ) : (

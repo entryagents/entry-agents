@@ -123,8 +123,8 @@ export default function SettingsBillingPage() {
   const username = session?.user?.username ?? "entry-user";
 
   return (
-    <div className="space-y-8">
-      <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+    <div className="space-y-8 md:max-w-2xl md:space-y-6">
+      <h1 className="text-2xl font-semibold tracking-tight text-foreground md:text-xl">
         Billing
       </h1>
 
@@ -133,7 +133,7 @@ export default function SettingsBillingPage() {
         <h2 className="text-sm font-medium text-muted-foreground">
           Current plan
         </h2>
-        <div className="rounded-xl border border-border bg-card p-5 sm:p-6">
+        <div className="rounded-xl border border-border bg-card p-5 sm:p-6 md:p-5">
           <div className="flex flex-wrap items-baseline gap-2">
             <span className="text-base font-semibold text-foreground">
               {billing.planName} Plan
@@ -149,7 +149,7 @@ export default function SettingsBillingPage() {
               : `Includes ${formatUsdCents(grantCents || 100)} in trial credit. Upgrade for monthly credits and full model access.`}
           </p>
 
-          <div className="mt-6 flex flex-wrap items-center justify-end gap-2.5">
+          <div className="mt-6 md:mt-4 flex flex-wrap items-center justify-end gap-2.5">
             <Button asChild size="sm" variant="outline" className="rounded-lg">
               <Link href="/pricing">
                 View plans
@@ -180,7 +180,7 @@ export default function SettingsBillingPage() {
       </section>
 
       {/* Credit Balance Section */}
-      <section className="rounded-xl border border-border bg-card p-5 sm:p-6">
+      <section className="rounded-xl border border-border bg-card p-5 sm:p-6 md:p-5">
         <h2 className="text-base font-semibold text-foreground">
           Credit balance
         </h2>
@@ -245,7 +245,7 @@ export default function SettingsBillingPage() {
 
         {/* Entry Obsidian Cloud Credit Card */}
         <div className="mt-6">
-          <div className="relative flex aspect-[1.62/1] w-full max-w-[304px] flex-col justify-between overflow-hidden rounded-2xl border border-white/10 bg-neutral-950 p-5 text-white shadow-sm">
+          <div className="relative flex aspect-[1.62/1] w-full max-w-[304px] md:max-w-[256px] flex-col justify-between overflow-hidden rounded-2xl border border-white/10 bg-neutral-950 p-5 text-white shadow-sm">
             {/* Subtle diagonal card sheen */}
             <div
               aria-hidden="true"
@@ -299,7 +299,7 @@ export default function SettingsBillingPage() {
         {/* Separated Credit Breakdown Rows */}
         <div className="mt-6 space-y-1 text-sm">
           {isPaidPlan ? (
-            <div className="flex items-center justify-between rounded-lg px-3 py-2.5">
+            <div className="flex items-center justify-between rounded-lg px-3 py-2.5 md:py-2">
               <span className="inline-flex items-center gap-1.5 text-muted-foreground">
                 Monthly plan credit
                 <Info
@@ -314,7 +314,7 @@ export default function SettingsBillingPage() {
           ) : null}
 
           {!isPaidPlan || freeCreditCents > 0 ? (
-            <div className="flex items-center justify-between rounded-lg bg-muted/25 px-3 py-2.5">
+            <div className="flex items-center justify-between rounded-lg bg-muted/25 px-3 py-2.5 md:py-2">
               <span className="inline-flex items-center gap-1.5 text-muted-foreground">
                 Free credit
                 <Info
@@ -329,7 +329,7 @@ export default function SettingsBillingPage() {
           ) : null}
 
           {giftedCreditCents > 0 ? (
-            <div className="flex items-center justify-between rounded-lg bg-muted/25 px-3 py-2.5">
+            <div className="flex items-center justify-between rounded-lg bg-muted/25 px-3 py-2.5 md:py-2">
               <span className="inline-flex items-center gap-1.5 text-muted-foreground">
                 Gifted credit
                 <Info
@@ -343,7 +343,7 @@ export default function SettingsBillingPage() {
             </div>
           ) : null}
 
-          <div className="flex items-center justify-between rounded-lg bg-muted/40 px-3 py-2.5">
+          <div className="flex items-center justify-between rounded-lg bg-muted/40 px-3 py-2.5 md:py-2">
             <span className="inline-flex items-center gap-1.5 text-muted-foreground">
               Purchased credit
               <Info
@@ -356,7 +356,7 @@ export default function SettingsBillingPage() {
             </span>
           </div>
 
-          <div className="flex items-center justify-between rounded-lg bg-muted/70 px-3 py-2.5 font-medium">
+          <div className="flex items-center justify-between rounded-lg bg-muted/70 px-3 py-2.5 md:py-2 font-medium">
             <span className="text-foreground">Total available credit</span>
             <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
               {formatUsdCents(totalAvailableCents)}
@@ -366,7 +366,7 @@ export default function SettingsBillingPage() {
       </section>
 
       {/* Credit Expiration Schedule Section */}
-      <section className="rounded-xl border border-border bg-card p-5 sm:p-6">
+      <section className="rounded-xl border border-border bg-card p-5 sm:p-6 md:p-5">
         <h2 className="text-base font-semibold text-foreground">
           Credit expiration schedule
         </h2>
@@ -383,14 +383,14 @@ export default function SettingsBillingPage() {
             <tbody className="divide-y divide-border/50">
               {isPaidPlan ? (
                 <tr>
-                  <td className="py-3 font-medium text-foreground">
+                  <td className="py-3 md:py-2 font-medium text-foreground">
                     Monthly plan
                   </td>
-                  <td className="py-3 font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
+                  <td className="py-3 md:py-2 font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
                     {formatUsdCents(planCreditCents)} /{" "}
                     {formatUsdCents(grantCents)}
                   </td>
-                  <td className="py-3 text-right font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
+                  <td className="py-3 md:py-2 text-right font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
                     {hasFutureRenewal && billing.expiresAt
                       ? formatExpirationDate(billing.expiresAt)
                       : "No expiration"}
@@ -399,35 +399,39 @@ export default function SettingsBillingPage() {
               ) : null}
               {!isPaidPlan || freeCreditCents > 0 ? (
                 <tr>
-                  <td className="py-3 font-medium text-foreground">Free</td>
-                  <td className="py-3 font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
+                  <td className="py-3 md:py-2 font-medium text-foreground">
+                    Free
+                  </td>
+                  <td className="py-3 md:py-2 font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
                     {formatUsdCents(freeCreditCents)}
                   </td>
-                  <td className="py-3 text-right font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
+                  <td className="py-3 md:py-2 text-right font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
                     No expiration
                   </td>
                 </tr>
               ) : null}
               {giftedCreditCents > 0 ? (
                 <tr>
-                  <td className="py-3 font-medium text-foreground">Gifted</td>
-                  <td className="py-3 font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
+                  <td className="py-3 md:py-2 font-medium text-foreground">
+                    Gifted
+                  </td>
+                  <td className="py-3 md:py-2 font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
                     {formatUsdCents(giftedCreditCents)}
                   </td>
-                  <td className="py-3 text-right font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
+                  <td className="py-3 md:py-2 text-right font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
                     No expiration
                   </td>
                 </tr>
               ) : null}
               {topUpBalanceCents > 0 ? (
                 <tr>
-                  <td className="py-3 font-medium text-foreground">
+                  <td className="py-3 md:py-2 font-medium text-foreground">
                     Purchased
                   </td>
-                  <td className="py-3 font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
+                  <td className="py-3 md:py-2 font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
                     {formatUsdCents(topUpBalanceCents)}
                   </td>
-                  <td className="py-3 text-right font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
+                  <td className="py-3 md:py-2 text-right font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
                     {billing.topUpExpiresAt
                       ? formatExpirationDate(billing.topUpExpiresAt)
                       : "90 days"}

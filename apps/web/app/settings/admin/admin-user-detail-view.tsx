@@ -87,7 +87,7 @@ const SESSION_STATUS_BADGE_CLASS: Record<
   AdminUserSessionRow["status"],
   string
 > = {
-  running: "border-blue-500/30 bg-blue-500/10 text-blue-400",
+  running: "border-border bg-muted text-foreground/70",
   completed: "border-emerald-500/30 bg-emerald-500/10 text-emerald-500",
   failed: "border-destructive/30 bg-destructive/10 text-destructive",
   archived: "border-muted-foreground/30 bg-muted text-muted-foreground",

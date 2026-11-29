@@ -418,7 +418,7 @@ const SessionRow = memo(function SessionRow({
       {!actionButtons ? (
         session.hasUnread && !isActive ? (
           <span
-            className="mr-0.5 size-2 shrink-0 rounded-full bg-blue-500 ring-4 ring-blue-500/20"
+            className="mr-0.5 size-2 shrink-0 rounded-full bg-foreground/70 ring-4 ring-foreground/10"
             aria-label="Unread activity"
           />
         ) : ageLabel ? (

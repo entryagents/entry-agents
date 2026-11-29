@@ -951,7 +951,7 @@ function InlinePrCreatePanel({
           href={prSuccess.prUrl}
           target="_blank"
           rel="noopener noreferrer"
-          className="flex items-center gap-1 text-xs text-blue-500 hover:underline"
+          className="flex items-center gap-1 text-xs text-foreground/70 hover:underline"
         >
           {prSuccess.requiresManualCreation
             ? "Open compare page"

@@ -1,3 +1,4 @@
+import { CloudBackdrop } from "@/components/cloud-backdrop";
 import type { Metadata } from "next";
 import { ArrowRight } from "lucide-react";
 import Link from "next/link";
@@ -183,7 +184,8 @@ function Section({
 
 export default function GuidePage() {
   return (
-    <div className="landing min-h-dvh overflow-x-clip bg-(--l-bg) text-(--l-fg)">
+    <div className="landing relative min-h-dvh overflow-x-clip bg-(--l-bg) text-(--l-fg)">
+      <CloudBackdrop />
       <LandingNav showSignIn />
       <main className="mx-auto max-w-[1040px] px-4 pb-24 pt-24 sm:px-6 sm:pt-32 md:pt-36">
         <script
