@@ -1,5 +1,6 @@
 "use client";
 
+import { CloudBackdrop } from "@/components/cloud-backdrop";
 import { CreditCard } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
@@ -154,6 +155,7 @@ export function PlansCatalog() {
   return (
     <div className="landing relative isolate min-h-dvh bg-(--l-bg) text-(--l-fg) selection:bg-(--l-fg)/20">
       <div className="relative z-10">
+        <CloudBackdrop />
         <LandingNav showSignIn />
 
         <section className="pt-28 pb-16 sm:pt-36 md:pt-40 md:pb-24">

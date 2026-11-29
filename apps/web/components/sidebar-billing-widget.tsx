@@ -23,6 +23,8 @@ export interface BillingMeResponse {
   freeCreditCents?: number;
   giftedCreditCents?: number;
   topUpBalanceCents?: number;
+  freeExpiresAt?: string | null;
+  giftedExpiresAt?: string | null;
   topUpExpiresAt?: string | null;
   billingCycleAnchor?: string | null;
   expiresAt?: string | null;
@@ -99,9 +101,10 @@ export const PLAN_STYLES: Record<
     segmentActive: "bg-muted-foreground/60",
   },
   plus: {
-    badge: "bg-blue-500/12 text-blue-600 dark:text-blue-400 border-blue-500/25",
+    badge:
+      "bg-stone-500/12 text-stone-600 dark:text-stone-300 border-stone-500/25",
     card: "border-border/70 bg-muted/20",
-    segmentActive: "bg-blue-400",
+    segmentActive: "bg-stone-400",
   },
   entry: {
     badge:

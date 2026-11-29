@@ -417,7 +417,7 @@ export function ChatTabs({ activeChatId }: ChatTabsProps) {
                 {chat.title || "New Chat"}
               </span>
               {chat.hasUnread && (
-                <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
+                <span className="h-1.5 w-1.5 rounded-full bg-foreground/70" />
               )}
             </button>
           )}

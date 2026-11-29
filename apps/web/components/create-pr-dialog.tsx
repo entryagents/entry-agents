@@ -373,7 +373,7 @@ export function CreatePRDialog({
                 href={result.prUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-sm text-blue-500 hover:underline"
+                className="inline-flex items-center gap-1 text-sm text-foreground/70 hover:underline"
               >
                 {result.requiresManualCreation
                   ? "Open compare page"

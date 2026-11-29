@@ -41,7 +41,7 @@ function initialsFor(row: AdminSignupRow): string {
 function planBadgeClassName(planId: string): string {
   switch (planId) {
     case "plus":
-      return "border-sky-500/30 bg-sky-500/10 text-sky-400";
+      return "border-border bg-muted text-foreground/70";
     case "entry":
     case "goat":
       return "border-emerald-500/30 bg-emerald-500/10 text-emerald-400";

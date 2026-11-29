@@ -543,7 +543,7 @@ export function CommitDialog({
                     href={commitUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-sm text-blue-500 hover:underline"
+                    className="inline-flex items-center gap-1 text-sm text-foreground/70 hover:underline"
                   >
                     View commit
                     <ExternalLink className="h-3 w-3" />
