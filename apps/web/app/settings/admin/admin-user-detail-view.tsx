@@ -75,6 +75,10 @@ import {
   UserWorkflowRunsCard,
 } from "./admin-user-deep-sections";
 import {
+  UserClientEventsCard,
+  UserEmailsAndAppsCard,
+} from "./components/admin-user-activity-cards";
+import {
   UserBehaviorCharts,
   UserConfigAndImpactTab,
 } from "./components/admin-user-charts";
@@ -1145,6 +1149,13 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
             </TabsContent>
 
             <TabsContent value="activity" className="space-y-4">
+              {data.deepTelemetry ? (
+                <>
+                  <UserClientEventsCard deep={data.deepTelemetry} />
+                  <UserEmailsAndAppsCard deep={data.deepTelemetry} />
+                </>
+              ) : null}
+
               <Card className="rounded-xl border-border/70">
                 <CardHeader className="pb-3">
                   <CardTitle className="text-base font-medium">
