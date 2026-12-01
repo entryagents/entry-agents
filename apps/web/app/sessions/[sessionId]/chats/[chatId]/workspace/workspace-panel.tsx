@@ -345,6 +345,7 @@ export function WorkspacePanel({
                 <WorkspacePreviewTab
                   devServer={devServer}
                   sessionId={gitPanelProps.session.id}
+                  messages={messages}
                   previewDeploymentTargetUrl={previewTargetUrl}
                   isDeploymentStale={gitPanelProps.isDeploymentStale}
                   isDeploymentFailed={gitPanelProps.isDeploymentFailed}
