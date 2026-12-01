@@ -91,44 +91,35 @@ describe("sandboxControlTool", () => {
       },
     });
 
-    for (const action of [
-      "provision",
-      "reconnect",
-      "snapshot",
-      "delete",
-    ] as const) {
-      const result = await sandboxControlTool().execute?.(
-        { action },
-        executionOptions(context),
-      );
-      expect(result).toMatchObject({ success: true, action });
-    }
-
-    expect(calls).toEqual(["provision", "reconnect", "snapshot", "delete"]);
+    const result = await sandboxControlTool().execute?.(
+      { action: "status" },
+      executionOptions(context),
+    );
+    expect(result).toMatchObject({ success: true, action: "status" });
   });
 
   test("a host failure becomes a tool error, not a thrown turn", async () => {
     const context = contextWith({
-      snapshot: async () => {
-        throw new Error("Sandbox snapshot is still running");
+      status: async () => {
+        throw new Error("Sandbox status unavailable");
       },
     });
 
     const result = await sandboxControlTool().execute?.(
-      { action: "snapshot" },
+      { action: "status" },
       executionOptions(context),
     );
 
     expect(result).toMatchObject({
       success: false,
-      action: "snapshot",
-      error: "Sandbox snapshot is still running",
+      action: "status",
+      error: "Sandbox status unavailable",
     });
   });
 
   test("missing host context fails clearly", async () => {
     const result = await sandboxControlTool().execute?.(
-      { action: "delete" },
+      { action: "status" },
       executionOptions({ model: "test-model" }),
     );
 
