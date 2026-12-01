@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import {
+  Download,
   Globe,
   KeyRound,
   Network,
@@ -132,19 +133,60 @@ export function AdminSecurityAuditPanel() {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Shared IP clusters */}
         <div className="overflow-hidden rounded-xl border border-border bg-card lg:col-span-6">
-          <div className="flex items-center gap-2 border-b border-border px-4 py-3">
-            <ShieldAlert
-              className="size-4 text-muted-foreground"
-              strokeWidth={1.5}
-            />
-            <div>
-              <h3 className="text-sm font-medium text-foreground">
-                Multi-account IP clusters
-              </h3>
-              <p className="text-xs text-muted-foreground">
-                Shared IP addresses across multiple user accounts
-              </p>
+          <div className="flex items-start justify-between gap-2 border-b border-border px-4 py-3">
+            <div className="flex items-center gap-2">
+              <ShieldAlert
+                className="size-4 text-muted-foreground"
+                strokeWidth={1.5}
+              />
+              <div>
+                <h3 className="text-sm font-medium text-foreground">
+                  Multi-account IP clusters
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  Shared IP addresses across multiple user accounts
+                </p>
+              </div>
             </div>
+            {data.sharedIpClusters.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const header = [
+                    "ip_address",
+                    "account_count",
+                    "usernames",
+                    "country",
+                    "last_seen_at",
+                  ];
+                  const csvRows = [
+                    header.join(","),
+                    ...data.sharedIpClusters.map((c) =>
+                      [
+                        JSON.stringify(c.ipAddress),
+                        c.accountCount,
+                        JSON.stringify(c.usernames.join("; ")),
+                        JSON.stringify(c.country ?? ""),
+                        c.lastSeenAt ?? "",
+                      ].join(","),
+                    ),
+                  ];
+                  const blob = new Blob([csvRows.join("\n")], {
+                    type: "text/csv;charset=utf-8",
+                  });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `entry-shared-ip-clusters-${new Date().toISOString().slice(0, 10)}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <Download className="size-3.5" strokeWidth={1.5} />
+                Export CSV
+              </button>
+            ) : null}
           </div>
 
           {data.sharedIpClusters.length === 0 ? (
@@ -271,17 +313,59 @@ export function AdminSecurityAuditPanel() {
 
       {data.multiCountryUsers.length > 0 ? (
         <div className="overflow-hidden rounded-xl border border-border bg-card">
-          <div className="flex items-center gap-2 border-b border-border px-4 py-3">
-            <Globe className="size-4 text-muted-foreground" strokeWidth={1.5} />
-            <div>
-              <h3 className="text-sm font-medium text-foreground">
-                Multi-country access (
-                {formatCount(data.multiCountryUsers.length)})
-              </h3>
-              <p className="text-xs text-muted-foreground">
-                Accounts authenticated from two or more distinct countries
-              </p>
+          <div className="flex items-start justify-between gap-2 border-b border-border px-4 py-3">
+            <div className="flex items-center gap-2">
+              <Globe
+                className="size-4 text-muted-foreground"
+                strokeWidth={1.5}
+              />
+              <div>
+                <h3 className="text-sm font-medium text-foreground">
+                  Multi-country access (
+                  {formatCount(data.multiCountryUsers.length)})
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  Accounts authenticated from two or more distinct countries
+                </p>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                const header = [
+                  "user_id",
+                  "username",
+                  "email",
+                  "countries",
+                  "last_seen_at",
+                ];
+                const csvRows = [
+                  header.join(","),
+                  ...data.multiCountryUsers.map((u) =>
+                    [
+                      u.userId,
+                      JSON.stringify(u.username),
+                      JSON.stringify(u.email ?? ""),
+                      JSON.stringify(u.countries.join("; ")),
+                      u.lastSeenAt ?? "",
+                    ].join(","),
+                  ),
+                ];
+                const blob = new Blob([csvRows.join("\n")], {
+                  type: "text/csv;charset=utf-8",
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `entry-multi-country-users-${new Date().toISOString().slice(0, 10)}.csv`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+            >
+              <Download className="size-3.5" strokeWidth={1.5} />
+              Export CSV
+            </button>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[480px] text-left text-xs">
