@@ -30,6 +30,9 @@ export interface AdminAudienceAnalytics {
   browsers: AudienceCountRow[];
   operatingSystems: AudienceCountRow[];
   plans: AudienceCountRow[];
+  locales: AudienceCountRow[];
+  referrers: AudienceCountRow[];
+  asns: AudienceCountRow[];
   growth30d: AudienceGrowthDay[];
 }
 
@@ -134,6 +137,9 @@ export async function GET() {
         lastBrowser: users.lastBrowser,
         lastOs: users.lastOs,
         lastUserAgent: users.lastUserAgent,
+        lastLocale: users.lastLocale,
+        firstReferrer: users.firstReferrer,
+        lastAsn: users.lastAsn,
       })
       .from(users),
     db
@@ -174,6 +180,9 @@ export async function GET() {
   const browsers = new Map<string, number>();
   const oses = new Map<string, number>();
   const plans = new Map<string, number>();
+  const locales = new Map<string, number>();
+  const referrers = new Map<string, number>();
+  const asns = new Map<string, number>();
   const signupsByDay = new Map<string, number>();
 
   let dau = 0;
@@ -214,6 +223,15 @@ export async function GET() {
     }
     if (u.lastTimezone) {
       timezones.set(u.lastTimezone, (timezones.get(u.lastTimezone) ?? 0) + 1);
+    }
+    if (u.lastLocale) {
+      locales.set(u.lastLocale, (locales.get(u.lastLocale) ?? 0) + 1);
+    }
+    if (u.firstReferrer) {
+      referrers.set(u.firstReferrer, (referrers.get(u.firstReferrer) ?? 0) + 1);
+    }
+    if (u.lastAsn) {
+      asns.set(u.lastAsn, (asns.get(u.lastAsn) ?? 0) + 1);
     }
 
     const fallback = parseUaFallback(
@@ -271,6 +289,9 @@ export async function GET() {
     browsers: toSortedRows(browsers, (b) => b, 6),
     operatingSystems: toSortedRows(oses, (o) => o, 6),
     plans: toSortedRows(plans, (p) => p, 5),
+    locales: toSortedRows(locales, (l) => l, 8),
+    referrers: toSortedRows(referrers, (r) => r, 8),
+    asns: toSortedRows(asns, (a) => a, 8),
     growth30d,
   };
 

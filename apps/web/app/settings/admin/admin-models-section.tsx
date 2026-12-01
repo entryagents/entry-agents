@@ -52,9 +52,7 @@ function formatCostPerMillion(row: AdminModelCatalogRow): string {
 
 function formatContextWindow(contextWindow: number | undefined): string {
   if (!contextWindow) return "—";
-  if (contextWindow >= 1_000_000) return `${contextWindow / 1_000_000}M`;
-  if (contextWindow >= 1_000) return `${Math.round(contextWindow / 1000)}K`;
-  return String(contextWindow);
+  return Math.round(contextWindow).toLocaleString("en-US");
 }
 
 interface ModelRowProps {

@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { WorkflowTelemetrySummary } from "@/lib/db/workflow-telemetry";
 import { WorkflowLifecycleDrawer } from "./workflow-lifecycle-drawer";
+import { WorkflowRunsChart } from "./workflow-runs-chart";
 
 function formatDuration(ms: number): string {
   if (ms < 1000) return `${ms}ms`;
@@ -184,10 +185,15 @@ export function AdminWorkflowSection({
                 Retries recovered
               </div>
               <div className="mt-1 font-mono text-base font-medium tabular-nums">
-                {data.totalRetryRecoveries.toLocaleString()}
+                {data.totalRetryRecoveries.toLocaleString("en-US")}
               </div>
             </div>
           </div>
+
+          <WorkflowRunsChart
+            runs={data.topRuns}
+            onSelectRun={(runId) => setSelectedRunId(runId)}
+          />
 
           <div className="overflow-x-auto rounded-md border border-border/70">
             <table className="w-full text-left text-xs">
