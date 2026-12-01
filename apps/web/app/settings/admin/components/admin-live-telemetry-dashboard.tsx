@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { AdminAudienceGeoPanel } from "./admin-audience-geo-panel";
 import { AdminEconomicsPanel } from "./admin-economics-panel";
+import { AdminSystemsPanel } from "./admin-systems-panel";
 import {
   AdminErrorTaxonomyPanel,
   AdminToolsAndFunnelPanel,
@@ -55,6 +56,7 @@ type TelemetrySectionFilter =
   | "live"
   | "tools"
   | "errors"
+  | "systems"
   | "plugins"
   | "sandboxes"
   | "ops";
@@ -121,6 +123,7 @@ const SECTION_TABS: Array<{ id: TelemetrySectionFilter; label: string }> = [
   { id: "live", label: "Live & models" },
   { id: "tools", label: "Tools & funnel" },
   { id: "errors", label: "Errors & economics" },
+  { id: "systems", label: "Systems & comms" },
   { id: "plugins", label: "Plugins & teams" },
   { id: "sandboxes", label: "Sandboxes & MCP" },
   { id: "ops", label: "Auth, billing & ops" },
@@ -132,6 +135,7 @@ const VALID_SECTIONS = new Set<TelemetrySectionFilter>([
   "live",
   "tools",
   "errors",
+  "systems",
   "plugins",
   "sandboxes",
   "ops",
@@ -743,6 +747,8 @@ export function AdminLiveTelemetryDashboard() {
                 <AdminEconomicsPanel />
               </div>
             )}
+
+            {section === "systems" && <AdminSystemsPanel />}
 
             {section === "live" && (
               <>
