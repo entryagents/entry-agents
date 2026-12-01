@@ -27,6 +27,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { formatUsd } from "@/lib/format-usd";
+import { AdminChatTranscriptDialog } from "../components/admin-chat-transcript-dialog";
 import {
   ChatsActivityChart,
   type DailyChatActivityPoint,
@@ -83,6 +84,10 @@ export default function AdminChatsPage() {
   const [pageSize, setPageSize] = useState(25);
   const [isPurgingSandboxes, setIsPurgingSandboxes] = useState(false);
   const [isReconciling, setIsReconciling] = useState(false);
+  const [selectedChat, setSelectedChat] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -364,12 +369,23 @@ export default function AdminChatsPage() {
                           className="transition-colors hover:bg-muted/20"
                         >
                           <td className="max-w-[240px] px-4 py-3">
-                            <p className="truncate font-medium text-foreground">
-                              {c.title || "Untitled"}
-                            </p>
-                            <p className="truncate font-mono text-xs text-muted-foreground">
-                              {c.id}
-                            </p>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSelectedChat({
+                                  id: c.id,
+                                  title: c.title || "Untitled",
+                                })
+                              }
+                              className="block max-w-full cursor-pointer text-left"
+                            >
+                              <p className="truncate font-medium text-foreground underline decoration-border underline-offset-2 hover:decoration-foreground">
+                                {c.title || "Untitled"}
+                              </p>
+                              <p className="truncate font-mono text-xs text-muted-foreground">
+                                {c.id}
+                              </p>
+                            </button>
                           </td>
                           <td className="max-w-[180px] px-4 py-3">
                             {c.userId ? (
@@ -560,6 +576,15 @@ export default function AdminChatsPage() {
           </Card>
         </TabsContent>
       </Tabs>
+
+      <AdminChatTranscriptDialog
+        chatId={selectedChat?.id ?? null}
+        chatTitle={selectedChat?.title ?? ""}
+        open={selectedChat !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelectedChat(null);
+        }}
+      />
     </div>
   );
 }

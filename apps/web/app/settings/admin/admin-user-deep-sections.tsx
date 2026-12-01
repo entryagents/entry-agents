@@ -27,8 +27,10 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useState } from "react";
 import type { AdminUserDeepTelemetry } from "@/lib/db/admin-user-deep-telemetry";
 import { formatUsdCents } from "@/lib/format-usd";
+import { AdminChatTranscriptDialog } from "./components/admin-chat-transcript-dialog";
 
 function formatShortDate(iso: string | null): string {
   if (!iso) return "—";
@@ -359,6 +361,11 @@ export function UserConnectedAccountsCard({
 }
 
 export function UserChatsCard({ deep }: { deep: AdminUserDeepTelemetry }) {
+  const [selectedChat, setSelectedChat] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
+
   return (
     <Card className="rounded-xl border-border/70">
       <CardHeader className="pb-3">
@@ -372,8 +379,8 @@ export function UserChatsCard({ deep }: { deep: AdminUserDeepTelemetry }) {
           </CardTitle>
         </div>
         <CardDescription className="text-xs">
-          Per-chat model, sandbox state, repo, messages, tool calls, full token
-          counts, cache hit %, and cost
+          Click any chat to inspect its full transcript, tool calls, tokens, and
+          cost
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -397,9 +404,18 @@ export function UserChatsCard({ deep }: { deep: AdminUserDeepTelemetry }) {
               </TableHeader>
               <TableBody>
                 {deep.chats.slice(0, 50).map((chat) => (
-                  <TableRow key={chat.chatId}>
+                  <TableRow
+                    key={chat.chatId}
+                    onClick={() =>
+                      setSelectedChat({
+                        id: chat.chatId,
+                        title: chat.chatTitle,
+                      })
+                    }
+                    className="cursor-pointer transition-colors duration-150 hover:bg-muted/30"
+                  >
                     <TableCell className="max-w-[200px]">
-                      <div className="truncate font-medium text-foreground">
+                      <div className="truncate font-medium text-foreground underline decoration-border underline-offset-2">
                         {chat.chatTitle}
                       </div>
                       {chat.repoOwner && chat.repoName ? (
@@ -444,6 +460,15 @@ export function UserChatsCard({ deep }: { deep: AdminUserDeepTelemetry }) {
           </div>
         )}
       </CardContent>
+
+      <AdminChatTranscriptDialog
+        chatId={selectedChat?.id ?? null}
+        chatTitle={selectedChat?.title ?? ""}
+        open={selectedChat !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelectedChat(null);
+        }}
+      />
     </Card>
   );
 }
