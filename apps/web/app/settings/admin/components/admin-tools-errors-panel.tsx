@@ -17,6 +17,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Download,
   GitBranch,
   Layers,
   Wrench,
@@ -842,9 +843,43 @@ export function AdminErrorTaxonomyPanel() {
               Deduplicated failure messages grouped by root cause
             </p>
           </div>
-          <span className="font-mono text-xs tabular-nums text-muted-foreground">
-            {formatCount(errors.topSignatures.length)} signatures
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-xs tabular-nums text-muted-foreground">
+              {formatCount(errors.topSignatures.length)} signatures
+            </span>
+            {errors.topSignatures.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const header =
+                    "category,signature,runs,affected_users,top_model,last_seen_at";
+                  const rows = errors.topSignatures.map((s) =>
+                    [
+                      JSON.stringify(s.category),
+                      JSON.stringify(s.signature),
+                      s.count,
+                      s.affectedUsers,
+                      JSON.stringify(s.topModel),
+                      s.lastSeenAt,
+                    ].join(","),
+                  );
+                  const blob = new Blob([[header, ...rows].join("\n")], {
+                    type: "text/csv;charset=utf-8",
+                  });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `error-signatures-30d-${new Date().toISOString().slice(0, 10)}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-muted"
+              >
+                <Download className="size-3" strokeWidth={1.5} />
+                CSV
+              </button>
+            ) : null}
+          </div>
         </div>
 
         <div className="overflow-x-auto">
