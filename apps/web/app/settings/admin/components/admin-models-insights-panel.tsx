@@ -10,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Award, Cpu, DollarSign } from "lucide-react";
+import { Award, Cpu, DollarSign, Download } from "lucide-react";
 import {
   getAdminModelCatalog,
   type AdminModelCatalogRow,
@@ -243,13 +243,58 @@ export function AdminModelsInsightsPanel() {
       {/* Pricing chart + Benchmark pass rates */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="overflow-hidden rounded-xl border border-border bg-card">
-          <div className="border-b border-border px-4 py-3">
-            <h3 className="text-sm font-medium text-foreground">
-              Live model pricing ($ / 1,000,000 tokens)
-            </h3>
-            <p className="text-xs text-muted-foreground">
-              Input vs output cost across enabled catalog models
-            </p>
+          <div className="flex items-start justify-between gap-2 border-b border-border px-4 py-3">
+            <div>
+              <h3 className="text-sm font-medium text-foreground">
+                Live model pricing ($ / 1,000,000 tokens)
+              </h3>
+              <p className="text-xs text-muted-foreground">
+                Top 12 active models sorted by output token price
+              </p>
+            </div>
+            {catalog.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const header = [
+                    "model_id",
+                    "status",
+                    "input_per_1m_usd",
+                    "output_per_1m_usd",
+                    "context_window",
+                  ];
+                  const csvRows = [
+                    header.join(","),
+                    ...catalog.map((m) =>
+                      [
+                        JSON.stringify(m.id),
+                        m.hardBlocked
+                          ? "hard_blocked"
+                          : m.adminDisabled
+                            ? "disabled"
+                            : "active",
+                        (m.cost?.input ?? 0).toFixed(4),
+                        (m.cost?.output ?? 0).toFixed(4),
+                        m.contextWindow ?? 0,
+                      ].join(","),
+                    ),
+                  ];
+                  const blob = new Blob([csvRows.join("\n")], {
+                    type: "text/csv;charset=utf-8",
+                  });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `entry-model-catalog-${new Date().toISOString().slice(0, 10)}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <Download className="size-3.5" strokeWidth={1.5} />
+                Export CSV
+              </button>
+            ) : null}
           </div>
           <div className="p-4">
             {pricingData.length === 0 ? (

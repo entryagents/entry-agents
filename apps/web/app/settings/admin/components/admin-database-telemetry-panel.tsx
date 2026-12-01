@@ -10,7 +10,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Database, HardDrive, Layers, Table2 } from "lucide-react";
+import { Database, Download, HardDrive, Layers, Table2 } from "lucide-react";
 import type {
   AdminDatabaseTelemetry,
   DatabaseTableStatRow,
@@ -220,13 +220,56 @@ export function AdminDatabaseTelemetryPanel() {
         </div>
 
         <div className="overflow-hidden rounded-xl border border-border bg-card lg:col-span-6">
-          <div className="border-b border-border px-4 py-3">
-            <h3 className="text-sm font-medium text-foreground">
-              Table row counts &amp; index footprint
-            </h3>
-            <p className="text-xs text-muted-foreground">
-              Estimated live rows and storage split from pg_stat_user_tables
-            </p>
+          <div className="flex items-start justify-between gap-2 border-b border-border px-4 py-3">
+            <div>
+              <h3 className="text-sm font-medium text-foreground">
+                Table row counts &amp; index footprint
+              </h3>
+              <p className="text-xs text-muted-foreground">
+                Estimated live rows and storage split from pg_stat_user_tables
+              </p>
+            </div>
+            {data.tables.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const header = [
+                    "table_name",
+                    "live_rows",
+                    "dead_rows",
+                    "table_mb",
+                    "index_mb",
+                    "total_mb",
+                  ];
+                  const csvRows = [
+                    header.join(","),
+                    ...data.tables.map((t) =>
+                      [
+                        JSON.stringify(t.tableName),
+                        t.liveRows,
+                        t.deadRows,
+                        t.tableMb.toFixed(2),
+                        t.indexMb.toFixed(2),
+                        t.totalMb.toFixed(2),
+                      ].join(","),
+                    ),
+                  ];
+                  const blob = new Blob([csvRows.join("\n")], {
+                    type: "text/csv;charset=utf-8",
+                  });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `entry-postgres-tables-${new Date().toISOString().slice(0, 10)}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <Download className="size-3.5" strokeWidth={1.5} />
+                Export CSV
+              </button>
+            ) : null}
           </div>
           <div className="max-h-72 overflow-x-auto overflow-y-auto">
             <table className="w-full min-w-[440px] text-left text-xs">
