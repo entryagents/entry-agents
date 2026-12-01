@@ -353,6 +353,19 @@ export function WorkspacePreviewTab({
       if (seenBrowserCallsRef.current.has(cmd.toolCallId)) continue;
       seenBrowserCallsRef.current.add(cmd.toolCallId);
 
+      if (cmd.action === "reload") {
+        setNonce((n) => n + 1);
+        continue;
+      }
+      if (cmd.action === "back") {
+        handleBack();
+        continue;
+      }
+      if (cmd.action === "forward") {
+        handleForward();
+        continue;
+      }
+
       if (cmd.action === "tabs_close") {
         setBrowserTabs((prev) => {
           if (prev.length <= 1) return prev;

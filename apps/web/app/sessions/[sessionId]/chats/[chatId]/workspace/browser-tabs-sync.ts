@@ -9,7 +9,7 @@ export interface BrowserTabItem {
 
 export interface AgentBrowserCommand {
   toolCallId: string;
-  action: "open" | "tabs_open" | "tabs_close";
+  action: "open" | "tabs_open" | "tabs_close" | "reload" | "back" | "forward";
   url?: string;
 }
 
@@ -49,7 +49,10 @@ export function extractAgentBrowserCommands(
       if (
         action === "open" ||
         action === "tabs_open" ||
-        action === "tabs_close"
+        action === "tabs_close" ||
+        action === "reload" ||
+        action === "back" ||
+        action === "forward"
       ) {
         const url =
           typeof input.url === "string" && input.url.trim().length > 0

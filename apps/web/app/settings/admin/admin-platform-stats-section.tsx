@@ -2,7 +2,6 @@
 
 import { AlertTriangle } from "lucide-react";
 import { useEffect, useState } from "react";
-import { EntryLoadingScreen } from "@/components/entry-loading-screen";
 import { getAdminStats } from "@/lib/admin/actions";
 import type { AdminPlatformStats } from "@/lib/db/admin-platform-stats";
 import { AdminStatCard } from "./admin-stat-card";
@@ -32,7 +31,7 @@ export function AdminPlatformStatsSection() {
   }, []);
 
   if (isLoading) {
-    return <EntryLoadingScreen fullScreen={false} />;
+    return <div className="py-6 text-sm text-muted-foreground">Loading…</div>;
   }
 
   if (error || !data) {

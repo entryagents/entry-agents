@@ -1,6 +1,5 @@
 "use client";
 
-import { EntryLoadingScreen } from "@/components/entry-loading-screen";
 import { AlertTriangle, Loader2, Lock } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -393,7 +392,7 @@ export function AdminModelsSection() {
             ))
           )
         ) : (
-          <EntryLoadingScreen fullScreen={false} />
+          <div className="py-6 text-sm text-muted-foreground">Loading…</div>
         )}
       </CardContent>
     </Card>

@@ -119,6 +119,7 @@ Actions:
 - click / hover / fill / type / select / press / scroll: Interact with elements by @ref or CSS selector.
 - wait: Wait for a selector, text, URL pattern, or load state (optional timeoutMs).
 - back / forward / reload: Browser history navigation.
+- get_url / get_text: Read the current page URL or text content of an element (or full page).
 - tabs_list / tabs_open / tabs_focus / tabs_close: Manage multiple browser tabs.
 - screenshot: Save a PNG screenshot to the workspace (then inspect it with read).
 - console / errors / network: Read browser console output, page errors, or network requests.
@@ -139,6 +140,8 @@ Actions:
         "back",
         "forward",
         "reload",
+        "get_url",
+        "get_text",
         "tabs_list",
         "tabs_open",
         "tabs_focus",
@@ -307,6 +310,15 @@ Actions:
             return { ok: true, cmd: "agent-browser forward" };
           case "reload":
             return { ok: true, cmd: "agent-browser reload" };
+          case "get_url":
+            return { ok: true, cmd: "agent-browser get url" };
+          case "get_text":
+            return {
+              ok: true,
+              cmd: input.target
+                ? `agent-browser get text ${shellEscape(input.target)}`
+                : "agent-browser get text body",
+            };
           case "tabs_list":
             return { ok: true, cmd: "agent-browser tab" };
           case "tabs_open":

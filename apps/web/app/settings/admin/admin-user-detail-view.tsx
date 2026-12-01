@@ -13,7 +13,6 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { formatUsd, formatUsdCents } from "@/lib/format-usd";
-import { EntryLoadingScreen } from "@/components/entry-loading-screen";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -566,7 +565,9 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
         </div>
       )}
 
-      {!error && !data && <EntryLoadingScreen fullScreen={false} />}
+      {!error && !data && (
+        <div className="py-6 text-sm text-muted-foreground">Loading…</div>
+      )}
 
       {!error && data && !data.profile && (
         <p className="py-8 text-sm text-muted-foreground">
