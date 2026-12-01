@@ -2,11 +2,12 @@
 
 import Link from "next/link";
 import { useMemo, useState } from "react";
-import { Search } from "lucide-react";
+import { ArrowDownWideNarrow, Download, Search } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { AdminSubscriptionOverview } from "@/lib/admin/subscriptions";
 import type { AdminDeepAnalytics } from "@/lib/db/admin-deep-analytics";
 import { AdminEconomicsPanel } from "../components/admin-economics-panel";
+import { AdminGlobalLedgerTab } from "./global-ledger-tab";
 
 function formatUsd(cents: number): string {
   const usd = cents / 100;
@@ -25,6 +26,8 @@ function formatShortDate(iso: string | null): string {
   });
 }
 
+type SubscriberSortKey = "default" | "balance" | "spend30d" | "msgs24h";
+
 export function AdminSubscriptionsTabs({
   overview,
   initialEconomics,
@@ -34,10 +37,11 @@ export function AdminSubscriptionsTabs({
 }) {
   const [query, setQuery] = useState("");
   const [planFilter, setPlanFilter] = useState<string>("all");
+  const [sortBy, setSortBy] = useState<SubscriberSortKey>("default");
 
   const filteredSubscribers = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return overview.subscribers.filter((sub) => {
+    const list = overview.subscribers.filter((sub) => {
       if (planFilter !== "all" && sub.planId !== planFilter) return false;
       if (!q) return true;
       return (
@@ -46,7 +50,48 @@ export function AdminSubscriptionsTabs({
         (sub.subscriptionCode?.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [overview.subscribers, query, planFilter]);
+    if (sortBy === "balance") {
+      return [...list].sort(
+        (a, b) => b.creditBalanceCents - a.creditBalanceCents,
+      );
+    }
+    if (sortBy === "spend30d") {
+      return [...list].sort((a, b) => b.spend30dCents - a.spend30dCents);
+    }
+    if (sortBy === "msgs24h") {
+      return [...list].sort((a, b) => b.dailyMessages24h - a.dailyMessages24h);
+    }
+    return list;
+  }, [overview.subscribers, query, planFilter, sortBy]);
+
+  function handleExportSubscribersCsv() {
+    const header =
+      "username,email,plan,balance_usd,grant_usd,msgs_24h,spend_5h_usd,spend_7d_usd,spend_30d_usd,next_renewal,sandbox_vcpus";
+    const rows = filteredSubscribers.map((sub) =>
+      [
+        JSON.stringify(sub.username),
+        JSON.stringify(sub.email ?? ""),
+        sub.planName,
+        (sub.creditBalanceCents / 100).toFixed(2),
+        (sub.subscriptionGrantCents / 100).toFixed(2),
+        sub.dailyMessages24h,
+        (sub.spend5hCents / 100).toFixed(2),
+        (sub.spend7dCents / 100).toFixed(2),
+        (sub.spend30dCents / 100).toFixed(2),
+        sub.nextRenewalAt ?? "",
+        sub.sandboxVcpus,
+      ].join(","),
+    );
+    const blob = new Blob([[header, ...rows].join("\n")], {
+      type: "text/csv;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `subscribers-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   return (
     <Tabs defaultValue="economics" className="space-y-4">
@@ -56,6 +101,10 @@ export function AdminSubscriptionsTabs({
         </TabsTrigger>
         <TabsTrigger value="subscribers" className="text-xs">
           Subscribers ({overview.subscribers.length.toLocaleString("en-US")})
+        </TabsTrigger>
+        <TabsTrigger value="ledger" className="text-xs">
+          Billing ledger (
+          {overview.recentTransactions.length.toLocaleString("en-US")})
         </TabsTrigger>
       </TabsList>
 
@@ -88,7 +137,7 @@ export function AdminSubscriptionsTabs({
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder="Filter user or email"
                   aria-label="Filter subscribers"
-                  className="h-8 w-48 rounded-md border border-border bg-background pr-2.5 pl-8 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  className="h-8 w-44 rounded-md border border-border bg-background pr-2.5 pl-8 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                 />
               </div>
 
@@ -114,11 +163,40 @@ export function AdminSubscriptionsTabs({
                   </button>
                 ))}
               </div>
+
+              <div className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2">
+                <ArrowDownWideNarrow
+                  className="size-3.5 text-muted-foreground"
+                  strokeWidth={1.5}
+                />
+                <select
+                  aria-label="Sort subscribers"
+                  value={sortBy}
+                  onChange={(e) =>
+                    setSortBy(e.target.value as SubscriberSortKey)
+                  }
+                  className="h-8 bg-transparent text-xs font-medium text-foreground focus-visible:outline-none"
+                >
+                  <option value="default">Plan &amp; spend</option>
+                  <option value="balance">Highest balance</option>
+                  <option value="spend30d">Highest 30d spend</option>
+                  <option value="msgs24h">Most 24h msgs</option>
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleExportSubscribersCsv}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-muted"
+              >
+                <Download className="size-3.5" strokeWidth={1.5} />
+                CSV
+              </button>
             </div>
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
+            <table className="w-full min-w-[720px] text-left text-xs">
               <thead className="border-b border-border bg-muted/30 text-muted-foreground">
                 <tr>
                   <th className="px-4 py-2.5 font-medium">User</th>
@@ -220,6 +298,10 @@ export function AdminSubscriptionsTabs({
             </table>
           </div>
         </section>
+      </TabsContent>
+
+      <TabsContent value="ledger" className="space-y-4">
+        <AdminGlobalLedgerTab transactions={overview.recentTransactions} />
       </TabsContent>
     </Tabs>
   );

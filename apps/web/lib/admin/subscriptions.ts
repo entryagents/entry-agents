@@ -43,6 +43,27 @@ export interface AdminSubscriptionRow {
   sandboxVcpus: number;
 }
 
+export interface AdminGlobalLedgerRow {
+  id: string;
+  userId: string;
+  username: string;
+  email: string | null;
+  type:
+    | "signup_trial"
+    | "subscription_grant"
+    | "topup"
+    | "usage_debit"
+    | "grant_expiry"
+    | "refund"
+    | "admin_adjustment";
+  amountCents: number;
+  balanceAfterCents: number;
+  description: string | null;
+  modelId: string | null;
+  billingReference: string | null;
+  createdAt: string;
+}
+
 export interface AdminSubscriptionOverview {
   estimatedMrrCents: number;
   paidCount: number;
@@ -54,6 +75,7 @@ export interface AdminSubscriptionOverview {
   plusProductId: string | null;
   builderProductId: string | null;
   subscribers: AdminSubscriptionRow[];
+  recentTransactions: AdminGlobalLedgerRow[];
 }
 
 function toValidIsoString(
@@ -72,86 +94,110 @@ export async function getAdminSubscriptionOverview(): Promise<AdminSubscriptionO
   const cutoff7dMs = now - 7 * 24 * 60 * 60 * 1000;
   const cutoff30d = new Date(now - 30 * 24 * 60 * 60 * 1000);
 
-  const [allUsers, dailyMsgRows, recentDebitRows, activeSessionRows] =
-    await Promise.all([
-      db
-        .select({
-          id: users.id,
-          username: users.username,
-          email: users.email,
-          isAdmin: users.isAdmin,
-          plan: users.plan,
-          creditBalanceCents: users.creditBalanceCents,
-          planGrantBalanceCents: users.planGrantBalanceCents,
-          billingCustomerCode: users.billingCustomerCode,
-          billingSubscriptionCode: users.billingSubscriptionCode,
-          billingCycleAnchor: users.billingCycleAnchor,
-        })
-        .from(users)
-        .orderBy(desc(users.createdAt))
-        .limit(300)
-        .catch((err) => {
-          console.error("[admin/subscriptions] Failed to query users:", err);
-          return [];
-        }),
-      db
-        .select({
-          userId: sessions.userId,
-          total: count(),
-        })
-        .from(chatMessages)
-        .innerJoin(chats, eq(chatMessages.chatId, chats.id))
-        .innerJoin(sessions, eq(chats.sessionId, sessions.id))
-        .where(
-          and(
-            eq(chatMessages.role, "user"),
-            gte(chatMessages.createdAt, cutoff24h),
-          ),
-        )
-        .groupBy(sessions.userId)
-        .catch((err) => {
-          console.error(
-            "[admin/subscriptions] Failed to query 24h messages:",
-            err,
-          );
-          return [];
-        }),
-      db
-        .select({
-          userId: creditTransactions.userId,
-          amountCents: creditTransactions.amountCents,
-          createdAt: creditTransactions.createdAt,
-        })
-        .from(creditTransactions)
-        .where(
-          and(
-            eq(creditTransactions.type, "usage_debit"),
-            gte(creditTransactions.createdAt, cutoff30d),
-          ),
-        )
-        .catch((err) => {
-          console.error(
-            "[admin/subscriptions] Failed to query 30d credit debits:",
-            err,
-          );
-          return [];
-        }),
-      db
-        .select({
-          userId: sessions.userId,
-          total: count(),
-        })
-        .from(sessions)
-        .where(eq(sessions.status, "running"))
-        .groupBy(sessions.userId)
-        .catch((err) => {
-          console.error(
-            "[admin/subscriptions] Failed to query active sessions:",
-            err,
-          );
-          return [];
-        }),
-    ]);
+  const [
+    allUsers,
+    dailyMsgRows,
+    recentDebitRows,
+    activeSessionRows,
+    recentLedgerRows,
+  ] = await Promise.all([
+    db
+      .select({
+        id: users.id,
+        username: users.username,
+        email: users.email,
+        isAdmin: users.isAdmin,
+        plan: users.plan,
+        creditBalanceCents: users.creditBalanceCents,
+        planGrantBalanceCents: users.planGrantBalanceCents,
+        billingCustomerCode: users.billingCustomerCode,
+        billingSubscriptionCode: users.billingSubscriptionCode,
+        billingCycleAnchor: users.billingCycleAnchor,
+      })
+      .from(users)
+      .orderBy(desc(users.createdAt))
+      .limit(300)
+      .catch((err) => {
+        console.error("[admin/subscriptions] Failed to query users:", err);
+        return [];
+      }),
+    db
+      .select({
+        userId: sessions.userId,
+        total: count(),
+      })
+      .from(chatMessages)
+      .innerJoin(chats, eq(chatMessages.chatId, chats.id))
+      .innerJoin(sessions, eq(chats.sessionId, sessions.id))
+      .where(
+        and(
+          eq(chatMessages.role, "user"),
+          gte(chatMessages.createdAt, cutoff24h),
+        ),
+      )
+      .groupBy(sessions.userId)
+      .catch((err) => {
+        console.error(
+          "[admin/subscriptions] Failed to query 24h messages:",
+          err,
+        );
+        return [];
+      }),
+    db
+      .select({
+        userId: creditTransactions.userId,
+        amountCents: creditTransactions.amountCents,
+        createdAt: creditTransactions.createdAt,
+      })
+      .from(creditTransactions)
+      .where(
+        and(
+          eq(creditTransactions.type, "usage_debit"),
+          gte(creditTransactions.createdAt, cutoff30d),
+        ),
+      )
+      .catch((err) => {
+        console.error(
+          "[admin/subscriptions] Failed to query 30d credit debits:",
+          err,
+        );
+        return [];
+      }),
+    db
+      .select({
+        userId: sessions.userId,
+        total: count(),
+      })
+      .from(sessions)
+      .where(eq(sessions.status, "running"))
+      .groupBy(sessions.userId)
+      .catch((err) => {
+        console.error(
+          "[admin/subscriptions] Failed to query active sessions:",
+          err,
+        );
+        return [];
+      }),
+    db
+      .select({
+        id: creditTransactions.id,
+        userId: creditTransactions.userId,
+        username: users.username,
+        email: users.email,
+        type: creditTransactions.type,
+        amountCents: creditTransactions.amountCents,
+        balanceAfterCents: creditTransactions.balanceAfterCents,
+        description: creditTransactions.description,
+        modelId: creditTransactions.modelId,
+        billingReference: creditTransactions.billingReference,
+        createdAt: creditTransactions.createdAt,
+      })
+      .from(creditTransactions)
+      .innerJoin(users, eq(creditTransactions.userId, users.id))
+      .orderBy(desc(creditTransactions.createdAt))
+      .limit(120)
+      .catch(() => []),
+  ]);
 
   const dailyMsgMap = new Map(
     dailyMsgRows.map((r) => [r.userId, Number(r.total) || 0]),
@@ -250,6 +296,22 @@ export async function getAdminSubscriptionOverview(): Promise<AdminSubscriptionO
     return b.spend30dCents - a.spend30dCents;
   });
 
+  const recentTransactions: AdminGlobalLedgerRow[] = recentLedgerRows.map(
+    (r) => ({
+      id: r.id,
+      userId: r.userId,
+      username: r.username,
+      email: r.email,
+      type: r.type,
+      amountCents: Number(r.amountCents) || 0,
+      balanceAfterCents: Number(r.balanceAfterCents) || 0,
+      description: r.description ?? null,
+      modelId: r.modelId ?? null,
+      billingReference: r.billingReference ?? null,
+      createdAt: toValidIsoString(r.createdAt) ?? new Date().toISOString(),
+    }),
+  );
+
   return {
     estimatedMrrCents,
     paidCount,
@@ -261,5 +323,6 @@ export async function getAdminSubscriptionOverview(): Promise<AdminSubscriptionO
     plusProductId: resolveProductIdForPlan(PLAN_CATALOG.plus),
     builderProductId: resolveProductIdForPlan(PLAN_CATALOG.entry),
     subscribers,
+    recentTransactions,
   };
 }
