@@ -139,10 +139,7 @@ interface RouteInfo {
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
 function formatNumber(n: number): string {
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return String(Math.round(n));
+  return Math.round(n).toLocaleString("en-US");
 }
 
 function formatLatency(ms: number): string {
