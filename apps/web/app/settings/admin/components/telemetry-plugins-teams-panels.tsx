@@ -98,44 +98,44 @@ export function PluginsAndTeamsPanel({
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <div className="rounded-lg border bg-muted/20 p-3">
               <div className="text-[11px] text-muted-foreground">Catalog</div>
-              <div className="text-lg font-medium tabular-nums">
-                {plugins.builtinCatalogCount}
-                <span className="ml-1 text-xs font-normal text-muted-foreground">
+              <div className="font-mono text-lg font-medium tabular-nums">
+                {formatFullTokens(plugins.builtinCatalogCount)}
+                <span className="ml-1 font-sans text-xs font-normal text-muted-foreground">
                   built-in
                 </span>
               </div>
               <div className="text-[11px] text-muted-foreground tabular-nums">
-                +{plugins.customPluginRows} custom rows
+                +{formatFullTokens(plugins.customPluginRows)} custom rows
               </div>
             </div>
             <div className="rounded-lg border bg-muted/20 p-3">
               <div className="text-[11px] text-muted-foreground">
                 User configs
               </div>
-              <div className="text-lg font-medium tabular-nums">
-                {plugins.enabledPluginRows}
+              <div className="font-mono text-lg font-medium tabular-nums">
+                {formatFullTokens(plugins.enabledPluginRows)}
                 <span className="ml-1 text-xs font-normal text-muted-foreground">
-                  / {plugins.totalUserPluginRows}
+                  / {formatFullTokens(plugins.totalUserPluginRows)}
                 </span>
               </div>
               <div className="text-[11px] text-muted-foreground tabular-nums">
-                {plugins.distinctUsers} users ·{" "}
-                {plugins.secretConfiguredPlugins} encrypted
+                {formatFullTokens(plugins.distinctUsers)} users ·{" "}
+                {formatFullTokens(plugins.secretConfiguredPlugins)} encrypted
               </div>
             </div>
             <div className="rounded-lg border bg-muted/20 p-3">
               <div className="text-[11px] text-muted-foreground">Hook runs</div>
-              <div className="text-lg font-medium tabular-nums">
-                {plugins.totalTriggersAllTime.toLocaleString()}
+              <div className="font-mono text-lg font-medium tabular-nums">
+                {formatFullTokens(plugins.totalTriggersAllTime)}
               </div>
               <div className="text-[11px] text-emerald-500 tabular-nums">
-                {plugins.triggeredInWindow} active in {window}
+                {formatFullTokens(plugins.triggeredInWindow)} active in {window}
               </div>
             </div>
             <div className="rounded-lg border bg-muted/20 p-3">
               <div className="text-[11px] text-muted-foreground">/Commands</div>
-              <div className="text-lg font-medium tabular-nums">
-                {plugins.totalSlashCommands}
+              <div className="font-mono text-lg font-medium tabular-nums">
+                {formatFullTokens(plugins.totalSlashCommands)}
               </div>
               <div className="text-[11px] text-muted-foreground">
                 composer &amp; palette
