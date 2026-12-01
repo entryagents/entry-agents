@@ -4,10 +4,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  CalendarDays,
+  CheckCircle2,
   Clock,
+  Cpu,
   DollarSign,
   Loader2,
+  Plug,
   RefreshCw,
+  Route,
+  ShieldAlert,
   TrendingUp,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -19,150 +25,27 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-
-// ─── Types ──────────────────────────────────────────────────────────────────
-
-interface HealthResponse {
-  ok: boolean;
-  status: string;
-  uptime: number;
-  routes: number;
-  routedModels: string[];
-  providers: string[];
-  circuitBreakers: Record<string, string>;
-  activeRequests: number;
-  activeStreams: number;
-  version?: string;
-  gitCommit?: string | null;
-}
-
-interface LatencyStats {
-  p50: number;
-  p95: number;
-  p99: number;
-  min: number;
-  max: number;
-  avg?: number;
-  count: number;
-}
-
-interface MetricsBucket {
-  requests: number;
-  requests2xx: number;
-  requests4xx: number;
-  requests5xx: number;
-  upstreamErrors: number;
-  fallbacks: number;
-  tokens: {
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-    reasoning?: number;
-    total: number;
-    cacheHitRate?: number;
-  };
-  estimatedSpend: number;
-  estimatedCacheSavingsUsd?: number;
-  latency: LatencyStats;
-  ttft: LatencyStats;
-  statusBreakdown: Record<string, number>;
-}
-
-interface CircuitBreakerDetail {
-  state: string;
-  failures: number;
-  openedAt: number;
-  identity?: string;
-}
-
-interface DailyMetricsRow {
-  day: string; // "YYYY-MM-DD" in Nigeria local time (12am WAT rollover)
-  scope: string; // global | provider | model
-  name: string;
-  requests: number;
-  requests2xx: number;
-  requests4xx: number;
-  requests5xx: number;
-  upstreamErrors: number;
-  fallbacks: number;
-  tokens: {
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-    reasoning?: number;
-  };
-  estimatedSpend: number;
-}
-
-interface MetricsResponse {
-  uptime: number;
-  activeRequests: number;
-  activeStreams: number;
-  global: MetricsBucket;
-  byProvider: Record<string, MetricsBucket>;
-  byModel: Record<string, MetricsBucket>;
-  circuitBreakers: Record<string, CircuitBreakerDetail>;
-  providers: string[];
-  modelCount: number;
-  providerCount: number;
-  daily?: DailyMetricsRow[] | null;
-  metricsBackend?: string;
-  definitions?: {
-    upstreamTimeoutMs?: string;
-    [key: string]: string | undefined;
-  };
-}
-
-interface ModelInfo {
-  id: string;
-  object?: string;
-  name?: string;
-  owned_by: string;
-  protocols: string[];
-}
-
-interface RouteInfo {
-  id: string;
-  protocol: string;
-  provider?: string;
-  upstreamBaseURL?: string;
-  upstreamModel?: string;
-  upstreamApiKeyEnv?: string;
-  priority: number;
-  enabled: boolean;
-  source?: string;
-}
-
-// ─── Helpers ────────────────────────────────────────────────────────────────
-
-function formatNumber(n: number): string {
-  return Math.round(n).toLocaleString("en-US");
-}
-
-function formatLatency(ms: number): string {
-  if (ms == null || Number.isNaN(ms)) return "—";
-  if (ms < 1) return `${(ms * 1000).toFixed(0)}μs`;
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  return `${(ms / 1000).toFixed(2)}s`;
-}
-
-function formatMoney(n: number): string {
-  if (n == null || Number.isNaN(n)) return "$0.00";
-  if (n < 0.01 && n > 0) return `$${n.toFixed(4)}`;
-  return `$${n.toFixed(2)}`;
-}
-
-function worstBreakerState(states: string[]): string {
-  if (states.includes("open")) return "open";
-  if (states.includes("half_open")) return "half_open";
-  if (states.includes("closed")) return "closed";
-  return "closed";
-}
-
-// ─── Component ──────────────────────────────────────────────────────────────
+import {
+  GatewayCacheHitChart,
+  GatewayDailyTrafficChart,
+  GatewayLatencyChart,
+  GatewayStatusChart,
+} from "./gateway-dashboard-charts";
+import type {
+  CacheModelRow,
+  HealthResponse,
+  MetricsResponse,
+  ModelInfo,
+  RouteInfo,
+} from "./gateway-dashboard-types";
+import {
+  formatLatency,
+  formatMoney,
+  formatNumber,
+  worstBreakerState,
+} from "./gateway-dashboard-types";
 
 export function GatewayDashboard() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -177,7 +60,7 @@ export function GatewayDashboard() {
     | "stale"
     | "error"
   >("connecting");
-  const [statusText, setStatusText] = useState("Connecting…");
+  const [statusText, setStatusText] = useState("Connecting");
   const [staleMessage, setStaleMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [lastGoodTime, setLastGoodTime] = useState<Date | null>(null);
@@ -251,24 +134,23 @@ export function GatewayDashboard() {
           setStatusText(
             consecutiveFailuresRef.current >= 3
               ? "Disconnected — retrying"
-              : "Reconnecting…",
+              : "Reconnecting",
           );
           setStaleMessage(
             `Connection issue — showing data from ${new Date(
               lastGoodUpdateRef.current,
-            ).toLocaleTimeString()}. Retrying…`,
+            ).toLocaleTimeString()}`,
           );
         } else {
           setStatus("error");
           setStatusText("Error");
           setErrorMessage(
-            "All gateway endpoints failed to respond. Check GATEWAY_BASE_URL and authentication credentials.",
+            "All gateway endpoints failed to respond. Check GATEWAY_BASE_URL and credentials.",
           );
         }
         return;
       }
 
-      // At least some endpoints succeeded
       if (healthData) setHealth(healthData);
       if (metricsData) setMetrics(metricsData);
       if (modelsData?.data) setModels(modelsData.data);
@@ -283,9 +165,9 @@ export function GatewayDashboard() {
 
       if (failedEndpoints.length > 0) {
         setStaleMessage(
-          `Partial update: [${failedEndpoints.join(", ")}] failed — other sections show live data from ${new Date(
+          `Partial update: ${failedEndpoints.join(", ")} failed — other panels show data from ${new Date(
             lastGoodUpdateRef.current,
-          ).toLocaleTimeString()}.`,
+          ).toLocaleTimeString()}`,
         );
       } else {
         setStaleMessage(null);
@@ -295,10 +177,8 @@ export function GatewayDashboard() {
       const msg = err instanceof Error ? err.message : "Network error";
       if (lastGoodUpdateRef.current > 0) {
         setStatus("reconnecting");
-        setStatusText("Reconnecting…");
-        setStaleMessage(
-          `Connection interrupted (${msg}). Showing last good data.`,
-        );
+        setStatusText("Reconnecting");
+        setStaleMessage(`Connection interrupted (${msg}) — showing last data`);
       } else {
         setStatus("error");
         setStatusText("Error");
@@ -313,7 +193,6 @@ export function GatewayDashboard() {
   useEffect(() => {
     void fetchData();
 
-    // Auto-refresh every 5 seconds
     intervalRef.current = setInterval(() => {
       void fetchData();
     }, 5000);
@@ -323,7 +202,6 @@ export function GatewayDashboard() {
     };
   }, [fetchData]);
 
-  // Staleness watch: if no successful snapshot for 15s, mark stale
   useEffect(() => {
     const checkStale = setInterval(() => {
       if (
@@ -348,11 +226,10 @@ export function GatewayDashboard() {
   const activeRequests = metrics?.activeRequests ?? health?.activeRequests ?? 0;
   const activeStreams = metrics?.activeStreams ?? 0;
   const latency = g?.latency;
+  const ttft = g?.ttft;
   const statusBreakdown = g?.statusBreakdown || {};
-
   const errorRate = requests > 0 ? (upstreamErrors / requests) * 100 : 0;
 
-  // Provider -> Models map for mapping circuit breaker states
   const providerModels = useMemo(() => {
     const map = new Map<string, Set<string>>();
     for (const r of routes) {
@@ -367,7 +244,6 @@ export function GatewayDashboard() {
     return map;
   }, [routes]);
 
-  // Unified circuit breaker states
   const cbStates = useMemo(() => {
     const states: Record<
       string,
@@ -386,8 +262,7 @@ export function GatewayDashboard() {
     return states;
   }, [metrics?.circuitBreakers, health?.circuitBreakers]);
 
-  // Cache hit rate rows
-  const cacheRows = useMemo(() => {
+  const cacheRows = useMemo<CacheModelRow[]>(() => {
     const byModelCache = metrics?.byModel || {};
     return Object.keys(byModelCache)
       .map((name) => {
@@ -406,7 +281,8 @@ export function GatewayDashboard() {
             : denom > 0
               ? (read / denom) * 100
               : 0;
-        return { name, input, cacheRead: read, denom, pct };
+        const shortName = name.length > 26 ? `${name.slice(0, 24)}…` : name;
+        return { name, shortName, input, cacheRead: read, denom, pct };
       })
       .filter((r) => r.denom > 0)
       .sort((a, b) => b.pct - a.pct || b.denom - a.denom);
@@ -423,7 +299,6 @@ export function GatewayDashboard() {
   const avgCachePct =
     totalCacheDenom > 0 ? (totalCacheRead / totalCacheDenom) * 100 : 0;
 
-  // Daily rows (Africa/Lagos / WAT timezone)
   const dailyRows = useMemo(() => {
     if (!Array.isArray(metrics?.daily)) return [];
     return metrics.daily
@@ -433,106 +308,88 @@ export function GatewayDashboard() {
       .toReversed();
   }, [metrics?.daily]);
 
-  const maxDailyRequests = useMemo(() => {
-    return Math.max(...dailyRows.map((r) => r.requests || 0), 1);
-  }, [dailyRows]);
-
-  // Stat cards definitions
   const statCards = [
     {
-      label: "Upstream Attempts",
+      label: "Upstream attempts",
       value: formatNumber(requests),
-      sublabel: `${activeRequests} in-flight now · ${activeStreams} streams`,
+      sublabel: `${formatNumber(activeRequests)} in-flight · ${formatNumber(activeStreams)} streams`,
       icon: Activity,
-      accent: false,
       isError: false,
     },
     {
-      label: "Avg Latency",
+      label: "Avg latency",
       value: latency ? formatLatency(latency.avg ?? latency.p50) : "—",
       sublabel: latency
         ? `p50 ${formatLatency(latency.p50)} · p95 ${formatLatency(latency.p95)}`
-        : "no records yet",
+        : "No records yet",
       icon: Clock,
-      accent: false,
       isError: false,
     },
     {
-      label: "Upstream Errors",
+      label: "Upstream errors",
       value: formatNumber(upstreamErrors),
       sublabel:
         requests > 0
           ? `${errorRate.toFixed(1)}% of attempts`
-          : "no attempts yet",
+          : "No attempts yet",
       icon: AlertTriangle,
-      accent: upstreamErrors > 0,
       isError: upstreamErrors > 0,
     },
     {
-      label: "Total Tokens",
+      label: "Total tokens",
       value: formatNumber(tokensTotal),
-      sublabel: `${formatNumber(cacheRead)} cache-read · ${formatNumber(cacheWrite)} cache-write`,
+      sublabel: `${formatNumber(cacheRead)} read · ${formatNumber(cacheWrite)} write`,
       icon: TrendingUp,
-      accent: false,
       isError: false,
     },
     {
-      label: "Est. Spend",
+      label: "Est. spend",
       value: formatMoney(estimatedSpend),
-      sublabel: "estimated · all-time",
+      sublabel: "Estimated · all-time",
       icon: DollarSign,
-      accent: true,
       isError: false,
     },
   ];
 
+  const providerNames = Object.keys(metrics?.byProvider || {});
+  const breakerEntries = Object.entries(cbStates);
+
   return (
     <div className="space-y-6">
-      <style>{`
-        @keyframes cacheSheen {
-          0% { background-position: 200% 0; }
-          100% { background-position: -200% 0; }
-        }
-        .animate-cache-sheen {
-          background-size: 200% 100%;
-          animation: cacheSheen 2.6s ease-in-out infinite;
-        }
-      `}</style>
-
-      {/* ─── Header ─── */}
+      {/* Header */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="text-2xl font-semibold tracking-tight">
-            Gateway Admin
+          <h2 className="text-lg font-medium tracking-tight text-foreground">
+            Gateway telemetry
           </h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Real-time monitoring — per-provider and aggregate metrics
+          <p className="mt-1 text-xs text-muted-foreground">
+            Per-provider traffic, circuit breakers, latency percentiles, and
+            model routing
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
-          {isRefreshing && (
-            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Loader2 className="size-3.5 animate-spin text-[#ff8a3d]" />
-              <span>Updating…</span>
-            </div>
-          )}
-
-          {lastGoodTime && !isRefreshing && (
-            <span className="font-mono text-xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2">
+          {isRefreshing ? (
+            <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Loader2 className="size-3.5 animate-spin" strokeWidth={1.5} />
+              Updating
+            </span>
+          ) : lastGoodTime ? (
+            <span className="font-mono text-xs tabular-nums text-muted-foreground">
               Updated {lastGoodTime.toLocaleTimeString()}
             </span>
-          )}
+          ) : null}
 
-          <div className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium">
+          <div className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground">
             <span
               className={cn(
                 "size-2 rounded-full",
-                status === "connected" && "animate-pulse bg-emerald-400",
+                status === "connected" && "bg-emerald-500",
                 (status === "reconnecting" || status === "stale") &&
-                  "bg-amber-400",
-                status === "error" && "bg-red-400",
-                status === "disconnected" && "bg-muted-foreground",
+                  "bg-amber-500",
+                status === "error" && "bg-destructive",
+                (status === "disconnected" || status === "connecting") &&
+                  "bg-muted-foreground",
               )}
             />
             <span>{statusText}</span>
@@ -543,43 +400,40 @@ export function GatewayDashboard() {
             size="sm"
             onClick={() => void fetchData()}
             disabled={isRefreshing}
-            className="gap-1.5 border-border text-xs hover:border-[#ff8a3d]/50 hover:text-[#ff8a3d]"
+            className="h-8 gap-1.5 text-xs"
           >
             <RefreshCw
-              className={cn(
-                "size-3.5",
-                isRefreshing && "animate-spin text-[#ff8a3d]",
-              )}
+              className={cn("size-3.5", isRefreshing && "animate-spin")}
+              strokeWidth={1.5}
             />
             Refresh
           </Button>
         </div>
       </div>
 
-      {/* ─── Banners ─── */}
+      {/* Banners */}
       {staleMessage && (
-        <div className="flex items-center gap-2 rounded-lg border border-amber-500/20 bg-amber-500/5 px-4 py-2.5 text-xs text-amber-400">
-          <span>⏳</span>
+        <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-xs text-amber-700 dark:text-amber-400">
+          <Clock className="size-4 shrink-0" strokeWidth={1.5} />
           <span>{staleMessage}</span>
         </div>
       )}
 
       {errorMessage && (
-        <div className="flex items-center gap-2 rounded-lg border border-red-500/20 bg-red-500/5 px-4 py-3 text-xs text-red-400">
-          <AlertTriangle className="size-4 shrink-0" />
+        <div className="flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-xs text-destructive">
+          <AlertTriangle className="size-4 shrink-0" strokeWidth={1.5} />
           <span>{errorMessage}</span>
         </div>
       )}
 
-      {/* ─── Stat Grid ─── */}
+      {/* KPI Strip */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         {statCards.map((c) => (
           <div
             key={c.label}
             className={cn(
-              "relative overflow-hidden rounded-xl border bg-card p-5 transition-all",
-              c.accent && "border-[#ff8a3d]/30",
-              c.isError && "border-red-500/30",
+              "rounded-xl border border-border bg-card p-4",
+              c.isError && "border-destructive/40",
             )}
           >
             <div className="flex items-start justify-between gap-3">
@@ -589,725 +443,545 @@ export function GatewayDashboard() {
                 </p>
                 <p
                   className={cn(
-                    "mt-2 text-2xl font-semibold tracking-tight",
-                    c.accent && "text-[#ff8a3d]",
-                    c.isError && "text-red-400",
+                    "mt-2 font-mono text-xl font-medium tracking-tight tabular-nums text-foreground",
+                    c.isError && "text-destructive",
                   )}
                 >
                   {c.value}
                 </p>
-                <p className="mt-1 truncate text-xs text-muted-foreground">
+                <p className="mt-1 truncate font-mono text-xs tabular-nums text-muted-foreground">
                   {c.sublabel}
                 </p>
               </div>
-
-              <div
+              <c.icon
                 className={cn(
-                  "flex size-9 shrink-0 items-center justify-center rounded-lg border",
-                  c.accent
-                    ? "border-[#ff8a3d]/20 bg-[#ff8a3d]/10 text-[#ff8a3d]"
-                    : c.isError
-                      ? "border-red-500/20 bg-red-500/10 text-red-400"
-                      : "border-border bg-muted/30 text-muted-foreground",
+                  "size-4 shrink-0 text-muted-foreground",
+                  c.isError && "text-destructive",
                 )}
-              >
-                <c.icon className="size-4" />
-              </div>
+                strokeWidth={1.5}
+              />
             </div>
           </div>
         ))}
       </div>
 
-      {/* ─── Two Column: Latency Distribution & Request Status ─── */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {/* Latency Distribution */}
-        <div className="flex flex-col rounded-xl border bg-card">
-          <div className="flex items-center gap-2 border-b border-border px-5 py-4">
-            <h3 className="flex items-center gap-2 text-sm font-semibold">
-              <span className="text-[#ff8a3d]">⏱</span>
-              Latency Distribution
-            </h3>
+      {/* Organized Tabbed Sections */}
+      <Tabs defaultValue="traffic" className="space-y-4">
+        <TabsList className="h-auto w-full flex-wrap justify-start gap-1 rounded-lg border border-border/80 bg-muted/25 p-1">
+          <TabsTrigger value="traffic" className="text-xs">
+            Traffic &amp; history
+          </TabsTrigger>
+          <TabsTrigger value="providers" className="text-xs">
+            Providers &amp; breakers ({formatNumber(providerNames.length)})
+          </TabsTrigger>
+          <TabsTrigger value="cache" className="text-xs">
+            Cache &amp; latency
+          </TabsTrigger>
+          <TabsTrigger value="routes" className="text-xs">
+            Routes &amp; models ({formatNumber(routes.length)})
+          </TabsTrigger>
+        </TabsList>
+
+        {/* Tab 1: Traffic & History */}
+        <TabsContent value="traffic" className="space-y-4">
+          <GatewayDailyTrafficChart dailyRows={dailyRows} />
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <GatewayLatencyChart latency={latency} ttft={ttft} />
+            <GatewayStatusChart statusBreakdown={statusBreakdown} />
           </div>
 
-          <div className="flex-1 space-y-3 p-5">
-            {!latency || latency.count === 0 ? (
-              <div className="flex h-32 items-center justify-center text-xs text-muted-foreground">
-                No latency records yet
-              </div>
-            ) : (
-              <>
-                {[
-                  { label: "avg", val: latency.avg ?? latency.p50 },
-                  { label: "p50", val: latency.p50 },
-                  { label: "p95", val: latency.p95 },
-                  { label: "p99", val: latency.p99 },
-                ].map((row) => {
-                  const maxLat = Math.max(
-                    latency.p50,
-                    latency.p95,
-                    latency.p99,
-                    latency.avg || 0,
-                    1,
-                  );
-                  const pct = Math.min((row.val / maxLat) * 100, 100);
-                  return (
-                    <div key={row.label} className="flex items-center gap-3">
-                      <span className="w-10 shrink-0 font-mono text-xs text-muted-foreground">
-                        {row.label}
-                      </span>
-                      <div className="h-2 flex-1 overflow-hidden rounded-full bg-muted">
-                        <div
-                          className="h-full rounded-full bg-[#ff8a3d] transition-all duration-500"
-                          style={{ width: `${Math.max(pct, 2)}%` }}
-                        />
-                      </div>
-                      <span className="w-16 shrink-0 text-right font-mono text-xs font-medium text-foreground">
-                        {formatLatency(row.val)}
-                      </span>
-                    </div>
-                  );
-                })}
-
-                <div className="mt-4 flex items-center gap-4 border-t border-border pt-3 text-xs text-muted-foreground">
-                  <span>min: {formatLatency(latency.min || 0)}</span>
-                  <span>max: {formatLatency(latency.max || 0)}</span>
-                  <span>count: {formatNumber(latency.count || 0)}</span>
+          {Array.isArray(metrics?.daily) && (
+            <div className="overflow-hidden rounded-xl border border-border bg-card">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <CalendarDays
+                    className="size-4 text-muted-foreground"
+                    strokeWidth={1.5}
+                  />
+                  <h3 className="text-sm font-medium text-foreground">
+                    Daily history table (WAT)
+                  </h3>
                 </div>
-              </>
-            )}
-          </div>
-
-          <div className="border-t border-border px-5 py-3 text-[11.5px] leading-relaxed text-muted-foreground">
-            Percentiles (nearest-rank) and mean over the most recent 500
-            recorded upstream attempts, all-time. TTFT = time to first streamed
-            byte. A p95/p99 clustered at the upstream timeout ceiling means that
-            share of attempts is hitting the hard timeout, not that every
-            request is slow.
-          </div>
-        </div>
-
-        {/* Request Status */}
-        <div className="flex flex-col rounded-xl border bg-card">
-          <div className="flex items-center gap-2 border-b border-border px-5 py-4">
-            <h3 className="flex items-center gap-2 text-sm font-semibold">
-              <span className="text-[#ff8a3d]">📡</span>
-              Request Status
-            </h3>
-          </div>
-
-          <div className="flex-1 space-y-2 p-5">
-            {Object.keys(statusBreakdown).length === 0 ? (
-              <div className="flex h-32 items-center justify-center text-xs text-muted-foreground">
-                No status breakdown yet
+                <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                  {formatNumber(dailyRows.length)} day
+                  {dailyRows.length === 1 ? "" : "s"}
+                </span>
               </div>
-            ) : (
-              (() => {
-                const entries = Object.entries(statusBreakdown)
-                  .map(([code, count]) => ({ code: Number(code), count }))
-                  .sort((a, b) => b.count - a.count);
-                const total = entries.reduce((s, e) => s + e.count, 0) || 1;
 
-                return entries.map((entry) => {
-                  const pct = (entry.count / total) * 100;
-                  const is2xx = entry.code >= 200 && entry.code < 300;
-                  const is4xx = entry.code >= 400 && entry.code < 500;
-                  const is5xx = entry.code >= 500;
-
-                  return (
-                    <div key={entry.code} className="flex items-center gap-3">
-                      <span className="w-12 shrink-0 font-mono text-xs text-muted-foreground">
-                        POST
-                      </span>
-                      <span
-                        className={cn(
-                          "w-10 shrink-0 font-mono text-xs font-semibold",
-                          is2xx && "text-emerald-400",
-                          is4xx && "text-amber-400",
-                          is5xx && "text-red-400",
-                          !is2xx && !is4xx && !is5xx && "text-muted-foreground",
-                        )}
-                      >
-                        {entry.code === 0 ? "0 (fail)" : entry.code}
-                      </span>
-                      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
-                        <div
-                          className={cn(
-                            "h-full rounded-full transition-all duration-500",
-                            is2xx && "bg-emerald-500/80",
-                            is4xx && "bg-amber-500/80",
-                            is5xx && "bg-red-500/80",
-                            !is2xx &&
-                              !is4xx &&
-                              !is5xx &&
-                              "bg-muted-foreground/60",
-                          )}
-                          style={{ width: `${Math.max(pct, 2)}%` }}
-                        />
-                      </div>
-                      <span className="w-12 shrink-0 text-right font-mono text-xs font-medium text-foreground">
-                        {entry.count}
-                      </span>
-                      <span className="w-12 shrink-0 text-right font-mono text-[11px] text-muted-foreground">
-                        {pct.toFixed(0)}%
-                      </span>
-                    </div>
-                  );
-                });
-              })()
-            )}
-          </div>
-
-          <div className="border-t border-border px-5 py-3 text-[11.5px] leading-relaxed text-muted-foreground">
-            Counts upstream attempts (a request retried on a fallback route
-            counts once per attempt). Status 0 = the attempt produced no
-            upstream response: client disconnect, timeout, circuit-open
-            rejection, or gateway config error. All proxied traffic is POST.
-          </div>
-        </div>
-      </div>
-
-      {/* ─── Per-Provider Breakdown Table ─── */}
-      <div className="overflow-hidden rounded-xl border bg-card">
-        <div className="flex items-center justify-between border-b border-border px-5 py-4">
-          <h3 className="flex items-center gap-2 text-sm font-semibold">
-            <span className="text-[#ff8a3d]">🔌</span>
-            Per-Provider Breakdown
-          </h3>
-          <span className="rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground">
-            {metrics?.providers?.length ||
-              Object.keys(metrics?.byProvider || {}).length}{" "}
-            providers
-          </span>
-        </div>
-
-        <div className="overflow-x-auto">
-          {Object.keys(metrics?.byProvider || {}).length === 0 ? (
-            <div className="p-5 text-center text-xs text-muted-foreground">
-              No provider data yet
-            </div>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow className="border-border hover:bg-transparent">
-                  <TableHead className="text-xs font-medium text-muted-foreground">
-                    Provider
-                  </TableHead>
-                  <TableHead className="text-right text-xs font-medium text-muted-foreground">
-                    Attempts
-                  </TableHead>
-                  <TableHead className="text-right text-xs font-medium text-muted-foreground">
-                    2xx
-                  </TableHead>
-                  <TableHead className="text-right text-xs font-medium text-muted-foreground">
-                    4xx
-                  </TableHead>
-                  <TableHead className="text-right text-xs font-medium text-muted-foreground">
-                    5xx
-                  </TableHead>
-                  <TableHead className="text-right text-xs font-medium text-muted-foreground">
-                    Tokens In
-                  </TableHead>
-                  <TableHead className="text-right text-xs font-medium text-muted-foreground">
-                    Tokens Out
-                  </TableHead>
-                  <TableHead className="text-right text-xs font-medium text-muted-foreground">
-                    Spend
-                  </TableHead>
-                  <TableHead className="text-right text-xs font-medium text-muted-foreground">
-                    p50
-                  </TableHead>
-                  <TableHead className="text-right text-xs font-medium text-muted-foreground">
-                    Upstream Err
-                  </TableHead>
-                  <TableHead className="text-xs font-medium text-muted-foreground">
-                    Breaker / Health
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {Object.keys(metrics?.byProvider || {}).map((name) => {
-                  const p = metrics!.byProvider[name];
-                  const provModels =
-                    providerModels.get(name) || new Set<string>();
-
-                  const matchingKeys = Object.keys(cbStates).filter(
-                    (k) =>
-                      (k.startsWith("model:") &&
-                        provModels.has(k.slice("model:".length))) ||
-                      k.startsWith(`${name}:`),
-                  );
-
-                  const worst = worstBreakerState(
-                    matchingKeys.map((k) => cbStates[k]?.state || "closed"),
-                  );
-                  const isStaleOpen =
-                    worst === "open" &&
-                    matchingKeys.some((k) => {
-                      const openedAt = cbStates[k]?.openedAt || 0;
-                      return openedAt > 0 && Date.now() - openedAt > 30000;
-                    });
-
-                  const attempts = p.requests || 0;
-                  const errors = p.upstreamErrors || 0;
-                  const errPct = attempts > 0 ? (errors / attempts) * 100 : 0;
-
-                  return (
-                    <TableRow
-                      key={name}
-                      className="border-border hover:bg-muted/40"
-                    >
-                      <TableCell className="text-xs font-medium text-foreground">
-                        {name}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs">
-                        {formatNumber(attempts)}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs text-emerald-400">
-                        {formatNumber(p.requests2xx || 0)}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs text-amber-400">
-                        {formatNumber(p.requests4xx || 0)}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs text-red-400">
-                        {formatNumber(p.requests5xx || 0)}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs">
-                        {formatNumber(p.tokens?.input || 0)}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs">
-                        {formatNumber(p.tokens?.output || 0)}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs text-[#ff8a3d]">
-                        {formatMoney(p.estimatedSpend || 0)}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs">
-                        {p.latency?.count ? formatLatency(p.latency.p50) : "—"}
-                      </TableCell>
-                      <TableCell
-                        className={cn(
-                          "text-right font-mono text-xs",
-                          errPct >= 5 && "font-semibold text-red-400",
-                        )}
-                      >
-                        {formatNumber(errors)}
-                        {attempts > 0 && (
-                          <span className="ml-1 text-[11px] font-normal text-muted-foreground">
-                            ({errPct.toFixed(1)}%)
-                          </span>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-xs">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={cn(
-                              "size-2 rounded-full",
-                              worst === "open" && "bg-red-400",
-                              worst === "half_open" && "bg-amber-400",
-                              worst === "closed" && "bg-emerald-400",
-                            )}
-                          />
-                          <span
-                            className={cn(
-                              "font-mono text-xs capitalize",
-                              worst === "open" && "text-red-400",
-                              worst === "half_open" && "text-amber-400",
-                              worst === "closed" && "text-emerald-400",
-                            )}
-                          >
-                            {worst}
-                          </span>
-                          {isStaleOpen && (
-                            <span className="text-[11px] text-muted-foreground">
-                              (cooldown elapsed)
-                            </span>
-                          )}
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          )}
-        </div>
-      </div>
-
-      {/* ─── Daily History (Nigeria Time / WAT) ─── */}
-      {Array.isArray(metrics?.daily) && (
-        <div className="overflow-hidden rounded-xl border bg-card">
-          <div className="flex items-center justify-between border-b border-border px-5 py-4">
-            <h3 className="flex items-center gap-2 text-sm font-semibold">
-              <span className="text-[#ff8a3d]">📅</span>
-              Daily History (Nigeria time)
-            </h3>
-            <span className="rounded-md border border-border px-2 py-0.5 text-xs text-muted-foreground">
-              {dailyRows.length} day{dailyRows.length !== 1 ? "s" : ""} ·
-              unbounded retention
-            </span>
-          </div>
-
-          <div className="overflow-x-auto">
-            {dailyRows.length === 0 ? (
-              <div className="p-5 text-center text-xs text-muted-foreground">
-                No history recorded yet — days appear here as requests flow.
-                Retention is unbounded.
-              </div>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow className="border-border hover:bg-transparent">
-                    <TableHead className="text-xs font-medium text-muted-foreground">
-                      Day (WAT)
-                    </TableHead>
-                    <TableHead className="text-right text-xs font-medium text-muted-foreground">
-                      Requests
-                    </TableHead>
-                    <TableHead className="text-right text-xs font-medium text-muted-foreground">
-                      2xx
-                    </TableHead>
-                    <TableHead className="text-right text-xs font-medium text-muted-foreground">
-                      4xx
-                    </TableHead>
-                    <TableHead className="text-right text-xs font-medium text-muted-foreground">
-                      5xx
-                    </TableHead>
-                    <TableHead className="text-right text-xs font-medium text-muted-foreground">
-                      Errors
-                    </TableHead>
-                    <TableHead className="text-right text-xs font-medium text-muted-foreground">
-                      Spend
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {dailyRows.map((r) => {
-                    const reqWidth = Math.max(
-                      (r.requests / maxDailyRequests) * 44,
-                      r.requests > 0 ? 3 : 0,
-                    );
-                    return (
-                      <TableRow
-                        key={r.day}
-                        className="border-border hover:bg-muted/40"
-                      >
-                        <TableCell className="font-mono text-xs text-foreground">
-                          {r.day}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs">
-                          <span className="inline-flex items-center justify-end gap-2">
-                            <span
-                              className="inline-block h-1.5 rounded-sm bg-[#ff8a3d]/70"
-                              style={{ width: `${reqWidth}px` }}
-                            />
-                            {formatNumber(r.requests || 0)}
-                          </span>
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs text-emerald-400">
-                          {formatNumber(r.requests2xx || 0)}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs text-amber-400">
-                          {formatNumber(r.requests4xx || 0)}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs text-red-400">
-                          {formatNumber(r.requests5xx || 0)}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs">
-                          {formatNumber(r.upstreamErrors || 0)}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs text-[#ff8a3d]">
-                          {formatMoney(r.estimatedSpend || 0)}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ─── Cache Hit Rate by Model ─── */}
-      <div className="overflow-hidden rounded-xl border bg-card">
-        <div className="flex items-center justify-between border-b border-border px-5 py-4">
-          <h3 className="flex items-center gap-2 text-sm font-semibold">
-            <span className="text-[#ff8a3d]">💎</span>
-            Cache Hit Rate by Model
-          </h3>
-          <span className="rounded-md border border-border px-2 py-0.5 font-mono text-xs text-muted-foreground">
-            {avgCachePct.toFixed(1)}% avg
-          </span>
-        </div>
-
-        <div className="space-y-3.5 p-5">
-          {cacheRows.length === 0 ? (
-            <div className="py-4 text-center text-xs text-muted-foreground">
-              No request traffic with cache data yet
-            </div>
-          ) : (
-            <>
-              {cacheRows.map((r) => {
-                const gradient =
-                  r.pct >= 60
-                    ? "linear-gradient(90deg, #ff8a3d, #10b981)"
-                    : r.pct > 0
-                      ? "linear-gradient(90deg, #9ca3af, #ff8a3d)"
-                      : "var(--muted)";
-
-                const colorClass =
-                  r.pct >= 60
-                    ? "text-emerald-400"
-                    : r.pct >= 25
-                      ? "text-[#ff8a3d]"
-                      : r.pct > 0
-                        ? "text-amber-400"
-                        : "text-muted-foreground";
-
-                return (
-                  <div key={r.name} className="flex items-center gap-3.5">
-                    <span
-                      className="w-44 shrink-0 truncate font-mono text-xs font-medium text-foreground"
-                      title={r.name}
-                    >
-                      {r.name}
-                    </span>
-                    <div className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-muted">
-                      <div
-                        className="animate-cache-sheen relative h-full rounded-full transition-all duration-500 after:absolute after:inset-0 after:bg-[linear-gradient(90deg,transparent,rgba(255,255,255,0.22),transparent)]"
-                        style={{
-                          width: `${Math.max(r.pct, r.pct > 0 ? 2 : 0)}%`,
-                          background: gradient,
-                        }}
-                      />
-                    </div>
-                    <span
-                      className={cn(
-                        "w-36 shrink-0 text-right font-mono text-xs font-semibold",
-                        colorClass,
-                      )}
-                    >
-                      {r.pct.toFixed(1)}%
-                      <span className="ml-1 text-[11px] font-normal text-muted-foreground">
-                        {formatNumber(r.cacheRead)}/{formatNumber(r.denom)}
-                      </span>
-                    </span>
+              <div className="overflow-x-auto">
+                {dailyRows.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-muted-foreground">
+                    No history recorded yet
                   </div>
-                );
-              })}
-
-              <div className="mt-4 flex items-center justify-between border-t border-border pt-3 text-xs text-muted-foreground">
-                <span>
-                  {cacheRows.length} model{cacheRows.length !== 1 ? "s" : ""}{" "}
-                  with traffic
-                </span>
-                <span>
-                  {formatNumber(totalCacheRead)} /{" "}
-                  {formatNumber(totalCacheDenom)} prompt tokens served from
-                  cache
-                </span>
+                ) : (
+                  <Table>
+                    <TableHeader>
+                      <TableRow className="border-border hover:bg-transparent">
+                        <TableHead className="text-xs font-medium text-muted-foreground">
+                          Day (WAT)
+                        </TableHead>
+                        <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                          Requests
+                        </TableHead>
+                        <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                          2xx
+                        </TableHead>
+                        <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                          4xx
+                        </TableHead>
+                        <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                          5xx
+                        </TableHead>
+                        <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                          Errors
+                        </TableHead>
+                        <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                          Spend
+                        </TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {dailyRows.map((r) => (
+                        <TableRow
+                          key={r.day}
+                          className="border-border hover:bg-muted/30"
+                        >
+                          <TableCell className="font-mono text-xs tabular-nums text-foreground">
+                            {r.day}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums text-foreground">
+                            {formatNumber(r.requests || 0)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums text-emerald-600 dark:text-emerald-400">
+                            {formatNumber(r.requests2xx || 0)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums text-amber-600 dark:text-amber-400">
+                            {formatNumber(r.requests4xx || 0)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums text-destructive">
+                            {formatNumber(r.requests5xx || 0)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
+                            {formatNumber(r.upstreamErrors || 0)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs font-medium tabular-nums text-foreground">
+                            {formatMoney(r.estimatedSpend || 0)}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                )}
               </div>
-            </>
+            </div>
           )}
-        </div>
-      </div>
+        </TabsContent>
 
-      {/* ─── Circuit Breakers ─── */}
-      <div className="overflow-hidden rounded-xl border bg-card">
-        <div className="flex items-center justify-between border-b border-border px-5 py-4">
-          <h3 className="flex items-center gap-2 text-sm font-semibold">
-            <span className="text-[#ff8a3d]">⚡</span>
-            Circuit Breakers
-          </h3>
-          <span className="rounded-md border border-border px-2 py-0.5 font-mono text-xs text-muted-foreground">
-            {Object.keys(cbStates).length} breakers
-          </span>
-        </div>
-
-        <div className="p-5">
-          {Object.keys(cbStates).length === 0 ? (
-            <div className="flex items-center gap-2 text-xs text-emerald-400">
-              <span>✓</span>
-              <span>
-                No circuit breakers recorded (all circuits closed / healthy)
+        {/* Tab 2: Providers & Breakers */}
+        <TabsContent value="providers" className="space-y-4">
+          <div className="overflow-hidden rounded-xl border border-border bg-card">
+            <div className="flex items-center justify-between border-b border-border px-4 py-3">
+              <div className="flex items-center gap-2">
+                <Plug
+                  className="size-4 text-muted-foreground"
+                  strokeWidth={1.5}
+                />
+                <h3 className="text-sm font-medium text-foreground">
+                  Per-provider breakdown
+                </h3>
+              </div>
+              <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                {formatNumber(
+                  metrics?.providers?.length || providerNames.length,
+                )}{" "}
+                providers
               </span>
             </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-              {Object.entries(cbStates).map(([key, cb]) => {
-                const state = cb?.state || "closed";
-                const staleOpen =
-                  state === "open" &&
-                  cb?.openedAt &&
-                  Date.now() - cb.openedAt > 30000;
-                const legacy = cb?.identity === "legacy" ? " · legacy key" : "";
 
-                return (
-                  <div
-                    key={key}
-                    className="flex items-center justify-between rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs"
-                    title={
-                      staleOpen
-                        ? "Cooldown elapsed — the breaker probes again on the next request."
-                        : `Failures: ${cb?.failures ?? 0}`
-                    }
-                  >
-                    <span className="mr-2 truncate font-mono text-muted-foreground">
-                      {key}
-                      {legacy}
-                    </span>
-                    <span
-                      className={cn(
-                        "shrink-0 font-mono font-medium",
-                        state === "closed" && "text-emerald-400",
-                        state === "half_open" && "text-amber-400",
-                        state === "open" && "text-red-400",
-                      )}
-                    >
-                      {state}
-                      {staleOpen && " *"}
-                    </span>
-                  </div>
-                );
-              })}
+            <div className="overflow-x-auto">
+              {providerNames.length === 0 ? (
+                <div className="p-6 text-center text-xs text-muted-foreground">
+                  No provider data yet
+                </div>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow className="border-border hover:bg-transparent">
+                      <TableHead className="text-xs font-medium text-muted-foreground">
+                        Provider
+                      </TableHead>
+                      <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                        Attempts
+                      </TableHead>
+                      <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                        2xx
+                      </TableHead>
+                      <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                        4xx
+                      </TableHead>
+                      <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                        5xx
+                      </TableHead>
+                      <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                        Tokens in
+                      </TableHead>
+                      <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                        Tokens out
+                      </TableHead>
+                      <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                        Spend
+                      </TableHead>
+                      <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                        p50
+                      </TableHead>
+                      <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                        Upstream err
+                      </TableHead>
+                      <TableHead className="text-xs font-medium text-muted-foreground">
+                        Breaker
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {providerNames.map((name) => {
+                      const p = metrics?.byProvider[name];
+                      if (!p) return null;
+                      const provModels =
+                        providerModels.get(name) || new Set<string>();
+
+                      const matchingKeys = Object.keys(cbStates).filter(
+                        (k) =>
+                          (k.startsWith("model:") &&
+                            provModels.has(k.slice("model:".length))) ||
+                          k.startsWith(`${name}:`),
+                      );
+
+                      const worst = worstBreakerState(
+                        matchingKeys.map((k) => cbStates[k]?.state || "closed"),
+                      );
+                      const isStaleOpen =
+                        worst === "open" &&
+                        matchingKeys.some((k) => {
+                          const openedAt = cbStates[k]?.openedAt || 0;
+                          return openedAt > 0 && Date.now() - openedAt > 30000;
+                        });
+
+                      const attempts = p.requests || 0;
+                      const errors = p.upstreamErrors || 0;
+                      const errPct =
+                        attempts > 0 ? (errors / attempts) * 100 : 0;
+
+                      return (
+                        <TableRow
+                          key={name}
+                          className="border-border hover:bg-muted/30"
+                        >
+                          <TableCell className="text-xs font-medium text-foreground">
+                            {name}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums">
+                            {formatNumber(attempts)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums text-emerald-600 dark:text-emerald-400">
+                            {formatNumber(p.requests2xx || 0)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums text-amber-600 dark:text-amber-400">
+                            {formatNumber(p.requests4xx || 0)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums text-destructive">
+                            {formatNumber(p.requests5xx || 0)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums">
+                            {formatNumber(p.tokens?.input || 0)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums">
+                            {formatNumber(p.tokens?.output || 0)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs font-medium tabular-nums text-foreground">
+                            {formatMoney(p.estimatedSpend || 0)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs tabular-nums">
+                            {p.latency?.count
+                              ? formatLatency(p.latency.p50)
+                              : "—"}
+                          </TableCell>
+                          <TableCell
+                            className={cn(
+                              "text-right font-mono text-xs tabular-nums",
+                              errPct >= 5 && "font-medium text-destructive",
+                            )}
+                          >
+                            {formatNumber(errors)}
+                            {attempts > 0 && (
+                              <span className="ml-1 text-muted-foreground">
+                                ({errPct.toFixed(1)}%)
+                              </span>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-xs">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={cn(
+                                  "size-2 rounded-full",
+                                  worst === "open" && "bg-destructive",
+                                  worst === "half_open" && "bg-amber-500",
+                                  worst === "closed" && "bg-emerald-500",
+                                )}
+                              />
+                              <span
+                                className={cn(
+                                  "font-mono text-xs capitalize",
+                                  worst === "open" && "text-destructive",
+                                  worst === "half_open" &&
+                                    "text-amber-600 dark:text-amber-400",
+                                  worst === "closed" &&
+                                    "text-emerald-600 dark:text-emerald-400",
+                                )}
+                              >
+                                {worst}
+                              </span>
+                              {isStaleOpen && (
+                                <span className="text-muted-foreground">
+                                  (cooldown elapsed)
+                                </span>
+                              )}
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              )}
             </div>
-          )}
-        </div>
+          </div>
 
-        <div className="border-t border-border px-5 py-3 text-[11.5px] leading-relaxed text-muted-foreground">
-          * cooldown elapsed — the breaker probes again on the next request.
-          Rows for models no longer configured persist until they next see
-          traffic; they cannot trip or recover while unused.
-        </div>
-      </div>
-
-      {/* ─── Model Routes ─── */}
-      <div className="overflow-hidden rounded-xl border bg-card">
-        <div className="flex items-center justify-between border-b border-border px-5 py-4">
-          <h3 className="flex items-center gap-2 text-sm font-semibold">
-            <span className="text-[#ff8a3d]">🛤</span>
-            Model Routes
-          </h3>
-          <span className="rounded-md border border-border px-2 py-0.5 font-mono text-xs text-muted-foreground">
-            {routes.length} route{routes.length !== 1 ? "s" : ""}
-          </span>
-        </div>
-
-        <div className="overflow-x-auto">
-          {routes.length === 0 ? (
-            <div className="p-5 text-center text-xs text-muted-foreground">
-              No routes configured
+          <div className="overflow-hidden rounded-xl border border-border bg-card">
+            <div className="flex items-center justify-between border-b border-border px-4 py-3">
+              <div className="flex items-center gap-2">
+                <ShieldAlert
+                  className="size-4 text-muted-foreground"
+                  strokeWidth={1.5}
+                />
+                <h3 className="text-sm font-medium text-foreground">
+                  Circuit breakers
+                </h3>
+              </div>
+              <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                {formatNumber(breakerEntries.length)} breakers
+              </span>
             </div>
-          ) : (
-            <Table>
-              <TableHeader>
-                <TableRow className="border-border hover:bg-transparent">
-                  <TableHead className="text-xs font-medium text-muted-foreground">
-                    ID
-                  </TableHead>
-                  <TableHead className="text-xs font-medium text-muted-foreground">
-                    Protocol
-                  </TableHead>
-                  <TableHead className="text-xs font-medium text-muted-foreground">
-                    Provider
-                  </TableHead>
-                  <TableHead className="text-right text-xs font-medium text-muted-foreground">
-                    Priority
-                  </TableHead>
-                  <TableHead className="text-xs font-medium text-muted-foreground">
-                    Status
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {routes.map((route) => (
-                  <TableRow
-                    key={route.id}
-                    className="border-border hover:bg-muted/40"
-                  >
-                    <TableCell className="font-mono text-xs font-medium text-foreground">
-                      {route.id}
-                    </TableCell>
-                    <TableCell>
-                      <span className="inline-block rounded border border-[#ff8a3d]/20 bg-[#ff8a3d]/10 px-2 py-0.5 font-mono text-[11px] text-[#ff8a3d]">
-                        {route.protocol}
-                      </span>
-                    </TableCell>
-                    <TableCell className="font-mono text-xs text-muted-foreground">
-                      {route.provider || "—"}
-                    </TableCell>
-                    <TableCell className="text-right font-mono text-xs">
-                      {route.priority ?? "—"}
-                    </TableCell>
-                    <TableCell className="text-xs">
-                      <span className="inline-flex items-center gap-1.5">
+
+            <div className="p-4">
+              {breakerEntries.length === 0 ? (
+                <div className="flex items-center gap-2 text-xs text-emerald-600 dark:text-emerald-400">
+                  <CheckCircle2 className="size-4" strokeWidth={1.5} />
+                  <span>All circuits closed and healthy</span>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+                  {breakerEntries.map(([key, cb]) => {
+                    const state = cb?.state || "closed";
+                    const staleOpen =
+                      state === "open" &&
+                      cb?.openedAt &&
+                      Date.now() - cb.openedAt > 30000;
+                    const legacy = cb?.identity === "legacy" ? " · legacy" : "";
+
+                    return (
+                      <div
+                        key={key}
+                        className="flex items-center justify-between rounded-lg border border-border bg-muted/25 px-3 py-2 text-xs"
+                        title={
+                          staleOpen
+                            ? "Cooldown elapsed — probes again on next request"
+                            : `Failures: ${cb?.failures ?? 0}`
+                        }
+                      >
+                        <span className="mr-2 truncate font-mono text-muted-foreground">
+                          {key}
+                          {legacy}
+                        </span>
                         <span
                           className={cn(
-                            "size-2 rounded-full",
-                            route.enabled
-                              ? "bg-emerald-400"
-                              : "bg-muted-foreground",
-                          )}
-                        />
-                        <span
-                          className={cn(
-                            route.enabled
-                              ? "font-medium text-foreground"
-                              : "text-muted-foreground",
+                            "shrink-0 font-mono font-medium",
+                            state === "closed" &&
+                              "text-emerald-600 dark:text-emerald-400",
+                            state === "half_open" &&
+                              "text-amber-600 dark:text-amber-400",
+                            state === "open" && "text-destructive",
                           )}
                         >
-                          {route.enabled ? "Enabled" : "Disabled"}
+                          {state}
+                          {staleOpen && " *"}
                         </span>
-                      </span>
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </div>
-      </div>
-
-      {/* ─── Available Models ─── */}
-      <div className="overflow-hidden rounded-xl border bg-card">
-        <div className="flex items-center justify-between border-b border-border px-5 py-4">
-          <h3 className="flex items-center gap-2 text-sm font-semibold">
-            <span className="text-[#ff8a3d]">✦</span>
-            Available Models
-          </h3>
-          <span className="rounded-md border border-border px-2 py-0.5 font-mono text-xs text-muted-foreground">
-            {models.length} model{models.length !== 1 ? "s" : ""}
-          </span>
-        </div>
-
-        <div className="p-5">
-          {models.length === 0 ? (
-            <div className="py-4 text-center text-xs text-muted-foreground">
-              No models available
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-              {models.map((m) => (
-                <div
-                  key={m.id}
-                  className="flex items-center justify-between rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-xs"
-                >
-                  <div className="min-w-0 pr-2">
-                    <p className="truncate font-mono font-medium text-foreground">
-                      {m.id}
-                    </p>
-                    <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
-                      {m.protocols?.join(", ") || "openai-chat"}
-                    </p>
-                  </div>
-                  <span className="shrink-0 rounded border border-border px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
-                    {m.owned_by || "gateway"}
-                  </span>
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
+              )}
             </div>
-          )}
-        </div>
-      </div>
+
+            <div className="border-t border-border px-4 py-3 text-xs leading-relaxed text-muted-foreground">
+              * Cooldown elapsed — the breaker probes again on the next request.
+            </div>
+          </div>
+        </TabsContent>
+
+        {/* Tab 3: Cache & Latency */}
+        <TabsContent value="cache" className="space-y-4">
+          <GatewayCacheHitChart
+            cacheRows={cacheRows}
+            avgCachePct={avgCachePct}
+            totalCacheRead={totalCacheRead}
+            totalCacheDenom={totalCacheDenom}
+          />
+          <GatewayLatencyChart latency={latency} ttft={ttft} />
+        </TabsContent>
+
+        {/* Tab 4: Routes & Models */}
+        <TabsContent value="routes" className="space-y-4">
+          <div className="overflow-hidden rounded-xl border border-border bg-card">
+            <div className="flex items-center justify-between border-b border-border px-4 py-3">
+              <div className="flex items-center gap-2">
+                <Route
+                  className="size-4 text-muted-foreground"
+                  strokeWidth={1.5}
+                />
+                <h3 className="text-sm font-medium text-foreground">
+                  Model routes
+                </h3>
+              </div>
+              <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                {formatNumber(routes.length)} route
+                {routes.length === 1 ? "" : "s"}
+              </span>
+            </div>
+
+            <div className="overflow-x-auto">
+              {routes.length === 0 ? (
+                <div className="p-6 text-center text-xs text-muted-foreground">
+                  No routes configured
+                </div>
+              ) : (
+                <Table>
+                  <TableHeader>
+                    <TableRow className="border-border hover:bg-transparent">
+                      <TableHead className="text-xs font-medium text-muted-foreground">
+                        Route ID
+                      </TableHead>
+                      <TableHead className="text-xs font-medium text-muted-foreground">
+                        Protocol
+                      </TableHead>
+                      <TableHead className="text-xs font-medium text-muted-foreground">
+                        Provider
+                      </TableHead>
+                      <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                        Priority
+                      </TableHead>
+                      <TableHead className="text-xs font-medium text-muted-foreground">
+                        Status
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {routes.map((route) => (
+                      <TableRow
+                        key={route.id}
+                        className="border-border hover:bg-muted/30"
+                      >
+                        <TableCell className="font-mono text-xs font-medium text-foreground">
+                          {route.id}
+                        </TableCell>
+                        <TableCell>
+                          <span className="inline-block rounded border border-border bg-muted/40 px-2 py-0.5 font-mono text-xs text-foreground">
+                            {route.protocol}
+                          </span>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground">
+                          {route.provider || "—"}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs tabular-nums">
+                          {route.priority ?? "—"}
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          <span className="inline-flex items-center gap-1.5">
+                            <span
+                              className={cn(
+                                "size-2 rounded-full",
+                                route.enabled
+                                  ? "bg-emerald-500"
+                                  : "bg-muted-foreground",
+                              )}
+                            />
+                            <span
+                              className={cn(
+                                route.enabled
+                                  ? "font-medium text-foreground"
+                                  : "text-muted-foreground",
+                              )}
+                            >
+                              {route.enabled ? "Enabled" : "Disabled"}
+                            </span>
+                          </span>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              )}
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-xl border border-border bg-card">
+            <div className="flex items-center justify-between border-b border-border px-4 py-3">
+              <div className="flex items-center gap-2">
+                <Cpu
+                  className="size-4 text-muted-foreground"
+                  strokeWidth={1.5}
+                />
+                <h3 className="text-sm font-medium text-foreground">
+                  Available models
+                </h3>
+              </div>
+              <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                {formatNumber(models.length)} model
+                {models.length === 1 ? "" : "s"}
+              </span>
+            </div>
+
+            <div className="p-4">
+              {models.length === 0 ? (
+                <div className="py-4 text-center text-xs text-muted-foreground">
+                  No models available
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {models.map((m) => (
+                    <div
+                      key={m.id}
+                      className="flex items-center justify-between rounded-lg border border-border bg-muted/25 px-3 py-2.5 text-xs"
+                    >
+                      <div className="min-w-0 pr-2">
+                        <p className="truncate font-mono font-medium text-foreground">
+                          {m.id}
+                        </p>
+                        <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                          {m.protocols?.join(", ") || "openai-chat"}
+                        </p>
+                      </div>
+                      <span className="shrink-0 rounded border border-border px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                        {m.owned_by || "gateway"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }
