@@ -271,6 +271,21 @@ export interface AdminUserConnectedAppRow {
   createdAt: string;
 }
 
+export interface AdminUserActivityHeatmapDay {
+  date: string;
+  events: number;
+  tokens: number;
+  spendUsd: number;
+}
+
+export interface AdminUserActivityHeatmap {
+  days: AdminUserActivityHeatmapDay[];
+  activeDays91d: number;
+  currentStreakDays: number;
+  longestStreakDays: number;
+  peakHourUtc: number | null;
+}
+
 export interface AdminUserDeepTelemetry {
   billingAndUsage: AdminUserBillingAndUsageTelemetry;
   creditLots: AdminUserCreditLotRow[];
@@ -289,6 +304,7 @@ export interface AdminUserDeepTelemetry {
   recentClientEvents: AdminUserClientEventRow[];
   recentEmails: AdminUserEmailRow[];
   connectedApps: AdminUserConnectedAppRow[];
+  activityHeatmap: AdminUserActivityHeatmap;
 }
 
 export interface AdminChatTranscriptMessageRow {
@@ -992,6 +1008,94 @@ export async function getAdminUserDeepTelemetry(
     }
   }
 
+  // Build 91-day (13-week) activity heatmap + streak & peak UTC hour
+  const heatmapByDay = new Map<
+    string,
+    { events: number; tokens: number; spendUsd: number }
+  >();
+  const hourCounts = Array.from({ length: 24 }, () => 0);
+  const nowUtc = new Date();
+  nowUtc.setUTCHours(0, 0, 0, 0);
+  const start91d = new Date(nowUtc.getTime() - 90 * 24 * 60 * 60 * 1000);
+
+  for (const row of usageRows) {
+    const dt = new Date(row.createdAt);
+    if (Number.isNaN(dt.getTime())) continue;
+    const hr = dt.getUTCHours();
+    if (hr >= 0 && hr < 24) {
+      hourCounts[hr] = (hourCounts[hr] ?? 0) + 1;
+    }
+    if (dt < start91d) continue;
+    const dayKey = dt.toISOString().slice(0, 10);
+    const cur = heatmapByDay.get(dayKey) ?? {
+      events: 0,
+      tokens: 0,
+      spendUsd: 0,
+    };
+    cur.events += 1;
+    cur.tokens += (row.inputTokens ?? 0) + (row.outputTokens ?? 0);
+    cur.spendUsd += row.costUsd ?? 0;
+    heatmapByDay.set(dayKey, cur);
+  }
+
+  const heatmapDays: AdminUserActivityHeatmapDay[] = [];
+  let activeDays91d = 0;
+  let longestStreakDays = 0;
+  let runningStreak = 0;
+  for (let i = 0; i < 91; i += 1) {
+    const d = new Date(start91d.getTime() + i * 24 * 60 * 60 * 1000);
+    const key = d.toISOString().slice(0, 10);
+    const v = heatmapByDay.get(key);
+    const events = v?.events ?? 0;
+    if (events > 0) {
+      activeDays91d += 1;
+      runningStreak += 1;
+      if (runningStreak > longestStreakDays) {
+        longestStreakDays = runningStreak;
+      }
+    } else {
+      runningStreak = 0;
+    }
+    heatmapDays.push({
+      date: key,
+      events,
+      tokens: v?.tokens ?? 0,
+      spendUsd: Math.round((v?.spendUsd ?? 0) * 1000) / 1000,
+    });
+  }
+
+  // Current streak counts backwards from today (allowing today to be 0 if yesterday was active)
+  let currentStreakDays = 0;
+  for (let i = heatmapDays.length - 1; i >= 0; i -= 1) {
+    const day = heatmapDays[i];
+    if (!day) break;
+    if (day.events > 0) {
+      currentStreakDays += 1;
+    } else if (i === heatmapDays.length - 1) {
+      continue;
+    } else {
+      break;
+    }
+  }
+
+  let peakHourUtc: number | null = null;
+  let peakHourCount = 0;
+  for (let h = 0; h < 24; h += 1) {
+    const count = hourCounts[h] ?? 0;
+    if (count > peakHourCount) {
+      peakHourCount = count;
+      peakHourUtc = h;
+    }
+  }
+
+  const activityHeatmap: AdminUserActivityHeatmap = {
+    days: heatmapDays,
+    activeDays91d,
+    currentStreakDays,
+    longestStreakDays,
+    peakHourUtc,
+  };
+
   const activeDaySet = new Set<string>();
   for (const ev of usageRows) {
     const dt = new Date(ev.createdAt);
@@ -1210,6 +1314,7 @@ export async function getAdminUserDeepTelemetry(
       accountType: app.accountType,
       createdAt: toIsoOrNull(app.createdAt) ?? new Date().toISOString(),
     })),
+    activityHeatmap,
   };
 }
 

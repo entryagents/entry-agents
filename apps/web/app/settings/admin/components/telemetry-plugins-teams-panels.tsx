@@ -196,7 +196,7 @@ export function PluginsAndTeamsPanel({
                       )}
                     </TableCell>
                     <TableCell className="text-right font-mono text-xs font-medium tabular-nums">
-                      {plugin.triggers.toLocaleString()}
+                      {plugin.triggers.toLocaleString("en-US")}
                     </TableCell>
                     <TableCell className="text-right text-xs tabular-nums text-muted-foreground">
                       {formatRelativeIso(plugin.lastTriggeredAt)}
@@ -227,7 +227,9 @@ export function PluginsAndTeamsPanel({
                 Subagent turns
               </div>
               <div className="text-lg font-medium tabular-nums">
-                {teamsAndSubagents.subagentEventsInWindow.toLocaleString()}
+                {teamsAndSubagents.subagentEventsInWindow.toLocaleString(
+                  "en-US",
+                )}
               </div>
               <div className="text-[11px] text-muted-foreground tabular-nums">
                 {teamsAndSubagents.subagentShareOfEventsPct.toFixed(1)}% of all
@@ -278,7 +280,8 @@ export function PluginsAndTeamsPanel({
                 Subagent tool calls ({window})
               </div>
               <div className="mt-0.5 font-medium tabular-nums">
-                {teamsAndSubagents.subagentToolCalls.toLocaleString()} calls (
+                {teamsAndSubagents.subagentToolCalls.toLocaleString("en-US")}{" "}
+                calls (
                 {formatFullTokens(teamsAndSubagents.subagentCachedInputTokens)}{" "}
                 cached)
               </div>
@@ -414,7 +417,9 @@ export function IntegrationsAndPipelinePanel({
                 GitHub indexed repositories
               </span>
               <span className="font-medium tabular-nums">
-                {integrationsAndAuth.githubApp.totalIndexedRepos.toLocaleString()}{" "}
+                {integrationsAndAuth.githubApp.totalIndexedRepos.toLocaleString(
+                  "en-US",
+                )}{" "}
                 ({integrationsAndAuth.githubApp.indexedRepoInstallations}{" "}
                 installs)
               </span>
@@ -463,11 +468,13 @@ export function IntegrationsAndPipelinePanel({
                 Messages ({window})
               </div>
               <div className="text-lg font-medium tabular-nums">
-                {messagesAndPipeline.messagesInWindow.toLocaleString()}
+                {messagesAndPipeline.messagesInWindow.toLocaleString("en-US")}
               </div>
               <div className="text-[11px] text-muted-foreground tabular-nums">
-                {messagesAndPipeline.totalMessagesAllTime.toLocaleString()} all
-                time
+                {messagesAndPipeline.totalMessagesAllTime.toLocaleString(
+                  "en-US",
+                )}{" "}
+                all time
               </div>
             </div>
             <div className="rounded-lg border bg-muted/20 p-3">
@@ -479,8 +486,8 @@ export function IntegrationsAndPipelinePanel({
                 {messagesAndPipeline.assistantMessagesInWindow}
               </div>
               <div className="text-[11px] text-muted-foreground tabular-nums">
-                {messagesAndPipeline.totalChatReads.toLocaleString()} read
-                states
+                {messagesAndPipeline.totalChatReads.toLocaleString("en-US")}{" "}
+                read states
               </div>
             </div>
             <div className="rounded-lg border bg-muted/20 p-3">
@@ -558,7 +565,9 @@ export function IntegrationsAndPipelinePanel({
                 Step ledger ({window})
               </div>
               <div className="text-lg font-medium tabular-nums">
-                {messagesAndPipeline.billingPipeline.usageLedgerEventsInWindow.toLocaleString()}
+                {messagesAndPipeline.billingPipeline.usageLedgerEventsInWindow.toLocaleString(
+                  "en-US",
+                )}
               </div>
               <div className="text-[11px] text-muted-foreground tabular-nums">
                 {formatUsd(

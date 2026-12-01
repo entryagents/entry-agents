@@ -266,13 +266,14 @@ export function WorkflowLifecycleDrawer({
                               {b.stepNumber}
                             </td>
                             <td className="px-2.5 py-1.5 tabular-nums">
-                              {b.inputTokens?.toLocaleString() ?? "—"}
+                              {b.inputTokens?.toLocaleString("en-US") ?? "—"}
                             </td>
                             <td className="px-2.5 py-1.5 tabular-nums">
-                              {b.cachedInputTokens?.toLocaleString() ?? "—"}
+                              {b.cachedInputTokens?.toLocaleString("en-US") ??
+                                "—"}
                             </td>
                             <td className="px-2.5 py-1.5 tabular-nums">
-                              {b.outputTokens?.toLocaleString() ?? "—"}
+                              {b.outputTokens?.toLocaleString("en-US") ?? "—"}
                             </td>
                             <td className="px-2.5 py-1.5 tabular-nums">
                               {typeof b.cost === "number"
@@ -302,11 +303,11 @@ export function WorkflowLifecycleDrawer({
                         className="flex items-center justify-between rounded-md border border-border/60 px-2.5 py-1.5 font-mono text-[11px]"
                       >
                         <span>
-                          {c.tokensBefore?.toLocaleString() ?? "?"} →{" "}
-                          {c.tokensAfter?.toLocaleString() ?? "?"} tokens
+                          {c.tokensBefore?.toLocaleString("en-US") ?? "?"} →{" "}
+                          {c.tokensAfter?.toLocaleString("en-US") ?? "?"} tokens
                         </span>
                         <span className="text-muted-foreground">
-                          {new Date(c.createdAt).toLocaleString()}
+                          {new Date(c.createdAt).toLocaleString("en-US")}
                         </span>
                       </div>
                     ))}
@@ -364,7 +365,7 @@ export function WorkflowLifecycleDrawer({
                             {ev.eventType}
                           </span>
                           <span className="text-muted-foreground">
-                            {new Date(ev.createdAt).toLocaleString()}
+                            {new Date(ev.createdAt).toLocaleString("en-US")}
                           </span>
                         </div>
                         {Object.keys(ev.details).length > 0 && (
