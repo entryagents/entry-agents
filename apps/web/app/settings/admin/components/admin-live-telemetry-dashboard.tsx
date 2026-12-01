@@ -102,7 +102,7 @@ const POLL_OPTIONS: Array<{ value: PollIntervalMs; label: string }> = [
   { value: 0, label: "Paused" },
 ];
 const SECTION_TABS: Array<{ id: TelemetrySectionFilter; label: string }> = [
-  { id: "all", label: "All 30 tables" },
+  { id: "all", label: "Overview" },
   { id: "live", label: "Live & models" },
   { id: "plugins", label: "Plugins & teams" },
   { id: "sandboxes", label: "Sandboxes & MCP" },

@@ -40,11 +40,6 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import {
   adjustAdminUserCredit,
   getAdminUserDetail,
   setAdminUserPlan,
@@ -65,9 +60,6 @@ import { cn } from "@/lib/utils";
 
 const formatFullTokens = (value: number) =>
   Math.round(value).toLocaleString("en-US");
-
-const USAGE_CHART_HEIGHT_PX = 72;
-const USAGE_CHART_MIN_BAR_PX = 3;
 
 function formatDate(date: Date): string {
   return new Date(date).toLocaleDateString("en-US", {
@@ -115,34 +107,155 @@ function UsageTrendChart({
 }: {
   usageTrend: AdminUserUsageDayRow[];
 }) {
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const maxTokens = Math.max(1, ...usageTrend.map((day) => day.totalTokens));
+  const viewW = 720;
+  const viewH = 180;
+  const padL = 74;
+  const padR = 14;
+  const padT = 14;
+  const padB = 26;
+  const plotW = viewW - padL - padR;
+  const plotH = viewH - padT - padB;
+  const count = Math.max(1, usageTrend.length);
+  const stepX = plotW / count;
+  const barW = Math.max(4, Math.min(22, stepX * 0.56));
+  const xLabelStep = Math.max(1, Math.ceil(count / 7));
+
+  const activeDay =
+    hoveredIdx !== null
+      ? usageTrend[hoveredIdx]
+      : usageTrend[usageTrend.length - 1];
+
+  const yTicks = [0, 0.5, 1].map((ratio) => ({
+    y: padT + plotH * (1 - ratio),
+    value: Math.round(maxTokens * ratio),
+  }));
+
+  const coords = usageTrend.map((day, i) => {
+    const cx = padL + i * stepX + stepX / 2;
+    const cy = padT + plotH * (1 - day.totalTokens / maxTokens);
+    return { cx, cy, day };
+  });
+
+  const linePoints = coords
+    .map((c) => `${c.cx.toFixed(1)},${c.cy.toFixed(1)}`)
+    .join(" ");
 
   return (
-    <div className="flex h-[100px] items-end gap-1">
-      {usageTrend.map((day) => {
-        const height =
-          day.totalTokens === 0
-            ? USAGE_CHART_MIN_BAR_PX
-            : Math.max(
-                USAGE_CHART_MIN_BAR_PX,
-                (day.totalTokens / maxTokens) * USAGE_CHART_HEIGHT_PX,
-              );
-        return (
-          <Tooltip key={day.date}>
-            <TooltipTrigger asChild>
-              <div
-                className="flex-1 rounded-sm bg-primary/70"
-                style={{ height }}
+    <div className="space-y-2.5">
+      {activeDay ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-1.5 text-xs">
+          <span className="font-medium text-foreground">{activeDay.date}</span>
+          <div className="flex items-center gap-4 font-mono tabular-nums text-muted-foreground">
+            <span className="text-foreground">
+              {formatFullTokens(activeDay.totalTokens)} tokens
+            </span>
+            <span>{formatUsd(activeDay.estimatedCostUsd)}</span>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="w-full overflow-x-auto">
+        <svg
+          viewBox={`0 0 ${viewW} ${viewH}`}
+          className="h-[180px] w-full min-w-[420px] select-none"
+          role="img"
+          aria-label="Daily user token usage chart"
+          onMouseLeave={() => setHoveredIdx(null)}
+        >
+          {yTicks.map((tick) => (
+            <g key={tick.y}>
+              <line
+                x1={padL}
+                x2={viewW - padR}
+                y1={tick.y}
+                y2={tick.y}
+                stroke="currentColor"
+                strokeOpacity={0.09}
+                strokeDasharray={tick.value === 0 ? undefined : "3 3"}
               />
-            </TooltipTrigger>
-            <TooltipContent>
-              <p className="font-medium">{day.date}</p>
-              <p>{formatFullTokens(day.totalTokens)} tokens</p>
-              <p>{formatUsd(day.estimatedCostUsd)}</p>
-            </TooltipContent>
-          </Tooltip>
-        );
-      })}
+              <text
+                x={padL - 8}
+                y={tick.y + 3.5}
+                textAnchor="end"
+                className="fill-muted-foreground font-mono text-[10px]"
+              >
+                {formatFullTokens(tick.value)}
+              </text>
+            </g>
+          ))}
+
+          {coords.map(({ cx, day }, i) => {
+            const x = cx - barW / 2;
+            const h =
+              day.totalTokens > 0
+                ? Math.max(2, (day.totalTokens / maxTokens) * plotH)
+                : 1.5;
+            const y = padT + plotH - h;
+            const isHovered = hoveredIdx === i;
+
+            return (
+              <g
+                key={day.date}
+                onMouseEnter={() => setHoveredIdx(i)}
+                className="cursor-pointer"
+              >
+                <rect
+                  x={padL + i * stepX}
+                  y={padT}
+                  width={stepX}
+                  height={plotH + padB}
+                  fill="transparent"
+                />
+                {isHovered ? (
+                  <line
+                    x1={cx}
+                    x2={cx}
+                    y1={padT}
+                    y2={padT + plotH}
+                    stroke="currentColor"
+                    strokeOpacity={0.18}
+                    strokeDasharray="2 2"
+                  />
+                ) : null}
+                <rect
+                  x={x}
+                  y={y}
+                  width={barW}
+                  height={h}
+                  rx={2.5}
+                  className="fill-foreground/75 transition-opacity duration-150"
+                  opacity={hoveredIdx === null || isHovered ? 0.85 : 0.35}
+                />
+                {i % xLabelStep === 0 || i === usageTrend.length - 1 ? (
+                  <text
+                    x={cx}
+                    y={viewH - 7}
+                    textAnchor="middle"
+                    className="fill-muted-foreground font-mono text-[10px]"
+                  >
+                    {day.date.slice(5)}
+                  </text>
+                ) : null}
+              </g>
+            );
+          })}
+
+          {linePoints ? (
+            <polyline
+              points={linePoints}
+              fill="none"
+              stroke="currentColor"
+              strokeOpacity={0.35}
+              strokeWidth={1.5}
+              strokeLinejoin="round"
+              strokeLinecap="round"
+              className="pointer-events-none"
+            />
+          ) : null}
+        </svg>
+      </div>
     </div>
   );
 }
