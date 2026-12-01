@@ -22,7 +22,6 @@ import {
 import { getAdminModelHealthReport } from "@/lib/admin/actions";
 import type { AdminModelHealthRow } from "@/lib/db/admin-activity";
 import { cn } from "@/lib/utils";
-import { AdminProviderHealthCard } from "./admin-provider-health-card";
 
 const HEALTH_DAYS = 7;
 
@@ -63,81 +62,76 @@ export function AdminModelHealthSection() {
   }, []);
 
   return (
-    <div className="space-y-4">
-      <AdminProviderHealthCard />
-      <Card>
-        <CardHeader>
-          <CardTitle>Model health</CardTitle>
-          <CardDescription>
-            Completed / aborted / failed turns, last {HEALTH_DAYS} days.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {error ? (
-            <div className="flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
-              <AlertTriangle className="h-4 w-4" />
-              {error}
-            </div>
-          ) : data ? (
-            data.length === 0 ? (
-              <p className="py-6 text-sm text-muted-foreground">
-                No turns recorded in this window.
-              </p>
-            ) : (
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Model</TableHead>
-                    <TableHead className="text-right">Turns</TableHead>
-                    <TableHead className="text-right">Completed</TableHead>
-                    <TableHead className="text-right">Aborted</TableHead>
-                    <TableHead className="text-right">Failed</TableHead>
-                    <TableHead className="text-right">Error rate</TableHead>
-                    <TableHead className="text-right">Avg duration</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {data.map((row) => (
-                    <TableRow key={row.modelId}>
-                      <TableCell className="font-medium">
-                        {row.modelId}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {row.totalRuns}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {row.completedRuns}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {row.abortedRuns}
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums">
-                        {row.failedRuns}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <Badge
-                          variant="outline"
-                          className={cn(
-                            "tabular-nums",
-                            healthBadgeClass(row.errorRatePct),
-                          )}
-                        >
-                          {row.errorRatePct.toFixed(1)}%
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-right tabular-nums text-muted-foreground">
-                        {(row.avgDurationMs / 1000).toFixed(1)}s
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )
+    <Card>
+      <CardHeader>
+        <CardTitle>Model health</CardTitle>
+        <CardDescription>
+          Completed / aborted / failed turns, last {HEALTH_DAYS} days.
+        </CardDescription>
+      </CardHeader>
+      <CardContent>
+        {error ? (
+          <div className="flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+            <AlertTriangle className="h-4 w-4" />
+            {error}
+          </div>
+        ) : data ? (
+          data.length === 0 ? (
+            <p className="py-6 text-sm text-muted-foreground">
+              No turns recorded in this window.
+            </p>
           ) : (
-            <EntryLoadingScreen fullScreen={false} />
-          )}
-        </CardContent>
-      </Card>
-    </div>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Model</TableHead>
+                  <TableHead className="text-right">Turns</TableHead>
+                  <TableHead className="text-right">Completed</TableHead>
+                  <TableHead className="text-right">Aborted</TableHead>
+                  <TableHead className="text-right">Failed</TableHead>
+                  <TableHead className="text-right">Error rate</TableHead>
+                  <TableHead className="text-right">Avg duration</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {data.map((row) => (
+                  <TableRow key={row.modelId}>
+                    <TableCell className="font-medium">{row.modelId}</TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {row.totalRuns}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {row.completedRuns}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {row.abortedRuns}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {row.failedRuns}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          "tabular-nums",
+                          healthBadgeClass(row.errorRatePct),
+                        )}
+                      >
+                        {row.errorRatePct.toFixed(1)}%
+                      </Badge>
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums text-muted-foreground">
+                      {(row.avgDurationMs / 1000).toFixed(1)}s
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )
+        ) : (
+          <EntryLoadingScreen fullScreen={false} />
+        )}
+      </CardContent>
+    </Card>
   );
 }
