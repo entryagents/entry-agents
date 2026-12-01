@@ -382,23 +382,24 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
   },
   pro: {
     id: "pro",
-    name: "Pro",
-    priceUsdCents: 2000, // $20/mo
-    creditGrantCents: 10000, // $100 credit (5x)
+    name: "Builder",
+    priceUsdCents: 2000, // $20/mo (legacy)
+    creditGrantCents: 10000, // $100 credit (legacy)
     modelAccess: "all",
     bachsProductId: "prod_7db0c6044eb54e9497e3",
   },
   max: {
     id: "max",
-    name: "Max",
-    priceUsdCents: 4000, // $40/mo
-    creditGrantCents: 18000, // $180 credit (4.5x)
+    name: "Builder",
+    priceUsdCents: 4000, // $40/mo (legacy)
+    creditGrantCents: 18000, // $180 credit (legacy)
     modelAccess: "all",
     bachsProductId: "prod_7436be95761d4ab5a071",
   },
 };
 
 export const PLAN_IDS = Object.keys(PLAN_CATALOG) as PlanId[];
+export const ACTIVE_PLAN_IDS: readonly PlanId[] = ["free", "plus", "entry"];
 
 /**
  * Normalizes a persisted or incoming plan identifier, mapping legacy `"goat"`

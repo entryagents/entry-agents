@@ -10,6 +10,7 @@ import {
   chatMessages,
   chats,
   compactionEvents,
+  creditLots,
   creditTransactions,
   githubInstallations,
   sessions,
@@ -169,8 +170,18 @@ export interface AdminUserBillingAndUsageTelemetry {
   failedRuns: number;
 }
 
+export interface AdminUserCreditLotRow {
+  id: string;
+  kind: string;
+  originalCents: number;
+  remainingCents: number;
+  expiresAt: string;
+  createdAt: string;
+}
+
 export interface AdminUserDeepTelemetry {
   billingAndUsage: AdminUserBillingAndUsageTelemetry;
+  creditLots: AdminUserCreditLotRow[];
   authSessions: AdminUserAuthSessionRow[];
   connectedAccounts: AdminUserConnectedAccountRow[];
   githubInstallations: AdminUserGitHubInstallationRow[];
@@ -696,7 +707,28 @@ export async function getAdminUserDeepTelemetry(
 
   const pref = prefRows[0] ?? null;
 
+  const rawCreditLots = await db
+    .select({
+      id: creditLots.id,
+      kind: creditLots.kind,
+      originalCents: creditLots.originalCents,
+      remainingCents: creditLots.remainingCents,
+      expiresAt: creditLots.expiresAt,
+      createdAt: creditLots.createdAt,
+    })
+    .from(creditLots)
+    .where(eq(creditLots.userId, userId))
+    .orderBy(creditLots.expiresAt);
+
   return {
+    creditLots: rawCreditLots.map((lot) => ({
+      id: lot.id,
+      kind: lot.kind,
+      originalCents: lot.originalCents,
+      remainingCents: lot.remainingCents,
+      expiresAt: toIsoOrNull(lot.expiresAt) ?? new Date().toISOString(),
+      createdAt: toIsoOrNull(lot.createdAt) ?? new Date().toISOString(),
+    })),
     billingAndUsage: {
       emailVerified: userRow.emailVerified,
       updatedAt: toIsoOrNull(userRow.updatedAt) ?? new Date().toISOString(),
