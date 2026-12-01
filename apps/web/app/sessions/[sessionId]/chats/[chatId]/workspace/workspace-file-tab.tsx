@@ -6,7 +6,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import type { WorkspaceFileContentResponse } from "@/app/api/sessions/[sessionId]/files/content/route";
 import { useTheme } from "@/app/providers";
-import { EntryLoadingScreen } from "@/components/entry-loading-screen";
 import { FileTypeIcon } from "@/components/file-type-icons";
 import { MarkdownArtifactPreview } from "@/components/workspace/artifact-preview";
 import { formatBytes } from "@/components/workspace/workspace-file-stats";
@@ -223,11 +222,9 @@ export function WorkspaceFileTab({
             {error.message || "Could not load this file."}
           </p>
         ) : isLoading || !data ? (
-          <EntryLoadingScreen
-            fullScreen={false}
-            size="compact"
-            label="Loading file..."
-          />
+          <div className="flex h-32 items-center justify-center text-xs text-muted-foreground">
+            Loading file…
+          </div>
         ) : isImage && imageSrc ? (
           imageFailed ? (
             <p className="rail-empty">This image cannot be shown here.</p>

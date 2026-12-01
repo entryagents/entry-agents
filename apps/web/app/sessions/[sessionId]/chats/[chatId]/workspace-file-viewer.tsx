@@ -13,7 +13,6 @@ import {
 import { useCallback, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import type { WorkspaceFileContentResponse } from "@/app/api/sessions/[sessionId]/files/content/route";
-import { EntryLoadingScreen } from "@/components/entry-loading-screen";
 import { StreamingMarkdown } from "@/components/streaming-markdown";
 import { Button } from "@/components/ui/button";
 import {
@@ -349,11 +348,9 @@ function ViewerBody({
           />
         )}
         {isLoading ? (
-          <EntryLoadingScreen
-            fullScreen={false}
-            size="compact"
-            label="Loading file..."
-          />
+          <div className="flex h-32 items-center justify-center text-xs text-muted-foreground">
+            Loading file…
+          </div>
         ) : errorMessage ? (
           <div className="px-4 py-6 text-sm text-destructive">
             {errorMessage}
