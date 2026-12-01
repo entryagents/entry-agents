@@ -97,7 +97,7 @@
   line-height: 1.64;
   letter-spacing: -0.003em;
   color: color-mix(in oklab, var(--foreground) 88%, var(--muted-foreground));
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   min-width: 0;
 }
 
@@ -344,7 +344,7 @@
 .sable-md td {
   vertical-align: top;
   word-break: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   padding: 8px 12px 8px 0;
   border-bottom: 1px solid var(--md-line);
 }
