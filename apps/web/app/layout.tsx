@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Inter, JetBrains_Mono } from "next/font/google";
 import { Analytics } from "@vercel/analytics/next";
+import { ClientTelemetryBeacon } from "@/components/client-telemetry-beacon";
 import { Providers } from "./providers";
 import { SITE_URL } from "@/lib/site";
 import {
@@ -185,6 +186,7 @@ export default function RootLayout({
           dangerouslySetInnerHTML={{ __html: themeInitializationScript }}
         />
         <Providers>{children}</Providers>
+        <ClientTelemetryBeacon />
         <Analytics />
       </body>
     </html>
