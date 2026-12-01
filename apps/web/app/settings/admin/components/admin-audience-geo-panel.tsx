@@ -1,6 +1,6 @@
 "use client";
 
-import { Globe, Laptop, MapPin, Users } from "lucide-react";
+import { Globe, MapPin, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   Area,
@@ -398,6 +398,27 @@ export function AdminAudienceGeoPanel() {
         />
       </div>
 
+      <div className="grid gap-4 lg:grid-cols-3">
+        <BreakdownList
+          title="Languages & locales"
+          description="Browser Accept-Language preferences"
+          rows={data.locales ?? []}
+          emptyLabel="Populates automatically on visits"
+        />
+        <BreakdownList
+          title="Acquisition referrers"
+          description="First external referring domain"
+          rows={data.referrers ?? []}
+          emptyLabel="Direct or not yet captured"
+        />
+        <BreakdownList
+          title="Top networks (ASN)"
+          description="Autonomous system numbers across visitors"
+          rows={data.asns ?? []}
+          emptyLabel="Populates automatically on visits"
+        />
+      </div>
+
       {data.cities.length > 0 || data.timezones.length > 0 ? (
         <div className="grid gap-4 lg:grid-cols-2">
           <BreakdownList
@@ -412,11 +433,6 @@ export function AdminAudienceGeoPanel() {
           />
         </div>
       ) : null}
-
-      {/* Suppress unused icon lint */}
-      <span className="sr-only">
-        <Laptop className="size-3" />
-      </span>
     </div>
   );
 }
