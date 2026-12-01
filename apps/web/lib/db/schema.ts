@@ -89,6 +89,13 @@ export const users = pgTable("users", {
   lastLongitude: text("last_longitude"),
   lastAsn: text("last_asn"),
   firstReferrer: text("first_referrer"),
+  lastViewport: text("last_viewport"),
+  lastScreen: text("last_screen"),
+  lastTheme: text("last_theme"),
+  lastNetworkType: text("last_network_type"),
+  utmSource: text("utm_source"),
+  utmMedium: text("utm_medium"),
+  utmCampaign: text("utm_campaign"),
   totalRequests: integer("total_requests").notNull().default(0),
 });
 
@@ -1374,3 +1381,48 @@ export const emailLogs = pgTable(
 
 export type EmailLogRow = typeof emailLogs.$inferSelect;
 export type NewEmailLogRow = typeof emailLogs.$inferInsert;
+
+// Lightweight native client telemetry (page views, UTM campaigns, viewport/theme,
+// network speed, and rate-capped browser JS errors) captured via /api/telemetry/beacon.
+export const clientTelemetryEvents = pgTable(
+  "client_telemetry_events",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    visitorHash: text("visitor_hash"),
+    eventType: text("event_type", {
+      enum: ["page_view", "client_error"],
+    }).notNull(),
+    path: text("path").notNull(),
+    referrer: text("referrer"),
+    utmSource: text("utm_source"),
+    utmMedium: text("utm_medium"),
+    utmCampaign: text("utm_campaign"),
+    country: text("country"),
+    city: text("city"),
+    deviceType: text("device_type"),
+    browser: text("browser"),
+    os: text("os"),
+    viewport: text("viewport"),
+    theme: text("theme"),
+    networkType: text("network_type"),
+    errorMessage: text("error_message"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("client_telemetry_events_type_created_idx").on(
+      table.eventType,
+      table.createdAt,
+    ),
+    index("client_telemetry_events_user_created_idx").on(
+      table.userId,
+      table.createdAt,
+    ),
+  ],
+);
+
+export type ClientTelemetryEventRow = typeof clientTelemetryEvents.$inferSelect;
+export type NewClientTelemetryEventRow =
+  typeof clientTelemetryEvents.$inferInsert;

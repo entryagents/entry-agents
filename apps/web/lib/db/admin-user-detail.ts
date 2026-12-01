@@ -39,6 +39,13 @@ export interface AdminUserProfile {
   lastLongitude: string | null;
   lastAsn: string | null;
   firstReferrer: string | null;
+  lastViewport: string | null;
+  lastScreen: string | null;
+  lastTheme: string | null;
+  lastNetworkType: string | null;
+  utmSource: string | null;
+  utmMedium: string | null;
+  utmCampaign: string | null;
   totalRequests: number;
 }
 
@@ -91,6 +98,13 @@ export async function getAdminUserProfile(
       lastLongitude: users.lastLongitude,
       lastAsn: users.lastAsn,
       firstReferrer: users.firstReferrer,
+      lastViewport: users.lastViewport,
+      lastScreen: users.lastScreen,
+      lastTheme: users.lastTheme,
+      lastNetworkType: users.lastNetworkType,
+      utmSource: users.utmSource,
+      utmMedium: users.utmMedium,
+      utmCampaign: users.utmCampaign,
       totalRequests: users.totalRequests,
     })
     .from(users)
@@ -171,6 +185,13 @@ export async function getAdminUserProfile(
     lastLongitude: userRow.lastLongitude,
     lastAsn: userRow.lastAsn,
     firstReferrer: userRow.firstReferrer,
+    lastViewport: userRow.lastViewport,
+    lastScreen: userRow.lastScreen,
+    lastTheme: userRow.lastTheme,
+    lastNetworkType: userRow.lastNetworkType,
+    utmSource: userRow.utmSource,
+    utmMedium: userRow.utmMedium,
+    utmCampaign: userRow.utmCampaign,
     totalRequests: userRow.totalRequests,
   };
 }

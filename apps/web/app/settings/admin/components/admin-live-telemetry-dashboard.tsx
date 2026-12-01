@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { AdminAudienceGeoPanel } from "./admin-audience-geo-panel";
 import { AdminEconomicsPanel } from "./admin-economics-panel";
+import { AdminProductAnalyticsPanel } from "./admin-product-analytics-panel";
 import { AdminSystemsPanel } from "./admin-systems-panel";
 import {
   AdminErrorTaxonomyPanel,
@@ -52,6 +53,7 @@ const formatFullTokens = (value: number) =>
 type PollIntervalMs = 5000 | 15000 | 30000 | 0;
 type TelemetrySectionFilter =
   | "all"
+  | "traffic"
   | "audience"
   | "live"
   | "tools"
@@ -119,6 +121,7 @@ const POLL_OPTIONS: Array<{ value: PollIntervalMs; label: string }> = [
 ];
 const SECTION_TABS: Array<{ id: TelemetrySectionFilter; label: string }> = [
   { id: "all", label: "Overview" },
+  { id: "traffic", label: "Traffic & pages" },
   { id: "audience", label: "Audience & Geo" },
   { id: "live", label: "Live & models" },
   { id: "tools", label: "Tools & funnel" },
@@ -131,6 +134,7 @@ const SECTION_TABS: Array<{ id: TelemetrySectionFilter; label: string }> = [
 
 const VALID_SECTIONS = new Set<TelemetrySectionFilter>([
   "all",
+  "traffic",
   "audience",
   "live",
   "tools",
@@ -736,6 +740,8 @@ export function AdminLiveTelemetryDashboard() {
                 <ActiveRunsAndSandboxesPanel data={data} />
               </>
             )}
+
+            {section === "traffic" && <AdminProductAnalyticsPanel />}
 
             {section === "audience" && <AdminAudienceGeoPanel />}
 

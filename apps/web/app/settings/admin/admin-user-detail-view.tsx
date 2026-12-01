@@ -1094,6 +1094,40 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
                         {data.profile.firstReferrer ?? "Direct"}
                       </p>
                     </div>
+                    <div>
+                      <p className="text-xs text-muted-foreground">
+                        Viewport / screen
+                      </p>
+                      <p className="mt-0.5 font-mono text-xs font-medium tabular-nums">
+                        {[data.profile.lastViewport, data.profile.lastScreen]
+                          .filter(Boolean)
+                          .join(" · ") || "—"}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-muted-foreground">
+                        Theme / network
+                      </p>
+                      <p className="mt-0.5 font-mono text-xs font-medium">
+                        {[data.profile.lastTheme, data.profile.lastNetworkType]
+                          .filter(Boolean)
+                          .join(" · ") || "—"}
+                      </p>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <p className="text-xs text-muted-foreground">
+                        UTM attribution
+                      </p>
+                      <p className="mt-0.5 truncate font-mono text-xs font-medium">
+                        {[
+                          data.profile.utmSource,
+                          data.profile.utmMedium,
+                          data.profile.utmCampaign,
+                        ]
+                          .filter(Boolean)
+                          .join(" / ") || "None"}
+                      </p>
+                    </div>
                   </div>
                 </CardContent>
               </Card>
