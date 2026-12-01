@@ -15,6 +15,7 @@ import {
 } from "recharts";
 import { Activity, FolderKanban, Mail, Plug, Webhook } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { AdminChatTranscriptDialog } from "./admin-chat-transcript-dialog";
 import type {
   AdminSystemsTelemetry,
   CountItem,
@@ -104,6 +105,7 @@ function CountTooltip({
 export function AdminSystemsPanel() {
   const [data, setData] = useState<AdminSystemsTelemetry | null>(null);
   const [loading, setLoading] = useState(true);
+  const [inspectChatId, setInspectChatId] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -533,12 +535,13 @@ export function AdminSystemsPanel() {
                           {row.eventType}
                         </td>
                         <td className="px-4 py-2.5 text-muted-foreground">
-                          <Link
-                            href={`/chats/${row.chatId}`}
-                            className="hover:underline"
+                          <button
+                            type="button"
+                            onClick={() => setInspectChatId(row.chatId)}
+                            className="text-left font-mono text-foreground hover:underline"
                           >
                             {row.chatId}
-                          </Link>
+                          </button>
                         </td>
                         <td className="px-4 py-2.5 text-muted-foreground">
                           <Link
@@ -560,6 +563,15 @@ export function AdminSystemsPanel() {
           </div>
         </TabsContent>
       </Tabs>
+
+      <AdminChatTranscriptDialog
+        chatId={inspectChatId}
+        chatTitle={inspectChatId ? `Chat ${inspectChatId.slice(0, 12)}` : ""}
+        open={inspectChatId !== null}
+        onOpenChange={(open) => {
+          if (!open) setInspectChatId(null);
+        }}
+      />
     </div>
   );
 }
