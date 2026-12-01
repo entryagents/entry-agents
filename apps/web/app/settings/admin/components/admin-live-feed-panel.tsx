@@ -6,8 +6,11 @@ import {
   Activity,
   Bug,
   CreditCard,
+  Download,
   Mail,
   MessageSquare,
+  Pause,
+  Play,
   RefreshCw,
   UserPlus,
 } from "lucide-react";
@@ -53,6 +56,7 @@ export function AdminLiveFeedPanel() {
   const [data, setData] = useState<AdminLiveFeedPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [paused, setPaused] = useState(false);
   const [filter, setFilter] = useState<"all" | LiveFeedCategory>("all");
 
   const loadFeed = useCallback(async (silent = false) => {
@@ -71,13 +75,14 @@ export function AdminLiveFeedPanel() {
 
   useEffect(() => {
     void loadFeed(true);
+    if (paused) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === "visible") {
         void loadFeed(true);
       }
     }, 15_000);
     return () => window.clearInterval(timer);
-  }, [loadFeed]);
+  }, [loadFeed, paused]);
 
   const events = (data?.events ?? []).filter(
     (ev) => filter === "all" || ev.category === filter,
@@ -95,18 +100,80 @@ export function AdminLiveFeedPanel() {
             and browser errors
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => void loadFeed(false)}
-          disabled={refreshing}
-          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-muted disabled:opacity-50"
-        >
-          <RefreshCw
-            className={`size-3.5 ${refreshing ? "animate-spin" : ""}`}
-            strokeWidth={1.5}
-          />
-          Refresh
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPaused((p) => !p)}
+            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-muted"
+          >
+            {paused ? (
+              <>
+                <Play className="size-3.5" strokeWidth={1.5} />
+                Paused
+              </>
+            ) : (
+              <>
+                <Pause className="size-3.5" strokeWidth={1.5} />
+                Live 15s
+              </>
+            )}
+          </button>
+          {events.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                const header = [
+                  "timestamp",
+                  "category",
+                  "severity",
+                  "title",
+                  "detail",
+                  "user_id",
+                  "user_label",
+                ];
+                const csvRows = [
+                  header.join(","),
+                  ...events.map((ev) =>
+                    [
+                      ev.createdAt,
+                      ev.category,
+                      ev.severity,
+                      JSON.stringify(ev.title),
+                      JSON.stringify(ev.detail ?? ""),
+                      ev.userId ?? "",
+                      JSON.stringify(ev.userLabel ?? ""),
+                    ].join(","),
+                  ),
+                ];
+                const blob = new Blob([csvRows.join("\n")], {
+                  type: "text/csv;charset=utf-8",
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `entry-live-feed-${new Date().toISOString().slice(0, 10)}.csv`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-muted"
+            >
+              <Download className="size-3.5" strokeWidth={1.5} />
+              Export CSV
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => void loadFeed(false)}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-muted disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`size-3.5 ${refreshing ? "animate-spin" : ""}`}
+              strokeWidth={1.5}
+            />
+            Refresh
+          </button>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-1 border-b border-border/70 bg-muted/15 px-4 py-2 text-xs">
