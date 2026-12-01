@@ -1,12 +1,4 @@
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
-
-/** Shared stat-tile look used across every admin overview section. */
+/** Shared high-craft metric tile used across every admin overview & user section. */
 export function AdminStatCard({
   label,
   value,
@@ -17,18 +9,16 @@ export function AdminStatCard({
   description?: string;
 }) {
   return (
-    <Card>
-      <CardHeader className="pb-1">
-        <CardDescription>{label}</CardDescription>
-        <CardTitle className="text-2xl font-semibold tabular-nums">
-          {value}
-        </CardTitle>
-      </CardHeader>
-      {description && (
-        <CardContent className="pt-0 text-xs text-muted-foreground">
+    <div className="flex flex-col justify-between rounded-xl border border-border/70 bg-card p-4 transition-colors hover:border-border">
+      <span className="text-xs font-medium text-muted-foreground">{label}</span>
+      <span className="mt-2 font-mono text-xl font-semibold tracking-tight tabular-nums text-foreground sm:text-2xl">
+        {value}
+      </span>
+      {description ? (
+        <span className="mt-1.5 truncate font-mono text-xs tabular-nums text-muted-foreground">
           {description}
-        </CardContent>
-      )}
-    </Card>
+        </span>
+      ) : null}
+    </div>
   );
 }
