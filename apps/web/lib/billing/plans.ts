@@ -365,7 +365,8 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
       weeklyLimitCents: 350, // $3.50 per 7 days
       monthlyLimitCents: 600, // $6.00 per 1-month cycle
     },
-    bachsProductId: "prod_cf3431b0d90141368721",
+    bachsProductId:
+      process.env.BACHS_PLUS_PRODUCT_ID?.trim() || "prod_ddeee2a64adf4e8d8860",
   },
   entry: {
     id: "entry",
@@ -378,7 +379,9 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
       weeklyLimitCents: 1400, // $14.00 per 7 days
       monthlyLimitCents: 2800, // $28.00 per 1-month cycle
     },
-    bachsProductId: "prod_bf5c08cc52e447ecacdc",
+    bachsProductId:
+      process.env.BACHS_BUILDER_PRODUCT_ID?.trim() ||
+      "prod_0ee1234af4d84b01a84a",
   },
   pro: {
     id: "pro",
