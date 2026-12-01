@@ -25,6 +25,7 @@ import { AdminAdoptionAnalyticsPanel } from "./admin-adoption-analytics-panel";
 import { AdminAudienceGeoPanel } from "./admin-audience-geo-panel";
 import { AdminDatabaseTelemetryPanel } from "./admin-database-telemetry-panel";
 import { AdminEconomicsPanel } from "./admin-economics-panel";
+import { AdminLiveFeedPanel } from "./admin-live-feed-panel";
 import { AdminProductAnalyticsPanel } from "./admin-product-analytics-panel";
 import { AdminSandboxAnalyticsPanel } from "./admin-sandbox-analytics-panel";
 import { AdminSystemsPanel } from "./admin-systems-panel";
@@ -62,6 +63,7 @@ const formatFullTokens = (value: number) =>
 type PollIntervalMs = 5000 | 15000 | 30000 | 0;
 type TelemetrySectionFilter =
   | "all"
+  | "feed"
   | "traffic"
   | "audience"
   | "live"
@@ -130,6 +132,7 @@ const POLL_OPTIONS: Array<{ value: PollIntervalMs; label: string }> = [
 ];
 const SECTION_TABS: Array<{ id: TelemetrySectionFilter; label: string }> = [
   { id: "all", label: "Overview" },
+  { id: "feed", label: "Live feed" },
   { id: "traffic", label: "Traffic & pages" },
   { id: "audience", label: "Audience & geo" },
   { id: "live", label: "Live & models" },
@@ -143,6 +146,7 @@ const SECTION_TABS: Array<{ id: TelemetrySectionFilter; label: string }> = [
 
 const VALID_SECTIONS = new Set<TelemetrySectionFilter>([
   "all",
+  "feed",
   "traffic",
   "audience",
   "live",
@@ -798,6 +802,8 @@ export function AdminLiveTelemetryDashboard() {
                 <ActiveRunsAndSandboxesPanel data={data} />
               </>
             )}
+
+            {section === "feed" && <AdminLiveFeedPanel />}
 
             {section === "traffic" && <AdminProductAnalyticsPanel />}
 
