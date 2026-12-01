@@ -19,6 +19,7 @@ import type {
   DailyTrafficPoint,
   ProductCountRow,
 } from "@/lib/db/admin-product-analytics";
+import { AdminRumVitalsSection } from "./admin-rum-vitals-section";
 
 function formatCount(n: number): string {
   return Math.round(n).toLocaleString("en-US");
@@ -255,6 +256,15 @@ export function AdminProductAnalyticsPanel() {
           </p>
         </div>
       </div>
+
+      <AdminRumVitalsSection
+        onlineNowCount={data.onlineNowCount}
+        onlineAuthedCount={data.onlineAuthedCount}
+        onlineSessions={data.onlineSessions}
+        webVitals={data.webVitals}
+        routeVitals={data.routeVitals}
+        hardware={data.hardware}
+      />
 
       {/* Daily Page Views + Top Routes */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">

@@ -7,7 +7,7 @@ import { getServerSession } from "@/lib/session/get-server-session";
 import { extractClientGeo } from "@/lib/telemetry/client-geo";
 
 const beaconSchema = z.object({
-  eventType: z.enum(["page_view", "client_error"]),
+  eventType: z.enum(["page_view", "client_error", "web_vitals"]),
   path: z.string().min(1).max(240),
   referrer: z.string().max(240).optional(),
   utmSource: z.string().max(80).optional(),
@@ -18,6 +18,17 @@ const beaconSchema = z.object({
   theme: z.enum(["dark", "light"]).optional(),
   networkType: z.string().max(24).optional(),
   errorMessage: z.string().max(500).optional(),
+  ttfbMs: z.number().int().min(0).max(60_000).optional(),
+  fcpMs: z.number().int().min(0).max(60_000).optional(),
+  lcpMs: z.number().int().min(0).max(60_000).optional(),
+  cls: z.number().min(0).max(10).optional(),
+  inpMs: z.number().int().min(0).max(60_000).optional(),
+  timeOnPageMs: z.number().int().min(0).max(3_600_000).optional(),
+  cpuCores: z.number().int().min(1).max(256).optional(),
+  memoryGb: z.number().min(0.25).max(512).optional(),
+  pixelRatio: z.number().min(0.5).max(8).optional(),
+  clientTimezone: z.string().max(64).optional(),
+  reducedMotion: z.boolean().optional(),
 });
 
 function normalizeRoutePath(rawPath: string): string {
@@ -102,6 +113,17 @@ export async function POST(req: Request) {
           theme: data.theme ?? null,
           networkType: data.networkType?.trim() || null,
           errorMessage: data.errorMessage?.trim() || null,
+          ttfbMs: data.ttfbMs ?? null,
+          fcpMs: data.fcpMs ?? null,
+          lcpMs: data.lcpMs ?? null,
+          cls: data.cls ?? null,
+          inpMs: data.inpMs ?? null,
+          timeOnPageMs: data.timeOnPageMs ?? null,
+          cpuCores: data.cpuCores ?? null,
+          memoryGb: data.memoryGb ?? null,
+          pixelRatio: data.pixelRatio ?? null,
+          clientTimezone: data.clientTimezone?.trim() || null,
+          reducedMotion: data.reducedMotion ?? null,
         })
         .catch(() => {}),
     ];
@@ -116,6 +138,11 @@ export async function POST(req: Request) {
             lastTheme: data.theme ?? sql`${users.lastTheme}`,
             lastNetworkType:
               data.networkType?.trim() || sql`${users.lastNetworkType}`,
+            lastTimezone:
+              data.clientTimezone?.trim() || sql`${users.lastTimezone}`,
+            lastCpuCores: data.cpuCores ?? sql`${users.lastCpuCores}`,
+            lastMemoryGb: data.memoryGb ?? sql`${users.lastMemoryGb}`,
+            lastPixelRatio: data.pixelRatio ?? sql`${users.lastPixelRatio}`,
             utmSource: sql`coalesce(${users.utmSource}, ${data.utmSource?.trim() || null})`,
             utmMedium: sql`coalesce(${users.utmMedium}, ${data.utmMedium?.trim() || null})`,
             utmCampaign: sql`coalesce(${users.utmCampaign}, ${data.utmCampaign?.trim() || null})`,

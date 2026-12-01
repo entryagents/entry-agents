@@ -1118,7 +1118,27 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
                           .join(" · ") || "—"}
                       </p>
                     </div>
-                    <div className="sm:col-span-2">
+                    <div>
+                      <p className="text-xs text-muted-foreground">
+                        Hardware / display
+                      </p>
+                      <p className="mt-0.5 font-mono text-xs font-medium tabular-nums">
+                        {[
+                          data.profile.lastCpuCores
+                            ? `${data.profile.lastCpuCores} cores`
+                            : null,
+                          data.profile.lastMemoryGb
+                            ? `${data.profile.lastMemoryGb} GB`
+                            : null,
+                          data.profile.lastPixelRatio
+                            ? `${data.profile.lastPixelRatio}x`
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ") || "—"}
+                      </p>
+                    </div>
+                    <div>
                       <p className="text-xs text-muted-foreground">
                         UTM attribution
                       </p>
@@ -1138,7 +1158,10 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
 
               {data.deepTelemetry ? (
                 <>
-                  <UserAuthSessionsCard deep={data.deepTelemetry} />
+                  <UserAuthSessionsCard
+                    userId={data.profile.id}
+                    deep={data.deepTelemetry}
+                  />
                   <UserConnectedAccountsCard deep={data.deepTelemetry} />
                 </>
               ) : (

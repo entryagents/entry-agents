@@ -7,6 +7,21 @@ interface NetworkInfoLike {
   effectiveType?: string;
 }
 
+interface NavigatorHardwareLike extends Navigator {
+  connection?: NetworkInfoLike;
+  deviceMemory?: number;
+}
+
+interface LayoutShiftEntry extends PerformanceEntry {
+  value: number;
+  hadRecentInput: boolean;
+}
+
+interface EventTimingEntry extends PerformanceEntry {
+  duration: number;
+  interactionId?: number;
+}
+
 function readClientContext() {
   if (typeof window === "undefined") {
     return {
@@ -14,6 +29,11 @@ function readClientContext() {
       screen: undefined,
       theme: undefined as "dark" | "light" | undefined,
       networkType: undefined,
+      cpuCores: undefined as number | undefined,
+      memoryGb: undefined as number | undefined,
+      pixelRatio: undefined as number | undefined,
+      clientTimezone: undefined as string | undefined,
+      reducedMotion: undefined as boolean | undefined,
     };
   }
   const viewport = `${window.innerWidth}x${window.innerHeight}`;
@@ -23,9 +43,70 @@ function readClientContext() {
   )
     ? "dark"
     : "light";
-  const nav = navigator as Navigator & { connection?: NetworkInfoLike };
+  const nav = navigator as NavigatorHardwareLike;
   const networkType = nav.connection?.effectiveType;
-  return { viewport, screen, theme, networkType };
+  const cpuCores =
+    typeof nav.hardwareConcurrency === "number" && nav.hardwareConcurrency > 0
+      ? Math.round(nav.hardwareConcurrency)
+      : undefined;
+  const memoryGb =
+    typeof nav.deviceMemory === "number" && nav.deviceMemory > 0
+      ? nav.deviceMemory
+      : undefined;
+  const pixelRatio =
+    typeof window.devicePixelRatio === "number" && window.devicePixelRatio > 0
+      ? Math.round(window.devicePixelRatio * 100) / 100
+      : undefined;
+  let clientTimezone: string | undefined;
+  try {
+    clientTimezone =
+      Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+  } catch {
+    clientTimezone = undefined;
+  }
+  let reducedMotion: boolean | undefined;
+  try {
+    reducedMotion = window.matchMedia(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+  } catch {
+    reducedMotion = undefined;
+  }
+
+  return {
+    viewport,
+    screen,
+    theme,
+    networkType,
+    cpuCores,
+    memoryGb,
+    pixelRatio,
+    clientTimezone,
+    reducedMotion,
+  };
+}
+
+function readNavigationTimings(): { ttfbMs?: number; fcpMs?: number } {
+  if (typeof performance === "undefined") return {};
+  let ttfbMs: number | undefined;
+  let fcpMs: number | undefined;
+  try {
+    const navEntries = performance.getEntriesByType(
+      "navigation",
+    ) as PerformanceNavigationTiming[];
+    const nav = navEntries[0];
+    if (nav && nav.responseStart > 0 && nav.responseStart < 60_000) {
+      ttfbMs = Math.round(nav.responseStart);
+    }
+    const paintEntries = performance.getEntriesByType("paint");
+    const fcp = paintEntries.find((e) => e.name === "first-contentful-paint");
+    if (fcp && fcp.startTime > 0 && fcp.startTime < 60_000) {
+      fcpMs = Math.round(fcp.startTime);
+    }
+  } catch {
+    // Ignore unsupported performance APIs
+  }
+  return { ttfbMs, fcpMs };
 }
 
 function sendBeaconPayload(payload: Record<string, unknown>) {
@@ -51,12 +132,18 @@ function sendBeaconPayload(payload: Record<string, unknown>) {
 export function ClientTelemetryBeacon() {
   const pathname = usePathname();
   const lastPathRef = useRef<string | null>(null);
+  const enteredAtRef = useRef<number>(Date.now());
   const errorCountRef = useRef(0);
+  const vitalsSentRef = useRef(false);
+  const lcpRef = useRef<number | undefined>(undefined);
+  const clsRef = useRef<number>(0);
+  const inpRef = useRef<number | undefined>(undefined);
 
   // Page view beacon on route transitions
   useEffect(() => {
     if (!pathname || pathname === lastPathRef.current) return;
     lastPathRef.current = pathname;
+    enteredAtRef.current = Date.now();
 
     const params = new URLSearchParams(window.location.search);
     const ctx = readClientContext();
@@ -70,6 +157,118 @@ export function ClientTelemetryBeacon() {
       ...ctx,
     });
   }, [pathname]);
+
+  // Core Web Vitals (LCP, CLS, INP, TTFB, FCP) + dwell time
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof PerformanceObserver === "undefined"
+    ) {
+      return;
+    }
+
+    const observers: PerformanceObserver[] = [];
+
+    try {
+      const lcpObs = new PerformanceObserver((list) => {
+        const entries = list.getEntries();
+        const last = entries[entries.length - 1];
+        if (last && last.startTime > 0 && last.startTime < 60_000) {
+          lcpRef.current = Math.round(last.startTime);
+        }
+      });
+      lcpObs.observe({ type: "largest-contentful-paint", buffered: true });
+      observers.push(lcpObs);
+    } catch {
+      // Unsupported browser
+    }
+
+    try {
+      const clsObs = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries() as LayoutShiftEntry[]) {
+          if (!entry.hadRecentInput && typeof entry.value === "number") {
+            clsRef.current += entry.value;
+          }
+        }
+      });
+      clsObs.observe({ type: "layout-shift", buffered: true });
+      observers.push(clsObs);
+    } catch {
+      // Unsupported browser
+    }
+
+    try {
+      const inpObs = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries() as EventTimingEntry[]) {
+          if (entry.interactionId && entry.duration > 0) {
+            const dur = Math.round(entry.duration);
+            if (!inpRef.current || dur > inpRef.current) {
+              inpRef.current = dur;
+            }
+          }
+        }
+      });
+      inpObs.observe({
+        type: "event",
+        buffered: true,
+        durationThreshold: 40,
+      } as PerformanceObserverInit);
+      observers.push(inpObs);
+    } catch {
+      // Unsupported browser
+    }
+
+    const flushVitals = () => {
+      if (vitalsSentRef.current) return;
+      vitalsSentRef.current = true;
+      const { ttfbMs, fcpMs } = readNavigationTimings();
+      const timeOnPageMs = Math.min(
+        3_600_000,
+        Math.max(0, Date.now() - enteredAtRef.current),
+      );
+      if (
+        ttfbMs === undefined &&
+        fcpMs === undefined &&
+        lcpRef.current === undefined &&
+        inpRef.current === undefined
+      ) {
+        return;
+      }
+      const ctx = readClientContext();
+      sendBeaconPayload({
+        eventType: "web_vitals",
+        path: window.location.pathname || "/",
+        ttfbMs,
+        fcpMs,
+        lcpMs: lcpRef.current,
+        cls: Math.round(clsRef.current * 10_000) / 10_000,
+        inpMs: inpRef.current,
+        timeOnPageMs,
+        ...ctx,
+      });
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        flushVitals();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", flushVitals);
+
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", flushVitals);
+      for (const obs of observers) {
+        try {
+          obs.disconnect();
+        } catch {
+          // Ignore disconnect errors
+        }
+      }
+    };
+  }, []);
 
   // Rate-capped browser JS error capture (max 3 per tab session)
   useEffect(() => {
