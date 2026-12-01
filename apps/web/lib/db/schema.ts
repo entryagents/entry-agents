@@ -71,6 +71,20 @@ export const users = pgTable("users", {
   // Persistent sub-cent usage carry. Billing never relies on workflow
   // process memory, so crashes and durable replays cannot lose fractions.
   billingAccruedMicros: integer("billing_accrued_micros").notNull().default(0),
+  // --- Client Geo, Network & Device Telemetry ---
+  lastCountry: text("last_country"),
+  lastRegion: text("last_region"),
+  lastCity: text("last_city"),
+  lastTimezone: text("last_timezone"),
+  lastIpAddress: text("last_ip_address"),
+  lastUserAgent: text("last_user_agent"),
+  lastDeviceType: text("last_device_type"),
+  lastBrowser: text("last_browser"),
+  lastOs: text("last_os"),
+  lastSeenAt: timestamp("last_seen_at"),
+  signupCountry: text("signup_country"),
+  signupIp: text("signup_ip"),
+  totalRequests: integer("total_requests").notNull().default(0),
 });
 
 // oauth provider accounts
@@ -101,6 +115,11 @@ export const authSessions = pgTable("auth_sessions", {
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
   ipAddress: text("ip_address"),
   userAgent: text("user_agent"),
+  country: text("country"),
+  city: text("city"),
+  deviceType: text("device_type"),
+  browser: text("browser"),
+  os: text("os"),
   userId: text("user_id")
     .notNull()
     .references(() => users.id, { onDelete: "cascade" }),

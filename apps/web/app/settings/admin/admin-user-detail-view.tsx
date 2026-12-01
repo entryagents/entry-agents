@@ -965,6 +965,83 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
             </TabsContent>
 
             <TabsContent value="security" className="space-y-4">
+              <Card className="rounded-xl border-border/70">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base font-medium">
+                    Location, network &amp; device
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Captured automatically from live authenticated requests
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <div className="grid grid-cols-2 gap-4 text-sm sm:grid-cols-3 lg:grid-cols-4">
+                    <div>
+                      <p className="text-xs text-muted-foreground">Country</p>
+                      <p className="mt-0.5 font-mono font-medium">
+                        {data.profile.lastCountry ?? "—"}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-muted-foreground">
+                        City / region
+                      </p>
+                      <p className="mt-0.5 font-medium">
+                        {[data.profile.lastCity, data.profile.lastRegion]
+                          .filter(Boolean)
+                          .join(", ") || "—"}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-muted-foreground">Timezone</p>
+                      <p className="mt-0.5 font-mono text-xs font-medium">
+                        {data.profile.lastTimezone ?? "—"}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-muted-foreground">Last IP</p>
+                      <p className="mt-0.5 font-mono text-xs font-medium">
+                        {data.profile.lastIpAddress ?? "—"}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-muted-foreground">
+                        Device &amp; OS
+                      </p>
+                      <p className="mt-0.5 font-medium">
+                        {[data.profile.lastDeviceType, data.profile.lastOs]
+                          .filter(Boolean)
+                          .join(" · ") || "—"}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-muted-foreground">Browser</p>
+                      <p className="mt-0.5 font-medium">
+                        {data.profile.lastBrowser ?? "—"}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-muted-foreground">
+                        Signup country / IP
+                      </p>
+                      <p className="mt-0.5 font-mono text-xs font-medium">
+                        {[data.profile.signupCountry, data.profile.signupIp]
+                          .filter(Boolean)
+                          .join(" · ") || "—"}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-muted-foreground">
+                        Tracked visits
+                      </p>
+                      <p className="mt-0.5 font-mono font-medium tabular-nums">
+                        {data.profile.totalRequests.toLocaleString("en-US")}
+                      </p>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+
               {data.deepTelemetry ? (
                 <>
                   <UserAuthSessionsCard deep={data.deepTelemetry} />
