@@ -1,8 +1,5 @@
 "use client";
 
-import type { AdminUserDeepTelemetry } from "@/lib/db/admin-user-deep-telemetry";
-import { AdminUserDeepSections } from "./admin-user-deep-sections";
-
 import {
   AlertTriangle,
   ArrowLeft,
@@ -13,8 +10,16 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { formatUsd, formatUsdCents } from "@/lib/format-usd";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -39,6 +44,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   adjustAdminUserCredit,
   getAdminUserDetail,
@@ -49,6 +55,7 @@ import {
   PLAN_CATALOG,
   type PlanId,
 } from "@/lib/billing/plans";
+import type { AdminUserDeepTelemetry } from "@/lib/db/admin-user-deep-telemetry";
 import type {
   AdminUserModelCallRow,
   AdminUserModelRow,
@@ -56,7 +63,17 @@ import type {
   AdminUserSessionRow,
   AdminUserUsageDayRow,
 } from "@/lib/db/admin-user-detail";
+import { formatUsd, formatUsdCents } from "@/lib/format-usd";
 import { cn } from "@/lib/utils";
+import { AdminStatCard } from "./admin-stat-card";
+import {
+  UserAuthSessionsCard,
+  UserChatsCard,
+  UserConnectedAccountsCard,
+  UserCreditLedgerCard,
+  UserCreditLotsCard,
+  UserWorkflowRunsCard,
+} from "./admin-user-deep-sections";
 
 const formatFullTokens = (value: number) =>
   Math.round(value).toLocaleString("en-US");
@@ -102,159 +119,146 @@ interface UserDetailState {
   deepTelemetry?: AdminUserDeepTelemetry | null;
 }
 
+function UserUsageTooltip({
+  active,
+  payload,
+}: {
+  active?: boolean;
+  payload?: Array<{ payload?: AdminUserUsageDayRow }>;
+}) {
+  const row = payload?.[0]?.payload;
+  if (!active || !row) return null;
+
+  return (
+    <div className="min-w-[175px] rounded-lg border border-border bg-popover/95 p-2.5 text-xs shadow-md backdrop-blur-xs">
+      <p className="mb-1.5 font-medium text-foreground">{row.date}</p>
+      <div className="space-y-1 font-mono tabular-nums">
+        <div className="flex justify-between gap-4">
+          <span className="font-sans text-muted-foreground">Tokens</span>
+          <span className="font-medium text-foreground">
+            {formatFullTokens(row.totalTokens)}
+          </span>
+        </div>
+        <div className="flex justify-between gap-4">
+          <span className="font-sans text-muted-foreground">Spend</span>
+          <span className="text-emerald-600 dark:text-emerald-400">
+            {formatUsd(row.estimatedCostUsd)}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function UsageTrendChart({
   usageTrend,
 }: {
   usageTrend: AdminUserUsageDayRow[];
 }) {
-  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
-  const maxTokens = Math.max(1, ...usageTrend.map((day) => day.totalTokens));
-  const viewW = 720;
-  const viewH = 180;
-  const padL = 74;
-  const padR = 14;
-  const padT = 14;
-  const padB = 26;
-  const plotW = viewW - padL - padR;
-  const plotH = viewH - padT - padB;
-  const count = Math.max(1, usageTrend.length);
-  const stepX = plotW / count;
-  const barW = Math.max(4, Math.min(22, stepX * 0.56));
-  const xLabelStep = Math.max(1, Math.ceil(count / 7));
-
-  const activeDay =
-    hoveredIdx !== null
-      ? usageTrend[hoveredIdx]
-      : usageTrend[usageTrend.length - 1];
-
-  const yTicks = [0, 0.5, 1].map((ratio) => ({
-    y: padT + plotH * (1 - ratio),
-    value: Math.round(maxTokens * ratio),
-  }));
-
-  const coords = usageTrend.map((day, i) => {
-    const cx = padL + i * stepX + stepX / 2;
-    const cy = padT + plotH * (1 - day.totalTokens / maxTokens);
-    return { cx, cy, day };
-  });
-
-  const linePoints = coords
-    .map((c) => `${c.cx.toFixed(1)},${c.cy.toFixed(1)}`)
-    .join(" ");
+  const [mode, setMode] = useState<"tokens" | "spend">("tokens");
 
   return (
-    <div className="space-y-2.5">
-      {activeDay ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-1.5 text-xs">
-          <span className="font-medium text-foreground">{activeDay.date}</span>
-          <div className="flex items-center gap-4 font-mono tabular-nums text-muted-foreground">
-            <span className="text-foreground">
-              {formatFullTokens(activeDay.totalTokens)} tokens
-            </span>
-            <span>{formatUsd(activeDay.estimatedCostUsd)}</span>
-          </div>
+    <div className="space-y-3">
+      <div className="flex items-center justify-end">
+        <div className="flex items-center gap-0.5 rounded-lg border border-border/80 bg-muted/25 p-0.5 text-xs">
+          <button
+            type="button"
+            onClick={() => setMode("tokens")}
+            className={cn(
+              "rounded-md px-2.5 py-1 font-medium transition-colors duration-150",
+              mode === "tokens"
+                ? "bg-background text-foreground shadow-xs"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            Tokens
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode("spend")}
+            className={cn(
+              "rounded-md px-2.5 py-1 font-medium transition-colors duration-150",
+              mode === "spend"
+                ? "bg-background text-foreground shadow-xs"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            Spend (USD)
+          </button>
         </div>
-      ) : null}
+      </div>
 
-      <div className="w-full overflow-x-auto">
-        <svg
-          viewBox={`0 0 ${viewW} ${viewH}`}
-          className="h-[180px] w-full min-w-[420px] select-none"
-          role="img"
-          aria-label="Daily user token usage chart"
-          onMouseLeave={() => setHoveredIdx(null)}
-        >
-          {yTicks.map((tick) => (
-            <g key={tick.y}>
-              <line
-                x1={padL}
-                x2={viewW - padR}
-                y1={tick.y}
-                y2={tick.y}
-                stroke="currentColor"
-                strokeOpacity={0.09}
-                strokeDasharray={tick.value === 0 ? undefined : "3 3"}
-              />
-              <text
-                x={padL - 8}
-                y={tick.y + 3.5}
-                textAnchor="end"
-                className="fill-muted-foreground font-mono text-[10px]"
-              >
-                {formatFullTokens(tick.value)}
-              </text>
-            </g>
-          ))}
-
-          {coords.map(({ cx, day }, i) => {
-            const x = cx - barW / 2;
-            const h =
-              day.totalTokens > 0
-                ? Math.max(2, (day.totalTokens / maxTokens) * plotH)
-                : 1.5;
-            const y = padT + plotH - h;
-            const isHovered = hoveredIdx === i;
-
-            return (
-              <g
-                key={day.date}
-                onMouseEnter={() => setHoveredIdx(i)}
-                className="cursor-pointer"
-              >
-                <rect
-                  x={padL + i * stepX}
-                  y={padT}
-                  width={stepX}
-                  height={plotH + padB}
-                  fill="transparent"
+      <div className="h-[240px] w-full">
+        <ResponsiveContainer width="100%" height="100%">
+          <AreaChart
+            data={usageTrend}
+            margin={{ top: 8, right: 12, left: 16, bottom: 0 }}
+          >
+            <defs>
+              <linearGradient id="userUsageGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop
+                  offset="0%"
+                  stopColor={mode === "spend" ? "#10b981" : "#78716c"}
+                  stopOpacity={0.28}
                 />
-                {isHovered ? (
-                  <line
-                    x1={cx}
-                    x2={cx}
-                    y1={padT}
-                    y2={padT + plotH}
-                    stroke="currentColor"
-                    strokeOpacity={0.18}
-                    strokeDasharray="2 2"
-                  />
-                ) : null}
-                <rect
-                  x={x}
-                  y={y}
-                  width={barW}
-                  height={h}
-                  rx={2.5}
-                  className="fill-foreground/75 transition-opacity duration-150"
-                  opacity={hoveredIdx === null || isHovered ? 0.85 : 0.35}
+                <stop
+                  offset="100%"
+                  stopColor={mode === "spend" ? "#10b981" : "#78716c"}
+                  stopOpacity={0}
                 />
-                {i % xLabelStep === 0 || i === usageTrend.length - 1 ? (
-                  <text
-                    x={cx}
-                    y={viewH - 7}
-                    textAnchor="middle"
-                    className="fill-muted-foreground font-mono text-[10px]"
-                  >
-                    {day.date.slice(5)}
-                  </text>
-                ) : null}
-              </g>
-            );
-          })}
-
-          {linePoints ? (
-            <polyline
-              points={linePoints}
-              fill="none"
+              </linearGradient>
+            </defs>
+            <CartesianGrid
+              strokeDasharray="3 3"
+              vertical={false}
               stroke="currentColor"
-              strokeOpacity={0.35}
-              strokeWidth={1.5}
-              strokeLinejoin="round"
-              strokeLinecap="round"
-              className="pointer-events-none"
+              strokeOpacity={0.1}
             />
-          ) : null}
-        </svg>
+            <XAxis
+              dataKey="date"
+              tickLine={false}
+              axisLine={false}
+              minTickGap={24}
+              tickFormatter={(v: string) => v.slice(5)}
+              tick={{
+                fontSize: 11,
+                fill: "currentColor",
+                opacity: 0.55,
+                fontFamily: "var(--font-mono, monospace)",
+              }}
+            />
+            <YAxis
+              tickLine={false}
+              axisLine={false}
+              width={90}
+              tickFormatter={(v: number) =>
+                mode === "spend" ? formatUsd(v) : formatFullTokens(v)
+              }
+              tick={{
+                fontSize: 11,
+                fill: "currentColor",
+                opacity: 0.55,
+                fontFamily: "var(--font-mono, monospace)",
+              }}
+            />
+            <Tooltip
+              cursor={{
+                stroke: "currentColor",
+                strokeOpacity: 0.2,
+                strokeDasharray: "3 3",
+              }}
+              content={<UserUsageTooltip />}
+            />
+            <Area
+              type="monotone"
+              dataKey={mode === "spend" ? "estimatedCostUsd" : "totalTokens"}
+              stroke={mode === "spend" ? "#10b981" : "#78716c"}
+              strokeWidth={2}
+              fill="url(#userUsageGrad)"
+              activeDot={{ r: 4, strokeWidth: 2 }}
+            />
+          </AreaChart>
+        </ResponsiveContainer>
       </div>
     </div>
   );
@@ -700,8 +704,9 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
 
       {!error && data?.profile && (
         <>
-          <Card>
-            <CardContent className="flex flex-wrap items-start justify-between gap-6 pt-6">
+          {/* Profile header */}
+          <Card className="rounded-xl border-border/70">
+            <CardContent className="flex flex-wrap items-center justify-between gap-6 pt-6">
               <div className="flex items-center gap-4">
                 <Avatar className="size-14">
                   {data.profile.avatarUrl && (
@@ -713,291 +718,404 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
                   <AvatarFallback>{initialsFor(data.profile)}</AvatarFallback>
                 </Avatar>
                 <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-lg font-semibold">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-lg font-semibold tracking-tight">
                       {data.profile.name ?? data.profile.username}
                     </h2>
-                    {data.profile.isAdmin && <Badge>Admin</Badge>}
+                    <Badge variant="outline" className="text-xs font-normal">
+                      {PLAN_CATALOG[(data.profile.plan as PlanId) ?? "free"]
+                        ?.name ?? data.profile.plan}
+                    </Badge>
+                    {data.profile.isAdmin && (
+                      <Badge
+                        variant="secondary"
+                        className="text-xs font-normal"
+                      >
+                        Admin
+                      </Badge>
+                    )}
                   </div>
                   <p className="text-sm text-muted-foreground">
                     {data.profile.email ?? `@${data.profile.username}`}
                   </p>
-                  <div className="mt-2 flex gap-1.5">
+                  <div className="mt-2 flex flex-wrap gap-1.5">
                     {data.profile.githubConnected && (
-                      <Badge variant="outline" className="text-[10px]">
+                      <Badge
+                        variant="outline"
+                        className="text-[11px] font-normal"
+                      >
                         GitHub
                       </Badge>
                     )}
                     {data.profile.vercelConnected && (
-                      <Badge variant="outline" className="text-[10px]">
+                      <Badge
+                        variant="outline"
+                        className="text-[11px] font-normal"
+                      >
                         Vercel
                       </Badge>
                     )}
+                    <Badge
+                      variant="outline"
+                      className="font-mono text-[11px] font-normal"
+                    >
+                      Joined {formatDate(data.profile.createdAt)}
+                    </Badge>
+                    <Badge
+                      variant="outline"
+                      className="font-mono text-[11px] font-normal"
+                    >
+                      Last login {formatDate(data.profile.lastLoginAt)}
+                    </Badge>
                   </div>
                 </div>
               </div>
-
-              <div className="grid grid-cols-2 gap-x-8 gap-y-3 text-sm sm:grid-cols-4">
-                <div>
-                  <p className="text-muted-foreground">Joined</p>
-                  <p className="font-medium">
-                    {formatDate(data.profile.createdAt)}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-muted-foreground">Last login</p>
-                  <p className="font-medium">
-                    {formatDate(data.profile.lastLoginAt)}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-muted-foreground">Chats</p>
-                  <p className="font-medium">{data.profile.sessionCount}</p>
-                </div>
-                <div>
-                  <p className="text-muted-foreground">All-time spend</p>
-                  <p className="font-medium">
-                    {formatUsd(data.profile.estimatedCostUsd)}
-                    {data.profile.hasUnpricedUsage && (
-                      <span className="ml-1 text-muted-foreground">+</span>
-                    )}
-                  </p>
-                </div>
-              </div>
             </CardContent>
           </Card>
 
-          <PlanManagementCard
-            userId={userId}
-            profile={data.profile}
-            onChanged={(update) => {
-              setData((prev) =>
-                prev?.profile
-                  ? {
-                      ...prev,
-                      profile: {
-                        ...prev.profile,
-                        plan: update.plan,
-                        creditBalanceCents: update.creditBalanceCents,
-                      },
-                    }
-                  : prev,
-              );
-            }}
-          />
-
-          <CreditAdjustmentCard
-            userId={userId}
-            creditBalanceCents={data.profile.creditBalanceCents}
-            onChanged={(creditBalanceCents) => {
-              setData((prev) =>
-                prev?.profile
-                  ? {
-                      ...prev,
-                      profile: {
-                        ...prev.profile,
-                        creditBalanceCents,
-                      },
-                    }
-                  : prev,
-              );
-            }}
-          />
-
-          <Card>
-            <CardHeader>
-              <CardTitle>Usage history</CardTitle>
-              <CardDescription>
-                Daily token usage, last 30 days.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              <UsageTrendChart usageTrend={data.usageTrend} />
-            </CardContent>
-          </Card>
-
-          <div className="grid gap-4 lg:grid-cols-2">
-            <Card>
-              <CardHeader>
-                <CardTitle>Model breakdown</CardTitle>
-                <CardDescription>All-time, per model.</CardDescription>
-              </CardHeader>
-              <CardContent>
-                {data.modelBreakdown.length === 0 ? (
-                  <p className="py-4 text-sm text-muted-foreground">
-                    No usage recorded.
-                  </p>
-                ) : (
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Model</TableHead>
-                        <TableHead className="text-right">Events</TableHead>
-                        <TableHead className="text-right">Tokens</TableHead>
-                        <TableHead className="text-right">Spend</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {data.modelBreakdown.map((row) => (
-                        <TableRow key={row.modelId}>
-                          <TableCell className="font-medium">
-                            {row.modelId}
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums">
-                            {row.eventCount}
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums">
-                            {formatFullTokens(
-                              row.totalInputTokens + row.totalOutputTokens,
-                            )}
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums">
-                            {row.estimatedCostUsd === undefined
-                              ? "—"
-                              : formatUsd(row.estimatedCostUsd)}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                )}
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle>Recent chats</CardTitle>
-                <CardDescription>Last 10 chats</CardDescription>
-              </CardHeader>
-              <CardContent>
-                {data.sessions.length === 0 ? (
-                  <p className="py-4 text-sm text-muted-foreground">
-                    No chats yet.
-                  </p>
-                ) : (
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Chat</TableHead>
-                        <TableHead>Status</TableHead>
-                        <TableHead className="text-right">Updated</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {data.sessions.map((session) => (
-                        <TableRow key={session.id}>
-                          <TableCell>
-                            <Link
-                              href={`/chats/${session.id}`}
-                              className="flex items-center gap-1 font-medium hover:underline"
-                            >
-                              <span className="max-w-[180px] truncate">
-                                {session.title}
-                              </span>
-                              <ExternalLink className="size-3 shrink-0 text-muted-foreground" />
-                            </Link>
-                            {session.repoOwner && session.repoName && (
-                              <p className="text-xs text-muted-foreground">
-                                {session.repoOwner}/{session.repoName}
-                              </p>
-                            )}
-                          </TableCell>
-                          <TableCell>
-                            <Badge
-                              variant="outline"
-                              className={cn(
-                                "text-[10px]",
-                                SESSION_STATUS_BADGE_CLASS[session.status],
-                              )}
-                            >
-                              {session.status}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className="text-right text-sm text-muted-foreground">
-                            {formatDate(session.updatedAt)}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                )}
-              </CardContent>
-            </Card>
+          {/* Top-level KPI strip */}
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <AdminStatCard
+              label="Credit balance"
+              value={formatUsdCents(data.profile.creditBalanceCents)}
+              description={
+                data.deepTelemetry
+                  ? `${data.deepTelemetry.creditLots.filter((l) => l.remainingCents > 0).length} active lots`
+                  : undefined
+              }
+            />
+            <AdminStatCard
+              label="All-time spend"
+              value={`${formatUsd(data.profile.estimatedCostUsd)}${data.profile.hasUnpricedUsage ? "+" : ""}`}
+              description={
+                data.deepTelemetry
+                  ? `30d: ${formatUsdCents(data.deepTelemetry.billingAndUsage.spend30dCents)}`
+                  : undefined
+              }
+            />
+            <AdminStatCard
+              label="Total tokens"
+              value={formatFullTokens(
+                data.profile.totalInputTokens + data.profile.totalOutputTokens,
+              )}
+              description={
+                data.deepTelemetry
+                  ? `${Math.round(data.deepTelemetry.billingAndUsage.cacheHitRatePercent)}% cache hit`
+                  : undefined
+              }
+            />
+            <AdminStatCard
+              label="Sessions & chats"
+              value={data.profile.sessionCount.toLocaleString("en-US")}
+              description={
+                data.deepTelemetry
+                  ? `${data.deepTelemetry.billingAndUsage.totalChatsCount.toLocaleString("en-US")} chats · ${data.deepTelemetry.billingAndUsage.totalWorkflowRuns.toLocaleString("en-US")} runs`
+                  : undefined
+              }
+            />
           </div>
 
-          <Card>
-            <CardHeader>
-              <CardTitle>Model call log</CardTitle>
-              <CardDescription>
-                Every individual model call (most recent{" "}
-                {data.modelCallLog.length}), with its own input/cached/output
-                tokens and cost -- not aggregated. Use this to spot a single
-                turn that spiraled into an unusually long or expensive tool-call
-                chain.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>
-              {data.modelCallLog.length === 0 ? (
-                <p className="py-4 text-sm text-muted-foreground">
-                  No model calls recorded.
-                </p>
+          {/* Uncluttered 5-tab detail workspace */}
+          <Tabs defaultValue="overview" className="space-y-4">
+            <TabsList className="h-auto w-full justify-start gap-1 overflow-x-auto rounded-lg border border-border/70 bg-muted/25 p-1">
+              <TabsTrigger value="overview" className="text-xs">
+                Overview
+              </TabsTrigger>
+              <TabsTrigger value="chats" className="text-xs">
+                Chats &amp; Runs
+              </TabsTrigger>
+              <TabsTrigger value="billing" className="text-xs">
+                Billing &amp; Credits
+              </TabsTrigger>
+              <TabsTrigger value="security" className="text-xs">
+                Security &amp; Access
+              </TabsTrigger>
+              <TabsTrigger value="activity" className="text-xs">
+                Activity Log
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="overview" className="space-y-4">
+              <Card className="rounded-xl border-border/70">
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-base font-medium">
+                    Usage history
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Daily tokens and spend over the last 30 days
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <UsageTrendChart usageTrend={data.usageTrend} />
+                </CardContent>
+              </Card>
+
+              <Card className="rounded-xl border-border/70">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base font-medium">
+                    Model breakdown
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    All-time usage and spend by model
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  {data.modelBreakdown.length === 0 ? (
+                    <p className="py-4 text-sm text-muted-foreground">
+                      No usage recorded
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Model</TableHead>
+                            <TableHead className="text-right">Events</TableHead>
+                            <TableHead className="text-right">Tokens</TableHead>
+                            <TableHead className="text-right">Spend</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {data.modelBreakdown.map((row) => (
+                            <TableRow key={row.modelId}>
+                              <TableCell className="font-mono text-xs font-medium">
+                                {row.modelId}
+                              </TableCell>
+                              <TableCell className="text-right font-mono text-xs tabular-nums">
+                                {row.eventCount.toLocaleString("en-US")}
+                              </TableCell>
+                              <TableCell className="text-right font-mono text-xs tabular-nums">
+                                {formatFullTokens(
+                                  row.totalInputTokens + row.totalOutputTokens,
+                                )}
+                              </TableCell>
+                              <TableCell className="text-right font-mono text-xs tabular-nums">
+                                {row.estimatedCostUsd === undefined
+                                  ? "—"
+                                  : formatUsd(row.estimatedCostUsd)}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            <TabsContent value="chats" className="space-y-4">
+              {data.deepTelemetry ? (
+                <>
+                  <UserChatsCard deep={data.deepTelemetry} />
+                  <UserWorkflowRunsCard deep={data.deepTelemetry} />
+                </>
               ) : (
-                <div className="max-h-[480px] overflow-y-auto">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Time</TableHead>
-                        <TableHead>Model</TableHead>
-                        <TableHead className="text-right">Tool calls</TableHead>
-                        <TableHead className="text-right">Input</TableHead>
-                        <TableHead className="text-right">Cached</TableHead>
-                        <TableHead className="text-right">Output</TableHead>
-                        <TableHead className="text-right">Cost</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {data.modelCallLog.map((row) => (
-                        <TableRow key={row.id}>
-                          <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
-                            {formatDateTime(row.createdAt)}
-                          </TableCell>
-                          <TableCell className="font-medium">
-                            {row.modelId}
-                          </TableCell>
-                          <TableCell
-                            className={cn(
-                              "text-right tabular-nums",
-                              row.toolCallCount >= 15 &&
-                                "font-semibold text-amber-500",
-                            )}
-                          >
-                            {row.toolCallCount}
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums">
-                            {formatFullTokens(row.inputTokens)}
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums text-muted-foreground">
-                            {formatFullTokens(row.cachedInputTokens)}
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums">
-                            {formatFullTokens(row.outputTokens)}
-                          </TableCell>
-                          <TableCell className="text-right tabular-nums">
-                            {row.estimatedCostUsd === undefined
-                              ? "—"
-                              : formatUsd(row.estimatedCostUsd)}
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
+                <p className="py-6 text-sm text-muted-foreground">
+                  No chat telemetry available
+                </p>
               )}
-            </CardContent>
-          </Card>
-          {data.deepTelemetry ? (
-            <AdminUserDeepSections deep={data.deepTelemetry} />
-          ) : null}
+            </TabsContent>
+
+            <TabsContent value="billing" className="space-y-4">
+              <div className="grid gap-4 lg:grid-cols-2">
+                <PlanManagementCard
+                  userId={userId}
+                  profile={data.profile}
+                  onChanged={(update) => {
+                    setData((prev) =>
+                      prev?.profile
+                        ? {
+                            ...prev,
+                            profile: {
+                              ...prev.profile,
+                              plan: update.plan,
+                              creditBalanceCents: update.creditBalanceCents,
+                            },
+                          }
+                        : prev,
+                    );
+                  }}
+                />
+                <CreditAdjustmentCard
+                  userId={userId}
+                  creditBalanceCents={data.profile.creditBalanceCents}
+                  onChanged={(creditBalanceCents) => {
+                    setData((prev) =>
+                      prev?.profile
+                        ? {
+                            ...prev,
+                            profile: {
+                              ...prev.profile,
+                              creditBalanceCents,
+                            },
+                          }
+                        : prev,
+                    );
+                  }}
+                />
+              </div>
+
+              {data.deepTelemetry ? (
+                <>
+                  <UserCreditLotsCard deep={data.deepTelemetry} />
+                  <UserCreditLedgerCard deep={data.deepTelemetry} />
+                </>
+              ) : null}
+            </TabsContent>
+
+            <TabsContent value="security" className="space-y-4">
+              {data.deepTelemetry ? (
+                <>
+                  <UserAuthSessionsCard deep={data.deepTelemetry} />
+                  <UserConnectedAccountsCard deep={data.deepTelemetry} />
+                </>
+              ) : (
+                <p className="py-6 text-sm text-muted-foreground">
+                  No security telemetry available
+                </p>
+              )}
+            </TabsContent>
+
+            <TabsContent value="activity" className="space-y-4">
+              <Card className="rounded-xl border-border/70">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base font-medium">
+                    Recent sessions &amp; sandboxes
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Last 10 workspace sessions
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  {data.sessions.length === 0 ? (
+                    <p className="py-4 text-sm text-muted-foreground">
+                      No sessions yet
+                    </p>
+                  ) : (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Session</TableHead>
+                          <TableHead>Status</TableHead>
+                          <TableHead className="text-right">Updated</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {data.sessions.map((session) => (
+                          <TableRow key={session.id}>
+                            <TableCell>
+                              <Link
+                                href={`/chats/${session.id}`}
+                                className="flex items-center gap-1 font-medium hover:underline"
+                              >
+                                <span className="max-w-[240px] truncate">
+                                  {session.title}
+                                </span>
+                                <ExternalLink className="size-3 shrink-0 text-muted-foreground" />
+                              </Link>
+                              {session.repoOwner && session.repoName && (
+                                <p className="font-mono text-xs text-muted-foreground">
+                                  {session.repoOwner}/{session.repoName}
+                                </p>
+                              )}
+                            </TableCell>
+                            <TableCell>
+                              <Badge
+                                variant="outline"
+                                className={cn(
+                                  "text-xs font-normal",
+                                  SESSION_STATUS_BADGE_CLASS[session.status],
+                                )}
+                              >
+                                {session.status}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
+                              {formatDate(session.updatedAt)}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card className="rounded-xl border-border/70">
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-base font-medium">
+                    Model call log (
+                    {data.modelCallLog.length.toLocaleString("en-US")})
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Individual model calls with input, cached, output tokens,
+                    and cost
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  {data.modelCallLog.length === 0 ? (
+                    <p className="py-4 text-sm text-muted-foreground">
+                      No model calls recorded
+                    </p>
+                  ) : (
+                    <div className="max-h-[480px] overflow-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Time</TableHead>
+                            <TableHead>Model</TableHead>
+                            <TableHead className="text-right">
+                              Tool calls
+                            </TableHead>
+                            <TableHead className="text-right">Input</TableHead>
+                            <TableHead className="text-right">Cached</TableHead>
+                            <TableHead className="text-right">Output</TableHead>
+                            <TableHead className="text-right">Cost</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {data.modelCallLog.map((row) => (
+                            <TableRow key={row.id}>
+                              <TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">
+                                {formatDateTime(row.createdAt)}
+                              </TableCell>
+                              <TableCell className="font-mono text-xs font-medium">
+                                {row.modelId}
+                              </TableCell>
+                              <TableCell
+                                className={cn(
+                                  "text-right font-mono text-xs tabular-nums",
+                                  row.toolCallCount >= 15 &&
+                                    "font-semibold text-amber-500",
+                                )}
+                              >
+                                {row.toolCallCount.toLocaleString("en-US")}
+                              </TableCell>
+                              <TableCell className="text-right font-mono text-xs tabular-nums">
+                                {formatFullTokens(row.inputTokens)}
+                              </TableCell>
+                              <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
+                                {formatFullTokens(row.cachedInputTokens)}
+                              </TableCell>
+                              <TableCell className="text-right font-mono text-xs tabular-nums">
+                                {formatFullTokens(row.outputTokens)}
+                              </TableCell>
+                              <TableCell className="text-right font-mono text-xs tabular-nums">
+                                {row.estimatedCostUsd === undefined
+                                  ? "—"
+                                  : formatUsd(row.estimatedCostUsd)}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+          </Tabs>
         </>
       )}
     </div>
