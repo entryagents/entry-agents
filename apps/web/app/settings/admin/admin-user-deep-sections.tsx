@@ -548,19 +548,67 @@ export function UserChatsCard({ deep }: { deep: AdminUserDeepTelemetry }) {
   return (
     <Card className="rounded-xl border-border/70">
       <CardHeader className="pb-3">
-        <div className="flex items-center gap-2">
-          <MessageSquare
-            className="size-4 text-muted-foreground"
-            strokeWidth={1.5}
-          />
-          <CardTitle className="text-base font-medium">
-            All chats ({deep.chats.length.toLocaleString("en-US")})
-          </CardTitle>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <MessageSquare
+                className="size-4 text-muted-foreground"
+                strokeWidth={1.5}
+              />
+              <CardTitle className="text-base font-medium">
+                All chats ({deep.chats.length.toLocaleString("en-US")})
+              </CardTitle>
+            </div>
+            <CardDescription className="mt-1 text-xs">
+              Click any chat to inspect its full transcript, tool calls, tokens,
+              and cost
+            </CardDescription>
+          </div>
+          {deep.chats.length > 0 ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                const header = [
+                  "chat_id",
+                  "title",
+                  "model_id",
+                  "status",
+                  "message_count",
+                  "total_cost_usd",
+                  "updated_at",
+                ];
+                const csvRows = [
+                  header.join(","),
+                  ...deep.chats.map((c) =>
+                    [
+                      c.chatId,
+                      JSON.stringify(c.chatTitle || "Untitled"),
+                      JSON.stringify(c.modelId ?? ""),
+                      c.lifecycleState ?? c.sessionStatus,
+                      c.userMessageCount,
+                      c.totalCostUsd.toFixed(4),
+                      c.updatedAt,
+                    ].join(","),
+                  ),
+                ];
+                const blob = new Blob([csvRows.join("\n")], {
+                  type: "text/csv;charset=utf-8",
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `entry-user-chats-${new Date().toISOString().slice(0, 10)}.csv`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+              className="h-7 gap-1.5 text-xs"
+            >
+              <Download className="size-3.5" strokeWidth={1.5} />
+              Export CSV
+            </Button>
+          ) : null}
         </div>
-        <CardDescription className="text-xs">
-          Click any chat to inspect its full transcript, tool calls, tokens, and
-          cost
-        </CardDescription>
       </CardHeader>
       <CardContent>
         {deep.chats.length === 0 ? (
@@ -665,15 +713,64 @@ export function UserWorkflowRunsCard({
   return (
     <Card className="rounded-xl border-border/70">
       <CardHeader className="pb-3">
-        <div className="flex items-center gap-2">
-          <Clock className="size-4 text-muted-foreground" strokeWidth={1.5} />
-          <CardTitle className="text-base font-medium">
-            Recent workflow runs ({runs.length.toLocaleString("en-US")})
-          </CardTitle>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <Clock
+                className="size-4 text-muted-foreground"
+                strokeWidth={1.5}
+              />
+              <CardTitle className="text-base font-medium">
+                Recent workflow runs ({runs.length.toLocaleString("en-US")})
+              </CardTitle>
+            </div>
+            <CardDescription className="mt-1 text-xs">
+              Latest agent runs, models, durations, and errors
+            </CardDescription>
+          </div>
+          {runs.length > 0 ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                const header = [
+                  "run_id",
+                  "model_id",
+                  "status",
+                  "duration_ms",
+                  "error_message",
+                  "started_at",
+                ];
+                const csvRows = [
+                  header.join(","),
+                  ...runs.map((r) =>
+                    [
+                      r.id,
+                      JSON.stringify(r.modelId ?? ""),
+                      r.status,
+                      r.totalDurationMs ?? "",
+                      JSON.stringify(r.errorMessage ?? ""),
+                      r.startedAt ?? "",
+                    ].join(","),
+                  ),
+                ];
+                const blob = new Blob([csvRows.join("\n")], {
+                  type: "text/csv;charset=utf-8",
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `entry-user-workflow-runs-${new Date().toISOString().slice(0, 10)}.csv`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+              className="h-7 gap-1.5 text-xs"
+            >
+              <Download className="size-3.5" strokeWidth={1.5} />
+              Export CSV
+            </Button>
+          ) : null}
         </div>
-        <CardDescription className="text-xs">
-          Latest agent runs, models, durations, and errors
-        </CardDescription>
       </CardHeader>
       <CardContent>
         {runs.length === 0 ? (
