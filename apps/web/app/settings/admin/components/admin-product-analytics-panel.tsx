@@ -348,13 +348,42 @@ export function AdminProductAnalyticsPanel() {
         </div>
 
         <div className="overflow-hidden rounded-xl border border-border bg-card">
-          <div className="border-b border-border px-4 py-3">
-            <h3 className="text-sm font-medium text-foreground">
-              Top routes (30d)
-            </h3>
-            <p className="text-xs text-muted-foreground">
-              Most visited normalized application paths
-            </p>
+          <div className="flex items-start justify-between gap-2 border-b border-border px-4 py-3">
+            <div>
+              <h3 className="text-sm font-medium text-foreground">
+                Top routes (30d)
+              </h3>
+              <p className="text-xs text-muted-foreground">
+                Most visited normalized application paths
+              </p>
+            </div>
+            {data.topPages.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const header = ["path", "views"];
+                  const csvRows = [
+                    header.join(","),
+                    ...data.topPages.map((row) =>
+                      [JSON.stringify(row.label), row.count].join(","),
+                    ),
+                  ];
+                  const blob = new Blob([csvRows.join("\n")], {
+                    type: "text/csv;charset=utf-8",
+                  });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `entry-top-routes-30d-${new Date().toISOString().slice(0, 10)}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <Download className="size-3.5" strokeWidth={1.5} />
+                Export CSV
+              </button>
+            ) : null}
           </div>
           <div className="p-4">
             {data.topPages.length === 0 ? (
