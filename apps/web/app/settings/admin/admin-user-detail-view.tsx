@@ -1,6 +1,5 @@
 "use client";
 
-import { formatTokens } from "@entry-agents/shared";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -56,6 +55,9 @@ import type {
   AdminUserUsageDayRow,
 } from "@/lib/db/admin-user-detail";
 import { cn } from "@/lib/utils";
+
+const formatFullTokens = (value: number) =>
+  Math.round(value).toLocaleString("en-US");
 
 const USAGE_CHART_HEIGHT_PX = 72;
 const USAGE_CHART_MIN_BAR_PX = 3;
@@ -127,7 +129,7 @@ function UsageTrendChart({
             </TooltipTrigger>
             <TooltipContent>
               <p className="font-medium">{day.date}</p>
-              <p>{formatTokens(day.totalTokens)} tokens</p>
+              <p>{formatFullTokens(day.totalTokens)} tokens</p>
               <p>{formatUsd(day.estimatedCostUsd)}</p>
             </TooltipContent>
           </Tooltip>
@@ -724,7 +726,7 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
                             {row.eventCount}
                           </TableCell>
                           <TableCell className="text-right tabular-nums">
-                            {formatTokens(
+                            {formatFullTokens(
                               row.totalInputTokens + row.totalOutputTokens,
                             )}
                           </TableCell>
@@ -851,13 +853,13 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
                             {row.toolCallCount}
                           </TableCell>
                           <TableCell className="text-right tabular-nums">
-                            {formatTokens(row.inputTokens)}
+                            {formatFullTokens(row.inputTokens)}
                           </TableCell>
                           <TableCell className="text-right tabular-nums text-muted-foreground">
-                            {formatTokens(row.cachedInputTokens)}
+                            {formatFullTokens(row.cachedInputTokens)}
                           </TableCell>
                           <TableCell className="text-right tabular-nums">
-                            {formatTokens(row.outputTokens)}
+                            {formatFullTokens(row.outputTokens)}
                           </TableCell>
                           <TableCell className="text-right tabular-nums">
                             {row.estimatedCostUsd === undefined

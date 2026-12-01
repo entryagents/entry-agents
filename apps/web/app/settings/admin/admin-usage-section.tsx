@@ -1,6 +1,5 @@
 "use client";
 
-import { formatTokens } from "@entry-agents/shared";
 import { AlertTriangle } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
@@ -13,6 +12,9 @@ import {
 import { getAdminUsageOverview } from "@/lib/admin/actions";
 import type { AdminPlatformUsageOverview } from "@/lib/db/admin-usage";
 import { AdminStatCard } from "./admin-stat-card";
+
+const formatFullTokens = (value: number) =>
+  Math.round(value).toLocaleString("en-US");
 
 const RANGE_OPTIONS = [
   { label: "7d", days: 7 },
@@ -98,10 +100,10 @@ export function AdminUsageSection() {
             />
             <AdminStatCard
               label="Tokens"
-              value={formatTokens(
+              value={formatFullTokens(
                 data.totalInputTokens + data.totalOutputTokens,
               )}
-              description={`${formatTokens(data.totalInputTokens)} in · ${formatTokens(data.totalCachedInputTokens)} cached · ${formatTokens(data.totalOutputTokens)} out`}
+              description={`${formatFullTokens(data.totalInputTokens)} in · ${formatFullTokens(data.totalCachedInputTokens)} cached · ${formatFullTokens(data.totalOutputTokens)} out`}
             />
             <AdminStatCard
               label="Estimated spend"
@@ -138,11 +140,11 @@ export function AdminUsageSection() {
                       <p className="text-xs text-muted-foreground">
                         {model.provider ?? "unknown provider"} ·{" "}
                         {model.eventCount.toLocaleString()} requests ·{" "}
-                        {formatTokens(
+                        {formatFullTokens(
                           model.totalInputTokens + model.totalOutputTokens,
                         )}{" "}
-                        tokens · {formatTokens(model.totalCachedInputTokens)}{" "}
-                        cached
+                        tokens ·{" "}
+                        {formatFullTokens(model.totalCachedInputTokens)} cached
                       </p>
                     </div>
                     <p className="shrink-0 tabular-nums text-muted-foreground">

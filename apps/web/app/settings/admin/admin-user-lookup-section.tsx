@@ -1,6 +1,5 @@
 "use client";
 
-import { formatTokens } from "@entry-agents/shared";
 import { AlertTriangle, Loader2, Search } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
@@ -26,6 +25,9 @@ import {
 import { lookupAdminUsers } from "@/lib/admin/actions";
 import { getPlanDefinition } from "@/lib/billing/plans";
 import type { AdminUserLookupRow } from "@/lib/db/admin-directory";
+
+const formatFullTokens = (value: number) =>
+  Math.round(value).toLocaleString("en-US");
 
 /** Tailwind color classes per plan, so a support admin can eyeball tier
  * at a glance in the results table without reading the label -- free
@@ -210,7 +212,9 @@ export function AdminUserLookupSection() {
                     {row.sessionCount}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
-                    {formatTokens(row.totalInputTokens + row.totalOutputTokens)}
+                    {formatFullTokens(
+                      row.totalInputTokens + row.totalOutputTokens,
+                    )}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
                     {formatUsd(row.estimatedCostUsd)}

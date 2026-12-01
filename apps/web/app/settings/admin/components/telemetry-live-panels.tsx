@@ -1,6 +1,5 @@
 "use client";
 
-import { formatTokens } from "@entry-agents/shared";
 import {
   Activity,
   ArrowUpRight,
@@ -33,6 +32,9 @@ import {
   formatDurationMs,
   formatUsd,
 } from "./telemetry-charts";
+
+const formatFullTokens = (value: number) =>
+  Math.round(value).toLocaleString("en-US");
 
 function runStatusBadgeClass(status: string): string {
   if (status === "running") {
@@ -329,8 +331,8 @@ export function ModelPerformanceTable({
                 </div>
                 <div className="mt-2 flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
                   <span>
-                    {formatTokens(prov.cachedInputTokens)} /{" "}
-                    {formatTokens(prov.inputTokens)}
+                    {formatFullTokens(prov.cachedInputTokens)} /{" "}
+                    {formatFullTokens(prov.inputTokens)}
                   </span>
                   <span>{formatUsd(prov.estimatedSavingsUsd)} saved</span>
                 </div>
@@ -418,9 +420,9 @@ export function ModelPerformanceTable({
                         : "—"}
                     </TableCell>
                     <TableCell className="text-right text-xs tabular-nums text-muted-foreground">
-                      <div>{formatTokens(row.inputTokens)}</div>
+                      <div>{formatFullTokens(row.inputTokens)}</div>
                       <div className="text-[11px]">
-                        → {formatTokens(row.outputTokens)}
+                        → {formatFullTokens(row.outputTokens)}
                       </div>
                     </TableCell>
                     <TableCell className="text-right text-xs tabular-nums">
@@ -436,7 +438,7 @@ export function ModelPerformanceTable({
                         {row.cacheHitPct.toFixed(1)}%
                       </span>
                       <div className="text-[11px] text-muted-foreground">
-                        {formatTokens(row.cachedInputTokens)}
+                        {formatFullTokens(row.cachedInputTokens)}
                       </div>
                     </TableCell>
                     <TableCell className="text-right text-xs font-medium tabular-nums">

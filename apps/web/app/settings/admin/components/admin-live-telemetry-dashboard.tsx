@@ -1,6 +1,5 @@
 "use client";
 
-import { formatTokens } from "@entry-agents/shared";
 import {
   Activity,
   Blocks,
@@ -39,6 +38,9 @@ import {
   IntegrationsAndPipelinePanel,
   PluginsAndTeamsPanel,
 } from "./telemetry-plugins-teams-panels";
+
+const formatFullTokens = (value: number) =>
+  Math.round(value).toLocaleString("en-US");
 
 type PollIntervalMs = 5000 | 15000 | 30000 | 0;
 type TelemetrySectionFilter = "all" | "live" | "plugins" | "sandboxes" | "ops";
@@ -578,7 +580,7 @@ export function AdminLiveTelemetryDashboard() {
                     </div>
                     <p className="mt-1 text-xs text-muted-foreground tabular-nums">
                       {data.secrets.totalSecrets} secrets ·{" "}
-                      {formatTokens(data.compaction.totalTokensReclaimed)}{" "}
+                      {formatFullTokens(data.compaction.totalTokensReclaimed)}{" "}
                       reclaimed
                     </p>
                   </CardContent>

@@ -122,7 +122,7 @@ export default function SettingsBillingPage() {
   const username = session?.user?.username ?? "entry-user";
 
   return (
-    <div className="space-y-8 md:max-w-2xl md:space-y-6">
+    <div className="space-y-6 md:max-w-4xl">
       <h1 className="text-2xl font-semibold tracking-tight text-foreground md:text-xl">
         Billing
       </h1>
@@ -132,23 +132,25 @@ export default function SettingsBillingPage() {
         <h2 className="text-sm font-medium text-muted-foreground">
           Current plan
         </h2>
-        <div className="rounded-xl border border-border bg-card p-5 sm:p-6 md:p-5">
-          <div className="flex flex-wrap items-baseline gap-2">
-            <span className="text-base font-semibold text-foreground">
-              {billing.planName} Plan
-            </span>
-            <span className="font-mono text-sm tabular-nums text-muted-foreground">
-              {formatUsdCents(priceCents)}/mo
-            </span>
+        <div className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5 md:flex-row md:items-center md:justify-between">
+          <div>
+            <div className="flex flex-wrap items-baseline gap-2">
+              <span className="text-base font-semibold text-foreground">
+                {billing.planName} Plan
+              </span>
+              <span className="font-mono text-sm tabular-nums text-muted-foreground">
+                {formatUsdCents(priceCents)}/mo
+              </span>
+            </div>
+
+            <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-muted-foreground">
+              {isPaidPlan
+                ? `Includes ${formatUsdCents(grantCents)} in credit every month. Unused monthly credit expires at renewal.`
+                : `Includes ${formatUsdCents(grantCents || 100)} in trial credit. Upgrade for monthly credits and full model access.`}
+            </p>
           </div>
 
-          <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted-foreground">
-            {isPaidPlan
-              ? `Includes ${formatUsdCents(grantCents)} in credit every month. Unused monthly credit expires at renewal.`
-              : `Includes ${formatUsdCents(grantCents || 100)} in trial credit. Upgrade for monthly credits and full model access.`}
-          </p>
-
-          <div className="mt-6 md:mt-4 flex flex-wrap items-center justify-end gap-2.5">
+          <div className="flex shrink-0 flex-wrap items-center gap-2.5">
             <Button asChild size="sm" variant="outline" className="rounded-lg">
               <Link href="/pricing">
                 View plans
@@ -179,42 +181,51 @@ export default function SettingsBillingPage() {
       </section>
 
       {/* Credit Balance Section */}
-      <section className="rounded-xl border border-border bg-card p-5 sm:p-6 md:p-5">
-        <h2 className="text-base font-semibold text-foreground">
-          Credit balance
-        </h2>
-        <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted-foreground">
-          {hasFutureRenewal ? (
-            <>
-              Your monthly credit renews in{" "}
-              <span className="font-semibold text-foreground tabular-nums">
-                {renewalDays} {renewalDays === 1 ? "day" : "days"}
-              </span>
-              .{" "}
-            </>
-          ) : null}
-          {isPaidPlan
-            ? `Includes ${formatUsdCents(grantCents)} in credit every month. Unused monthly credit expires at renewal.`
-            : `Includes ${formatUsdCents(grantCents || 100)} in trial credit.`}
-        </p>
+      <section className="rounded-xl border border-border bg-card p-5">
+        <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+          <div>
+            <h2 className="text-base font-semibold text-foreground">
+              Credit balance
+            </h2>
+            <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-muted-foreground">
+              {hasFutureRenewal ? (
+                <>
+                  Your monthly credit renews in{" "}
+                  <span className="font-semibold text-foreground tabular-nums">
+                    {renewalDays} {renewalDays === 1 ? "day" : "days"}
+                  </span>
+                  .{" "}
+                </>
+              ) : null}
+              {isPaidPlan
+                ? `Includes ${formatUsdCents(grantCents)} in credit every month. Unused monthly credit expires at renewal.`
+                : `Includes ${formatUsdCents(grantCents || 100)} in trial credit.`}
+            </p>
+          </div>
 
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          {isPaidPlan ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => setShowTopupPicker((prev) => !prev)}
-              className="cursor-pointer rounded-lg"
-            >
-              <Plus className="mr-1.5 size-3.5" strokeWidth={1.5} />
-              Add credit
-            </Button>
-          ) : (
-            <Button asChild size="sm" variant="outline" className="rounded-lg">
-              <Link href="/pricing">Upgrade</Link>
-            </Button>
-          )}
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {isPaidPlan ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setShowTopupPicker((prev) => !prev)}
+                className="cursor-pointer rounded-lg"
+              >
+                <Plus className="mr-1.5 size-3.5" strokeWidth={1.5} />
+                Add credit
+              </Button>
+            ) : (
+              <Button
+                asChild
+                size="sm"
+                variant="outline"
+                className="rounded-lg"
+              >
+                <Link href="/pricing">Upgrade</Link>
+              </Button>
+            )}
+          </div>
         </div>
 
         {showTopupPicker ? (
@@ -242,9 +253,9 @@ export default function SettingsBillingPage() {
           </div>
         ) : null}
 
-        {/* Entry Obsidian Cloud Credit Card */}
-        <div className="mt-6">
-          <div className="relative flex aspect-[1.62/1] w-full max-w-[304px] md:max-w-[256px] flex-col justify-between overflow-hidden rounded-2xl border border-white/10 bg-neutral-950 p-5 text-white shadow-sm">
+        {/* Entry Obsidian Cloud Credit Card + Breakdown Rows (side-by-side on desktop) */}
+        <div className="mt-6 grid grid-cols-1 gap-6 md:grid-cols-[260px_1fr] md:items-center">
+          <div className="relative flex aspect-[1.62/1] w-full max-w-[304px] md:max-w-[260px] flex-col justify-between overflow-hidden rounded-2xl border border-white/10 bg-neutral-950 p-5 text-white shadow-sm">
             {/* Subtle diagonal card sheen */}
             <div
               aria-hidden="true"
@@ -285,7 +296,7 @@ export default function SettingsBillingPage() {
             </div>
 
             <div className="relative">
-              <p className="font-mono text-2xl font-semibold tracking-tight tabular-nums text-white sm:text-[28px]">
+              <p className="font-mono text-2xl font-semibold tracking-tight tabular-nums text-white sm:text-[26px]">
                 {formatUsdCents(totalAvailableCents)}
               </p>
               <p className="mt-1.5 truncate text-xs text-white/75">
@@ -293,27 +304,26 @@ export default function SettingsBillingPage() {
               </p>
             </div>
           </div>
-        </div>
 
-        {/* Separated Credit Breakdown Rows */}
-        <div className="mt-6 space-y-1 text-sm">
-          {isPaidPlan ? (
-            <div className="flex items-center justify-between rounded-lg px-3 py-2.5 md:py-2">
-              <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                Monthly plan credit
-                <Info
-                  className="size-3.5 text-muted-foreground/70"
-                  strokeWidth={1.5}
-                />
-              </span>
-              <span className="font-mono text-sm tabular-nums text-foreground">
-                {formatUsdCents(planCreditCents)} / {formatUsdCents(grantCents)}
-              </span>
-            </div>
-          ) : null}
+          {/* Separated Credit Breakdown Rows */}
+          <div className="space-y-1 text-sm">
+            {isPaidPlan ? (
+              <div className="flex items-center justify-between rounded-lg px-3 py-2">
+                <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                  Monthly plan credit
+                  <Info
+                    className="size-3.5 text-muted-foreground/70"
+                    strokeWidth={1.5}
+                  />
+                </span>
+                <span className="font-mono text-sm tabular-nums text-foreground">
+                  {formatUsdCents(planCreditCents)} /{" "}
+                  {formatUsdCents(grantCents)}
+                </span>
+              </div>
+            ) : null}
 
-          {!isPaidPlan || freeCreditCents > 0 ? (
-            <div className="flex items-center justify-between rounded-lg bg-muted/25 px-3 py-2.5 md:py-2">
+            <div className="flex items-center justify-between rounded-lg bg-muted/25 px-3 py-2">
               <span className="inline-flex items-center gap-1.5 text-muted-foreground">
                 Free credit
                 <Info
@@ -325,41 +335,41 @@ export default function SettingsBillingPage() {
                 {formatUsdCents(freeCreditCents)}
               </span>
             </div>
-          ) : null}
 
-          {giftedCreditCents > 0 ? (
-            <div className="flex items-center justify-between rounded-lg bg-muted/25 px-3 py-2.5 md:py-2">
+            {giftedCreditCents > 0 ? (
+              <div className="flex items-center justify-between rounded-lg bg-muted/25 px-3 py-2">
+                <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                  Gifted credit
+                  <Info
+                    className="size-3.5 text-muted-foreground/70"
+                    strokeWidth={1.5}
+                  />
+                </span>
+                <span className="font-mono text-sm tabular-nums text-foreground">
+                  {formatUsdCents(giftedCreditCents)}
+                </span>
+              </div>
+            ) : null}
+
+            <div className="flex items-center justify-between rounded-lg bg-muted/40 px-3 py-2">
               <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                Gifted credit
+                Purchased credit
                 <Info
                   className="size-3.5 text-muted-foreground/70"
                   strokeWidth={1.5}
                 />
               </span>
               <span className="font-mono text-sm tabular-nums text-foreground">
-                {formatUsdCents(giftedCreditCents)}
+                {formatUsdCents(topUpBalanceCents)}
               </span>
             </div>
-          ) : null}
 
-          <div className="flex items-center justify-between rounded-lg bg-muted/40 px-3 py-2.5 md:py-2">
-            <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-              Purchased credit
-              <Info
-                className="size-3.5 text-muted-foreground/70"
-                strokeWidth={1.5}
-              />
-            </span>
-            <span className="font-mono text-sm tabular-nums text-foreground">
-              {formatUsdCents(topUpBalanceCents)}
-            </span>
-          </div>
-
-          <div className="flex items-center justify-between rounded-lg bg-muted/70 px-3 py-2.5 md:py-2 font-medium">
-            <span className="text-foreground">Total available credit</span>
-            <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
-              {formatUsdCents(totalAvailableCents)}
-            </span>
+            <div className="flex items-center justify-between rounded-lg bg-muted/70 px-3 py-2 font-medium">
+              <span className="text-foreground">Total available credit</span>
+              <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
+                {formatUsdCents(totalAvailableCents)}
+              </span>
+            </div>
           </div>
         </div>
       </section>

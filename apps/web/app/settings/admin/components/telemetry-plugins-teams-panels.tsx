@@ -1,6 +1,5 @@
 "use client";
 
-import { formatTokens } from "@entry-agents/shared";
 import {
   ArrowUpRight,
   Blocks,
@@ -28,6 +27,9 @@ import {
 } from "@/components/ui/table";
 import type { AdminTelemetryPayload } from "@/lib/db/admin-telemetry";
 import { DistributionChips, formatUsd } from "./telemetry-charts";
+
+const formatFullTokens = (value: number) =>
+  Math.round(value).toLocaleString("en-US");
 
 function formatRelativeIso(iso: string | null): string {
   if (!iso) return "—";
@@ -237,7 +239,7 @@ export function PluginsAndTeamsPanel({
                 Subagent tokens
               </div>
               <div className="text-lg font-medium tabular-nums">
-                {formatTokens(
+                {formatFullTokens(
                   teamsAndSubagents.subagentInputTokens +
                     teamsAndSubagents.subagentOutputTokens,
                 )}
@@ -277,7 +279,7 @@ export function PluginsAndTeamsPanel({
               </div>
               <div className="mt-0.5 font-medium tabular-nums">
                 {teamsAndSubagents.subagentToolCalls.toLocaleString()} calls (
-                {formatTokens(teamsAndSubagents.subagentCachedInputTokens)}{" "}
+                {formatFullTokens(teamsAndSubagents.subagentCachedInputTokens)}{" "}
                 cached)
               </div>
             </div>
