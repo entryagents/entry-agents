@@ -11,6 +11,7 @@ import {
   MailOpen,
   MessageSquare,
   CheckCircle2,
+  Download,
   Archive,
   RefreshCw,
   Search,
@@ -144,21 +145,72 @@ export default function AdminFeedbackPage() {
             User feedback inbox
           </h1>
           <p className="text-sm text-muted-foreground">
-            Direct suggestions, bug reports, and sentiment submitted by users.
+            Direct suggestions, bug reports, and sentiment submitted by users
           </p>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => void mutate()}
-          disabled={isLoading}
-        >
-          <RefreshCw
-            className={`mr-1.5 size-3.5 ${isLoading ? "animate-spin" : ""}`}
-            strokeWidth={1.5}
-          />
-          Refresh
-        </Button>
+        <div className="flex items-center gap-2">
+          {filteredItems.length > 0 ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                const header = [
+                  "id",
+                  "created_at",
+                  "category",
+                  "sentiment",
+                  "status",
+                  "user_id",
+                  "user_name",
+                  "user_email",
+                  "title",
+                  "message",
+                ];
+                const csvRows = [
+                  header.join(","),
+                  ...filteredItems.map((item) =>
+                    [
+                      item.id,
+                      item.createdAt,
+                      item.category,
+                      item.sentiment,
+                      item.status,
+                      item.userId ?? "",
+                      JSON.stringify(item.userName ?? ""),
+                      JSON.stringify(item.userEmail ?? ""),
+                      JSON.stringify(item.title ?? ""),
+                      JSON.stringify(item.message),
+                    ].join(","),
+                  ),
+                ];
+                const blob = new Blob([csvRows.join("\n")], {
+                  type: "text/csv;charset=utf-8",
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `entry-feedback-${new Date().toISOString().slice(0, 10)}.csv`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+            >
+              <Download className="mr-1.5 size-3.5" strokeWidth={1.5} />
+              Export CSV
+            </Button>
+          ) : null}
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void mutate()}
+            disabled={isLoading}
+          >
+            <RefreshCw
+              className={`mr-1.5 size-3.5 ${isLoading ? "animate-spin" : ""}`}
+              strokeWidth={1.5}
+            />
+            Refresh
+          </Button>
+        </div>
       </div>
 
       {/* Metrics Row */}
