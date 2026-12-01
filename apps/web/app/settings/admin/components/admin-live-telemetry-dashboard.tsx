@@ -24,6 +24,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { AdminAdoptionAnalyticsPanel } from "./admin-adoption-analytics-panel";
 import { AdminAudienceGeoPanel } from "./admin-audience-geo-panel";
 import { AdminDatabaseTelemetryPanel } from "./admin-database-telemetry-panel";
+import { AdminSharesAndMcpPanel } from "./admin-shares-and-mcp-panel";
 import { AdminEconomicsPanel } from "./admin-economics-panel";
 import { AdminLiveFeedPanel } from "./admin-live-feed-panel";
 import { AdminProductAnalyticsPanel } from "./admin-product-analytics-panel";
@@ -823,6 +824,7 @@ export function AdminLiveTelemetryDashboard() {
               <div className="space-y-6">
                 <AdminSystemsPanel />
                 <AdminDatabaseTelemetryPanel />
+                <AdminSharesAndMcpPanel />
               </div>
             )}
 
