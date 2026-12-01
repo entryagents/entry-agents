@@ -306,16 +306,73 @@ export function UserAuthSessionsCard({
   return (
     <Card className="rounded-xl border-border/70">
       <CardHeader className="pb-3">
-        <div className="flex items-center gap-2">
-          <Globe className="size-4 text-muted-foreground" strokeWidth={1.5} />
-          <CardTitle className="text-base font-medium">
-            Auth sessions, IPs &amp; devices (
-            {deep.authSessions.length.toLocaleString("en-US")})
-          </CardTitle>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <Globe
+                className="size-4 text-muted-foreground"
+                strokeWidth={1.5}
+              />
+              <CardTitle className="text-base font-medium">
+                Auth sessions, IPs &amp; devices (
+                {deep.authSessions.length.toLocaleString("en-US")})
+              </CardTitle>
+            </div>
+            <CardDescription className="mt-1 text-xs">
+              Login IP addresses, parsed device / OS / browser, and active state
+            </CardDescription>
+          </div>
+          {deep.authSessions.length > 0 ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                const header = [
+                  "session_id",
+                  "ip_address",
+                  "country",
+                  "city",
+                  "device_type",
+                  "os",
+                  "browser",
+                  "is_active",
+                  "created_at",
+                  "expires_at",
+                ];
+                const csvRows = [
+                  header.join(","),
+                  ...deep.authSessions.map((s) =>
+                    [
+                      s.id,
+                      JSON.stringify(s.ipAddress ?? ""),
+                      JSON.stringify(s.country ?? ""),
+                      JSON.stringify(s.city ?? ""),
+                      JSON.stringify(s.deviceType ?? ""),
+                      JSON.stringify(s.os ?? ""),
+                      JSON.stringify(s.browser ?? ""),
+                      s.isActive && !revokedIds.has(s.id),
+                      s.createdAt,
+                      s.expiresAt,
+                    ].join(","),
+                  ),
+                ];
+                const blob = new Blob([csvRows.join("\n")], {
+                  type: "text/csv;charset=utf-8",
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `entry-user-auth-sessions-${new Date().toISOString().slice(0, 10)}.csv`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+              className="h-7 gap-1.5 text-xs"
+            >
+              <Download className="size-3.5" strokeWidth={1.5} />
+              Export CSV
+            </Button>
+          ) : null}
         </div>
-        <CardDescription className="text-xs">
-          Login IP addresses, parsed device / OS / browser, and active state
-        </CardDescription>
       </CardHeader>
       <CardContent>
         {deep.authSessions.length === 0 ? (
