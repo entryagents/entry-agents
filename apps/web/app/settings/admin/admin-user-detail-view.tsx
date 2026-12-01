@@ -80,6 +80,7 @@ import {
   UserEmailsAndAppsCard,
 } from "./components/admin-user-activity-cards";
 import { UserActivityHeatmapCard } from "./components/admin-user-activity-heatmap";
+import { UserCreditRunwayCard } from "./components/user-credit-runway-card";
 import {
   UserBehaviorCharts,
   UserConfigAndImpactTab,
@@ -1014,6 +1015,10 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
 
               {data.deepTelemetry ? (
                 <>
+                  <UserCreditRunwayCard
+                    creditBalanceCents={data.profile.creditBalanceCents}
+                    deep={data.deepTelemetry}
+                  />
                   <UserCreditLotsCard deep={data.deepTelemetry} />
                   <UserCreditLedgerCard deep={data.deepTelemetry} />
                 </>
