@@ -11,7 +11,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Cpu, Gauge, Radio } from "lucide-react";
+import { Cpu, Download, Gauge, Radio } from "lucide-react";
 import type {
   HardwareTelemetrySummary,
   LiveOnlineVisitorRow,
@@ -310,6 +310,48 @@ export function AdminRumVitalsSection({
 
             {routeVitals.length > 0 ? (
               <div className="overflow-x-auto border-t border-border/70 pt-3">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    Per-route P75 vitals
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const header = [
+                        "path",
+                        "samples",
+                        "p75_ttfb_ms",
+                        "p75_lcp_ms",
+                        "p75_cls",
+                      ];
+                      const csvRows = [
+                        header.join(","),
+                        ...routeVitals.map((r) =>
+                          [
+                            JSON.stringify(r.path),
+                            r.samples,
+                            r.p75TtfbMs ?? "",
+                            r.p75LcpMs ?? "",
+                            r.p75Cls !== null ? r.p75Cls.toFixed(3) : "",
+                          ].join(","),
+                        ),
+                      ];
+                      const blob = new Blob([csvRows.join("\n")], {
+                        type: "text/csv;charset=utf-8",
+                      });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = `entry-route-web-vitals-${new Date().toISOString().slice(0, 10)}.csv`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                  >
+                    <Download className="size-3.5" strokeWidth={1.5} />
+                    Export CSV
+                  </button>
+                </div>
                 <table className="w-full min-w-[420px] text-left text-xs">
                   <thead>
                     <tr className="border-b border-border/60 text-muted-foreground">
