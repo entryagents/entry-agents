@@ -46,7 +46,11 @@ import {
   getAdminUserDetail,
   setAdminUserPlan,
 } from "@/lib/admin/actions";
-import { PLAN_CATALOG, PLAN_IDS, type PlanId } from "@/lib/billing/plans";
+import {
+  ACTIVE_PLAN_IDS,
+  PLAN_CATALOG,
+  type PlanId,
+} from "@/lib/billing/plans";
 import type {
   AdminUserModelCallRow,
   AdminUserModelRow,
@@ -275,7 +279,7 @@ function PlanManagementCard({
                 <SelectValue placeholder="Select a plan" />
               </SelectTrigger>
               <SelectContent>
-                {PLAN_IDS.map((id) => (
+                {ACTIVE_PLAN_IDS.map((id) => (
                   <SelectItem key={id} value={id}>
                     {PLAN_CATALOG[id].name}
                     {PLAN_CATALOG[id].priceUsdCents > 0
