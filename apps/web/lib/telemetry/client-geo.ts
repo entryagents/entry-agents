@@ -14,6 +14,11 @@ export interface ClientGeoSnapshot {
   deviceType: "Desktop" | "Mobile" | "Tablet";
   browser: string;
   os: string;
+  locale: string | null;
+  latitude: string | null;
+  longitude: string | null;
+  asn: string | null;
+  externalReferrer: string | null;
 }
 
 function decodeHeaderValue(value: string | null): string | null {
@@ -24,6 +29,37 @@ function decodeHeaderValue(value: string | null): string | null {
     return decodeURIComponent(trimmed).slice(0, 120);
   } catch {
     return trimmed.slice(0, 120);
+  }
+}
+
+function parsePrimaryLocale(acceptLanguage: string | null): string | null {
+  if (!acceptLanguage) return null;
+  const first = acceptLanguage.split(",")[0]?.split(";")[0]?.trim();
+  if (!first || first === "*") return null;
+  return first.slice(0, 32);
+}
+
+function parseExternalReferrerHost(
+  referer: string | null,
+  currentHost: string | null,
+): string | null {
+  if (!referer) return null;
+  try {
+    const parsed = new URL(referer);
+    const refHost = parsed.hostname.toLowerCase();
+    const selfHost = (currentHost ?? "").split(":")[0]?.toLowerCase() ?? "";
+    if (
+      !refHost ||
+      refHost === selfHost ||
+      refHost.endsWith(".vercel.app") ||
+      refHost === "localhost" ||
+      refHost === "127.0.0.1"
+    ) {
+      return null;
+    }
+    return refHost.slice(0, 120);
+  } catch {
+    return null;
   }
 }
 
@@ -40,6 +76,15 @@ export function extractClientGeo(reqHeaders: Headers): ClientGeoSnapshot {
   );
   const city = decodeHeaderValue(reqHeaders.get("x-vercel-ip-city"));
   const timezone = decodeHeaderValue(reqHeaders.get("x-vercel-ip-timezone"));
+  const latitude = decodeHeaderValue(reqHeaders.get("x-vercel-ip-latitude"));
+  const longitude = decodeHeaderValue(reqHeaders.get("x-vercel-ip-longitude"));
+  const asnRaw = reqHeaders.get("x-vercel-ip-as-number")?.trim() ?? null;
+  const asn = asnRaw ? `AS${asnRaw.replace(/^AS/i, "")}`.slice(0, 32) : null;
+  const locale = parsePrimaryLocale(reqHeaders.get("accept-language"));
+  const externalReferrer = parseExternalReferrerHost(
+    reqHeaders.get("referer"),
+    reqHeaders.get("host"),
+  );
 
   const forwardedFor = reqHeaders.get("x-forwarded-for");
   const ipAddress =
@@ -93,6 +138,11 @@ export function extractClientGeo(reqHeaders: Headers): ClientGeoSnapshot {
     deviceType,
     browser,
     os,
+    locale,
+    latitude,
+    longitude,
+    asn,
+    externalReferrer,
   };
 }
 
@@ -102,7 +152,8 @@ const lastRecordedByUser = new Map<string, number>();
 
 /**
  * Fire-and-forget capture of the authenticated user's country, city, region,
- * timezone, IP, device, browser, and OS. Never throws or blocks rendering.
+ * timezone, IP, device, browser, OS, locale, coordinates, ASN, and referrer.
+ * Never throws or blocks rendering.
  */
 export function recordUserClientTelemetry(
   userId: string,
@@ -136,9 +187,14 @@ export function recordUserClientTelemetry(
       lastDeviceType: geo.deviceType,
       lastBrowser: geo.browser,
       lastOs: geo.os,
+      lastLocale: geo.locale ?? sql`${users.lastLocale}`,
+      lastLatitude: geo.latitude ?? sql`${users.lastLatitude}`,
+      lastLongitude: geo.longitude ?? sql`${users.lastLongitude}`,
+      lastAsn: geo.asn ?? sql`${users.lastAsn}`,
       lastSeenAt: new Date(now),
       signupCountry: sql`coalesce(${users.signupCountry}, ${geo.country})`,
       signupIp: sql`coalesce(${users.signupIp}, ${geo.ipAddress})`,
+      firstReferrer: sql`coalesce(${users.firstReferrer}, ${geo.externalReferrer})`,
       totalRequests: sql`${users.totalRequests} + 1`,
     })
     .where(eq(users.id, userId))
