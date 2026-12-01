@@ -158,7 +158,7 @@ export function PlansCatalog() {
         <CloudBackdrop />
         <LandingNav showSignIn />
 
-        <section className="pt-28 pb-16 sm:pt-36 md:pt-40 md:pb-24">
+        <section className="relative z-10 pt-28 pb-16 sm:pt-36 md:pt-40 md:pb-24">
           <div className="mx-auto max-w-[1320px] px-4 sm:px-6 lg:px-10">
             <div className="max-w-[720px]">
               <h1 className="text-3xl font-semibold leading-[1.06] tracking-tight sm:text-5xl md:text-6xl">

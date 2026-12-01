@@ -145,7 +145,7 @@ export default function SettingsBillingPage() {
 
           <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted-foreground">
             {isPaidPlan
-              ? `Includes ${formatUsdCents(grantCents)} in credit every month. Remaining credit keeps its existing expiration date.`
+              ? `Includes ${formatUsdCents(grantCents)} in credit every month. Unused monthly credit expires at renewal.`
               : `Includes ${formatUsdCents(grantCents || 100)} in trial credit. Upgrade for monthly credits and full model access.`}
           </p>
 
@@ -195,7 +195,7 @@ export default function SettingsBillingPage() {
             </>
           ) : null}
           {isPaidPlan
-            ? `Includes ${formatUsdCents(grantCents)} in credit every month. Remaining credit keeps its existing expiration date.`
+            ? `Includes ${formatUsdCents(grantCents)} in credit every month. Unused monthly credit expires at renewal.`
             : `Includes ${formatUsdCents(grantCents || 100)} in trial credit.`}
         </p>
 
@@ -406,7 +406,9 @@ export default function SettingsBillingPage() {
                     {formatUsdCents(freeCreditCents)}
                   </td>
                   <td className="py-3 md:py-2 text-right font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
-                    No expiration
+                    {billing.freeExpiresAt
+                      ? formatExpirationDate(billing.freeExpiresAt)
+                      : "30 days"}
                   </td>
                 </tr>
               ) : null}
@@ -419,7 +421,9 @@ export default function SettingsBillingPage() {
                     {formatUsdCents(giftedCreditCents)}
                   </td>
                   <td className="py-3 md:py-2 text-right font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
-                    No expiration
+                    {billing.giftedExpiresAt
+                      ? formatExpirationDate(billing.giftedExpiresAt)
+                      : "90 days"}
                   </td>
                 </tr>
               ) : null}
