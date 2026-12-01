@@ -13,7 +13,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Bug, Eye, Moon, Users } from "lucide-react";
+import { Bug, Download, Eye, Moon, Users } from "lucide-react";
 import type {
   AdminProductAnalytics,
   DailyTrafficPoint,
@@ -447,9 +447,56 @@ export function AdminProductAnalyticsPanel() {
               Uncaught client exceptions &amp; unhandled promise rejections
             </p>
           </div>
-          <span className="font-mono text-xs tabular-nums text-muted-foreground">
-            {formatCount(data.recentClientErrors.length)} recent
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-xs tabular-nums text-muted-foreground">
+              {formatCount(data.recentClientErrors.length)} recent
+            </span>
+            {data.recentClientErrors.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const header = [
+                    "id",
+                    "path",
+                    "error_message",
+                    "browser",
+                    "os",
+                    "country",
+                    "user_id",
+                    "created_at",
+                  ];
+                  const csvRows = [
+                    header.join(","),
+                    ...data.recentClientErrors.map((err) =>
+                      [
+                        err.id,
+                        JSON.stringify(err.path),
+                        JSON.stringify(err.errorMessage ?? ""),
+                        JSON.stringify(err.browser ?? ""),
+                        JSON.stringify(err.os ?? ""),
+                        JSON.stringify(err.country ?? ""),
+                        err.userId ?? "",
+                        err.createdAt,
+                      ].join(","),
+                    ),
+                  ];
+                  const blob = new Blob([csvRows.join("\n")], {
+                    type: "text/csv;charset=utf-8",
+                  });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `entry-browser-js-errors-${new Date().toISOString().slice(0, 10)}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <Download className="size-3.5" strokeWidth={1.5} />
+                Export CSV
+              </button>
+            ) : null}
+          </div>
         </div>
 
         <div className="overflow-x-auto">
