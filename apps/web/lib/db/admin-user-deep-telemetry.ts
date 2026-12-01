@@ -9,9 +9,12 @@ import {
   authSessions,
   chatMessages,
   chats,
+  clientTelemetryEvents,
   compactionEvents,
+  composioConnectedAccounts,
   creditLots,
   creditTransactions,
+  emailLogs,
   feedback,
   githubInstallations,
   mcpServers,
@@ -239,6 +242,35 @@ export interface AdminUserFeedbackRow {
   createdAt: string;
 }
 
+export interface AdminUserClientEventRow {
+  id: string;
+  eventType: string;
+  path: string;
+  viewport: string | null;
+  country: string | null;
+  browser: string | null;
+  os: string | null;
+  errorMessage: string | null;
+  createdAt: string;
+}
+
+export interface AdminUserEmailRow {
+  id: string;
+  template: string;
+  subject: string;
+  status: string;
+  errorMessage: string | null;
+  createdAt: string;
+}
+
+export interface AdminUserConnectedAppRow {
+  id: string;
+  toolkitSlug: string;
+  status: string;
+  accountType: string;
+  createdAt: string;
+}
+
 export interface AdminUserDeepTelemetry {
   billingAndUsage: AdminUserBillingAndUsageTelemetry;
   creditLots: AdminUserCreditLotRow[];
@@ -254,6 +286,9 @@ export interface AdminUserDeepTelemetry {
   plugins: AdminUserPluginRow[];
   secretsSummary: AdminUserSecretMetaRow[];
   feedbackItems: AdminUserFeedbackRow[];
+  recentClientEvents: AdminUserClientEventRow[];
+  recentEmails: AdminUserEmailRow[];
+  connectedApps: AdminUserConnectedAppRow[];
 }
 
 export interface AdminChatTranscriptMessageRow {
@@ -779,6 +814,9 @@ export async function getAdminUserDeepTelemetry(
     userPluginRows,
     userSecretRows,
     userFeedbackRows,
+    userClientEventRows,
+    userEmailRows,
+    userConnectedAppRows,
   ] = await Promise.all([
     db
       .select({
@@ -851,6 +889,79 @@ export async function getAdminUserDeepTelemetry(
       .orderBy(desc(feedback.createdAt))
       .limit(25)
       .catch(() => []),
+    db
+      .select({
+        id: clientTelemetryEvents.id,
+        eventType: clientTelemetryEvents.eventType,
+        path: clientTelemetryEvents.path,
+        viewport: clientTelemetryEvents.viewport,
+        country: clientTelemetryEvents.country,
+        browser: clientTelemetryEvents.browser,
+        os: clientTelemetryEvents.os,
+        errorMessage: clientTelemetryEvents.errorMessage,
+        createdAt: clientTelemetryEvents.createdAt,
+      })
+      .from(clientTelemetryEvents)
+      .where(eq(clientTelemetryEvents.userId, userId))
+      .orderBy(desc(clientTelemetryEvents.createdAt))
+      .limit(30)
+      .catch(
+        (): Array<{
+          id: string;
+          eventType: string;
+          path: string;
+          viewport: string | null;
+          country: string | null;
+          browser: string | null;
+          os: string | null;
+          errorMessage: string | null;
+          createdAt: Date;
+        }> => [],
+      ),
+    db
+      .select({
+        id: emailLogs.id,
+        template: emailLogs.template,
+        subject: emailLogs.subject,
+        status: emailLogs.status,
+        errorMessage: emailLogs.errorMessage,
+        createdAt: emailLogs.createdAt,
+      })
+      .from(emailLogs)
+      .where(eq(emailLogs.userId, userId))
+      .orderBy(desc(emailLogs.createdAt))
+      .limit(20)
+      .catch(
+        (): Array<{
+          id: string;
+          template: string;
+          subject: string;
+          status: string;
+          errorMessage: string | null;
+          createdAt: Date;
+        }> => [],
+      ),
+    db
+      .select({
+        id: composioConnectedAccounts.id,
+        toolkitSlug: composioConnectedAccounts.toolkitSlug,
+        status: composioConnectedAccounts.status,
+        accountType: composioConnectedAccounts.accountType,
+        createdAt: composioConnectedAccounts.createdAt,
+      })
+      .from(composioConnectedAccounts)
+      .where(eq(composioConnectedAccounts.userId, userId))
+      .orderBy(desc(composioConnectedAccounts.createdAt))
+      .limit(30)
+      .catch(
+        (): Array<{
+          id: string;
+          toolkitSlug: string;
+          status: string;
+          accountType: string;
+          createdAt: Date;
+        }> => [],
+      ),
   ]);
 
   // Aggregate per-user top tools across all chats
@@ -1072,6 +1183,32 @@ export async function getAdminUserDeepTelemetry(
       message: fb.message,
       status: fb.status,
       createdAt: toIsoOrNull(fb.createdAt) ?? new Date().toISOString(),
+    })),
+    recentClientEvents: userClientEventRows.map((ev) => ({
+      id: ev.id,
+      eventType: ev.eventType,
+      path: ev.path,
+      viewport: ev.viewport ?? null,
+      country: ev.country ?? null,
+      browser: ev.browser ?? null,
+      os: ev.os ?? null,
+      errorMessage: ev.errorMessage ?? null,
+      createdAt: toIsoOrNull(ev.createdAt) ?? new Date().toISOString(),
+    })),
+    recentEmails: userEmailRows.map((em) => ({
+      id: em.id,
+      template: em.template,
+      subject: em.subject,
+      status: em.status,
+      errorMessage: em.errorMessage ?? null,
+      createdAt: toIsoOrNull(em.createdAt) ?? new Date().toISOString(),
+    })),
+    connectedApps: userConnectedAppRows.map((app) => ({
+      id: app.id,
+      toolkitSlug: app.toolkitSlug,
+      status: app.status,
+      accountType: app.accountType,
+      createdAt: toIsoOrNull(app.createdAt) ?? new Date().toISOString(),
     })),
   };
 }

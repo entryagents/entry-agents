@@ -34,16 +34,12 @@ const formatFullTokens = (value: number) =>
  * (muted/gray) vs paid tiers (each a distinct accent) mirrors the same
  * badge treatment used on /billing/plans. */
 function planBadgeClassName(planId: string): string {
-  switch (planId) {
-    case "plus":
-      return "border-border bg-muted text-foreground/70";
+  const canonical = getPlanDefinition(planId).id;
+  switch (canonical) {
     case "entry":
-    case "goat":
-      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-400";
-    case "pro":
+      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400";
+    case "plus":
       return "border-border bg-muted text-foreground";
-    case "max":
-      return "border-amber-500/30 bg-amber-500/10 text-amber-400";
     default:
       return "border-border bg-muted text-muted-foreground";
   }
