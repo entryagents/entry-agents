@@ -9,6 +9,7 @@ import {
   Clock,
   Cpu,
   DollarSign,
+  Download,
   Loader2,
   Plug,
   RefreshCw,
@@ -394,6 +395,61 @@ export function GatewayDashboard() {
             />
             <span>{statusText}</span>
           </div>
+
+          {dailyRows.length > 0 ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                const header = [
+                  "day",
+                  "requests",
+                  "requests_2xx",
+                  "requests_4xx",
+                  "requests_5xx",
+                  "upstream_errors",
+                  "fallbacks",
+                  "input_tokens",
+                  "output_tokens",
+                  "cache_read_tokens",
+                  "cache_write_tokens",
+                  "estimated_spend_usd",
+                ];
+                const csvRows = [
+                  header.join(","),
+                  ...dailyRows.map((r) =>
+                    [
+                      r.day,
+                      r.requests,
+                      r.requests2xx,
+                      r.requests4xx,
+                      r.requests5xx,
+                      r.upstreamErrors,
+                      r.fallbacks,
+                      r.tokens.input,
+                      r.tokens.output,
+                      r.tokens.cacheRead,
+                      r.tokens.cacheWrite,
+                      r.estimatedSpend.toFixed(4),
+                    ].join(","),
+                  ),
+                ];
+                const blob = new Blob([csvRows.join("\n")], {
+                  type: "text/csv;charset=utf-8",
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `entry-gateway-daily-${new Date().toISOString().slice(0, 10)}.csv`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+              className="h-8 gap-1.5 text-xs"
+            >
+              <Download className="size-3.5" strokeWidth={1.5} />
+              Export CSV
+            </Button>
+          ) : null}
 
           <Button
             variant="outline"
