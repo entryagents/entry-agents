@@ -26,6 +26,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import type { AdminTelemetryPayload } from "@/lib/db/admin-telemetry";
+import { ModelComparisonChart } from "./model-comparison-chart";
 import {
   DistributionChips,
   formatAgeSeconds,
@@ -346,109 +347,116 @@ export function ModelPerformanceTable({
             No model runs or usage events recorded in this window
           </div>
         ) : (
-          <div className="max-h-96 overflow-x-auto overflow-y-auto rounded-lg border">
-            <Table className="min-w-[740px]">
-              <TableHeader>
-                <TableRow>
-                  <TableHead className="text-xs">
-                    Model &amp; cache architecture
-                  </TableHead>
-                  <TableHead className="text-right text-xs">
-                    Turns / Chats
-                  </TableHead>
-                  <TableHead className="text-right text-xs">Error %</TableHead>
-                  <TableHead className="text-right text-xs">
-                    Avg latency
-                  </TableHead>
-                  <TableHead className="text-right text-xs">Est. TPS</TableHead>
-                  <TableHead className="text-right text-xs">
-                    Input / Out
-                  </TableHead>
-                  <TableHead className="text-right text-xs">
-                    Cache hit
-                  </TableHead>
-                  <TableHead className="text-right text-xs">Spend</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {data.perModel.map((row) => (
-                  <TableRow key={row.modelId}>
-                    <TableCell>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-xs font-medium">
-                          {row.modelId}
-                        </span>
-                        <Badge
-                          variant="secondary"
-                          className="px-1.5 py-0 font-mono text-[10px] font-normal"
-                        >
-                          {row.cacheStrategy}
-                        </Badge>
-                      </div>
-                      {row.provider && (
-                        <div className="text-[11px] text-muted-foreground">
-                          {row.provider}
-                        </div>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right text-xs tabular-nums">
-                      <div>{row.runs || row.usageEvents} turns</div>
-                      <div className="text-[11px] text-muted-foreground">
-                        {row.activeChatsCount} chats
-                        {row.failedRuns > 0 && (
-                          <span className="text-destructive">
-                            {" "}
-                            · {row.failedRuns} failed
-                          </span>
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Badge
-                        variant="outline"
-                        className={`font-normal tabular-nums text-[11px] ${errorRateBadgeClass(row.errorRatePct)}`}
-                      >
-                        {row.errorRatePct.toFixed(1)}%
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-right text-xs tabular-nums text-muted-foreground">
-                      {formatDurationMs(row.avgDurationMs)}
-                    </TableCell>
-                    <TableCell className="text-right text-xs tabular-nums">
-                      {row.estimatedTps !== null
-                        ? `${row.estimatedTps}/s`
-                        : "—"}
-                    </TableCell>
-                    <TableCell className="text-right text-xs tabular-nums text-muted-foreground">
-                      <div>{formatFullTokens(row.inputTokens)}</div>
-                      <div className="text-[11px]">
-                        → {formatFullTokens(row.outputTokens)}
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-right text-xs tabular-nums">
-                      <span
-                        className={
-                          row.cacheHitPct >= 50
-                            ? "font-medium text-emerald-500"
-                            : row.cacheHitPct > 0
-                              ? "text-foreground"
-                              : "text-muted-foreground"
-                        }
-                      >
-                        {row.cacheHitPct.toFixed(1)}%
-                      </span>
-                      <div className="text-[11px] text-muted-foreground">
-                        {formatFullTokens(row.cachedInputTokens)}
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-right text-xs font-medium tabular-nums">
-                      {formatUsd(row.spendUsd)}
-                    </TableCell>
+          <>
+            <ModelComparisonChart perModel={data.perModel} />
+            <div className="max-h-96 overflow-x-auto overflow-y-auto rounded-lg border">
+              <Table className="min-w-[740px]">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="text-xs">
+                      Model &amp; cache architecture
+                    </TableHead>
+                    <TableHead className="text-right text-xs">
+                      Turns / Chats
+                    </TableHead>
+                    <TableHead className="text-right text-xs">
+                      Error %
+                    </TableHead>
+                    <TableHead className="text-right text-xs">
+                      Avg latency
+                    </TableHead>
+                    <TableHead className="text-right text-xs">
+                      Est. TPS
+                    </TableHead>
+                    <TableHead className="text-right text-xs">
+                      Input / Out
+                    </TableHead>
+                    <TableHead className="text-right text-xs">
+                      Cache hit
+                    </TableHead>
+                    <TableHead className="text-right text-xs">Spend</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
+                </TableHeader>
+                <TableBody>
+                  {data.perModel.map((row) => (
+                    <TableRow key={row.modelId}>
+                      <TableCell>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-xs font-medium">
+                            {row.modelId}
+                          </span>
+                          <Badge
+                            variant="secondary"
+                            className="px-1.5 py-0 font-mono text-[10px] font-normal"
+                          >
+                            {row.cacheStrategy}
+                          </Badge>
+                        </div>
+                        {row.provider && (
+                          <div className="text-[11px] text-muted-foreground">
+                            {row.provider}
+                          </div>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-right text-xs tabular-nums">
+                        <div>{row.runs || row.usageEvents} turns</div>
+                        <div className="text-[11px] text-muted-foreground">
+                          {row.activeChatsCount} chats
+                          {row.failedRuns > 0 && (
+                            <span className="text-destructive">
+                              {" "}
+                              · {row.failedRuns} failed
+                            </span>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Badge
+                          variant="outline"
+                          className={`font-normal tabular-nums text-[11px] ${errorRateBadgeClass(row.errorRatePct)}`}
+                        >
+                          {row.errorRatePct.toFixed(1)}%
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="text-right text-xs tabular-nums text-muted-foreground">
+                        {formatDurationMs(row.avgDurationMs)}
+                      </TableCell>
+                      <TableCell className="text-right text-xs tabular-nums">
+                        {row.estimatedTps !== null
+                          ? `${row.estimatedTps}/s`
+                          : "—"}
+                      </TableCell>
+                      <TableCell className="text-right text-xs tabular-nums text-muted-foreground">
+                        <div>{formatFullTokens(row.inputTokens)}</div>
+                        <div className="text-[11px]">
+                          → {formatFullTokens(row.outputTokens)}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right text-xs tabular-nums">
+                        <span
+                          className={
+                            row.cacheHitPct >= 50
+                              ? "font-medium text-emerald-500"
+                              : row.cacheHitPct > 0
+                                ? "text-foreground"
+                                : "text-muted-foreground"
+                          }
+                        >
+                          {row.cacheHitPct.toFixed(1)}%
+                        </span>
+                        <div className="text-[11px] text-muted-foreground">
+                          {formatFullTokens(row.cachedInputTokens)}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right text-xs font-medium tabular-nums">
+                        {formatUsd(row.spendUsd)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          </>
         )}
       </CardContent>
     </Card>

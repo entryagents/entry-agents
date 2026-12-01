@@ -96,6 +96,7 @@ export function AdminSignupsSection() {
               <TableRow>
                 <TableHead>User</TableHead>
                 <TableHead>Plan</TableHead>
+                <TableHead>Location / Device</TableHead>
                 <TableHead>Joined</TableHead>
                 <TableHead>Connections</TableHead>
                 <TableHead className="text-right">Role</TableHead>
@@ -138,7 +139,21 @@ export function AdminSignupsSection() {
                       {getPlanDefinition(row.plan).name}
                     </Badge>
                   </TableCell>
-                  <TableCell className="text-sm text-muted-foreground">
+                  <TableCell className="text-xs">
+                    <div className="font-mono text-foreground">
+                      {[row.lastCity, row.lastCountry]
+                        .filter(Boolean)
+                        .join(", ") || "—"}
+                    </div>
+                    {row.lastDeviceType || row.lastOs ? (
+                      <div className="text-muted-foreground">
+                        {[row.lastDeviceType, row.lastOs]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </div>
+                    ) : null}
+                  </TableCell>
+                  <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">
                     {formatDate(row.createdAt)}
                   </TableCell>
                   <TableCell>

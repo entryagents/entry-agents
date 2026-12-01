@@ -14,6 +14,10 @@ export interface AdminSignupRow {
   githubConnected: boolean;
   vercelConnected: boolean;
   plan: string;
+  lastCountry: string | null;
+  lastCity: string | null;
+  lastDeviceType: string | null;
+  lastOs: string | null;
 }
 
 interface BaseUserRow {
@@ -70,6 +74,10 @@ export async function getAdminRecentSignups(
       createdAt: users.createdAt,
       lastLoginAt: users.lastLoginAt,
       plan: users.plan,
+      lastCountry: users.lastCountry,
+      lastCity: users.lastCity,
+      lastDeviceType: users.lastDeviceType,
+      lastOs: users.lastOs,
     })
     .from(users)
     .orderBy(desc(users.createdAt));
@@ -92,6 +100,10 @@ export async function getAdminRecentSignups(
     githubConnected: flags.get(row.id)?.github ?? false,
     vercelConnected: flags.get(row.id)?.vercel ?? false,
     plan: row.plan ?? "free",
+    lastCountry: row.lastCountry,
+    lastCity: row.lastCity,
+    lastDeviceType: row.lastDeviceType,
+    lastOs: row.lastOs,
   }));
 }
 
@@ -118,6 +130,10 @@ export interface AdminUserLookupRow {
    * the per-user detail page just to answer "what tier is this person". */
   plan: string;
   creditBalanceCents: number;
+  lastCountry: string | null;
+  lastCity: string | null;
+  lastDeviceType: string | null;
+  lastOs: string | null;
 }
 
 /**
@@ -147,6 +163,10 @@ export async function searchAdminUsers(
       lastLoginAt: users.lastLoginAt,
       plan: users.plan,
       creditBalanceCents: users.creditBalanceCents,
+      lastCountry: users.lastCountry,
+      lastCity: users.lastCity,
+      lastDeviceType: users.lastDeviceType,
+      lastOs: users.lastOs,
     })
     .from(users)
     .where(
@@ -238,6 +258,10 @@ export async function searchAdminUsers(
       hasUnpricedUsage: usage?.unpriced ?? false,
       plan: row.plan ?? "free",
       creditBalanceCents: row.creditBalanceCents ?? 0,
+      lastCountry: row.lastCountry ?? null,
+      lastCity: row.lastCity ?? null,
+      lastDeviceType: row.lastDeviceType ?? null,
+      lastOs: row.lastOs ?? null,
     };
   });
 }

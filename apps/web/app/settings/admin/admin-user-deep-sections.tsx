@@ -48,8 +48,8 @@ export function parseUserAgent(ua: string | null): {
   browser: string;
   os: string;
 } {
-  const s = ua ?? "";
-  const lower = s.toLowerCase();
+  const raw = typeof ua === "string" ? ua : "";
+  const lower = raw.toLowerCase();
   const device = /ipad|tablet/.test(lower)
     ? "Tablet"
     : /iphone|android.*mobile|mobile/.test(lower)
@@ -64,7 +64,7 @@ export function parseUserAgent(ua: string | null): {
         ? "Chrome"
         : lower.includes("safari/") && !lower.includes("chrome/")
           ? "Safari"
-          : s
+          : raw
             ? "Other"
             : "Unknown";
 
