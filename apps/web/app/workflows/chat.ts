@@ -4964,7 +4964,9 @@ const runAgentStep = async (
           const { hasResumableSandboxState } =
             await import("@/lib/sandbox/utils");
           const deadline = Date.now() + 180_000;
-          const provisioningDeadline = Date.now() + 30_000;
+          const provisioningStartedAt = Date.now();
+          const provisioningDeadline = provisioningStartedAt + 120_000;
+          let kickedProvisioning = false;
           let waitedForMigration = false;
           let migrationRunId: string | undefined;
 
@@ -5047,16 +5049,21 @@ const runAgentStep = async (
               if (Date.now() < provisioningDeadline) {
                 const { kickSandboxProvisioningWorkflow } =
                   await import("@/lib/sandbox/provisioning-kick");
-                await kickSandboxProvisioningWorkflow(sessionId).catch(
-                  () => {},
-                );
-                await delayAbortable(750, abortController.signal);
+                if (!kickedProvisioning) {
+                  kickedProvisioning = true;
+                  await kickSandboxProvisioningWorkflow(sessionId).catch(
+                    () => {},
+                  );
+                }
+                await delayAbortable(1000, abortController.signal);
                 continue;
               }
 
+              const waitedSec = Math.round(
+                (Date.now() - provisioningStartedAt) / 1000,
+              );
               throw new Error(
-                "The workspace for this session is still starting up -- provisioning runs in the background. " +
-                  "Retry this tool once it is ready.",
+                `The workspace did not finish starting after ${waitedSec}s (state: ${current.lifecycleState ?? "pending"}). Do not keep retrying this tool in a loop — tell the user the workspace is still starting and to try again shortly.`,
               );
             }
             return {
