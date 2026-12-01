@@ -84,6 +84,7 @@ import {
   UserBehaviorCharts,
   UserConfigAndImpactTab,
 } from "./components/admin-user-charts";
+import { UserVitalsAndCompactionCard } from "./components/admin-user-vitals-compaction-card";
 
 const formatFullTokens = (value: number) =>
   Math.round(value).toLocaleString("en-US");
@@ -1203,6 +1204,7 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
             <TabsContent value="activity" className="space-y-4">
               {data.deepTelemetry ? (
                 <>
+                  <UserVitalsAndCompactionCard deep={data.deepTelemetry} />
                   <UserClientEventsCard deep={data.deepTelemetry} />
                   <UserEmailsAndAppsCard deep={data.deepTelemetry} />
                 </>
