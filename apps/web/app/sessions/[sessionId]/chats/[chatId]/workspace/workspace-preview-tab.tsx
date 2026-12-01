@@ -15,6 +15,7 @@ import {
   Monitor,
   MoreHorizontal,
   Play,
+  Plus,
   RotateCw,
   SlidersHorizontal,
   Smartphone,
@@ -22,6 +23,7 @@ import {
   Tablet,
   X,
 } from "lucide-react";
+import type { UIMessage } from "ai";
 import {
   type CSSProperties,
   useCallback,
@@ -43,6 +45,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { DevServerControls } from "../hooks/use-dev-server";
 import {
+  type BrowserTabItem,
+  extractAgentBrowserCommands,
+  formatBrowserTabLabel,
+  resolveBrowserUrlForPreview,
+} from "./browser-tabs-sync";
+import {
   computeDeviceStage,
   isLocalPreviewUrl,
   normalizeBrowserAddress,
@@ -54,6 +62,7 @@ import {
 type WorkspacePreviewTabProps = {
   devServer: DevServerControls;
   sessionId: string;
+  messages?: UIMessage[];
   previewDeploymentTargetUrl?: string | null;
   isDeploymentStale?: boolean;
   isDeploymentFailed?: boolean;
@@ -102,6 +111,7 @@ function writeRecentVisits(sessionId: string, visits: RecentVisit[]) {
 export function WorkspacePreviewTab({
   devServer,
   sessionId,
+  messages = [],
   previewDeploymentTargetUrl,
   isDeploymentStale: _isDeploymentStale = false,
   isDeploymentFailed: _isDeploymentFailed = false,
@@ -310,8 +320,175 @@ export function WorkspacePreviewTab({
 
   const deviceSpec = PREVIEW_DEVICES[device];
 
+  // Multi-tab browser state: users can open extra browsing tabs with "+"
+  // and agent `browser` tool calls (`open` / `tabs_open` / `tabs_close`)
+  // automatically open or focus live tabs here.
+  const [browserTabs, setBrowserTabs] = useState<BrowserTabItem[]>([
+    { id: "main", url: "", label: "App preview" },
+  ]);
+  const [activeBrowserTabId, setActiveBrowserTabId] = useState("main");
+  const seenBrowserCallsRef = useRef<Set<string>>(new Set());
+
+  // Keep the active tab's URL and label in sync when navigating manually
+  useEffect(() => {
+    if (!currentUrl) return;
+    setBrowserTabs((prev) =>
+      prev.map((tab) =>
+        tab.id === activeBrowserTabId
+          ? {
+              ...tab,
+              url: currentUrl,
+              label: formatBrowserTabLabel(currentUrl, devServerUrl),
+            }
+          : tab,
+      ),
+    );
+  }, [activeBrowserTabId, currentUrl, devServerUrl]);
+
+  // Mirror agent `browser` tool calls into Workspace Browser tabs
+  useEffect(() => {
+    if (!messages.length) return;
+    const cmds = extractAgentBrowserCommands(messages);
+    for (const cmd of cmds) {
+      if (seenBrowserCallsRef.current.has(cmd.toolCallId)) continue;
+      seenBrowserCallsRef.current.add(cmd.toolCallId);
+
+      if (cmd.action === "tabs_close") {
+        setBrowserTabs((prev) => {
+          if (prev.length <= 1) return prev;
+          const next = prev.slice(0, -1);
+          const last = next[next.length - 1];
+          if (last) {
+            setActiveBrowserTabId(last.id);
+            if (last.url) pushUrl(last.url);
+          }
+          return next;
+        });
+        continue;
+      }
+
+      const resolved = resolveBrowserUrlForPreview(cmd.url, devServerUrl);
+      if (!resolved) continue;
+
+      if (cmd.action === "tabs_open") {
+        const newId = `agent-${cmd.toolCallId}`;
+        const label = formatBrowserTabLabel(resolved, devServerUrl);
+        setBrowserTabs((prev) => [
+          ...prev,
+          { id: newId, url: resolved, label, openedByAgent: true },
+        ]);
+        setActiveBrowserTabId(newId);
+        pushUrl(resolved);
+      } else if (cmd.action === "open") {
+        pushUrl(resolved);
+      }
+    }
+  }, [messages, devServerUrl, pushUrl]);
+
+  const handleNewBrowserTab = useCallback(() => {
+    const id = `tab-${Date.now()}`;
+    const defaultUrl = devServerUrl ?? "";
+    setBrowserTabs((prev) => [
+      ...prev,
+      {
+        id,
+        url: defaultUrl,
+        label: defaultUrl
+          ? formatBrowserTabLabel(defaultUrl, devServerUrl)
+          : "New tab",
+      },
+    ]);
+    setActiveBrowserTabId(id);
+    if (defaultUrl) {
+      pushUrl(defaultUrl);
+    } else {
+      setAddrDraft("");
+    }
+  }, [devServerUrl, pushUrl]);
+
+  const handleSelectBrowserTab = useCallback(
+    (tab: BrowserTabItem) => {
+      setActiveBrowserTabId(tab.id);
+      if (tab.url) {
+        pushUrl(tab.url);
+      }
+    },
+    [pushUrl],
+  );
+
+  const handleCloseBrowserTab = useCallback(
+    (tabId: string) => {
+      setBrowserTabs((prev) => {
+        if (prev.length <= 1) return prev;
+        const idx = prev.findIndex((t) => t.id === tabId);
+        const next = prev.filter((t) => t.id !== tabId);
+        if (activeBrowserTabId === tabId) {
+          const fallback = next[Math.max(0, idx - 1)] ?? next[0];
+          if (fallback) {
+            setActiveBrowserTabId(fallback.id);
+            if (fallback.url) pushUrl(fallback.url);
+          }
+        }
+        return next;
+      });
+    },
+    [activeBrowserTabId, pushUrl],
+  );
+
   return (
     <div className="rail-col bw">
+      {/* Multi-tab browser strip (user + agent-opened tabs) */}
+      <div className="flex items-center gap-1 overflow-x-auto border-b border-border/60 px-2 py-1 text-xs">
+        {browserTabs.map((tab) => {
+          const isActive = tab.id === activeBrowserTabId;
+          return (
+            <div
+              key={tab.id}
+              className={`group flex max-w-[160px] shrink-0 items-center gap-1 rounded-md px-2 py-1 transition-colors ${
+                isActive
+                  ? "bg-muted text-foreground font-medium"
+                  : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => handleSelectBrowserTab(tab)}
+                className="flex min-w-0 items-center gap-1.5 truncate text-left"
+                title={tab.url || tab.label}
+              >
+                <Globe
+                  className="size-3 shrink-0 opacity-70"
+                  strokeWidth={1.5}
+                />
+                <span className="truncate">{tab.label}</span>
+              </button>
+              {browserTabs.length > 1 ? (
+                <button
+                  type="button"
+                  aria-label={`Close ${tab.label}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleCloseBrowserTab(tab.id);
+                  }}
+                  className="rounded p-0.5 opacity-60 transition-opacity hover:bg-background/60 hover:opacity-100"
+                >
+                  <X className="size-3" strokeWidth={1.5} />
+                </button>
+              ) : null}
+            </div>
+          );
+        })}
+        <button
+          type="button"
+          onClick={handleNewBrowserTab}
+          aria-label="New browser tab"
+          title="New browser tab"
+          className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+        >
+          <Plus className="size-3.5" strokeWidth={1.5} />
+        </button>
+      </div>
+
       {/* 1:1 Sable .bw-bar */}
       <div className="bw-bar">
         <button
