@@ -268,6 +268,70 @@ export function AdminSecurityAuditPanel() {
           </div>
         </div>
       </div>
+
+      {data.multiCountryUsers.length > 0 ? (
+        <div className="overflow-hidden rounded-xl border border-border bg-card">
+          <div className="flex items-center gap-2 border-b border-border px-4 py-3">
+            <Globe className="size-4 text-muted-foreground" strokeWidth={1.5} />
+            <div>
+              <h3 className="text-sm font-medium text-foreground">
+                Multi-country access (
+                {formatCount(data.multiCountryUsers.length)})
+              </h3>
+              <p className="text-xs text-muted-foreground">
+                Accounts authenticated from two or more distinct countries
+              </p>
+            </div>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[480px] text-left text-xs">
+              <thead className="border-b border-border bg-muted/30 text-muted-foreground">
+                <tr>
+                  <th className="px-4 py-2 font-medium">User</th>
+                  <th className="px-3 py-2 font-medium">Countries</th>
+                  <th className="px-4 py-2 text-right font-medium">
+                    Last seen
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/60">
+                {data.multiCountryUsers.map((u) => (
+                  <tr key={u.userId} className="hover:bg-muted/20">
+                    <td className="px-4 py-2">
+                      <Link
+                        href={`/settings/admin/users/${u.userId}`}
+                        className="font-medium text-foreground hover:underline"
+                      >
+                        {u.username}
+                      </Link>
+                      {u.email ? (
+                        <div className="text-[11px] text-muted-foreground">
+                          {u.email}
+                        </div>
+                      ) : null}
+                    </td>
+                    <td className="px-3 py-2">
+                      <div className="flex flex-wrap gap-1">
+                        {u.countries.map((c) => (
+                          <span
+                            key={c}
+                            className="rounded border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+                          >
+                            {c}
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="px-4 py-2 text-right font-mono tabular-nums text-muted-foreground">
+                      {formatShortDate(u.lastSeenAt)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

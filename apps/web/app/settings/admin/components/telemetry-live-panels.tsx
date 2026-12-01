@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   Box,
   Cpu,
+  Download,
   GitBranch,
   Terminal,
 } from "lucide-react";
@@ -298,13 +299,51 @@ export function ModelPerformanceTable({
               {formatDurationMs(data.runs.p95DurationMs)})
             </CardDescription>
           </div>
-          <Link
-            href="/settings/admin/models"
-            className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
-          >
-            Configure models
-            <ArrowUpRight className="size-3.5" strokeWidth={1.5} />
-          </Link>
+          <div className="flex items-center gap-3">
+            {data.perModel.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const header =
+                    "model_id,provider,events,input_tokens,cached_input_tokens,output_tokens,cache_hit_pct,spend_usd,error_rate_pct,avg_duration_ms";
+                  const rows = data.perModel.map((m) =>
+                    [
+                      JSON.stringify(m.modelId),
+                      JSON.stringify(m.provider ?? ""),
+                      m.usageEvents,
+                      m.inputTokens,
+                      m.cachedInputTokens,
+                      m.outputTokens,
+                      m.cacheHitPct.toFixed(1),
+                      m.spendUsd.toFixed(4),
+                      m.errorRatePct.toFixed(1),
+                      Math.round(m.avgDurationMs),
+                    ].join(","),
+                  );
+                  const blob = new Blob([[header, ...rows].join("\n")], {
+                    type: "text/csv;charset=utf-8",
+                  });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `model-performance-${data.window}-${new Date().toISOString().slice(0, 10)}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-muted"
+              >
+                <Download className="size-3" strokeWidth={1.5} />
+                CSV
+              </button>
+            ) : null}
+            <Link
+              href="/settings/admin/models"
+              className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+            >
+              Configure models
+              <ArrowUpRight className="size-3.5" strokeWidth={1.5} />
+            </Link>
+          </div>
         </div>
       </CardHeader>
       <CardContent className="space-y-4">
