@@ -118,6 +118,22 @@ export function WorkspacePreviewTab({
   const [history, setHistory] = useState<string[]>([]);
   const [historyIndex, setHistoryIndex] = useState(-1);
   const [nonce, setNonce] = useState(0);
+
+  // Automatically start the workspace dev server / static site server once
+  // when the browser tab opens on an idle sandbox.
+  const autoStartedRef = useRef(false);
+  useEffect(() => {
+    if (
+      autoStartedRef.current ||
+      !canRun ||
+      activeSource !== "dev-server" ||
+      devServer.state.status !== "idle"
+    ) {
+      return;
+    }
+    autoStartedRef.current = true;
+    void devServer.handlePrimaryAction();
+  }, [canRun, activeSource, devServer]);
   const [loading, setLoading] = useState(false);
   const [loadPhase, setLoadPhase] = useState<1 | 2 | 3 | 0>(0);
   const [recent, setRecent] = useState<RecentVisit[]>(() =>
