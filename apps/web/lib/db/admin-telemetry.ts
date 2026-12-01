@@ -16,6 +16,7 @@ import {
   chatReads,
   chatSteeringInbox,
   chats,
+  clientTelemetryEvents,
   compactionEvents,
   composioSessions,
   creditTransactions,
@@ -221,6 +222,8 @@ export interface AdminTelemetryPayload {
     totalQueuedPrompts: number;
     unreadInboxMessages: number;
     activeBillingLocks: number;
+    onlineVisitors5m: number;
+    onlineAuthed5m: number;
     activeRuns: TelemetryActiveRunItem[];
   };
   sandboxes: {
@@ -654,6 +657,7 @@ export async function getAdminTelemetry(
     feedbackSentimentRows,
     settingsRows,
     benchmarkRows,
+    onlineNowRows,
   ] = await Promise.all([
     db
       .select({
@@ -971,6 +975,17 @@ export async function getAdminTelemetry(
       .from(benchmarkRuns)
       .orderBy(desc(benchmarkRuns.startedAt))
       .limit(1),
+
+    db
+      .select({
+        visitors: sql<number>`count(distinct coalesce(${clientTelemetryEvents.userId}, ${clientTelemetryEvents.visitorHash}))::int`,
+        authed: sql<number>`count(distinct ${clientTelemetryEvents.userId})::int`,
+      })
+      .from(clientTelemetryEvents)
+      .where(
+        gte(clientTelemetryEvents.createdAt, new Date(now - 5 * 60 * 1000)),
+      )
+      .catch((): Array<{ visitors: number; authed: number }> => []),
   ]);
 
   // --- Live status counts ---
@@ -1918,6 +1933,8 @@ export async function getAdminTelemetry(
       totalQueuedPrompts: queuedChatsRows[0]?.queuedCount ?? 0,
       unreadInboxMessages: inboxRows[0]?.count ?? 0,
       activeBillingLocks: activeBillingLockRows[0]?.count ?? 0,
+      onlineVisitors5m: Number(onlineNowRows[0]?.visitors) || 0,
+      onlineAuthed5m: Number(onlineNowRows[0]?.authed) || 0,
       activeRuns,
     },
     sandboxes: {

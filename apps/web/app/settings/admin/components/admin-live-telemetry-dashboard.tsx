@@ -9,6 +9,7 @@ import {
   DollarSign,
   Gauge,
   Globe,
+  Radio,
   RefreshCw,
   Server,
   ShieldCheck,
@@ -35,6 +36,7 @@ import type {
   AdminTelemetryPayload,
   AdminTelemetryWindow,
 } from "@/lib/db/admin-telemetry";
+import { ProviderCacheChart } from "./provider-cache-chart";
 import {
   formatDurationMs,
   formatUsd,
@@ -281,8 +283,17 @@ export function AdminLiveTelemetryDashboard() {
                   className="size-3 text-muted-foreground"
                   strokeWidth={1.5}
                 />
-                DB {data.dbLatencyMs}ms
+                DB {formatFullTokens(data.dbLatencyMs)}ms
               </Badge>
+              <button
+                type="button"
+                onClick={() => handleSelectSection("traffic")}
+                className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[11px] tabular-nums text-emerald-600 transition-colors duration-150 hover:bg-emerald-500/15 dark:text-emerald-400"
+                title="View live active users and routes"
+              >
+                <Radio className="size-3" strokeWidth={1.5} />
+                {formatFullTokens(data.live.onlineVisitors5m)} online
+              </button>
               <span className="text-muted-foreground tabular-nums">
                 Updated{" "}
                 {new Date(data.generatedAt).toLocaleTimeString([], {
@@ -807,6 +818,12 @@ export function AdminLiveTelemetryDashboard() {
                 <TelemetryTimeSeriesPanel
                   buckets={data.timeSeries}
                   window={data.window}
+                />
+                <ProviderCacheChart
+                  providers={data.cache.byProvider}
+                  overallHitPct={data.cache.overallHitPct}
+                  estimatedSavingsUsd={data.cache.estimatedSavingsUsd}
+                  windowLabel={data.window}
                 />
                 <ModelPerformanceTable data={data} />
                 <ActiveRunsAndSandboxesPanel data={data} />
