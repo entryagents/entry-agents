@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { ExternalLink, Plug, Share2 } from "lucide-react";
+import { Download, ExternalLink, Plug, Share2 } from "lucide-react";
 import type { AdminSharesAndMcpPayload } from "@/lib/db/admin-shares-and-mcp";
 import { AdminChatTranscriptDialog } from "./admin-chat-transcript-dialog";
 
@@ -76,6 +76,49 @@ export function AdminSharesAndMcpPanel() {
               </p>
             </div>
           </div>
+          {data.recentShares.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                const header = [
+                  "share_id",
+                  "chat_id",
+                  "chat_title",
+                  "user_id",
+                  "username",
+                  "user_email",
+                  "created_at",
+                ];
+                const csvRows = [
+                  header.join(","),
+                  ...data.recentShares.map((r) =>
+                    [
+                      r.id,
+                      r.chatId,
+                      JSON.stringify(r.chatTitle),
+                      r.userId,
+                      JSON.stringify(r.username),
+                      JSON.stringify(r.userEmail ?? ""),
+                      r.createdAt,
+                    ].join(","),
+                  ),
+                ];
+                const blob = new Blob([csvRows.join("\n")], {
+                  type: "text/csv;charset=utf-8",
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `entry-public-shares-${new Date().toISOString().slice(0, 10)}.csv`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+            >
+              <Download className="size-3.5" strokeWidth={1.5} />
+              Export CSV
+            </button>
+          ) : null}
         </div>
         <div className="max-h-72 overflow-x-auto overflow-y-auto">
           {data.recentShares.length === 0 ? (
@@ -155,6 +198,53 @@ export function AdminSharesAndMcpPanel() {
               </p>
             </div>
           </div>
+          {data.recentMcpServers.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => {
+                const header = [
+                  "server_id",
+                  "name",
+                  "transport",
+                  "user_id",
+                  "username",
+                  "enabled",
+                  "last_tool_count",
+                  "has_error",
+                  "created_at",
+                ];
+                const csvRows = [
+                  header.join(","),
+                  ...data.recentMcpServers.map((r) =>
+                    [
+                      r.id,
+                      JSON.stringify(r.name),
+                      r.transport,
+                      r.userId,
+                      JSON.stringify(r.username),
+                      r.enabled,
+                      r.lastToolCount ?? "",
+                      Boolean(r.lastConnectionError),
+                      r.createdAt,
+                    ].join(","),
+                  ),
+                ];
+                const blob = new Blob([csvRows.join("\n")], {
+                  type: "text/csv;charset=utf-8",
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `entry-mcp-servers-${new Date().toISOString().slice(0, 10)}.csv`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+            >
+              <Download className="size-3.5" strokeWidth={1.5} />
+              Export CSV
+            </button>
+          ) : null}
         </div>
         <div className="max-h-72 overflow-x-auto overflow-y-auto">
           {data.recentMcpServers.length === 0 ? (
