@@ -2,6 +2,7 @@
 
 import {
   Clock,
+  Download,
   Globe,
   KeyRound,
   Laptop,
@@ -153,15 +154,67 @@ export function UserCreditLedgerCard({
   return (
     <Card className="rounded-xl border-border/70">
       <CardHeader className="pb-3">
-        <div className="flex items-center gap-2">
-          <Receipt className="size-4 text-muted-foreground" strokeWidth={1.5} />
-          <CardTitle className="text-base font-medium">
-            Credit ledger ({deep.creditLedger.length.toLocaleString("en-US")})
-          </CardTitle>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <Receipt
+                className="size-4 text-muted-foreground"
+                strokeWidth={1.5}
+              />
+              <CardTitle className="text-base font-medium">
+                Credit ledger (
+                {deep.creditLedger.length.toLocaleString("en-US")})
+              </CardTitle>
+            </div>
+            <CardDescription className="mt-1 text-xs">
+              Full audit log of grants, top-ups, usage debits, and expirations
+            </CardDescription>
+          </div>
+          {deep.creditLedger.length > 0 ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                const header = [
+                  "id",
+                  "type",
+                  "description",
+                  "model_id",
+                  "amount_usd",
+                  "balance_after_usd",
+                  "created_at",
+                ];
+                const csvRows = [
+                  header.join(","),
+                  ...deep.creditLedger.map((tx) =>
+                    [
+                      tx.id,
+                      tx.type,
+                      JSON.stringify(tx.description ?? ""),
+                      JSON.stringify(tx.modelId ?? ""),
+                      (tx.amountCents / 100).toFixed(4),
+                      (tx.balanceAfterCents / 100).toFixed(4),
+                      tx.createdAt,
+                    ].join(","),
+                  ),
+                ];
+                const blob = new Blob([csvRows.join("\n")], {
+                  type: "text/csv;charset=utf-8",
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `entry-user-credit-ledger-${new Date().toISOString().slice(0, 10)}.csv`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+              className="h-7 gap-1.5 text-xs"
+            >
+              <Download className="size-3.5" strokeWidth={1.5} />
+              Export CSV
+            </Button>
+          ) : null}
         </div>
-        <CardDescription className="text-xs">
-          Full audit log of grants, top-ups, usage debits, and expirations
-        </CardDescription>
       </CardHeader>
       <CardContent>
         {deep.creditLedger.length === 0 ? (
