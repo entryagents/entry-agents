@@ -286,6 +286,26 @@ export interface AdminUserActivityHeatmap {
   peakHourUtc: number | null;
 }
 
+export interface AdminUserWebVitalsSummary {
+  samples: number;
+  avgTtfbMs: number | null;
+  avgFcpMs: number | null;
+  avgLcpMs: number | null;
+  avgCls: number | null;
+  avgInpMs: number | null;
+  avgDwellSec: number | null;
+}
+
+export interface AdminUserCompactionRow {
+  id: string;
+  modelId: string | null;
+  preCompactTokens: number;
+  postCompactTokens: number;
+  savingsPct: number;
+  compactedToolCalls: number;
+  createdAt: string;
+}
+
 export interface AdminUserDeepTelemetry {
   billingAndUsage: AdminUserBillingAndUsageTelemetry;
   creditLots: AdminUserCreditLotRow[];
@@ -305,6 +325,8 @@ export interface AdminUserDeepTelemetry {
   recentEmails: AdminUserEmailRow[];
   connectedApps: AdminUserConnectedAppRow[];
   activityHeatmap: AdminUserActivityHeatmap;
+  userWebVitals: AdminUserWebVitalsSummary;
+  compactionHistory: AdminUserCompactionRow[];
 }
 
 export interface AdminChatTranscriptMessageRow {
@@ -915,12 +937,18 @@ export async function getAdminUserDeepTelemetry(
         browser: clientTelemetryEvents.browser,
         os: clientTelemetryEvents.os,
         errorMessage: clientTelemetryEvents.errorMessage,
+        ttfbMs: clientTelemetryEvents.ttfbMs,
+        fcpMs: clientTelemetryEvents.fcpMs,
+        lcpMs: clientTelemetryEvents.lcpMs,
+        cls: clientTelemetryEvents.cls,
+        inpMs: clientTelemetryEvents.inpMs,
+        timeOnPageMs: clientTelemetryEvents.timeOnPageMs,
         createdAt: clientTelemetryEvents.createdAt,
       })
       .from(clientTelemetryEvents)
       .where(eq(clientTelemetryEvents.userId, userId))
       .orderBy(desc(clientTelemetryEvents.createdAt))
-      .limit(30)
+      .limit(50)
       .catch(
         (): Array<{
           id: string;
@@ -931,6 +959,12 @@ export async function getAdminUserDeepTelemetry(
           browser: string | null;
           os: string | null;
           errorMessage: string | null;
+          ttfbMs: number | null;
+          fcpMs: number | null;
+          lcpMs: number | null;
+          cls: number | null;
+          inpMs: number | null;
+          timeOnPageMs: number | null;
           createdAt: Date;
         }> => [],
       ),
@@ -1095,6 +1129,71 @@ export async function getAdminUserDeepTelemetry(
     longestStreakDays,
     peakHourUtc,
   };
+
+  // Per-user Web Vitals summary from recent client_telemetry_events
+  const vitalRows = userClientEventRows.filter(
+    (ev) => ev.eventType === "web_vitals",
+  );
+  const avgNum = (vals: number[]): number | null =>
+    vals.length > 0 ? vals.reduce((s, v) => s + v, 0) / vals.length : null;
+
+  const ttfbVals = vitalRows
+    .map((r) => r.ttfbMs)
+    .filter((v): v is number => typeof v === "number" && v > 0);
+  const fcpVals = vitalRows
+    .map((r) => r.fcpMs)
+    .filter((v): v is number => typeof v === "number" && v > 0);
+  const lcpVals = vitalRows
+    .map((r) => r.lcpMs)
+    .filter((v): v is number => typeof v === "number" && v > 0);
+  const clsVals = vitalRows
+    .map((r) => r.cls)
+    .filter((v): v is number => typeof v === "number" && v >= 0);
+  const inpVals = vitalRows
+    .map((r) => r.inpMs)
+    .filter((v): v is number => typeof v === "number" && v > 0);
+  const dwellVals = vitalRows
+    .map((r) => r.timeOnPageMs)
+    .filter((v): v is number => typeof v === "number" && v > 500);
+
+  const avgTtfb = avgNum(ttfbVals);
+  const avgFcp = avgNum(fcpVals);
+  const avgLcp = avgNum(lcpVals);
+  const avgClsRaw = avgNum(clsVals);
+  const avgInp = avgNum(inpVals);
+  const avgDwellMs = avgNum(dwellVals);
+
+  const userWebVitals: AdminUserWebVitalsSummary = {
+    samples: vitalRows.length,
+    avgTtfbMs: avgTtfb !== null ? Math.round(avgTtfb) : null,
+    avgFcpMs: avgFcp !== null ? Math.round(avgFcp) : null,
+    avgLcpMs: avgLcp !== null ? Math.round(avgLcp) : null,
+    avgCls: avgClsRaw !== null ? Math.round(avgClsRaw * 1000) / 1000 : null,
+    avgInpMs: avgInp !== null ? Math.round(avgInp) : null,
+    avgDwellSec: avgDwellMs !== null ? Math.round(avgDwellMs / 1000) : null,
+  };
+
+  const compactionHistory: AdminUserCompactionRow[] = [...compactionRows]
+    .sort(
+      (a, b) =>
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    )
+    .slice(0, 15)
+    .map((c) => {
+      const pre = Number(c.preCompactTokens) || 0;
+      const post = Number(c.postCompactTokens) || 0;
+      const savingsPct =
+        pre > 0 ? Math.max(0, Math.round(((pre - post) / pre) * 1000) / 10) : 0;
+      return {
+        id: c.id,
+        modelId: c.modelId ?? null,
+        preCompactTokens: pre,
+        postCompactTokens: post,
+        savingsPct,
+        compactedToolCalls: Number(c.compactedToolCalls) || 0,
+        createdAt: toIsoOrNull(c.createdAt) ?? new Date().toISOString(),
+      };
+    });
 
   const activeDaySet = new Set<string>();
   for (const ev of usageRows) {
@@ -1315,6 +1414,8 @@ export async function getAdminUserDeepTelemetry(
       createdAt: toIsoOrNull(app.createdAt) ?? new Date().toISOString(),
     })),
     activityHeatmap,
+    userWebVitals,
+    compactionHistory,
   };
 }
 
