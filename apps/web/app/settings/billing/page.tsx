@@ -406,7 +406,9 @@ export default function SettingsBillingPage() {
                     {formatUsdCents(freeCreditCents)}
                   </td>
                   <td className="py-3 md:py-2 text-right font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
-                    No expiration
+                    {billing.freeExpiresAt
+                      ? formatExpirationDate(billing.freeExpiresAt)
+                      : "30 days"}
                   </td>
                 </tr>
               ) : null}
@@ -419,7 +421,9 @@ export default function SettingsBillingPage() {
                     {formatUsdCents(giftedCreditCents)}
                   </td>
                   <td className="py-3 md:py-2 text-right font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
-                    No expiration
+                    {billing.giftedExpiresAt
+                      ? formatExpirationDate(billing.giftedExpiresAt)
+                      : "90 days"}
                   </td>
                 </tr>
               ) : null}

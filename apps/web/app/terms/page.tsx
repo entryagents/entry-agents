@@ -53,7 +53,7 @@ export default function TermsPage() {
     <div className="landing relative min-h-dvh overflow-x-clip bg-(--l-bg) text-(--l-fg)">
       <CloudBackdrop />
       <LandingNav showSignIn />
-      <main className="mx-auto max-w-[1080px] px-4 pb-24 pt-24 sm:px-6 sm:pt-32 md:pt-36">
+      <main className="relative z-10 mx-auto max-w-[1080px] px-4 pb-24 pt-24 sm:px-6 sm:pt-32 md:pt-36">
         <p className="font-mono text-xs text-(--l-fg-3)">Legal</p>
         <h1 className="mt-3 max-w-3xl text-balance text-3xl font-semibold leading-[1.08] tracking-tight sm:text-5xl">
           Terms of Service

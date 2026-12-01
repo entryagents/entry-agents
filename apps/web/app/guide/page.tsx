@@ -187,7 +187,7 @@ export default function GuidePage() {
     <div className="landing relative min-h-dvh overflow-x-clip bg-(--l-bg) text-(--l-fg)">
       <CloudBackdrop />
       <LandingNav showSignIn />
-      <main className="mx-auto max-w-[1040px] px-4 pb-24 pt-24 sm:px-6 sm:pt-32 md:pt-36">
+      <main className="relative z-10 mx-auto max-w-[1040px] px-4 pb-24 pt-24 sm:px-6 sm:pt-32 md:pt-36">
         <script
           type="application/ld+json"
           dangerouslySetInnerHTML={{

@@ -46,7 +46,7 @@ export function UsageClient() {
         <CloudBackdrop />
         <LandingNav showSignIn />
 
-        <main className="mx-auto max-w-[1080px] px-6 pt-32 pb-24 md:pt-32 md:pb-16">
+        <main className="relative z-10 mx-auto max-w-[1080px] px-6 pt-32 pb-24 md:pt-32 md:pb-16">
           {/* Header */}
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-6 border-b border-(--l-border) pb-8 md:pb-6">
             <div>
