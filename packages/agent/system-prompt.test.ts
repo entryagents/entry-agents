@@ -39,6 +39,42 @@ describe("buildSystemPrompt guided frontend workflow", () => {
     expect(customIdx).toBeGreaterThan(-1);
     expect(guidedIdx).toBeGreaterThan(customIdx);
   });
+
+  test("orders dynamicContext from most-stable to least-stable so Current branch does not bust prefix cache", () => {
+    const shared = {
+      modelId: "deepseek-v4.1-flash",
+      cwd: "/workspace/repo",
+      customInstructions: "Follow AGENTS.md.",
+      skills: [
+        {
+          name: "unslop",
+          description: "UI polish",
+          path: ".agents/skills/unslop/SKILL.md",
+          filename: "SKILL.md",
+          options: {},
+        },
+      ],
+    };
+    const sessionA = buildSystemPrompt({
+      ...shared,
+      currentBranch: "feat/alpha",
+    });
+    const sessionB = buildSystemPrompt({
+      ...shared,
+      currentBranch: "fix/beta",
+    });
+
+    const branchAIdx = sessionA.indexOf("Current branch: feat/alpha");
+    const skillsIdx = sessionA.indexOf("unslop");
+    const customIdx = sessionA.indexOf("Follow AGENTS.md.");
+
+    expect(skillsIdx).toBeGreaterThan(-1);
+    expect(customIdx).toBeGreaterThan(skillsIdx);
+    expect(branchAIdx).toBeGreaterThan(customIdx);
+
+    // Everything before `Current branch:` is 100% identical across sessions
+    expect(sessionA.slice(0, branchAIdx)).toBe(sessionB.slice(0, branchAIdx));
+  });
 });
 
 describe("buildSystemPromptParts prefix caching stability", () => {
