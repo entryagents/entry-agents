@@ -72,14 +72,21 @@ function wrapWithGitAskPass(gitCommand: string, token: string): string {
   ].join("\n");
 }
 
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 async function bootstrapWorkspace(
   sandbox: BoxdSandbox,
   state: BoxdState,
   options?: ConnectOptions,
 ): Promise<void> {
   if (options?.skipGitWorkspaceBootstrap) {
+    // Launch CLI toolchain bootstrap detached in the background so the
+    // sandbox becomes ready immediately instead of blocking 30-60s on apt-get.
+    const bgCmd = `nohup sh -c ${shellQuote(buildToolchainBootstrapScript())} >/tmp/entry-toolchain-bootstrap.log 2>&1 </dev/null &`;
     await sandbox
-      .exec(buildToolchainBootstrapScript(), BOXD_WORKING_DIRECTORY, 60_000)
+      .exec(bgCmd, BOXD_WORKING_DIRECTORY, 5_000)
       .catch(() => undefined);
     return;
   }
@@ -211,9 +218,11 @@ async function bootstrapWorkspace(
     }
   }
 
-  // Best-effort modern CLI toolchain bootstrap (jq, rg, tmux, curl, python3, gh, vercel)
+  // Launch CLI toolchain bootstrap (jq, rg, tmux, curl, python3, gh, vercel)
+  // detached in the background so sandbox startup is not blocked by apt-get.
+  const bgCmd = `nohup sh -c ${shellQuote(buildToolchainBootstrapScript())} >/tmp/entry-toolchain-bootstrap.log 2>&1 </dev/null &`;
   await sandbox
-    .exec(buildToolchainBootstrapScript(), BOXD_WORKING_DIRECTORY, 60_000)
+    .exec(bgCmd, BOXD_WORKING_DIRECTORY, 5_000)
     .catch(() => undefined);
 }
 
