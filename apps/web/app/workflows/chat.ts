@@ -550,7 +550,25 @@ const convertMessages = async (
   // matching `tool-result` or `tool-approval-response`, which causes Step 1 of
   // every subsequent turn to fail with AI_MissingToolResultsError before retry.
   stripDanglingToolCalls(pruned);
-  return pruned;
+
+  // Strict OpenAI-compatible providers (including DeepSeek) reject or return
+  // empty streams (AI_NoOutputGeneratedError) when a `tool` result message is
+  // followed directly by a `user` message with no intervening `assistant` turn
+  // (which happens when a previous run stopped right after a tool call).
+  const normalized: ModelMessage[] = [];
+  for (let i = 0; i < pruned.length; i++) {
+    const msg = pruned[i];
+    if (!msg) continue;
+    normalized.push(msg);
+    const next = pruned[i + 1];
+    if (msg.role === "tool" && next?.role === "user") {
+      normalized.push({
+        role: "assistant",
+        content: "[Previous turn ended after tool execution.]",
+      });
+    }
+  }
+  return normalized;
 };
 
 function countToolResultsInModelMessages(messages: ModelMessage[]): number {
