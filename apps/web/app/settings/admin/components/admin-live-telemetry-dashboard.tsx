@@ -17,6 +17,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { AdminAudienceGeoPanel } from "./admin-audience-geo-panel";
+import { AdminEconomicsPanel } from "./admin-economics-panel";
+import {
+  AdminErrorTaxonomyPanel,
+  AdminToolsAndFunnelPanel,
+} from "./admin-tools-errors-panel";
 import { AdminWorkflowSection } from "./admin-workflow-section";
 import type {
   AdminTelemetryPayload,
@@ -48,6 +53,8 @@ type TelemetrySectionFilter =
   | "all"
   | "audience"
   | "live"
+  | "tools"
+  | "errors"
   | "plugins"
   | "sandboxes"
   | "ops";
@@ -112,6 +119,8 @@ const SECTION_TABS: Array<{ id: TelemetrySectionFilter; label: string }> = [
   { id: "all", label: "Overview" },
   { id: "audience", label: "Audience & Geo" },
   { id: "live", label: "Live & models" },
+  { id: "tools", label: "Tools & funnel" },
+  { id: "errors", label: "Errors & economics" },
   { id: "plugins", label: "Plugins & teams" },
   { id: "sandboxes", label: "Sandboxes & MCP" },
   { id: "ops", label: "Auth, billing & ops" },
@@ -121,6 +130,8 @@ const VALID_SECTIONS = new Set<TelemetrySectionFilter>([
   "all",
   "audience",
   "live",
+  "tools",
+  "errors",
   "plugins",
   "sandboxes",
   "ops",
@@ -723,6 +734,15 @@ export function AdminLiveTelemetryDashboard() {
             )}
 
             {section === "audience" && <AdminAudienceGeoPanel />}
+
+            {section === "tools" && <AdminToolsAndFunnelPanel />}
+
+            {section === "errors" && (
+              <div className="space-y-6">
+                <AdminErrorTaxonomyPanel />
+                <AdminEconomicsPanel />
+              </div>
+            )}
 
             {section === "live" && (
               <>
