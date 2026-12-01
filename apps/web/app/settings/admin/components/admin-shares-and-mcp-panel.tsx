@@ -2,7 +2,14 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Download, ExternalLink, Plug, Share2 } from "lucide-react";
+import {
+  Download,
+  ExternalLink,
+  FolderKanban,
+  KeyRound,
+  Plug,
+  Share2,
+} from "lucide-react";
 import type { AdminSharesAndMcpPayload } from "@/lib/db/admin-shares-and-mcp";
 import { AdminChatTranscriptDialog } from "./admin-chat-transcript-dialog";
 
@@ -300,6 +307,127 @@ export function AdminSharesAndMcpPanel() {
                             ? "Enabled"
                             : "Disabled"}
                       </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+
+      <div className="overflow-hidden rounded-xl border border-border bg-card lg:col-span-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+          <div className="flex items-center gap-2">
+            <FolderKanban
+              className="size-4 text-muted-foreground"
+              strokeWidth={1.5}
+            />
+            <div>
+              <h3 className="text-sm font-medium text-foreground">
+                User projects &amp; secrets vault
+              </h3>
+              <p className="font-mono text-xs tabular-nums text-muted-foreground">
+                {formatCount(data.totalProjects)} projects ·{" "}
+                {formatCount(data.totalSecrets)} stored secrets across{" "}
+                {formatCount(data.usersWithSecrets)} users
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-muted/30 px-2 py-1 font-mono text-xs tabular-nums text-muted-foreground">
+              <KeyRound className="size-3.5" strokeWidth={1.5} />
+              {formatCount(data.totalSecrets)} secrets
+            </span>
+            {data.recentProjects.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const header = [
+                    "project_id",
+                    "name",
+                    "repo",
+                    "default_branch",
+                    "user_id",
+                    "username",
+                    "created_at",
+                  ];
+                  const csvRows = [
+                    header.join(","),
+                    ...data.recentProjects.map((p) =>
+                      [
+                        p.id,
+                        JSON.stringify(p.name),
+                        JSON.stringify(
+                          p.repoOwner && p.repoName
+                            ? `${p.repoOwner}/${p.repoName}`
+                            : "",
+                        ),
+                        JSON.stringify(p.defaultBranch ?? ""),
+                        p.userId,
+                        JSON.stringify(p.username),
+                        p.createdAt,
+                      ].join(","),
+                    ),
+                  ];
+                  const blob = new Blob([csvRows.join("\n")], {
+                    type: "text/csv;charset=utf-8",
+                  });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `entry-projects-${new Date().toISOString().slice(0, 10)}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+              >
+                <Download className="size-3.5" strokeWidth={1.5} />
+                Export CSV
+              </button>
+            ) : null}
+          </div>
+        </div>
+        <div className="max-h-72 overflow-x-auto overflow-y-auto">
+          {data.recentProjects.length === 0 ? (
+            <div className="p-6 text-center text-xs text-muted-foreground">
+              No projects created yet
+            </div>
+          ) : (
+            <table className="w-full min-w-[520px] text-left text-xs">
+              <thead className="sticky top-0 border-b border-border bg-muted/30 text-muted-foreground">
+                <tr>
+                  <th className="px-4 py-2 font-medium">Project</th>
+                  <th className="px-3 py-2 font-medium">Repository</th>
+                  <th className="px-3 py-2 font-medium">Branch</th>
+                  <th className="px-3 py-2 font-medium">Owner</th>
+                  <th className="px-4 py-2 text-right font-medium">Created</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/60">
+                {data.recentProjects.map((p) => (
+                  <tr key={p.id} className="hover:bg-muted/20">
+                    <td className="px-4 py-2 font-medium text-foreground">
+                      {p.name}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-muted-foreground">
+                      {p.repoOwner && p.repoName
+                        ? `${p.repoOwner}/${p.repoName}`
+                        : "—"}
+                    </td>
+                    <td className="px-3 py-2 font-mono text-muted-foreground">
+                      {p.defaultBranch ?? "—"}
+                    </td>
+                    <td className="px-3 py-2 text-muted-foreground">
+                      <Link
+                        href={`/settings/admin/users/${p.userId}`}
+                        className="hover:underline"
+                      >
+                        @{p.username}
+                      </Link>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2 text-right font-mono tabular-nums text-muted-foreground">
+                      {formatRelative(p.createdAt)}
                     </td>
                   </tr>
                 ))}
