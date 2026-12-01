@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, Download } from "lucide-react";
+import { AlertTriangle, ArrowDownWideNarrow, Download } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -33,6 +33,11 @@ function formatDate(date: Date): string {
   });
 }
 
+function isOnlineRecently(lastSeenAt: Date | null): boolean {
+  if (!lastSeenAt) return false;
+  return Date.now() - new Date(lastSeenAt).getTime() <= 5 * 60 * 1000;
+}
+
 function initialsFor(row: AdminSignupRow): string {
   const source = row.name ?? row.username;
   return source.slice(0, 2).toUpperCase();
@@ -57,6 +62,8 @@ function csvEscape(value: string): string {
   return value;
 }
 
+type DirectorySortKey = "newest" | "lastSeen" | "requests";
+
 /** Most recently created accounts, for the admin Users tab. */
 export function AdminSignupsSection() {
   const [data, setData] = useState<AdminSignupRow[] | null>(null);
@@ -64,6 +71,7 @@ export function AdminSignupsSection() {
   const [planFilter, setPlanFilter] = useState<
     "all" | "entry" | "plus" | "free"
   >("all");
+  const [sortBy, setSortBy] = useState<DirectorySortKey>("newest");
 
   useEffect(() => {
     let cancelled = false;
@@ -83,9 +91,22 @@ export function AdminSignupsSection() {
 
   const filtered = useMemo(() => {
     if (!data) return [];
-    if (planFilter === "all") return data;
-    return data.filter((row) => getPlanDefinition(row.plan).id === planFilter);
-  }, [data, planFilter]);
+    const list =
+      planFilter === "all"
+        ? data
+        : data.filter((row) => getPlanDefinition(row.plan).id === planFilter);
+    if (sortBy === "lastSeen") {
+      return [...list].sort(
+        (a, b) =>
+          (b.lastSeenAt ? new Date(b.lastSeenAt).getTime() : 0) -
+          (a.lastSeenAt ? new Date(a.lastSeenAt).getTime() : 0),
+      );
+    }
+    if (sortBy === "requests") {
+      return [...list].sort((a, b) => b.totalRequests - a.totalRequests);
+    }
+    return list;
+  }, [data, planFilter, sortBy]);
 
   function handleExportCsv() {
     if (filtered.length === 0) return;
@@ -99,9 +120,12 @@ export function AdminSignupsSection() {
       "country",
       "device",
       "os",
+      "utm_source",
+      "total_requests",
       "github",
       "vercel",
       "is_admin",
+      "last_seen_at",
       "joined_at",
     ];
     const lines = [
@@ -117,9 +141,12 @@ export function AdminSignupsSection() {
           row.lastCountry ?? "",
           row.lastDeviceType ?? "",
           row.lastOs ?? "",
+          row.utmSource ?? "",
+          String(row.totalRequests ?? 0),
           row.githubConnected ? "yes" : "no",
           row.vercelConnected ? "yes" : "no",
           row.isAdmin ? "yes" : "no",
+          row.lastSeenAt ? new Date(row.lastSeenAt).toISOString() : "",
           new Date(row.createdAt).toISOString(),
         ]
           .map(csvEscape)
@@ -144,8 +171,8 @@ export function AdminSignupsSection() {
           <CardTitle className="text-base font-medium">All users</CardTitle>
           <CardDescription className="text-xs">
             {data
-              ? `${filtered.length.toLocaleString("en-US")} of ${data.length.toLocaleString("en-US")} registered accounts, newest first`
-              : "All registered accounts, ordered by newest first"}
+              ? `${filtered.length.toLocaleString("en-US")} of ${data.length.toLocaleString("en-US")} registered accounts`
+              : "All registered accounts"}
           </CardDescription>
         </div>
 
@@ -172,6 +199,23 @@ export function AdminSignupsSection() {
                 {opt.label}
               </button>
             ))}
+          </div>
+
+          <div className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2">
+            <ArrowDownWideNarrow
+              className="size-3.5 text-muted-foreground"
+              strokeWidth={1.5}
+            />
+            <select
+              aria-label="Sort users"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as DirectorySortKey)}
+              className="h-8 bg-transparent text-xs font-medium text-foreground focus-visible:outline-none"
+            >
+              <option value="newest">Newest</option>
+              <option value="lastSeen">Recently seen</option>
+              <option value="requests">Most requests</option>
+            </select>
           </div>
 
           <Button
@@ -207,96 +251,107 @@ export function AdminSignupsSection() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filtered.map((row) => (
-                  <TableRow key={row.id}>
-                    <TableCell>
-                      <Link
-                        href={`/settings/admin/users/${row.id}`}
-                        className="flex items-center gap-2.5 hover:underline"
-                      >
-                        <Avatar className="size-7">
-                          {row.avatarUrl && (
-                            <AvatarImage
-                              src={row.avatarUrl}
-                              alt={row.name ?? row.username}
-                            />
-                          )}
-                          <AvatarFallback className="text-[10px]">
-                            {initialsFor(row)}
-                          </AvatarFallback>
-                        </Avatar>
-                        <div className="flex min-w-0 flex-col">
-                          <span className="truncate text-sm font-medium">
-                            {row.name ?? row.username}
-                          </span>
-                          <span className="truncate text-xs text-muted-foreground">
-                            {row.email ?? `@${row.username}`}
-                          </span>
-                        </div>
-                      </Link>
-                    </TableCell>
-                    <TableCell>
-                      <Badge
-                        variant="outline"
-                        className={`text-xs font-normal ${planBadgeClassName(row.plan)}`}
-                      >
-                        {getPlanDefinition(row.plan).name}
-                      </Badge>
-                    </TableCell>
-                    <TableCell className="text-xs">
-                      <div className="font-mono text-foreground">
-                        {[row.lastCity, row.lastCountry]
-                          .filter(Boolean)
-                          .join(", ") || "—"}
-                      </div>
-                      {row.lastDeviceType || row.lastOs ? (
-                        <div className="text-muted-foreground">
-                          {[row.lastDeviceType, row.lastOs]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </div>
-                      ) : null}
-                    </TableCell>
-                    <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">
-                      {formatDate(row.createdAt)}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex gap-1.5">
-                        {row.githubConnected && (
-                          <Badge
-                            variant="outline"
-                            className="text-xs font-normal"
-                          >
-                            GitHub
-                          </Badge>
-                        )}
-                        {row.vercelConnected && (
-                          <Badge
-                            variant="outline"
-                            className="text-xs font-normal"
-                          >
-                            Vercel
-                          </Badge>
-                        )}
-                        {!row.githubConnected && !row.vercelConnected && (
-                          <span className="text-xs text-muted-foreground">
-                            —
-                          </span>
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-right">
-                      {row.isAdmin && (
-                        <Badge
-                          variant="secondary"
-                          className="text-xs font-normal"
+                {filtered.map((row) => {
+                  const online = isOnlineRecently(row.lastSeenAt);
+                  return (
+                    <TableRow key={row.id}>
+                      <TableCell>
+                        <Link
+                          href={`/settings/admin/users/${row.id}`}
+                          className="flex items-center gap-2.5 hover:underline"
                         >
-                          Admin
+                          <div className="relative">
+                            <Avatar className="size-7">
+                              {row.avatarUrl && (
+                                <AvatarImage
+                                  src={row.avatarUrl}
+                                  alt={row.name ?? row.username}
+                                />
+                              )}
+                              <AvatarFallback className="text-[10px]">
+                                {initialsFor(row)}
+                              </AvatarFallback>
+                            </Avatar>
+                            {online ? (
+                              <span
+                                title="Active in the last 5 minutes"
+                                className="absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-card bg-emerald-500"
+                              />
+                            ) : null}
+                          </div>
+                          <div className="flex min-w-0 flex-col">
+                            <span className="truncate text-sm font-medium">
+                              {row.name ?? row.username}
+                            </span>
+                            <span className="truncate text-xs text-muted-foreground">
+                              {row.email ?? `@${row.username}`}
+                            </span>
+                          </div>
+                        </Link>
+                      </TableCell>
+                      <TableCell>
+                        <Badge
+                          variant="outline"
+                          className={`text-xs font-normal ${planBadgeClassName(row.plan)}`}
+                        >
+                          {getPlanDefinition(row.plan).name}
                         </Badge>
-                      )}
-                    </TableCell>
-                  </TableRow>
-                ))}
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        <div className="font-mono text-foreground">
+                          {[row.lastCity, row.lastCountry]
+                            .filter(Boolean)
+                            .join(", ") || "—"}
+                        </div>
+                        {row.lastDeviceType || row.lastOs ? (
+                          <div className="text-muted-foreground">
+                            {[row.lastDeviceType, row.lastOs]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </div>
+                        ) : null}
+                      </TableCell>
+                      <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">
+                        {formatDate(row.createdAt)}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex gap-1.5">
+                          {row.githubConnected && (
+                            <Badge
+                              variant="outline"
+                              className="text-xs font-normal"
+                            >
+                              GitHub
+                            </Badge>
+                          )}
+                          {row.vercelConnected && (
+                            <Badge
+                              variant="outline"
+                              className="text-xs font-normal"
+                            >
+                              Vercel
+                            </Badge>
+                          )}
+                          {!row.githubConnected && !row.vercelConnected && (
+                            <span className="text-xs text-muted-foreground">
+                              —
+                            </span>
+                          )}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-right">
+                        {row.isAdmin && (
+                          <Badge
+                            variant="secondary"
+                            className="text-xs font-normal"
+                          >
+                            Admin
+                          </Badge>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           </div>

@@ -11,6 +11,7 @@ export interface AdminSignupRow {
   avatarUrl: string | null;
   isAdmin: boolean;
   createdAt: Date;
+  lastSeenAt: Date | null;
   githubConnected: boolean;
   vercelConnected: boolean;
   plan: string;
@@ -18,6 +19,8 @@ export interface AdminSignupRow {
   lastCity: string | null;
   lastDeviceType: string | null;
   lastOs: string | null;
+  utmSource: string | null;
+  totalRequests: number;
 }
 
 interface BaseUserRow {
@@ -73,11 +76,14 @@ export async function getAdminRecentSignups(
       isAdmin: users.isAdmin,
       createdAt: users.createdAt,
       lastLoginAt: users.lastLoginAt,
+      lastSeenAt: users.lastSeenAt,
       plan: users.plan,
       lastCountry: users.lastCountry,
       lastCity: users.lastCity,
       lastDeviceType: users.lastDeviceType,
       lastOs: users.lastOs,
+      utmSource: users.utmSource,
+      totalRequests: users.totalRequests,
     })
     .from(users)
     .orderBy(desc(users.createdAt));
@@ -97,6 +103,7 @@ export async function getAdminRecentSignups(
     avatarUrl: row.avatarUrl,
     isAdmin: row.isAdmin,
     createdAt: row.createdAt,
+    lastSeenAt: row.lastSeenAt,
     githubConnected: flags.get(row.id)?.github ?? false,
     vercelConnected: flags.get(row.id)?.vercel ?? false,
     plan: row.plan ?? "free",
@@ -104,6 +111,8 @@ export async function getAdminRecentSignups(
     lastCity: row.lastCity,
     lastDeviceType: row.lastDeviceType,
     lastOs: row.lastOs,
+    utmSource: row.utmSource,
+    totalRequests: row.totalRequests,
   }));
 }
 
