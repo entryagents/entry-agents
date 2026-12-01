@@ -387,15 +387,15 @@ export function AdminLiveTelemetryDashboard() {
             <div
               className={
                 section === "all" || section === "live"
-                  ? "grid grid-cols-2 gap-3 lg:grid-cols-4"
-                  : "grid grid-cols-1 gap-3 sm:grid-cols-2"
+                  ? "grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4"
+                  : "grid grid-cols-1 gap-4 sm:grid-cols-2"
               }
             >
               {(section === "all" ||
                 section === "live" ||
                 section === "sandboxes") && (
                 <Card className="rounded-xl">
-                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1.5">
+                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                     <CardTitle className="text-xs font-medium text-muted-foreground">
                       Active runs
                     </CardTitle>
@@ -405,13 +405,13 @@ export function AdminLiveTelemetryDashboard() {
                     />
                   </CardHeader>
                   <CardContent>
-                    <div className="text-xl font-medium tracking-tight tabular-nums sm:text-2xl">
-                      {liveRunsTotal}
+                    <div className="font-mono text-2xl font-medium tracking-tight tabular-nums">
+                      {formatFullTokens(liveRunsTotal)}
                     </div>
-                    <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-                      {data.live.statusCounts.running} running ·{" "}
-                      {data.live.totalQueuedPrompts} queued ·{" "}
-                      {data.live.unreadInboxMessages} inbox
+                    <p className="mt-1 font-mono text-xs text-muted-foreground tabular-nums">
+                      {formatFullTokens(data.live.statusCounts.running)} running
+                      · {formatFullTokens(data.live.totalQueuedPrompts)} queued
+                      · {formatFullTokens(data.live.unreadInboxMessages)} inbox
                     </p>
                   </CardContent>
                 </Card>
@@ -419,7 +419,7 @@ export function AdminLiveTelemetryDashboard() {
 
               {(section === "all" || section === "live") && (
                 <Card className="rounded-xl">
-                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1.5">
+                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                     <CardTitle className="text-xs font-medium text-muted-foreground">
                       Throughput &amp; spend
                     </CardTitle>
@@ -429,12 +429,13 @@ export function AdminLiveTelemetryDashboard() {
                     />
                   </CardHeader>
                   <CardContent>
-                    <div className="text-xl font-medium tracking-tight tabular-nums sm:text-2xl">
+                    <div className="font-mono text-2xl font-medium tracking-tight tabular-nums">
                       {formatUsd(data.usage.totalSpendUsd)}
                     </div>
-                    <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-                      {data.usage.totalEvents} turns ({data.usage.webEvents} web
-                      / {data.usage.desktopEvents} desktop)
+                    <p className="mt-1 font-mono text-xs text-muted-foreground tabular-nums">
+                      {formatFullTokens(data.usage.totalEvents)} turns (
+                      {formatFullTokens(data.usage.webEvents)} web /{" "}
+                      {formatFullTokens(data.usage.desktopEvents)} desktop)
                     </p>
                   </CardContent>
                 </Card>
@@ -442,9 +443,9 @@ export function AdminLiveTelemetryDashboard() {
 
               {(section === "all" || section === "live") && (
                 <Card className="rounded-xl">
-                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1.5">
+                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                     <CardTitle className="text-xs font-medium text-muted-foreground">
-                      Prompt cache (all models)
+                      Prompt cache
                     </CardTitle>
                     <Zap
                       className="size-4 text-muted-foreground"
@@ -452,12 +453,12 @@ export function AdminLiveTelemetryDashboard() {
                     />
                   </CardHeader>
                   <CardContent>
-                    <div className="text-xl font-medium tracking-tight tabular-nums sm:text-2xl">
+                    <div className="font-mono text-2xl font-medium tracking-tight tabular-nums">
                       {data.cache.overallHitPct.toFixed(1)}%
                     </div>
-                    <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-                      {data.cache.byProvider.length} providers ·{" "}
-                      {formatUsd(data.cache.estimatedSavingsUsd)} saved
+                    <p className="mt-1 font-mono text-xs text-muted-foreground tabular-nums">
+                      {formatFullTokens(data.cache.byProvider.length)} providers
+                      · {formatUsd(data.cache.estimatedSavingsUsd)} saved
                     </p>
                   </CardContent>
                 </Card>
@@ -467,7 +468,7 @@ export function AdminLiveTelemetryDashboard() {
                 section === "live" ||
                 section === "ops") && (
                 <Card className="rounded-xl">
-                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1.5">
+                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                     <CardTitle className="text-xs font-medium text-muted-foreground">
                       Reliability &amp; latency
                     </CardTitle>
@@ -477,75 +478,86 @@ export function AdminLiveTelemetryDashboard() {
                     />
                   </CardHeader>
                   <CardContent>
-                    <div className="text-xl font-medium tracking-tight tabular-nums sm:text-2xl">
+                    <div className="font-mono text-2xl font-medium tracking-tight tabular-nums">
                       {data.runs.errorRatePct.toFixed(1)}%{" "}
-                      <span className="text-xs font-normal text-muted-foreground">
+                      <span className="font-sans text-xs font-normal text-muted-foreground">
                         errors
                       </span>
                     </div>
-                    <p className="mt-1 text-xs text-muted-foreground tabular-nums">
+                    <p className="mt-1 font-mono text-xs text-muted-foreground tabular-nums">
                       P95 {formatDurationMs(data.runs.p95DurationMs)} ·{" "}
-                      {data.runs.totalSteps} steps
+                      {formatFullTokens(data.runs.totalSteps)} steps
                     </p>
                   </CardContent>
                 </Card>
               )}
 
-              {(section === "all" || section === "plugins") && (
-                <Card className="rounded-xl">
-                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1.5">
-                    <CardTitle className="text-xs font-medium text-muted-foreground">
-                      Plugins &amp; hooks
-                    </CardTitle>
-                    <Blocks
-                      className="size-4 text-muted-foreground"
-                      strokeWidth={1.5}
-                    />
-                  </CardHeader>
-                  <CardContent>
-                    <div className="text-xl font-medium tracking-tight tabular-nums sm:text-2xl">
-                      {data.plugins.enabledPluginRows}{" "}
-                      <span className="text-xs font-normal text-muted-foreground">
-                        / {data.plugins.builtinCatalogCount} built-in
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-                      {data.plugins.triggeredInWindow} triggered ({data.window})
-                      · {data.plugins.totalSlashCommands} slash cmds
-                    </p>
-                  </CardContent>
-                </Card>
+              {section === "plugins" && (
+                <>
+                  <Card className="rounded-xl">
+                    <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                      <CardTitle className="text-xs font-medium text-muted-foreground">
+                        Plugins &amp; hooks
+                      </CardTitle>
+                      <Blocks
+                        className="size-4 text-muted-foreground"
+                        strokeWidth={1.5}
+                      />
+                    </CardHeader>
+                    <CardContent>
+                      <div className="font-mono text-2xl font-medium tracking-tight tabular-nums">
+                        {formatFullTokens(data.plugins.enabledPluginRows)}{" "}
+                        <span className="font-sans text-xs font-normal text-muted-foreground">
+                          / {formatFullTokens(data.plugins.builtinCatalogCount)}{" "}
+                          built-in
+                        </span>
+                      </div>
+                      <p className="mt-1 font-mono text-xs text-muted-foreground tabular-nums">
+                        {formatFullTokens(data.plugins.triggeredInWindow)}{" "}
+                        triggered ({data.window}) ·{" "}
+                        {formatFullTokens(data.plugins.totalSlashCommands)}{" "}
+                        slash cmds
+                      </p>
+                    </CardContent>
+                  </Card>
+
+                  <Card className="rounded-xl">
+                    <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                      <CardTitle className="text-xs font-medium text-muted-foreground">
+                        Agent teams
+                      </CardTitle>
+                      <Users
+                        className="size-4 text-muted-foreground"
+                        strokeWidth={1.5}
+                      />
+                    </CardHeader>
+                    <CardContent>
+                      <div className="font-mono text-2xl font-medium tracking-tight tabular-nums">
+                        {formatFullTokens(
+                          data.teamsAndSubagents.subagentEventsInWindow,
+                        )}{" "}
+                        <span className="font-sans text-xs font-normal text-muted-foreground">
+                          subagent turns
+                        </span>
+                      </div>
+                      <p className="mt-1 font-mono text-xs text-muted-foreground tabular-nums">
+                        {formatFullTokens(
+                          data.teamsAndSubagents.totalSubagentsSpawned,
+                        )}{" "}
+                        spawned ·{" "}
+                        {formatFullTokens(
+                          data.teamsAndSubagents.boardEntriesTotal,
+                        )}{" "}
+                        board notes
+                      </p>
+                    </CardContent>
+                  </Card>
+                </>
               )}
 
-              {(section === "all" || section === "plugins") && (
+              {section === "sandboxes" && (
                 <Card className="rounded-xl">
-                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1.5">
-                    <CardTitle className="text-xs font-medium text-muted-foreground">
-                      Agent teams
-                    </CardTitle>
-                    <Users
-                      className="size-4 text-muted-foreground"
-                      strokeWidth={1.5}
-                    />
-                  </CardHeader>
-                  <CardContent>
-                    <div className="text-xl font-medium tracking-tight tabular-nums sm:text-2xl">
-                      {data.teamsAndSubagents.subagentEventsInWindow}{" "}
-                      <span className="text-xs font-normal text-muted-foreground">
-                        subagent turns
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-                      {data.teamsAndSubagents.totalSubagentsSpawned} spawned ·{" "}
-                      {data.teamsAndSubagents.boardEntriesTotal} board notes
-                    </p>
-                  </CardContent>
-                </Card>
-              )}
-
-              {(section === "all" || section === "sandboxes") && (
-                <Card className="rounded-xl">
-                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1.5">
+                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                     <CardTitle className="text-xs font-medium text-muted-foreground">
                       Sandboxes &amp; MCP
                     </CardTitle>
@@ -555,25 +567,25 @@ export function AdminLiveTelemetryDashboard() {
                     />
                   </CardHeader>
                   <CardContent>
-                    <div className="text-xl font-medium tracking-tight tabular-nums sm:text-2xl">
-                      {data.sandboxes.sessionsRunningStatus}{" "}
-                      <span className="text-xs font-normal text-muted-foreground">
-                        / {data.sandboxes.activeCommands} cmds
+                    <div className="font-mono text-2xl font-medium tracking-tight tabular-nums">
+                      {formatFullTokens(data.sandboxes.sessionsRunningStatus)}{" "}
+                      <span className="font-sans text-xs font-normal text-muted-foreground">
+                        / {formatFullTokens(data.sandboxes.activeCommands)} cmds
                       </span>
                     </div>
-                    <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-                      MCP {data.mcp.enabledServers} active ·{" "}
-                      {data.mcp.totalDiscoveredTools} tools
+                    <p className="mt-1 font-mono text-xs text-muted-foreground tabular-nums">
+                      MCP {formatFullTokens(data.mcp.enabledServers)} active ·{" "}
+                      {formatFullTokens(data.mcp.totalDiscoveredTools)} tools
                     </p>
                   </CardContent>
                 </Card>
               )}
 
-              {(section === "all" || section === "ops") && (
+              {section === "ops" && (
                 <Card className="rounded-xl">
-                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-1.5">
+                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                     <CardTitle className="text-xs font-medium text-muted-foreground">
-                      Auth, vault &amp; compact
+                      Auth, vault &amp; compaction
                     </CardTitle>
                     <ShieldCheck
                       className="size-4 text-muted-foreground"
@@ -581,14 +593,16 @@ export function AdminLiveTelemetryDashboard() {
                     />
                   </CardHeader>
                   <CardContent>
-                    <div className="text-xl font-medium tracking-tight tabular-nums sm:text-2xl">
-                      {data.integrationsAndAuth.activeAuthSessions}{" "}
-                      <span className="text-xs font-normal text-muted-foreground">
+                    <div className="font-mono text-2xl font-medium tracking-tight tabular-nums">
+                      {formatFullTokens(
+                        data.integrationsAndAuth.activeAuthSessions,
+                      )}{" "}
+                      <span className="font-sans text-xs font-normal text-muted-foreground">
                         live sessions
                       </span>
                     </div>
-                    <p className="mt-1 text-xs text-muted-foreground tabular-nums">
-                      {data.secrets.totalSecrets} secrets ·{" "}
+                    <p className="mt-1 font-mono text-xs text-muted-foreground tabular-nums">
+                      {formatFullTokens(data.secrets.totalSecrets)} secrets ·{" "}
                       {formatFullTokens(data.compaction.totalTokensReclaimed)}{" "}
                       reclaimed
                     </p>
@@ -597,35 +611,140 @@ export function AdminLiveTelemetryDashboard() {
               )}
             </div>
 
-            {(section === "all" || section === "audience") && (
-              <AdminAudienceGeoPanel />
+            {section === "all" && (
+              <>
+                <TelemetryTimeSeriesPanel
+                  buckets={data.timeSeries}
+                  window={data.window}
+                />
+
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectSection("audience")}
+                    className="rounded-xl border border-border bg-card p-4 text-left transition-colors duration-150 hover:bg-muted/30"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-muted-foreground">
+                        Audience &amp; geo
+                      </span>
+                      <Users
+                        className="size-4 text-muted-foreground"
+                        strokeWidth={1.5}
+                      />
+                    </div>
+                    <p className="mt-2 text-sm font-medium text-foreground">
+                      Countries, devices &amp; growth
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Open DAU/WAU/MAU and geo breakdowns
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSelectSection("plugins")}
+                    className="rounded-xl border border-border bg-card p-4 text-left transition-colors duration-150 hover:bg-muted/30"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-muted-foreground">
+                        Plugins &amp; teams
+                      </span>
+                      <Blocks
+                        className="size-4 text-muted-foreground"
+                        strokeWidth={1.5}
+                      />
+                    </div>
+                    <p className="mt-2 font-mono text-sm font-medium tabular-nums text-foreground">
+                      {formatFullTokens(data.plugins.enabledPluginRows)} enabled
+                      ·{" "}
+                      {formatFullTokens(
+                        data.teamsAndSubagents.subagentEventsInWindow,
+                      )}{" "}
+                      subagents
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Inspect hooks, slash commands &amp; boards
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSelectSection("sandboxes")}
+                    className="rounded-xl border border-border bg-card p-4 text-left transition-colors duration-150 hover:bg-muted/30"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-muted-foreground">
+                        Sandboxes &amp; MCP
+                      </span>
+                      <Box
+                        className="size-4 text-muted-foreground"
+                        strokeWidth={1.5}
+                      />
+                    </div>
+                    <p className="mt-2 font-mono text-sm font-medium tabular-nums text-foreground">
+                      {formatFullTokens(data.sandboxes.sessionsRunningStatus)}{" "}
+                      active · {formatFullTokens(data.mcp.enabledServers)} MCP
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Inspect machines, MCP servers &amp; failures
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSelectSection("ops")}
+                    className="rounded-xl border border-border bg-card p-4 text-left transition-colors duration-150 hover:bg-muted/30"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-muted-foreground">
+                        Auth, billing &amp; ops
+                      </span>
+                      <ShieldCheck
+                        className="size-4 text-muted-foreground"
+                        strokeWidth={1.5}
+                      />
+                    </div>
+                    <p className="mt-2 font-mono text-sm font-medium tabular-nums text-foreground">
+                      {formatFullTokens(
+                        data.integrationsAndAuth.activeAuthSessions,
+                      )}{" "}
+                      sessions · {formatFullTokens(data.secrets.totalSecrets)}{" "}
+                      secrets
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Inspect workflows, compaction &amp; billing
+                    </p>
+                  </button>
+                </div>
+
+                <ActiveRunsAndSandboxesPanel data={data} />
+              </>
             )}
 
-            {(section === "all" || section === "live") && (
+            {section === "audience" && <AdminAudienceGeoPanel />}
+
+            {section === "live" && (
               <>
                 <TelemetryTimeSeriesPanel
                   buckets={data.timeSeries}
                   window={data.window}
                 />
                 <ModelPerformanceTable data={data} />
+                <ActiveRunsAndSandboxesPanel data={data} />
               </>
             )}
 
-            {(section === "all" ||
-              section === "live" ||
-              section === "sandboxes") && (
-              <ActiveRunsAndSandboxesPanel data={data} />
+            {section === "plugins" && <PluginsAndTeamsPanel data={data} />}
+
+            {section === "sandboxes" && (
+              <>
+                <ActiveRunsAndSandboxesPanel data={data} />
+                <McpAndFailuresPanel data={data} />
+              </>
             )}
 
-            {(section === "all" || section === "plugins") && (
-              <PluginsAndTeamsPanel data={data} />
-            )}
-
-            {(section === "all" || section === "sandboxes") && (
-              <McpAndFailuresPanel data={data} />
-            )}
-
-            {(section === "all" || section === "ops") && (
+            {section === "ops" && (
               <>
                 <AdminWorkflowSection windowParam={data.window} />
                 <IntegrationsAndPipelinePanel data={data} />
