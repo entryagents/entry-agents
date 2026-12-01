@@ -28,6 +28,7 @@ import { AdminEconomicsPanel } from "./admin-economics-panel";
 import { AdminLiveFeedPanel } from "./admin-live-feed-panel";
 import { AdminProductAnalyticsPanel } from "./admin-product-analytics-panel";
 import { AdminSandboxAnalyticsPanel } from "./admin-sandbox-analytics-panel";
+import { AdminSecurityAuditPanel } from "./admin-security-audit-panel";
 import { AdminSystemsPanel } from "./admin-systems-panel";
 import {
   AdminErrorTaxonomyPanel,
@@ -859,6 +860,7 @@ export function AdminLiveTelemetryDashboard() {
 
             {section === "ops" && (
               <>
+                <AdminSecurityAuditPanel />
                 <AdminWorkflowSection windowParam={data.window} />
                 <IntegrationsAndPipelinePanel data={data} />
                 <CompactionSecretsBillingPanel data={data} />

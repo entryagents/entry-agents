@@ -44,20 +44,22 @@ export function AdminAlertBanner() {
   }
 
   return (
-    <div className="flex items-start gap-3 rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-      <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+    <div className="flex items-start gap-3 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+      <TriangleAlert className="mt-0.5 size-4 shrink-0" strokeWidth={1.5} />
       <div className="space-y-1">
         <p className="font-medium">
           {alerts.length === 1
             ? "1 model is failing above threshold"
-            : `${alerts.length} models are failing above threshold`}
+            : `${alerts.length.toLocaleString("en-US")} models are failing above threshold`}
         </p>
-        <ul className="space-y-0.5 text-destructive/90">
+        <ul className="space-y-0.5 font-mono text-xs tabular-nums text-destructive/90">
           {alerts.map((alert) => (
             <li key={alert.modelId}>
               <span className="font-medium">{alert.modelId}</span> —{" "}
-              {alert.errorRatePct.toFixed(1)}% error rate ({alert.failedRuns}/
-              {alert.totalRuns} runs, last {alert.windowHours}h)
+              {alert.errorRatePct.toFixed(1)}% error rate (
+              {alert.failedRuns.toLocaleString("en-US")}/
+              {alert.totalRuns.toLocaleString("en-US")} runs, last{" "}
+              {alert.windowHours}h)
             </li>
           ))}
         </ul>
