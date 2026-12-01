@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Download,
   ExternalLink,
   MessageSquare,
   RefreshCw,
@@ -338,6 +339,58 @@ export default function AdminChatsPage() {
                     <option value={50}>50 / page</option>
                     <option value={100}>100 / page</option>
                   </select>
+                  {chatsList.length > 0 ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        const header = [
+                          "chat_id",
+                          "title",
+                          "user_id",
+                          "user_name",
+                          "user_email",
+                          "model_id",
+                          "status",
+                          "message_count",
+                          "run_count",
+                          "total_cost_usd",
+                          "updated_at",
+                        ];
+                        const csvRows = [
+                          header.join(","),
+                          ...chatsList.map((c) =>
+                            [
+                              c.id,
+                              JSON.stringify(c.title || "Untitled"),
+                              c.userId ?? "",
+                              JSON.stringify(c.userName ?? ""),
+                              JSON.stringify(c.userEmail ?? ""),
+                              JSON.stringify(c.modelId ?? ""),
+                              c.status,
+                              c.messageCount ?? 0,
+                              c.runCount ?? 0,
+                              (c.totalCostUsd ?? 0).toFixed(4),
+                              c.updatedAt,
+                            ].join(","),
+                          ),
+                        ];
+                        const blob = new Blob([csvRows.join("\n")], {
+                          type: "text/csv;charset=utf-8",
+                        });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = `entry-chats-page-${page}-${new Date().toISOString().slice(0, 10)}.csv`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      }}
+                      className="h-8 gap-1.5 text-xs"
+                    >
+                      <Download className="size-3.5" strokeWidth={1.5} />
+                      Export CSV
+                    </Button>
+                  ) : null}
                 </div>
               </div>
             </CardHeader>
