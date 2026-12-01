@@ -1,6 +1,6 @@
 "use client";
 
-import { Globe, MapPin, Users } from "lucide-react";
+import { Download, Globe, MapPin, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
   Area,
@@ -289,14 +289,40 @@ export function AdminAudienceGeoPanel() {
 
         <Card className="rounded-xl border-border/70">
           <CardHeader className="pb-2">
-            <div className="flex items-center gap-2">
-              <Globe
-                className="size-4 text-muted-foreground"
-                strokeWidth={1.5}
-              />
-              <CardTitle className="text-base font-medium">
-                Top countries
-              </CardTitle>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Globe
+                  className="size-4 text-muted-foreground"
+                  strokeWidth={1.5}
+                />
+                <CardTitle className="text-base font-medium">
+                  Top countries
+                </CardTitle>
+              </div>
+              {data.countries.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const header = "country,users";
+                    const rows = data.countries.map((c) =>
+                      [JSON.stringify(c.label), c.count].join(","),
+                    );
+                    const blob = new Blob([[header, ...rows].join("\n")], {
+                      type: "text/csv;charset=utf-8",
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `audience-countries-${new Date().toISOString().slice(0, 10)}.csv`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-muted"
+                >
+                  <Download className="size-3" strokeWidth={1.5} />
+                  CSV
+                </button>
+              ) : null}
             </div>
             <CardDescription className="text-xs">
               Geographic distribution captured from live user traffic

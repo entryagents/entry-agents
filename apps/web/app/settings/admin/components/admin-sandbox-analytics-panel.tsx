@@ -13,7 +13,13 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { AlertTriangle, Box, Code2, GitPullRequest } from "lucide-react";
+import {
+  AlertTriangle,
+  Box,
+  Code2,
+  Download,
+  GitPullRequest,
+} from "lucide-react";
 import type {
   AdminSandboxAnalytics,
   DailyWorkspacePoint,
@@ -352,13 +358,47 @@ export function AdminSandboxAnalyticsPanel() {
       {/* Top Repos + Lifecycle Errors */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <div className="overflow-hidden rounded-xl border border-border bg-card">
-          <div className="border-b border-border px-4 py-3">
-            <h3 className="text-sm font-medium text-foreground">
-              Top repositories built on Entry
-            </h3>
-            <p className="text-xs text-muted-foreground">
-              Most active GitHub repositories by workspace count
-            </p>
+          <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
+            <div>
+              <h3 className="text-sm font-medium text-foreground">
+                Top repositories built on Entry
+              </h3>
+              <p className="text-xs text-muted-foreground">
+                Most active GitHub repositories by workspace count
+              </p>
+            </div>
+            {data.topRepos.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const header =
+                    "repository,workspaces,prs_opened,prs_merged,lines_added,lines_removed";
+                  const rows = data.topRepos.map((r) =>
+                    [
+                      JSON.stringify(r.repo),
+                      r.sessions,
+                      r.prsOpened,
+                      r.prsMerged,
+                      r.linesAdded,
+                      r.linesRemoved,
+                    ].join(","),
+                  );
+                  const blob = new Blob([[header, ...rows].join("\n")], {
+                    type: "text/csv;charset=utf-8",
+                  });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `top-repositories-${new Date().toISOString().slice(0, 10)}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-muted"
+              >
+                <Download className="size-3" strokeWidth={1.5} />
+                CSV
+              </button>
+            ) : null}
           </div>
           <div className="overflow-x-auto">
             {data.topRepos.length === 0 ? (
