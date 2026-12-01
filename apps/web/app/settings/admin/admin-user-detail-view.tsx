@@ -1,5 +1,8 @@
 "use client";
 
+import type { AdminUserDeepTelemetry } from "@/lib/db/admin-user-deep-telemetry";
+import { AdminUserDeepSections } from "./admin-user-deep-sections";
+
 import {
   AlertTriangle,
   ArrowLeft,
@@ -97,9 +100,6 @@ const SESSION_STATUS_BADGE_CLASS: Record<
   failed: "border-destructive/30 bg-destructive/10 text-destructive",
   archived: "border-muted-foreground/30 bg-muted text-muted-foreground",
 };
-
-import type { AdminUserDeepTelemetry } from "@/lib/db/admin-user-deep-telemetry";
-import { AdminUserDeepSections } from "./admin-user-deep-sections";
 
 interface UserDetailState {
   profile: AdminUserProfile | null;

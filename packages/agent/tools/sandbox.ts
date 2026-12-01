@@ -91,7 +91,7 @@ export function sandboxControlTool() {
     description: `Control this session's workspace (sandbox) lifecycle, runtime networking, checkpoints, and logs.
 
 ACTIONS:
-- status / info: read-only. Returns running/paused/missing state, lifecycle state, VM details, and public URL. Call first when unsure of state.
+- status / info: read-only. Returns running/paused/missing state, lifecycle state, VM details, and public URL. NEVER poll status/info in a loop waiting for startup — bash/read/write automatically wait for the workspace to boot.
 - serve / stop_serve: start/inspect or stop a persistent dev server and return its public HTTPS (or localhost) URL + port.
 - ports / expose_port / unexpose_port: list active HTTPS proxy routes and exposed ports, or expose/unexpose a specific port publicly.
 - ps / kill_process: list running processes or kill a process/group by port or PID/name.
