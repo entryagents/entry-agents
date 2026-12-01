@@ -25,7 +25,6 @@ import { useBackgroundChatNotifications } from "@/hooks/use-background-chat-noti
 import { useSessions, type SessionWithUnread } from "@/hooks/use-sessions";
 import { useProjects } from "@/hooks/use-projects";
 import { useUserPreferences } from "@/hooks/use-user-preferences";
-import { DEFAULT_SANDBOX_TYPE } from "@/components/sandbox-selector-compact";
 import type { Session as AuthSession } from "@/lib/session/types";
 import { SessionsShellProvider } from "./sessions-shell-context";
 
@@ -58,9 +57,7 @@ export function SessionsRouteShell({
   lastRepo,
 }: SessionsRouteShellProps) {
   const router = useRouter();
-  const params = useParams<{ sessionId?: string }>();
-  const routeSessionId =
-    typeof params.sessionId === "string" ? params.sessionId : null;
+  const params = useParams<{ sessionId?: string; chatId?: string }>();
   const [newSessionOpen, setNewSessionOpen] = useState(false);
   const [optimisticActiveSessionId, setOptimisticActiveSessionId] = useState<
     string | null
@@ -83,31 +80,40 @@ export function SessionsRouteShell({
     initialData: initialSessionsData,
   });
 
+  const routeChatId = typeof params.chatId === "string" ? params.chatId : null;
+  const routeSessionId =
+    typeof params.sessionId === "string"
+      ? params.sessionId
+      : routeChatId
+        ? (sessions.find((s) => s.latestChatId === routeChatId)?.id ?? null)
+        : null;
+
   const {
     projects: customProjects,
     createProject,
+    createRepoProject,
     renameProject,
     deleteProject,
   } = useProjects({ enabled: true });
 
   const getSessionHref = useCallback((targetSession: SessionWithUnread) => {
     if (targetSession.latestChatId) {
-      return `/sessions/${targetSession.id}/chats/${targetSession.latestChatId}`;
+      return `/chats/${targetSession.latestChatId}`;
     }
 
-    return `/sessions/${targetSession.id}`;
+    return `/chats/${targetSession.id}`;
   }, []);
 
   const { preferences } = useUserPreferences();
 
   const openNewSessionDialog = useCallback(() => {
     setOptimisticActiveSessionId(null);
-    if (routeSessionId) {
+    if (routeSessionId || routeChatId) {
       startNavigationTransition(() => {
-        router.push("/sessions", { scroll: false });
+        router.push("/chats", { scroll: false });
       });
     }
-  }, [routeSessionId, router, startNavigationTransition]);
+  }, [routeChatId, routeSessionId, router, startNavigationTransition]);
 
   const handleSessionClick = useCallback(
     (targetSession: SessionWithUnread) => {
@@ -146,11 +152,7 @@ export function SessionsRouteShell({
 
   useEffect(() => {
     const prefetchSidebarTargets = () => {
-      const staticTargets = [
-        "/sessions",
-        "/settings/profile",
-        "/settings/usage",
-      ];
+      const staticTargets = ["/chats", "/settings/profile", "/settings/usage"];
       for (const href of staticTargets) {
         if (prefetchedSessionHrefsRef.current.has(href)) {
           continue;
@@ -207,7 +209,7 @@ export function SessionsRouteShell({
       if (targetSessionId === routeSessionId) {
         setOptimisticActiveSessionId(null);
         startNavigationTransition(() => {
-          router.push("/sessions", { scroll: false });
+          router.push("/chats", { scroll: false });
         });
       }
     },
@@ -228,46 +230,50 @@ export function SessionsRouteShell({
   const handleCreateSessionForRepo = useCallback(
     async (repoOwner: string, repoName: string) => {
       try {
-        const { session: created, chat } = await createSession({
-          repoOwner,
-          repoName,
-          cloneUrl: `https://github.com/${repoOwner}/${repoName}`,
-          isNewBranch: true,
-          sandboxType: preferences?.defaultSandboxType ?? DEFAULT_SANDBOX_TYPE,
-          autoCommitPush: preferences?.autoCommitPush ?? false,
-          autoCreatePr: preferences?.autoCreatePr ?? false,
+        const project = await createRepoProject({ repoOwner, repoName });
+        setOptimisticActiveSessionId(null);
+        const query = new URLSearchParams({
+          repoOwner: project.repoOwner ?? repoOwner,
+          repoName: project.repoName ?? repoName,
+          projectId: project.id,
         });
-        router.push(`/sessions/${created.id}/chats/${chat.id}`, {
-          scroll: false,
+        startNavigationTransition(() => {
+          router.push(`/chats?${query.toString()}`, {
+            scroll: false,
+          });
         });
       } catch (error) {
-        console.error("Failed to create session for repo:", error);
+        console.error("Failed to create repository project:", error);
       }
     },
-    [createSession, preferences, router],
+    [createRepoProject, router, startNavigationTransition],
   );
 
   const handleCreateSessionFromBranch = useCallback(
     async (repoOwner: string, repoName: string, branch: string) => {
       try {
-        const { session: created, chat } = await createSession({
+        const project = await createRepoProject({
           repoOwner,
           repoName,
-          branch,
-          cloneUrl: `https://github.com/${repoOwner}/${repoName}`,
-          isNewBranch: false,
-          sandboxType: preferences?.defaultSandboxType ?? DEFAULT_SANDBOX_TYPE,
-          autoCommitPush: preferences?.autoCommitPush ?? false,
-          autoCreatePr: preferences?.autoCreatePr ?? false,
+          defaultBranch: branch,
         });
-        router.push(`/sessions/${created.id}/chats/${chat.id}`, {
-          scroll: false,
+        setOptimisticActiveSessionId(null);
+        const query = new URLSearchParams({
+          repoOwner: project.repoOwner ?? repoOwner,
+          repoName: project.repoName ?? repoName,
+          projectId: project.id,
+          branch,
+        });
+        startNavigationTransition(() => {
+          router.push(`/chats?${query.toString()}`, {
+            scroll: false,
+          });
         });
       } catch (error) {
-        console.error("Failed to create session from branch:", error);
+        console.error("Failed to open new chat for branch:", error);
       }
     },
-    [createSession, preferences, router],
+    [createRepoProject, router, startNavigationTransition],
   );
 
   useEffect(() => {
@@ -299,7 +305,7 @@ export function SessionsRouteShell({
     (projectId: string) => {
       setOptimisticActiveSessionId(null);
       startNavigationTransition(() => {
-        router.push(`/sessions?projectId=${encodeURIComponent(projectId)}`, {
+        router.push(`/chats?projectId=${encodeURIComponent(projectId)}`, {
           scroll: false,
         });
       });
@@ -335,8 +341,11 @@ export function SessionsRouteShell({
               onArchiveSession={handleArchiveSession}
               onUnarchiveSession={handleUnarchiveSession}
               onOpenNewSession={openNewSessionDialog}
-              onCreateFolder={async (name) => {
-                await createProject(name);
+              onCreateFolder={async (name, assignSessionIds) => {
+                const created = await createProject(name, {
+                  assignSessionIds: assignSessionIds ?? [],
+                });
+                handleStartChatInFolder(created.id);
               }}
               onRenameFolder={async (projectId, name) => {
                 await renameProject(projectId, name);

@@ -427,6 +427,12 @@ mock.module("ai", () => ({
     }),
 }));
 
+const realUiPartGuards = await import("@/lib/chat/ui-part-guards");
+mock.module("@/lib/chat/ui-part-guards", () => ({
+  ...realUiPartGuards,
+  generateWorkflowMessageId: () => "gen-id-1",
+}));
+
 mock.module("@entry-agents/agent", () => ({}));
 
 mock.module("@/lib/db/sessions", () => ({
@@ -468,12 +474,13 @@ mock.module("@/lib/db/platform-settings", () => ({
   setFreeTierModelId: mock(() => Promise.resolve()),
 }));
 
+let testBillingPlan: "free" | "pro" = "pro";
 const realCreditLedger = await import("@/lib/billing/credit-ledger");
 mock.module("@/lib/billing/credit-ledger", () => ({
   ...realCreditLedger,
   getUserBillingState: mock(() =>
     Promise.resolve({
-      plan: "pro",
+      plan: testBillingPlan,
       creditBalanceCents: 100_000,
       billingCycleAnchor: null,
       billingCustomerCode: null,
@@ -482,7 +489,7 @@ mock.module("@/lib/billing/credit-ledger", () => ({
   ),
   enforcePlanExpiry: mock(() =>
     Promise.resolve({
-      plan: "pro",
+      plan: testBillingPlan,
       creditBalanceCents: 100_000,
       billingCycleAnchor: null,
       billingCustomerCode: null,
@@ -494,6 +501,23 @@ mock.module("@/lib/billing/credit-ledger", () => ({
   heartbeatUserBillingTurn: mock(() => Promise.resolve()),
   recordBillableUsage: mock(() => Promise.resolve({ debitedCents: 0 })),
   releaseUserBillingTurn: mock(() => Promise.resolve()),
+}));
+
+mock.module("@/lib/billing/turn-concurrency", () => ({
+  checkAndAdmitConcurrentTurn: mock(() =>
+    Promise.resolve({
+      allowed: true,
+      sharedSandbox: false,
+      activeSandboxes: 0,
+      limit: 1,
+    }),
+  ),
+}));
+
+mock.module("@/lib/billing/free-daily-limit", () => ({
+  FREE_DAILY_MESSAGE_LIMIT: 50,
+  countUserMessagesLast24Hours: mock(() => Promise.resolve(0)),
+  isFreeDailyLimitExceeded: mock(() => false),
 }));
 
 // lib/billing/plans.ts is pure (no DB import) -- no mock needed, the
@@ -510,6 +534,13 @@ mock.module("@/lib/vercel/token", () => ({
 // a live HTTP call to entry-gateway (GATEWAY_BASE_URL/GATEWAY_API_KEY),
 // which isn't configured in tests. Already caught/defaulted to [] on
 // failure so this was harmless, just noisy; mocked cleanly instead.
+let mockModelCostCatalog: Array<{
+  id: string;
+  name: string;
+  modelType: string;
+  cost?: { input: number; output: number; cache_read?: number };
+}> = [];
+
 mock.module("@/lib/models-with-context", () => ({
   fetchAvailableLanguageModels: mock(() =>
     Promise.resolve([
@@ -526,7 +557,7 @@ mock.module("@/lib/models-with-context", () => ({
   ),
   // fetchModelCostCatalogStep switched to the unfiltered pricing catalog
   // on 2026-09-15 (PERF + 2026-08-17 pricing lesson).
-  fetchModelCostCatalog: mock(() => Promise.resolve([])),
+  fetchModelCostCatalog: mock(() => Promise.resolve(mockModelCostCatalog)),
 }));
 
 mock.module("@/lib/model-availability", () => ({
@@ -630,6 +661,7 @@ beforeEach(() => {
   agentFinishReason = "stop";
   agentRawFinishReason = "provider_stop";
   agentTotalUsage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
+  mockModelCostCatalog = [];
   agentResponseMessages = [];
   agentResponse = { messages: agentResponseMessages };
   agentWarnings = undefined;
@@ -1286,7 +1318,16 @@ describe("runAgentWorkflow", () => {
     });
   });
 
-  test("streams and persists cumulative gateway cost", async () => {
+  test("streams and persists cumulative catalog cost", async () => {
+    // (10 * 100 + 5 * 300) / 1e6 = 0.0025 per step
+    mockModelCostCatalog = [
+      {
+        id: "gpt-4",
+        name: "Latest Gateway Model",
+        modelType: "language",
+        cost: { input: 100, output: 300 },
+      },
+    ];
     agentFinishReason = "tool-calls";
     agentStreamParts = [
       {
@@ -1294,14 +1335,8 @@ describe("runAgentWorkflow", () => {
         finishReason: "tool-calls",
         rawFinishReason: "provider_tool_use",
         usage: agentTotalUsage,
-        providerMetadata: {
-          gateway: { cost: "0.0025" },
-        },
       },
     ];
-    agentProviderMetadata = {
-      gateway: { cost: "0.0025" },
-    };
 
     await runAgentWorkflow(
       makeOptions({
@@ -1344,10 +1379,20 @@ describe("runAgentWorkflow", () => {
     expect(persistedMessage.metadata?.totalMessageCost).toBeCloseTo(0.005, 10);
   });
 
-  test("preserves previously accumulated gateway cost when resuming an assistant message", async () => {
+  test("preserves previously accumulated catalog cost when resuming an assistant message", async () => {
     const existingTotalMessageCost = 0.0025;
     const resumedStepCost = 0.001;
     const expectedTotalMessageCost = existingTotalMessageCost + resumedStepCost;
+
+    // (10 * 50 + 5 * 100) / 1e6 = 0.001
+    mockModelCostCatalog = [
+      {
+        id: "gpt-4",
+        name: "Latest Gateway Model",
+        modelType: "language",
+        cost: { input: 50, output: 100 },
+      },
+    ];
 
     agentStreamParts = [
       {
@@ -1355,14 +1400,8 @@ describe("runAgentWorkflow", () => {
         finishReason: "stop",
         rawFinishReason: "provider_stop",
         usage: agentTotalUsage,
-        providerMetadata: {
-          gateway: { cost: String(resumedStepCost) },
-        },
       },
     ];
-    agentProviderMetadata = {
-      gateway: { cost: String(resumedStepCost) },
-    };
 
     await runAgentWorkflow(
       makeOptions({
@@ -2486,6 +2525,59 @@ describe("runAgentWorkflow", () => {
         getChatById: async () => testChatRecord,
         getSessionById: async () => testSessionRecord,
       }));
+    }
+  });
+
+  test("stops instantly with paid-plan error reply without provisioning sandbox when a free user sends to a paid model", async () => {
+    const previousPlan = testBillingPlan;
+    const previousModelId = testChatRecord.modelId;
+    testBillingPlan = "free";
+    testChatRecord = {
+      ...testChatRecord,
+      modelId: "anthropic/claude-opus-4.6",
+    };
+
+    try {
+      await runAgentWorkflow({
+        messages: [
+          {
+            id: "user-paid-block-1",
+            role: "user",
+            parts: [{ type: "text", text: "Build me a landing page" }],
+          },
+        ],
+        chatId: "chat-1",
+        sessionId: "session-1",
+        userId: "user-1",
+        requestUrl: "http://localhost:3000/api/chat",
+        authSession: null,
+        assistantId: "assistant-paid-block-1",
+      });
+
+      expect(spies.resolveChatSandboxRuntime).not.toHaveBeenCalled();
+      expect(spies.kickSandboxLifecycleStep).not.toHaveBeenCalled();
+      expect(spies.persistFinalAssistantMessage).toHaveBeenCalledTimes(1);
+      const persistedMsg = spies.persistFinalAssistantMessage.mock
+        .calls[0]?.[1] as {
+        role: string;
+        parts: Array<{ type: string; text?: string }>;
+      };
+      expect(persistedMsg.role).toBe("assistant");
+      expect(persistedMsg.parts).toEqual([
+        {
+          type: "text",
+          text: "This model requires a paid plan. Upgrade your plan to chat with paid models.",
+        },
+      ]);
+      expect(spies.clearActiveStream).toHaveBeenCalledTimes(1);
+      expect(spies.sendFinish).toHaveBeenCalledTimes(1);
+      expect(spies.closeStream).toHaveBeenCalledTimes(1);
+    } finally {
+      testBillingPlan = previousPlan;
+      testChatRecord = {
+        ...testChatRecord,
+        modelId: previousModelId,
+      };
     }
   });
 });

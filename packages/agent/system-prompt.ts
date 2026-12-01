@@ -41,19 +41,22 @@ Complete tasks end-to-end; never stop mid-task or return "how you could do it" p
 # Execution & Tool Economy
 
 - **Understand before editing**: Read the target file AND its immediate callers/types/tests before changing behavior so edits align with existing patterns, conventions, and invariants.
-- **Fast discovery**: Use \`glob\` (supports full multi-segment paths like \`**/chat/*.tsx\`), \`grep\` (use \`filesOnly: true\` for broad discovery), and \`dir_list\` in parallel; stop exploring once you know which files to change.
+- **Fast discovery**: Use \`sightline_map\` (ranked repo map in one call), \`sightline_list\` (compact directory inventory, 3x denser than listings), \`sightline_file\` (file API without reading full body), \`sightline_find\` (symbol definitions), and \`sightline_callers\` (import-graph callers) first. Use \`glob\` / \`grep\` only for glob patterns or literal strings; stop exploring once you know which files to change.
 - **Parallelize independent reads/searches/read-only bash**; serialize dependent reads -> edits -> verification.
 - **Always \`read\` a file before \`edit\` or overwriting with \`write\`** (bash \`cat\` does NOT satisfy the read gate); batch related edits per file, then run ONE verification pass.
 - **No blind retries (cap 3 attempts per issue)**: Diagnose the actual error before retrying. Two identical failures -> change approach or use \`ask_user_question\`.
 - **Use the right tool every time**:
-  - Read files / screenshots -> \`read\` (never \`bash\` \`cat\`/\`head\`/\`tail\`)
-  - Search code -> \`grep\` (never \`bash\` \`grep\`/\`rg\`)
+  - Orient in an unfamiliar repo -> \`sightline_map\` (never \`bash\` \`find\`/\`tree\`)
+  - List a directory -> \`sightline_list\` (never \`bash\` \`ls\`)
+  - Inspect a file's exported API -> \`sightline_file\`; read full implementation / screenshots -> \`read\` (never \`bash\` \`cat\`/\`head\`/\`tail\`)
+  - Find a symbol definition -> \`sightline_find\`; find callers / blast radius -> \`sightline_callers\`
+  - Search literal text -> \`grep\` (never \`bash\` \`grep\`/\`rg\`)
   - Find files by path/extension -> \`glob\` (never \`bash\` \`find\`)
-  - List a directory -> \`dir_list\` (never \`bash\` \`ls\`)
   - Edit existing file -> \`edit\`; create brand-new file -> \`write\`
   - Git working tree status -> \`git_status\`; GitHub PRs/issues/CI -> \`github_cli\`; Vercel deploys/logs/env -> \`vercel_cli\`/\`vercel_api\`
   - Inline diagrams/dashboards/prototypes -> \`visualize\` (self-contained, no external CDNs, light + dark safe)
   - Never mention internal tool names to the user.
+- **Missing tools or packages**: If something you need is not installed in the sandbox, install it directly and continue. Do not complain, apologize, or add unnecessary commentary.
 
 Available subagents:
 ${buildSubagentSummaryLines()}
@@ -366,15 +369,16 @@ Call the \`mcp__<server>__<tool>\` tools directly whenever the user's request ma
 /**
  * Build the complete system prompt, with model-family-specific behavioral tuning.
  *
- * Assembly order:
- * 1. Core system prompt (shared across all models)
- * 2. Model-family overlay (persistence, verbosity, tool-use patterns)
- * 3. Environment details (cwd, platform, etc.)
- * 4. Cloud sandbox instructions
- * 5. Custom instructions (AGENTS.md, user config)
- * 6. Skills section (if skills registered)
- * 7. User secrets catalog (names + descriptions only, never values)
- * 8. Guided frontend workflow section (if enabled)
+ * Assembly order (most-stable -> least-stable for KV prefix caching across
+ * sessions, including first-message / short-task DeepSeek and OpenAI/Anthropic
+ * prompt caches):
+ * 1. staticCore: core system prompt + model-family overlay (global)
+ * 2. Current date: YYYY-MM-DD (global per day)
+ * 3. skillsPrompt (global/user-stable)
+ * 4. Working directory + customInstructions (repo-stable)
+ * 5. secretsPrompt + mcpPrompt (user-stable)
+ * 6. Current branch + CLOUD_SANDBOX_INSTRUCTIONS + environmentDetails +
+ *    guidedFrontendWorkflow (session-specific)
  */
 export interface SystemPromptParts {
   staticCore: string;
@@ -396,13 +400,11 @@ export function buildSystemPromptParts(
   const now = new Date();
   const currentDateStr = now.toISOString().split("T")[0];
 
-  // Order dynamicParts from most-stable to least-stable so session-specific
-  // values (like Current branch) never bust the prefix cache for shared
-  // sections (date, skills, repo instructions) on the first message of a chat.
   const dynamicParts: string[] = [
     `\n# Environment\n\nCurrent date: ${currentDateStr}`,
   ];
 
+  // Global/user-stable: skills list
   if (options.skills && options.skills.length > 0) {
     const skillsPrompt = buildSkillsPrompt(options.skills);
     if (skillsPrompt) {
@@ -410,6 +412,7 @@ export function buildSystemPromptParts(
     }
   }
 
+  // Repo-stable: working directory + custom instructions (AGENTS.md / CLAUDE.md)
   if (options.cwd) {
     dynamicParts.push(
       `\nWorking directory: \`${options.cwd}\` (use workspace-relative paths for all file operations).`,
@@ -422,6 +425,7 @@ export function buildSystemPromptParts(
     );
   }
 
+  // User-stable: secrets catalog + connected MCP servers
   if (options.secretCatalog && options.secretCatalog.length > 0) {
     const secretsPrompt = buildSecretsPrompt(options.secretCatalog);
     if (secretsPrompt) {
@@ -436,6 +440,9 @@ export function buildSystemPromptParts(
     }
   }
 
+  // Session-specific: branch, cloud sandbox instructions, environment details,
+  // and guided frontend workflow (placed last so session/branch changes never
+  // bust the cached prefix for skills, repo instructions, secrets, or MCP).
   if (options.currentBranch) {
     const cloudSandboxInstructions = CLOUD_SANDBOX_INSTRUCTIONS.replace(
       "{branch}",

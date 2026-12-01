@@ -56,14 +56,12 @@ export interface CatalogCostEntry {
 }
 
 /**
- * Combined cost estimate for a single step: prefers the legacy
- * gateway-reported cost when present, otherwise computes cost from the
- * static per-model pricing table (fetched live from entry-gateway's
- * /v1/models) plus the step's real token usage. This is what actually
- * prices every real request today.
+ * Cost estimate for a single step computed strictly from the live
+ * per-model pricing table fetched from entry-gateway's /v1/models plus
+ * the step's real token usage. No hardcoded fallback pricing is used.
  */
 export function estimateStepCost(
-  providerMetadata: ProviderMetadata | undefined,
+  _providerMetadata: ProviderMetadata | undefined,
   modelId: string,
   usage:
     | {
@@ -84,28 +82,18 @@ export function estimateStepCost(
     | undefined,
   catalog: CatalogCostEntry[],
 ): number | undefined {
-  const gatewayCost = extractGatewayCost(providerMetadata);
-  if (gatewayCost !== undefined) {
-    return gatewayCost;
-  }
-
   if (!usage) {
     return undefined;
   }
 
-  const model = catalog.find((m) => m.id === modelId);
+  const bareModelId = modelId.includes("/")
+    ? modelId.slice(modelId.indexOf("/") + 1)
+    : modelId;
+  const model = catalog.find((m) => m.id === modelId || m.id === bareModelId);
   if (!model?.cost) {
     return undefined;
   }
 
-  // The AI SDK moved cache accounting from the flat, now-deprecated
-  // `cachedInputTokens` field into `inputTokenDetails.cacheReadTokens` /
-  // `cacheWriteTokens`. Current provider adapters generally only populate
-  // the new nested fields, so reading the deprecated one exclusively (as
-  // this used to do) silently always came out to 0 -- meaning the cache
-  // discount (and any cache-write surcharge) never applied and every
-  // message was billed as if 100% of its input was uncached. Prefer the
-  // current field, fall back to the deprecated one for older callers.
   const cachedInputTokens =
     usage.inputTokenDetails?.cacheReadTokens ?? usage.cachedInputTokens ?? 0;
   const cacheWriteInputTokens = usage.inputTokenDetails?.cacheWriteTokens ?? 0;

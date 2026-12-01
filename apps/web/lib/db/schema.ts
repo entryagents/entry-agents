@@ -177,6 +177,11 @@ export const projects = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
+    // Optional GitHub repository backing this project. When set, importing a
+    // repo creates a project entry without eagerly creating an empty chat.
+    repoOwner: text("repo_owner"),
+    repoName: text("repo_name"),
+    defaultBranch: text("default_branch"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().notNull(),
   },
@@ -1259,3 +1264,62 @@ export const workflowRunTelemetry = pgTable(
 export type WorkflowRunTelemetryRow = typeof workflowRunTelemetry.$inferSelect;
 export type NewWorkflowRunTelemetryRow =
   typeof workflowRunTelemetry.$inferInsert;
+
+// Bounded, anomaly-only diagnostic events for chat streaming & UI glitches
+// (e.g. stream-divergence, message-rollback, stream-reconnect, snapshot-reconcile).
+// Server-side rate-capped per chat/run so it never floods the database.
+export const chatDiagnosticEvents = pgTable(
+  "chat_diagnostic_events",
+  {
+    id: text("id").primaryKey(),
+    chatId: text("chat_id").notNull(),
+    sessionId: text("session_id").notNull(),
+    workflowRunId: text("workflow_run_id"),
+    userId: text("user_id").notNull(),
+    eventType: text("event_type").notNull(),
+    detailsJson: jsonb("details_json")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("chat_diagnostic_events_chat_created_idx").on(
+      table.chatId,
+      table.createdAt,
+    ),
+    index("chat_diagnostic_events_run_idx").on(table.workflowRunId),
+  ],
+);
+
+export type ChatDiagnosticEventRow = typeof chatDiagnosticEvents.$inferSelect;
+export type NewChatDiagnosticEventRow =
+  typeof chatDiagnosticEvents.$inferInsert;
+
+// Transactional email delivery log with unique idempotencyKey so webhook/workflow
+// retries never send duplicate emails and admins can inspect delivery status.
+export const emailLogs = pgTable(
+  "email_logs",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id"),
+    toEmail: text("to_email").notNull(),
+    template: text("template").notNull(),
+    subject: text("subject").notNull(),
+    idempotencyKey: text("idempotency_key").notNull().unique(),
+    providerMessageId: text("provider_message_id"),
+    status: text("status", { enum: ["sent", "failed", "skipped"] }).notNull(),
+    errorMessage: text("error_message"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("email_logs_user_created_idx").on(table.userId, table.createdAt),
+    index("email_logs_template_created_idx").on(
+      table.template,
+      table.createdAt,
+    ),
+  ],
+);
+
+export type EmailLogRow = typeof emailLogs.$inferSelect;
+export type NewEmailLogRow = typeof emailLogs.$inferInsert;

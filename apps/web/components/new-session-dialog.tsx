@@ -47,9 +47,9 @@ export function NewSessionDialog({
   const handleCreateSession = async (input: CreateSessionInput) => {
     setIsCreating(true);
     try {
-      const { session: createdSession, chat } = await createSession(input);
+      const { chat } = await createSession(input);
       onOpenChange(false);
-      router.push(`/sessions/${createdSession.id}/chats/${chat.id}`);
+      router.push(`/chats/${chat.id}`);
     } catch (error) {
       console.error("Failed to create session:", error);
     } finally {
@@ -61,7 +61,7 @@ export function NewSessionDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="w-[calc(100%-2rem)] max-w-none gap-0 overflow-hidden border-none bg-transparent p-0 shadow-none [&>button]:hidden">
         <DialogHeader className="sr-only">
-          <DialogTitle>New Session</DialogTitle>
+          <DialogTitle>New chat</DialogTitle>
           <DialogDescription>
             Choose a repository or start an empty session.
           </DialogDescription>

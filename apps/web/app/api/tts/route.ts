@@ -1,22 +1,25 @@
+import { checkBotProtection } from "@/lib/botid";
 import { checkRateLimit, rateLimitKey } from "@/lib/rate-limit";
 import { getServerSession } from "@/lib/session/get-server-session";
 
 interface TtsRequestBody {
   text: string;
-  model?: string;
 }
 
-const DEFAULT_TTS_MODEL = "aura-2-thalia-en";
-const MAX_TTS_CHARS = 2_000;
+const DEEPGRAM_SPEAK_URL =
+  "https://api.deepgram.com/v1/speak?model=aura-2-thalia-en&encoding=mp3";
 
-/**
- * Streams real-time audio from Deepgram Aura-2 Text-to-Speech
- * (https://developers.deepgram.com/docs/streaming-text-to-speech).
- */
+const MAX_TTS_TEXT_LENGTH = 2000;
+
 export async function POST(req: Request) {
   const session = await getServerSession();
   if (!session?.user) {
     return Response.json({ error: "Not authenticated" }, { status: 401 });
+  }
+
+  const botVerification = await checkBotProtection();
+  if (botVerification.isBot) {
+    return Response.json({ error: "Access denied" }, { status: 403 });
   }
 
   const limited = await checkRateLimit({
@@ -28,10 +31,10 @@ export async function POST(req: Request) {
     return limited;
   }
 
-  const apiKey = process.env.DEEPGRAM_API_KEY?.trim();
+  const apiKey = process.env.DEEPGRAM_API_KEY;
   if (!apiKey) {
     return Response.json(
-      { error: "Text-to-speech is not configured (missing DEEPGRAM_API_KEY)." },
+      { error: "Text-to-speech service not configured" },
       { status: 503 },
     );
   }
@@ -51,44 +54,44 @@ export async function POST(req: Request) {
     );
   }
 
-  const clippedText = text.slice(0, MAX_TTS_CHARS);
-  const model =
-    typeof body.model === "string" && /^[a-z0-9-]+$/i.test(body.model)
-      ? body.model
-      : DEFAULT_TTS_MODEL;
+  if (text.length > MAX_TTS_TEXT_LENGTH) {
+    return Response.json(
+      {
+        error: `Text too long. Maximum length is ${MAX_TTS_TEXT_LENGTH} characters.`,
+      },
+      { status: 413 },
+    );
+  }
 
   try {
-    const dgResponse = await fetch(
-      `https://api.deepgram.com/v1/speak?model=${encodeURIComponent(model)}&encoding=mp3`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Token ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ text: clippedText }),
+    const upstream = await fetch(DEEPGRAM_SPEAK_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Token ${apiKey}`,
+        "Content-Type": "application/json",
       },
-    );
+      body: JSON.stringify({ text }),
+    });
 
-    if (!dgResponse.ok || !dgResponse.body) {
-      const errText = await dgResponse.text().catch(() => "");
+    if (!upstream.ok || !upstream.body) {
+      const errorBody = await upstream.text().catch(() => "");
       console.error(
-        `Deepgram TTS failed (${dgResponse.status}):`,
-        errText.slice(0, 300),
+        `Deepgram TTS failed (${upstream.status}):`,
+        errorBody.slice(0, 500),
       );
       return Response.json({ error: "Text-to-speech failed" }, { status: 502 });
     }
 
-    return new Response(dgResponse.body, {
+    return new Response(upstream.body, {
       status: 200,
       headers: {
-        "Content-Type": dgResponse.headers.get("content-type") ?? "audio/mpeg",
+        "Content-Type": "audio/mpeg",
         "Cache-Control": "no-store",
       },
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    console.error("Deepgram TTS error:", message);
+    console.error("TTS failed:", message);
     return Response.json({ error: "Text-to-speech failed" }, { status: 500 });
   }
 }

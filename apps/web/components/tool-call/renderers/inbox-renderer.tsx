@@ -49,7 +49,7 @@ export function InboxRenderer({ part, state: _state }: InboxRendererProps) {
       onClick={() => messages.length > 0 && setExpanded(!expanded)}
     >
       <Inbox
-        className={`h-3.5 w-3.5 shrink-0 ${isRunning ? "animate-pulse text-blue-400/70" : "opacity-50"}`}
+        className={`h-3.5 w-3.5 shrink-0 ${isRunning ? "animate-pulse text-foreground/70" : "opacity-50"}`}
       />
       <span>{isRunning ? "Checking inbox…" : parts.join(" · ")}</span>
       {messages.length > 0 &&

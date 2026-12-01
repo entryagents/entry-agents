@@ -206,7 +206,7 @@ export function ConnectRepoDialog({
                   href={result.commitUrl ?? repoUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="mt-2 inline-flex items-center gap-1 text-sm text-blue-500 hover:underline"
+                  className="mt-2 inline-flex items-center gap-1 text-sm text-foreground/70 hover:underline"
                 >
                   View on GitHub
                   <ExternalLink className="h-3 w-3" />

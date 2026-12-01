@@ -1,3 +1,4 @@
+import { CloudBackdrop } from "@/components/cloud-backdrop";
 import type { Metadata } from "next";
 import { LandingFooter } from "@/components/landing/footer";
 import { LandingNav } from "@/components/landing/nav";
@@ -27,6 +28,7 @@ export default async function ModelPage() {
 
   return (
     <div className="landing relative isolate min-h-dvh bg-(--l-bg) text-(--l-fg) selection:bg-(--l-fg)/20">
+      <CloudBackdrop />
       <div className="relative z-10">
         <LandingNav showSignIn />
 

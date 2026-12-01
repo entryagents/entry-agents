@@ -4,12 +4,19 @@ import { createInertPlaceholderModel, sharedProvider } from "../models";
 import { defaultModelLabel } from "../default-model";
 import { z } from "zod";
 import { bashTool } from "../tools/bash";
-import { dirListTool } from "../tools/dir-list";
 import { globTool } from "../tools/glob";
 import { grepTool } from "../tools/grep";
 import { readFileTool } from "../tools/read";
 import { createReadFileState } from "../tools/read-state";
+import {
+  sightlineCallersTool,
+  sightlineFileTool,
+  sightlineFindTool,
+  sightlineListTool,
+  sightlineMapTool,
+} from "../tools/sightline";
 import { editFileTool, writeFileTool } from "../tools/write";
+import { sendParentUpdateTool } from "../tools/subagent-control";
 import { teamBoardTool } from "../tools/team";
 import { webFetchTool } from "../tools/fetch";
 import {
@@ -17,12 +24,12 @@ import {
   sharedSubagentCallOptionsFields,
 } from "./call-options";
 import {
+  EXECUTOR_STEP_LIMIT,
   SUBAGENT_BASH_RULES,
   SUBAGENT_COMPLETE_TASK_RULES,
   SUBAGENT_NO_QUESTIONS_RULES,
   SUBAGENT_REMINDER,
   SUBAGENT_RESPONSE_FORMAT,
-  SUBAGENT_STEP_LIMIT,
   SUBAGENT_VALIDATE_RULES,
   SUBAGENT_WORKING_DIR,
 } from "./constants";
@@ -72,12 +79,17 @@ const executorTools = {
   read: readFileTool(),
   write: writeFileTool(),
   edit: editFileTool(),
-  dir_list: dirListTool(),
+  sightline_map: sightlineMapTool(),
+  sightline_list: sightlineListTool(),
+  sightline_file: sightlineFileTool(),
+  sightline_find: sightlineFindTool(),
+  sightline_callers: sightlineCallersTool(),
   grep: grepTool(),
   glob: globTool(),
   bash: bashTool(),
   web_fetch: webFetchTool,
   team_board: teamBoardTool,
+  send_parent_update: sendParentUpdateTool,
 };
 
 export const executorSubagent = new ToolLoopAgent({
@@ -88,7 +100,7 @@ export const executorSubagent = new ToolLoopAgent({
   model: createInertPlaceholderModel(defaultModelLabel),
   instructions: EXECUTOR_SYSTEM_PROMPT,
   tools: executorTools,
-  stopWhen: stepCountIs(SUBAGENT_STEP_LIMIT),
+  stopWhen: stepCountIs(EXECUTOR_STEP_LIMIT),
   callOptionsSchema,
   prepareStep: ({ steps, stepNumber, messages, model, experimental_context }) =>
     prepareSubagentStep({
@@ -98,6 +110,7 @@ export const executorSubagent = new ToolLoopAgent({
       model,
       experimental_context,
       trackReadFileState: true,
+      stepLimit: EXECUTOR_STEP_LIMIT,
     }),
   prepareCall: ({ options, ...settings }) => {
     if (!options) {

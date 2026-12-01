@@ -1,126 +1,176 @@
 "use client";
 
 import { ArrowRight } from "lucide-react";
-import { motion, MotionConfig, useScroll, useTransform } from "motion/react";
-import Image from "next/image";
+import {
+  motion,
+  MotionConfig,
+  useReducedMotion,
+  useScroll,
+  useSpring,
+  useTransform,
+} from "motion/react";
 import Link from "next/link";
 import { useRef } from "react";
 import { AppMockup } from "@/components/landing/app-mockup";
+import { CloudSkyBackdrop } from "@/components/landing/cloud-sky-backdrop";
 import { ConnectedStackShowcase } from "@/components/landing/connected-stack-showcase";
 import { LandingFaq } from "@/components/landing/faq";
 import { LandingFeatures } from "@/components/landing/features";
 import { LandingFooter } from "@/components/landing/footer";
 import { LandingNav } from "@/components/landing/nav";
-import { Stage } from "@/components/landing/stage";
-
-const EASE_OUT = [0.22, 1, 0.36, 1] as const;
 
 export function SignedOutHero() {
-  const heroStageRef = useRef<HTMLDivElement>(null);
-  const { scrollYProgress } = useScroll({
-    target: heroStageRef,
+  const prefersReduced = useReducedMotion() ?? false;
+  const heroRef = useRef<HTMLElement | null>(null);
+  const { scrollYProgress: pageProgress } = useScroll();
+  const smoothPageProgress = useSpring(pageProgress, {
+    stiffness: 180,
+    damping: 32,
+    restDelta: 0.001,
+  });
+
+  const { scrollYProgress: heroProgress } = useScroll({
+    target: heroRef,
     offset: ["start start", "end start"],
   });
-  const bgScale = useTransform(scrollYProgress, [0, 1], [1.01, 1.06]);
-  const bgShiftY = useTransform(scrollYProgress, [0, 1], [0, 24]);
-  const stageY = useTransform(scrollYProgress, [0, 0.5], [14, 0]);
-  const stageScale = useTransform(scrollYProgress, [0, 0.5], [0.988, 1]);
+  const smoothHeroProgress = useSpring(heroProgress, {
+    stiffness: 140,
+    damping: 26,
+    mass: 0.4,
+  });
+
+  // Subtle multi-plane desktop depth: copy glides gently while the workspace
+  // rises cleanly out of a crisp perspective angle on scroll.
+  const copyY = useTransform(smoothHeroProgress, [0, 0.6], [0, -26]);
+  const workspaceScale = useTransform(
+    smoothHeroProgress,
+    [0, 0.35],
+    [0.985, 1],
+  );
+  const workspaceY = useTransform(smoothHeroProgress, [0, 0.55], [0, -20]);
+  const workspaceRotateX = useTransform(
+    smoothHeroProgress,
+    [0, 0.32],
+    [2.5, 0],
+  );
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="landing relative isolate min-h-dvh overflow-x-clip bg-(--l-bg) text-(--l-fg) selection:bg-(--l-fg)/20">
-        {/* Full-site dense architectural background image, calibrated for both light and dark modes */}
-        <div
-          aria-hidden="true"
-          className="pointer-events-none fixed inset-0 -z-10 overflow-hidden"
-        >
+      <div className="landing relative min-h-dvh overflow-x-clip bg-(--l-bg) text-(--l-fg) selection:bg-(--l-fg)/15">
+        {/* Crisp top scroll-progress hairline */}
+        {!prefersReduced && (
           <motion.div
-            style={{ scale: bgScale, y: bgShiftY }}
-            className="absolute inset-0"
-          >
-            <Image
-              src="/images/entry-site-bg.jpg"
-              alt=""
-              fill
-              priority
-              sizes="100vw"
-              className="object-cover object-[72%_center] opacity-75 contrast-115 dark:opacity-55 dark:contrast-110"
-            />
-          </motion.div>
-          <div className="absolute inset-0 bg-gradient-to-b from-[#fafafa]/15 via-[#fafafa]/35 to-[#fafafa]/60 dark:from-[#0a0a0c]/55 dark:via-[#0a0a0c]/74 dark:to-[#0a0a0c]/88" />
-          <div className="absolute inset-0 bg-gradient-to-r from-[#fafafa]/45 via-[#fafafa]/10 to-transparent dark:from-[#0a0a0c]/80 dark:via-[#0a0a0c]/40 dark:to-transparent" />
-        </div>
+            aria-hidden="true"
+            style={{ scaleX: smoothPageProgress, transformOrigin: "left" }}
+            className="pointer-events-none fixed inset-x-0 top-0 z-50 h-[2px] bg-(--l-accent)/80"
+          />
+        )}
 
         <LandingNav showSignIn={false} />
 
-        <section
-          ref={heroStageRef}
-          className="relative overflow-hidden pt-24 pb-12 sm:pt-32 md:pt-36 md:pb-20"
-        >
-          <div className="mx-auto max-w-[1320px] px-4 sm:px-6 lg:px-10">
-            <div className="max-w-3xl">
-              <motion.h1
-                initial={{ opacity: 0, transform: "translateY(12px)" }}
-                animate={{ opacity: 1, transform: "translateY(0px)" }}
-                transition={{ duration: 0.36, ease: EASE_OUT }}
-                className="text-balance text-3xl font-semibold leading-[1.06] tracking-tight sm:text-5xl md:text-[3.5rem]"
-              >
-                Software engineering workspaces that run alone or as a team
-              </motion.h1>
+        <main>
+          {/* Hero Stage: Living Moving Cloud Horizon + Left-Aligned H1 + Scroll-Reactive Live Workspace */}
+          <section
+            ref={heroRef}
+            className="relative overflow-hidden pt-24 pb-16 sm:pt-28 sm:pb-24 lg:pt-32"
+          >
+            <CloudSkyBackdrop variant="hero" />
 
-              <motion.p
-                initial={{ opacity: 0, transform: "translateY(10px)" }}
-                animate={{ opacity: 1, transform: "translateY(0px)" }}
-                transition={{ duration: 0.36, delay: 0.05, ease: EASE_OUT }}
-                className="mt-4 max-w-[56ch] text-pretty text-base leading-relaxed text-(--l-fg-2) sm:mt-6 sm:text-lg"
-              >
-                Build and ship code inside an isolated Linux cloud container
-                connected to GitHub, Vercel, Gmail, Slack, and Linear. Simple
-                tasks finish in one fast pass, while broad builds run as
-                dependency waves inside the same chat.
-              </motion.p>
-
+            <div className="relative mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-10">
               <motion.div
-                initial={{ opacity: 0, transform: "translateY(8px)" }}
-                animate={{ opacity: 1, transform: "translateY(0px)" }}
-                transition={{ duration: 0.36, delay: 0.1, ease: EASE_OUT }}
-                className="mt-6 flex flex-wrap items-center gap-3 sm:mt-8"
+                style={prefersReduced ? undefined : { y: copyY }}
+                className="max-w-2xl"
               >
-                <Link
-                  href="/login"
-                  className="inline-flex h-10 items-center gap-2 rounded-lg bg-(--l-btn-bg) px-4 text-sm font-medium text-(--l-btn-fg) transition-[opacity,transform] duration-150 hover:opacity-90 active:scale-[0.98]"
-                >
-                  <span>Start building</span>
-                  <ArrowRight className="size-4" strokeWidth={1.5} />
-                </Link>
-                <Link
-                  href="/pricing"
-                  className="inline-flex h-10 items-center rounded-lg border border-(--l-border) bg-(--l-surface)/90 px-4 text-sm font-medium text-(--l-fg-2) backdrop-blur-xs transition-[border-color,color,background-color] duration-150 hover:border-(--l-fg-4) hover:text-(--l-fg)"
-                >
-                  Plans from $3/mo
-                </Link>
+                <h1 className="font-display text-balance text-4xl font-semibold leading-[1.03] tracking-[-0.035em] text-(--l-fg) sm:text-5xl lg:text-[3.75rem]">
+                  Cloud coding agents that finish the work
+                </h1>
+
+                <p className="mt-4 max-w-[52ch] text-pretty text-base leading-relaxed text-(--l-fg-2) sm:mt-5 sm:text-[17px]">
+                  An isolated Ubuntu VM per session, durable background runs
+                  that outlive your tab, and direct GitHub and Vercel delivery —
+                  starting at $3/mo.
+                </p>
+
+                <div className="mt-6 flex flex-wrap items-center gap-3 sm:mt-7">
+                  <Link
+                    href="/login"
+                    className="inline-flex h-10 items-center gap-2 rounded-xl bg-(--l-btn-bg) px-5 text-sm font-medium text-(--l-btn-fg) shadow-xs transition-[opacity,transform] duration-150 hover:opacity-90 active:scale-[0.98]"
+                  >
+                    <span>Start building</span>
+                    <ArrowRight className="size-4" strokeWidth={1.5} />
+                  </Link>
+                  <Link
+                    href="/pricing"
+                    className="inline-flex h-10 items-center rounded-xl border border-(--l-border) bg-(--l-surface)/85 px-5 text-sm font-medium text-(--l-fg) backdrop-blur-sm transition-[border-color,background-color,transform] duration-150 hover:border-(--l-fg-4) hover:bg-(--l-surface) active:scale-[0.98]"
+                  >
+                    View pricing
+                  </Link>
+                </div>
               </motion.div>
+
+              {/* Interactive 3-pane Entry workspace rising cleanly out of perspective */}
+              <div style={{ perspective: 1400 }} className="mt-10 sm:mt-14">
+                <motion.div
+                  style={
+                    prefersReduced
+                      ? undefined
+                      : {
+                          scale: workspaceScale,
+                          y: workspaceY,
+                          rotateX: workspaceRotateX,
+                          transformOrigin: "center top",
+                        }
+                  }
+                  className="min-w-0 will-change-transform"
+                >
+                  <AppMockup />
+                </motion.div>
+              </div>
             </div>
+          </section>
 
-            {/* Interactive 3-pane workspace showcase */}
-            <motion.div
-              style={{ y: stageY, scale: stageScale }}
-              initial={{ opacity: 0, transform: "translateY(14px)" }}
-              whileInView={{ opacity: 1, transform: "translateY(0px)" }}
-              viewport={{ once: true, amount: 0.15 }}
-              transition={{ duration: 0.42, ease: EASE_OUT }}
-              className="mt-10 min-w-0 sm:mt-14"
-            >
-              <Stage>
-                <AppMockup />
-              </Stage>
-            </motion.div>
-          </div>
-        </section>
+          <LandingFeatures />
+          <ConnectedStackShowcase />
+          <LandingFaq />
 
-        <ConnectedStackShowcase />
-        <LandingFeatures />
-        <LandingFaq />
+          {/* Moving Cloud Horizon Closing CTA */}
+          <section aria-label="Get started" className="pb-16 sm:pb-24">
+            <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-10">
+              <div className="relative overflow-hidden rounded-2xl border border-(--l-border) bg-(--l-surface)">
+                <CloudSkyBackdrop variant="closing" />
+
+                <div className="relative flex flex-col items-start justify-between gap-6 px-6 py-12 sm:px-10 sm:py-16 lg:flex-row lg:items-end">
+                  <div className="max-w-xl">
+                    <h2 className="font-display text-balance text-3xl font-semibold leading-[1.05] tracking-[-0.035em] text-(--l-fg) sm:text-4xl">
+                      Leave the next branch with Entry
+                    </h2>
+                    <p className="mt-3 text-pretty text-base leading-relaxed text-(--l-fg-2)">
+                      Start free with $1 in trial credits and an isolated Ubuntu
+                      workspace in seconds.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Link
+                      href="/login"
+                      className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl bg-(--l-btn-bg) px-5 text-sm font-medium text-(--l-btn-fg) shadow-xs transition-[opacity,transform] duration-150 hover:opacity-90 active:scale-[0.98]"
+                    >
+                      <span>Start building</span>
+                      <ArrowRight className="size-4" strokeWidth={1.5} />
+                    </Link>
+                    <Link
+                      href="/guide"
+                      className="inline-flex h-10 shrink-0 items-center rounded-xl border border-(--l-border) bg-(--l-surface)/85 px-5 text-sm font-medium text-(--l-fg) backdrop-blur-sm transition-[border-color,background-color,transform] duration-150 hover:border-(--l-fg-4) hover:bg-(--l-surface) active:scale-[0.98]"
+                    >
+                      Read the guide
+                    </Link>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </main>
+
         <LandingFooter />
       </div>
     </MotionConfig>

@@ -13,7 +13,6 @@ import {
   Loader2,
   RefreshCw,
   Share2,
-  WifiOff,
   X,
 } from "lucide-react";
 import dynamic from "next/dynamic";
@@ -59,6 +58,11 @@ import { UntilStrip } from "@/components/composer/until-strip";
 import { RaceView, type RaceSessionConfig } from "@/components/race/race-view";
 import { useTriage } from "@/components/triage/triage-context";
 import { formatTokens } from "@entry-agents/shared";
+import {
+  getUnlockedFreeModelIds,
+  isModelBlockedForFreePlan,
+  PAID_MODEL_UPGRADE_MESSAGE,
+} from "@/lib/billing/paid-model-gate";
 import { parseCompactCommand } from "@/lib/compact/parse";
 import { parseRaceCommand, pickRaceModels } from "@/lib/race/parse";
 import { collectAutoApprovableIds } from "@/lib/chat/permission-approval";
@@ -273,6 +277,7 @@ function SandboxInputOverlay({
   snapshotPending,
   freeTierBlocked,
   freeTierBlockedReason,
+  onSwitchToFreeModel,
   router,
 }: {
   isArchived: boolean;
@@ -284,6 +289,7 @@ function SandboxInputOverlay({
    * only, so it never lets a blocked send silently look like it worked. */
   freeTierBlocked: boolean;
   freeTierBlockedReason: string | null;
+  onSwitchToFreeModel?: () => void;
   /** Used to send the user to the plan picker when they click the lock pill. */
   router: ReturnType<typeof useRouter>;
 }) {
@@ -293,15 +299,15 @@ function SandboxInputOverlay({
     // underneath are separately given `disabled` (see session-chat-content
     // render below) so nothing can be typed or sent while this is up --
     // not merely visually implied. The pill itself is clickable and
-    // takes the user straight to the plan picker (/billing/plans) --
+    // takes the user straight to the plan picker (/pricing) --
     // this is the only realistic path off the free tier, so don't make
     // them hunt for it.
     return (
-      <div className="absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-background/80 backdrop-blur-md">
+      <div className="absolute inset-0 z-20 flex flex-wrap items-center justify-center gap-2 rounded-2xl bg-background/80 px-4 backdrop-blur-md">
         <button
           type="button"
           onClick={() => router.push("/pricing")}
-          className="flex items-center gap-2 rounded-full bg-background px-4 py-2 text-sm font-medium text-foreground shadow-md ring-1 ring-border transition-colors hover:bg-muted"
+          className="flex cursor-pointer items-center gap-2 rounded-full bg-background px-4 py-2 text-sm font-medium text-foreground shadow-md ring-1 ring-border transition-colors hover:bg-muted"
         >
           <Lock className="h-4 w-4 shrink-0" />
           <span>
@@ -309,6 +315,15 @@ function SandboxInputOverlay({
               "Free tier ended — upgrade your account to use Entry"}
           </span>
         </button>
+        {onSwitchToFreeModel && (
+          <button
+            type="button"
+            onClick={onSwitchToFreeModel}
+            className="cursor-pointer rounded-full border border-border bg-muted/60 px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+          >
+            Use free model
+          </button>
+        )}
       </div>
     );
   }
@@ -581,34 +596,6 @@ export function SessionChatContent({
     useState<string | null | undefined>(undefined);
   const hasMounted = useHasMounted();
 
-  useEffect(() => {
-    const preload = () => {
-      void loadWorkspacePanel()
-        .then((m) => m.preloadWorkspaceTabChunks())
-        .catch(() => {});
-    };
-
-    const idleWindow = window as Window & {
-      requestIdleCallback?: (
-        callback: () => void,
-        opts?: { timeout: number },
-      ) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-
-    if (typeof idleWindow.requestIdleCallback === "function") {
-      const idleId = idleWindow.requestIdleCallback(preload, { timeout: 500 });
-      return () => {
-        idleWindow.cancelIdleCallback?.(idleId);
-      };
-    }
-
-    const timer = window.setTimeout(preload, 250);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, []);
-
   const {
     activeView,
     activeSubagentId,
@@ -850,25 +837,32 @@ export function SessionChatContent({
   // it's the more urgent, platform-wide reason. Both share the exact
   // same hard-lock overlay/composer treatment below -- only the message
   // text differs.
-  const isPaidModelBlockedForFreeUser = useMemo(() => {
-    if (userPlan?.modelAccess !== "starter-only") return false;
-    const currentModel = chatInfo.modelId;
-    if (!currentModel) return false;
-    const isUnlockedByAdmin =
-      (freePlanModelId !== null && currentModel === freePlanModelId) ||
-      freeTierAllowedModelIds.includes(currentModel);
-    return !isUnlockedByAdmin;
-  }, [
-    userPlan?.modelAccess,
-    freePlanModelId,
-    freeTierAllowedModelIds,
-    chatInfo.modelId,
-  ]);
+  const isPaidModelBlockedForFreeUser = useMemo(
+    () =>
+      isModelBlockedForFreePlan({
+        modelAccess: userPlan?.modelAccess,
+        modelId: chatInfo.modelId,
+        freePlanModelId,
+        freeTierAllowedModelIds,
+      }),
+    [
+      userPlan?.modelAccess,
+      freePlanModelId,
+      freeTierAllowedModelIds,
+      chatInfo.modelId,
+    ],
+  );
+
+  const unlockedFreeModelId = useMemo(
+    () =>
+      getUnlockedFreeModelIds(freePlanModelId, freeTierAllowedModelIds)[0] ??
+      null,
+    [freePlanModelId, freeTierAllowedModelIds],
+  );
 
   const paidModelGate = isPaidModelBlockedForFreeUser
     ? {
-        reason:
-          "This model requires a paid plan. Upgrade your plan to chat with paid models.",
+        reason: PAID_MODEL_UPGRADE_MESSAGE,
       }
     : null;
 
@@ -879,7 +873,10 @@ export function SessionChatContent({
     stopChatStream,
     retryChatStream,
     getLastChunkReceivedAt,
+    getLastUiChunkReceivedAt,
+    getActiveWorkflowRunId,
     hasActiveSendMessages,
+    isStreamOperationActive,
     isReconnecting,
     workspaceStatus,
     hadInitialMessages,
@@ -1018,7 +1015,7 @@ export function SessionChatContent({
       try {
         const { persisted } = forkChat(chatInfo.id, messageId);
         const forkedChat = await persisted;
-        router.push(`/sessions/${session.id}/chats/${forkedChat.id}`, {
+        router.push(`/chats/${forkedChat.id}`, {
           scroll: false,
         });
       } catch (forkError) {
@@ -1031,7 +1028,7 @@ export function SessionChatContent({
         }
       }
     },
-    [chatInfo.id, forkChat, forkingAssistantMessageId, router, session.id],
+    [chatInfo.id, forkChat, forkingAssistantMessageId, router],
   );
   const upsertSyntheticAssistantGitMessage = useCallback(
     async (message: WebAgentUIMessage) => {
@@ -1528,6 +1525,72 @@ export function SessionChatContent({
     }
   }, [hadInitialMessages, status, messages, refreshChats]);
 
+  // Auto-retry title generation once when a chat is stuck on a generic title (e.g. "New Session 2")
+  const retriedGenericTitleChatIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const currentTitle = (chatInfo.title ?? "").trim();
+    const isGenericTitle =
+      currentTitle.length === 0 ||
+      /^(new session(\s+\d+)?|new chat(\s+\d+)?|untitled(\s+\d+)?)$/i.test(
+        currentTitle,
+      );
+    if (
+      !isGenericTitle ||
+      retriedGenericTitleChatIdRef.current === chatInfo.id ||
+      pendingOptimisticTitleChatIdRef.current === chatInfo.id
+    ) {
+      return;
+    }
+    const firstUserMsg = messages.find((m) => m.role === "user");
+    const firstUserText = firstUserMsg?.parts
+      ?.filter((p): p is { type: "text"; text: string } => p.type === "text")
+      .map((p) => p.text)
+      .join(" ")
+      .trim();
+    if (!firstUserText) {
+      return;
+    }
+    retriedGenericTitleChatIdRef.current = chatInfo.id;
+    let cancelled = false;
+    void fetch("/api/generate-title", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message: firstUserText }),
+    })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const data = (await res.json().catch(() => null)) as {
+          title?: unknown;
+        } | null;
+        return typeof data?.title === "string" && data.title.trim().length > 0
+          ? data.title.trim()
+          : null;
+      })
+      .catch(() => null)
+      .then((generatedTitle) => {
+        if (cancelled) return;
+        const finalTitle =
+          generatedTitle ||
+          (firstUserText.length > 50
+            ? `${firstUserText.slice(0, 50)}...`
+            : firstUserText);
+        void setChatTitle(chatInfo.id, finalTitle);
+        if (chats[0]?.id === chatInfo.id) {
+          void updateSessionTitle(finalTitle).catch(() => {});
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    chatInfo.id,
+    chatInfo.title,
+    chats,
+    messages,
+    setChatTitle,
+    updateSessionTitle,
+  ]);
+
   useEffect(() => {
     void requestMarkChatReadRef.current("force");
   }, [chatInfo.id]);
@@ -1582,9 +1645,52 @@ export function SessionChatContent({
     hasPendingTurn,
     retryChatStream,
     getLastChunkReceivedAt,
+    getLastUiChunkReceivedAt,
+    getActiveWorkflowRunId,
     hasActiveSendMessages,
+    isStreamOperationActive,
     onReconcileSnapshot: refreshCurrentChatSnapshot,
   });
+
+  // Auto-continue after returning from Composio OAuth (?composio=connected&toolkit=...)
+  // or when the user clicks Deny on an inline Composio Connect card.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const composioStatus = params.get("composio");
+    const toolkit = params.get("toolkit")?.trim();
+    if (composioStatus === "connected" && toolkit) {
+      params.delete("composio");
+      params.delete("toolkit");
+      params.delete("connectedAccountId");
+      params.delete("reason");
+      const nextSearch = params.toString();
+      const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+      window.history.replaceState(null, "", cleanUrl);
+      toast.success(`Connected ${toolkit}`);
+      if (!isChatInFlight) {
+        void sendMessage({
+          text: `I have connected ${toolkit}. Please continue.`,
+        });
+      }
+    }
+
+    const onConnectDenied = (event: Event) => {
+      const detail = (event as CustomEvent<{ toolkit?: string }>).detail;
+      const deniedToolkit = detail?.toolkit?.trim();
+      if (!deniedToolkit || isChatInFlight) return;
+      void sendMessage({
+        text: `I declined connecting ${deniedToolkit}. Please continue without it or suggest an alternative.`,
+      });
+    };
+    window.addEventListener("entry:composio-connect-denied", onConnectDenied);
+    return () => {
+      window.removeEventListener(
+        "entry:composio-connect-denied",
+        onConnectDenied,
+      );
+    };
+  }, [isChatInFlight, sendMessage]);
 
   const handleModelChange = useCallback(
     async (modelId: string) => {
@@ -1768,6 +1874,9 @@ export function SessionChatContent({
   async function submitBuiltMessage(
     built: BuiltComposerMessage,
   ): Promise<boolean> {
+    if (composerGate) {
+      return false;
+    }
     const { payload: messagePayload, displayText: messageText } = built;
 
     if (tryHandleUntilCommand(messageText)) {
@@ -3329,7 +3438,7 @@ export function SessionChatContent({
 
       try {
         await archiveSession();
-        router.push("/sessions");
+        router.push("/chats");
       } catch (archiveError) {
         const archiveMessage =
           archiveError instanceof Error
@@ -3355,7 +3464,7 @@ export function SessionChatContent({
 
       try {
         await archiveSession();
-        router.push("/sessions");
+        router.push("/chats");
       } catch (archiveError) {
         const archiveMessage =
           archiveError instanceof Error
@@ -3503,10 +3612,10 @@ export function SessionChatContent({
           >
             <DialogContent showCloseButton={false}>
               <DialogHeader>
-                <DialogTitle>Archive session?</DialogTitle>
+                <DialogTitle>Archive chat?</DialogTitle>
                 <DialogDescription>
-                  This will stop the sandbox and archive the session. You can
-                  still view it in the archive tab.
+                  This will stop the sandbox and archive the chat. You can still
+                  view it in the archive tab.
                 </DialogDescription>
               </DialogHeader>
               <DialogFooter>
@@ -3519,7 +3628,7 @@ export function SessionChatContent({
                       void archiveSession().catch((error: unknown) => {
                         console.error("Failed to archive session:", error);
                       });
-                      router.push("/sessions");
+                      router.push("/chats");
                     }}
                   >
                     Archive
@@ -3556,7 +3665,7 @@ export function SessionChatContent({
                 onOpenFile={openFileTab}
                 onKeepChat={(keptId) => {
                   setRaceConfig(null);
-                  router.push(`/sessions/${session.id}/chats/${keptId}`);
+                  router.push(`/chats/${keptId}`);
                 }}
                 onClose={() => setRaceConfig(null)}
               />
@@ -3687,23 +3796,14 @@ export function SessionChatContent({
               {/* Input */}
               <div className="p-4 pb-2 sm:pb-8">
                 <div className="mx-auto max-w-4xl space-y-2">
-                  {(!isOnline || isReconnecting) && (
+                  {isOnline && isReconnecting && (
                     <div
                       role="status"
                       aria-live="polite"
                       className="flex items-center gap-2 rounded-md border border-border/70 bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground"
                     >
-                      {!isOnline ? (
-                        <>
-                          <WifiOff className="h-3.5 w-3.5 shrink-0" />
-                          <span>Offline. Waiting to reconnect</span>
-                        </>
-                      ) : (
-                        <>
-                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                          <span>Reconnecting to live stream</span>
-                        </>
-                      )}
+                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                      <span>Reconnecting to live stream</span>
                     </div>
                   )}
                   {sandboxCreateError && (
@@ -3796,6 +3896,16 @@ export function SessionChatContent({
                         router={router}
                         freeTierBlocked={Boolean(composerGate)}
                         freeTierBlockedReason={composerGate?.reason ?? null}
+                        onSwitchToFreeModel={
+                          !freeTierGate &&
+                          !creditGate &&
+                          isPaidModelBlockedForFreeUser &&
+                          unlockedFreeModelId
+                            ? () => {
+                                void handleModelChange(unlockedFreeModelId);
+                              }
+                            : undefined
+                        }
                       />
                     }
                     topPanelsSlot={

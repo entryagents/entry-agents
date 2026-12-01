@@ -4,8 +4,21 @@ import { getServerSession } from "@/lib/session/get-server-session";
 
 interface TranscribeRequestBody {
   audio: string; // base64-encoded audio data
-  mimeType?: string; // e.g., "audio/webm", "audio/mp4"
+  mimeType?: string; // e.g., "audio/webm"
 }
+
+interface DeepgramListenResponse {
+  results?: {
+    channels?: Array<{
+      alternatives?: Array<{
+        transcript?: string;
+      }>;
+    }>;
+  };
+}
+
+const DEEPGRAM_LISTEN_URL =
+  "https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&language=en";
 
 export async function POST(req: Request) {
   const session = await getServerSession();
@@ -20,20 +33,17 @@ export async function POST(req: Request) {
 
   const limited = await checkRateLimit({
     key: rateLimitKey(["transcribe", session.user.id]),
-    limit: 10,
+    limit: 5,
     windowMs: 60_000,
   });
   if (limited) {
     return limited;
   }
 
-  const apiKey = process.env.DEEPGRAM_API_KEY?.trim();
+  const apiKey = process.env.DEEPGRAM_API_KEY;
   if (!apiKey) {
     return Response.json(
-      {
-        error:
-          "Voice transcription is not configured (missing DEEPGRAM_API_KEY).",
-      },
+      { error: "Transcription service not configured" },
       { status: 503 },
     );
   }
@@ -47,7 +57,7 @@ export async function POST(req: Request) {
 
   const { audio, mimeType } = body;
 
-  if (!audio) {
+  if (!audio || typeof audio !== "string") {
     return Response.json(
       { error: "Missing required field: audio" },
       { status: 400 },
@@ -63,44 +73,37 @@ export async function POST(req: Request) {
     );
   }
 
+  const base64Payload = audio.includes(",")
+    ? (audio.split(",")[1] ?? "")
+    : audio;
+  const audioBuffer = Buffer.from(base64Payload, "base64");
+  const contentType =
+    typeof mimeType === "string" && mimeType.trim().length > 0
+      ? mimeType.split(";")[0]?.trim() || "audio/webm"
+      : "audio/webm";
+
   try {
-    const audioBuffer = Buffer.from(audio, "base64");
-    const contentType =
-      typeof mimeType === "string" && mimeType.startsWith("audio/")
-        ? mimeType
-        : "audio/webm";
-
-    const dgResponse = await fetch(
-      "https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&language=en",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Token ${apiKey}`,
-          "Content-Type": contentType,
-        },
-        body: audioBuffer,
+    const response = await fetch(DEEPGRAM_LISTEN_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Token ${apiKey}`,
+        "Content-Type": contentType,
       },
-    );
+      body: audioBuffer,
+    });
 
-    if (!dgResponse.ok) {
-      const errText = await dgResponse.text().catch(() => "");
+    if (!response.ok) {
+      const errorBody = await response.text().catch(() => "");
       console.error(
-        `Deepgram transcription failed (${dgResponse.status}):`,
-        errText.slice(0, 300),
+        `Deepgram transcription failed (${response.status}):`,
+        errorBody.slice(0, 500),
       );
       return Response.json({ error: "Transcription failed" }, { status: 502 });
     }
 
-    const dgJson = (await dgResponse.json()) as {
-      results?: {
-        channels?: Array<{
-          alternatives?: Array<{ transcript?: string }>;
-        }>;
-      };
-    };
+    const data = (await response.json()) as DeepgramListenResponse;
     const text =
-      dgJson.results?.channels?.[0]?.alternatives?.[0]?.transcript?.trim() ??
-      "";
+      data.results?.channels?.[0]?.alternatives?.[0]?.transcript ?? "";
 
     return Response.json({ text });
   } catch (error) {

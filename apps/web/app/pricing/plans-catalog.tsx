@@ -1,5 +1,6 @@
 "use client";
 
+import { CloudBackdrop } from "@/components/cloud-backdrop";
 import { CreditCard } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
@@ -154,6 +155,7 @@ export function PlansCatalog() {
   return (
     <div className="landing relative isolate min-h-dvh bg-(--l-bg) text-(--l-fg) selection:bg-(--l-fg)/20">
       <div className="relative z-10">
+        <CloudBackdrop />
         <LandingNav showSignIn />
 
         <section className="pt-28 pb-16 sm:pt-36 md:pt-40 md:pb-24">
@@ -163,8 +165,8 @@ export function PlansCatalog() {
                 Pricing
               </h1>
               <p className="mt-4 text-pretty text-base leading-relaxed text-(--l-fg-2) sm:mt-5 sm:text-lg">
-                Credit-based pricing — $1 in credit is $1 of usage, no markup.
-                Subscriptions include a bonus credit top-up every month.
+                Credit-based pricing — $1 in credit is $1 of usage, with zero
+                token markup. Subscriptions include a monthly credit grant.
               </p>
               <div className="mt-4 inline-flex items-start gap-2.5 rounded-xl border border-(--l-border) bg-(--l-surface) px-3.5 py-2.5 text-xs leading-relaxed text-(--l-fg-2) sm:items-center sm:text-sm">
                 <CreditCard
@@ -172,9 +174,8 @@ export function PlansCatalog() {
                   strokeWidth={1.5}
                 />
                 <span>
-                  Nigerian debit &amp; credit cards, bank transfer and mobile
-                  money accepted — you pay in your local currency, we price in
-                  dollars.
+                  Local debit and credit cards, bank transfer, and mobile money
+                  accepted — billed in USD, charged in your local currency.
                 </span>
               </div>
               <div className="mt-3 text-sm text-(--l-fg-2)">
@@ -195,17 +196,16 @@ export function PlansCatalog() {
             {me && (
               <div className="mt-6 flex flex-col justify-between gap-3 rounded-xl border border-(--l-border) bg-(--l-surface) px-5 py-4 sm:flex-row sm:items-center">
                 <p className="text-sm text-(--l-fg-2)">
-                  Current subscription:{" "}
+                  Current plan:{" "}
                   <span className="font-semibold text-(--l-fg)">
                     {me.planName}
-                  </span>{" "}
-                  plan.
+                  </span>
                 </p>
                 <Link
-                  href="/settings/usage"
+                  href="/settings/billing"
                   className="inline-flex items-center text-sm font-medium text-(--l-fg) underline decoration-(--l-fg-3) underline-offset-4 transition-colors hover:decoration-(--l-fg)"
                 >
-                  View balance &amp; usage windows &rarr;
+                  Manage billing &amp; usage limits &rarr;
                 </Link>
               </div>
             )}
@@ -218,9 +218,9 @@ export function PlansCatalog() {
                 return (
                   <div
                     key={plan.id}
-                    className={`flex flex-col justify-between rounded-2xl border bg-(--l-surface) p-5 sm:p-6 ${
+                    className={`flex flex-col justify-between rounded-2xl border bg-(--l-surface) p-5 transition-colors duration-150 sm:p-6 ${
                       isCurrentPlan || isFlagship || isHighlighted
-                        ? "border-(--l-fg) ring-1 ring-(--l-fg)/20"
+                        ? "border-(--l-fg)/70 ring-1 ring-(--l-fg)/15"
                         : "border-(--l-border)"
                     }`}
                   >
@@ -247,7 +247,7 @@ export function PlansCatalog() {
                       </div>
                       {plan.priceUsdCents > 0 && (
                         <div className="mt-1 text-xs text-(--l-fg-3)">
-                          Billed in USD; charged in local currency at checkout.
+                          Billed in USD; charged in local currency at checkout
                         </div>
                       )}
                       <p className="mt-3 text-sm leading-relaxed text-(--l-fg-2)">
@@ -306,82 +306,80 @@ export function PlansCatalog() {
       </div>
 
       {entryModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-2xl border border-(--l-border) bg-(--l-bg) p-6 text-(--l-fg) shadow-2xl">
-            <h2 className="text-lg font-semibold">
-              Choose your Builder window method
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl border border-(--l-border) bg-(--l-bg) p-6 text-(--l-fg) shadow-xl">
+            <h2 className="text-base font-semibold tracking-tight">
+              Choose your usage window
             </h2>
-            <p className="mt-1.5 text-xs leading-relaxed text-(--l-fg-2)">
-              Select how your 5-hour ($6), 7-day ($14), and 30-day ($28) usage
-              windows replenish during your subscription:
+            <p className="mt-1 text-sm leading-relaxed text-(--l-fg-2)">
+              Pick how your 5-hour ($6), 7-day ($14), and 30-day ($28) limits
+              reset.
             </p>
 
-            <div className="mt-4 space-y-2.5">
+            <div className="mt-5 space-y-2.5">
               <button
                 type="button"
                 onClick={() => setSelectedEntryMode("rolling")}
-                className={`w-full rounded-xl border p-3.5 text-left transition ${
+                className={`w-full cursor-pointer rounded-xl border p-4 text-left transition-colors duration-150 ${
                   selectedEntryMode === "rolling"
-                    ? "border-(--l-fg) bg-(--l-fg)/[0.06]"
+                    ? "border-(--l-fg) bg-(--l-surface)"
                     : "border-(--l-border) hover:border-(--l-fg-3)"
                 }`}
               >
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-semibold">
-                    1. Sliding Window (Continuous)
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium text-(--l-fg)">
+                    Sliding window
                   </span>
-                  <span className="rounded-md border border-(--l-border) px-2 py-0.5 text-[11px] font-medium">
+                  <span className="rounded-md border border-(--l-border) bg-(--l-surface-2) px-2 py-0.5 text-[11px] font-medium text-(--l-fg-2)">
                     Default
                   </span>
                 </div>
-                <p className="mt-1 text-xs text-(--l-fg-2)">
-                  Capacity returns continuously as older usage ages past 5 hours
-                  / 7 days / 30 days. You never wait for a fixed reset day.
+                <p className="mt-1.5 text-xs leading-relaxed text-(--l-fg-2)">
+                  Capacity returns continuously as older usage ages past each
+                  window.
                 </p>
               </button>
 
               <button
                 type="button"
                 onClick={() => setSelectedEntryMode("fixed")}
-                className={`w-full rounded-xl border p-3.5 text-left transition ${
+                className={`w-full cursor-pointer rounded-xl border p-4 text-left transition-colors duration-150 ${
                   selectedEntryMode === "fixed"
-                    ? "border-(--l-fg) bg-(--l-fg)/[0.06]"
+                    ? "border-(--l-fg) bg-(--l-surface)"
                     : "border-(--l-border) hover:border-(--l-fg-3)"
                 }`}
               >
-                <div className="flex items-center justify-between">
-                  <span className="text-sm font-semibold">
-                    2. Fixed Window Refill (Full Reset)
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-medium text-(--l-fg)">
+                    Fixed window
                   </span>
                 </div>
-                <p className="mt-1 text-xs text-(--l-fg-2)">
-                  Waits until the end of each fixed 5-hour / 7-day / 30-day
-                  cycle boundary and refills 100% of the window capacity all at
-                  once.
+                <p className="mt-1.5 text-xs leading-relaxed text-(--l-fg-2)">
+                  Resets 100% at the end of each fixed 5-hour, 7-day, and 30-day
+                  cycle.
                 </p>
               </button>
             </div>
 
-            <div className="mt-4 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-300">
-              <strong>Permanent for this billing cycle:</strong> Once you
-              subscribe, this window method is locked and can only be changed
-              when you renew your subscription again.
-            </div>
+            <p className="mt-4 text-xs leading-relaxed text-(--l-fg-3)">
+              Locked for this billing cycle. You can change it when your plan
+              renews.
+            </p>
 
-            <div className="mt-5 flex items-center justify-end gap-2">
+            <div className="mt-6 flex items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setEntryModalOpen(false)}
-                className="rounded-lg border border-(--l-border) px-4 py-2 text-xs font-medium text-(--l-fg-2) hover:text-(--l-fg)"
+                className="cursor-pointer rounded-lg border border-(--l-border) px-4 py-2 text-xs font-medium text-(--l-fg-2) transition-colors hover:text-(--l-fg)"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={() => handleSubscribe("entry", selectedEntryMode)}
-                className="rounded-lg bg-(--l-btn-bg) px-5 py-2 text-xs font-semibold text-(--l-btn-fg)"
+                className="cursor-pointer rounded-lg bg-(--l-btn-bg) px-4 py-2 text-xs font-medium text-(--l-btn-fg) transition-opacity hover:opacity-90"
               >
-                Confirm &amp; Continue
+                Continue
               </button>
             </div>
           </div>

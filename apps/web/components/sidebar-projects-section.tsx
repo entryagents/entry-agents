@@ -1,20 +1,18 @@
 "use client";
 
 import {
-  Check,
-  ChevronRight,
-  Folder,
+  ChevronDown,
+  Cloud,
   FolderGit2,
-  FolderOpen,
   FolderPlus,
   Loader2,
   MoreHorizontal,
   Pencil,
   Plus,
   Trash2,
-  X,
 } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { CreateProjectDialog } from "@/components/create-project-dialog";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -24,11 +22,17 @@ import {
 import type { SessionWithUnread } from "@/hooks/use-sessions";
 import type { SidebarProjectGroup } from "@/lib/sessions/group-projects";
 
+const DEFAULT_VISIBLE_PROJECT_CHATS = 7;
+
 export interface SidebarProjectsSectionProps {
   projects: SidebarProjectGroup[];
+  standaloneSessions?: SessionWithUnread[];
   activeSessionId: string;
   onOpenImportGithub: () => void;
-  onCreateFolder: (name: string) => Promise<void> | void;
+  onCreateFolder: (
+    name: string,
+    assignSessionIds?: string[],
+  ) => Promise<void> | void;
   onRenameFolder: (projectId: string, name: string) => Promise<void> | void;
   onDeleteFolder: (projectId: string) => Promise<void> | void;
   onStartChatInFolder: (projectId: string) => void;
@@ -41,6 +45,7 @@ export interface SidebarProjectsSectionProps {
 
 export function SidebarProjectsSection({
   projects,
+  standaloneSessions = [],
   activeSessionId,
   onOpenImportGithub,
   onCreateFolder,
@@ -51,15 +56,15 @@ export function SidebarProjectsSection({
   renderSessionRow,
 }: SidebarProjectsSectionProps) {
   const [sectionOpen, setSectionOpen] = useState(true);
+  // Every project starts COLLAPSED by default until the user clicks it
   const [expandedProjects, setExpandedProjects] = useState<
     Record<string, boolean>
   >({});
+  const [expandedProjectLimits, setExpandedProjectLimits] = useState<
+    Record<string, boolean>
+  >({});
   const [creatingRepoKey, setCreatingRepoKey] = useState<string | null>(null);
-
-  const [isCreatingFolder, setIsCreatingFolder] = useState(false);
-  const [newFolderName, setNewFolderName] = useState("");
-  const [createFolderPending, setCreateFolderPending] = useState(false);
-  const newFolderInputRef = useRef<HTMLInputElement>(null);
+  const [createProjectDialogOpen, setCreateProjectDialogOpen] = useState(false);
 
   const [renamingProjectId, setRenamingProjectId] = useState<string | null>(
     null,
@@ -67,12 +72,6 @@ export function SidebarProjectsSection({
   const [renameValue, setRenameValue] = useState("");
   const [renamePending, setRenamePending] = useState(false);
   const renameInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (isCreatingFolder) {
-      newFolderInputRef.current?.focus();
-    }
-  }, [isCreatingFolder]);
 
   useEffect(() => {
     if (renamingProjectId) {
@@ -88,34 +87,9 @@ export function SidebarProjectsSection({
     }));
   };
 
-  const handleStartCreateFolder = () => {
+  const handleOpenCreateProject = () => {
     setSectionOpen(true);
-    setNewFolderName("");
-    setIsCreatingFolder(true);
-  };
-
-  const handleCancelCreateFolder = () => {
-    if (createFolderPending) return;
-    setIsCreatingFolder(false);
-    setNewFolderName("");
-  };
-
-  const handleSubmitCreateFolder = async () => {
-    const trimmed = newFolderName.trim();
-    if (!trimmed || createFolderPending) {
-      if (!trimmed) {
-        setIsCreatingFolder(false);
-      }
-      return;
-    }
-    setCreateFolderPending(true);
-    try {
-      await onCreateFolder(trimmed);
-      setIsCreatingFolder(false);
-      setNewFolderName("");
-    } finally {
-      setCreateFolderPending(false);
-    }
+    setCreateProjectDialogOpen(true);
   };
 
   const handleSubmitRename = async () => {
@@ -154,44 +128,36 @@ export function SidebarProjectsSection({
 
   return (
     <div className="mb-3">
-      <div className="group relative mb-0.5 flex h-[30px] items-center rounded-lg transition-colors duration-100 hover:bg-foreground/[0.035]">
+      {/* Header matching reference: "Projects v" on left, clean FolderPlus action on right */}
+      <div className="group relative mb-1 flex h-7 items-center justify-between px-1.5">
         <button
           type="button"
           onClick={() => setSectionOpen((prev) => !prev)}
           aria-expanded={sectionOpen}
-          className="flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 text-left cursor-pointer"
+          className="inline-flex h-full items-center gap-1 rounded-md px-1 text-left text-[12px] font-medium text-muted-foreground transition-colors duration-120 hover:text-foreground cursor-pointer"
         >
-          <span className="grid w-4 shrink-0 place-items-center text-muted-foreground/60 transition-colors duration-100 group-hover:text-muted-foreground">
-            <ChevronRight
-              className={`size-3.5 transition-transform duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-                sectionOpen ? "rotate-90" : ""
-              }`}
-              strokeWidth={1.5}
-            />
-          </span>
-          <span className="text-[12px] font-medium text-muted-foreground/80 transition-colors duration-100 group-hover:text-muted-foreground">
-            Projects
-          </span>
-          {projects.length > 0 ? (
-            <span className="ml-auto text-[11.5px] tabular-nums text-muted-foreground/60 transition-opacity duration-100 group-hover:opacity-0">
-              {projects.length}
-            </span>
-          ) : null}
+          <span>Projects</span>
+          <ChevronDown
+            className={`size-3 shrink-0 text-muted-foreground/70 transition-transform duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              sectionOpen ? "" : "-rotate-90"
+            }`}
+            strokeWidth={1.6}
+          />
         </button>
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
               type="button"
-              className="absolute top-1/2 right-[3px] grid size-6 -translate-y-1/2 place-items-center rounded-md text-muted-foreground opacity-0 transition-[opacity,background-color,color] duration-100 ease-[cubic-bezier(0.2,0.8,0.2,1)] group-hover:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 hover:bg-foreground/[0.09] hover:text-foreground cursor-pointer"
+              className="grid size-6 place-items-center rounded-md text-muted-foreground/80 transition-[background-color,color] duration-120 hover:bg-foreground/[0.07] hover:text-foreground cursor-pointer"
               aria-label="Add project"
-              title="Add project"
+              title="New folder or import repository"
             >
-              <Plus className="size-3.5" strokeWidth={1.5} />
+              <FolderPlus className="size-3.5" strokeWidth={1.5} />
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" sideOffset={4} className="w-48">
-            <DropdownMenuItem onSelect={handleStartCreateFolder}>
+            <DropdownMenuItem onSelect={handleOpenCreateProject}>
               <FolderPlus className="h-4 w-4" strokeWidth={1.5} />
               <span>New folder</span>
             </DropdownMenuItem>
@@ -204,97 +170,60 @@ export function SidebarProjectsSection({
       </div>
 
       {sectionOpen ? (
-        <div className="space-y-1.5 px-0.5">
-          {isCreatingFolder ? (
-            <div className="mx-1 flex min-h-10 items-center gap-2 rounded-lg border border-border bg-background px-2.5 py-2">
-              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-muted/60 text-muted-foreground">
-                <Folder className="h-4 w-4" strokeWidth={1.5} />
-              </div>
-              <input
-                ref={newFolderInputRef}
-                type="text"
-                value={newFolderName}
-                onChange={(event) => setNewFolderName(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    void handleSubmitCreateFolder();
-                  } else if (event.key === "Escape") {
-                    event.preventDefault();
-                    handleCancelCreateFolder();
-                  }
-                }}
-                placeholder="Folder name"
-                maxLength={80}
-                disabled={createFolderPending}
-                className="min-w-0 flex-1 bg-transparent text-[13px] text-foreground placeholder:text-muted-foreground/70 outline-none"
-              />
+        <div className="space-y-0.5">
+          {projects.length === 0 ? (
+            <div className="grid grid-cols-2 gap-1.5 px-1 pt-0.5">
               <button
                 type="button"
-                onClick={() => void handleSubmitCreateFolder()}
-                disabled={createFolderPending || !newFolderName.trim()}
-                className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted/60 hover:text-foreground disabled:opacity-40 cursor-pointer"
-                aria-label="Create folder"
+                onClick={handleOpenCreateProject}
+                className="flex h-8 items-center gap-1.5 rounded-lg border border-dashed border-border/70 px-2.5 text-left text-[12px] font-medium text-muted-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-border hover:bg-foreground/[0.04] hover:text-foreground cursor-pointer"
               >
-                {createFolderPending ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Check className="h-4 w-4" strokeWidth={1.5} />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={handleCancelCreateFolder}
-                disabled={createFolderPending}
-                className="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted/60 hover:text-foreground cursor-pointer"
-                aria-label="Cancel creating folder"
-              >
-                <X className="h-4 w-4" strokeWidth={1.5} />
-              </button>
-            </div>
-          ) : null}
-
-          {projects.length === 0 && !isCreatingFolder ? (
-            <div className="mx-1 grid grid-cols-2 gap-1.5">
-              <button
-                type="button"
-                onClick={handleStartCreateFolder}
-                className="flex min-h-10 items-center gap-2 rounded-lg border border-dashed border-border/70 px-3 py-2 text-left text-[13px] font-medium text-muted-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-border hover:bg-muted/40 hover:text-foreground cursor-pointer"
-              >
-                <FolderPlus className="h-4 w-4 shrink-0" strokeWidth={1.5} />
+                <FolderPlus className="size-3.5 shrink-0" strokeWidth={1.5} />
                 <span className="truncate">New folder</span>
               </button>
               <button
                 type="button"
                 onClick={onOpenImportGithub}
-                className="flex min-h-10 items-center gap-2 rounded-lg border border-dashed border-border/70 px-3 py-2 text-left text-[13px] font-medium text-muted-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-border hover:bg-muted/40 hover:text-foreground cursor-pointer"
+                className="flex h-8 items-center gap-1.5 rounded-lg border border-dashed border-border/70 px-2.5 text-left text-[12px] font-medium text-muted-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-border hover:bg-foreground/[0.04] hover:text-foreground cursor-pointer"
               >
-                <FolderGit2 className="h-4 w-4 shrink-0" strokeWidth={1.5} />
+                <FolderGit2 className="size-3.5 shrink-0" strokeWidth={1.5} />
                 <span className="truncate">Import repo</span>
               </button>
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-1">
               {projects.map((project) => {
                 const containsActive = project.sessions.some(
                   (s) => s.id === activeSessionId,
                 );
-                const isExpanded =
-                  expandedProjects[project.key] ?? containsActive;
+                // Collapsed by default unless explicitly expanded by user click
+                const isExpanded = expandedProjects[project.key] ?? false;
                 const isCreating = creatingRepoKey === project.key;
                 const isRenaming =
                   project.kind === "folder" &&
                   renamingProjectId === project.projectId;
+                const projectLabel =
+                  project.kind === "github"
+                    ? `${project.repoOwner}/${project.repoName}`
+                    : project.name;
+                const showAllProjectSessions =
+                  expandedProjectLimits[project.key] ?? false;
+                const visibleSessions = showAllProjectSessions
+                  ? project.sessions
+                  : project.sessions.slice(0, DEFAULT_VISIBLE_PROJECT_CHATS);
+                const hiddenCount =
+                  project.sessions.length - visibleSessions.length;
 
                 if (isRenaming) {
                   return (
                     <div
                       key={project.key}
-                      className="mx-1 flex min-h-10 items-center gap-2 rounded-lg border border-border bg-background px-2.5 py-2"
+                      className="mx-1 flex h-8 items-center gap-2 rounded-lg border border-border bg-background px-2"
                     >
-                      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-muted/60 text-muted-foreground">
-                        <Folder className="h-4 w-4" strokeWidth={1.5} />
-                      </div>
+                      <Cloud
+                        className="size-3.5 shrink-0 text-muted-foreground"
+                        strokeWidth={1.5}
+                      />
                       <input
                         ref={renameInputRef}
                         type="text"
@@ -320,55 +249,47 @@ export function SidebarProjectsSection({
 
                 return (
                   <div key={project.key}>
-                    <div className="group relative flex h-[30px] items-center rounded-lg transition-colors duration-100 ease-[cubic-bezier(0.2,0.8,0.2,1)] hover:bg-foreground/[0.035]">
+                    <div className="group relative flex h-8 items-center rounded-lg transition-colors duration-120 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-foreground/[0.045]">
                       <button
                         type="button"
                         onClick={() => toggleProject(project.key)}
                         aria-expanded={isExpanded}
-                        className="flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2.5 text-left cursor-pointer"
-                        title={
-                          project.kind === "github"
-                            ? `${project.repoOwner}/${project.repoName}`
-                            : project.name
-                        }
+                        className="flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 text-left cursor-pointer"
+                        title={projectLabel}
                       >
-                        <span className="grid w-4 shrink-0 place-items-center text-muted-foreground/60 transition-colors duration-100 group-hover:text-muted-foreground">
-                          {project.kind === "github" ? (
-                            <FolderGit2 className="size-4" strokeWidth={1.5} />
-                          ) : isExpanded ? (
-                            <FolderOpen className="size-4" strokeWidth={1.5} />
-                          ) : (
-                            <Folder className="size-4" strokeWidth={1.5} />
-                          )}
-                        </span>
+                        <Cloud
+                          className={`size-4 shrink-0 transition-colors duration-120 ${
+                            containsActive || isExpanded
+                              ? "text-foreground/75"
+                              : "text-muted-foreground/70 group-hover:text-foreground/75"
+                          }`}
+                          strokeWidth={1.5}
+                        />
                         <span
-                          className={`truncate text-[12px] font-medium transition-colors duration-100 group-hover:text-muted-foreground ${
-                            containsActive
-                              ? "text-muted-foreground"
-                              : "text-muted-foreground/80"
+                          className={`min-w-0 flex-1 truncate text-[13px] leading-[18px] transition-colors duration-120 ${
+                            containsActive || isExpanded
+                              ? "text-foreground/85"
+                              : "text-muted-foreground group-hover:text-foreground/90"
                           }`}
                         >
-                          {project.name}
-                        </span>
-                        <span className="ml-auto shrink-0 text-[11.5px] tabular-nums text-muted-foreground/60 transition-opacity duration-100 group-hover:opacity-0">
-                          {project.sessions.length}
+                          {projectLabel}
                         </span>
                       </button>
 
-                      <span className="absolute top-1/2 right-[3px] flex -translate-y-1/2 opacity-0 transition-opacity duration-100 ease-[cubic-bezier(0.2,0.8,0.2,1)] group-hover:opacity-100 focus-within:opacity-100">
-                        {project.kind === "folder" ? (
+                      <span className="pointer-events-none absolute top-1/2 right-1 flex -translate-y-1/2 items-center gap-0.5 rounded-md bg-gradient-to-l from-sidebar via-sidebar/95 to-transparent pl-4 opacity-0 transition-opacity duration-120 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100">
+                        {project.kind === "folder" || project.projectId ? (
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                               <button
                                 type="button"
                                 onClick={(event) => event.stopPropagation()}
-                                className="grid size-6 place-items-center rounded-md text-muted-foreground transition-[background-color,color] duration-100 hover:bg-foreground/[0.09] hover:text-foreground cursor-pointer"
-                                aria-label={`Folder options for ${project.name}`}
-                                title="Folder options"
+                                className="grid size-6 place-items-center rounded-md text-muted-foreground transition-[background-color,color] duration-120 hover:bg-foreground/[0.08] hover:text-foreground cursor-pointer"
+                                aria-label={`Project options for ${projectLabel}`}
+                                title="Project options"
                               >
                                 <MoreHorizontal
                                   className="size-3.5"
-                                  strokeWidth={1.5}
+                                  strokeWidth={1.6}
                                 />
                               </button>
                             </DropdownMenuTrigger>
@@ -377,24 +298,36 @@ export function SidebarProjectsSection({
                               sideOffset={4}
                               className="w-40"
                             >
-                              <DropdownMenuItem
-                                onSelect={() => {
-                                  setRenameValue(project.name);
-                                  setRenamingProjectId(project.projectId);
-                                }}
-                              >
-                                <Pencil className="h-4 w-4" strokeWidth={1.5} />
-                                <span>Rename</span>
-                              </DropdownMenuItem>
-                              <DropdownMenuItem
-                                variant="destructive"
-                                onSelect={() => {
-                                  void onDeleteFolder(project.projectId);
-                                }}
-                              >
-                                <Trash2 className="h-4 w-4" strokeWidth={1.5} />
-                                <span>Delete folder</span>
-                              </DropdownMenuItem>
+                              {project.kind === "folder" ? (
+                                <DropdownMenuItem
+                                  onSelect={() => {
+                                    setRenameValue(project.name);
+                                    setRenamingProjectId(project.projectId);
+                                  }}
+                                >
+                                  <Pencil
+                                    className="h-4 w-4"
+                                    strokeWidth={1.5}
+                                  />
+                                  <span>Rename</span>
+                                </DropdownMenuItem>
+                              ) : null}
+                              {project.projectId ? (
+                                <DropdownMenuItem
+                                  variant="destructive"
+                                  onSelect={() => {
+                                    if (project.projectId) {
+                                      void onDeleteFolder(project.projectId);
+                                    }
+                                  }}
+                                >
+                                  <Trash2
+                                    className="h-4 w-4"
+                                    strokeWidth={1.5}
+                                  />
+                                  <span>Remove project</span>
+                                </DropdownMenuItem>
+                              ) : null}
                             </DropdownMenuContent>
                           </DropdownMenu>
                         ) : null}
@@ -404,40 +337,73 @@ export function SidebarProjectsSection({
                             handleNewChatInProject(event, project)
                           }
                           disabled={isCreating}
-                          className="grid size-6 place-items-center rounded-md text-muted-foreground transition-[background-color,color] duration-100 hover:bg-foreground/[0.09] hover:text-foreground cursor-pointer"
-                          aria-label={`New chat in ${project.name}`}
-                          title={`New chat in ${project.name}`}
+                          className="grid size-6 place-items-center rounded-md text-muted-foreground transition-[background-color,color] duration-120 hover:bg-foreground/[0.08] hover:text-foreground cursor-pointer"
+                          aria-label={`New chat in ${projectLabel}`}
+                          title={`New chat in ${projectLabel}`}
                         >
                           {isCreating ? (
                             <Loader2 className="size-3.5 animate-spin" />
                           ) : (
-                            <Plus className="size-3.5" strokeWidth={1.5} />
+                            <Plus className="size-3.5" strokeWidth={1.6} />
                           )}
                         </button>
                       </span>
                     </div>
 
+                    {/* Clean indented chat list matching reference — zero vertical tree line */}
                     {isExpanded ? (
-                      <div className="space-y-px pt-px">
-                        {project.sessions.length === 0 &&
-                        project.kind === "folder" ? (
+                      <div className="mt-0.5 mb-2 space-y-0.5 pl-4">
+                        {project.sessions.length === 0 ? (
                           <button
                             type="button"
-                            onClick={() =>
-                              onStartChatInFolder(project.projectId)
+                            onClick={(event) =>
+                              void handleNewChatInProject(event, project)
                             }
-                            className="flex min-h-8 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-muted-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted/40 hover:text-foreground cursor-pointer"
+                            className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-[12px] text-muted-foreground transition-colors duration-120 hover:bg-foreground/[0.05] hover:text-foreground cursor-pointer"
                           >
                             <Plus
-                              className="h-3.5 w-3.5 shrink-0"
+                              className="size-3.5 shrink-0"
                               strokeWidth={1.5}
                             />
-                            <span className="truncate">New chat in folder</span>
+                            <span className="truncate">
+                              New chat in project
+                            </span>
                           </button>
                         ) : (
-                          project.sessions.map((sessionItem) =>
-                            renderSessionRow(sessionItem),
-                          )
+                          <>
+                            {visibleSessions.map((sessionItem) =>
+                              renderSessionRow(sessionItem),
+                            )}
+                            {hiddenCount > 0 ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedProjectLimits((prev) => ({
+                                    ...prev,
+                                    [project.key]: true,
+                                  }))
+                                }
+                                className="flex h-7 w-full items-center rounded-lg px-2 text-left text-[12px] text-muted-foreground/80 transition-colors duration-120 hover:bg-foreground/[0.04] hover:text-foreground cursor-pointer"
+                              >
+                                See more ({hiddenCount})
+                              </button>
+                            ) : showAllProjectSessions &&
+                              project.sessions.length >
+                                DEFAULT_VISIBLE_PROJECT_CHATS ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedProjectLimits((prev) => ({
+                                    ...prev,
+                                    [project.key]: false,
+                                  }))
+                                }
+                                className="flex h-7 w-full items-center rounded-lg px-2 text-left text-[12px] text-muted-foreground/80 transition-colors duration-120 hover:bg-foreground/[0.04] hover:text-foreground cursor-pointer"
+                              >
+                                Show less
+                              </button>
+                            ) : null}
+                          </>
                         )}
                       </div>
                     ) : null}
@@ -448,6 +414,15 @@ export function SidebarProjectsSection({
           )}
         </div>
       ) : null}
+
+      <CreateProjectDialog
+        open={createProjectDialogOpen}
+        onOpenChange={setCreateProjectDialogOpen}
+        standaloneSessions={standaloneSessions}
+        onCreateProject={async (name, assignSessionIds) => {
+          await onCreateFolder(name, assignSessionIds);
+        }}
+      />
     </div>
   );
 }

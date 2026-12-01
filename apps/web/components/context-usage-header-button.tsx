@@ -20,6 +20,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { useCompactionThreshold } from "@/hooks/use-compaction-threshold";
 import type { ModelOption } from "@/lib/model-options";
 import { cn } from "@/lib/utils";
 
@@ -47,6 +48,7 @@ export function ContextUsageHeaderButton({
   isCompacting = false,
   isBusy = false,
 }: ContextUsageHeaderButtonProps) {
+  const userCompactionThreshold = useCompactionThreshold();
   const view = useMemo(
     () =>
       deriveContextWindowBreakdown(
@@ -54,8 +56,9 @@ export function ContextUsageHeaderButton({
         modelId,
         modelOptions,
         contextLimit,
+        userCompactionThreshold,
       ),
-    [messages, modelId, modelOptions, contextLimit],
+    [messages, modelId, modelOptions, contextLimit, userCompactionThreshold],
   );
 
   if (view.total === 0 || view.max <= 0) {
@@ -132,26 +135,21 @@ export function ContextUsageHeaderButton({
           </div>
 
           <div className="mt-2 space-y-1">
-            {view.segments.map((s) => (
-              <div
-                key={s.name}
-                className="flex items-center justify-between gap-2 text-[11.5px]"
-              >
-                <span className="text-muted-foreground">{s.name}</span>
-                <span className="font-mono tabular-nums text-foreground">
-                  {formatTokens(s.tokens)}{" "}
-                  <span className="text-muted-foreground">
-                    ({formatShare(s.tokens, view.max)})
-                  </span>
-                </span>
-              </div>
-            ))}
             <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
               <span>Free space</span>
               <span className="font-mono tabular-nums">
                 {formatTokens(view.free)} ({formatShare(view.free, view.max)})
               </span>
             </div>
+            {view.buffer > 0 && (
+              <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
+                <span>Autocompact buffer</span>
+                <span className="font-mono tabular-nums">
+                  {formatTokens(view.buffer)} (
+                  {formatShare(view.buffer, view.max)})
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="mt-2.5 grid grid-cols-2 gap-1.5 border-t border-border/60 pt-2 text-[11px]">
@@ -173,7 +171,10 @@ export function ContextUsageHeaderButton({
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">Output</span>
               <span className="font-mono tabular-nums text-foreground">
-                {formatTokens(view.sessionTotals.outputTokens)}
+                {formatTokens(
+                  view.sessionTotals.outputTokens +
+                    view.sessionTotals.reasoningTokens,
+                )}
               </span>
             </div>
             <div className="flex items-center justify-between">

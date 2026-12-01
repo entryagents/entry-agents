@@ -13,6 +13,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { formatUsd, formatUsdCents } from "@/lib/format-usd";
+import { EntryLoadingScreen } from "@/components/entry-loading-screen";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -86,7 +87,7 @@ const SESSION_STATUS_BADGE_CLASS: Record<
   AdminUserSessionRow["status"],
   string
 > = {
-  running: "border-blue-500/30 bg-blue-500/10 text-blue-400",
+  running: "border-border bg-muted text-foreground/70",
   completed: "border-emerald-500/30 bg-emerald-500/10 text-emerald-500",
   failed: "border-destructive/30 bg-destructive/10 text-destructive",
   archived: "border-muted-foreground/30 bg-muted text-muted-foreground",
@@ -164,6 +165,7 @@ function PlanManagementCard({
   const [selectedPlan, setSelectedPlan] = useState<PlanId>(
     (profile.plan as PlanId) ?? "free",
   );
+  const [durationDaysInput, setDurationDaysInput] = useState("30");
   const [grantCredit, setGrantCredit] = useState(true);
   const [decreaseBalance, setDecreaseBalance] = useState(false);
   const [decreaseAmountInput, setDecreaseAmountInput] = useState("");
@@ -183,6 +185,14 @@ function PlanManagementCard({
   const isDowngradeInPrice =
     targetPlanDef.priceUsdCents < currentPlanDef.priceUsdCents;
   const isChanged = selectedPlan !== profile.plan;
+  const isPaidSelection = selectedPlan !== "free";
+
+  const parsedDurationDays = Number.parseInt(durationDaysInput, 10);
+  const isDurationValid =
+    !isPaidSelection ||
+    (Number.isFinite(parsedDurationDays) &&
+      parsedDurationDays >= 1 &&
+      parsedDurationDays <= 31);
 
   const parsedDecreaseAmountCents = Math.round(
     (Number.parseFloat(decreaseAmountInput) || 0) * 100,
@@ -211,11 +221,18 @@ function PlanManagementCard({
         return;
       }
 
+      if (!isDurationValid) {
+        setSaveError("Enter an expiration between 1 and 31 days.");
+        setSaving(false);
+        return;
+      }
+
       const result = await setAdminUserPlan(
         userId,
         selectedPlan,
         grantCents,
         debitCents,
+        isPaidSelection ? parsedDurationDays : null,
       );
       onChanged(result);
       setDecreaseBalance(false);
@@ -234,14 +251,14 @@ function PlanManagementCard({
       <CardHeader>
         <CardTitle>Plan &amp; credit</CardTitle>
         <CardDescription>
-          Override this user&apos;s subscription tier. Takes effect immediately,
-          no redeploy.
+          Override this user&apos;s subscription tier and expiration window.
+          Takes effect immediately, no redeploy.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="flex flex-wrap items-center gap-3 text-sm">
           <span className="text-muted-foreground">Current balance</span>
-          <span className="font-medium">
+          <span className="font-medium font-mono tabular-nums">
             {formatUsdCents(profile.creditBalanceCents)}
           </span>
         </div>
@@ -269,9 +286,32 @@ function PlanManagementCard({
             </Select>
           </div>
 
+          {isPaidSelection && (
+            <div className="w-32">
+              <p className="mb-1.5 text-xs text-muted-foreground">
+                Expires in (1–31d)
+              </p>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={31}
+                step={1}
+                value={durationDaysInput}
+                onChange={(e) => setDurationDaysInput(e.target.value)}
+                className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-sm font-mono tabular-nums"
+              />
+            </div>
+          )}
+
           <Button
             onClick={handleSave}
-            disabled={!isChanged || saving || !isDecreaseAmountValid}
+            disabled={
+              (!isChanged && !isPaidSelection) ||
+              saving ||
+              !isDecreaseAmountValid ||
+              !isDurationValid
+            }
           >
             {saving ? (
               <Loader2 className="mr-1.5 size-3.5 animate-spin" />
@@ -526,12 +566,7 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
         </div>
       )}
 
-      {!error && !data && (
-        <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
-          <Loader2 className="h-4 w-4 animate-spin" />
-          Loading user…
-        </div>
-      )}
+      {!error && !data && <EntryLoadingScreen fullScreen={false} />}
 
       {!error && data && !data.profile && (
         <p className="py-8 text-sm text-muted-foreground">
@@ -592,7 +627,7 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
                   </p>
                 </div>
                 <div>
-                  <p className="text-muted-foreground">Sessions</p>
+                  <p className="text-muted-foreground">Chats</p>
                   <p className="font-medium">{data.profile.sessionCount}</p>
                 </div>
                 <div>
@@ -707,19 +742,19 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
 
             <Card>
               <CardHeader>
-                <CardTitle>Recent sessions</CardTitle>
-                <CardDescription>Last 10 sessions.</CardDescription>
+                <CardTitle>Recent chats</CardTitle>
+                <CardDescription>Last 10 chats</CardDescription>
               </CardHeader>
               <CardContent>
                 {data.sessions.length === 0 ? (
                   <p className="py-4 text-sm text-muted-foreground">
-                    No sessions yet.
+                    No chats yet.
                   </p>
                 ) : (
                   <Table>
                     <TableHeader>
                       <TableRow>
-                        <TableHead>Session</TableHead>
+                        <TableHead>Chat</TableHead>
                         <TableHead>Status</TableHead>
                         <TableHead className="text-right">Updated</TableHead>
                       </TableRow>
@@ -729,7 +764,7 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
                         <TableRow key={session.id}>
                           <TableCell>
                             <Link
-                              href={`/sessions/${session.id}`}
+                              href={`/chats/${session.id}`}
                               className="flex items-center gap-1 font-medium hover:underline"
                             >
                               <span className="max-w-[180px] truncate">

@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Inter, JetBrains_Mono } from "next/font/google";
+import { Geist, Inter, JetBrains_Mono } from "next/font/google";
 import { Analytics } from "@vercel/analytics/next";
 import { Providers } from "./providers";
 import { SITE_URL } from "@/lib/site";
@@ -11,6 +11,11 @@ import "./globals.css";
 
 const inter = Inter({
   variable: "--font-inter-sans",
+  subsets: ["latin"],
+});
+
+const geistDisplay = Geist({
+  variable: "--font-display-sans",
   subsets: ["latin"],
 });
 
@@ -88,18 +93,18 @@ export const metadata: Metadata = {
   icons: {
     icon: [
       {
-        url: "/logo-light.png?v=2",
+        url: "/logo-light.png?v=3",
         media: "(prefers-color-scheme: light)",
         type: "image/png",
       },
       {
-        url: "/logo-dark.png?v=2",
+        url: "/logo-dark.png?v=3",
         media: "(prefers-color-scheme: dark)",
         type: "image/png",
       },
     ],
-    shortcut: "/logo-light.png?v=2",
-    apple: "/logo-dark.png?v=2",
+    shortcut: "/logo-light.png?v=3",
+    apple: "/logo-dark.png?v=3",
   },
   openGraph: {
     type: "website",
@@ -170,7 +175,7 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <body
-        className={`${inter.variable} ${jetbrainsMono.variable} font-sans overflow-x-hidden antialiased`}
+        className={`${inter.variable} ${geistDisplay.variable} ${jetbrainsMono.variable} font-sans overflow-x-hidden antialiased`}
       >
         <script
           type="application/ld+json"

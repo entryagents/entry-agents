@@ -87,18 +87,18 @@ const baseSidebarItems: readonly SidebarNavItem[] = [
     icon: User,
   },
   {
+    id: "billing",
+    label: "Billing",
+    href: "/settings/billing",
+    matchPrefixes: ["/settings/billing"],
+    icon: CreditCard,
+  },
+  {
     id: "usage",
-    label: "Usage & balance",
+    label: "Usage",
     href: "/settings/usage",
     matchPrefixes: ["/settings/usage"],
     icon: Activity,
-  },
-  {
-    id: "pricing",
-    label: "Pricing & plans",
-    href: "/pricing",
-    matchPrefixes: ["/pricing"],
-    icon: CreditCard,
   },
   {
     id: "preferences",
@@ -200,7 +200,7 @@ function SettingsLayout({
       "/settings/mcp-servers",
       "/settings/secrets",
       "/settings/skills",
-      "/sessions",
+      "/chats",
     ],
     [sidebarItems],
   );
@@ -210,10 +210,6 @@ function SettingsLayout({
   });
 
   const isAdminRoute = pathname.startsWith("/settings/admin");
-  const activeItem = sidebarItems.find((item) =>
-    matchesPrefix(pathname, item.matchPrefixes),
-  );
-  const mobileTitle = resolvePageTitle(pathname, activeItem);
 
   const navItems = (
     <ul className="space-y-0.5">
@@ -247,7 +243,7 @@ function SettingsLayout({
         <div className="flex h-full w-full flex-col overflow-y-auto">
           <div className="flex items-center gap-4 px-5 py-4">
             <Link
-              href="/sessions"
+              href="/chats"
               prefetch={true}
               className="flex h-8 items-center gap-2 rounded-lg px-2 text-sm text-muted-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted/60 hover:text-foreground"
             >
@@ -281,7 +277,7 @@ function SettingsLayout({
           </SheetHeader>
           <div className="flex items-center gap-4 px-5 py-4">
             <Link
-              href="/sessions"
+              href="/chats"
               prefetch={true}
               onClick={() => setMobileSidebarOpen(false)}
               className="flex h-8 items-center gap-2 rounded-lg px-2 text-sm text-muted-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted/60 hover:text-foreground"
@@ -319,16 +315,7 @@ function SettingsLayout({
           >
             <Menu className="size-4" strokeWidth={1.5} />
           </button>
-          <span className="flex-1 truncate text-sm font-medium">
-            {mobileTitle}
-          </span>
-          <Link
-            href="/sessions"
-            prefetch={true}
-            className="text-xs text-muted-foreground transition-colors hover:text-foreground"
-          >
-            Sessions
-          </Link>
+          <span className="flex-1 truncate text-sm font-medium">Settings</span>
         </div>
         <div
           className={cn(

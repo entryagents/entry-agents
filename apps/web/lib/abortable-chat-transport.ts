@@ -212,8 +212,11 @@ export class AbortableChatTransport<
     sendController: AbortController;
     readController: AbortController;
     lastChunkAt: number;
+    lastUiChunkAt: number;
+    activeWorkflowRunId: string | null;
     activeSendMessagesCount: number;
     activeReconnectCount: number;
+    streamGeneration: number;
   };
 
   constructor(options: AbortableWorkflowChatTransportOptions<UI_MESSAGE>) {
@@ -221,8 +224,11 @@ export class AbortableChatTransport<
       sendController: new AbortController(),
       readController: new AbortController(),
       lastChunkAt: 0,
+      lastUiChunkAt: 0,
+      activeWorkflowRunId: null as string | null,
       activeSendMessagesCount: 0,
       activeReconnectCount: 0,
+      streamGeneration: 0,
     };
     const outerFetch: FetchFunction = options?.fetch ?? globalThis.fetch;
 
@@ -246,6 +252,10 @@ export class AbortableChatTransport<
           statusText: response.statusText,
           headers: response.headers,
         });
+      }
+      const responseRunId = response.headers.get("x-workflow-run-id");
+      if (responseRunId && responseRunId !== "completed") {
+        state.activeWorkflowRunId = responseRunId;
       }
       state.lastChunkAt = Date.now();
       const sourceReader = response.body.getReader();
@@ -516,6 +526,9 @@ export class AbortableChatTransport<
             if (isMidTurnContext) {
               headers.set("x-entry-mid-turn", "1");
             }
+            if (startIndex > 0 && state.activeWorkflowRunId) {
+              headers.set("x-entry-expected-run-id", state.activeWorkflowRunId);
+            }
             const response = await outerFetch(input, {
               ...init,
               headers,
@@ -632,6 +645,14 @@ export class AbortableChatTransport<
     return this._state.lastChunkAt;
   }
 
+  getLastUiChunkReceivedAt(): number {
+    return this._state.lastUiChunkAt;
+  }
+
+  getActiveWorkflowRunId(): string | null {
+    return this._state.activeWorkflowRunId;
+  }
+
   hasActiveSendMessages(): boolean {
     return this._state.activeSendMessagesCount > 0;
   }
@@ -640,6 +661,17 @@ export class AbortableChatTransport<
     options: Parameters<WorkflowChatTransport<UI_MESSAGE>["sendMessages"]>[0],
   ) {
     const state = this._state;
+    const myGeneration = ++state.streamGeneration;
+    // New turn supersedes any previous workflow run ID and chunk timestamps so
+    // an idle timestamp from a prior turn can never trigger a false dead-socket
+    // reconnect while the new POST /api/chat handshake is in flight.
+    state.activeWorkflowRunId = null;
+    state.lastChunkAt = 0;
+    state.lastUiChunkAt = 0;
+    // Supersede any prior SSE reader so two streams can never ping-pong messages.
+    state.readController.abort();
+    state.readController = new AbortController();
+
     state.activeSendMessagesCount += 1;
     let decremented = false;
     const decrementOnce = () => {
@@ -656,17 +688,35 @@ export class AbortableChatTransport<
       const reader = stream.getReader();
       return new ReadableStream({
         async pull(controller) {
+          if (myGeneration !== state.streamGeneration) {
+            decrementOnce();
+            await reader.cancel().catch(() => {});
+            controller.error(createAbortError());
+            return;
+          }
           try {
             const next = await reader.read();
+            if (myGeneration !== state.streamGeneration) {
+              decrementOnce();
+              await reader.cancel().catch(() => {});
+              controller.error(createAbortError());
+              return;
+            }
             if (next.done) {
               decrementOnce();
               controller.close();
             } else {
-              state.lastChunkAt = Date.now();
+              const now = Date.now();
+              state.lastChunkAt = now;
+              state.lastUiChunkAt = now;
               controller.enqueue(next.value);
             }
           } catch (err) {
             decrementOnce();
+            if (myGeneration !== state.streamGeneration) {
+              controller.error(createAbortError());
+              return;
+            }
             if (
               err instanceof Error &&
               err.message.startsWith("Failed to fetch chat: 204")
@@ -694,6 +744,12 @@ export class AbortableChatTransport<
     >[0],
   ) {
     const state = this._state;
+    const myGeneration = ++state.streamGeneration;
+    state.lastChunkAt = 0;
+    // Supersede any prior SSE reader so two streams can never ping-pong messages.
+    state.readController.abort();
+    state.readController = new AbortController();
+
     state.activeReconnectCount += 1;
     let decremented = false;
     const decrementOnce = () => {
@@ -713,8 +769,30 @@ export class AbortableChatTransport<
 
       return new ReadableStream({
         async pull(controller) {
+          if (myGeneration !== state.streamGeneration) {
+            decrementOnce();
+            await reader.cancel().catch(() => {});
+            try {
+              reader.releaseLock();
+            } catch {
+              // Lock already released
+            }
+            controller.error(createAbortError());
+            return;
+          }
           try {
             const next = await reader.read();
+            if (myGeneration !== state.streamGeneration) {
+              decrementOnce();
+              await reader.cancel().catch(() => {});
+              try {
+                reader.releaseLock();
+              } catch {
+                // Lock already released
+              }
+              controller.error(createAbortError());
+              return;
+            }
             if (next.done) {
               decrementOnce();
               try {
@@ -724,7 +802,9 @@ export class AbortableChatTransport<
               }
               controller.close();
             } else {
-              state.lastChunkAt = Date.now();
+              const now = Date.now();
+              state.lastChunkAt = now;
+              state.lastUiChunkAt = now;
               controller.enqueue(next.value);
             }
           } catch (err) {
@@ -733,6 +813,10 @@ export class AbortableChatTransport<
               reader.releaseLock();
             } catch {
               // Lock already released
+            }
+            if (myGeneration !== state.streamGeneration) {
+              controller.error(createAbortError());
+              return;
             }
             if (
               err instanceof Error &&

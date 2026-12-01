@@ -6,6 +6,8 @@ import {
   isChatStoppedByUser,
   markChatStoppedByUser,
 } from "@/lib/chat/stop-latch";
+import { reportChatDiagnostic } from "@/lib/chat/report-chat-diagnostic";
+import { StreamDivergenceTracker } from "@/lib/chat/stream-divergence-tracker";
 import {
   SUBMITTED_PROBE_GRACE_MS,
   getStreamRecoveryDecision,
@@ -21,7 +23,6 @@ import {
  * anything. Only controls polling -- never whether we reconnect.
  */
 const RECOVERY_POLL_INTERVAL_MS = 2_500;
-const HUNG_STREAM_THRESHOLD_MS = 120_000;
 
 type RetryChatStream = (opts?: {
   auto?: boolean;
@@ -37,7 +38,10 @@ type UseStreamRecoveryParams = {
   hasPendingTurn?: boolean;
   retryChatStream: RetryChatStream;
   getLastChunkReceivedAt?: () => number;
+  getLastUiChunkReceivedAt?: () => number;
+  getActiveWorkflowRunId?: () => string | null;
   hasActiveSendMessages?: () => boolean;
+  isStreamOperationActive?: () => boolean;
   onReconcileSnapshot?: () => Promise<void> | void;
 };
 
@@ -50,12 +54,28 @@ export function useStreamRecovery({
   hasPendingTurn = false,
   retryChatStream,
   getLastChunkReceivedAt,
+  getLastUiChunkReceivedAt,
+  getActiveWorkflowRunId,
   hasActiveSendMessages,
+  isStreamOperationActive,
   onReconcileSnapshot,
 }: UseStreamRecoveryParams): void {
   const inFlightStartedAtRef = useRef<number | null>(null);
+  const divergenceTrackerRef = useRef(new StreamDivergenceTracker());
   const retryChatStreamRef = useRef(retryChatStream);
   retryChatStreamRef.current = retryChatStream;
+  const liveStateRef = useRef({
+    status,
+    isChatInFlight,
+    hasAssistantRenderableContent,
+    hasPendingTurn,
+  });
+  liveStateRef.current = {
+    status,
+    isChatInFlight,
+    hasAssistantRenderableContent,
+    hasPendingTurn,
+  };
   const lastStreamRecoveryAtRef = useRef(0);
   const streamRecoveryProbeInFlightRef = useRef(false);
   const hasAutoRetriedCurrentErrorRef = useRef(false);
@@ -89,12 +109,13 @@ export function useStreamRecovery({
       return;
     }
 
+    const initialLive = liveStateRef.current;
     const now = Date.now();
     const recoveryDecision = getStreamRecoveryDecision({
       now,
       lastRecoveryAt: lastStreamRecoveryAtRef.current,
-      status,
-      hasAssistantRenderableContent,
+      status: initialLive.status,
+      hasAssistantRenderableContent: initialLive.hasAssistantRenderableContent,
       inFlightStartedAt: inFlightStartedAtRef.current,
       isProbeInFlight: streamRecoveryProbeInFlightRef.current,
       isVisibilityRecovery: Boolean(opts?.isVisibilityRecovery || opts?.isPoll),
@@ -137,6 +158,12 @@ export function useStreamRecovery({
           return;
         }
 
+        // Read LIVE client state AFTER the async network round-trip so a mount
+        // or send transition that happened while this probe was in flight is
+        // never misread through a stale closure.
+        const live = liveStateRef.current;
+        const operationActive = isStreamOperationActive?.() ?? false;
+
         const serverChat = payload.chats.find((chat) => chat.id === chatId);
         const serverStamp = serverChat
           ? `${serverChat.isStreaming}:${serverChat.status ?? ""}:${serverChat.updatedAt ?? ""}:${serverChat.lastAssistantMessageAt ?? ""}`
@@ -152,6 +179,7 @@ export function useStreamRecovery({
         };
 
         if (serverChat?.status === "cancelled") {
+          divergenceTrackerRef.current.reset();
           markChatStoppedByUser(chatId);
           if (previous?.stamp !== serverStamp) {
             await onReconcileSnapshot?.();
@@ -160,27 +188,26 @@ export function useStreamRecovery({
         }
 
         if (!serverChat?.isStreaming) {
-          // Only protect the initial POST /api/chat handshake while status is
-          // "submitted" (before activeStreamId is claimed in DB). Never block
-          // reconciliation once status is "streaming", because hasActiveSendMessages()
-          // stays true for the entire SSE stream lifetime and would otherwise
-          // keep a backgrounded tab stuck on stale buffered chunks forever.
-          if (
-            status === "submitted" &&
-            (hasActiveSendMessages?.() ||
-              (inFlightStartedAtRef.current !== null &&
-                Date.now() - inFlightStartedAtRef.current <
-                  SUBMITTED_PROBE_GRACE_MS))
-          ) {
+          divergenceTrackerRef.current.reset();
+          // Protect the initial POST /api/chat handshake while status is
+          // "submitted" (before activeStreamId is claimed in DB), bounded to
+          // SUBMITTED_PROBE_GRACE_MS so a hung POST can never disable recovery
+          // forever. Never block once status is "streaming".
+          const withinSubmittedGrace =
+            inFlightStartedAtRef.current !== null
+              ? Date.now() - inFlightStartedAtRef.current <
+                SUBMITTED_PROBE_GRACE_MS
+              : Boolean(hasActiveSendMessages?.());
+          if (live.status === "submitted" && withinSubmittedGrace) {
             return;
           }
           // If the client thinks the chat is in flight, or the server completed/updated
           // a turn while this tab was backgrounded/offline/idle (including before mount),
           // reconcile immediately so the user never has to reload the page to see latest results.
-          if (isChatInFlight && !isChatStoppedByUser(chatId)) {
+          if (live.isChatInFlight && !isChatStoppedByUser(chatId)) {
             retryChatStream({ auto: true, strategy: "soft" });
           } else if (
-            status === "error" &&
+            live.status === "error" &&
             serverChat &&
             serverChat.status !== "failed" &&
             serverChat.status !== "cancelled"
@@ -188,16 +215,18 @@ export function useStreamRecovery({
             await onReconcileSnapshot?.();
           } else if (
             (previous !== null && previous.stamp !== serverStamp) ||
-            (previous === null && hasPendingTurn)
+            (previous === null && live.hasPendingTurn)
           ) {
             await onReconcileSnapshot?.();
           }
           return;
         }
 
-        // Attach when this device is not yet streaming or errored out.
+        // Attach when this device is not yet streaming or errored out, and no
+        // single-flight mount resume / send operation is already connecting.
         if (
-          (!isChatInFlight || status === "error") &&
+          ((!live.isChatInFlight && !operationActive) ||
+            live.status === "error") &&
           !isChatStoppedByUser(chatId)
         ) {
           hasAutoRetriedCurrentErrorRef.current = false;
@@ -205,18 +234,64 @@ export function useStreamRecovery({
           return;
         }
 
-        // Watchdog: if the server reports an active stream and this client believes
-        // it is in flight, but the open SSE socket has delivered zero bytes for
-        // too long (half-open mobile/proxy socket), tear down the hung fetch & reconnect.
-        // When the user just returned to the tab (visibility/focus/online), use a
-        // short 5s threshold so a socket killed while backgrounded recovers immediately.
-        // Foreground periodic polls use HUNG_STREAM_THRESHOLD_MS so normal tool calls
-        // or model thinking pauses (>5s) do not trigger false reconnects.
-        const staleThresholdMs = opts?.isVisibilityRecovery
-          ? 5_000
-          : HUNG_STREAM_THRESHOLD_MS;
-        const lastChunkAt = getLastChunkReceivedAt?.() ?? 0;
-        if (lastChunkAt > 0 && Date.now() - lastChunkAt > staleThresholdMs) {
+        // Protect the initial POST /api/chat handshake while status is still
+        // "submitted" (before HTTP 200 SSE headers arrive), so we never abort a
+        // freshly submitted request before it receives `x-workflow-run-id`.
+        const nowAfterProbe = Date.now();
+        const withinSubmittedGraceForLive =
+          inFlightStartedAtRef.current !== null
+            ? nowAfterProbe - inFlightStartedAtRef.current <
+              SUBMITTED_PROBE_GRACE_MS
+            : Boolean(hasActiveSendMessages?.());
+        if (live.status === "submitted" && withinSubmittedGraceForLive) {
+          return;
+        }
+
+        // Detect ALL three silent live-stream stalls cleanly without false positives:
+        // 1. Run handoff mismatch (`serverChat.activeStreamId !== clientActiveWorkflowRunId`)
+        // 2. Server-ahead-of-stream: Postgres `updatedAt` keeps advancing with new
+        //    reasoning/tool checkpoints while parsed UI chunks (`lastUiChunkAt`)
+        //    stay frozen (even if 10s `: keepalive\n\n` bytes keep arriving!).
+        // 3. Dead TCP socket: even 10s SSE keepalives stop arriving (>25s foreground,
+        //    >5s after tab visibility return).
+        const clientActiveWorkflowRunId = getActiveWorkflowRunId?.() ?? null;
+        const clientLastUiChunkAt = getLastUiChunkReceivedAt?.() ?? 0;
+        const clientLastTransportByteAt = getLastChunkReceivedAt?.() ?? 0;
+        const divergence = divergenceTrackerRef.current.evaluate({
+          now: nowAfterProbe,
+          serverUpdatedAt: serverChat.updatedAt,
+          serverActiveStreamId: serverChat.activeStreamId,
+          clientActiveWorkflowRunId,
+          clientLastUiChunkAt,
+          clientLastTransportByteAt,
+          inFlightStartedAt: inFlightStartedAtRef.current,
+          isVisibilityRecovery: Boolean(opts?.isVisibilityRecovery),
+        });
+
+        if (divergence.kind === "reconnect") {
+          inFlightStartedAtRef.current = nowAfterProbe;
+          reportChatDiagnostic({
+            sessionId,
+            chatId,
+            eventType: "stream-divergence",
+            workflowRunId:
+              serverChat.activeStreamId ?? clientActiveWorkflowRunId,
+            details: {
+              reason: divergence.reason,
+              serverUpdatedAt: serverChat.updatedAt,
+              clientRunId: clientActiveWorkflowRunId,
+              serverRunId: serverChat.activeStreamId ?? null,
+              lastChunkAgeMs:
+                clientLastTransportByteAt > 0
+                  ? Math.max(0, nowAfterProbe - clientLastTransportByteAt)
+                  : null,
+              lastUiChunkAgeMs:
+                clientLastUiChunkAt > 0
+                  ? Math.max(0, nowAfterProbe - clientLastUiChunkAt)
+                  : null,
+              isVisibilityRecovery: Boolean(opts?.isVisibilityRecovery),
+            },
+          });
           retryChatStream({ auto: true, strategy: "reconnect" });
         }
       } catch {
@@ -250,6 +325,7 @@ export function useStreamRecovery({
     }
 
     inFlightStartedAtRef.current = null;
+    divergenceTrackerRef.current.reset();
   }, [isChatInFlight, chatId]);
 
   // Recover from transient connection drops when the tab regains visibility
@@ -264,7 +340,7 @@ export function useStreamRecovery({
     const triggerLongBackgroundRecovery = () => {
       lastStreamRecoveryAtRef.current = 0;
       hasAutoRetriedCurrentErrorRef.current = false;
-      if (isChatInFlight && !isChatStoppedByUser(chatId)) {
+      if (liveStateRef.current.isChatInFlight && !isChatStoppedByUser(chatId)) {
         retryChatStreamRef.current({ auto: true, strategy: "reconnect" });
       } else {
         maybeRecoverStreamOnVisibility();
@@ -329,12 +405,7 @@ export function useStreamRecovery({
       window.removeEventListener("online", onOnline);
       window.clearInterval(recoveryPoll);
     };
-  }, [
-    chatId,
-    isChatInFlight,
-    maybeRecoverStreamOnPoll,
-    maybeRecoverStreamOnVisibility,
-  ]);
+  }, [chatId, maybeRecoverStreamOnPoll, maybeRecoverStreamOnVisibility]);
 
   useEffect(() => {
     const isDocumentVisible =

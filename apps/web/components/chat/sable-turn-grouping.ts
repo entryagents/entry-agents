@@ -413,6 +413,50 @@ function isAlwaysVisibleShowTool(part: WebAgentUIToolPart): boolean {
       typeof inp?.path === "string",
     );
   }
+  const rawInput =
+    typeof part.input === "object" && part.input !== null
+      ? (part.input as Record<string, unknown>)
+      : null;
+  const rawOutput =
+    part.state === "output-available" &&
+    typeof part.output === "object" &&
+    part.output !== null
+      ? (part.output as Record<string, unknown>)
+      : null;
+  const effectiveToolName =
+    toolName === "tool_call" && typeof rawInput?.tool === "string"
+      ? rawInput.tool
+      : toolName;
+  const effectiveOutput =
+    toolName === "tool_call" &&
+    rawOutput &&
+    typeof rawOutput.result === "object" &&
+    rawOutput.result !== null &&
+    !Array.isArray(rawOutput.result)
+      ? (rawOutput.result as Record<string, unknown>)
+      : rawOutput;
+
+  if (effectiveToolName === "COMPOSIO_MANAGE_CONNECTIONS") {
+    return true;
+  }
+  if (
+    effectiveToolName === "COMPOSIO_MULTI_EXECUTE_TOOL" ||
+    effectiveToolName === "COMPOSIO_MULTI_EXECUTE"
+  ) {
+    const results = Array.isArray(effectiveOutput?.results)
+      ? (effectiveOutput.results as Array<Record<string, unknown>>)
+      : [];
+    return results.some((item) => {
+      const code = typeof item?.code === "string" ? item.code : "";
+      return (
+        item?.success === false &&
+        (code === "CONNECTION_REQUIRED" ||
+          code === "CONNECTION_EXPIRED" ||
+          code === "CONNECTION_FAILED" ||
+          code === "CONNECTION_INACTIVE")
+      );
+    });
+  }
   return false;
 }
 
@@ -794,16 +838,35 @@ export function buildAssistantTurnFlow(
             typeof input.oldString === "string" ? input.oldString : "";
           const newStr =
             typeof input.newString === "string" ? input.newString : "";
-          const oldLines = countLines(oldStr);
-          const newLines = countLines(newStr);
-          if (newLines >= oldLines) {
-            const delta = Math.max(1, newLines - oldLines);
-            add += delta;
-            fileStats.added += delta;
-          } else {
-            const delta = oldLines - newLines;
-            del += delta;
-            fileStats.removed += delta;
+          const oldLinesArr = oldStr.length > 0 ? oldStr.split("\n") : [];
+          const newLinesArr = newStr.length > 0 ? newStr.split("\n") : [];
+          let prefix = 0;
+          const minLen = Math.min(oldLinesArr.length, newLinesArr.length);
+          while (
+            prefix < minLen &&
+            oldLinesArr[prefix] === newLinesArr[prefix]
+          ) {
+            prefix += 1;
+          }
+          let oldEnd = oldLinesArr.length;
+          let newEnd = newLinesArr.length;
+          while (
+            oldEnd > prefix &&
+            newEnd > prefix &&
+            oldLinesArr[oldEnd - 1] === newLinesArr[newEnd - 1]
+          ) {
+            oldEnd -= 1;
+            newEnd -= 1;
+          }
+          const removedLines = Math.max(0, oldEnd - prefix);
+          const addedLines = Math.max(0, newEnd - prefix);
+          if (addedLines > 0) {
+            add += addedLines;
+            fileStats.added += addedLines;
+          }
+          if (removedLines > 0) {
+            del += removedLines;
+            fileStats.removed += removedLines;
           }
         }
         changedFileMap.set(input.filePath, fileStats);

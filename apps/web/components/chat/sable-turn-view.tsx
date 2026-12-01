@@ -636,30 +636,27 @@ export const SableTurnView = memo(function SableTurnView({
 
   // Stop notices (billing safeguard, spend cap, timeout, turnError)
   const stopNotice = message.metadata?.windowExhausted
-    ? "Your Entry plan's usage window reached its limit mid-response, so generation stopped here. Send a follow-up message when your window refills."
+    ? "You've hit your usage limit"
     : message.metadata?.creditExhausted
-      ? "Ran out of credit mid-response, so generation stopped here. Top up or upgrade your plan to continue."
+      ? "You're out of credit"
       : message.metadata?.turnSpendCapped
-        ? "This turn crossed its $5 spend cap"
+        ? "Turn spend cap reached"
         : message.metadata?.turnTimedOut
-          ? "This task reached the maximum turn duration"
+          ? "Turn duration limit reached"
           : !isStreaming && message.metadata?.turnError
             ? message.metadata.turnError
             : null;
-
-  const dotIdx = stopNotice ? stopNotice.indexOf(". ") : -1;
-  const stopNoticeTitle = stopNotice
-    ? dotIdx !== -1
-      ? `${stopNotice.slice(0, dotIdx)}.`
-      : stopNotice
-    : null;
-  const stopNoticeBody =
-    stopNotice && dotIdx !== -1 ? stopNotice.slice(dotIdx + 2) : null;
 
   const flow = turnFlow.flow;
   const shown = isStreaming || open;
   const pieces: ReactNode[] = [];
   let ord = 0;
+
+  const reportedStepCount = message.metadata?.stepBreakdown?.length;
+  const displayTotalSteps =
+    typeof reportedStepCount === "number" && reportedStepCount > 0
+      ? reportedStepCount
+      : turnFlow.totalSteps;
 
   for (let i = 0; i < flow.length; i++) {
     const chunk = flow[i];
@@ -679,7 +676,7 @@ export const SableTurnView = memo(function SableTurnView({
               runSpanMs={null}
               liveStartedAtMs={null}
               thoughtOnly={turnFlow.thoughtOnly}
-              totalSteps={turnFlow.totalSteps}
+              totalSteps={displayTotalSteps}
               durationMs={effectiveDurationMs}
               changes={turnFlow.changes}
               open={open}
@@ -743,7 +740,7 @@ export const SableTurnView = memo(function SableTurnView({
         liveStartedAtMs={isLiveRun ? liveStartMs : null}
         activeApprovalId={activeApprovalId}
         thoughtOnly={turnFlow.thoughtOnly}
-        totalSteps={turnFlow.totalSteps}
+        totalSteps={displayTotalSteps}
         durationMs={effectiveDurationMs}
         changes={turnFlow.changes}
         onToggleTurn={toggleTurn}
@@ -775,7 +772,7 @@ export const SableTurnView = memo(function SableTurnView({
         liveStartedAtMs={effectiveTurnStartMs}
         activeApprovalId={activeApprovalId}
         thoughtOnly={turnFlow.thoughtOnly}
-        totalSteps={turnFlow.totalSteps}
+        totalSteps={displayTotalSteps}
         durationMs={effectiveDurationMs}
         changes={turnFlow.changes}
         onToggleTurn={toggleTurn}
@@ -788,34 +785,12 @@ export const SableTurnView = memo(function SableTurnView({
     <section className="sable-tg" data-state={isStreaming ? "running" : "done"}>
       {pieces}
 
+      {footer}
+
       {stopNotice && (
-        <div
-          role="status"
-          className="mt-2 flex w-fit max-w-full items-start gap-2.5 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-sm text-foreground"
-        >
-          <svg
-            className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <circle cx="12" cy="12" r="10" />
-            <path d="M12 8v4" />
-            <path d="M12 16h.01" />
-          </svg>
-          <div className="min-w-0">
-            <p className="font-medium text-foreground">{stopNoticeTitle}</p>
-            {stopNoticeBody && (
-              <p className="mt-0.5 text-[13px] text-muted-foreground">
-                {stopNoticeBody}
-              </p>
-            )}
-          </div>
-        </div>
+        <p role="status" className="mt-2 text-sm text-muted-foreground">
+          {stopNotice}
+        </p>
       )}
 
       {turnFlow.changes.files > 0 && (
@@ -826,8 +801,6 @@ export const SableTurnView = memo(function SableTurnView({
           onOpenFile={onOpenFile}
         />
       )}
-
-      {footer}
     </section>
   );
 });

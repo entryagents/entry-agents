@@ -1,5 +1,6 @@
 "use client";
 
+import { CloudBackdrop } from "@/components/cloud-backdrop";
 import {
   useBillingMe,
   formatExpirationDate,
@@ -42,16 +43,17 @@ export function UsageClient() {
   return (
     <div className="landing relative isolate min-h-screen bg-(--l-bg) text-(--l-fg) selection:bg-(--l-fg)/20">
       <div className="relative z-10">
+        <CloudBackdrop />
         <LandingNav showSignIn />
 
-        <main className="mx-auto max-w-[1320px] px-6 pt-32 pb-24 md:pt-40">
+        <main className="mx-auto max-w-[1080px] px-6 pt-32 pb-24 md:pt-32 md:pb-16">
           {/* Header */}
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-6 border-b border-(--l-border) pb-8">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-6 border-b border-(--l-border) pb-8 md:pb-6">
             <div>
-              <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl md:text-5xl">
+              <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl md:text-3xl">
                 Usage &amp; balance
               </h1>
-              <p className="mt-3 text-base text-(--l-fg-2) sm:text-lg">
+              <p className="mt-3 text-base text-(--l-fg-2) sm:text-lg md:text-sm">
                 Monitor your live balance, rolling usage limits, and agent
                 compute telemetry.
               </p>
@@ -71,9 +73,9 @@ export function UsageClient() {
           </div>
 
           {/* Account & Telemetry Cards */}
-          <div className="mt-8 grid gap-6 md:grid-cols-2">
+          <div className="mt-8 grid gap-6 md:mt-6 md:grid-cols-2 md:gap-4">
             {/* Balance & Subscription Card */}
-            <div className="flex flex-col justify-between rounded-2xl border border-(--l-border) bg-(--l-fg)/[0.02] p-6 sm:p-8">
+            <div className="flex flex-col justify-between rounded-2xl border border-(--l-border) bg-(--l-fg)/[0.02] p-6 sm:p-8 md:p-5">
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-(--l-fg-3)">
@@ -92,7 +94,7 @@ export function UsageClient() {
                   <p className="text-xs text-(--l-fg-3)">
                     Available credit balance
                   </p>
-                  <p className="mt-1 font-mono text-4xl font-medium tracking-tight tabular-nums text-(--l-fg) sm:text-5xl">
+                  <p className="mt-1 font-mono text-4xl font-medium tracking-tight tabular-nums text-(--l-fg) sm:text-5xl md:text-3xl">
                     {isLoading
                       ? "..."
                       : formatUsdCents(billing?.creditBalanceCents ?? 0)}
@@ -127,7 +129,7 @@ export function UsageClient() {
             </div>
 
             {/* Windows Telemetry Card */}
-            <div className="flex flex-col justify-between rounded-2xl border border-(--l-border) bg-(--l-fg)/[0.02] p-6 sm:p-8">
+            <div className="flex flex-col justify-between rounded-2xl border border-(--l-border) bg-(--l-fg)/[0.02] p-6 sm:p-8 md:p-5">
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-(--l-fg-3)">
@@ -211,7 +213,7 @@ export function UsageClient() {
           </div>
 
           {/* Historical Token Analytics & Breakdown */}
-          <div className="mt-12 rounded-3xl border border-(--l-border) bg-(--l-fg)/[0.01] p-6 sm:p-8">
+          <div className="mt-12 md:mt-8 rounded-3xl border border-(--l-border) bg-(--l-fg)/[0.01] p-6 sm:p-8 md:p-5">
             <h2 className="text-xl font-semibold tracking-tight text-(--l-fg) mb-6">
               Activity &amp; Consumption History
             </h2>

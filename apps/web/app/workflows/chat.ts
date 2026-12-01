@@ -1,13 +1,8 @@
-import {
-  APICallError,
-  convertToModelMessages,
-  type FinishReason,
-  generateId as generateIdAi,
-  isToolUIPart,
-  type LanguageModelUsage,
-  type ModelMessage,
-  pruneMessages,
-  type UIMessageChunk,
+import type {
+  FinishReason,
+  LanguageModelUsage,
+  ModelMessage,
+  UIMessageChunk,
 } from "ai";
 import type { SandboxState } from "@entry-agents/sandbox";
 import {
@@ -19,16 +14,22 @@ import {
   TurnLoopGuard,
 } from "@/app/workflows/loop-guard";
 import type { PlanUsageWindows } from "@/lib/billing/plans";
-import {
+import type {
   createMcpToolSet,
-  type GithubApiResult,
-  type GithubRawCliResult,
-  type McpDiscoveredTool,
-  type OpenAgentCallOptions,
-  type SecretRedactor,
-  type VercelApiResult,
-  type VercelCliToolResult,
+  GithubApiResult,
+  GithubRawCliResult,
+  McpDiscoveredTool,
+  OpenAgentCallOptions,
+  SecretRedactor,
+  VercelApiResult,
+  VercelCliToolResult,
 } from "@entry-agents/agent";
+import {
+  generateWorkflowMessageId,
+  isApiCallErrorLike,
+  isToolUIPart,
+  pruneReasoningBeforeLastMessage,
+} from "@/lib/chat/ui-part-guards";
 import { FatalError, getWorkflowMetadata, getWritable, sleep } from "workflow";
 import {
   isRecoverableStepError,
@@ -91,6 +92,7 @@ import {
   runAutoCommitStep,
   runAutoCreatePrStep,
   continueAgentWorkflowSegmentStep,
+  notifyBackgroundTaskCompletedStep,
   loadContinuationMessagesStep,
   runPostTurnPluginsStep,
   sendFinish,
@@ -160,6 +162,8 @@ type Options = {
   isContinuationSegment?: boolean;
   previousWorkflowRunId?: string;
   turnStartedAt?: number;
+  originTurnStartedAt?: number;
+  autoContinueCount?: number;
   stepOffset?: number;
   segmentMaxSteps?: number;
   segmentMaxDurationMs?: number;
@@ -206,6 +210,7 @@ type ChatModelRuntime = {
    * abort the stream when the running balance hits zero. Admins are
    * still billed (see runAgentStep) but never blocked. */
   enforceCreditBlock: boolean;
+  workflowRunLimits?: import("@/lib/billing/sandbox-limits").WorkflowRunPlanLimits;
 };
 
 type Writable = WritableStream<UIMessageChunk>;
@@ -398,11 +403,38 @@ function compactImageVisionContext(messages: ModelMessage[]): ModelMessage[] {
 }
 
 const shouldPauseForToolInteraction = (parts: WebAgentUIMessage["parts"]) =>
-  parts.some(
-    (part) =>
-      isToolUIPart(part) &&
-      (part.state === "input-available" || part.state === "approval-requested"),
-  );
+  parts.some((part) => {
+    if (!isToolUIPart(part)) return false;
+    if (
+      part.state === "input-available" ||
+      part.state === "approval-requested"
+    ) {
+      return true;
+    }
+    if (
+      part.state === "output-available" &&
+      typeof part.output === "object" &&
+      part.output !== null
+    ) {
+      const rawOut = part.output as Record<string, unknown>;
+      const unwrappedOut =
+        typeof rawOut.result === "object" &&
+        rawOut.result !== null &&
+        !Array.isArray(rawOut.result)
+          ? (rawOut.result as Record<string, unknown>)
+          : rawOut;
+      // Pause like ask_user_question when Composio emits a Connect Link so
+      // the user can authorize or deny and return to the chat cleanly.
+      if (
+        typeof unwrappedOut.connectLinkUrl === "string" &&
+        unwrappedOut.connectLinkUrl.length > 0 &&
+        unwrappedOut.isConnected !== true
+      ) {
+        return true;
+      }
+    }
+    return false;
+  });
 
 const DIFF_REFRESHING_TOOL_TYPES = new Set([
   "tool-write",
@@ -466,7 +498,8 @@ const convertMessages = async (
   messages: WebAgentUIMessage[],
 ): Promise<ModelMessage[]> => {
   "use step";
-  const { webAgent } = await import("@/app/config");
+  const [{ convertToModelMessages, pruneMessages }, { webAgent }] =
+    await Promise.all([import("ai"), import("@/app/config")]);
   const dedupedMessages = messages
     .map(dedupeMessageReasoning)
     .map(canonicalizeMessageParts)
@@ -505,13 +538,19 @@ const convertMessages = async (
     },
   );
 
-  return withoutUndefined(
+  const pruned = withoutUndefined(
     pruneMessages({
       messages: modelMessages,
       reasoning: "before-last-message",
       emptyMessages: "remove",
     }),
   );
+  // `convertToModelMessages({ ignoreIncompleteToolCalls: true })` still leaves
+  // unanswered `approval-requested` parts as dangling `tool-call`s without a
+  // matching `tool-result` or `tool-approval-response`, which causes Step 1 of
+  // every subsequent turn to fail with AI_MissingToolResultsError before retry.
+  stripDanglingToolCalls(pruned);
+  return pruned;
 };
 
 function countToolResultsInModelMessages(messages: ModelMessage[]): number {
@@ -767,37 +806,12 @@ async function resolveChatModelRuntime(params: {
   let windowBudgetCents: number | null = null;
   let planUsageWindows: PlanUsageWindows | null = null;
   let freeAllowedModelIds: string[] | null = null;
+  let resolvedPlanId: string | null = null;
   if (!isAdminUser) {
-    const { enforcePlanExpiry, claimUserBillingTurn } =
-      await import("@/lib/billing/credit-ledger");
+    const { enforcePlanExpiry } = await import("@/lib/billing/credit-ledger");
     const { getPlanDefinition } = await import("@/lib/billing/plans");
-
-    // Claim the per-user billing-turn lock BEFORE reading the balance
-    // that this turn will spend against. Without this, two concurrent
-    // turns for the same user (e.g. two open chat tabs) could each read
-    // the same starting balance and each be allowed to spend up to it
-    // before either one's own in-memory counter (see runAgentStep)
-    // notices -- a real double-spend window despite the ledger writes
-    // themselves being atomic. See claimUserBillingTurn's docstring for
-    // the staleness fallback that keeps a crashed workflow from
-    // permanently locking a user out.
-    const claimedTurn = await claimUserBillingTurn(
-      params.userId,
-      params.workflowRunId,
-    );
-    if (!claimedTurn) {
-      // NOT retryable. The lock is held by another run, or by a dead one
-      // still inside BILLING_TURN_LOCK_STALE_MS (15 min). Throwing here
-      // made the workflow retry 4x, go FatalError, and kill the process
-      // with exit status 128 while the user got nothing (runtime logs
-      // 00:13-00:14, dpl_JAKQ3MomQZodMaRWkLzYrdv2Q2RT). Deterministic
-      // gates answer immediately instead -- same treatment as the balance
-      // and usage-window gates below.
-      return {
-        blockedNotice:
-          "You already have another chat generating a response -- wait for it to finish, then try again.",
-      };
-    }
+    const { checkAndAdmitConcurrentTurn } =
+      await import("@/lib/billing/turn-concurrency");
 
     // OWN expiry enforcement (owner 2026-09-15: don't rely on
     // Paystack): if the paid plan's last renewal is older than the
@@ -806,9 +820,30 @@ async function resolveChatModelRuntime(params: {
     // webhook delivery involved; it cannot be missed.
     const billingState = await enforcePlanExpiry(params.userId);
     const plan = getPlanDefinition(billingState?.plan);
+    resolvedPlanId = plan.id;
     planUsageWindows = plan.usageWindows ?? null;
     const balanceCents = billingState?.creditBalanceCents ?? 0;
     startingBalanceCents = balanceCents;
+
+    // Sandbox-aware concurrent turn admission: chats sharing the same session
+    // (forks/child chats), the same project (repo/folder), or a shared-VM plan
+    // reuse one sandbox and run concurrently. Distinct sandboxes are bounded by
+    // the plan's `maxConcurrentActiveVms`. Live Postgres balance sync inside
+    // `recordDebit` prevents concurrent double-spend without blocking parallel
+    // chats.
+    const concurrency = await checkAndAdmitConcurrentTurn({
+      userId: params.userId,
+      chatId: params.chatId,
+      sessionId: params.sessionId,
+      workflowRunId: params.workflowRunId,
+      planId: plan.id,
+      isAdmin: false,
+    });
+    if (!concurrency.allowed) {
+      return {
+        blockedNotice: concurrency.reason,
+      };
+    }
 
     // Free tier capacity gate: only applies to users on the free plan!
     // Paid subscribers (Plus, Entry, Pro, Max) must NEVER be locked out
@@ -818,11 +853,6 @@ async function resolveChatModelRuntime(params: {
         await import("@/lib/db/platform-settings");
       const gate = await getFreeTierGateStatus();
       if (!gate.enabled) {
-        const { releaseUserBillingTurn } =
-          await import("@/lib/billing/credit-ledger");
-        await releaseUserBillingTurn(params.userId, params.workflowRunId).catch(
-          () => {},
-        );
         return {
           blockedNotice:
             gate.reason ||
@@ -837,11 +867,6 @@ async function resolveChatModelRuntime(params: {
       } = await import("@/lib/billing/free-daily-limit");
       const dailyCount = await countUserMessagesLast24Hours(params.userId);
       if (isFreeDailyLimitExceeded(dailyCount)) {
-        const { releaseUserBillingTurn } =
-          await import("@/lib/billing/credit-ledger");
-        await releaseUserBillingTurn(params.userId, params.workflowRunId).catch(
-          () => {},
-        );
         return {
           blockedNotice: `Daily free limit reached (${FREE_DAILY_MESSAGE_LIMIT} messages per day). Upgrade to Plus or Builder to continue chatting.`,
         };
@@ -887,23 +912,27 @@ async function resolveChatModelRuntime(params: {
       };
     }
   } else {
-    const { enforcePlanExpiry, claimUserBillingTurn } =
-      await import("@/lib/billing/credit-ledger");
+    const { enforcePlanExpiry } = await import("@/lib/billing/credit-ledger");
     const { getPlanDefinition } = await import("@/lib/billing/plans");
-    const claimedTurn = await claimUserBillingTurn(
-      params.userId,
-      params.workflowRunId,
-    );
-    if (!claimedTurn) {
-      return {
-        blockedNotice:
-          "You already have another chat generating a response -- wait for it to finish, then try again.",
-      };
-    }
+    const { checkAndAdmitConcurrentTurn } =
+      await import("@/lib/billing/turn-concurrency");
     const billingState = await enforcePlanExpiry(params.userId, {
       isAdmin: true,
     });
     const plan = getPlanDefinition(billingState?.plan);
+    const concurrency = await checkAndAdmitConcurrentTurn({
+      userId: params.userId,
+      chatId: params.chatId,
+      sessionId: params.sessionId,
+      workflowRunId: params.workflowRunId,
+      planId: plan.id,
+      isAdmin: true,
+    });
+    if (!concurrency.allowed) {
+      return {
+        blockedNotice: concurrency.reason,
+      };
+    }
     planUsageWindows = plan.usageWindows ?? null;
     startingBalanceCents = billingState?.creditBalanceCents ?? 0;
   }
@@ -924,26 +953,14 @@ async function resolveChatModelRuntime(params: {
     const totals = await getUsageWindowTotals(params.userId);
     const exceeded = findExceededUsageWindow(totals, planUsageWindows);
     if (exceeded) {
-      const limitCents =
-        exceeded === "fiveHour"
-          ? planUsageWindows.fiveHourLimitCents
-          : exceeded === "weekly"
-            ? planUsageWindows.weeklyLimitCents
-            : planUsageWindows.monthlyLimitCents;
-      const limitUsd = (limitCents / 100).toFixed(0);
-      const isFixedMode = totals.mode === "fixed";
       // Returned, not thrown -- see UsageBlocked above.
       return {
         blockedNotice:
           exceeded === "fiveHour"
-            ? isFixedMode
-              ? `Your Entry plan's 5-hour fixed usage window is full -- $${limitUsd} of usage per 5-hour block. It resets at ${totals.resetsAt5h ? new Date(totals.resetsAt5h).toUTCString() : "the end of the current 5-hour block"}.`
-              : `Your Entry plan's 5-hour usage window is full -- $${limitUsd} of usage per rolling 5 hours. It refills continuously as your oldest usage slides out; try again at ${totals.resetsAt5h ? new Date(totals.resetsAt5h).toUTCString() : "the end of the 5-hour period"}.`
+            ? "You've hit your 5-hour usage limit."
             : exceeded === "weekly"
-              ? isFixedMode
-                ? `Your Entry plan's weekly fixed usage window is full -- $${limitUsd} of usage per 7-day block. It resets at ${totals.resetsAt7d ? new Date(totals.resetsAt7d).toUTCString() : "the end of the current 7-day block"}.`
-                : `Your Entry plan's weekly usage window is full -- $${limitUsd} of usage per rolling 7 days. It refills continuously as your oldest usage slides out; try again at ${totals.resetsAt7d ? new Date(totals.resetsAt7d).toUTCString() : "the end of the 7-day period"}.`
-              : `You have exhausted your monthly usage of $${limitUsd}. Upgrade your plan or top up credit to continue.`,
+              ? "You've hit your 7-day usage limit."
+              : "You've hit your monthly usage limit.",
       };
     }
 
@@ -1067,6 +1084,9 @@ async function resolveChatModelRuntime(params: {
     startingBalanceCents,
     windowBudgetCents,
     enforceCreditBlock: !isAdminUser,
+    workflowRunLimits: (
+      await import("@/lib/billing/sandbox-limits")
+    ).getWorkflowRunPlanLimits(resolvedPlanId, isAdminUser),
     guidedFrontendWorkflowEnabled:
       preferences?.guidedFrontendWorkflowEnabled ?? false,
   });
@@ -2493,9 +2513,10 @@ export async function runAgentWorkflow(options: Options) {
   }
 
   let assistantId =
-    latestMessage.role === "assistant"
+    latestMessage.role === "assistant" &&
+    !latestMessage.metadata?.isCompactionNotice
       ? latestMessage.id
-      : (options.assistantId ?? generateIdAi());
+      : (options.assistantId ?? generateWorkflowMessageId());
 
   const inputMessagesPersistPromise =
     options.inputMessagesPersisted || options.isContinuationSegment
@@ -2520,159 +2541,6 @@ export async function runAgentWorkflow(options: Options) {
       ? { teamRoleModels: initialTeamRoleModels }
       : {}),
   });
-  // AGENT-FIRST (owner 2026-09-19): the model turn must start -- and be
-  // able to finish -- whether or not the workspace came up. This used to be
-  // awaited unconditionally before the first agent step, so any
-  // provisioning failure, timeout, or migration wait killed the turn
-  // outright and the user got no reply at all.
-  //
-  // resolveChatSandboxRuntime still kicks provisioning and reaps its
-  // result, so when it rejects we simply carry on with no sandbox: the
-  // workspace tools then self-heal on their own via
-  // sandboxLifecycleHooks.beforeCommand()'s live-state read the moment
-  // provisioning finishes, and the user keeps getting answers meanwhile.
-  const runtimePromise = resolveChatSandboxRuntime({
-    userId: options.userId,
-    sessionId: options.sessionId,
-  });
-  // Cheap existence check only (no live token refresh -- see
-  // hasVercelAccountLinked's own comment on why) so the workflow can
-  // decide whether to surface the vercel_cli tool at all, mirroring how
-  // `hasRepo` below is derived from plain columns rather than a live
-  // GitHub API call. Best-effort: if this fails, just hide the tool
-  // rather than failing the whole turn.
-  //
-  // Routed through its own tiny step (checkVercelConnectedStep, defined
-  // below) rather than calling hasVercelAccountLinked directly from this
-  // "use workflow" function: that module's static imports (drizzle db
-  // client -> "postgres", better-auth config -> "nanoid") are Node-only
-  // and the workflow bundler pulls in a statically-imported function's
-  // *entire* module graph even when unused by that one function, which
-  // fails the build. Every other DB/Node-module touchpoint in this file
-  // (performAgentCommitAndPush, performAgentGithubApiRequest,
-  // performAgentVercelCli) already avoids this via dynamic import()
-  // inside a "use step" function -- same fix here.
-  // Single composite startup step: fetches Vercel connected, GitHub connected,
-  // compaction checkpoint, and model cost catalog in ONE `"use step"` call
-  // (3 Workflow Events instead of 12).
-  const telemetry = new WorkflowTelemetryTracker({
-    workflowRunId,
-    chatId: options.chatId,
-    sessionId: options.sessionId,
-    userId: options.userId,
-    segmentIndex: options.stepOffset ?? 0,
-    startedAtMs: Date.now(),
-  });
-  telemetry.recordStep("prepareTurnBootstrapStep");
-  const turnBootstrapPromise = prepareTurnBootstrapStep({
-    userId: options.userId,
-    chatId: options.chatId,
-  });
-  const vercelConnectedPromise = turnBootstrapPromise.then(
-    (b) => b.vercelConnected,
-  );
-  const githubConnectedPromise = turnBootstrapPromise.then(
-    (b) => b.githubConnected,
-  );
-  const checkpointPromise = turnBootstrapPromise.then((b) => b.checkpoint);
-  const modelMessagesPromise: Promise<ModelMessage[]> = (async () => {
-    const checkpoint = await checkpointPromise;
-    const effectiveMessages = resolvedMessages.filter(
-      (m) => !m.metadata?.isCompactionNotice,
-    );
-    let uiMessagesForConversion = effectiveMessages;
-    let checkpointPrefix: ModelMessage | undefined;
-    if (checkpoint) {
-      const idIdx = checkpoint.compactedUpToMessageId
-        ? effectiveMessages.findIndex(
-            (m) => m.id === checkpoint.compactedUpToMessageId,
-          )
-        : -1;
-      const isStaleAfterRewind =
-        Boolean(checkpoint.compactedUpToMessageId) && idIdx < 0;
-
-      if (!isStaleAfterRewind && checkpoint.exactBoundary && idIdx >= 0) {
-        const sliceStart = idIdx + 1;
-        if (sliceStart < effectiveMessages.length) {
-          uiMessagesForConversion = effectiveMessages.slice(sliceStart);
-          checkpointPrefix = {
-            role: "user",
-            content: [
-              {
-                type: "text",
-                text: `<compaction-checkpoint>\n${checkpoint.summaryText}\n</compaction-checkpoint>`,
-              },
-            ],
-          };
-        }
-      } else if (
-        !isStaleAfterRewind &&
-        !checkpoint.exactBoundary &&
-        effectiveMessages.length > checkpoint.compactedUpToMessageCount + 4
-      ) {
-        let baseIdx = checkpoint.compactedUpToMessageCount;
-        if (idIdx >= 0) {
-          baseIdx = idIdx + 1;
-        }
-        const maxStart = Math.max(0, effectiveMessages.length - 4);
-        const sliceStart = Math.min(Math.max(0, baseIdx - 2), maxStart);
-        if (sliceStart > 0) {
-          uiMessagesForConversion = effectiveMessages.slice(sliceStart);
-          checkpointPrefix = {
-            role: "user",
-            content: [
-              {
-                type: "text",
-                text: `<compaction-checkpoint>\n${checkpoint.summaryText}\n</compaction-checkpoint>`,
-              },
-            ],
-          };
-        }
-      }
-    }
-    const pendingImageAttachments = extractPendingImageAttachments(
-      uiMessagesForConversion,
-    );
-    let converted: ModelMessage[];
-    if (pendingImageAttachments.length === 0) {
-      converted = await convertMessages(uiMessagesForConversion);
-    } else {
-      const runtime = await runtimePromise;
-      if (!runtime?.workingDirectory) {
-        converted = await convertMessages(uiMessagesForConversion);
-      } else {
-        try {
-          const paths = await persistImageAttachmentsToSandbox({
-            sandboxState: runtime.sandboxState,
-            images: pendingImageAttachments,
-          });
-          const messagesWithPaths = replaceImageAttachmentsWithPaths(
-            uiMessagesForConversion,
-            paths,
-          );
-          converted = await convertMessages(messagesWithPaths);
-        } catch (err) {
-          console.warn(
-            "[workflow] Failed to persist image attachments to sandbox; falling back to direct conversion:",
-            err,
-          );
-          converted = await convertMessages(uiMessagesForConversion);
-        }
-      }
-    }
-
-    if (checkpointPrefix) {
-      while (converted.length > 0 && converted[0]?.role === "tool") {
-        converted.shift();
-      }
-      const combined = [checkpointPrefix, ...converted];
-      stripDanglingToolCalls(combined);
-      return combined;
-    }
-
-    return converted;
-  })();
-
   // Self-register this workflow's runId onto the chat as the very first step.
   // The HTTP POST handler also writes this (via compareAndSetChatActiveStreamId
   // after `start()` returns), but that write is best-effort and can be lost
@@ -2693,9 +2561,6 @@ export async function runAgentWorkflow(options: Options) {
     // while this run was queued or starting. Exit before emitting chunks or
     // persisting messages so only the owning workflow can mutate this chat.
     await Promise.allSettled([
-      checkpointPromise,
-      runtimePromise,
-      modelMessagesPromise,
       inputMessagesPersistPromise,
       modelRuntimePromise,
       cancelWorkflowRunStep(workflowRunId).catch(() => {}),
@@ -2726,14 +2591,6 @@ export async function runAgentWorkflow(options: Options) {
   let selectedModelId: string | undefined =
     options.selectedModelId ?? undefined;
   let modelId: string | undefined = options.modelId ?? undefined;
-
-  // Live pricing catalog from entry-gateway (see gateway-metadata.ts) --
-  // used to price every step below since our shared provider doesn't emit
-  // Vercel-Gateway-shaped cost metadata. Best-effort: if the gateway is
-  // briefly unreachable, cost tracking degrades to undefined for this
-  // turn rather than failing the whole chat request.
-  const { modelCostCatalog, compactionThreshold: userCompactionThreshold } =
-    await turnBootstrapPromise;
 
   let pendingAssistantResponse: WebAgentUIMessage =
     latestMessage.role === "assistant"
@@ -2767,40 +2624,33 @@ export async function runAgentWorkflow(options: Options) {
   let finalFinishReason: FinishReason | undefined;
   let streamClosed = false;
   let didPersistFinalCompletion = false;
+  let skipSandboxLifecycle = false;
   let workflowStatus: WorkflowRunStatus = "completed";
   let caughtError: unknown;
   let isRepeatFailure = false;
   let sandboxState: SandboxState | undefined;
   let shouldRefreshCachedDiff = false;
 
-  try {
-    const [
-      ,
-      runtime,
-      modelRuntime,
-      modelMessages,
-      ,
-      vercelConnected,
-      githubConnected,
-    ] = await Promise.all([
-      activeStreamClaimPromise,
-      runtimePromise,
-      modelRuntimePromise,
-      modelMessagesPromise,
-      inputMessagesPersistPromise,
-      vercelConnectedPromise,
-      githubConnectedPromise,
-    ]);
+  const telemetry = new WorkflowTelemetryTracker({
+    workflowRunId,
+    chatId: options.chatId,
+    sessionId: options.sessionId,
+    userId: options.userId,
+    segmentIndex: options.stepOffset ?? 0,
+    startedAtMs: Date.now(),
+  });
 
-    // Out-of-usage / out-of-credit is a terminal, user-actionable state,
-    // not a failure. Send the notice as the assistant's reply and let the
-    // finally-block do its normal cleanup (clear active stream, release
-    // the billing turn, close the stream) so the run COMPLETES instead of
-    // being marked failed and retried. Verified against the catch/finally
-    // below: persisting through the same path keeps the reply on screen
-    // and leaves workflowStatus at "completed".
+  try {
+    // Resolve plan/model/billing eligibility BEFORE provisioning any sandbox VM
+    // or fetching the gateway catalog. If the turn is blocked (e.g. a Free-plan
+    // user sending to a paid model, exhausted credits, or capacity gate), stop
+    // immediately with the notice as the assistant's reply instead of waiting on
+    // sandbox startup.
+    const modelRuntime = await modelRuntimePromise;
     if ("blockedNotice" in modelRuntime) {
       const notice = modelRuntime.blockedNotice;
+      skipSandboxLifecycle = true;
+      await inputMessagesPersistPromise.catch(() => {});
       pendingAssistantResponse = {
         ...pendingAssistantResponse,
         parts: [{ type: "text", text: notice }],
@@ -2811,9 +2661,158 @@ export async function runAgentWorkflow(options: Options) {
         pendingAssistantResponse,
         workflowRunId,
       );
-      await reconcileSessionStatusStep(options.sessionId, "completed");
+      didPersistFinalCompletion = true;
       return;
     }
+
+    // AGENT-FIRST (owner 2026-09-19): the model turn must start -- and be
+    // able to finish -- whether or not the workspace came up. This used to be
+    // awaited unconditionally before the first agent step, so any
+    // provisioning failure, timeout, or migration wait killed the turn
+    // outright and the user got no reply at all.
+    //
+    // resolveChatSandboxRuntime still kicks provisioning and reaps its
+    // result, so when it rejects we simply carry on with no sandbox: the
+    // workspace tools then self-heal on their own via
+    // sandboxLifecycleHooks.beforeCommand()'s live-state read the moment
+    // provisioning finishes, and the user keeps getting answers meanwhile.
+    const runtimePromise = resolveChatSandboxRuntime({
+      userId: options.userId,
+      sessionId: options.sessionId,
+    });
+    // Single composite startup step: fetches Vercel connected, GitHub connected,
+    // compaction checkpoint, and model cost catalog in ONE `"use step"` call
+    // (3 Workflow Events instead of 12).
+    telemetry.recordStep("prepareTurnBootstrapStep");
+    const turnBootstrapPromise = prepareTurnBootstrapStep({
+      userId: options.userId,
+      chatId: options.chatId,
+    });
+    const vercelConnectedPromise = turnBootstrapPromise.then(
+      (b) => b.vercelConnected,
+    );
+    const githubConnectedPromise = turnBootstrapPromise.then(
+      (b) => b.githubConnected,
+    );
+    const checkpointPromise = turnBootstrapPromise.then((b) => b.checkpoint);
+    const modelMessagesPromise: Promise<ModelMessage[]> = (async () => {
+      const checkpoint = await checkpointPromise;
+      const effectiveMessages = resolvedMessages.filter(
+        (m) => !m.metadata?.isCompactionNotice,
+      );
+      let uiMessagesForConversion = effectiveMessages;
+      let checkpointPrefix: ModelMessage | undefined;
+      if (checkpoint) {
+        const idIdx = checkpoint.compactedUpToMessageId
+          ? effectiveMessages.findIndex(
+              (m) => m.id === checkpoint.compactedUpToMessageId,
+            )
+          : -1;
+        const isStaleAfterRewind =
+          Boolean(checkpoint.compactedUpToMessageId) && idIdx < 0;
+
+        if (!isStaleAfterRewind && checkpoint.exactBoundary && idIdx >= 0) {
+          const sliceStart = idIdx + 1;
+          if (sliceStart < effectiveMessages.length) {
+            uiMessagesForConversion = effectiveMessages.slice(sliceStart);
+            checkpointPrefix = {
+              role: "user",
+              content: [
+                {
+                  type: "text",
+                  text: `<compaction-checkpoint>\n${checkpoint.summaryText}\n</compaction-checkpoint>`,
+                },
+              ],
+            };
+          }
+        } else if (
+          !isStaleAfterRewind &&
+          !checkpoint.exactBoundary &&
+          effectiveMessages.length > checkpoint.compactedUpToMessageCount + 4
+        ) {
+          let baseIdx = checkpoint.compactedUpToMessageCount;
+          if (idIdx >= 0) {
+            baseIdx = idIdx + 1;
+          }
+          const maxStart = Math.max(0, effectiveMessages.length - 4);
+          const sliceStart = Math.min(Math.max(0, baseIdx - 2), maxStart);
+          if (sliceStart > 0) {
+            uiMessagesForConversion = effectiveMessages.slice(sliceStart);
+            checkpointPrefix = {
+              role: "user",
+              content: [
+                {
+                  type: "text",
+                  text: `<compaction-checkpoint>\n${checkpoint.summaryText}\n</compaction-checkpoint>`,
+                },
+              ],
+            };
+          }
+        }
+      }
+      const pendingImageAttachments = extractPendingImageAttachments(
+        uiMessagesForConversion,
+      );
+      let converted: ModelMessage[];
+      if (pendingImageAttachments.length === 0) {
+        converted = await convertMessages(uiMessagesForConversion);
+      } else {
+        const runtime = await runtimePromise;
+        if (!runtime?.workingDirectory) {
+          converted = await convertMessages(uiMessagesForConversion);
+        } else {
+          try {
+            const paths = await persistImageAttachmentsToSandbox({
+              sandboxState: runtime.sandboxState,
+              images: pendingImageAttachments,
+            });
+            const messagesWithPaths = replaceImageAttachmentsWithPaths(
+              uiMessagesForConversion,
+              paths,
+            );
+            converted = await convertMessages(messagesWithPaths);
+          } catch (err) {
+            console.warn(
+              "[workflow] Failed to persist image attachments to sandbox; falling back to direct conversion:",
+              err,
+            );
+            converted = await convertMessages(uiMessagesForConversion);
+          }
+        }
+      }
+
+      if (checkpointPrefix) {
+        while (converted.length > 0 && converted[0]?.role === "tool") {
+          converted.shift();
+        }
+        const combined = [checkpointPrefix, ...converted];
+        stripDanglingToolCalls(combined);
+        return combined;
+      }
+
+      stripDanglingToolCalls(converted);
+      return converted;
+    })();
+
+    const [
+      ,
+      turnBootstrap,
+      runtime,
+      modelMessages,
+      ,
+      vercelConnected,
+      githubConnected,
+    ] = await Promise.all([
+      activeStreamClaimPromise,
+      turnBootstrapPromise,
+      runtimePromise,
+      modelMessagesPromise,
+      inputMessagesPersistPromise,
+      vercelConnectedPromise,
+      githubConnectedPromise,
+    ]);
+    const { modelCostCatalog, compactionThreshold: userCompactionThreshold } =
+      turnBootstrap;
 
     selectedModelId = options.selectedModelId ?? modelRuntime.selectedModelId;
     modelId = options.modelId ?? modelRuntime.modelId;
@@ -2960,12 +2959,22 @@ export async function runAgentWorkflow(options: Options) {
     const resolvedContextWindow =
       modelMeta?.contextWindow ?? catalogModelMeta?.context_window;
     let lastKnownInputTokens: number | undefined;
+    let checkedUnmeasuredCompaction = false;
     const turnStartedAt = options.turnStartedAt ?? Date.now();
+    const originTurnStartedAt = options.originTurnStartedAt ?? turnStartedAt;
+    const autoContinueCount = options.autoContinueCount ?? 0;
+    const planLimits = modelRuntime?.workflowRunLimits;
+    const MAX_AUTO_CONTINUATIONS = planLimits?.maxAutoContinuations ?? 3;
+    const effectiveMaxSteps =
+      options.maxSteps !== undefined && planLimits?.maxSteps !== undefined
+        ? Math.min(options.maxSteps, planLimits.maxSteps)
+        : (options.maxSteps ?? planLimits?.maxSteps);
     const segmentStartedAt = Date.now();
     const stepOffset = options.stepOffset ?? 0;
     const segmentMaxSteps = options.segmentMaxSteps ?? 50;
     const segmentMaxDurationMs = options.segmentMaxDurationMs ?? 25 * 60 * 1000; // 25 min per segment
-    const MAX_WORKFLOW_TURN_DURATION_MS = 4 * 60 * 60 * 1000; // 4 hours max
+    const MAX_WORKFLOW_TURN_DURATION_MS =
+      planLimits?.windowDurationMs ?? 4 * 60 * 60 * 1000;
     let lastConsecutiveToolSignature: string | undefined;
     let consecutiveIdenticalToolCount = 0;
     const MAX_CONSECUTIVE_IDENTICAL_TOOL_CALLS = 3;
@@ -2977,10 +2986,71 @@ export async function runAgentWorkflow(options: Options) {
 
     for (
       let step = 0;
-      options.maxSteps === undefined || stepOffset + step < options.maxSteps;
+      effectiveMaxSteps === undefined || stepOffset + step < effectiveMaxSteps;
       step++
     ) {
       if (Date.now() - turnStartedAt > MAX_WORKFLOW_TURN_DURATION_MS) {
+        if (
+          autoContinueCount < MAX_AUTO_CONTINUATIONS &&
+          pendingAssistantResponse
+        ) {
+          telemetry.recordStep("continueAgentWorkflowSegmentStep");
+          const handoff = await continueAgentWorkflowSegmentStep({
+            chatId: options.chatId,
+            sessionId: options.sessionId,
+            userId: options.userId,
+            requestUrl: options.requestUrl,
+            authSession: options.authSession,
+            currentWorkflowRunId: workflowRunId,
+            assistantId,
+            pendingAssistantResponse: {
+              ...pendingAssistantResponse,
+              metadata: {
+                ...pendingAssistantResponse.metadata,
+                turnDurationMs: Math.max(0, Date.now() - originTurnStartedAt),
+              },
+            },
+            turnStartedAt: Date.now(),
+            originTurnStartedAt,
+            autoContinueCount: autoContinueCount + 1,
+            nextStepOffset: stepOffset + step,
+            ...(options.maxSteps !== undefined
+              ? { maxSteps: options.maxSteps }
+              : {}),
+            ...(selectedModelId !== undefined ? { selectedModelId } : {}),
+            ...(modelId !== undefined ? { modelId } : {}),
+            ...(options.overrideModelId !== undefined
+              ? { overrideModelId: options.overrideModelId }
+              : {}),
+            ...(options.overrideReasoningEffort !== undefined
+              ? { overrideReasoningEffort: options.overrideReasoningEffort }
+              : {}),
+            ...(options.teamRoleModels
+              ? { teamRoleModels: options.teamRoleModels }
+              : {}),
+            ...(options.autoCommitEnabled !== undefined
+              ? { autoCommitEnabled: options.autoCommitEnabled }
+              : {}),
+            ...(options.autoCreatePrEnabled !== undefined
+              ? { autoCreatePrEnabled: options.autoCreatePrEnabled }
+              : {}),
+            telemetrySnapshot: telemetry.snapshot({
+              modelId: modelId ?? selectedModelId ?? null,
+              finishReason: "segment_handoff",
+            }),
+          });
+          if (handoff.continued) {
+            continuedToNextSegment = true;
+            if (handoff.nextRunId) {
+              await sendSegmentHandoffMarker(writable, handoff.nextRunId).catch(
+                () => {},
+              );
+            }
+            await sendFinish(writable).catch(() => {});
+            await closeStream(writable).catch(() => {});
+            break;
+          }
+        }
         console.warn(
           `[chat-workflow] Turn exceeded maximum duration (${MAX_WORKFLOW_TURN_DURATION_MS}ms) for chat ${options.chatId}`,
         );
@@ -2991,17 +3061,25 @@ export async function runAgentWorkflow(options: Options) {
 
       const effectiveContextWindow = resolvedContextWindow ?? 200_000;
       const effectiveCompactionThreshold =
-        modelMeta?.compactionThreshold ?? userCompactionThreshold;
+        userCompactionThreshold ?? modelMeta?.compactionThreshold;
       const compactionTriggerTokens = Math.floor(
         effectiveContextWindow * effectiveCompactionThreshold,
       );
+      const isUnmeasuredPreStepCheck =
+        lastKnownInputTokens === undefined &&
+        !checkedUnmeasuredCompaction &&
+        modelMessages.length >= 60;
       const shouldCheckPreStepCompaction =
         modelMessages.length > 12 &&
         ((lastKnownInputTokens !== undefined &&
           lastKnownInputTokens >= compactionTriggerTokens) ||
-          (lastKnownInputTokens === undefined && modelMessages.length >= 60));
+          isUnmeasuredPreStepCheck);
 
+      let justCompactedBeforeStep = false;
       if (shouldCheckPreStepCompaction) {
+        if (isUnmeasuredPreStepCheck) {
+          checkedUnmeasuredCompaction = true;
+        }
         const latestUiId = options.messages.at(-1)?.id;
         telemetry.recordStep("compactAndCheckpointStep");
         const compacted = await compactAndCheckpointStep(
@@ -3029,9 +3107,14 @@ export async function runAgentWorkflow(options: Options) {
           return null;
         });
         if (compacted?.changed && compacted.messages.length > 0) {
+          justCompactedBeforeStep = true;
           modelMessages.splice(0, modelMessages.length, ...compacted.messages);
+          lastKnownInputTokens =
+            typeof compacted.postTokens === "number" && compacted.postTokens > 0
+              ? compacted.postTokens
+              : undefined;
           if (compacted.didCheckpoint) {
-            lastKnownInputTokens = undefined;
+            checkedUnmeasuredCompaction = false;
           }
         }
       }
@@ -3083,12 +3166,29 @@ export async function runAgentWorkflow(options: Options) {
           modelId,
           stepAgentOptions,
           step + 1,
-          modelCostCatalog,
+          [],
           remainingBalanceCents,
           modelRuntime.enforceCreditBlock,
           remainingWindowBudgetCents,
         ]);
-        telemetry.recordStep("runAgentStep", { isLlmStep: true });
+        let estimatedInputBytes = 0;
+        try {
+          estimatedInputBytes = JSON.stringify(stepModelMessages).length;
+        } catch {
+          estimatedInputBytes = 0;
+        }
+        telemetry.recordStep("runAgentStep", {
+          isLlmStep: true,
+          inputBytes: estimatedInputBytes,
+        });
+        // CRITICAL: Never pass `modelCostCatalog` across the Vercel Workflow
+        // step-argument serialization boundary! `@workflow/core@5.8.0`'s
+        // serializer corrupted floating-point prices inside `modelCostCatalog`
+        // when dehydrated alongside large message histories (overwriting
+        // `cost.input`/`cost.output` with unrelated floats like `metadata.tps`,
+        // causing 1000x+ billing overcharges). `runAgentStep` fetches the live
+        // catalog directly inside the `"use step"` function (60s in-process
+        // TTL cache in `fetchModelCostCatalog`).
         result = await runAgentStep(
           stepModelMessages,
           originalMessagesForStep,
@@ -3103,7 +3203,7 @@ export async function runAgentWorkflow(options: Options) {
           modelId,
           stepAgentOptions,
           step + 1,
-          modelCostCatalog,
+          [],
           remainingBalanceCents,
           modelRuntime.enforceCreditBlock,
           remainingWindowBudgetCents,
@@ -3357,12 +3457,12 @@ export async function runAgentWorkflow(options: Options) {
         await persistAssistantMessage(options.chatId, pendingAssistantResponse);
       }
 
+      // Keep the prompt prefix strictly append-only between real compactions.
+      // Mutating earlier tool results mid-turn invalidates DeepSeek/OpenAI/Anthropic
+      // KV prefix caches (turning a $0.002 cached step into a $0.10+ uncached step)
+      // and causes context occupancy to jump backwards without compaction.
       const prunedLoopMessages = withoutUndefined(
-        pruneMessages({
-          messages: modelMessages,
-          reasoning: "before-last-message",
-          emptyMessages: "remove",
-        }),
+        pruneReasoningBeforeLastMessage(modelMessages),
       );
       if (
         prunedLoopMessages.length !== modelMessages.length ||
@@ -3435,6 +3535,35 @@ export async function runAgentWorkflow(options: Options) {
         );
 
       if (!shouldContinue) {
+        const producedFinalText = result.responseMessages.some(
+          (msg) =>
+            msg.role === "assistant" &&
+            (typeof msg.content === "string"
+              ? msg.content.trim().length > 0
+              : Array.isArray(msg.content) &&
+                msg.content.some(
+                  (part) =>
+                    part &&
+                    typeof part === "object" &&
+                    part.type === "text" &&
+                    typeof part.text === "string" &&
+                    part.text.trim().length > 0,
+                )),
+        );
+        if (
+          justCompactedBeforeStep &&
+          !producedFinalText &&
+          !shouldPauseForToolInteraction(
+            result.responseMessage?.parts ?? pendingAssistantResponse.parts,
+          )
+        ) {
+          modelMessages.push({
+            role: "user",
+            content:
+              "[System notice: Context compaction just completed. Continue the task in progress and provide your full response without stopping early.]",
+          });
+          continue;
+        }
         break;
       }
 
@@ -3545,10 +3674,12 @@ export async function runAgentWorkflow(options: Options) {
         Date.now() - segmentStartedAt >= segmentMaxDurationMs;
       const hasRemainingTurnTime =
         Date.now() - turnStartedAt < MAX_WORKFLOW_TURN_DURATION_MS;
+      const canAutoContinueAfterWindow =
+        !hasRemainingTurnTime && autoContinueCount < MAX_AUTO_CONTINUATIONS;
 
       if (
         (hitSegmentStepCap || hitSegmentDurationCap) &&
-        hasRemainingTurnTime
+        (hasRemainingTurnTime || canAutoContinueAfterWindow)
       ) {
         telemetry.recordStep("continueAgentWorkflowSegmentStep");
         const handoff = await continueAgentWorkflowSegmentStep({
@@ -3559,8 +3690,20 @@ export async function runAgentWorkflow(options: Options) {
           authSession: options.authSession,
           currentWorkflowRunId: workflowRunId,
           assistantId,
-          pendingAssistantResponse,
-          turnStartedAt,
+          pendingAssistantResponse: {
+            ...pendingAssistantResponse,
+            metadata: {
+              ...pendingAssistantResponse.metadata,
+              turnDurationMs: Math.max(0, Date.now() - originTurnStartedAt),
+            },
+          },
+          turnStartedAt: canAutoContinueAfterWindow
+            ? Date.now()
+            : turnStartedAt,
+          originTurnStartedAt,
+          autoContinueCount: canAutoContinueAfterWindow
+            ? autoContinueCount + 1
+            : autoContinueCount,
           nextStepOffset: stepOffset + step + 1,
           ...(options.maxSteps !== undefined
             ? { maxSteps: options.maxSteps }
@@ -3582,6 +3725,10 @@ export async function runAgentWorkflow(options: Options) {
           ...(options.autoCreatePrEnabled !== undefined
             ? { autoCreatePrEnabled: options.autoCreatePrEnabled }
             : {}),
+          telemetrySnapshot: telemetry.snapshot({
+            modelId: modelId ?? selectedModelId ?? null,
+            finishReason: "segment_handoff",
+          }),
         });
         if (handoff.continued) {
           continuedToNextSegment = true;
@@ -3590,6 +3737,7 @@ export async function runAgentWorkflow(options: Options) {
               () => {},
             );
           }
+          await sendFinish(writable).catch(() => {});
           await closeStream(writable).catch(() => {});
           streamClosed = true;
           break;
@@ -3682,6 +3830,14 @@ export async function runAgentWorkflow(options: Options) {
       }
     }
 
+    pendingAssistantResponse = {
+      ...pendingAssistantResponse,
+      metadata: {
+        ...pendingAssistantResponse.metadata,
+        turnDurationMs: Math.max(0, Date.now() - originTurnStartedAt),
+      },
+    };
+
     if (sandboxState) {
       await persistSandboxState(options.sessionId, sandboxState);
     }
@@ -3737,6 +3893,22 @@ export async function runAgentWorkflow(options: Options) {
       !wasTimedOut &&
       finalFinishReason !== undefined &&
       finalFinishReason !== "tool-calls";
+
+    const finalTurnDurationMs =
+      pendingAssistantResponse.metadata?.turnDurationMs ??
+      Math.max(0, Date.now() - originTurnStartedAt);
+    if (finishedNaturally && finalTurnDurationMs >= 5 * 60 * 1000) {
+      await notifyBackgroundTaskCompletedStep({
+        userId: options.userId,
+        workflowRunId,
+        chatId: options.chatId,
+        durationMs: finalTurnDurationMs,
+        stepsCount:
+          pendingAssistantResponse.metadata?.stepBreakdown?.length ??
+          stepOffset + stepTimings.length,
+        costUsd: pendingAssistantResponse.metadata?.totalMessageCost,
+      }).catch(() => {});
+    }
     const commitPartId = `${assistantId}:commit`;
     const prPartId = `${assistantId}:pr`;
     const repoOwner = runtime?.repoOwner;
@@ -4079,7 +4251,9 @@ export async function runAgentWorkflow(options: Options) {
             workflowStatus === "failed" || caughtError ? "failed" : "completed";
           await reconcileSessionStatusStep(options.sessionId, terminalState);
         }
-        await kickSandboxLifecycleStep(options.sessionId);
+        if (!skipSandboxLifecycle) {
+          await kickSandboxLifecycleStep(options.sessionId);
+        }
       }
     } finally {
       const runFinishedAt = new Date();
@@ -4186,7 +4360,7 @@ const runAgentStep = async (
   modelId: string,
   agentOptions: WorkflowAgentOptions,
   stepNumber: number,
-  modelCostCatalog: AvailableModel[],
+  serializedModelCostCatalog: AvailableModel[],
   startingBalanceCents: number,
   enforceCreditBlock: boolean,
   windowBudgetCents: number | null,
@@ -4195,6 +4369,40 @@ const runAgentStep = async (
 
   const stepStartedAt = new Date();
   const { webAgent } = await import("@/app/config");
+
+  // Always resolve pricing directly inside the step from the live gateway
+  // catalog (60s in-process TTL cache) rather than reading a catalog passed
+  // through the workflow step-argument serializer, which can corrupt floats.
+  let modelCostCatalog: AvailableModel[] = [];
+  try {
+    const { fetchModelCostCatalog } = await import("@/lib/models-with-context");
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const liveCatalog = await fetchModelCostCatalog();
+        if (liveCatalog.length > 0 || attempt === 3) {
+          modelCostCatalog = liveCatalog;
+          break;
+        }
+      } catch (error) {
+        if (attempt === 3) {
+          console.error(
+            "[workflow] Failed to fetch live model pricing catalog inside runAgentStep:",
+            error,
+          );
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
+        }
+      }
+    }
+  } catch (error) {
+    console.error(
+      "[workflow] Failed to load live model pricing catalog inside runAgentStep:",
+      error,
+    );
+  }
+  if (modelCostCatalog.length === 0 && serializedModelCostCatalog.length > 0) {
+    modelCostCatalog = serializedModelCostCatalog;
+  }
 
   const abortController = new AbortController();
   const stopMonitor = startStopMonitor(
@@ -4253,7 +4461,23 @@ const runAgentStep = async (
         };
         for (let attempt = 1; attempt <= 3; attempt++) {
           try {
-            await recordBillableUsage(userId, costUsd, entryOpts);
+            const debitResult = await recordBillableUsage(
+              userId,
+              costUsd,
+              entryOpts,
+            );
+            if (
+              typeof debitResult?.balanceCents === "number" &&
+              Number.isFinite(debitResult.balanceCents)
+            ) {
+              remainingBalanceCents = Math.min(
+                remainingBalanceCents,
+                debitResult.balanceCents,
+              );
+              if (enforceCreditBlock && remainingBalanceCents <= 0) {
+                creditExhausted = true;
+              }
+            }
             return;
           } catch (err) {
             if (attempt === 3) {
@@ -4280,6 +4504,8 @@ const runAgentStep = async (
   // only (it restarts on a replay). The real task-tool path always sends
   // an id; see buildSubagentBillingReference.
   let subagentStepSeq = 0;
+  let totalMessageCost: number | undefined;
+  let subagentCostThisStep = 0;
   // Real-time subagent budget guard (framework SubagentBudgetGuard):
   // shares these same in-memory counters with the main model, so
   // subagent spend eats the same window/balance budgets mid-turn, AND
@@ -4292,6 +4518,8 @@ const runAgentStep = async (
     spendCents: (costCents, costUsd, subagentModelId, subagentStepId) => {
       if (costUsd !== undefined && costUsd > 0 && subagentModelId) {
         subagentStepSeq += 1;
+        subagentCostThisStep += costUsd;
+        totalMessageCost = (totalMessageCost ?? 0) + costUsd;
         const seq = subagentStepSeq;
         recordDebit(costUsd, {
           // The reference must identify the (subagent, step) pair,
@@ -4359,6 +4587,7 @@ const runAgentStep = async (
   const streamedReasoningById = new Map<string, string>();
   const streamedReasoningOrder: string[] = [];
   let hasEmittedStepStartInInvocation = false;
+  let hasEmittedFinishStepInInvocation = false;
   const liveStepToolOrder: string[] = [];
   const liveStepToolParts = new Map<
     string,
@@ -4368,7 +4597,6 @@ const runAgentStep = async (
   let lastStepCost: number | undefined;
   let stepFinishReasons: WebAgentStepFinishMetadata[] = [];
   let totalMessageUsage: LanguageModelUsage | undefined;
-  let totalMessageCost: number | undefined;
   let stepSecretRedactor: SecretRedactor | undefined;
   const usedSecretNames = new Set<string>();
   const triggeredPluginSlugs = new Set<string>();
@@ -5111,15 +5339,18 @@ const runAgentStep = async (
             );
           }
 
-          mcpToolSet =
-            connectServers.length > 0
-              ? await createMcpToolSet(connectServers, {
-                  ...(stepMcpSandbox ? { sandbox: stepMcpSandbox } : {}),
-                  ...(stepSecretRedactor
-                    ? { secretRedactor: stepSecretRedactor }
-                    : {}),
-                })
-              : undefined;
+          if (connectServers.length > 0) {
+            const { createMcpToolSet: loadMcpToolSet } =
+              await import("@entry-agents/agent");
+            mcpToolSet = await loadMcpToolSet(connectServers, {
+              ...(stepMcpSandbox ? { sandbox: stepMcpSandbox } : {}),
+              ...(stepSecretRedactor
+                ? { secretRedactor: stepSecretRedactor }
+                : {}),
+            });
+          } else {
+            mcpToolSet = undefined;
+          }
           if (mcpToolSet && mcpToolSet.failures.length > 0) {
             console.warn(
               `[workflow] ${mcpToolSet.failures.length} MCP server(s) failed to connect for user ${userId}:`,
@@ -5343,7 +5574,9 @@ const runAgentStep = async (
         const cachedRatioForEst =
           lastInputTokensForEst > 0
             ? Math.min(1, lastCachedForEst / lastInputTokensForEst)
-            : 0;
+            : estimatedInputTokens > 8_000
+              ? 0.75
+              : 0;
         const estCachedTokens = Math.floor(
           Math.max(0, estimatedInputTokens) * cachedRatioForEst,
         );
@@ -5790,9 +6023,16 @@ const runAgentStep = async (
 
             if (streamPart.type === "finish-step") {
               stepFinishedThisInvocation = true;
+              const stepFinishNowMs = Date.now();
               const stepDecodeMs =
-                stepFirstTokenMs !== null && stepLastTokenMs !== null
-                  ? Math.max(0, stepLastTokenMs - stepFirstTokenMs)
+                stepFirstTokenMs !== null
+                  ? Math.max(
+                      0,
+                      Math.max(
+                        stepLastTokenMs ?? stepFinishNowMs,
+                        stepFinishNowMs,
+                      ) - stepFirstTokenMs,
+                    )
                   : 0;
               stepFirstTokenMs = null;
               stepLastTokenMs = null;
@@ -5813,18 +6053,18 @@ const runAgentStep = async (
               liveStreamedChars = 0;
 
               const stepTps =
-                stepDecodeMs >= 50 && stepOutputTokens > 1
+                stepDecodeMs >= 500 && stepOutputTokens >= 10
                   ? Number(
                       ((stepOutputTokens - 1) / (stepDecodeMs / 1000)).toFixed(
                         1,
                       ),
                     )
                   : undefined;
-              if (stepDecodeMs >= 50 && stepOutputTokens > 1) {
+              if (stepDecodeMs >= 500 && stepOutputTokens >= 10) {
                 totalDecodeMs += stepDecodeMs;
                 totalDecodeOutputTokens += stepOutputTokens - 1;
               }
-              if (totalDecodeMs >= 50 && totalDecodeOutputTokens > 0) {
+              if (totalDecodeMs >= 500 && totalDecodeOutputTokens >= 10) {
                 liveTps = Number(
                   (totalDecodeOutputTokens / (totalDecodeMs / 1000)).toFixed(1),
                 );
@@ -5942,6 +6182,8 @@ const runAgentStep = async (
         })) {
           if (part.type === "start-step") {
             hasEmittedStepStartInInvocation = true;
+          } else if (part.type === "finish-step") {
+            hasEmittedFinishStepInInvocation = true;
           } else if (
             part.type === "text-start" &&
             typeof part.id === "string"
@@ -6026,6 +6268,26 @@ const runAgentStep = async (
               maybeScheduleMidStepCheckpoint(!part.preliminary);
             }
           } else if (
+            part.type === "tool-input-error" &&
+            typeof part.toolCallId === "string" &&
+            typeof part.toolName === "string"
+          ) {
+            if (!liveStepToolParts.has(part.toolCallId)) {
+              liveStepToolOrder.push(part.toolCallId);
+            }
+            const rawErr =
+              "errorText" in part && typeof part.errorText === "string"
+                ? part.errorText
+                : "Invalid tool input";
+            liveStepToolParts.set(part.toolCallId, {
+              type: `tool-${part.toolName}`,
+              toolCallId: part.toolCallId,
+              state: "output-error",
+              input: "input" in part ? part.input : {},
+              errorText: rawErr,
+            } as unknown as WebAgentUIMessage["parts"][number]);
+            maybeScheduleMidStepCheckpoint(true);
+          } else if (
             part.type === "tool-output-error" &&
             typeof part.toolCallId === "string"
           ) {
@@ -6061,6 +6323,7 @@ const runAgentStep = async (
             part.type === "tool-input-start" ||
             part.type === "tool-input-delta" ||
             part.type === "tool-input-available" ||
+            part.type === "tool-input-error" ||
             part.type === "tool-output-available" ||
             part.type === "tool-output-error"
           ) {
@@ -6085,7 +6348,7 @@ const runAgentStep = async (
         }
         if (!streamWriteFailed) {
           try {
-            await Promise.race([coalescingWriter.flush(), delay(5_000)]);
+            await Promise.race([coalescingWriter.flush(), delay(20_000)]);
           } catch (writeError) {
             streamWriteFailed = true;
             const errorName = (writeError as { name?: unknown })?.name;
@@ -6203,6 +6466,7 @@ const runAgentStep = async (
     let response: { messages: ModelMessage[] } = { messages: [] };
     let rawSteps: Awaited<typeof result.steps> = [];
 
+    let rawStepUsageIncludesExisting = false;
     try {
       const resolved = await Promise.all([
         result.totalUsage,
@@ -6225,6 +6489,7 @@ const runAgentStep = async (
         metadataError,
       );
       rawStepUsage = totalMessageUsage ?? lastStepUsage;
+      rawStepUsageIncludesExisting = Boolean(totalMessageUsage);
       const reconstructed = reconstructStepModelMessages({
         streamedTextOrder,
         streamedTextById,
@@ -6300,9 +6565,10 @@ const runAgentStep = async (
         ...responseMessage,
         metadata: {
           ...responseMessage.metadata,
-          totalMessageUsage: existingTotalMessageUsage
-            ? addLanguageModelUsage(existingTotalMessageUsage, stepUsage)
-            : stepUsage,
+          totalMessageUsage:
+            existingTotalMessageUsage && !rawStepUsageIncludesExisting
+              ? addLanguageModelUsage(existingTotalMessageUsage, stepUsage)
+              : stepUsage,
         },
       };
     }
@@ -6357,8 +6623,12 @@ const runAgentStep = async (
 
     const resolvedTotalCost =
       stepsCost !== undefined
-        ? (existingTotalMessageCost ?? 0) + stepsCost
-        : totalMessageCost;
+        ? (existingTotalMessageCost ?? 0) + stepsCost + subagentCostThisStep
+        : totalMessageCost !== undefined
+          ? totalMessageCost
+          : subagentCostThisStep > 0
+            ? (existingTotalMessageCost ?? 0) + subagentCostThisStep
+            : undefined;
 
     if (resolvedTotalCost !== undefined) {
       responseMessage = {
@@ -6790,7 +7060,7 @@ const runAgentStep = async (
       didWriteOutputToWritable
     ) {
       const hasStructuredInvalidRequest =
-        errorWithStepTiming instanceof APICallError &&
+        isApiCallErrorLike(errorWithStepTiming) &&
         errorWithStepTiming.statusCode === 400 &&
         isObjectRecord(errorWithStepTiming.data) &&
         isObjectRecord(errorWithStepTiming.data.error) &&
@@ -6816,7 +7086,16 @@ const runAgentStep = async (
   } finally {
     try {
       if (coalescingWriter) {
-        await Promise.race([coalescingWriter.waitForIdle(), delay(3_000)]);
+        if (
+          hasEmittedStepStartInInvocation &&
+          !hasEmittedFinishStepInInvocation &&
+          !streamWriteFailed
+        ) {
+          coalescingWriter.write({ type: "finish-step" });
+          await Promise.race([coalescingWriter.flush(), delay(5_000)]);
+        } else {
+          await Promise.race([coalescingWriter.waitForIdle(), delay(5_000)]);
+        }
       }
     } catch {
       // Ignore drain errors during cleanup
@@ -7113,7 +7392,7 @@ function isAbortError(error: unknown, depth = 0): boolean {
  * happens to set.
  */
 function isNonRetryableApiCallError(error: unknown): boolean {
-  if (!(error instanceof APICallError)) {
+  if (!isApiCallErrorLike(error)) {
     return false;
   }
   if (error.isRetryable === false) {

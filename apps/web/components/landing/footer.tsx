@@ -5,15 +5,19 @@ import { ThemeToggle } from "./theme-toggle";
 export function LandingFooter() {
   return (
     <footer>
-      <div className="mx-auto max-w-[1320px] px-4 sm:px-6 lg:px-10">
+      <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-10">
         <div className="border-t border-(--l-border) py-12 sm:py-16">
-          <div className="grid gap-10 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-10 sm:grid-cols-2 lg:grid-cols-5">
             <div className="sm:col-span-2">
-              <Logo className="h-5" />
+              <Link
+                href="/"
+                className="inline-flex items-center text-(--l-fg) transition-opacity duration-150 hover:opacity-85"
+              >
+                <Logo className="h-5" />
+              </Link>
               <p className="mt-3 max-w-sm text-sm leading-relaxed text-(--l-fg-2)">
-                Cloud software engineering workspaces with live in-chat
-                multi-agent coordination, real Linux containers, and durable
-                execution.
+                Cloud software engineering workspaces with isolated Linux VMs,
+                durable background runs, and direct GitHub and Vercel delivery.
               </p>
             </div>
 
@@ -21,16 +25,16 @@ export function LandingFooter() {
               <div className="text-xs font-medium text-(--l-fg)">Product</div>
               <div className="mt-3 flex flex-col gap-2">
                 <Link
-                  href="/ai-coding-agent"
-                  className="text-sm text-(--l-fg-2) transition-colors duration-150 hover:text-(--l-fg)"
-                >
-                  AI coding agent
-                </Link>
-                <Link
                   href="/guide"
                   className="text-sm text-(--l-fg-2) transition-colors duration-150 hover:text-(--l-fg)"
                 >
-                  Beginner guide
+                  Builder guide
+                </Link>
+                <Link
+                  href="/ai-coding-agent"
+                  className="text-sm text-(--l-fg-2) transition-colors duration-150 hover:text-(--l-fg)"
+                >
+                  Architecture
                 </Link>
                 <Link
                   href="/pricing"
@@ -50,12 +54,6 @@ export function LandingFooter() {
                 >
                   About
                 </Link>
-                <Link
-                  href="/login"
-                  className="text-sm text-(--l-fg-2) transition-colors duration-150 hover:text-(--l-fg)"
-                >
-                  Sign in
-                </Link>
               </div>
             </div>
 
@@ -69,16 +67,10 @@ export function LandingFooter() {
                   App connections
                 </Link>
                 <Link
-                  href="/privacy"
+                  href="/login"
                   className="text-sm text-(--l-fg-2) transition-colors duration-150 hover:text-(--l-fg)"
                 >
-                  Privacy
-                </Link>
-                <Link
-                  href="/terms"
-                  className="text-sm text-(--l-fg-2) transition-colors duration-150 hover:text-(--l-fg)"
-                >
-                  Terms
+                  Sign in
                 </Link>
                 <a
                   href="https://ai-sdk.dev/"
@@ -98,11 +90,32 @@ export function LandingFooter() {
                 </a>
               </div>
             </div>
+
+            <div>
+              <div className="text-xs font-medium text-(--l-fg)">Legal</div>
+              <div className="mt-3 flex flex-col gap-2">
+                <Link
+                  href="/privacy"
+                  className="text-sm text-(--l-fg-2) transition-colors duration-150 hover:text-(--l-fg)"
+                >
+                  Privacy Policy
+                </Link>
+                <Link
+                  href="/terms"
+                  className="text-sm text-(--l-fg-2) transition-colors duration-150 hover:text-(--l-fg)"
+                >
+                  Terms of Service
+                </Link>
+              </div>
+            </div>
           </div>
 
-          <div className="mt-10 flex items-center justify-between border-t border-(--l-border-subtle) pt-6 text-xs text-(--l-fg-3)">
-            <span>Entry Agents</span>
-            <ThemeToggle />
+          <div className="mt-10 grid grid-cols-1 items-center gap-4 border-t border-(--l-border-subtle) pt-6 text-xs text-(--l-fg-3) sm:grid-cols-3">
+            <div className="hidden sm:block" aria-hidden="true" />
+            <p className="text-center">© 2026 Entry Agents</p>
+            <div className="flex justify-center sm:justify-end">
+              <ThemeToggle />
+            </div>
           </div>
         </div>
       </div>

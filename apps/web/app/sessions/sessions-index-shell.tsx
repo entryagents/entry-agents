@@ -1,10 +1,11 @@
 "use client";
 
-import { Folder, Lock, Search, X } from "lucide-react";
+import { Lock, Search } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useSWRConfig } from "swr";
+import { EntryLoadingScreen } from "@/components/entry-loading-screen";
 import { DEFAULT_SANDBOX_TYPE } from "@/components/sandbox-selector-compact";
 import { Button } from "@/components/ui/button";
 import { SidebarTrigger } from "@/components/ui/sidebar";
@@ -15,30 +16,47 @@ import {
 } from "@/components/ui/tooltip";
 import { useModelOptions } from "@/hooks/use-model-options";
 import { useProjects } from "@/hooks/use-projects";
-import type { SessionWithUnread } from "@/hooks/use-sessions";
+import { useSessions, type SessionWithUnread } from "@/hooks/use-sessions";
 import { useUserPreferences } from "@/hooks/use-user-preferences";
+import {
+  getUnlockedFreeModelIds,
+  isModelBlockedForFreePlan,
+  PAID_MODEL_UPGRADE_MESSAGE,
+  resolveNewChatModelId,
+} from "@/lib/billing/paid-model-gate";
 import { buildUserMessageFromComposerPayload } from "@/lib/chat/build-user-message";
 import {
   generateAndApplyInitialTitle,
   startInitialChatOnServer,
 } from "@/lib/chat/start-initial-chat";
 import { sanitizePromptToTitle } from "@/lib/random-city";
+import { groupSessionsByProject } from "@/lib/sessions/group-projects";
 import {
   ChatComposer,
   type BuiltComposerMessage,
 } from "./[sessionId]/chats/[chatId]/components/chat-composer";
+import {
+  NewChatBranchPicker,
+  NewChatProjectPicker,
+  type SelectedNewChatTarget,
+} from "./components/new-chat-project-picker";
 import { useSessionsShell } from "./sessions-shell-context";
 
 export function SessionsIndexShell() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const selectedProjectId = searchParams.get("projectId");
+  const paramSessionId = searchParams.get("sessionId");
+  const paramProjectId = searchParams.get("projectId");
+  const paramRepoOwner = searchParams.get("repoOwner");
+  const paramRepoName = searchParams.get("repoName");
+  const paramBranch = searchParams.get("branch");
+
   const { mutate: globalMutate } = useSWRConfig();
   const { createSession } = useSessionsShell();
-  const { projects } = useProjects({ enabled: Boolean(selectedProjectId) });
-  const selectedFolder = selectedProjectId
-    ? (projects.find((p) => p.id === selectedProjectId) ?? null)
-    : null;
+  const { sessions } = useSessions({ enabled: true, includeArchived: false });
+  const { projects, createProject, createRepoProject } = useProjects({
+    enabled: true,
+  });
   const { preferences } = useUserPreferences();
   const {
     modelOptions,
@@ -46,8 +64,90 @@ export function SessionsIndexShell() {
     userPlan,
     freePlanModelId,
     freeTierAllowedModelIds,
+    freeTierGate,
     creditGate,
   } = useModelOptions();
+
+  const { projects: projectGroups, standaloneSessions } = useMemo(
+    () => groupSessionsByProject(sessions, projects),
+    [projects, sessions],
+  );
+
+  // Derive selected target cleanly from URL params (supports existing sessionId
+  // for child chats sharing one VM, folder projectId, GitHub repo, or standalone).
+  const selectedTarget = useMemo<SelectedNewChatTarget>(() => {
+    if (paramSessionId) {
+      const parentSession = sessions.find((s) => s.id === paramSessionId);
+      if (parentSession) {
+        return {
+          kind: "session",
+          sessionId: parentSession.id,
+          title: parentSession.title,
+          repoOwner: parentSession.repoOwner,
+          repoName: parentSession.repoName,
+        };
+      }
+      return {
+        kind: "session",
+        sessionId: paramSessionId,
+        title: "Shared workspace",
+      };
+    }
+
+    if (paramRepoOwner && paramRepoName) {
+      const matched = projects.find(
+        (p) =>
+          p.repoOwner?.toLowerCase() === paramRepoOwner.toLowerCase() &&
+          p.repoName?.toLowerCase() === paramRepoName.toLowerCase(),
+      );
+      return {
+        kind: "github",
+        projectId: matched?.id,
+        repoOwner: matched?.repoOwner ?? paramRepoOwner,
+        repoName: matched?.repoName ?? paramRepoName,
+        defaultBranch: matched?.defaultBranch ?? null,
+      };
+    }
+
+    if (paramProjectId) {
+      const matched = projects.find((p) => p.id === paramProjectId);
+      if (matched) {
+        if (matched.repoOwner && matched.repoName) {
+          return {
+            kind: "github",
+            projectId: matched.id,
+            repoOwner: matched.repoOwner,
+            repoName: matched.repoName,
+            defaultBranch: matched.defaultBranch ?? null,
+          };
+        }
+        return {
+          kind: "folder",
+          projectId: matched.id,
+          name: matched.name,
+        };
+      }
+    }
+
+    return { kind: "standalone" };
+  }, [
+    paramProjectId,
+    paramRepoName,
+    paramRepoOwner,
+    paramSessionId,
+    projects,
+    sessions,
+  ]);
+
+  const [selectedBranch, setSelectedBranch] = useState<string | null>(
+    paramBranch,
+  );
+  const [isNewBranch, setIsNewBranch] = useState(false);
+
+  useEffect(() => {
+    setSelectedBranch(paramBranch);
+    setIsNewBranch(false);
+  }, [paramBranch, paramRepoOwner, paramRepoName]);
 
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
   const [reasoningEffort, setReasoningEffort] = useState<string | null>(null);
@@ -56,26 +156,111 @@ export function SessionsIndexShell() {
   >("autoAccept");
   const [isCreating, setIsCreating] = useState(false);
 
-  const effectiveModelId =
-    selectedModelId ??
-    preferences?.defaultModelId ??
-    modelOptions[0]?.id ??
-    null;
-
-  const isFreeTierLocked =
-    userPlan?.id === "free" &&
-    (freeTierAllowedModelIds.length > 0 || Boolean(freePlanModelId));
-
-  const composerGate = creditGate?.blocked
-    ? {
-        title: "Credit limit reached",
-        reason: creditGate.reason ?? "Upgrade your plan to continue.",
+  const handleSelectTarget = useCallback(
+    (next: SelectedNewChatTarget) => {
+      if (next.kind === "standalone") {
+        router.replace("/chats", { scroll: false });
+        return;
       }
-    : null;
+      if (next.kind === "session") {
+        router.replace(
+          `/chats?sessionId=${encodeURIComponent(next.sessionId)}`,
+          {
+            scroll: false,
+          },
+        );
+        return;
+      }
+      if (next.kind === "folder") {
+        router.replace(
+          `/chats?projectId=${encodeURIComponent(next.projectId)}`,
+          {
+            scroll: false,
+          },
+        );
+        return;
+      }
+      const query = new URLSearchParams({
+        repoOwner: next.repoOwner,
+        repoName: next.repoName,
+      });
+      if (next.projectId) {
+        query.set("projectId", next.projectId);
+      }
+      router.replace(`/chats?${query.toString()}`, { scroll: false });
+    },
+    [router],
+  );
+
+  const availableModelIds = useMemo(
+    () => modelOptions.map((option) => option.id),
+    [modelOptions],
+  );
+
+  const effectiveModelId = useMemo(
+    () =>
+      resolveNewChatModelId({
+        modelAccess: userPlan?.modelAccess,
+        selectedModelId,
+        defaultModelId: preferences?.defaultModelId,
+        availableModelIds,
+        freePlanModelId,
+        freeTierAllowedModelIds,
+      }),
+    [
+      availableModelIds,
+      freePlanModelId,
+      freeTierAllowedModelIds,
+      preferences?.defaultModelId,
+      selectedModelId,
+      userPlan?.modelAccess,
+    ],
+  );
+
+  const isFreeTierLocked = userPlan?.modelAccess === "starter-only";
+
+  const isPaidModelBlockedForFreeUser = useMemo(
+    () =>
+      isModelBlockedForFreePlan({
+        modelAccess: userPlan?.modelAccess,
+        modelId: effectiveModelId,
+        freePlanModelId,
+        freeTierAllowedModelIds,
+      }),
+    [
+      effectiveModelId,
+      freePlanModelId,
+      freeTierAllowedModelIds,
+      userPlan?.modelAccess,
+    ],
+  );
+
+  const unlockedFreeModelId = useMemo(
+    () =>
+      getUnlockedFreeModelIds(freePlanModelId, freeTierAllowedModelIds)[0] ??
+      null,
+    [freePlanModelId, freeTierAllowedModelIds],
+  );
+
+  const composerGate = useMemo(
+    () =>
+      freeTierGate ??
+      (creditGate?.blocked
+        ? {
+            reason: creditGate.reason ?? "Upgrade your plan to continue.",
+          }
+        : null) ??
+      (isPaidModelBlockedForFreeUser
+        ? {
+            reason: PAID_MODEL_UPGRADE_MESSAGE,
+          }
+        : null),
+    [creditGate, freeTierGate, isPaidModelBlockedForFreeUser],
+  );
 
   const handleSubmitMessage = useCallback(
     async (built: BuiltComposerMessage) => {
-      if (isCreating) return;
+      if (isCreating || composerGate || isPaidModelBlockedForFreeUser) return;
       setIsCreating(true);
       try {
         const trimmedDisplayText = built.displayText.trim();
@@ -83,9 +268,82 @@ export function SessionsIndexShell() {
           trimmedDisplayText.length > 0
             ? sanitizePromptToTitle(trimmedDisplayText)
             : undefined;
+
+        // Child chat under an existing session: create the chat only NOW on
+        // prompt submission (never eagerly on sidebar click) so both chats
+        // share the same sandbox seamlessly.
+        if (selectedTarget.kind === "session") {
+          const res = await fetch(
+            `/api/sessions/${selectedTarget.sessionId}/chats`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                ...(initialTitle ? { title: initialTitle } : {}),
+                ...(effectiveModelId ? { modelId: effectiveModelId } : {}),
+                ...(reasoningEffort !== null ? { reasoningEffort } : {}),
+              }),
+            },
+          );
+          const data = (await res.json()) as {
+            chat?: { id: string; title: string; modelId?: string | null };
+            error?: string;
+          };
+          if (!res.ok || !data.chat) {
+            throw new Error(data.error ?? "Failed to create chat");
+          }
+
+          const createdChat = data.chat;
+          void globalMutate(`/api/sessions/${selectedTarget.sessionId}/chats`);
+
+          router.push(`/chats/${createdChat.id}`, { scroll: false });
+
+          void startInitialChatOnServer({
+            sessionId: selectedTarget.sessionId,
+            chatId: createdChat.id,
+            built,
+          }).catch((error) => {
+            console.error("Failed to start child chat on server:", error);
+          });
+
+          void generateAndApplyInitialTitle({
+            sessionId: selectedTarget.sessionId,
+            chatId: createdChat.id,
+            displayText: built.displayText,
+            onTitleResolved: () => {
+              void globalMutate(
+                `/api/sessions/${selectedTarget.sessionId}/chats`,
+              );
+            },
+          });
+          return;
+        }
+
         const initialMessage = buildUserMessageFromComposerPayload(
           built.payload,
         );
+
+        const repoPayload =
+          selectedTarget.kind === "github"
+            ? {
+                ...(selectedTarget.projectId
+                  ? { projectId: selectedTarget.projectId }
+                  : {}),
+                repoOwner: selectedTarget.repoOwner,
+                repoName: selectedTarget.repoName,
+                cloneUrl: `https://github.com/${selectedTarget.repoOwner}/${selectedTarget.repoName}`,
+                ...(selectedBranch && !isNewBranch
+                  ? { branch: selectedBranch }
+                  : {}),
+                isNewBranch,
+              }
+            : selectedTarget.kind === "folder"
+              ? {
+                  projectId: selectedTarget.projectId,
+                  isNewBranch: false,
+                }
+              : { isNewBranch: false };
+
         const {
           session: createdSession,
           chat,
@@ -93,8 +351,7 @@ export function SessionsIndexShell() {
           initialWorkflowScheduled,
         } = await createSession({
           ...(initialTitle ? { title: initialTitle } : {}),
-          ...(selectedProjectId ? { projectId: selectedProjectId } : {}),
-          isNewBranch: false,
+          ...repoPayload,
           sandboxType: preferences?.defaultSandboxType ?? DEFAULT_SANDBOX_TYPE,
           autoCommitPush: preferences?.autoCommitPush ?? false,
           autoCreatePr: preferences?.autoCreatePr ?? false,
@@ -104,9 +361,7 @@ export function SessionsIndexShell() {
           initialMessage,
         });
 
-        // Navigate immediately while background cache updates / workflow startup
-        // proceed asynchronously.
-        router.push(`/sessions/${createdSession.id}/chats/${chat.id}`, {
+        router.push(`/chats/${chat.id}`, {
           scroll: false,
         });
 
@@ -114,8 +369,6 @@ export function SessionsIndexShell() {
           workflowRunId || initialWorkflowScheduled,
         );
 
-        // If POST /api/sessions did not already schedule/start the workflow on
-        // the server, fall back to starting it via POST /api/chat.
         if (!serverStartedWorkflow) {
           void startInitialChatOnServer({
             sessionId: createdSession.id,
@@ -162,9 +415,6 @@ export function SessionsIndexShell() {
           { revalidate: false },
         );
 
-        // POST /api/sessions already schedules background title refinement when
-        // it schedules the initial workflow; only invoke client-side fallback if
-        // the server did not handle initialMessage startup.
         if (!serverStartedWorkflow) {
           void generateAndApplyInitialTitle({
             sessionId: createdSession.id,
@@ -200,17 +450,21 @@ export function SessionsIndexShell() {
       }
     },
     [
+      composerGate,
       createSession,
       effectiveModelId,
       globalMutate,
       isCreating,
+      isNewBranch,
+      isPaidModelBlockedForFreeUser,
       permissionMode,
       preferences?.autoCommitPush,
       preferences?.autoCreatePr,
       preferences?.defaultSandboxType,
       reasoningEffort,
       router,
-      selectedProjectId,
+      selectedBranch,
+      selectedTarget,
     ],
   );
 
@@ -227,20 +481,6 @@ export function SessionsIndexShell() {
                 Toggle left sidebar · ⌘B
               </TooltipContent>
             </Tooltip>
-            {selectedFolder ? (
-              <span className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground">
-                <Folder className="h-3 w-3 shrink-0" strokeWidth={1.5} />
-                <span className="max-w-40 truncate">{selectedFolder.name}</span>
-                <button
-                  type="button"
-                  onClick={() => router.replace("/sessions", { scroll: false })}
-                  className="ml-0.5 rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
-                  aria-label="Clear folder selection"
-                >
-                  <X className="h-3 w-3" strokeWidth={1.5} />
-                </button>
-              </span>
-            ) : null}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
@@ -271,11 +511,23 @@ export function SessionsIndexShell() {
       </header>
 
       <div className="flex flex-1 flex-col items-center justify-center px-3 py-6 sm:px-6">
-        <div className="w-full max-w-3xl space-y-6">
-          <div className="text-center">
+        <div className="w-full max-w-3xl space-y-3">
+          <div className="mb-3 text-center">
             <h1 className="text-2xl font-medium tracking-tight text-foreground sm:text-3xl">
               What do you want to build?
             </h1>
+          </div>
+
+          {/* Clean project / shared-session picker sitting right above the composer */}
+          <div className="flex items-center justify-between px-1">
+            <NewChatProjectPicker
+              target={selectedTarget}
+              projectGroups={projectGroups}
+              standaloneSessions={standaloneSessions}
+              onSelectTarget={handleSelectTarget}
+              onCreateFolder={createProject}
+              onCreateRepoProject={createRepoProject}
+            />
           </div>
 
           <ChatComposer
@@ -315,7 +567,7 @@ export function SessionsIndexShell() {
             onStopStream={() => {}}
             overlaySlot={
               composerGate ? (
-                <div className="absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-background/80 backdrop-blur-md">
+                <div className="absolute inset-0 z-20 flex flex-wrap items-center justify-center gap-2 rounded-2xl bg-background/80 px-4 backdrop-blur-md">
                   <button
                     type="button"
                     onClick={() => router.push("/pricing")}
@@ -327,12 +579,44 @@ export function SessionsIndexShell() {
                         "Free tier ended — upgrade your account to use Entry"}
                     </span>
                   </button>
+                  {!freeTierGate &&
+                    !creditGate?.blocked &&
+                    isPaidModelBlockedForFreeUser &&
+                    unlockedFreeModelId && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedModelId(unlockedFreeModelId)}
+                        className="rounded-full border border-border bg-muted/60 px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-muted cursor-pointer"
+                      >
+                        Use free model
+                      </button>
+                    )}
                 </div>
               ) : null
             }
           />
+
+          {/* Clean branch selector below composer when a GitHub repo project is active */}
+          {selectedTarget.kind === "github" && (
+            <div className="flex items-center px-1">
+              <NewChatBranchPicker
+                owner={selectedTarget.repoOwner}
+                repo={selectedTarget.repoName}
+                selectedBranch={selectedBranch}
+                isNewBranch={isNewBranch}
+                onChange={({ branch, isNewBranch: nextNew }) => {
+                  setSelectedBranch(branch);
+                  setIsNewBranch(nextNew);
+                }}
+              />
+            </div>
+          )}
         </div>
       </div>
+
+      {isCreating ? (
+        <EntryLoadingScreen overlay label="Starting workspace..." />
+      ) : null}
     </div>
   );
 }

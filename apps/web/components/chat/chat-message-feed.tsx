@@ -424,7 +424,15 @@ const ChatMessageRow = memo(function ChatMessageRow({
     return null;
   };
 
-  if (m.role === "assistant" && m.metadata?.isCompactionNotice) {
+  const isPureCompactionNotice =
+    m.role === "assistant" &&
+    Boolean(m.metadata?.isCompactionNotice) &&
+    !(m.metadata?.stepBreakdown && m.metadata.stepBreakdown.length > 0) &&
+    !m.parts.some(
+      (part) => part.type.startsWith("tool-") || part.type === "reasoning",
+    );
+
+  if (isPureCompactionNotice) {
     const summaryLabel =
       m.parts
         .filter(
@@ -482,7 +490,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
             }
           }}
         >
-          <div className="sable-md select-text">
+          <div className="sable-md min-w-0 break-words [overflow-wrap:anywhere] select-text">
             <SmoothedAssistantMarkdown
               content={chunk.part.text}
               active={isMessageStreaming && chunk.part.state === "streaming"}
@@ -532,7 +540,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
 
       if (item.kind === "lead") {
         return (
-          <div className="sable-lead-in py-0.5 select-text">
+          <div className="sable-lead-in min-w-0 break-words [overflow-wrap:anywhere] py-0.5 select-text">
             <SmoothedAssistantMarkdown
               content={item.part.text}
               active={isMessageStreaming && item.part.state === "streaming"}
@@ -636,9 +644,24 @@ const ChatMessageRow = memo(function ChatMessageRow({
     );
   }
 
+  const orderedUserGroups = [
+    ...groups.filter(
+      (g) =>
+        g.type === "part" &&
+        (g.part.type === "file" || g.part.type === "data-snippet"),
+    ),
+    ...groups.filter(
+      (g) =>
+        !(
+          g.type === "part" &&
+          (g.part.type === "file" || g.part.type === "data-snippet")
+        ),
+    ),
+  ];
+
   return (
     <div className="flex flex-col gap-1">
-      {groups.map((group) => {
+      {orderedUserGroups.map((group) => {
         if (group.type !== "part") return null;
         const p = group.part;
         if (p.type === "text") {
@@ -651,7 +674,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
             >
               <div className="group flex w-fit min-w-0 max-w-[85%] sm:max-w-[80%] flex-col items-end">
                 <div
-                  className="sable-user-card text-left transition-opacity"
+                  className="sable-user-card min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-left transition-opacity"
                   // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- wraps nested interactive UserMessageFold controls
                   role="button"
                   tabIndex={0}
@@ -773,11 +796,26 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
   const [activeMessageActionsId, setActiveMessageActionsId] = useState<
     string | null
   >(null);
+  const [expandedHeavyMessages, setExpandedHeavyMessages] = useState<
+    Set<string>
+  >(() => new Set());
 
   const handleToggleActions = useCallback((messageId: string) => {
     setActiveMessageActionsId((current) =>
       current === messageId ? null : messageId,
     );
+  }, []);
+
+  const toggleHeavyMessage = useCallback((messageId: string) => {
+    setExpandedHeavyMessages((prev) => {
+      const next = new Set(prev);
+      if (next.has(messageId)) {
+        next.delete(messageId);
+      } else {
+        next.add(messageId);
+      }
+      return next;
+    });
   }, []);
 
   const lastUserMessageId = useMemo(() => {
@@ -909,8 +947,19 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
   return (
     <div className="space-y-4">
       {groupedRenderMessages.map(
-        ({ message: m, groups, isStreaming: isMessageStreaming }) => {
+        ({ message: m, groups, isStreaming: isMessageStreaming }, idx) => {
           const modelSwitch = modelSwitches.get(m.id);
+          const isOlderHeavyAssistant =
+            !isMessageStreaming &&
+            idx < groupedRenderMessages.length - 1 &&
+            m.role === "assistant" &&
+            m.parts.length > 60;
+          const isFoldedHeavy =
+            isOlderHeavyAssistant && !expandedHeavyMessages.has(m.id);
+          const stepCount = Array.isArray(m.metadata?.stepBreakdown)
+            ? m.metadata.stepBreakdown.length
+            : m.parts.filter((p) => p.type === "step-start").length;
+
           return (
             <div
               key={m.id}
@@ -934,54 +983,86 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
                   onSwitchBack={readOnly ? undefined : onSwitchModel}
                 />
               )}
-              <ChatMessageRow
-                message={m}
-                groups={groups}
-                isMessageStreaming={isMessageStreaming}
-                onOpenFile={onOpenFile}
-                activeApprovalId={activeApprovalId}
-                onApproveTool={onApproveTool}
-                onDenyTool={onDenyTool}
-                onOpenSubagentTab={onOpenSubagentTab}
-                onCopyAssistantMessage={onCopyAssistantMessage}
-                isCopiedAssistant={copiedAssistantMessageId === m.id}
-                onForkAssistantMessage={onForkAssistantMessage}
-                isForkingAssistant={forkingAssistantMessageId === m.id}
-                onCopyUserMessage={onCopyUserMessage}
-                isCopiedUser={copiedUserMessageId === m.id}
-                onEditUserMessage={onEditUserMessage}
-                isEditingUser={editingMessageId === m.id}
-                isLastUserMessage={
-                  m.role === "user" && m.id === lastUserMessageId
-                }
-                onResendUserMessage={onResendUserMessage}
-                isResendingUser={resendingMessageId === m.id}
-                onDeleteMessage={onDeleteMessage}
-                isDeletingMessage={deletingMessageId === m.id}
-                hasMessageActionInFlight={
-                  hasMessageActionInFlight || forkingAssistantMessageId !== null
-                }
-                modelOptions={modelOptions}
-                durationMs={messageDurationMap[m.id] ?? null}
-                startedAt={
-                  messageStartedAtMap[m.id] ??
-                  (isMessageStreaming
-                    ? lastSendTimestamp
-                      ? new Date(lastSendTimestamp).toISOString()
-                      : lastUserMessageSentAt
-                    : null)
-                }
-                cwd={cwd}
-                readOnly={readOnly}
-                isActionsActive={activeMessageActionsId === m.id}
-                onToggleActions={handleToggleActions}
-                workspaceStatusMessage={
-                  isMessageStreaming ? workspaceStatusMessage : undefined
-                }
-                isAwaitingInput={
-                  isMessageStreaming ? isAwaitingInput : undefined
-                }
-              />
+              {isFoldedHeavy ? (
+                <div className="my-2 flex items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/20 px-3.5 py-2.5 text-xs">
+                  <span className="text-muted-foreground tabular-nums">
+                    Previous turn ·{" "}
+                    {stepCount > 0
+                      ? `${stepCount} steps`
+                      : `${m.parts.length} items`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => toggleHeavyMessage(m.id)}
+                    className="cursor-pointer font-medium text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground"
+                  >
+                    Show full turn
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {isOlderHeavyAssistant && (
+                    <div className="mb-1 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => toggleHeavyMessage(m.id)}
+                        className="cursor-pointer text-[11px] text-muted-foreground underline decoration-border underline-offset-4 transition-colors hover:text-foreground"
+                      >
+                        Collapse turn ({stepCount || m.parts.length} steps)
+                      </button>
+                    </div>
+                  )}
+                  <ChatMessageRow
+                    message={m}
+                    groups={groups}
+                    isMessageStreaming={isMessageStreaming}
+                    onOpenFile={onOpenFile}
+                    activeApprovalId={activeApprovalId}
+                    onApproveTool={onApproveTool}
+                    onDenyTool={onDenyTool}
+                    onOpenSubagentTab={onOpenSubagentTab}
+                    onCopyAssistantMessage={onCopyAssistantMessage}
+                    isCopiedAssistant={copiedAssistantMessageId === m.id}
+                    onForkAssistantMessage={onForkAssistantMessage}
+                    isForkingAssistant={forkingAssistantMessageId === m.id}
+                    onCopyUserMessage={onCopyUserMessage}
+                    isCopiedUser={copiedUserMessageId === m.id}
+                    onEditUserMessage={onEditUserMessage}
+                    isEditingUser={editingMessageId === m.id}
+                    isLastUserMessage={
+                      m.role === "user" && m.id === lastUserMessageId
+                    }
+                    onResendUserMessage={onResendUserMessage}
+                    isResendingUser={resendingMessageId === m.id}
+                    onDeleteMessage={onDeleteMessage}
+                    isDeletingMessage={deletingMessageId === m.id}
+                    hasMessageActionInFlight={
+                      hasMessageActionInFlight ||
+                      forkingAssistantMessageId !== null
+                    }
+                    modelOptions={modelOptions}
+                    durationMs={messageDurationMap[m.id] ?? null}
+                    startedAt={
+                      messageStartedAtMap[m.id] ??
+                      (isMessageStreaming
+                        ? lastSendTimestamp
+                          ? new Date(lastSendTimestamp).toISOString()
+                          : lastUserMessageSentAt
+                        : null)
+                    }
+                    cwd={cwd}
+                    readOnly={readOnly}
+                    isActionsActive={activeMessageActionsId === m.id}
+                    onToggleActions={handleToggleActions}
+                    workspaceStatusMessage={
+                      isMessageStreaming ? workspaceStatusMessage : undefined
+                    }
+                    isAwaitingInput={
+                      isMessageStreaming ? isAwaitingInput : undefined
+                    }
+                  />
+                </>
+              )}
             </div>
           );
         },

@@ -23,13 +23,54 @@ export function useProjects(options?: { enabled?: boolean }) {
 
   const projects = data?.projects ?? [];
 
+  const syncAssignedSessionsCache = useCallback(
+    async (sessionIds: string[], projectId: string) => {
+      if (sessionIds.length === 0) return;
+      const idSet = new Set(sessionIds);
+      await globalMutate(
+        "/api/sessions",
+        (
+          current:
+            | { sessions?: Array<{ id: string; projectId?: string | null }> }
+            | undefined,
+        ) => {
+          if (!current?.sessions) return current;
+          return {
+            ...current,
+            sessions: current.sessions.map((s) =>
+              idSet.has(s.id) ? { ...s, projectId } : s,
+            ),
+          };
+        },
+        { revalidate: false },
+      );
+    },
+    [globalMutate],
+  );
+
   const createProject = useCallback(
-    async (name: string): Promise<Project> => {
+    async (
+      name: string,
+      options?: {
+        assignSessionId?: string | null;
+        assignSessionIds?: string[];
+      },
+    ): Promise<Project> => {
       const trimmed = name.trim();
+      const assignSessionIds = Array.from(
+        new Set([
+          ...(options?.assignSessionIds ?? []),
+          ...(options?.assignSessionId ? [options.assignSessionId] : []),
+        ]),
+      );
+
       const res = await fetch("/api/projects", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: trimmed }),
+        body: JSON.stringify({
+          name: trimmed,
+          ...(assignSessionIds.length > 0 ? { assignSessionIds } : {}),
+        }),
       });
 
       const responseData = (await res.json()) as {
@@ -38,7 +79,7 @@ export function useProjects(options?: { enabled?: boolean }) {
       };
 
       if (!res.ok || !responseData.project) {
-        const message = responseData.error ?? "Failed to create folder";
+        const message = responseData.error ?? "Failed to create project";
         toast.error(message);
         throw new Error(message);
       }
@@ -46,14 +87,69 @@ export function useProjects(options?: { enabled?: boolean }) {
       const created = responseData.project;
       await mutate(
         (current) => ({
-          projects: [created, ...(current?.projects ?? [])],
+          projects: [
+            created,
+            ...(current?.projects ?? []).filter((p) => p.id !== created.id),
+          ],
         }),
         { revalidate: false },
       );
 
+      await syncAssignedSessionsCache(assignSessionIds, created.id);
+
       return created;
     },
-    [mutate],
+    [mutate, syncAssignedSessionsCache],
+  );
+
+  const createRepoProject = useCallback(
+    async (input: {
+      repoOwner: string;
+      repoName: string;
+      defaultBranch?: string | null;
+      assignSessionIds?: string[];
+    }): Promise<Project> => {
+      const assignSessionIds = input.assignSessionIds ?? [];
+      const res = await fetch("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          repoOwner: input.repoOwner.trim(),
+          repoName: input.repoName.trim(),
+          ...(input.defaultBranch
+            ? { defaultBranch: input.defaultBranch }
+            : {}),
+          ...(assignSessionIds.length > 0 ? { assignSessionIds } : {}),
+        }),
+      });
+
+      const responseData = (await res.json()) as {
+        project?: Project;
+        error?: string;
+      };
+
+      if (!res.ok || !responseData.project) {
+        const message = responseData.error ?? "Failed to import repository";
+        toast.error(message);
+        throw new Error(message);
+      }
+
+      const created = responseData.project;
+      await mutate(
+        (current) => ({
+          projects: [
+            created,
+            ...(current?.projects ?? []).filter((p) => p.id !== created.id),
+          ],
+        }),
+        { revalidate: false },
+      );
+
+      await syncAssignedSessionsCache(assignSessionIds, created.id);
+
+      return created;
+    },
+    [mutate, syncAssignedSessionsCache],
   );
 
   const renameProject = useCallback(
@@ -71,7 +167,7 @@ export function useProjects(options?: { enabled?: boolean }) {
       };
 
       if (!res.ok || !responseData.project) {
-        const message = responseData.error ?? "Failed to rename folder";
+        const message = responseData.error ?? "Failed to rename project";
         toast.error(message);
         throw new Error(message);
       }
@@ -101,7 +197,7 @@ export function useProjects(options?: { enabled?: boolean }) {
         const responseData = (await res.json().catch(() => ({}))) as {
           error?: string;
         };
-        const message = responseData.error ?? "Failed to delete folder";
+        const message = responseData.error ?? "Failed to delete project";
         toast.error(message);
         throw new Error(message);
       }
@@ -113,7 +209,6 @@ export function useProjects(options?: { enabled?: boolean }) {
         { revalidate: false },
       );
 
-      // Clear projectId on cached sessions so they immediately show as standalone chats
       await globalMutate(
         "/api/sessions",
         (
@@ -140,6 +235,7 @@ export function useProjects(options?: { enabled?: boolean }) {
     loading: isLoading,
     error,
     createProject,
+    createRepoProject,
     renameProject,
     deleteProject,
     refreshProjects: mutate,
