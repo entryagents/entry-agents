@@ -145,7 +145,7 @@ export default function SettingsBillingPage() {
 
           <p className="mt-2 max-w-xl text-sm leading-relaxed text-muted-foreground">
             {isPaidPlan
-              ? `Includes ${formatUsdCents(grantCents)} in credit every month. Remaining credit keeps its existing expiration date.`
+              ? `Includes ${formatUsdCents(grantCents)} in credit every month. Unused monthly credit expires at renewal.`
               : `Includes ${formatUsdCents(grantCents || 100)} in trial credit. Upgrade for monthly credits and full model access.`}
           </p>
 
@@ -195,7 +195,7 @@ export default function SettingsBillingPage() {
             </>
           ) : null}
           {isPaidPlan
-            ? `Includes ${formatUsdCents(grantCents)} in credit every month. Remaining credit keeps its existing expiration date.`
+            ? `Includes ${formatUsdCents(grantCents)} in credit every month. Unused monthly credit expires at renewal.`
             : `Includes ${formatUsdCents(grantCents || 100)} in trial credit.`}
         </p>
 
