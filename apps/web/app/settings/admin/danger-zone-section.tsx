@@ -101,50 +101,53 @@ export function DangerZoneSection() {
   return (
     <div className="space-y-6">
       {/* Maintenance & Telemetry Recovery */}
-      <Card className="border-border">
+      <Card className="rounded-xl border-border">
         <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <RefreshCw className="size-4 text-primary" />
-            Infrastructure Maintenance
+          <CardTitle className="flex items-center gap-2 text-base font-medium">
+            <RefreshCw
+              className="size-4 text-muted-foreground"
+              strokeWidth={1.5}
+            />
+            Infrastructure maintenance
           </CardTitle>
-          <CardDescription>
+          <CardDescription className="text-xs">
             Reconcile runtime locks, clean stuck agent runs, and purge sandboxes
-            to free server capacity.
+            to free capacity
           </CardDescription>
         </CardHeader>
         <CardContent className="p-0">
           <div className="divide-y divide-border border-t border-border">
             {/* Purge Boxd Sandboxes */}
-            <div className="flex items-center justify-between gap-4 px-6 py-4">
+            <div className="flex flex-col justify-between gap-3 px-6 py-4 sm:flex-row sm:items-center">
               <div>
-                <p className="text-sm font-medium">
-                  Purge All Active Boxd Sandboxes
+                <p className="text-sm font-medium text-foreground">
+                  Purge all active Boxd sandboxes
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  Terminate all machines across Boxd cloud. Frees up machine
-                  slots against the 50-sandbox account limit.
+                  Terminate all machines across Boxd cloud to free sandbox
+                  capacity
                 </p>
               </div>
               <Button
                 variant="outline"
                 size="sm"
-                className="shrink-0 text-red-500 hover:bg-red-500/10 hover:text-red-600"
+                className="shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
                 onClick={() => setTargetAction("sandboxes")}
               >
-                <Trash2 className="mr-1.5 size-3.5" />
-                Purge Sandboxes
+                <Trash2 className="mr-1.5 size-3.5" strokeWidth={1.5} />
+                Purge sandboxes
               </Button>
             </div>
 
             {/* Reconcile Stale Runs */}
-            <div className="flex items-center justify-between gap-4 px-6 py-4">
+            <div className="flex flex-col justify-between gap-3 px-6 py-4 sm:flex-row sm:items-center">
               <div>
-                <p className="text-sm font-medium">
-                  Reconcile Stale Agent Runs &amp; Locks
+                <p className="text-sm font-medium text-foreground">
+                  Reconcile stale agent runs &amp; locks
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  Resets chats stuck in queued/running with dead streams to
-                  idle, cleans user billing locks, and completes idle sessions.
+                  Reset chats stuck in queued or running with dead streams to
+                  idle and clear stale billing locks
                 </p>
               </div>
               <Button
@@ -153,8 +156,8 @@ export function DangerZoneSection() {
                 className="shrink-0"
                 onClick={() => setTargetAction("reconcile")}
               >
-                <RefreshCw className="mr-1.5 size-3.5" />
-                Reconcile Runs
+                <RefreshCw className="mr-1.5 size-3.5" strokeWidth={1.5} />
+                Reconcile runs
               </Button>
             </div>
           </div>
