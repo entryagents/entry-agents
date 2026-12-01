@@ -155,7 +155,7 @@ export function AdminWorkflowSection({
             <div className="rounded-md border border-border/70 bg-muted/20 p-3">
               <div className="text-[11px] text-muted-foreground">Runs</div>
               <div className="mt-1 font-mono text-base font-medium tabular-nums">
-                {data.totalRuns.toLocaleString()}
+                {data.totalRuns.toLocaleString("en-US")}
               </div>
             </div>
             <div className="rounded-md border border-border/70 bg-muted/20 p-3">
@@ -163,7 +163,7 @@ export function AdminWorkflowSection({
                 Est. events
               </div>
               <div className="mt-1 font-mono text-base font-medium tabular-nums">
-                {data.totalEstimatedEvents.toLocaleString()}
+                {data.totalEstimatedEvents.toLocaleString("en-US")}
               </div>
             </div>
             <div className="rounded-md border border-border/70 bg-muted/20 p-3">
@@ -171,13 +171,13 @@ export function AdminWorkflowSection({
                 Avg events / run
               </div>
               <div className="mt-1 font-mono text-base font-medium tabular-nums">
-                {data.avgEventsPerRun.toLocaleString()}
+                {data.avgEventsPerRun.toLocaleString("en-US")}
               </div>
             </div>
             <div className="rounded-md border border-border/70 bg-muted/20 p-3">
               <div className="text-[11px] text-muted-foreground">LLM steps</div>
               <div className="mt-1 font-mono text-base font-medium tabular-nums">
-                {data.totalLlmSteps.toLocaleString()}
+                {data.totalLlmSteps.toLocaleString("en-US")}
               </div>
             </div>
             <div className="rounded-md border border-border/70 bg-muted/20 p-3">
@@ -230,7 +230,7 @@ export function AdminWorkflowSection({
                       {run.llmSteps} / {run.totalStepCalls}
                     </td>
                     <td className="px-3 py-2 tabular-nums">
-                      {run.estimatedEvents.toLocaleString()}
+                      {run.estimatedEvents.toLocaleString("en-US")}
                     </td>
                     <td className="px-3 py-2 tabular-nums">
                       {formatDuration(run.durationMs)}
@@ -239,7 +239,7 @@ export function AdminWorkflowSection({
                       {run.finishReason}
                     </td>
                     <td className="px-3 py-2 text-muted-foreground">
-                      {new Date(run.createdAt).toLocaleString()}
+                      {new Date(run.createdAt).toLocaleString("en-US")}
                     </td>
                   </tr>
                 ))}
@@ -255,7 +255,7 @@ export function AdminWorkflowSection({
                   pagination.page * pagination.pageSize,
                   pagination.totalCount,
                 )}{" "}
-                of {pagination.totalCount.toLocaleString()} workflows
+                of {pagination.totalCount.toLocaleString("en-US")} workflows
               </span>
               <div className="flex items-center gap-1.5">
                 <button

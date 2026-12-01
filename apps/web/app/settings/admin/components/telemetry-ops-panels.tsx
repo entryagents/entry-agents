@@ -524,8 +524,8 @@ export function CompactionSecretsBillingPanel({
           <div className="space-y-1.5 border-t pt-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2 text-muted-foreground tabular-nums">
               <span>
-                Chats: {platform.totalChats.toLocaleString()} · Shares:{" "}
-                {platform.totalShares.toLocaleString()}
+                Chats: {platform.totalChats.toLocaleString("en-US")} · Shares:{" "}
+                {platform.totalShares.toLocaleString("en-US")}
               </span>
               <Link href="/settings/admin/feedback" className="hover:underline">
                 Feedback: {platform.unreadFeedback} unread (

@@ -207,7 +207,7 @@ export function AdminFreeTierGateSection() {
 
         {settings.updatedAt.getTime() > 0 && (
           <p className="text-xs text-muted-foreground">
-            Last changed {settings.updatedAt.toLocaleString()}
+            Last changed {settings.updatedAt.toLocaleString("en-US")}
             {settings.updatedBy ? ` by ${settings.updatedBy}` : ""}.
           </p>
         )}

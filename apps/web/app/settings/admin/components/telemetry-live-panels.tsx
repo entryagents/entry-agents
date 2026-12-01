@@ -257,15 +257,16 @@ export function ActiveRunsAndSandboxesPanel({
 
           <div className="flex items-center justify-between border-t pt-3 text-xs text-muted-foreground">
             <span>
-              Repos linked: {data.sandboxes.git.connectedRepos.toLocaleString()}
+              Repos linked:{" "}
+              {data.sandboxes.git.connectedRepos.toLocaleString("en-US")}
             </span>
             <span className="tabular-nums">
               <span className="text-emerald-500">
-                +{data.sandboxes.git.linesAddedWindow.toLocaleString()}
+                +{data.sandboxes.git.linesAddedWindow.toLocaleString("en-US")}
               </span>{" "}
               /{" "}
               <span className="text-destructive">
-                -{data.sandboxes.git.linesRemovedWindow.toLocaleString()}
+                -{data.sandboxes.git.linesRemovedWindow.toLocaleString("en-US")}
               </span>{" "}
               lines ({data.window})
             </span>

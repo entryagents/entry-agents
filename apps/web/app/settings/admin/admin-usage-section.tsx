@@ -91,12 +91,12 @@ export function AdminUsageSection() {
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <AdminStatCard
               label="Active users"
-              value={data.totalActiveUsers.toLocaleString()}
+              value={data.totalActiveUsers.toLocaleString("en-US")}
               description={`last ${data.rangeDays}d`}
             />
             <AdminStatCard
               label="Requests"
-              value={data.totalEvents.toLocaleString()}
+              value={data.totalEvents.toLocaleString("en-US")}
             />
             <AdminStatCard
               label="Tokens"
@@ -139,7 +139,7 @@ export function AdminUsageSection() {
                       <p className="truncate font-medium">{model.modelId}</p>
                       <p className="text-xs text-muted-foreground">
                         {model.provider ?? "unknown provider"} ·{" "}
-                        {model.eventCount.toLocaleString()} requests ·{" "}
+                        {model.eventCount.toLocaleString("en-US")} requests ·{" "}
                         {formatFullTokens(
                           model.totalInputTokens + model.totalOutputTokens,
                         )}{" "}

@@ -3,6 +3,7 @@
 import {
   AlertTriangle,
   ArrowLeft,
+  Download,
   ExternalLink,
   Loader2,
   Minus,
@@ -78,6 +79,7 @@ import {
   UserClientEventsCard,
   UserEmailsAndAppsCard,
 } from "./components/admin-user-activity-cards";
+import { UserActivityHeatmapCard } from "./components/admin-user-activity-heatmap";
 import {
   UserBehaviorCharts,
   UserConfigAndImpactTab,
@@ -778,6 +780,27 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
                   </div>
                 </div>
               </div>
+
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const blob = new Blob([JSON.stringify(data, null, 2)], {
+                    type: "application/json;charset=utf-8",
+                  });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `user-telemetry-${data.profile?.username || userId}-${new Date().toISOString().slice(0, 10)}.json`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="shrink-0 gap-1.5 text-xs"
+              >
+                <Download className="size-3.5" strokeWidth={1.5} />
+                Export JSON
+              </Button>
             </CardContent>
           </Card>
 
@@ -788,7 +811,7 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
               value={formatUsdCents(data.profile.creditBalanceCents)}
               description={
                 data.deepTelemetry
-                  ? `${data.deepTelemetry.creditLots.filter((l) => l.remainingCents > 0).length} active lots`
+                  ? `${data.deepTelemetry.creditLots.filter((l) => l.remainingCents > 0).length.toLocaleString("en-US")} active lots`
                   : undefined
               }
             />
@@ -830,19 +853,19 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
                 Overview
               </TabsTrigger>
               <TabsTrigger value="chats" className="text-xs">
-                Chats &amp; Runs
+                Chats &amp; runs
               </TabsTrigger>
               <TabsTrigger value="billing" className="text-xs">
-                Billing &amp; Credits
+                Billing &amp; credits
               </TabsTrigger>
               <TabsTrigger value="impact" className="text-xs">
-                Config &amp; Impact
+                Config &amp; impact
               </TabsTrigger>
               <TabsTrigger value="security" className="text-xs">
-                Security &amp; Access
+                Security &amp; access
               </TabsTrigger>
               <TabsTrigger value="activity" className="text-xs">
-                Activity Log
+                Activity log
               </TabsTrigger>
             </TabsList>
 
@@ -860,6 +883,12 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
                   <UsageTrendChart usageTrend={data.usageTrend} />
                 </CardContent>
               </Card>
+
+              {data.deepTelemetry?.activityHeatmap ? (
+                <UserActivityHeatmapCard
+                  heatmap={data.deepTelemetry.activityHeatmap}
+                />
+              ) : null}
 
               <UserBehaviorCharts
                 modelBreakdown={data.modelBreakdown}

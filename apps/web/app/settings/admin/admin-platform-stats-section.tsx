@@ -49,26 +49,29 @@ export function AdminPlatformStatsSection() {
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         <AdminStatCard
           label="Total users"
-          value={data.totalUsers.toLocaleString()}
+          value={data.totalUsers.toLocaleString("en-US")}
           description={`+${data.newUsersLast7d} last 7d`}
         />
         <AdminStatCard
           label="Admins"
-          value={data.totalAdmins.toLocaleString()}
+          value={data.totalAdmins.toLocaleString("en-US")}
         />
         <AdminStatCard
           label="Sessions"
-          value={data.totalSessions.toLocaleString()}
+          value={data.totalSessions.toLocaleString("en-US")}
           description={`${data.activeSessions} running`}
         />
-        <AdminStatCard label="Chats" value={data.totalChats.toLocaleString()} />
+        <AdminStatCard
+          label="Chats"
+          value={data.totalChats.toLocaleString("en-US")}
+        />
         <AdminStatCard
           label="GitHub connected"
-          value={data.githubConnectedUsers.toLocaleString()}
+          value={data.githubConnectedUsers.toLocaleString("en-US")}
         />
         <AdminStatCard
           label="Vercel connected"
-          value={data.vercelConnectedUsers.toLocaleString()}
+          value={data.vercelConnectedUsers.toLocaleString("en-US")}
         />
       </div>
     </div>
