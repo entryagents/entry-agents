@@ -43,6 +43,9 @@ export interface AdminUserProfile {
   lastScreen: string | null;
   lastTheme: string | null;
   lastNetworkType: string | null;
+  lastCpuCores: number | null;
+  lastMemoryGb: number | null;
+  lastPixelRatio: number | null;
   utmSource: string | null;
   utmMedium: string | null;
   utmCampaign: string | null;
@@ -102,6 +105,9 @@ export async function getAdminUserProfile(
       lastScreen: users.lastScreen,
       lastTheme: users.lastTheme,
       lastNetworkType: users.lastNetworkType,
+      lastCpuCores: users.lastCpuCores,
+      lastMemoryGb: users.lastMemoryGb,
+      lastPixelRatio: users.lastPixelRatio,
       utmSource: users.utmSource,
       utmMedium: users.utmMedium,
       utmCampaign: users.utmCampaign,
@@ -189,6 +195,9 @@ export async function getAdminUserProfile(
     lastScreen: userRow.lastScreen,
     lastTheme: userRow.lastTheme,
     lastNetworkType: userRow.lastNetworkType,
+    lastCpuCores: userRow.lastCpuCores,
+    lastMemoryGb: userRow.lastMemoryGb,
+    lastPixelRatio: userRow.lastPixelRatio,
     utmSource: userRow.utmSource,
     utmMedium: userRow.utmMedium,
     utmCampaign: userRow.utmCampaign,

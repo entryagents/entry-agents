@@ -5,13 +5,17 @@ import {
   Globe,
   KeyRound,
   Laptop,
+  LogOut,
   MessageSquare,
   Receipt,
   ShieldAlert,
   Smartphone,
   Wallet,
 } from "lucide-react";
+import { useState } from "react";
+import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -27,7 +31,6 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { useState } from "react";
 import type { AdminUserDeepTelemetry } from "@/lib/db/admin-user-deep-telemetry";
 import { formatUsdCents } from "@/lib/format-usd";
 import { AdminChatTranscriptDialog } from "./components/admin-chat-transcript-dialog";
@@ -214,10 +217,39 @@ export function UserCreditLedgerCard({
 }
 
 export function UserAuthSessionsCard({
+  userId,
   deep,
 }: {
+  userId?: string;
   deep: AdminUserDeepTelemetry;
 }) {
+  const [revokedIds, setRevokedIds] = useState<Set<string>>(() => new Set());
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+
+  async function handleRevokeSession(sessionId: string) {
+    if (!userId) return;
+    setRevokingId(sessionId);
+    try {
+      const res = await fetch(
+        `/api/admin/users/${encodeURIComponent(userId)}/sessions/${encodeURIComponent(sessionId)}/revoke`,
+        { method: "POST" },
+      );
+      if (!res.ok) {
+        const body = (await res.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        toast.error(body?.error ?? "Failed to revoke session");
+        return;
+      }
+      setRevokedIds((prev) => new Set(prev).add(sessionId));
+      toast.success("Session revoked");
+    } catch {
+      toast.error("Network error revoking session");
+    } finally {
+      setRevokingId(null);
+    }
+  }
+
   return (
     <Card className="rounded-xl border-border/70">
       <CardHeader className="pb-3">
@@ -246,6 +278,9 @@ export function UserAuthSessionsCard({
                   <TableHead>Browser</TableHead>
                   <TableHead className="text-right">Created</TableHead>
                   <TableHead className="text-right">Status</TableHead>
+                  {userId ? (
+                    <TableHead className="text-right">Action</TableHead>
+                  ) : null}
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -256,6 +291,8 @@ export function UserAuthSessionsCard({
                   const browser = s.browser ?? parsed.browser;
                   const location =
                     [s.city, s.country].filter(Boolean).join(", ") || "—";
+                  const isRevoked = revokedIds.has(s.id);
+                  const isActive = s.isActive && !isRevoked;
                   return (
                     <TableRow key={s.id}>
                       <TableCell className="text-xs font-medium text-foreground">
@@ -289,11 +326,43 @@ export function UserAuthSessionsCard({
                       <TableCell className="text-right">
                         <Badge
                           variant="outline"
-                          className="text-xs font-normal"
+                          className={`text-xs font-normal ${
+                            isActive
+                              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                              : ""
+                          }`}
                         >
-                          {s.isActive ? "Active" : "Expired"}
+                          {isRevoked
+                            ? "Revoked"
+                            : isActive
+                              ? "Active"
+                              : "Expired"}
                         </Badge>
                       </TableCell>
+                      {userId ? (
+                        <TableCell className="text-right">
+                          {isActive ? (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              disabled={revokingId === s.id}
+                              onClick={() => void handleRevokeSession(s.id)}
+                              className="h-7 px-2 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            >
+                              <LogOut
+                                className="mr-1 size-3"
+                                strokeWidth={1.5}
+                              />
+                              {revokingId === s.id ? "Revoking…" : "Revoke"}
+                            </Button>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">
+                              —
+                            </span>
+                          )}
+                        </TableCell>
+                      ) : null}
                     </TableRow>
                   );
                 })}
