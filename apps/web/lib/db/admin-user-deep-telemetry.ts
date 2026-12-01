@@ -12,10 +12,14 @@ import {
   compactionEvents,
   creditLots,
   creditTransactions,
+  feedback,
   githubInstallations,
+  mcpServers,
   sessions,
   usageEvents,
+  userPlugins,
   userPreferences,
+  userSecrets,
   users,
   workflowRuns,
 } from "./schema";
@@ -24,6 +28,11 @@ export interface AdminUserAuthSessionRow {
   id: string;
   ipAddress: string | null;
   userAgent: string | null;
+  country: string | null;
+  city: string | null;
+  deviceType: string | null;
+  browser: string | null;
+  os: string | null;
   deviceSummary: string;
   createdAt: string;
   updatedAt: string;
@@ -179,6 +188,57 @@ export interface AdminUserCreditLotRow {
   createdAt: string;
 }
 
+export interface AdminUserCodeImpact {
+  totalLinesAdded: number;
+  totalLinesRemoved: number;
+  totalPrsOpened: number;
+  totalPrsMerged: number;
+  distinctRepos: string[];
+  activeDays30d: number;
+  avgRunDurationMs: number;
+  p95RunDurationMs: number;
+  uniqueIpsCount: number;
+  uniqueCountries: string[];
+}
+
+export interface AdminUserMcpServerRow {
+  id: string;
+  name: string;
+  transport: string;
+  enabled: boolean;
+  lastToolCount: number | null;
+  lastConnectionError: string | null;
+}
+
+export interface AdminUserPluginRow {
+  id: string;
+  slug: string;
+  name: string;
+  category: string;
+  source: string;
+  enabled: boolean;
+  triggerCount: number;
+  lastTriggeredAt: string | null;
+}
+
+export interface AdminUserSecretMetaRow {
+  id: string;
+  name: string;
+  injectInSandbox: boolean;
+  usageCount: number;
+  lastUsedAt: string | null;
+}
+
+export interface AdminUserFeedbackRow {
+  id: string;
+  category: string;
+  sentiment: string | null;
+  title: string | null;
+  message: string;
+  status: string;
+  createdAt: string;
+}
+
 export interface AdminUserDeepTelemetry {
   billingAndUsage: AdminUserBillingAndUsageTelemetry;
   creditLots: AdminUserCreditLotRow[];
@@ -188,6 +248,12 @@ export interface AdminUserDeepTelemetry {
   preferences: AdminUserPreferencesSnapshot | null;
   chats: AdminUserChatTelemetryRow[];
   creditLedger: AdminUserCreditTransactionRow[];
+  topTools: Array<{ toolName: string; calls: number }>;
+  codeImpact: AdminUserCodeImpact;
+  mcpServers: AdminUserMcpServerRow[];
+  plugins: AdminUserPluginRow[];
+  secretsSummary: AdminUserSecretMetaRow[];
+  feedbackItems: AdminUserFeedbackRow[];
 }
 
 export interface AdminChatTranscriptMessageRow {
@@ -707,18 +773,147 @@ export async function getAdminUserDeepTelemetry(
 
   const pref = prefRows[0] ?? null;
 
-  const rawCreditLots = await db
-    .select({
-      id: creditLots.id,
-      kind: creditLots.kind,
-      originalCents: creditLots.originalCents,
-      remainingCents: creditLots.remainingCents,
-      expiresAt: creditLots.expiresAt,
-      createdAt: creditLots.createdAt,
-    })
-    .from(creditLots)
-    .where(eq(creditLots.userId, userId))
-    .orderBy(creditLots.expiresAt);
+  const [
+    rawCreditLots,
+    userMcpRows,
+    userPluginRows,
+    userSecretRows,
+    userFeedbackRows,
+  ] = await Promise.all([
+    db
+      .select({
+        id: creditLots.id,
+        kind: creditLots.kind,
+        originalCents: creditLots.originalCents,
+        remainingCents: creditLots.remainingCents,
+        expiresAt: creditLots.expiresAt,
+        createdAt: creditLots.createdAt,
+      })
+      .from(creditLots)
+      .where(eq(creditLots.userId, userId))
+      .orderBy(creditLots.expiresAt)
+      .catch(() => []),
+    db
+      .select({
+        id: mcpServers.id,
+        name: mcpServers.name,
+        transport: mcpServers.transport,
+        enabled: mcpServers.enabled,
+        lastToolCount: mcpServers.lastToolCount,
+        lastConnectionError: mcpServers.lastConnectionError,
+      })
+      .from(mcpServers)
+      .where(eq(mcpServers.userId, userId))
+      .orderBy(desc(mcpServers.updatedAt))
+      .limit(40)
+      .catch(() => []),
+    db
+      .select({
+        id: userPlugins.id,
+        slug: userPlugins.slug,
+        name: userPlugins.name,
+        category: userPlugins.category,
+        source: userPlugins.source,
+        enabled: userPlugins.enabled,
+        triggerCount: userPlugins.triggerCount,
+        lastTriggeredAt: userPlugins.lastTriggeredAt,
+      })
+      .from(userPlugins)
+      .where(eq(userPlugins.userId, userId))
+      .orderBy(desc(userPlugins.triggerCount))
+      .limit(40)
+      .catch(() => []),
+    db
+      .select({
+        id: userSecrets.id,
+        name: userSecrets.name,
+        injectInSandbox: userSecrets.injectInSandbox,
+        usageCount: userSecrets.usageCount,
+        lastUsedAt: userSecrets.lastUsedAt,
+      })
+      .from(userSecrets)
+      .where(eq(userSecrets.userId, userId))
+      .orderBy(desc(userSecrets.usageCount))
+      .limit(40)
+      .catch(() => []),
+    db
+      .select({
+        id: feedback.id,
+        category: feedback.category,
+        sentiment: feedback.sentiment,
+        title: feedback.title,
+        message: feedback.message,
+        status: feedback.status,
+        createdAt: feedback.createdAt,
+      })
+      .from(feedback)
+      .where(eq(feedback.userId, userId))
+      .orderBy(desc(feedback.createdAt))
+      .limit(25)
+      .catch(() => []),
+  ]);
+
+  // Aggregate per-user top tools across all chats
+  const userToolCounts = new Map<string, number>();
+  for (const chat of chatsTelemetry) {
+    for (const [toolName, count] of Object.entries(chat.toolBreakdown)) {
+      userToolCounts.set(toolName, (userToolCounts.get(toolName) ?? 0) + count);
+    }
+  }
+  const topTools = Array.from(userToolCounts.entries())
+    .map(([toolName, calls]) => ({ toolName, calls }))
+    .sort((a, b) => b.calls - a.calls)
+    .slice(0, 12);
+
+  // Aggregate code impact & engagement metrics
+  let totalLinesAdded = 0;
+  let totalLinesRemoved = 0;
+  let totalPrsOpened = 0;
+  let totalPrsMerged = 0;
+  const repoSet = new Set<string>();
+  for (const s of userSessions) {
+    totalLinesAdded += s.linesAdded ?? 0;
+    totalLinesRemoved += s.linesRemoved ?? 0;
+    if (s.prNumber) totalPrsOpened += 1;
+    if (s.prStatus === "merged") totalPrsMerged += 1;
+    if (s.repoOwner && s.repoName) {
+      repoSet.add(`${s.repoOwner}/${s.repoName}`);
+    }
+  }
+
+  const activeDaySet = new Set<string>();
+  for (const ev of usageRows) {
+    const dt = new Date(ev.createdAt);
+    if (dt >= cutoff30d) {
+      activeDaySet.add(dt.toISOString().slice(0, 10));
+    }
+  }
+
+  const durations = runRows
+    .map((r) => r.totalDurationMs)
+    .filter((d) => Number.isFinite(d) && d > 0)
+    .sort((a, b) => a - b);
+  const avgRunDurationMs =
+    durations.length > 0
+      ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length)
+      : 0;
+  const p95RunDurationMs =
+    durations.length > 0
+      ? (durations[
+          Math.min(durations.length - 1, Math.floor(durations.length * 0.95))
+        ] ?? 0)
+      : 0;
+
+  const ipSet = new Set<string>();
+  const countrySet = new Set<string>();
+  if (userRow.lastIpAddress) ipSet.add(userRow.lastIpAddress);
+  if (userRow.signupIp) ipSet.add(userRow.signupIp);
+  if (userRow.lastCountry) countrySet.add(userRow.lastCountry);
+  if (userRow.signupCountry) countrySet.add(userRow.signupCountry);
+  for (const s of authSessionRows) {
+    if (s.ipAddress) ipSet.add(s.ipAddress);
+    if (s.country) countrySet.add(s.country);
+  }
 
   return {
     creditLots: rawCreditLots.map((lot) => ({
@@ -777,6 +972,11 @@ export async function getAdminUserDeepTelemetry(
         id: s.id,
         ipAddress: s.ipAddress ?? null,
         userAgent: s.userAgent ?? null,
+        country: s.country ?? null,
+        city: s.city ?? null,
+        deviceType: s.deviceType ?? null,
+        browser: s.browser ?? null,
+        os: s.os ?? null,
         deviceSummary: summarizeUserAgent(s.userAgent),
         createdAt: toIsoOrNull(s.createdAt) ?? new Date().toISOString(),
         updatedAt: toIsoOrNull(s.updatedAt) ?? new Date().toISOString(),
@@ -825,6 +1025,53 @@ export async function getAdminUserDeepTelemetry(
       modelId: tx.modelId ?? null,
       billingReference: tx.billingReference ?? null,
       createdAt: toIsoOrNull(tx.createdAt) ?? new Date().toISOString(),
+    })),
+    topTools,
+    codeImpact: {
+      totalLinesAdded,
+      totalLinesRemoved,
+      totalPrsOpened,
+      totalPrsMerged,
+      distinctRepos: Array.from(repoSet).slice(0, 20),
+      activeDays30d: activeDaySet.size,
+      avgRunDurationMs,
+      p95RunDurationMs,
+      uniqueIpsCount: ipSet.size,
+      uniqueCountries: Array.from(countrySet),
+    },
+    mcpServers: userMcpRows.map((m) => ({
+      id: m.id,
+      name: m.name,
+      transport: m.transport,
+      enabled: m.enabled,
+      lastToolCount: m.lastToolCount ?? null,
+      lastConnectionError: m.lastConnectionError ?? null,
+    })),
+    plugins: userPluginRows.map((p) => ({
+      id: p.id,
+      slug: p.slug,
+      name: p.name,
+      category: p.category,
+      source: p.source,
+      enabled: p.enabled,
+      triggerCount: p.triggerCount,
+      lastTriggeredAt: toIsoOrNull(p.lastTriggeredAt),
+    })),
+    secretsSummary: userSecretRows.map((sec) => ({
+      id: sec.id,
+      name: sec.name,
+      injectInSandbox: sec.injectInSandbox,
+      usageCount: sec.usageCount,
+      lastUsedAt: toIsoOrNull(sec.lastUsedAt),
+    })),
+    feedbackItems: userFeedbackRows.map((fb) => ({
+      id: fb.id,
+      category: fb.category,
+      sentiment: fb.sentiment ?? null,
+      title: fb.title ?? null,
+      message: fb.message,
+      status: fb.status,
+      createdAt: toIsoOrNull(fb.createdAt) ?? new Date().toISOString(),
     })),
   };
 }
