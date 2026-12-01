@@ -86,20 +86,20 @@ export function McpAndFailuresPanel({ data }: { data: AdminTelemetryPayload }) {
           <div className="grid grid-cols-3 gap-2">
             <div className="rounded-lg border bg-muted/20 p-3">
               <div className="text-[11px] text-muted-foreground">Enabled</div>
-              <div className="text-lg font-medium tabular-nums">
-                {mcp.enabledServers}
+              <div className="font-mono text-lg font-medium tabular-nums">
+                {formatFullTokens(mcp.enabledServers)}
                 <span className="ml-1 text-xs font-normal text-muted-foreground">
-                  / {mcp.totalServers}
+                  / {formatFullTokens(mcp.totalServers)}
                 </span>
               </div>
               <div className="text-[11px] text-muted-foreground tabular-nums">
-                {mcp.distinctUsers} users
+                {formatFullTokens(mcp.distinctUsers)} users
               </div>
             </div>
             <div className="rounded-lg border bg-muted/20 p-3">
               <div className="text-[11px] text-muted-foreground">Tools</div>
-              <div className="text-lg font-medium tabular-nums">
-                {mcp.totalDiscoveredTools}
+              <div className="font-mono text-lg font-medium tabular-nums">
+                {formatFullTokens(mcp.totalDiscoveredTools)}
               </div>
               <div className="text-[11px] text-muted-foreground">
                 discovered
@@ -108,16 +108,16 @@ export function McpAndFailuresPanel({ data }: { data: AdminTelemetryPayload }) {
             <div className="rounded-lg border bg-muted/20 p-3">
               <div className="text-[11px] text-muted-foreground">Failing</div>
               <div
-                className={`text-lg font-medium tabular-nums ${
+                className={`font-mono text-lg font-medium tabular-nums ${
                   mcp.failingServers > 0
                     ? "text-destructive"
                     : "text-foreground"
                 }`}
               >
-                {mcp.failingServers}
+                {formatFullTokens(mcp.failingServers)}
               </div>
               <div className="text-[11px] text-muted-foreground tabular-nums">
-                {mcp.disabledServers} disabled
+                {formatFullTokens(mcp.disabledServers)} disabled
               </div>
             </div>
           </div>
@@ -275,16 +275,16 @@ export function CompactionSecretsBillingPanel({
           <div className="grid grid-cols-3 gap-2">
             <div className="rounded-lg border bg-muted/20 p-3">
               <div className="text-[11px] text-muted-foreground">Events</div>
-              <div className="text-lg font-medium tabular-nums">
-                {compaction.eventsInWindow}
+              <div className="font-mono text-lg font-medium tabular-nums">
+                {formatFullTokens(compaction.eventsInWindow)}
               </div>
               <div className="text-[11px] text-muted-foreground tabular-nums">
-                {compaction.chatsAffected} chats
+                {formatFullTokens(compaction.chatsAffected)} chats
               </div>
             </div>
             <div className="rounded-lg border bg-muted/20 p-3">
               <div className="text-[11px] text-muted-foreground">Avg saved</div>
-              <div className="text-lg font-medium tabular-nums">
+              <div className="font-mono text-lg font-medium tabular-nums">
                 {compaction.avgSavingsPct}%
               </div>
               <div className="text-[11px] text-muted-foreground tabular-nums">
@@ -294,11 +294,12 @@ export function CompactionSecretsBillingPanel({
             </div>
             <div className="rounded-lg border bg-muted/20 p-3">
               <div className="text-[11px] text-muted-foreground">Reclaimed</div>
-              <div className="text-lg font-medium tabular-nums">
+              <div className="font-mono text-lg font-medium tabular-nums">
                 {formatFullTokens(compaction.totalTokensReclaimed)}
               </div>
               <div className="text-[11px] text-muted-foreground tabular-nums">
-                {compaction.totalToolCallsCompacted} tools pruned
+                {formatFullTokens(compaction.totalToolCallsCompacted)} tools
+                pruned
               </div>
             </div>
           </div>
@@ -326,14 +327,14 @@ export function CompactionSecretsBillingPanel({
                       <TableCell className="max-w-[140px] truncate font-mono text-xs">
                         {evt.modelId ?? "unknown"}
                       </TableCell>
-                      <TableCell className="text-right text-xs tabular-nums">
+                      <TableCell className="text-right font-mono text-xs tabular-nums">
                         {formatFullTokens(evt.preCompactTokens)} →{" "}
                         <span className="font-medium text-emerald-500">
                           {formatFullTokens(evt.postCompactTokens)}
                         </span>
                       </TableCell>
-                      <TableCell className="text-right text-xs tabular-nums text-muted-foreground">
-                        {evt.compactedToolCalls}
+                      <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
+                        {formatFullTokens(evt.compactedToolCalls)}
                       </TableCell>
                       <TableCell className="text-right text-xs tabular-nums text-muted-foreground">
                         {formatRelativeIso(evt.createdAt)}
@@ -377,22 +378,22 @@ export function CompactionSecretsBillingPanel({
               <div className="text-[11px] text-muted-foreground">
                 Total keys
               </div>
-              <div className="text-lg font-medium tabular-nums">
-                {secrets.totalSecrets}
+              <div className="font-mono text-lg font-medium tabular-nums">
+                {formatFullTokens(secrets.totalSecrets)}
               </div>
               <div className="text-[11px] text-muted-foreground tabular-nums">
-                {secrets.distinctUsersWithSecrets} users
+                {formatFullTokens(secrets.distinctUsersWithSecrets)} users
               </div>
             </div>
             <div className="rounded-lg border bg-muted/20 p-3">
               <div className="text-[11px] text-muted-foreground">
                 Uses ({window})
               </div>
-              <div className="text-lg font-medium tabular-nums">
-                {secrets.secretsUsedInWindow}
+              <div className="font-mono text-lg font-medium tabular-nums">
+                {formatFullTokens(secrets.secretsUsedInWindow)}
               </div>
               <div className="text-[11px] text-muted-foreground tabular-nums">
-                {secrets.totalUsagesAllTime} all-time
+                {formatFullTokens(secrets.totalUsagesAllTime)} all-time
               </div>
             </div>
           </div>
@@ -402,14 +403,14 @@ export function CompactionSecretsBillingPanel({
               <span className="text-muted-foreground">
                 Sandbox env injected
               </span>
-              <span className="font-medium tabular-nums">
-                {secrets.sandboxInjectedSecrets}
+              <span className="font-mono font-medium tabular-nums">
+                {formatFullTokens(secrets.sandboxInjectedSecrets)}
               </span>
             </div>
             <div className="flex items-center justify-between">
               <span className="text-muted-foreground">Host allowlisted</span>
-              <span className="font-medium tabular-nums">
-                {secrets.hostRestrictedSecrets}
+              <span className="font-mono font-medium tabular-nums">
+                {formatFullTokens(secrets.hostRestrictedSecrets)}
               </span>
             </div>
           </div>

@@ -20,6 +20,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { AdminAdoptionAnalyticsPanel } from "./admin-adoption-analytics-panel";
 import { AdminAudienceGeoPanel } from "./admin-audience-geo-panel";
 import { AdminEconomicsPanel } from "./admin-economics-panel";
 import { AdminProductAnalyticsPanel } from "./admin-product-analytics-panel";
@@ -812,7 +813,12 @@ export function AdminLiveTelemetryDashboard() {
               </>
             )}
 
-            {section === "plugins" && <PluginsAndTeamsPanel data={data} />}
+            {section === "plugins" && (
+              <div className="space-y-6">
+                <AdminAdoptionAnalyticsPanel />
+                <PluginsAndTeamsPanel data={data} />
+              </div>
+            )}
 
             {section === "sandboxes" && (
               <>
