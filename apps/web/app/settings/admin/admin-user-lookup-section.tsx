@@ -140,6 +140,7 @@ export function AdminUserLookupSection() {
               <TableRow>
                 <TableHead>User</TableHead>
                 <TableHead>Plan</TableHead>
+                <TableHead>Location / Device</TableHead>
                 <TableHead>Connections</TableHead>
                 <TableHead className="text-right">Chats</TableHead>
                 <TableHead className="text-right">Tokens</TableHead>
@@ -190,6 +191,20 @@ export function AdminUserLookupSection() {
                         {formatUsdCents(row.creditBalanceCents)} balance
                       </span>
                     </div>
+                  </TableCell>
+                  <TableCell className="text-xs">
+                    <div className="font-mono text-foreground">
+                      {[row.lastCity, row.lastCountry]
+                        .filter(Boolean)
+                        .join(", ") || "—"}
+                    </div>
+                    {row.lastDeviceType || row.lastOs ? (
+                      <div className="text-muted-foreground">
+                        {[row.lastDeviceType, row.lastOs]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </div>
+                    ) : null}
                   </TableCell>
                   <TableCell>
                     <div className="flex gap-1.5">
