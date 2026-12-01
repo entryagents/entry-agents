@@ -41,7 +41,7 @@ function planBadgeClassName(planId: string): string {
     case "goat":
       return "border-emerald-500/30 bg-emerald-500/10 text-emerald-400";
     case "pro":
-      return "border-violet-500/30 bg-violet-500/10 text-violet-400";
+      return "border-border bg-muted text-foreground";
     case "max":
       return "border-amber-500/30 bg-amber-500/10 text-amber-400";
     default:
