@@ -74,6 +74,10 @@ import {
   UserCreditLotsCard,
   UserWorkflowRunsCard,
 } from "./admin-user-deep-sections";
+import {
+  UserBehaviorCharts,
+  UserConfigAndImpactTab,
+} from "./components/admin-user-charts";
 
 const formatFullTokens = (value: number) =>
   Math.round(value).toLocaleString("en-US");
@@ -815,7 +819,7 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
             />
           </div>
 
-          {/* Uncluttered 5-tab detail workspace */}
+          {/* Uncluttered 6-tab detail workspace */}
           <Tabs defaultValue="overview" className="space-y-4">
             <TabsList className="h-auto w-full justify-start gap-1 overflow-x-auto rounded-lg border border-border/70 bg-muted/25 p-1">
               <TabsTrigger value="overview" className="text-xs">
@@ -826,6 +830,9 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
               </TabsTrigger>
               <TabsTrigger value="billing" className="text-xs">
                 Billing &amp; Credits
+              </TabsTrigger>
+              <TabsTrigger value="impact" className="text-xs">
+                Config &amp; Impact
               </TabsTrigger>
               <TabsTrigger value="security" className="text-xs">
                 Security &amp; Access
@@ -849,6 +856,11 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
                   <UsageTrendChart usageTrend={data.usageTrend} />
                 </CardContent>
               </Card>
+
+              <UserBehaviorCharts
+                modelBreakdown={data.modelBreakdown}
+                deep={data.deepTelemetry}
+              />
 
               <Card className="rounded-xl border-border/70">
                 <CardHeader className="pb-3">
@@ -902,6 +914,16 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
                   )}
                 </CardContent>
               </Card>
+            </TabsContent>
+
+            <TabsContent value="impact" className="space-y-4">
+              {data.deepTelemetry ? (
+                <UserConfigAndImpactTab deep={data.deepTelemetry} />
+              ) : (
+                <p className="py-6 text-sm text-muted-foreground">
+                  No configuration or impact telemetry available
+                </p>
+              )}
             </TabsContent>
 
             <TabsContent value="chats" className="space-y-4">

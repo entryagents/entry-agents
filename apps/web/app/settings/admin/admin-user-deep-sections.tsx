@@ -238,6 +238,7 @@ export function UserAuthSessionsCard({
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead>Location</TableHead>
                   <TableHead>IP address</TableHead>
                   <TableHead>Device &amp; OS</TableHead>
                   <TableHead>Browser</TableHead>
@@ -248,14 +249,22 @@ export function UserAuthSessionsCard({
               <TableBody>
                 {deep.authSessions.slice(0, 25).map((s) => {
                   const parsed = parseUserAgent(s.userAgent);
+                  const device = s.deviceType ?? parsed.device;
+                  const os = s.os ?? parsed.os;
+                  const browser = s.browser ?? parsed.browser;
+                  const location =
+                    [s.city, s.country].filter(Boolean).join(", ") || "—";
                   return (
                     <TableRow key={s.id}>
+                      <TableCell className="text-xs font-medium text-foreground">
+                        {location}
+                      </TableCell>
                       <TableCell className="font-mono text-xs tabular-nums">
                         {s.ipAddress ?? "—"}
                       </TableCell>
                       <TableCell className="text-xs">
                         <span className="inline-flex items-center gap-1.5 text-foreground">
-                          {parsed.device === "Mobile" ? (
+                          {device === "Mobile" ? (
                             <Smartphone
                               className="size-3.5 text-muted-foreground"
                               strokeWidth={1.5}
@@ -266,11 +275,11 @@ export function UserAuthSessionsCard({
                               strokeWidth={1.5}
                             />
                           )}
-                          {parsed.device} · {parsed.os}
+                          {device} · {os}
                         </span>
                       </TableCell>
                       <TableCell className="text-xs text-muted-foreground">
-                        {parsed.browser}
+                        {browser}
                       </TableCell>
                       <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
                         {formatShortDate(s.createdAt)}
