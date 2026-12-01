@@ -19,6 +19,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { AdminAudienceGeoPanel } from "./admin-audience-geo-panel";
 import { AdminEconomicsPanel } from "./admin-economics-panel";
 import { AdminProductAnalyticsPanel } from "./admin-product-analytics-panel";
+import { AdminSandboxAnalyticsPanel } from "./admin-sandbox-analytics-panel";
 import { AdminSystemsPanel } from "./admin-systems-panel";
 import {
   AdminErrorTaxonomyPanel,
@@ -771,6 +772,7 @@ export function AdminLiveTelemetryDashboard() {
 
             {section === "sandboxes" && (
               <>
+                <AdminSandboxAnalyticsPanel />
                 <ActiveRunsAndSandboxesPanel data={data} />
                 <McpAndFailuresPanel data={data} />
               </>
