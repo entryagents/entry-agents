@@ -200,7 +200,54 @@ export function AdminRetentionPanel() {
                 Share of each signup cohort returning in subsequent weeks
               </p>
             </div>
-            <Users className="size-4 text-muted-foreground" strokeWidth={1.5} />
+            <div className="flex items-center gap-2">
+              {data.cohorts.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const header = [
+                      "cohort_week",
+                      "cohort_size",
+                      "w0_pct",
+                      "w1_pct",
+                      "w2_pct",
+                      "w3_pct",
+                      "w4_pct",
+                      "w5_pct",
+                      "w6_pct",
+                      "w7_pct",
+                    ];
+                    const csvRows = [
+                      header.join(","),
+                      ...data.cohorts.map((c) => {
+                        const weeks = Array.from({ length: 8 }, (_, idx) => {
+                          const cell = c.weeks[idx];
+                          return cell != null ? cell.pct.toFixed(1) : "";
+                        });
+                        return [c.weekStart, c.cohortSize, ...weeks].join(",");
+                      }),
+                    ];
+                    const blob = new Blob([csvRows.join("\n")], {
+                      type: "text/csv;charset=utf-8",
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `entry-retention-cohorts-${new Date().toISOString().slice(0, 10)}.csv`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                >
+                  <Download className="size-3.5" strokeWidth={1.5} />
+                  Export CSV
+                </button>
+              ) : null}
+              <Users
+                className="size-4 text-muted-foreground"
+                strokeWidth={1.5}
+              />
+            </div>
           </div>
 
           <div className="overflow-x-auto p-4">
