@@ -396,39 +396,30 @@ export function buildSystemPromptParts(
   const now = new Date();
   const currentDateStr = now.toISOString().split("T")[0];
 
-  const envParts = [
-    `# Environment`,
-    ``,
-    `Current date: ${currentDateStr}`,
-    options.cwd
-      ? `Working directory: \`${options.cwd}\` (use workspace-relative paths for all file operations).`
-      : undefined,
-    options.environmentDetails || undefined,
-  ].filter(Boolean);
+  // Order dynamicParts from most-stable to least-stable so session-specific
+  // values (like Current branch) never bust the prefix cache for shared
+  // sections (date, skills, repo instructions) on the first message of a chat.
+  const dynamicParts: string[] = [
+    `\n# Environment\n\nCurrent date: ${currentDateStr}`,
+  ];
 
-  const dynamicParts: string[] = [`\n${envParts.join("\n\n")}`];
+  if (options.skills && options.skills.length > 0) {
+    const skillsPrompt = buildSkillsPrompt(options.skills);
+    if (skillsPrompt) {
+      dynamicParts.push(skillsPrompt);
+    }
+  }
 
-  if (options.currentBranch) {
-    const cloudSandboxInstructions = CLOUD_SANDBOX_INSTRUCTIONS.replace(
-      "{branch}",
-      options.currentBranch,
+  if (options.cwd) {
+    dynamicParts.push(
+      `\nWorking directory: \`${options.cwd}\` (use workspace-relative paths for all file operations).`,
     );
-    dynamicParts.push(`\nCurrent branch: ${options.currentBranch}`);
-    dynamicParts.push(`\n${cloudSandboxInstructions}`);
   }
 
   if (options.customInstructions) {
     dynamicParts.push(
       `\n# Project-Specific Instructions\n\n${options.customInstructions}`,
     );
-  }
-
-  // Add skills section if skills are available
-  if (options.skills && options.skills.length > 0) {
-    const skillsPrompt = buildSkillsPrompt(options.skills);
-    if (skillsPrompt) {
-      dynamicParts.push(skillsPrompt);
-    }
   }
 
   if (options.secretCatalog && options.secretCatalog.length > 0) {
@@ -443,6 +434,19 @@ export function buildSystemPromptParts(
     if (mcpPrompt) {
       dynamicParts.push(mcpPrompt);
     }
+  }
+
+  if (options.currentBranch) {
+    const cloudSandboxInstructions = CLOUD_SANDBOX_INSTRUCTIONS.replace(
+      "{branch}",
+      options.currentBranch,
+    );
+    dynamicParts.push(`\nCurrent branch: ${options.currentBranch}`);
+    dynamicParts.push(`\n${cloudSandboxInstructions}`);
+  }
+
+  if (options.environmentDetails) {
+    dynamicParts.push(`\n${options.environmentDetails}`);
   }
 
   if (options.guidedFrontendWorkflow) {

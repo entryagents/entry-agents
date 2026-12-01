@@ -1,12 +1,10 @@
 import { checkBotProtection } from "@/lib/botid";
-import { experimental_transcribe as transcribe } from "ai";
-import { elevenlabs } from "@ai-sdk/elevenlabs";
 import { checkRateLimit, rateLimitKey } from "@/lib/rate-limit";
 import { getServerSession } from "@/lib/session/get-server-session";
 
 interface TranscribeRequestBody {
   audio: string; // base64-encoded audio data
-  mimeType?: string; // e.g., "audio/webm" - accepted but not currently used
+  mimeType?: string; // e.g., "audio/webm", "audio/mp4"
 }
 
 export async function POST(req: Request) {
@@ -22,11 +20,22 @@ export async function POST(req: Request) {
 
   const limited = await checkRateLimit({
     key: rateLimitKey(["transcribe", session.user.id]),
-    limit: 5,
+    limit: 10,
     windowMs: 60_000,
   });
   if (limited) {
     return limited;
+  }
+
+  const apiKey = process.env.DEEPGRAM_API_KEY?.trim();
+  if (!apiKey) {
+    return Response.json(
+      {
+        error:
+          "Voice transcription is not configured (missing DEEPGRAM_API_KEY).",
+      },
+      { status: 503 },
+    );
   }
 
   let body: TranscribeRequestBody;
@@ -36,7 +45,7 @@ export async function POST(req: Request) {
     return Response.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
-  const { audio } = body;
+  const { audio, mimeType } = body;
 
   if (!audio) {
     return Response.json(
@@ -55,24 +64,45 @@ export async function POST(req: Request) {
   }
 
   try {
-    const result = await transcribe({
-      model: elevenlabs.transcription("scribe_v1"),
-      audio: audio, // base64 string is accepted directly
-      providerOptions: {
-        elevenlabs: {
-          // Disable audio event tagging (e.g., [background noise], [music])
-          // so the transcription focuses only on spoken words
-          tagAudioEvents: false,
-          // Hint that we expect a single primary speaker
-          numSpeakers: 1,
-          // Set English as the expected language for better accuracy
-          // with developer/technical terminology
-          languageCode: "eng",
-        },
-      },
-    });
+    const audioBuffer = Buffer.from(audio, "base64");
+    const contentType =
+      typeof mimeType === "string" && mimeType.startsWith("audio/")
+        ? mimeType
+        : "audio/webm";
 
-    return Response.json({ text: result.text });
+    const dgResponse = await fetch(
+      "https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true&punctuate=true&language=en",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Token ${apiKey}`,
+          "Content-Type": contentType,
+        },
+        body: audioBuffer,
+      },
+    );
+
+    if (!dgResponse.ok) {
+      const errText = await dgResponse.text().catch(() => "");
+      console.error(
+        `Deepgram transcription failed (${dgResponse.status}):`,
+        errText.slice(0, 300),
+      );
+      return Response.json({ error: "Transcription failed" }, { status: 502 });
+    }
+
+    const dgJson = (await dgResponse.json()) as {
+      results?: {
+        channels?: Array<{
+          alternatives?: Array<{ transcript?: string }>;
+        }>;
+      };
+    };
+    const text =
+      dgJson.results?.channels?.[0]?.alternatives?.[0]?.transcript?.trim() ??
+      "";
+
+    return Response.json({ text });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error("Transcription failed:", message);

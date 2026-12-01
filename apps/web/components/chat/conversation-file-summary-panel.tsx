@@ -104,7 +104,7 @@ export const ConversationFileSummaryPanel = memo(
         </div>
 
         <SableCollapse open={open}>
-          <div className="grid w-full border-t border-border">
+          <div className="grid max-h-72 w-full overflow-y-auto border-t border-border">
             {files.map((file) => {
               const relativePath = toRelativePath(file.path, cwd);
               const { dir, name } = splitFilePath(relativePath);
