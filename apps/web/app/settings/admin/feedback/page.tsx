@@ -168,7 +168,7 @@ export default function AdminFeedbackPage() {
             <Inbox className="size-4 text-muted-foreground" strokeWidth={1.5} />
           </div>
           <p className="mt-2 font-mono text-2xl font-medium tabular-nums">
-            {stats.total}
+            {stats.total.toLocaleString("en-US")}
           </p>
         </Card>
 
@@ -183,7 +183,7 @@ export default function AdminFeedbackPage() {
             />
           </div>
           <p className="mt-2 font-mono text-2xl font-medium tabular-nums">
-            {stats.new}
+            {stats.new.toLocaleString("en-US")}
           </p>
         </Card>
 
@@ -195,7 +195,7 @@ export default function AdminFeedbackPage() {
             <Bug className="size-4 text-muted-foreground" strokeWidth={1.5} />
           </div>
           <p className="mt-2 font-mono text-2xl font-medium tabular-nums">
-            {stats.bugs}
+            {stats.bugs.toLocaleString("en-US")}
           </p>
         </Card>
 
@@ -210,20 +210,29 @@ export default function AdminFeedbackPage() {
             />
           </div>
           <p className="mt-2 font-mono text-2xl font-medium tabular-nums">
-            {stats.features}
+            {stats.features.toLocaleString("en-US")}
           </p>
         </Card>
       </div>
 
       {/* Filter Tabs & Search */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-border pb-3">
+      <div className="flex flex-col gap-3 border-b border-border pb-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex gap-1.5 overflow-x-auto">
           {(
             [
               { id: "all", label: "All items" },
-              { id: "new", label: `New (${stats.new})` },
-              { id: "bug", label: `Bugs (${stats.bugs})` },
-              { id: "feature", label: `Features (${stats.features})` },
+              {
+                id: "new",
+                label: `New (${stats.new.toLocaleString("en-US")})`,
+              },
+              {
+                id: "bug",
+                label: `Bugs (${stats.bugs.toLocaleString("en-US")})`,
+              },
+              {
+                id: "feature",
+                label: `Features (${stats.features.toLocaleString("en-US")})`,
+              },
               { id: "resolved", label: "Resolved" },
             ] as const
           ).map((tab) => (
