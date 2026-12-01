@@ -2,14 +2,18 @@
 
 import {
   Activity,
+  AlertTriangle,
   Blocks,
   Box,
   Database,
   DollarSign,
   Gauge,
+  Globe,
   RefreshCw,
+  Server,
   ShieldCheck,
   Users,
+  Wrench,
   Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
@@ -123,7 +127,7 @@ const POLL_OPTIONS: Array<{ value: PollIntervalMs; label: string }> = [
 const SECTION_TABS: Array<{ id: TelemetrySectionFilter; label: string }> = [
   { id: "all", label: "Overview" },
   { id: "traffic", label: "Traffic & pages" },
-  { id: "audience", label: "Audience & Geo" },
+  { id: "audience", label: "Audience & geo" },
   { id: "live", label: "Live & models" },
   { id: "tools", label: "Tools & funnel" },
   { id: "errors", label: "Errors & economics" },
@@ -638,7 +642,29 @@ export function AdminLiveTelemetryDashboard() {
                   window={data.window}
                 />
 
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectSection("traffic")}
+                    className="rounded-xl border border-border bg-card p-4 text-left transition-colors duration-150 hover:bg-muted/30"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-muted-foreground">
+                        Traffic &amp; pages
+                      </span>
+                      <Globe
+                        className="size-4 text-muted-foreground"
+                        strokeWidth={1.5}
+                      />
+                    </div>
+                    <p className="mt-2 text-sm font-medium text-foreground">
+                      Page views, viewports &amp; JS errors
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Top routes, themes, UTMs, and client crashes
+                    </p>
+                  </button>
+
                   <button
                     type="button"
                     onClick={() => handleSelectSection("audience")}
@@ -654,37 +680,55 @@ export function AdminLiveTelemetryDashboard() {
                       />
                     </div>
                     <p className="mt-2 text-sm font-medium text-foreground">
-                      Countries, devices &amp; growth
+                      Countries, locales, ASNs &amp; devices
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      Open DAU/WAU/MAU and geo breakdowns
+                      DAU/WAU/MAU, cities, browsers, and referrers
                     </p>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => handleSelectSection("plugins")}
+                    onClick={() => handleSelectSection("tools")}
                     className="rounded-xl border border-border bg-card p-4 text-left transition-colors duration-150 hover:bg-muted/30"
                   >
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-medium text-muted-foreground">
-                        Plugins &amp; teams
+                        Tools &amp; funnel
                       </span>
-                      <Blocks
+                      <Wrench
+                        className="size-4 text-muted-foreground"
+                        strokeWidth={1.5}
+                      />
+                    </div>
+                    <p className="mt-2 text-sm font-medium text-foreground">
+                      Agent tools, activation &amp; depth
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Tool error rates, step depth, and UTC peak hours
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleSelectSection("errors")}
+                    className="rounded-xl border border-border bg-card p-4 text-left transition-colors duration-150 hover:bg-muted/30"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-medium text-muted-foreground">
+                        Errors &amp; economics
+                      </span>
+                      <AlertTriangle
                         className="size-4 text-muted-foreground"
                         strokeWidth={1.5}
                       />
                     </div>
                     <p className="mt-2 font-mono text-sm font-medium tabular-nums text-foreground">
-                      {formatFullTokens(data.plugins.enabledPluginRows)} enabled
-                      ·{" "}
-                      {formatFullTokens(
-                        data.teamsAndSubagents.subagentEventsInWindow,
-                      )}{" "}
-                      subagents
+                      {formatFullTokens(data.runs.failed)} failed ·{" "}
+                      {data.runs.errorRatePct.toFixed(1)}% rate
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      Inspect hooks, slash commands &amp; boards
+                      Error signatures, gross margin, and FEFO lots
                     </p>
                   </button>
 
@@ -707,20 +751,20 @@ export function AdminLiveTelemetryDashboard() {
                       active · {formatFullTokens(data.mcp.enabledServers)} MCP
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      Inspect machines, MCP servers &amp; failures
+                      Workspaces, repos, PR velocity, and MCP servers
                     </p>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => handleSelectSection("ops")}
+                    onClick={() => handleSelectSection("systems")}
                     className="rounded-xl border border-border bg-card p-4 text-left transition-colors duration-150 hover:bg-muted/30"
                   >
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-medium text-muted-foreground">
-                        Auth, billing &amp; ops
+                        Systems &amp; comms
                       </span>
-                      <ShieldCheck
+                      <Server
                         className="size-4 text-muted-foreground"
                         strokeWidth={1.5}
                       />
@@ -733,7 +777,7 @@ export function AdminLiveTelemetryDashboard() {
                       secrets
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      Inspect workflows, compaction &amp; billing
+                      Emails, billing webhooks, diagnostics, and apps
                     </p>
                   </button>
                 </div>

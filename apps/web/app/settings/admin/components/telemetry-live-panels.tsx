@@ -99,23 +99,23 @@ export function ActiveRunsAndSandboxesPanel({
               variant="outline"
               className="border-emerald-500/30 bg-emerald-500/10 font-normal text-emerald-500"
             >
-              Running: {data.live.statusCounts.running}
+              Running: {formatFullTokens(data.live.statusCounts.running)}
             </Badge>
             <Badge variant="outline" className="font-normal">
-              Queued turns: {data.live.statusCounts.queued}
+              Queued turns: {formatFullTokens(data.live.statusCounts.queued)}
             </Badge>
             <Badge variant="outline" className="font-normal">
-              Sleeping: {data.live.statusCounts.sleeping}
+              Sleeping: {formatFullTokens(data.live.statusCounts.sleeping)}
             </Badge>
             <Badge variant="outline" className="font-normal">
-              Queued prompts: {data.live.totalQueuedPrompts}
+              Queued prompts: {formatFullTokens(data.live.totalQueuedPrompts)}
             </Badge>
             <Badge variant="outline" className="font-normal">
-              Unread inbox: {data.live.unreadInboxMessages}
+              Unread inbox: {formatFullTokens(data.live.unreadInboxMessages)}
             </Badge>
             {data.live.activeBillingLocks > 0 && (
               <Badge variant="outline" className="font-normal">
-                Billing locks: {data.live.activeBillingLocks}
+                Billing locks: {formatFullTokens(data.live.activeBillingLocks)}
               </Badge>
             )}
           </div>
@@ -147,7 +147,7 @@ export function ActiveRunsAndSandboxesPanel({
                             run.username ??
                             run.chatId.slice(0, 8)}
                           {run.queuedCount > 0 &&
-                            ` · +${run.queuedCount} queued`}
+                            ` · +${formatFullTokens(run.queuedCount)} queued`}
                         </div>
                       </TableCell>
                       <TableCell className="text-xs">
@@ -194,11 +194,11 @@ export function ActiveRunsAndSandboxesPanel({
           <div className="grid grid-cols-3 gap-2">
             <div className="rounded-lg border bg-muted/20 p-3">
               <div className="text-[11px] text-muted-foreground">Sessions</div>
-              <div className="text-lg font-medium tabular-nums">
-                {data.sandboxes.totalSessions.toLocaleString()}
+              <div className="font-mono text-lg font-medium tabular-nums">
+                {formatFullTokens(data.sandboxes.totalSessions)}
               </div>
               <div className="text-[11px] text-muted-foreground tabular-nums">
-                {data.sandboxes.sessionsRunningStatus} active
+                {formatFullTokens(data.sandboxes.sessionsRunningStatus)} active
               </div>
             </div>
             <div className="rounded-lg border bg-muted/20 p-3">
@@ -206,11 +206,12 @@ export function ActiveRunsAndSandboxesPanel({
                 <Terminal className="size-3" strokeWidth={1.5} />
                 Live cmds
               </div>
-              <div className="text-lg font-medium tabular-nums">
-                {data.sandboxes.activeCommands}
+              <div className="font-mono text-lg font-medium tabular-nums">
+                {formatFullTokens(data.sandboxes.activeCommands)}
               </div>
               <div className="text-[11px] text-muted-foreground tabular-nums">
-                {data.sandboxes.migrationsFailing} migration errors
+                {formatFullTokens(data.sandboxes.migrationsFailing)} migration
+                errors
               </div>
             </div>
             <div className="rounded-lg border bg-muted/20 p-3">
@@ -218,14 +219,16 @@ export function ActiveRunsAndSandboxesPanel({
                 <GitBranch className="size-3" strokeWidth={1.5} />
                 PRs
               </div>
-              <div className="text-lg font-medium tabular-nums">
-                {data.sandboxes.git.prsOpen +
-                  data.sandboxes.git.prsMerged +
-                  data.sandboxes.git.prsClosed}
+              <div className="font-mono text-lg font-medium tabular-nums">
+                {formatFullTokens(
+                  data.sandboxes.git.prsOpen +
+                    data.sandboxes.git.prsMerged +
+                    data.sandboxes.git.prsClosed,
+                )}
               </div>
               <div className="text-[11px] text-muted-foreground tabular-nums">
-                {data.sandboxes.git.prsOpen} open ·{" "}
-                {data.sandboxes.git.prsMerged} merged
+                {formatFullTokens(data.sandboxes.git.prsOpen)} open ·{" "}
+                {formatFullTokens(data.sandboxes.git.prsMerged)} merged
               </div>
             </div>
           </div>
