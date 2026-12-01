@@ -7,10 +7,6 @@ import type { SandboxControlToolResult } from "../types";
 const sandboxActionSchema = z.enum([
   "status",
   "info",
-  "provision",
-  "reconnect",
-  "snapshot",
-  "delete",
   "serve",
   "stop_serve",
   "ps",
@@ -29,7 +25,7 @@ const sandboxActionSchema = z.enum([
 
 const sandboxControlInputSchema = z.object({
   action: sandboxActionSchema.describe(
-    "Workspace operation: 'status', 'info', 'serve', 'stop_serve', 'ports', 'expose_port', 'unexpose_port', 'ps', 'kill_process', 'env_get', 'env_set', 'checkpoint_create', 'checkpoint_list', 'checkpoint_restore', 'checkpoint_delete', 'logs', 'provision', 'reconnect', 'snapshot', 'delete'.",
+    "Workspace operation: 'status', 'info', 'serve', 'stop_serve', 'ports', 'expose_port', 'unexpose_port', 'ps', 'kill_process', 'env_get', 'env_set', 'checkpoint_create', 'checkpoint_list', 'checkpoint_restore', 'checkpoint_delete', 'logs'.",
   ),
   port: z
     .number()
@@ -101,8 +97,7 @@ ACTIONS:
 - ps / kill_process: list running processes or kill a process/group by port or PID/name.
 - env_get / env_set: read or store session-scoped environment variables loaded into future bash calls.
 - checkpoint_create / checkpoint_list / checkpoint_restore / checkpoint_delete: capture, list, restore in-place (RAM + disk), or delete fast local checkpoints before risky changes.
-- logs: inspect bounded VM boot/console logs when debugging startup or service crashes.
-- provision / reconnect / snapshot / delete: start, resume, create an account-level snapshot, or tear down the workspace ('delete' destroys uncommitted work; only use when explicitly asked).`,
+- logs: inspect bounded VM boot/console logs when debugging startup or service crashes.`,
     inputSchema: sandboxControlInputSchema,
     toModelOutput: ({ output }) =>
       serializeBoundedForModel(output, {
@@ -235,22 +230,6 @@ ACTIONS:
               );
             }
             return unsupportedAction(input.action);
-          }
-          case "provision": {
-            const provisioned = await control.provision();
-            return hostResult(provisioned, input.action);
-          }
-          case "reconnect": {
-            const reconnected = await control.reconnect();
-            return hostResult(reconnected, input.action);
-          }
-          case "snapshot": {
-            const snapshotted = await control.snapshot();
-            return hostResult(snapshotted, input.action);
-          }
-          case "delete": {
-            const deleted = await control.delete();
-            return hostResult(deleted, input.action);
           }
           case "serve": {
             if (control.serve) {
