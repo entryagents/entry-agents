@@ -13,7 +13,14 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Activity, FolderKanban, Mail, Plug, Webhook } from "lucide-react";
+import {
+  Activity,
+  Download,
+  FolderKanban,
+  Mail,
+  Plug,
+  Webhook,
+} from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AdminChatTranscriptDialog } from "./admin-chat-transcript-dialog";
 import type {
@@ -404,6 +411,54 @@ export function AdminSystemsPanel() {
 
         <TabsContent value="emails">
           <div className="overflow-hidden rounded-xl border border-border bg-card">
+            {data.emails.recent.length > 0 ? (
+              <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
+                <span className="text-xs font-medium text-muted-foreground">
+                  Recent transactional emails
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const header = [
+                      "id",
+                      "to_email",
+                      "template",
+                      "subject",
+                      "status",
+                      "user_id",
+                      "created_at",
+                    ];
+                    const csvRows = [
+                      header.join(","),
+                      ...data.emails.recent.map((row) =>
+                        [
+                          row.id,
+                          JSON.stringify(row.toEmail),
+                          JSON.stringify(row.template),
+                          JSON.stringify(row.subject),
+                          row.status,
+                          row.userId ?? "",
+                          row.createdAt,
+                        ].join(","),
+                      ),
+                    ];
+                    const blob = new Blob([csvRows.join("\n")], {
+                      type: "text/csv;charset=utf-8",
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `entry-email-logs-${new Date().toISOString().slice(0, 10)}.csv`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                >
+                  <Download className="size-3.5" strokeWidth={1.5} />
+                  Export CSV
+                </button>
+              </div>
+            ) : null}
             <div className="overflow-x-auto">
               {data.emails.recent.length === 0 ? (
                 <div className="p-6 text-center text-xs text-muted-foreground">
@@ -470,6 +525,48 @@ export function AdminSystemsPanel() {
 
         <TabsContent value="webhooks">
           <div className="overflow-hidden rounded-xl border border-border bg-card">
+            {data.webhooks.recent.length > 0 ? (
+              <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
+                <span className="text-xs font-medium text-muted-foreground">
+                  Recent billing webhooks
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const header = [
+                      "id",
+                      "event_type",
+                      "event_key",
+                      "processed_at",
+                    ];
+                    const csvRows = [
+                      header.join(","),
+                      ...data.webhooks.recent.map((row) =>
+                        [
+                          row.id,
+                          JSON.stringify(row.eventType),
+                          JSON.stringify(row.eventKey),
+                          row.processedAt,
+                        ].join(","),
+                      ),
+                    ];
+                    const blob = new Blob([csvRows.join("\n")], {
+                      type: "text/csv;charset=utf-8",
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `entry-billing-webhooks-${new Date().toISOString().slice(0, 10)}.csv`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                >
+                  <Download className="size-3.5" strokeWidth={1.5} />
+                  Export CSV
+                </button>
+              </div>
+            ) : null}
             <div className="overflow-x-auto">
               {data.webhooks.recent.length === 0 ? (
                 <div className="p-6 text-center text-xs text-muted-foreground">
@@ -511,6 +608,50 @@ export function AdminSystemsPanel() {
 
         <TabsContent value="diagnostics">
           <div className="overflow-hidden rounded-xl border border-border bg-card">
+            {data.diagnostics.recent.length > 0 ? (
+              <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
+                <span className="text-xs font-medium text-muted-foreground">
+                  Recent stream diagnostic events
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const header = [
+                      "id",
+                      "event_type",
+                      "chat_id",
+                      "user_id",
+                      "created_at",
+                    ];
+                    const csvRows = [
+                      header.join(","),
+                      ...data.diagnostics.recent.map((row) =>
+                        [
+                          row.id,
+                          JSON.stringify(row.eventType),
+                          row.chatId,
+                          row.userId,
+                          row.createdAt,
+                        ].join(","),
+                      ),
+                    ];
+                    const blob = new Blob([csvRows.join("\n")], {
+                      type: "text/csv;charset=utf-8",
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `entry-stream-diagnostics-${new Date().toISOString().slice(0, 10)}.csv`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                >
+                  <Download className="size-3.5" strokeWidth={1.5} />
+                  Export CSV
+                </button>
+              </div>
+            ) : null}
             <div className="overflow-x-auto">
               {data.diagnostics.recent.length === 0 ? (
                 <div className="p-6 text-center text-xs text-muted-foreground">
