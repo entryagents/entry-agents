@@ -7,21 +7,121 @@ function shellEscape(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
+const BLOCKED_HOSTS = new Set([
+  "169.254.169.254",
+  "metadata.google.internal",
+  "metadata.goog",
+  "fd00:ec2::254",
+]);
+
+function isBlockedUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      parsed.protocol !== "http:" &&
+      parsed.protocol !== "https:" &&
+      parsed.protocol !== "file:"
+    ) {
+      return true;
+    }
+    return BLOCKED_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 /**
- * First-class browser automation tool wrapping `agent-browser` (with headless
- * Chrome pre-installed on Boxd VMs). Always use this tool for web testing,
- * UI audits, screenshots, DOM inspection, and form interaction instead of
- * installing Playwright or writing custom browser bash scripts.
+ * Resolves a workspace-relative file path (e.g. `index.html`, `dist/index.html`)
+ * or omitted URL into a live local HTTP URL by detecting a running dev server
+ * or starting a lightweight background static server in the sandbox.
+ */
+function buildAutoOpenCommand(
+  rawUrl: string | undefined,
+  workingDirectory: string,
+  viewport?: { width: number; height: number },
+): { ok: true; cmd: string } | { ok: false; error: string } {
+  const viewportPrefix = viewport
+    ? `agent-browser set viewport ${viewport.width} ${viewport.height} && `
+    : "";
+
+  // Explicit HTTP(S) URL
+  if (rawUrl && /^https?:\/\//i.test(rawUrl.trim())) {
+    const url = rawUrl.trim();
+    if (isBlockedUrl(url)) {
+      return { ok: false, error: `Blocked URL host or scheme: ${url}` };
+    }
+    return {
+      ok: true,
+      cmd: `${viewportPrefix}agent-browser open ${shellEscape(url)}`,
+    };
+  }
+
+  // Workspace-relative HTML file path (e.g. "index.html", "public/app.html")
+  if (rawUrl && rawUrl.trim().length > 0) {
+    const trimmed = rawUrl.trim().replace(/^file:\/\//i, "");
+    const abs = resolveWorkspacePath(trimmed, workingDirectory);
+    if (!abs) {
+      return {
+        ok: false,
+        error: `Invalid path outside workspace: ${rawUrl}`,
+      };
+    }
+    const dir = abs.slice(0, abs.lastIndexOf("/")) || workingDirectory;
+    const file = abs.slice(abs.lastIndexOf("/") + 1);
+    const port = 4179;
+    const serveCmd = [
+      `if ! ss -tln 2>/dev/null | grep -q ":${port} "; then`,
+      `  nohup python3 -m http.server ${port} --bind 127.0.0.1 --directory ${shellEscape(dir)} >/tmp/entry-browser-static.log 2>&1 &`,
+      `  sleep 0.5;`,
+      `fi`,
+      `${viewportPrefix}agent-browser open ${shellEscape(`http://127.0.0.1:${port}/${file}`)}`,
+    ].join(" ");
+    return { ok: true, cmd: serveCmd };
+  }
+
+  // Omitted URL: auto-detect running dev server port, or serve workspace index.html
+  const autoDetectCmd = [
+    `TARGET_URL="";`,
+    `for p in 3000 5173 4173 8080 8000 4321; do`,
+    `  if curl -s -o /dev/null --max-time 1 "http://127.0.0.1:$p"; then TARGET_URL="http://127.0.0.1:$p"; break; fi;`,
+    `done;`,
+    `if [ -z "$TARGET_URL" ]; then`,
+    `  STATIC_DIR="";`,
+    `  for d in . public dist build out; do`,
+    `    if [ -f "$d/index.html" ]; then STATIC_DIR="$d"; break; fi;`,
+    `  done;`,
+    `  if [ -n "$STATIC_DIR" ]; then`,
+    `    nohup python3 -m http.server 4179 --bind 127.0.0.1 --directory "$STATIC_DIR" >/tmp/entry-browser-static.log 2>&1 &`,
+    `    sleep 0.5;`,
+    `    TARGET_URL="http://127.0.0.1:4179";`,
+    `  else`,
+    `    echo "No running dev server or index.html found in workspace" >&2; exit 1;`,
+    `  fi;`,
+    `fi;`,
+    `${viewportPrefix}agent-browser open "$TARGET_URL"`,
+  ].join(" ");
+
+  return { ok: true, cmd: autoDetectCmd };
+}
+
+/**
+ * First-class browser automation tool running inside the sandbox.
+ * Supports auto-detecting local dev servers / static HTML files, multi-tab
+ * navigation, structured waits, DOM snapshots, interactions, screenshots,
+ * console/error/network inspection, and JS evaluation.
  */
 export function browserTool() {
   return tool({
-    description: `Drive the sandbox's built-in headless browser directly. ALWAYS use this tool for web/UI testing, screenshots, clicking, filling forms, and checking console errors — never install Playwright or Chromium via npm.
+    description: `Drive the sandbox's built-in headless browser directly. ALWAYS use this tool for web/UI testing, screenshots, clicking, filling forms, and checking console/network errors — never install Playwright or Chromium via npm.
 Actions:
-- open: Navigate to a URL (supports optional viewportWidth / viewportHeight).
+- open: Navigate to a URL or workspace HTML file (e.g. "index.html"). If url is omitted, auto-detects a running local dev server or serves the workspace's index.html automatically.
 - snapshot: Get interactive elements with @ref IDs for clicking/filling.
-- click / fill / type / press: Interact with elements by @ref or CSS selector.
+- click / hover / fill / type / select / press / scroll: Interact with elements by @ref or CSS selector.
+- wait: Wait for a selector, text, URL pattern, or load state (optional timeoutMs).
+- back / forward / reload: Browser history navigation.
+- tabs_list / tabs_open / tabs_focus / tabs_close: Manage multiple browser tabs.
 - screenshot: Save a PNG screenshot to the workspace (then inspect it with read).
-- console / errors: Read browser console output or page errors.
+- console / errors / network: Read browser console output, page errors, or network requests.
 - eval: Evaluate a JavaScript expression in the active page.
 - close: Close the browser session.`,
     inputSchema: z.object({
@@ -29,26 +129,52 @@ Actions:
         "open",
         "snapshot",
         "click",
+        "hover",
         "fill",
         "type",
+        "select",
         "press",
+        "scroll",
+        "wait",
+        "back",
+        "forward",
+        "reload",
+        "tabs_list",
+        "tabs_open",
+        "tabs_focus",
+        "tabs_close",
         "screenshot",
         "console",
         "errors",
+        "network",
         "eval",
         "close",
       ]),
-      url: z.string().optional().describe("URL to open (for action: 'open')"),
+      url: z
+        .string()
+        .optional()
+        .describe(
+          "URL or workspace-relative HTML file path (for open / tabs_open / wait)",
+        ),
       target: z
         .string()
         .optional()
-        .describe("Element @ref or CSS selector (for click/fill/type)"),
+        .describe(
+          "Element @ref, CSS selector, tab index/ID, or scroll direction (up/down)",
+        ),
       value: z
         .string()
         .optional()
         .describe(
-          "Text value, key name, or JS expression (for fill/type/press/eval)",
+          "Text value, key name, option value, wait text, or JS expression",
         ),
+      timeoutMs: z
+        .number()
+        .int()
+        .min(100)
+        .max(60000)
+        .optional()
+        .describe("Timeout in ms (for action: 'wait', default: 10000)"),
       outputPath: z
         .string()
         .optional()
@@ -72,16 +198,11 @@ Actions:
         | { ok: false; error: string } => {
         switch (input.action) {
           case "open": {
-            if (!input.url)
-              return { ok: false, error: "url is required for action 'open'" };
-            const cmds: string[] = [];
-            if (input.viewportWidth && input.viewportHeight) {
-              cmds.push(
-                `agent-browser set viewport ${input.viewportWidth} ${input.viewportHeight}`,
-              );
-            }
-            cmds.push(`agent-browser open ${shellEscape(input.url)}`);
-            return { ok: true, cmd: cmds.join(" && ") };
+            const viewport =
+              input.viewportWidth && input.viewportHeight
+                ? { width: input.viewportWidth, height: input.viewportHeight }
+                : undefined;
+            return buildAutoOpenCommand(input.url, workingDirectory, viewport);
           }
           case "snapshot":
             return { ok: true, cmd: "agent-browser snapshot -i" };
@@ -94,6 +215,16 @@ Actions:
             return {
               ok: true,
               cmd: `agent-browser click ${shellEscape(input.target)}`,
+            };
+          case "hover":
+            if (!input.target)
+              return {
+                ok: false,
+                error: "target is required for action 'hover'",
+              };
+            return {
+              ok: true,
+              cmd: `agent-browser hover ${shellEscape(input.target)}`,
             };
           case "fill":
             if (!input.target || input.value === undefined) {
@@ -117,6 +248,17 @@ Actions:
               ok: true,
               cmd: `agent-browser type ${shellEscape(input.target)} ${shellEscape(input.value)}`,
             };
+          case "select":
+            if (!input.target || input.value === undefined) {
+              return {
+                ok: false,
+                error: "target and value are required for action 'select'",
+              };
+            }
+            return {
+              ok: true,
+              cmd: `agent-browser select ${shellEscape(input.target)} ${shellEscape(input.value)}`,
+            };
           case "press":
             if (!input.value)
               return {
@@ -126,6 +268,77 @@ Actions:
             return {
               ok: true,
               cmd: `agent-browser press ${shellEscape(input.value)}`,
+            };
+          case "scroll": {
+            const dir = input.target?.trim() || "down";
+            const amount = input.value?.trim() || "500";
+            return {
+              ok: true,
+              cmd: `agent-browser scroll ${shellEscape(dir)} ${shellEscape(amount)}`,
+            };
+          }
+          case "wait": {
+            if (input.target) {
+              return {
+                ok: true,
+                cmd: `agent-browser wait ${shellEscape(input.target)}`,
+              };
+            }
+            if (input.value) {
+              return {
+                ok: true,
+                cmd: `agent-browser wait --text ${shellEscape(input.value)}`,
+              };
+            }
+            if (input.url) {
+              return {
+                ok: true,
+                cmd: `agent-browser wait --url ${shellEscape(input.url)}`,
+              };
+            }
+            return {
+              ok: true,
+              cmd: `agent-browser wait ${input.timeoutMs ?? 1500}`,
+            };
+          }
+          case "back":
+            return { ok: true, cmd: "agent-browser back" };
+          case "forward":
+            return { ok: true, cmd: "agent-browser forward" };
+          case "reload":
+            return { ok: true, cmd: "agent-browser reload" };
+          case "tabs_list":
+            return { ok: true, cmd: "agent-browser tab" };
+          case "tabs_open":
+            if (input.url && isBlockedUrl(input.url)) {
+              return {
+                ok: false,
+                error: `Blocked URL host or scheme: ${input.url}`,
+              };
+            }
+            return {
+              ok: true,
+              cmd: input.url
+                ? `agent-browser tab new ${shellEscape(input.url)}`
+                : "agent-browser tab new",
+            };
+          case "tabs_focus":
+            if (!input.target) {
+              return {
+                ok: false,
+                error: "target (tab index) is required for action 'tabs_focus'",
+              };
+            }
+            return {
+              ok: true,
+              cmd: `agent-browser tab ${shellEscape(input.target)}`,
+            };
+          case "tabs_close":
+            return {
+              ok: true,
+              cmd: input.target
+                ? `agent-browser tab close ${shellEscape(input.target)}`
+                : "agent-browser tab close",
             };
           case "screenshot": {
             const rel =
@@ -148,6 +361,8 @@ Actions:
             return { ok: true, cmd: "agent-browser console" };
           case "errors":
             return { ok: true, cmd: "agent-browser errors" };
+          case "network":
+            return { ok: true, cmd: "agent-browser network requests" };
           case "eval":
             if (!input.value)
               return {
@@ -168,7 +383,11 @@ Actions:
         return { success: false, error: built.error };
       }
 
-      const res = await sandbox.exec(built.cmd, workingDirectory, 60_000);
+      const res = await sandbox.exec(
+        built.cmd,
+        workingDirectory,
+        Math.max(input.timeoutMs ?? 60_000, 30_000),
+      );
       if (!res.success) {
         return {
           success: false,

@@ -869,11 +869,29 @@ async function resolveDevServerTarget(
   sandbox: ConnectedSandbox,
 ): Promise<LaunchableDevServerTarget | null> {
   const candidate = pickBestCandidate(await findDevServerCandidates(sandbox));
-  if (!candidate) {
-    return null;
+  if (candidate) {
+    return toLaunchableDevServerTarget(sandbox, candidate);
   }
 
-  return toLaunchableDevServerTarget(sandbox, candidate);
+  // Fallback: detect static HTML sites (index.html in root, public, dist, or build)
+  for (const dir of [".", "public", "dist", "build", "out"]) {
+    const indexPath = path.posix.join(
+      sandbox.workingDirectory,
+      dir === "." ? "index.html" : `${dir}/index.html`,
+    );
+    if (await pathExists(sandbox, indexPath)) {
+      return toLaunchableDevServerTarget(sandbox, {
+        packagePath: formatPackagePath(dir),
+        packageDir: dir,
+        port: 3000,
+        script: "python3 -m http.server 3000 --bind 0.0.0.0",
+        framework: "custom",
+        score: 0,
+      });
+    }
+  }
+
+  return null;
 }
 
 async function connectDevServerSandboxForSession(
