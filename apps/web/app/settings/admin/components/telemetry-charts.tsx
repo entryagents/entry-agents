@@ -1,6 +1,5 @@
 "use client";
 
-import { formatTokens } from "@entry-agents/shared";
 import { useState } from "react";
 import {
   Card,
@@ -13,6 +12,9 @@ import type {
   AdminTelemetryWindow,
   TelemetryTimeBucket,
 } from "@/lib/db/admin-telemetry";
+
+const formatFullTokens = (value: number) =>
+  Math.round(value).toLocaleString("en-US");
 
 export function formatUsd(amount: number): string {
   if (amount >= 100) return `$${amount.toFixed(0)}`;
@@ -113,10 +115,10 @@ export function TelemetryTimeSeriesPanel({
                 Failed: {activeBucket.failures}
               </span>
               <span>
-                In: {formatTokens(activeBucket.inputTokens)} (
-                {formatTokens(activeBucket.cachedInputTokens)} cached)
+                In: {formatFullTokens(activeBucket.inputTokens)} (
+                {formatFullTokens(activeBucket.cachedInputTokens)} cached)
               </span>
-              <span>Out: {formatTokens(activeBucket.outputTokens)}</span>
+              <span>Out: {formatFullTokens(activeBucket.outputTokens)}</span>
               <span>Spend: {formatUsd(activeBucket.spendUsd)}</span>
             </div>
           </div>

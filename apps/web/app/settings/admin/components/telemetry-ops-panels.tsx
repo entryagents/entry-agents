@@ -1,6 +1,5 @@
 "use client";
 
-import { formatTokens } from "@entry-agents/shared";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -33,6 +32,9 @@ import {
   formatDurationMs,
   formatUsd,
 } from "./telemetry-charts";
+
+const formatFullTokens = (value: number) =>
+  Math.round(value).toLocaleString("en-US");
 
 function formatCentsUsd(cents: number): string {
   return formatUsd(cents / 100);
@@ -286,14 +288,14 @@ export function CompactionSecretsBillingPanel({
                 {compaction.avgSavingsPct}%
               </div>
               <div className="text-[11px] text-muted-foreground tabular-nums">
-                {formatTokens(compaction.avgPreCompactTokens)} →{" "}
-                {formatTokens(compaction.avgPostCompactTokens)}
+                {formatFullTokens(compaction.avgPreCompactTokens)} →{" "}
+                {formatFullTokens(compaction.avgPostCompactTokens)}
               </div>
             </div>
             <div className="rounded-lg border bg-muted/20 p-3">
               <div className="text-[11px] text-muted-foreground">Reclaimed</div>
               <div className="text-lg font-medium tabular-nums">
-                {formatTokens(compaction.totalTokensReclaimed)}
+                {formatFullTokens(compaction.totalTokensReclaimed)}
               </div>
               <div className="text-[11px] text-muted-foreground tabular-nums">
                 {compaction.totalToolCallsCompacted} tools pruned
@@ -325,9 +327,9 @@ export function CompactionSecretsBillingPanel({
                         {evt.modelId ?? "unknown"}
                       </TableCell>
                       <TableCell className="text-right text-xs tabular-nums">
-                        {formatTokens(evt.preCompactTokens)} →{" "}
+                        {formatFullTokens(evt.preCompactTokens)} →{" "}
                         <span className="font-medium text-emerald-500">
-                          {formatTokens(evt.postCompactTokens)}
+                          {formatFullTokens(evt.postCompactTokens)}
                         </span>
                       </TableCell>
                       <TableCell className="text-right text-xs tabular-nums text-muted-foreground">
