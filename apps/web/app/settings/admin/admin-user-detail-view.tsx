@@ -98,12 +98,16 @@ const SESSION_STATUS_BADGE_CLASS: Record<
   archived: "border-muted-foreground/30 bg-muted text-muted-foreground",
 };
 
+import type { AdminUserDeepTelemetry } from "@/lib/db/admin-user-deep-telemetry";
+import { AdminUserDeepSections } from "./admin-user-deep-sections";
+
 interface UserDetailState {
   profile: AdminUserProfile | null;
   usageTrend: AdminUserUsageDayRow[];
   modelBreakdown: AdminUserModelRow[];
   modelCallLog: AdminUserModelCallRow[];
   sessions: AdminUserSessionRow[];
+  deepTelemetry?: AdminUserDeepTelemetry | null;
 }
 
 function UsageTrendChart({
@@ -878,6 +882,9 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
               )}
             </CardContent>
           </Card>
+          {data.deepTelemetry ? (
+            <AdminUserDeepSections deep={data.deepTelemetry} />
+          ) : null}
         </>
       )}
     </div>

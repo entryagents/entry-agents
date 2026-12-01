@@ -543,21 +543,43 @@ export async function getAdminUserDetail(userId: string): Promise<{
   modelBreakdown: AdminUserModelRow[];
   modelCallLog: AdminUserModelCallRow[];
   sessions: AdminUserSessionRow[];
+  deepTelemetry: Awaited<
+    ReturnType<
+      typeof import("@/lib/db/admin-user-deep-telemetry").getAdminUserDeepTelemetry
+    >
+  >;
 }> {
   await requireAdmin();
 
-  const modelCostCatalog = await fetchModelCostCatalog().catch(() => []);
+  const [modelCostCatalog, { getAdminUserDeepTelemetry }] = await Promise.all([
+    fetchModelCostCatalog().catch(() => []),
+    import("@/lib/db/admin-user-deep-telemetry"),
+  ]);
 
-  const [profile, usageTrend, modelBreakdown, modelCallLog, sessions] =
-    await Promise.all([
-      getAdminUserProfile(userId, modelCostCatalog),
-      getAdminUserUsageTrend(userId, modelCostCatalog),
-      getAdminUserModelBreakdown(userId, modelCostCatalog),
-      getAdminUserModelCallLog(userId, modelCostCatalog),
-      getAdminUserSessions(userId),
-    ]);
+  const [
+    profile,
+    usageTrend,
+    modelBreakdown,
+    modelCallLog,
+    sessions,
+    deepTelemetry,
+  ] = await Promise.all([
+    getAdminUserProfile(userId, modelCostCatalog),
+    getAdminUserUsageTrend(userId, modelCostCatalog),
+    getAdminUserModelBreakdown(userId, modelCostCatalog),
+    getAdminUserModelCallLog(userId, modelCostCatalog),
+    getAdminUserSessions(userId),
+    getAdminUserDeepTelemetry(userId).catch(() => null),
+  ]);
 
-  return { profile, usageTrend, modelBreakdown, modelCallLog, sessions };
+  return {
+    profile,
+    usageTrend,
+    modelBreakdown,
+    modelCallLog,
+    sessions,
+    deepTelemetry,
+  };
 }
 
 /**
