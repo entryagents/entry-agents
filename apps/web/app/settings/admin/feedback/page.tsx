@@ -1,9 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import useSWR from "swr";
 import { formatDistanceToNow } from "date-fns";
 import {
+  ArrowUpRight,
   Inbox,
   Bug,
   MailOpen,
@@ -25,6 +27,7 @@ import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
 import { fetcher } from "@/lib/swr";
+import { FeedbackSentimentChart } from "./feedback-sentiment-chart";
 
 interface FeedbackItem {
   id: string;
@@ -215,6 +218,11 @@ export default function AdminFeedbackPage() {
         </Card>
       </div>
 
+      {/* Sentiment & Category Charts */}
+      {!isLoading && items.length > 0 ? (
+        <FeedbackSentimentChart items={items} />
+      ) : null}
+
       {/* Filter Tabs & Search */}
       <div className="flex flex-col gap-3 border-b border-border pb-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex gap-1.5 overflow-x-auto">
@@ -240,7 +248,7 @@ export default function AdminFeedbackPage() {
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+              className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors duration-150 cursor-pointer ${
                 activeTab === tab.id
                   ? "bg-foreground text-background font-semibold"
                   : "text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -252,12 +260,15 @@ export default function AdminFeedbackPage() {
         </div>
 
         <div className="relative w-full sm:w-64">
-          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+          <Search
+            className="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground"
+            strokeWidth={1.5}
+          />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search feedback..."
+            placeholder="Search feedback"
             className="w-full rounded-lg border border-border bg-background pl-8 pr-3 py-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
           />
         </div>
@@ -272,9 +283,9 @@ export default function AdminFeedbackPage() {
         </div>
       ) : filteredItems.length === 0 ? (
         <div className="rounded-xl border border-dashed border-border p-12 text-center text-muted-foreground">
-          <Inbox className="mx-auto h-8 w-8 opacity-40 mb-2" />
+          <Inbox className="mx-auto size-8 opacity-40 mb-2" strokeWidth={1.5} />
           <p className="text-sm font-medium">
-            No feedback items match this filter.
+            No feedback items match this filter
           </p>
         </div>
       ) : (
@@ -287,7 +298,7 @@ export default function AdminFeedbackPage() {
             return (
               <div
                 key={item.id}
-                className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 transition-colors hover:border-foreground/20"
+                className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 transition-colors duration-150 hover:border-foreground/20"
               >
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div className="flex items-start gap-3">
@@ -328,10 +339,24 @@ export default function AdminFeedbackPage() {
                         </Badge>
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                        <span className="flex items-center gap-1">
-                          <User className="size-3" strokeWidth={1.5} />
-                          {item.userName || "Anonymous"}
-                        </span>
+                        {item.userId ? (
+                          <Link
+                            href={`/settings/admin/users/${item.userId}`}
+                            className="inline-flex items-center gap-1 text-foreground transition-colors hover:underline"
+                          >
+                            <User className="size-3" strokeWidth={1.5} />
+                            {item.userName || "View user"}
+                            <ArrowUpRight
+                              className="size-3 text-muted-foreground"
+                              strokeWidth={1.5}
+                            />
+                          </Link>
+                        ) : (
+                          <span className="flex items-center gap-1">
+                            <User className="size-3" strokeWidth={1.5} />
+                            {item.userName || "Anonymous"}
+                          </span>
+                        )}
                         {item.userEmail && (
                           <span className="flex items-center gap-1 truncate">
                             <Mail className="size-3" strokeWidth={1.5} />

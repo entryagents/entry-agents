@@ -167,20 +167,20 @@ export function DangerZoneSection() {
       {/* Destructive Actions */}
       <Card className="border-destructive/30 bg-destructive/5">
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-destructive">
-            <ShieldAlert className="size-4" />
-            Destructive Token Actions
+          <CardTitle className="flex items-center gap-2 text-sm font-medium text-destructive">
+            <ShieldAlert className="size-4" strokeWidth={1.5} />
+            Destructive token actions
           </CardTitle>
-          <CardDescription className="text-destructive/70">
-            These actions cannot be undone, proceed with caution.
+          <CardDescription className="text-xs text-destructive/75">
+            These actions cannot be undone; proceed with caution
           </CardDescription>
         </CardHeader>
         <CardContent className="p-0">
           <div className="divide-y divide-destructive/20 border-t border-destructive/20">
             {/* Revoke Vercel tokens */}
-            <div className="flex items-center justify-between gap-4 px-6 py-4">
-              <p className="text-sm text-destructive/80">
-                Invalidate all user sessions by revoking all Vercel tokens.
+            <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+              <p className="text-sm text-destructive/85">
+                Invalidate all user sessions by revoking all Vercel tokens
               </p>
               <Button
                 variant="outline"
@@ -193,10 +193,10 @@ export function DangerZoneSection() {
             </div>
 
             {/* Revoke GitHub tokens */}
-            <div className="flex items-center justify-between gap-4 px-6 py-4">
-              <p className="text-sm text-destructive/80">
+            <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+              <p className="text-sm text-destructive/85">
                 Force all users to reconnect GitHub by revoking all GitHub
-                tokens and installations.
+                tokens and installations
               </p>
               <Button
                 variant="outline"
@@ -221,14 +221,17 @@ export function DangerZoneSection() {
         <DialogContent showCloseButton={false}>
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <ShieldAlert className="size-5 text-destructive" />
+              <ShieldAlert
+                className="size-5 text-destructive"
+                strokeWidth={1.5}
+              />
               {targetAction === "github"
                 ? "Revoke all GitHub tokens?"
                 : targetAction === "vercel"
                   ? "Revoke all Vercel tokens?"
                   : targetAction === "sandboxes"
-                    ? "Purge all Boxd Sandboxes?"
-                    : "Reconcile Stale Runs & Locks?"}
+                    ? "Purge all Boxd sandboxes?"
+                    : "Reconcile stale runs & locks?"}
             </DialogTitle>
             <DialogDescription className="space-y-3">
               <span className="block">
@@ -237,12 +240,15 @@ export function DangerZoneSection() {
                   : targetAction === "vercel"
                     ? "This will delete all Vercel account links and invalidate every active session. All users — including you — will be logged out immediately."
                     : targetAction === "sandboxes"
-                      ? "This will immediately terminate and delete every VM machine created on Boxd. Any active terminals will disconnect, freeing up the 50-machine capacity."
+                      ? "This will immediately terminate and delete every VM machine created on Boxd. Any active terminals will disconnect, freeing up machine capacity."
                       : "This will scan the database for chats frozen in active states whose streams died, reset them to idle, clear billing run locks, and mark completed sessions."}
               </span>
               {targetAction === "vercel" && (
-                <span className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-400">
-                  <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                <span className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-600 dark:text-amber-400">
+                  <AlertTriangle
+                    className="mt-0.5 size-4 shrink-0"
+                    strokeWidth={1.5}
+                  />
                   You will be signed out and redirected to login after this
                   action completes.
                 </span>
@@ -260,12 +266,14 @@ export function DangerZoneSection() {
               onClick={handleConfirm}
               disabled={isExecuting}
             >
-              {isExecuting ? <Loader2 className="size-4 animate-spin" /> : null}
+              {isExecuting ? (
+                <Loader2 className="size-4 animate-spin" strokeWidth={1.5} />
+              ) : null}
               {isExecuting
                 ? "Executing…"
                 : targetAction === "reconcile"
-                  ? "Reconcile Now"
-                  : "Confirm & Execute"}
+                  ? "Reconcile now"
+                  : "Confirm & execute"}
             </Button>
           </DialogFooter>
         </DialogContent>

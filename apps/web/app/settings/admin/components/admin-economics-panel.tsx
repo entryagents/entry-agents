@@ -13,11 +13,19 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Clock, Coins, Flame, Wallet } from "lucide-react";
+import {
+  Clock,
+  Coins,
+  Download,
+  Flame,
+  TrendingUp,
+  Wallet,
+} from "lucide-react";
 import type {
   AdminDeepAnalytics,
   CreditLotKindSummary,
   DailyCreditFlowPoint,
+  PlanEconomicsRow,
 } from "@/lib/db/admin-deep-analytics";
 
 function formatCents(cents: number): string {
@@ -29,7 +37,9 @@ function formatCents(cents: number): string {
 }
 
 function formatUsdNum(usd: number): string {
-  return `$${usd.toLocaleString("en-US", {
+  const neg = usd < 0;
+  const abs = Math.abs(usd);
+  return `${neg ? "-" : ""}$${abs.toLocaleString("en-US", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
@@ -37,6 +47,51 @@ function formatUsdNum(usd: number): string {
 
 function formatCount(n: number): string {
   return Math.round(n).toLocaleString("en-US");
+}
+
+function PlanEconomicsTooltip({
+  active,
+  payload,
+}: {
+  active?: boolean;
+  payload?: Array<{ payload?: PlanEconomicsRow }>;
+}) {
+  const row = payload?.[0]?.payload;
+  if (!active || !row) return null;
+
+  return (
+    <div className="min-w-[196px] rounded-lg border border-border bg-popover/95 p-3 text-xs shadow-md backdrop-blur-xs">
+      <p className="mb-2 font-medium text-foreground">
+        {row.planName} ({formatCount(row.users)} users)
+      </p>
+      <div className="space-y-1 font-mono tabular-nums">
+        <div className="flex items-center justify-between gap-4">
+          <span className="font-sans text-muted-foreground">Est. MRR</span>
+          <span className="text-emerald-600 dark:text-emerald-400">
+            {formatUsdNum(row.mrrUsd)}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <span className="font-sans text-muted-foreground">30d LLM cost</span>
+          <span className="text-foreground">
+            {formatUsdNum(row.llmSpend30dUsd)}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <span className="font-sans text-muted-foreground">Avg / user</span>
+          <span className="text-muted-foreground">
+            {formatUsdNum(row.avgSpendPerUserUsd)}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <span className="font-sans text-muted-foreground">30d turns</span>
+          <span className="text-muted-foreground">
+            {formatCount(row.usageEvents30d)}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function CreditFlowTooltip({
@@ -198,10 +253,54 @@ export function AdminEconomicsPanel({
   const issuedTotal30dCents =
     economics.topups30dCents + economics.grants30dCents;
 
+  function handleExportFlowCsv() {
+    if (!economics) return;
+    const header = "date,burn_usd,topups_usd,grants_usd,expired_usd";
+    const lines = economics.dailyFlow30d.map((r) =>
+      [r.date, r.burnUsd, r.topupsUsd, r.grantsUsd, r.expiredUsd].join(","),
+    );
+    const blob = new Blob([[header, ...lines].join("\n")], {
+      type: "text/csv;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `credit-flow-30d-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <div className="space-y-4">
       {/* KPI strip */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="rounded-xl border border-border bg-card p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-muted-foreground">
+              Est. gross margin (30d)
+            </span>
+            <TrendingUp
+              className="size-4 text-muted-foreground"
+              strokeWidth={1.5}
+            />
+          </div>
+          <p
+            className={`mt-2 font-mono text-2xl font-medium tracking-tight tabular-nums ${
+              economics.grossMarginPct >= 50
+                ? "text-emerald-600 dark:text-emerald-400"
+                : economics.grossMarginPct >= 0
+                  ? "text-foreground"
+                  : "text-destructive"
+            }`}
+          >
+            {economics.grossMarginPct.toFixed(1)}%
+          </p>
+          <p className="mt-1 font-mono text-xs tabular-nums text-muted-foreground">
+            {formatUsdNum(economics.netContribution30dUsd)} net ·{" "}
+            {formatUsdNum(economics.llmCost30dUsd)} LLM
+          </p>
+        </div>
+
         <div className="rounded-xl border border-border bg-card p-4">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-muted-foreground">
@@ -283,7 +382,7 @@ export function AdminEconomicsPanel({
                 Daily usage burn compared against top-ups and plan/free grants
               </p>
             </div>
-            <div className="flex items-center gap-3 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
               <span className="inline-flex items-center gap-1.5">
                 <span className="size-2 rounded-full bg-stone-500" />
                 Burn
@@ -296,6 +395,14 @@ export function AdminEconomicsPanel({
                 <span className="size-2 rounded-full bg-stone-400/60" />
                 Grants
               </span>
+              <button
+                type="button"
+                onClick={handleExportFlowCsv}
+                className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-muted"
+              >
+                <Download className="size-3" strokeWidth={1.5} />
+                CSV
+              </button>
             </div>
           </div>
 
@@ -457,6 +564,147 @@ export function AdminEconomicsPanel({
           </div>
         </div>
       </div>
+
+      {/* Plan Unit Economics: MRR vs 30d LLM Cost */}
+      {economics.planEconomics.length > 0 ? (
+        <div className="overflow-hidden rounded-xl border border-border bg-card">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
+            <div>
+              <h3 className="text-sm font-medium text-foreground">
+                Plan unit economics (30d)
+              </h3>
+              <p className="text-xs text-muted-foreground">
+                Estimated monthly subscription revenue compared against actual
+                30d LLM provider spend by plan tier
+              </p>
+            </div>
+            <div className="flex items-center gap-3 text-xs text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="size-2 rounded-full bg-emerald-500" />
+                Est. MRR
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="size-2 rounded-full bg-stone-500" />
+                30d LLM cost
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 p-4 lg:grid-cols-12">
+            <div className="h-52 w-full lg:col-span-5">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={economics.planEconomics}
+                  margin={{ top: 8, right: 12, left: 4, bottom: 0 }}
+                >
+                  <CartesianGrid
+                    stroke="var(--border)"
+                    strokeDasharray="3 3"
+                    strokeOpacity={0.55}
+                    vertical={false}
+                  />
+                  <XAxis
+                    dataKey="planName"
+                    tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                  />
+                  <YAxis
+                    tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={60}
+                    tickFormatter={(v: number) => `$${v}`}
+                  />
+                  <Tooltip
+                    cursor={{ fill: "var(--muted)", fillOpacity: 0.35 }}
+                    content={<PlanEconomicsTooltip />}
+                  />
+                  <Bar
+                    dataKey="mrrUsd"
+                    fill="#10b981"
+                    radius={[4, 4, 0, 0]}
+                    maxBarSize={28}
+                  />
+                  <Bar
+                    dataKey="llmSpend30dUsd"
+                    fill="#78716c"
+                    radius={[4, 4, 0, 0]}
+                    maxBarSize={28}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+
+            <div className="overflow-x-auto lg:col-span-7">
+              <table className="w-full min-w-[460px] text-left text-xs">
+                <thead>
+                  <tr className="border-b border-border/70 text-muted-foreground">
+                    <th className="py-2 pr-3 font-medium">Plan</th>
+                    <th className="py-2 px-3 text-right font-medium">Users</th>
+                    <th className="py-2 px-3 text-right font-medium">
+                      Est. MRR
+                    </th>
+                    <th className="py-2 px-3 text-right font-medium">
+                      30d LLM cost
+                    </th>
+                    <th className="py-2 px-3 text-right font-medium">
+                      Avg / user
+                    </th>
+                    <th className="py-2 pl-3 text-right font-medium">
+                      30d turns
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/60 font-mono tabular-nums">
+                  {economics.planEconomics.map((row) => (
+                    <tr key={row.planId}>
+                      <td className="py-2.5 pr-3 font-sans font-medium text-foreground">
+                        {row.planName}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-foreground">
+                        {formatCount(row.users)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-emerald-600 dark:text-emerald-400">
+                        {formatUsdNum(row.mrrUsd)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-foreground">
+                        {formatUsdNum(row.llmSpend30dUsd)}
+                      </td>
+                      <td className="py-2.5 px-3 text-right text-muted-foreground">
+                        {formatUsdNum(row.avgSpendPerUserUsd)}
+                      </td>
+                      <td className="py-2.5 pl-3 text-right text-muted-foreground">
+                        {formatCount(row.usageEvents30d)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-2.5 text-xs text-muted-foreground">
+                <span>
+                  Est. 30d revenue (MRR + top-ups):{" "}
+                  <span className="font-mono font-medium tabular-nums text-foreground">
+                    {formatUsdNum(economics.estimatedRevenue30dUsd)}
+                  </span>
+                </span>
+                <span>
+                  Net contribution:{" "}
+                  <span
+                    className={`font-mono font-medium tabular-nums ${
+                      economics.netContribution30dUsd >= 0
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : "text-destructive"
+                    }`}
+                  >
+                    {formatUsdNum(economics.netContribution30dUsd)}
+                  </span>
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
