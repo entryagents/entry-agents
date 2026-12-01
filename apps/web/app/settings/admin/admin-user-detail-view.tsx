@@ -1060,6 +1060,40 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
                         {data.profile.totalRequests.toLocaleString("en-US")}
                       </p>
                     </div>
+                    <div>
+                      <p className="text-xs text-muted-foreground">
+                        Language / locale
+                      </p>
+                      <p className="mt-0.5 font-mono text-xs font-medium">
+                        {data.profile.lastLocale ?? "—"}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-muted-foreground">
+                        Network ASN
+                      </p>
+                      <p className="mt-0.5 font-mono text-xs font-medium">
+                        {data.profile.lastAsn ?? "—"}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-muted-foreground">
+                        Coordinates
+                      </p>
+                      <p className="mt-0.5 font-mono text-xs font-medium tabular-nums">
+                        {data.profile.lastLatitude && data.profile.lastLongitude
+                          ? `${data.profile.lastLatitude}, ${data.profile.lastLongitude}`
+                          : "—"}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-muted-foreground">
+                        First referrer
+                      </p>
+                      <p className="mt-0.5 truncate font-mono text-xs font-medium">
+                        {data.profile.firstReferrer ?? "Direct"}
+                      </p>
+                    </div>
                   </div>
                 </CardContent>
               </Card>

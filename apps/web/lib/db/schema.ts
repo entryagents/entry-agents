@@ -84,6 +84,11 @@ export const users = pgTable("users", {
   lastSeenAt: timestamp("last_seen_at"),
   signupCountry: text("signup_country"),
   signupIp: text("signup_ip"),
+  lastLocale: text("last_locale"),
+  lastLatitude: text("last_latitude"),
+  lastLongitude: text("last_longitude"),
+  lastAsn: text("last_asn"),
+  firstReferrer: text("first_referrer"),
   totalRequests: integer("total_requests").notNull().default(0),
 });
 

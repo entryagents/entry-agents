@@ -34,6 +34,11 @@ export interface AdminUserProfile {
   lastSeenAt: Date | null;
   signupCountry: string | null;
   signupIp: string | null;
+  lastLocale: string | null;
+  lastLatitude: string | null;
+  lastLongitude: string | null;
+  lastAsn: string | null;
+  firstReferrer: string | null;
   totalRequests: number;
 }
 
@@ -81,6 +86,11 @@ export async function getAdminUserProfile(
       lastSeenAt: users.lastSeenAt,
       signupCountry: users.signupCountry,
       signupIp: users.signupIp,
+      lastLocale: users.lastLocale,
+      lastLatitude: users.lastLatitude,
+      lastLongitude: users.lastLongitude,
+      lastAsn: users.lastAsn,
+      firstReferrer: users.firstReferrer,
       totalRequests: users.totalRequests,
     })
     .from(users)
@@ -156,6 +166,11 @@ export async function getAdminUserProfile(
     lastSeenAt: userRow.lastSeenAt,
     signupCountry: userRow.signupCountry,
     signupIp: userRow.signupIp,
+    lastLocale: userRow.lastLocale,
+    lastLatitude: userRow.lastLatitude,
+    lastLongitude: userRow.lastLongitude,
+    lastAsn: userRow.lastAsn,
+    firstReferrer: userRow.firstReferrer,
     totalRequests: userRow.totalRequests,
   };
 }
