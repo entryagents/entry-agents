@@ -37,13 +37,13 @@ const ADMIN_TABS = [
   },
   {
     id: "chats",
-    label: "Chats & Agents",
+    label: "Chats & agents",
     href: "/settings/admin/chats",
     icon: MessageSquare,
   },
   {
     id: "feedback",
-    label: "Feedback Inbox",
+    label: "Feedback",
     href: "/settings/admin/feedback",
     icon: Inbox,
   },
@@ -67,7 +67,7 @@ const ADMIN_TABS = [
   },
   {
     id: "danger",
-    label: "Danger Zone",
+    label: "Danger zone",
     href: "/settings/admin/danger",
     icon: TriangleAlert,
   },
