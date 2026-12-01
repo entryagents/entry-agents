@@ -23,6 +23,18 @@ export interface AdminUserProfile {
   plan: string;
   creditBalanceCents: number;
   billingCycleAnchor: Date | null;
+  lastCountry: string | null;
+  lastRegion: string | null;
+  lastCity: string | null;
+  lastTimezone: string | null;
+  lastIpAddress: string | null;
+  lastDeviceType: string | null;
+  lastBrowser: string | null;
+  lastOs: string | null;
+  lastSeenAt: Date | null;
+  signupCountry: string | null;
+  signupIp: string | null;
+  totalRequests: number;
 }
 
 /**
@@ -58,6 +70,18 @@ export async function getAdminUserProfile(
       plan: users.plan,
       creditBalanceCents: users.creditBalanceCents,
       billingCycleAnchor: users.billingCycleAnchor,
+      lastCountry: users.lastCountry,
+      lastRegion: users.lastRegion,
+      lastCity: users.lastCity,
+      lastTimezone: users.lastTimezone,
+      lastIpAddress: users.lastIpAddress,
+      lastDeviceType: users.lastDeviceType,
+      lastBrowser: users.lastBrowser,
+      lastOs: users.lastOs,
+      lastSeenAt: users.lastSeenAt,
+      signupCountry: users.signupCountry,
+      signupIp: users.signupIp,
+      totalRequests: users.totalRequests,
     })
     .from(users)
     .where(eq(users.id, userId))
@@ -121,6 +145,18 @@ export async function getAdminUserProfile(
     plan: userRow.plan,
     creditBalanceCents: userRow.creditBalanceCents,
     billingCycleAnchor: userRow.billingCycleAnchor,
+    lastCountry: userRow.lastCountry,
+    lastRegion: userRow.lastRegion,
+    lastCity: userRow.lastCity,
+    lastTimezone: userRow.lastTimezone,
+    lastIpAddress: userRow.lastIpAddress,
+    lastDeviceType: userRow.lastDeviceType,
+    lastBrowser: userRow.lastBrowser,
+    lastOs: userRow.lastOs,
+    lastSeenAt: userRow.lastSeenAt,
+    signupCountry: userRow.signupCountry,
+    signupIp: userRow.signupIp,
+    totalRequests: userRow.totalRequests,
   };
 }
 

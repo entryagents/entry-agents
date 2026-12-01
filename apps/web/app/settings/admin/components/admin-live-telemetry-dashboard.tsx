@@ -16,6 +16,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { AdminAudienceGeoPanel } from "./admin-audience-geo-panel";
 import { AdminWorkflowSection } from "./admin-workflow-section";
 import type {
   AdminTelemetryPayload,
@@ -43,7 +44,13 @@ const formatFullTokens = (value: number) =>
   Math.round(value).toLocaleString("en-US");
 
 type PollIntervalMs = 5000 | 15000 | 30000 | 0;
-type TelemetrySectionFilter = "all" | "live" | "plugins" | "sandboxes" | "ops";
+type TelemetrySectionFilter =
+  | "all"
+  | "audience"
+  | "live"
+  | "plugins"
+  | "sandboxes"
+  | "ops";
 
 const ADMIN_TELEMETRY_WINDOWS: readonly AdminTelemetryWindow[] = [
   "1h",
@@ -103,6 +110,7 @@ const POLL_OPTIONS: Array<{ value: PollIntervalMs; label: string }> = [
 ];
 const SECTION_TABS: Array<{ id: TelemetrySectionFilter; label: string }> = [
   { id: "all", label: "Overview" },
+  { id: "audience", label: "Audience & Geo" },
   { id: "live", label: "Live & models" },
   { id: "plugins", label: "Plugins & teams" },
   { id: "sandboxes", label: "Sandboxes & MCP" },
@@ -111,6 +119,7 @@ const SECTION_TABS: Array<{ id: TelemetrySectionFilter; label: string }> = [
 
 const VALID_SECTIONS = new Set<TelemetrySectionFilter>([
   "all",
+  "audience",
   "live",
   "plugins",
   "sandboxes",
@@ -587,6 +596,10 @@ export function AdminLiveTelemetryDashboard() {
                 </Card>
               )}
             </div>
+
+            {(section === "all" || section === "audience") && (
+              <AdminAudienceGeoPanel />
+            )}
 
             {(section === "all" || section === "live") && (
               <>
