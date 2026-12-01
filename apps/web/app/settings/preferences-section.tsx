@@ -15,7 +15,6 @@ import {
   X,
 } from "lucide-react";
 import { type ThemePreference, useTheme } from "@/app/providers";
-import { EntryLoadingScreen } from "@/components/entry-loading-screen";
 import {
   DEFAULT_SANDBOX_TYPE,
   type SandboxType,
@@ -573,7 +572,7 @@ export function PreferencesSection() {
   const state = usePreferencesSectionState();
 
   if (state.loading) {
-    return <EntryLoadingScreen fullScreen={false} />;
+    return <div className="py-8 text-sm text-muted-foreground">Loading…</div>;
   }
 
   const {

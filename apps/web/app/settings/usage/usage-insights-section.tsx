@@ -1,5 +1,7 @@
-import { formatTokens } from "@entry-agents/shared/lib/tool-state";
 import type { UsageInsights } from "@/lib/usage/types";
+
+const formatFullTokens = (value: number) =>
+  Math.round(value).toLocaleString("en-US");
 
 interface UsageInsightsSectionProps {
   insights: UsageInsights;
@@ -47,12 +49,12 @@ export function UsageInsightsSection({ insights }: UsageInsightsSectionProps) {
         />
         <MetricCard
           label="Largest turn"
-          value={`${formatTokens(insights.efficiency.largestMainTurnTokens)}`}
+          value={`${formatFullTokens(insights.efficiency.largestMainTurnTokens)}`}
           detail="Tokens · main agent"
         />
         <MetricCard
           label="Avg tokens / turn"
-          value={formatTokens(insights.efficiency.averageTokensPerMainTurn)}
+          value={formatFullTokens(insights.efficiency.averageTokensPerMainTurn)}
           detail={`${insights.efficiency.mainAssistantTurnCount.toLocaleString()} assistant turns`}
         />
         <MetricCard

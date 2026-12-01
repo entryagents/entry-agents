@@ -17,7 +17,6 @@ import {
   X,
 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { EntryLoadingScreen } from "@/components/entry-loading-screen";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -337,7 +336,7 @@ export function PluginsSection() {
   };
 
   if (loading) {
-    return <EntryLoadingScreen fullScreen={false} />;
+    return <div className="py-8 text-sm text-muted-foreground">Loading…</div>;
   }
 
   const filterTabs: Array<{ id: PluginFilter; label: string; count: number }> =

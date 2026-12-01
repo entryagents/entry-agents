@@ -4,7 +4,6 @@ import { ExternalLink, Info, Loader2, Plus } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { toast } from "sonner";
-import { EntryLoadingScreen } from "@/components/entry-loading-screen";
 import { EntryMark } from "@/components/entry-mark";
 import {
   formatExpirationDate,
@@ -89,7 +88,7 @@ export default function SettingsBillingPage() {
   };
 
   if (isBillingLoading || !billing) {
-    return <EntryLoadingScreen fullScreen={false} />;
+    return <div className="py-8 text-sm text-muted-foreground">Loading…</div>;
   }
 
   const isPaidPlan = billing.plan !== "free";

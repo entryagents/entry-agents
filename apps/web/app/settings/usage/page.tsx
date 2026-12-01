@@ -1,6 +1,5 @@
 "use client";
 
-import { formatTokens } from "@entry-agents/shared";
 import { useMemo, useState } from "react";
 import useSWR from "swr";
 import type { DateRange } from "react-day-picker";
@@ -12,6 +11,9 @@ import { fetcher } from "@/lib/swr";
 import { formatDateOnly } from "@/lib/usage/date-range";
 import type { UsageInsights, UsageRepositoryInsight } from "@/lib/usage/types";
 import { UsageInsightsSection } from "./usage-insights-section";
+
+const formatFullTokens = (value: number) =>
+  Math.round(value).toLocaleString("en-US");
 
 interface DailyUsageRow {
   date: string;
@@ -345,13 +347,13 @@ export default function UsagePage() {
       : "—";
 
   const agentItems = [
-    { label: "Main agent", value: formatTokens(mainTokens) },
-    { label: "Subagents", value: formatTokens(subagentTokens) },
+    { label: "Main agent", value: formatFullTokens(mainTokens) },
+    { label: "Subagents", value: formatFullTokens(subagentTokens) },
   ].filter((i) => i.value !== "0");
 
   const modelItems = modelUsage.slice(0, 5).map((m) => ({
     label: displayModelId(m.modelId),
-    value: formatTokens(m.inputTokens + m.outputTokens),
+    value: formatFullTokens(m.inputTokens + m.outputTokens),
   }));
 
   const codeChurnItems = data?.insights
@@ -419,10 +421,13 @@ export default function UsagePage() {
         </div>
       ) : (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-          <StatCard label="Total tokens" value={formatTokens(totalTokens)} />
+          <StatCard
+            label="Total tokens"
+            value={formatFullTokens(totalTokens)}
+          />
           <StatCard
             label="Cache read"
-            value={formatTokens(totals.cachedInputTokens)}
+            value={formatFullTokens(totals.cachedInputTokens)}
           />
           <StatCard label="Estimated cost" value={estimatedCostValue} />
           <StatCard
