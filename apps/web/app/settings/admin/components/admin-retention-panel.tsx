@@ -11,7 +11,13 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { AlertTriangle, Crown, TrendingUp, Users } from "lucide-react";
+import {
+  AlertTriangle,
+  Crown,
+  Download,
+  TrendingUp,
+  Users,
+} from "lucide-react";
 import type {
   AdminRetentionPayload,
   RetentionCurvePoint,
@@ -265,9 +271,44 @@ export function AdminRetentionPanel() {
                 </p>
               </div>
             </div>
-            <span className="font-mono text-xs tabular-nums text-muted-foreground">
-              Top {formatCount(data.powerUsers.length)}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                Top {formatCount(data.powerUsers.length)}
+              </span>
+              {data.powerUsers.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const header =
+                      "username,plan,location,active_days_30d,turns_30d,tokens_30d,spend_30d_usd";
+                    const rows = data.powerUsers.map((u) =>
+                      [
+                        JSON.stringify(u.username),
+                        u.planName,
+                        JSON.stringify(u.location),
+                        u.activeDays30d,
+                        u.turns30d,
+                        u.tokens30d,
+                        u.spend30dUsd.toFixed(4),
+                      ].join(","),
+                    );
+                    const blob = new Blob([[header, ...rows].join("\n")], {
+                      type: "text/csv;charset=utf-8",
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `power-users-30d-${new Date().toISOString().slice(0, 10)}.csv`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-muted"
+                >
+                  <Download className="size-3" strokeWidth={1.5} />
+                  CSV
+                </button>
+              ) : null}
+            </div>
           </div>
 
           <div className="overflow-x-auto">
