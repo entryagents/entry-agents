@@ -35,19 +35,19 @@ const PLAN_SUMMARY: Record<string, string> = {
 const PLAN_FEATURES: Record<string, readonly string[]> = {
   free: [
     "$1.00 starter credit, no card required",
-    "Unlimited chats",
+    "Up to 2 concurrent chats",
     "1 shared cloud sandbox (1 vCPU / 4 GiB)",
     "Starter coding models",
   ],
   plus: [
     "$6.00 monthly AI credit (2x value)",
-    "Unlimited chats",
+    "Up to 4 concurrent chats",
     "1 shared cloud sandbox (1 vCPU / 4 GiB)",
     "All available models",
   ],
   entry: [
     "$28.00 monthly AI credit (2.8x value)",
-    "Unlimited chats",
+    "Up to 10 concurrent chats",
     "Up to 3 dedicated sandboxes (2 vCPU / 8 GiB)",
     "Automatic 14-day sandbox snapshots",
     "All available models",
@@ -68,10 +68,10 @@ const COMPARISON_ROWS: ReadonlyArray<{
     entry: "$28.00 / mo",
   },
   {
-    label: "Chats",
-    free: "Unlimited",
-    plus: "Unlimited",
-    entry: "Unlimited",
+    label: "Concurrent chats",
+    free: "2",
+    plus: "4",
+    entry: "10",
   },
   {
     label: "Cloud sandboxes",
@@ -209,12 +209,11 @@ export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
       <main className="mx-auto max-w-[1120px] px-4 pt-28 pb-20 sm:px-6 sm:pt-36 lg:px-8">
         <header className="max-w-2xl">
           <h1 className="text-3xl font-semibold tracking-tight sm:text-5xl">
-            Simple credit pricing
+            Pricing
           </h1>
           <p className="mt-4 text-base leading-relaxed text-(--l-fg-2)">
             Pay for actual model usage at cost — $1 in credit equals $1 of
-            usage. Unlimited chats on every plan, billed in USD and payable in
-            your local currency.
+            usage. Billed in USD and payable in your local currency.
           </p>
           <div className="mt-4">
             <Link

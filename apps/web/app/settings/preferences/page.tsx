@@ -18,8 +18,8 @@ export default function PreferencesPage() {
           Control workspace defaults, tool approvals, and notifications
         </p>
       </div>
-      <EmailNotificationsCard />
       <PreferencesSection />
+      <EmailNotificationsCard />
     </div>
   );
 }

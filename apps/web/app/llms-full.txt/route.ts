@@ -31,11 +31,11 @@ Key properties:
 
 ## Pricing and credits
 
-Usage is credit-based for model usage ($1 in credit = $1 of usage, zero token markup). Entry Agents does not charge a separate Workspace or sandbox fee, and chats are unlimited on every plan:
+Usage is credit-based for model usage ($1 in credit = $1 of usage, zero token markup). Entry Agents does not charge a separate Workspace or sandbox fee:
 
-- **Free ($0/mo):** $1.00 one-time starter credit, unlimited chats, starter models, 1 shared 1 vCPU / 4 GiB cloud sandbox.
-- **Plus ($3/mo):** $6.00 monthly AI credit (2x value), unlimited chats, all available models, 1 shared 1 vCPU / 4 GiB cloud sandbox.
-- **Builder ($10/mo):** $28.00 monthly AI credit (2.8x value), unlimited chats, all available models, up to 3 dedicated 2 vCPU / 8 GiB cloud sandboxes with automatic 14-day snapshots.
+- **Free ($0/mo):** $1.00 one-time starter credit, up to 2 concurrent chats, starter models, 1 shared 1 vCPU / 4 GiB cloud sandbox.
+- **Plus ($3/mo):** $6.00 monthly AI credit (2x value), up to 4 concurrent chats, all available models, 1 shared 1 vCPU / 4 GiB cloud sandbox.
+- **Builder ($10/mo):** $28.00 monthly AI credit (2.8x value), up to 10 concurrent chats, all available models, up to 3 dedicated 2 vCPU / 8 GiB cloud sandboxes with automatic 14-day snapshots.
 
 Current plans and checkout are at ${SITE_URL}/pricing. Current model prices and context windows are at ${SITE_URL}/model.
 
