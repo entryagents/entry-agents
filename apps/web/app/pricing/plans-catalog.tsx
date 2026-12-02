@@ -27,9 +27,9 @@ interface BillingMeResponse {
 }
 
 const PLAN_SUMMARY: Record<string, string> = {
-  free: "Start building with a trial credit and a shared cloud sandbox",
-  plus: "All models and 2x monthly credit value on a shared sandbox",
-  entry: "Dedicated 2 vCPU sandboxes with 14-day snapshots and 2.8x credit",
+  free: "Start building with a shared cloud sandbox",
+  plus: "All models on a shared cloud sandbox",
+  entry: "Dedicated 2 vCPU sandboxes with 14-day snapshots",
 };
 
 const PLAN_FEATURES: Record<string, readonly string[]> = {
@@ -268,13 +268,9 @@ export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
                     <h2 className="text-base font-medium text-(--l-fg)">
                       {plan.name}
                     </h2>
-                    {isCurrent ? (
+                    {isCurrent && (
                       <span className="text-xs font-medium text-(--l-fg-2)">
                         Current
-                      </span>
-                    ) : (
-                      <span className="font-mono text-xs text-(--l-fg-3) tabular-nums">
-                        {formatUsdCents(plan.creditGrantCents)} credit
                       </span>
                     )}
                   </div>
