@@ -9,8 +9,17 @@ import {
 import { isUserAdmin } from "@/lib/db/users";
 import { getUserBillingState } from "@/lib/billing/credit-ledger";
 import { getPlanDefinition } from "@/lib/billing/plans";
+import {
+  checkPlanRateLimit,
+  getClientIp,
+  methodNotAllowedResponse,
+  optionsAllowedResponse,
+  rateLimitExceededResponse,
+  resolveApiRateLimitTier,
+} from "@/lib/api-rate-limit";
 
 const CACHE_CONTROL = "private, no-store";
+const ALLOWED_METHODS = ["GET", "HEAD", "OPTIONS"] as const;
 
 export interface CreditGateStatus {
   blocked: boolean;
@@ -62,6 +71,19 @@ export async function GET(req: Request) {
       }
     }
 
+    const tier = resolveApiRateLimitTier({
+      userId: session?.user?.id,
+      planId: userPlan?.id,
+      isAdmin: isAdminUser,
+    });
+    const rl = checkPlanRateLimit({
+      key: `models:${session?.user?.id ?? getClientIp(req)}`,
+      tier,
+    });
+    if (!rl.allowed) {
+      return rateLimitExceededResponse(rl);
+    }
+
     const isPaidUser = Boolean(userPlan?.id && userPlan.id !== "free");
     const effectiveFreeTierGate =
       !isAdminUser && !isPaidUser && freeTierGate && !freeTierGate.enabled
@@ -79,7 +101,9 @@ export async function GET(req: Request) {
       },
       {
         headers: {
+          ...rl.headers,
           "Cache-Control": CACHE_CONTROL,
+          Vary: "Cookie",
         },
       },
     );
@@ -91,3 +115,14 @@ export async function GET(req: Request) {
     );
   }
 }
+
+export function OPTIONS() {
+  return optionsAllowedResponse(ALLOWED_METHODS);
+}
+
+export function POST() {
+  return methodNotAllowedResponse(ALLOWED_METHODS);
+}
+export const PUT = POST;
+export const PATCH = POST;
+export const DELETE = POST;

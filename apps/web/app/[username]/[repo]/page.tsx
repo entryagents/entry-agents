@@ -57,8 +57,42 @@ async function fetchRepoInfo(
   return response.json() as Promise<GitHubRepoInfo>;
 }
 
+const RESERVED_ROOT_SEGMENTS = new Set([
+  "api",
+  "admin",
+  "settings",
+  "billing",
+  "sessions",
+  "chats",
+  "pricing",
+  "model",
+  "models",
+  "login",
+  "usage",
+  "gateway",
+  "codespace",
+  "shared",
+  "share",
+  "get-started",
+  "privacy",
+  "terms",
+  "guide",
+  "about",
+  "desktop",
+]);
+
 export default async function RepoPage({ params }: RepoPageProps) {
   const { username, repo } = await params;
+
+  // Never let dotfiles (.git, .env, .well-known) or reserved app/API prefixes
+  // fall through into a 307 redirect to /. Return a real 404.
+  if (
+    !username ||
+    username.startsWith(".") ||
+    RESERVED_ROOT_SEGMENTS.has(username.toLowerCase())
+  ) {
+    notFound();
+  }
 
   // Auth check -- redirect to sign-in, preserving the URL for return
   const session = await getServerSession();

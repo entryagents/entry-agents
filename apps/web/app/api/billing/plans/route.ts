@@ -1,21 +1,29 @@
 import { PLAN_CATALOG, PLAN_IDS } from "@/lib/billing/plans";
+import {
+  checkPlanRateLimit,
+  getClientIp,
+  methodNotAllowedResponse,
+  optionsAllowedResponse,
+  rateLimitExceededResponse,
+} from "@/lib/api-rate-limit";
 
-/**
- * Public (no auth) -- just pricing info for the /pricing page.
- *
- * USD only. The NGN/USD rate that used to be served here existed purely
- * because the Paystack account could only charge in NGN; Bachs prices in
- * USD and converts to the customer's local currency at checkout
- * (adaptive_pricing is on for this account), so there is no rate for the
- * client to display or for us to be wrong about.
- */
 const ACTIVE_PLAN_IDS = new Set(["free", "plus", "entry"]);
+const ALLOWED_METHODS = ["GET", "HEAD", "OPTIONS"] as const;
 
-export async function GET() {
+export async function GET(req: Request) {
+  const rl = checkPlanRateLimit({
+    key: `plans:${getClientIp(req)}`,
+    tier: "anonymous",
+  });
+  if (!rl.allowed) {
+    return rateLimitExceededResponse(rl);
+  }
+
   const plans = PLAN_IDS.filter((id) => ACTIVE_PLAN_IDS.has(id)).map((id) => {
     const plan = PLAN_CATALOG[id];
     return {
       id: plan.id,
+      slug: plan.id === "entry" ? "builder" : plan.id,
       name: plan.name,
       priceUsdCents: plan.priceUsdCents,
       creditGrantCents: plan.creditGrantCents,
@@ -23,5 +31,24 @@ export async function GET() {
     };
   });
 
-  return Response.json({ plans });
+  return Response.json(
+    { plans },
+    {
+      headers: {
+        ...rl.headers,
+        "Cache-Control": "public, max-age=60, stale-while-revalidate=300",
+      },
+    },
+  );
 }
+
+export function OPTIONS() {
+  return optionsAllowedResponse(ALLOWED_METHODS);
+}
+
+export function POST() {
+  return methodNotAllowedResponse(ALLOWED_METHODS);
+}
+export const PUT = POST;
+export const PATCH = POST;
+export const DELETE = POST;

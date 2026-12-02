@@ -5,5 +5,5 @@ import { redirect } from "next/navigation";
  * Profile & Settings page. Redirect all visits to /settings/profile.
  */
 export default function UsagePage() {
-  redirect("/settings/profile");
+  redirect("/settings/usage");
 }
