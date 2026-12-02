@@ -17,25 +17,57 @@ interface DetailRow {
   mono?: boolean;
 }
 
+type EmailTone = "neutral" | "success" | "warning" | "danger";
+
+const TONE_STYLES: Record<
+  EmailTone,
+  { bar: string; dot: string; pillBg: string; pillText: string }
+> = {
+  neutral: {
+    bar: "#171717",
+    dot: "#171717",
+    pillBg: "#f5f5f4",
+    pillText: "#44403c",
+  },
+  success: {
+    bar: "#059669",
+    dot: "#10b981",
+    pillBg: "#ecfdf5",
+    pillText: "#047857",
+  },
+  warning: {
+    bar: "#d97706",
+    dot: "#f59e0b",
+    pillBg: "#fffbeb",
+    pillText: "#b45309",
+  },
+  danger: {
+    bar: "#dc2626",
+    dot: "#ef4444",
+    pillBg: "#fef2f2",
+    pillText: "#b91c1c",
+  },
+};
+
 function renderDetailTable(rows: DetailRow[]): string {
   const renderedRows = rows
     .map((row, idx) => {
-      const borderTop = idx === 0 ? "" : "border-top:1px solid #f0f0f3;";
+      const borderTop = idx === 0 ? "" : "border-top:1px solid #ecebe8;";
       const valueFont = row.mono
         ? "font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace;font-size:13px;"
-        : "font-size:13px;";
+        : "font-size:13.5px;";
       return `<tr>
-        <td style="padding:10px 14px;${borderTop}font-size:13px;color:#71717a;width:44%;">
+        <td style="padding:12px 0;${borderTop}font-size:13px;color:#78716c;width:40%;">
           ${escapeHtml(row.label)}
         </td>
-        <td align="right" style="padding:10px 14px;${borderTop}${valueFont}font-weight:500;color:#18181b;font-variant-numeric:tabular-nums;">
+        <td align="right" style="padding:12px 0;${borderTop}${valueFont}font-weight:500;color:#1c1917;font-variant-numeric:tabular-nums;">
           ${escapeHtml(row.value)}
         </td>
       </tr>`;
     })
     .join("");
 
-  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:20px 0 0;background:#fafafa;border:1px solid #e4e4e7;border-radius:10px;border-collapse:separate;overflow:hidden;">
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:24px 0 0;border-top:1px solid #e7e5e4;border-bottom:1px solid #e7e5e4;border-collapse:collapse;">
     ${renderedRows}
   </table>`;
 }
@@ -45,18 +77,18 @@ function renderStepList(
 ): string {
   const rows = items
     .map((item, idx) => {
-      const paddingTop = idx === 0 ? "0" : "12px";
+      const paddingTop = idx === 0 ? "0" : "14px";
       return `<tr>
-        <td valign="top" style="padding-top:${paddingTop};padding-right:12px;width:24px;">
-          <div style="width:20px;height:20px;line-height:20px;text-align:center;border-radius:6px;background:#f4f4f5;border:1px solid #e4e4e7;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;font-weight:600;color:#3f3f46;">
+        <td valign="top" style="padding-top:${paddingTop};padding-right:14px;width:24px;">
+          <div style="width:22px;height:22px;line-height:22px;text-align:center;border-radius:999px;background:#f5f5f4;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;font-weight:600;color:#44403c;">
             ${idx + 1}
           </div>
         </td>
         <td valign="top" style="padding-top:${paddingTop};">
-          <div style="font-size:13.5px;font-weight:500;color:#18181b;line-height:1.4;">
+          <div style="font-size:14px;font-weight:600;color:#1c1917;line-height:1.4;">
             ${escapeHtml(item.title)}
           </div>
-          <div style="margin-top:2px;font-size:13px;color:#52525b;line-height:1.5;">
+          <div style="margin-top:3px;font-size:13.5px;color:#57534e;line-height:1.55;">
             ${escapeHtml(item.detail)}
           </div>
         </td>
@@ -64,7 +96,7 @@ function renderStepList(
     })
     .join("");
 
-  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:20px 0 0;">
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:24px 0 0;">
     ${rows}
   </table>`;
 }
@@ -80,20 +112,22 @@ function renderLayout(params: {
   secondaryLinkLabel?: string;
   secondaryLinkUrl?: string;
   footerNote?: string;
+  tone?: EmailTone;
 }): string {
+  const tone = TONE_STYLES[params.tone ?? "neutral"];
   const ctaBlock =
     params.ctaLabel && params.ctaUrl
-      ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:24px;">
+      ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:28px;">
           <tr>
             <td>
-              <a href="${escapeHtml(params.ctaUrl)}" style="display:inline-block;background:#18181b;color:#ffffff;text-decoration:none;font-size:13.5px;font-weight:500;padding:11px 20px;border-radius:8px;letter-spacing:-0.01em;">
+              <a href="${escapeHtml(params.ctaUrl)}" style="display:inline-block;background:#171717;color:#ffffff;text-decoration:none;font-size:14px;font-weight:500;padding:12px 22px;border-radius:999px;letter-spacing:-0.01em;">
                 ${escapeHtml(params.ctaLabel)}
               </a>
             </td>
             ${
               params.secondaryLinkLabel && params.secondaryLinkUrl
-                ? `<td style="padding-left:16px;">
-                    <a href="${escapeHtml(params.secondaryLinkUrl)}" style="font-size:13px;font-weight:500;color:#52525b;text-decoration:none;">
+                ? `<td style="padding-left:18px;">
+                    <a href="${escapeHtml(params.secondaryLinkUrl)}" style="font-size:13.5px;font-weight:500;color:#57534e;text-decoration:none;">
                       ${escapeHtml(params.secondaryLinkLabel)} &rarr;
                     </a>
                   </td>`
@@ -111,75 +145,75 @@ function renderLayout(params: {
   <meta name="color-scheme" content="light" />
   <title>${escapeHtml(params.heading)}</title>
 </head>
-<body style="margin:0;padding:0;background:#f4f4f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif;color:#18181b;-webkit-font-smoothing:antialiased;">
+<body style="margin:0;padding:0;background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif;color:#1c1917;-webkit-font-smoothing:antialiased;">
   <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">
     ${escapeHtml(params.previewText)}
   </div>
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f4f5;padding:40px 16px;">
+  <!-- Top 2px semantic accent bar -->
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+    <tr>
+      <td style="height:3px;background:${tone.bar};font-size:0;line-height:0;">&nbsp;</td>
+    </tr>
+  </table>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;padding:40px 20px 48px;">
     <tr>
       <td align="center">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;">
-          <!-- Outer card -->
+          <!-- Minimal editorial header -->
           <tr>
-            <td style="background:#ffffff;border:1px solid #e4e4e7;border-radius:14px;overflow:hidden;">
-              <!-- Header bar -->
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-bottom:1px solid #f0f0f3;padding:18px 28px;">
+            <td style="padding-bottom:28px;border-bottom:1px solid #ecebe8;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
                 <tr>
-                  <td>
-                    <table role="presentation" cellpadding="0" cellspacing="0">
-                      <tr>
-                        <td style="width:20px;height:20px;background:#18181b;border-radius:5px;text-align:center;vertical-align:middle;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;font-weight:700;color:#ffffff;">
-                          E
-                        </td>
-                        <td style="padding-left:9px;font-size:14px;font-weight:600;color:#18181b;letter-spacing:-0.02em;">
-                          Entry
-                        </td>
-                      </tr>
-                    </table>
+                  <td style="font-size:15px;font-weight:600;color:#1c1917;letter-spacing:-0.03em;">
+                    entry<span style="color:#a8a29e;">.</span>
                   </td>
-                  <td align="right" style="font-size:12px;color:#71717a;font-weight:500;">
-                    ${escapeHtml(params.category)}
-                  </td>
-                </tr>
-              </table>
-
-              <!-- Main content -->
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="padding:28px;">
-                <tr>
-                  <td>
-                    <h1 style="margin:0;font-size:22px;line-height:1.3;font-weight:600;color:#18181b;letter-spacing:-0.02em;">
-                      ${escapeHtml(params.heading)}
-                    </h1>
-                    ${
-                      params.subheading
-                        ? `<p style="margin:8px 0 0;font-size:14.5px;line-height:1.55;color:#52525b;">
-                            ${escapeHtml(params.subheading)}
-                          </p>`
-                        : ""
-                    }
-                    <div style="margin-top:18px;font-size:14px;line-height:1.65;color:#3f3f46;">
-                      ${params.bodyHtml}
-                    </div>
-                    ${ctaBlock}
+                  <td align="right">
+                    <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:${tone.pillBg};font-size:12px;font-weight:500;color:${tone.pillText};">
+                      ${escapeHtml(params.category)}
+                    </span>
                   </td>
                 </tr>
               </table>
             </td>
           </tr>
 
-          <!-- Quiet footer -->
+          <!-- Main editorial body -->
           <tr>
-            <td style="padding:20px 8px 0;text-align:center;">
-              <p style="margin:0;font-size:12px;line-height:1.6;color:#71717a;">
-                ${escapeHtml(params.footerNote ?? "Entry Agents · Cloud autonomous workspace")}
-              </p>
-              <p style="margin:4px 0 0;font-size:12px;line-height:1.6;color:#a1a1aa;">
-                <a href="${APP_URL}/chats" style="color:#71717a;text-decoration:none;">Workspace</a>
-                &nbsp;&middot;&nbsp;
-                <a href="${APP_URL}/settings/billing" style="color:#71717a;text-decoration:none;">Billing</a>
-                &nbsp;&middot;&nbsp;
-                <a href="mailto:support@entry-agents.dev" style="color:#71717a;text-decoration:none;">Support</a>
-              </p>
+            <td style="padding:32px 0 0;">
+              <h1 style="margin:0;font-size:26px;line-height:1.25;font-weight:600;color:#1c1917;letter-spacing:-0.03em;">
+                ${escapeHtml(params.heading)}
+              </h1>
+              ${
+                params.subheading
+                  ? `<p style="margin:10px 0 0;font-size:15px;line-height:1.55;color:#57534e;">
+                      ${escapeHtml(params.subheading)}
+                    </p>`
+                  : ""
+              }
+              <div style="margin-top:22px;font-size:14.5px;line-height:1.68;color:#44403c;">
+                ${params.bodyHtml}
+              </div>
+              ${ctaBlock}
+            </td>
+          </tr>
+
+          <!-- Quiet hairline footer -->
+          <tr>
+            <td style="padding:40px 0 0;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #ecebe8;padding-top:20px;">
+                <tr>
+                  <td style="font-size:12px;line-height:1.6;color:#78716c;">
+                    ${escapeHtml(params.footerNote ?? "Entry Agents · Autonomous engineering workspace")}
+                  </td>
+                  <td align="right" style="font-size:12px;line-height:1.6;color:#78716c;white-space:nowrap;">
+                    <a href="${APP_URL}/chats" style="color:#57534e;text-decoration:none;">Workspace</a>
+                    &nbsp;&middot;&nbsp;
+                    <a href="${APP_URL}/settings/billing" style="color:#57534e;text-decoration:none;">Billing</a>
+                    &nbsp;&middot;&nbsp;
+                    <a href="mailto:support@entry-agents.dev" style="color:#57534e;text-decoration:none;">Support</a>
+                  </td>
+                </tr>
+              </table>
             </td>
           </tr>
         </table>
@@ -530,7 +564,62 @@ export function renderPullRequestOpenedEmail(params: {
       bodyHtml,
       ctaLabel: "View pull request",
       ctaUrl: params.prUrl,
+      tone: "success",
     }),
     text: `${greeting}\n\nYour Entry agent opened PR #${params.prNumber} on ${params.repoFullName}.\n\nTitle: ${params.prTitle}\nBranch: ${params.branchName}\nLink: ${params.prUrl}\n`,
+  };
+}
+
+export function renderChatFailedEmail(params: {
+  name?: string | null;
+  chatId: string;
+  chatTitle: string;
+  errorSummary: string;
+  stepsCompleted?: number;
+  durationLabel?: string;
+}): RenderedEmail {
+  const firstName = params.name?.trim().split(/\s+/)[0];
+  const greeting = firstName ? `Hi ${firstName},` : "Hello,";
+  const ctaUrl = `${APP_URL}/chats/${encodeURIComponent(params.chatId)}`;
+  const cleanError = params.errorSummary.trim().slice(0, 320);
+
+  const detailRows: DetailRow[] = [{ label: "Chat", value: params.chatTitle }];
+  if (typeof params.stepsCompleted === "number") {
+    detailRows.push({
+      label: "Steps completed",
+      value: `${params.stepsCompleted}`,
+      mono: true,
+    });
+  }
+  if (params.durationLabel) {
+    detailRows.push({
+      label: "Elapsed time",
+      value: params.durationLabel,
+      mono: true,
+    });
+  }
+
+  const bodyHtml = `
+    <p style="margin:0 0 12px;">${escapeHtml(greeting)}</p>
+    <p style="margin:0;">Your agent run stopped early due to an error. Your workspace state and progress up to this point were preserved — open the chat to inspect the error or retry.</p>
+    <div style="margin:20px 0 0;padding:14px 16px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace;font-size:12.5px;line-height:1.55;color:#991b1b;word-break:break-word;">
+      ${escapeHtml(cleanError)}
+    </div>
+    ${renderDetailTable(detailRows)}
+  `;
+
+  return {
+    subject: `Run failed: ${params.chatTitle}`,
+    html: renderLayout({
+      previewText: `Your run in "${params.chatTitle}" stopped with an error: ${cleanError.slice(0, 100)}`,
+      category: "Run failed",
+      heading: "Your agent run stopped early",
+      subheading: params.chatTitle,
+      bodyHtml,
+      ctaLabel: "Inspect chat & retry",
+      ctaUrl,
+      tone: "danger",
+    }),
+    text: `${greeting}\n\nYour agent run in "${params.chatTitle}" stopped early due to an error.\n\nError: ${cleanError}\n\nInspect chat & retry: ${ctaUrl}\n`,
   };
 }

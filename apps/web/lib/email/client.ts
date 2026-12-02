@@ -3,6 +3,7 @@ import { db } from "@/lib/db/client";
 import { emailLogs, users } from "@/lib/db/schema";
 import {
   renderBackgroundTaskCompletedEmail,
+  renderChatFailedEmail,
   renderCreditsDepletedEmail,
   renderCreditTopupReceiptEmail,
   renderLowCreditBalanceEmail,
@@ -396,6 +397,44 @@ export async function sendPullRequestOpenedEmail(params: {
     userId: params.userId,
     template: "pull-request-opened",
     idempotencyKey: `github:pr:${params.repoFullName}#${params.prNumber}`,
+    ...rendered,
+  });
+}
+
+export async function sendChatFailedEmail(params: {
+  userId: string;
+  workflowRunId: string;
+  chatId: string;
+  chatTitle: string;
+  errorSummary: string;
+  stepsCompleted?: number;
+  durationMs?: number;
+}): Promise<SendEmailResult> {
+  const contact = await lookupUserContact(params.userId);
+  if (!contact) return { status: "skipped", error: "user_not_found" };
+
+  let durationLabel: string | undefined;
+  if (typeof params.durationMs === "number" && params.durationMs > 0) {
+    const totalSec = Math.round(params.durationMs / 1000);
+    const hrs = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    durationLabel =
+      hrs > 0 ? `${hrs}h ${mins}m` : mins > 0 ? `${mins}m` : `${totalSec}s`;
+  }
+
+  const rendered = renderChatFailedEmail({
+    name: contact.name,
+    chatId: params.chatId,
+    chatTitle: params.chatTitle || "Entry Chat",
+    errorSummary: params.errorSummary,
+    stepsCompleted: params.stepsCompleted,
+    durationLabel,
+  });
+  return sendTransactionalEmail({
+    to: contact.email,
+    userId: params.userId,
+    template: "chat-failed",
+    idempotencyKey: `task-failed:${params.workflowRunId}`,
     ...rendered,
   });
 }
