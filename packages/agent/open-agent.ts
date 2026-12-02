@@ -67,6 +67,8 @@ import {
   skillTool,
   calculateTool,
   createDocumentTool,
+  archiveTool,
+  dataTransformTool,
   stopSubagentTool,
   taskTool,
   teamBoardTool,
@@ -293,6 +295,8 @@ const tools = {
   stop_subagent: stopSubagentTool,
   calculate: calculateTool,
   create_document: createDocumentTool,
+  archive_tool: archiveTool,
+  data_transform: dataTransformTool,
 } satisfies ToolSet;
 
 export const openAgent = new ToolLoopAgent({

@@ -89,3 +89,9 @@ export {
   createDocumentTool,
   type CreateDocumentInput,
 } from "./create-document";
+export {
+  archiveTool,
+  type ArchiveToolInput,
+  type ZipEntrySummary,
+} from "./archive";
+export { dataTransformTool, type DataTransformInput } from "./data-transform";

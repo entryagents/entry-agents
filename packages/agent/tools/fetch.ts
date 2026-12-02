@@ -637,10 +637,18 @@ EXAMPLES:
             await response.body?.cancel().catch(() => {});
             const contentLength = response.headers.get("content-length");
             const sizeNote = contentLength ? `, ${contentLength} bytes` : "";
+            const isArchive =
+              mimeType === "application/zip" ||
+              mimeType === "application/x-zip-compressed" ||
+              mimeType === "application/gzip" ||
+              mimeType === "application/x-gzip";
+            const hint = isArchive
+              ? `Use archive_tool (action: "inspect_url", url: "${serverUrl}") to list and extract text files from this archive directly without needing a sandbox.`
+              : "Use the bash tool to download and inspect binary files (e.g., curl -L -o file <url>).";
             return {
               success: false,
               status: response.status,
-              error: `Fetch returned binary content (${mimeType}${sizeNote}), which web_fetch cannot decode as text. Use the bash tool to download and inspect binary files or archives (e.g., curl -L -o file <url>).`,
+              error: `Fetch returned binary content (${mimeType}${sizeNote}), which web_fetch cannot decode as text. ${hint}`,
             };
           }
 
