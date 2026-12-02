@@ -27,6 +27,13 @@ describe("toUserPreferencesData", () => {
       guidedFrontendWorkflowEnabled: false,
       globalSkillRefs: [],
       enabledModelIds: [],
+      emailPreferences: {
+        taskCompleted: true,
+        taskFailed: true,
+        billingAlerts: true,
+        pullRequests: true,
+        securityAlerts: true,
+      },
     });
   });
 

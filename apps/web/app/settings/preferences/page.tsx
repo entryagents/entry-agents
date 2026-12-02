@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { EmailNotificationsCard } from "../email-notifications-card";
 import { PreferencesSection } from "../preferences-section";
 
 export const metadata: Metadata = {
@@ -17,6 +18,7 @@ export default function PreferencesPage() {
           Control workspace defaults, tool approvals, and notifications
         </p>
       </div>
+      <EmailNotificationsCard />
       <PreferencesSection />
     </div>
   );

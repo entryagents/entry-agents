@@ -1,6 +1,10 @@
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
-import { emailLogs, users } from "@/lib/db/schema";
+import { emailLogs, userPreferences, users } from "@/lib/db/schema";
+import {
+  normalizeEmailPreferences,
+  type EmailPreferenceKey,
+} from "./preferences";
 import {
   renderBackgroundTaskCompletedEmail,
   renderChatFailedEmail,
@@ -191,6 +195,22 @@ async function lookupUserContact(
   return { email: row.email, name: row.name ?? null };
 }
 
+async function isEmailCategoryEnabled(
+  userId: string,
+  key: EmailPreferenceKey,
+): Promise<boolean> {
+  try {
+    const [row] = await db
+      .select({ emailPreferences: userPreferences.emailPreferences })
+      .from(userPreferences)
+      .where(eq(userPreferences.userId, userId))
+      .limit(1);
+    return normalizeEmailPreferences(row?.emailPreferences)[key];
+  } catch {
+    return true;
+  }
+}
+
 export async function sendWelcomeEmail(params: {
   userId: string;
   email: string;
@@ -275,6 +295,9 @@ export async function sendBackgroundTaskCompletedEmail(params: {
   stepsCount: number;
   costUsd?: number;
 }): Promise<SendEmailResult> {
+  if (!(await isEmailCategoryEnabled(params.userId, "taskCompleted"))) {
+    return { status: "skipped", error: "user_opted_out" };
+  }
   if (await isUserRecentlyActive(params.userId)) {
     return { status: "skipped", error: "user_active_on_site" };
   }
@@ -313,6 +336,9 @@ export async function sendLowCreditBalanceEmail(params: {
   planName: string;
   cycleKey?: string;
 }): Promise<SendEmailResult> {
+  if (!(await isEmailCategoryEnabled(params.userId, "billingAlerts"))) {
+    return { status: "skipped", error: "user_opted_out" };
+  }
   const contact = await lookupUserContact(params.userId);
   if (!contact) return { status: "skipped", error: "user_not_found" };
 
@@ -336,6 +362,9 @@ export async function sendCreditsDepletedEmail(params: {
   planName: string;
   cycleKey?: string;
 }): Promise<SendEmailResult> {
+  if (!(await isEmailCategoryEnabled(params.userId, "billingAlerts"))) {
+    return { status: "skipped", error: "user_opted_out" };
+  }
   const contact = await lookupUserContact(params.userId);
   if (!contact) return { status: "skipped", error: "user_not_found" };
 
@@ -359,6 +388,9 @@ export async function sendNewLocationLoginEmail(params: {
   ipAddress: string;
   deviceLabel: string;
 }): Promise<SendEmailResult> {
+  if (!(await isEmailCategoryEnabled(params.userId, "securityAlerts"))) {
+    return { status: "skipped", error: "user_opted_out" };
+  }
   const contact = await lookupUserContact(params.userId);
   if (!contact) return { status: "skipped", error: "user_not_found" };
 
@@ -387,6 +419,9 @@ export async function sendPullRequestOpenedEmail(params: {
   prUrl: string;
   branchName: string;
 }): Promise<SendEmailResult> {
+  if (!(await isEmailCategoryEnabled(params.userId, "pullRequests"))) {
+    return { status: "skipped", error: "user_opted_out" };
+  }
   const contact = await lookupUserContact(params.userId);
   if (!contact) return { status: "skipped", error: "user_not_found" };
 
@@ -416,6 +451,9 @@ export async function sendChatFailedEmail(params: {
   stepsCompleted?: number;
   durationMs?: number;
 }): Promise<SendEmailResult> {
+  if (!(await isEmailCategoryEnabled(params.userId, "taskFailed"))) {
+    return { status: "skipped", error: "user_opted_out" };
+  }
   if (await isUserRecentlyActive(params.userId)) {
     return { status: "skipped", error: "user_active_on_site" };
   }
