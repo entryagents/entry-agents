@@ -85,7 +85,11 @@ export function decryptMcpHeaders(
   const authTag = Buffer.from(authTagB64, "base64");
   const ciphertext = Buffer.from(ciphertextB64, "base64");
 
-  const decipher = createDecipheriv(ALGORITHM, key, iv);
+  if (iv.length !== IV_LENGTH || authTag.length !== 16) {
+    throw new Error("Malformed encrypted MCP header value");
+  }
+
+  const decipher = createDecipheriv(ALGORITHM, key, iv, { authTagLength: 16 });
   decipher.setAuthTag(authTag);
   const plaintext = Buffer.concat([
     decipher.update(ciphertext),
