@@ -858,7 +858,7 @@ async function resolveChatModelRuntime(params: {
       planId: plan.id,
       isAdmin: false,
     });
-    if (!concurrency.allowed) {
+    if (!concurrency.allowed && concurrency.code !== "SANDBOX_LIMIT_REACHED") {
       return {
         blockedNotice: concurrency.reason,
       };

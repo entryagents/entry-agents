@@ -205,7 +205,7 @@ describe("BoxdSandbox capabilities", () => {
     const sandbox = new BoxdSandbox(client, "vm_1", "entry-test");
 
     const snap = await sandbox.snapshot();
-    expect(snap.snapshotId).toStartWith("snap-entry-test-");
+    expect(snap.snapshotId).toBe("snap-entry-test");
 
     const cp = await sandbox.createCheckpoint("Before Refactor!");
     expect(cp).toMatchObject({
