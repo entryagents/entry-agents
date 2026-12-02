@@ -11,6 +11,7 @@ process.env.WORKFLOW_ALLOW_UNSAFE_FLOW_BUNDLE =
   process.env.WORKFLOW_ALLOW_UNSAFE_FLOW_BUNDLE ?? "1";
 
 const nextConfig: NextConfig = {
+  poweredByHeader: false,
   images: {
     remotePatterns: [
       {
@@ -65,6 +66,11 @@ const nextConfig: NextConfig = {
         source: "/:path*",
         has: [{ type: "host", value: "www.entry-agents.dev" }],
         destination: "https://entry-agents.dev/:path*",
+        permanent: true,
+      },
+      {
+        source: "/models",
+        destination: "/model",
         permanent: true,
       },
     ];
