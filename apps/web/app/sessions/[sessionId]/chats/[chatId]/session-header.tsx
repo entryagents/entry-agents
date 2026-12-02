@@ -1,7 +1,7 @@
 "use client";
 
 import "./session-header.css";
-import { Folder, GitBranch, PanelLeft, PanelRight } from "lucide-react";
+import { Folder, GitBranch, PanelLeft, PanelRight, Share2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useSessionLayout } from "@/app/sessions/[sessionId]/session-layout-context";
@@ -121,6 +121,7 @@ export function SessionHeader() {
     changesCount,
     hasCommittedChanges,
     headerActionsRef,
+    setShareRequested,
   } = useGitPanel();
   const { session, renameSessionTitle } = useSessionLayout();
 
@@ -219,6 +220,20 @@ export function SessionHeader() {
           ref={headerActionsRef}
           className="topbar-actions-slot hidden md:inline-flex"
         />
+
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              className="topbar-icon-btn"
+              onClick={() => setShareRequested(true)}
+              aria-label="Share chat"
+            >
+              <Share2 size={15} strokeWidth={1.6} aria-hidden="true" />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">Share chat</TooltipContent>
+        </Tooltip>
 
         <span
           className="topbar-panel"
