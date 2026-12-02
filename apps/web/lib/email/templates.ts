@@ -120,13 +120,13 @@ function renderLayout(params: {
     ${escapeHtml(params.previewText)}
   </div>
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;">
-    <!-- Full-width Midnight Cloud Header -->
+    <!-- Full-width solid header -->
     <tr>
-      <td background="${APP_URL}/images/hero-cloud-dark.jpg" style="background-color:#0f172a;background-image:url('${APP_URL}/images/hero-cloud-dark.jpg');background-size:cover;background-position:center;padding:36px 24px;">
+      <td style="background-color:#0f172a;padding:30px 24px;">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:680px;margin:0 auto;">
           <tr>
             <td style="vertical-align:middle;">
-              <img src="${APP_URL}/logo-dark.png?v=3" alt="Entry" width="42" height="42" style="display:block;border-radius:10px;border:0;outline:none;" />
+              <img src="${APP_URL}/logo-dark.png?v=3" alt="Entry" width="40" height="40" style="display:block;border-radius:9px;border:0;outline:none;" />
             </td>
           </tr>
         </table>
@@ -135,11 +135,11 @@ function renderLayout(params: {
 
     <!-- Spacious full-width body -->
     <tr>
-      <td style="padding:44px 24px 48px;">
+      <td style="padding:40px 24px 44px;">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:680px;margin:0 auto;">
           <tr>
             <td>
-              <h1 style="margin:0;font-size:26px;line-height:1.25;font-weight:600;color:#0f172a;letter-spacing:-0.025em;">
+              <h1 style="margin:0;font-size:24px;line-height:1.25;font-weight:600;color:#0f172a;letter-spacing:-0.025em;">
                 ${escapeHtml(params.heading)}
               </h1>
               ${
@@ -149,7 +149,7 @@ function renderLayout(params: {
                     </p>`
                   : ""
               }
-              <div style="margin-top:20px;font-size:15px;line-height:1.65;color:#334155;">
+              <div style="margin-top:16px;font-size:14.5px;line-height:1.65;color:#334155;">
                 ${params.bodyHtml}
               </div>
               ${ctaBlock}
@@ -159,7 +159,7 @@ function renderLayout(params: {
       </td>
     </tr>
 
-    <!-- Minimal necessary footer -->
+    <!-- Minimal footer -->
     <tr>
       <td style="padding:20px 24px 36px;border-top:1px solid #f0efec;">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:680px;margin:0 auto;">
@@ -168,11 +168,7 @@ function renderLayout(params: {
               &copy; ${new Date().getFullYear()} Entry
             </td>
             <td align="right" style="font-size:12px;line-height:1.6;color:#78716c;white-space:nowrap;">
-              <a href="${APP_URL}/chats" style="color:#57534e;text-decoration:none;">Chats</a>
-              &nbsp;&middot;&nbsp;
-              <a href="${APP_URL}/settings/billing" style="color:#57534e;text-decoration:none;">Billing</a>
-              &nbsp;&middot;&nbsp;
-              <a href="mailto:support@entry-agents.dev" style="color:#57534e;text-decoration:none;">Support</a>
+              <a href="${APP_URL}/terms" style="color:#57534e;text-decoration:none;">Terms of Service</a>
             </td>
           </tr>
         </table>
@@ -395,11 +391,15 @@ export function renderLowCreditBalanceEmail(params: {
   planName: string;
 }): RenderedEmail {
   const firstName = params.name?.trim().split(/\s+/)[0];
-  const greeting = firstName ? `Hi ${firstName},` : "Hello,";
+  const greeting = firstName ? `Hi ${firstName},` : "Hi,";
   const ctaUrl = `${APP_URL}/settings/billing`;
+  const isTopPlan = params.planName.trim().toLowerCase() === "builder";
+  const actionLine = isTopPlan
+    ? "Top up credits to keep your runs going without interruption."
+    : "Top up credits or upgrade your plan to keep runs going.";
 
   const bodyHtml = `
-    <p style="margin:0;">${escapeHtml(greeting)} your credit balance is running low. Add credits or upgrade to keep runs uninterrupted.</p>
+    <p style="margin:0;">${escapeHtml(greeting)} ${escapeHtml(actionLine)}</p>
     ${renderDetailTable([
       { label: "Remaining", value: params.remainingUsd, mono: true },
       { label: "Plan", value: params.planName },
@@ -409,16 +409,15 @@ export function renderLowCreditBalanceEmail(params: {
   return {
     subject: `Low credits: ${params.remainingUsd} left`,
     html: renderLayout({
-      previewText: `${params.remainingUsd} remaining on your Entry ${params.planName} plan.`,
+      previewText: `${params.remainingUsd} remaining on your ${params.planName} plan.`,
       category: "Billing",
       heading: "Credit balance is low",
-      subheading: `${params.remainingUsd} remaining`,
       bodyHtml,
       ctaLabel: "Add credits",
       ctaUrl,
       tone: "warning",
     }),
-    text: `${greeting}\n\nYour Entry credit balance is low (${params.remainingUsd} left on ${params.planName}).\n\nAdd credits: ${ctaUrl}\n`,
+    text: `${greeting}\n\n${actionLine}\n\nRemaining: ${params.remainingUsd}\nPlan: ${params.planName}\n\nAdd credits: ${ctaUrl}\n`,
   };
 }
 
@@ -429,9 +428,13 @@ export function renderCreditsDepletedEmail(params: {
   const firstName = params.name?.trim().split(/\s+/)[0];
   const greeting = firstName ? `Hi ${firstName},` : "Hi,";
   const ctaUrl = `${APP_URL}/settings/billing`;
+  const isTopPlan = params.planName.trim().toLowerCase() === "builder";
+  const actionLine = isTopPlan
+    ? "Your balance reached $0.00. Add credits to resume runs."
+    : "Your balance reached $0.00. Add credits or upgrade to resume runs.";
 
   const bodyHtml = `
-    <p style="margin:0;">${escapeHtml(greeting)} your balance hit $0.00. New runs are paused until you top up or upgrade.</p>
+    <p style="margin:0;">${escapeHtml(greeting)} ${escapeHtml(actionLine)}</p>
     ${renderDetailTable([
       { label: "Balance", value: "$0.00", mono: true },
       { label: "Plan", value: params.planName },
@@ -444,13 +447,12 @@ export function renderCreditsDepletedEmail(params: {
       previewText: "Your Entry credit balance reached $0.00.",
       category: "Billing",
       heading: "Credits depleted",
-      subheading: "Add credits to resume runs",
       bodyHtml,
-      ctaLabel: "Open billing",
+      ctaLabel: "Add credits",
       ctaUrl,
       tone: "danger",
     }),
-    text: `${greeting}\n\nYour Entry balance reached $0.00 on ${params.planName}. Add credits to resume runs: ${ctaUrl}\n`,
+    text: `${greeting}\n\n${actionLine}\n\nAdd credits: ${ctaUrl}\n`,
   };
 }
 
@@ -463,10 +465,10 @@ export function renderNewLocationLoginEmail(params: {
 }): RenderedEmail {
   const firstName = params.name?.trim().split(/\s+/)[0];
   const greeting = firstName ? `Hi ${firstName},` : "Hi,";
-  const ctaUrl = `${APP_URL}/settings`;
+  const ctaUrl = `${APP_URL}/settings/accounts`;
 
   const bodyHtml = `
-    <p style="margin:0;">${escapeHtml(greeting)} a new sign-in occurred on your Entry account. If this wasn't you, revoke active sessions in settings.</p>
+    <p style="margin:0;">${escapeHtml(greeting)} a new sign-in occurred on your account. If this wasn't you, revoke active sessions immediately.</p>
     ${renderDetailTable([
       { label: "Location", value: params.location },
       { label: "IP", value: params.ipAddress, mono: true },
@@ -481,7 +483,6 @@ export function renderNewLocationLoginEmail(params: {
       previewText: `New sign-in from ${params.location} (${params.ipAddress}).`,
       category: "Security",
       heading: "New sign-in detected",
-      subheading: params.location,
       bodyHtml,
       ctaLabel: "Review sessions",
       ctaUrl,
@@ -517,7 +518,6 @@ export function renderPullRequestOpenedEmail(params: {
       previewText: `PR #${params.prNumber}: ${params.prTitle}`,
       category: "GitHub",
       heading: `PR #${params.prNumber} is ready`,
-      subheading: params.prTitle,
       bodyHtml,
       ctaLabel: "View on GitHub",
       ctaUrl: params.prUrl,
@@ -557,7 +557,7 @@ export function renderChatFailedEmail(params: {
   }
 
   const bodyHtml = `
-    <p style="margin:0;">${escapeHtml(greeting)} your run stopped early. Your workspace files are saved — open the chat to retry.</p>
+    <p style="margin:0;">${escapeHtml(greeting)} your run stopped early. Your workspace files are saved.</p>
     <div style="margin:18px 0 0;padding:12px 14px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace;font-size:12.5px;line-height:1.5;color:#991b1b;word-break:break-word;">
       ${escapeHtml(cleanError)}
     </div>
@@ -570,7 +570,6 @@ export function renderChatFailedEmail(params: {
       previewText: `Run failed in "${params.chatTitle}": ${cleanError.slice(0, 90)}`,
       category: "Run failed",
       heading: "Run stopped early",
-      subheading: params.chatTitle,
       bodyHtml,
       ctaLabel: "Open chat",
       ctaUrl,
