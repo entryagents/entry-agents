@@ -1615,3 +1615,33 @@ export async function notifyBackgroundTaskCompletedStep(params: {
     );
   }
 }
+
+export async function notifyChatFailedStep(params: {
+  userId: string;
+  workflowRunId: string;
+  chatId: string;
+  errorSummary: string;
+  stepsCompleted?: number;
+  durationMs?: number;
+}): Promise<void> {
+  "use step";
+
+  try {
+    const [{ getChatById }, { sendChatFailedEmail }] = await Promise.all([
+      import("@/lib/db/sessions"),
+      import("@/lib/email/client"),
+    ]);
+    const chat = await getChatById(params.chatId);
+    await sendChatFailedEmail({
+      userId: params.userId,
+      workflowRunId: params.workflowRunId,
+      chatId: params.chatId,
+      chatTitle: chat?.title || "Entry Chat",
+      errorSummary: params.errorSummary,
+      stepsCompleted: params.stepsCompleted,
+      durationMs: params.durationMs,
+    });
+  } catch (err) {
+    console.warn("[workflow] Best-effort chat failed email failed:", err);
+  }
+}
