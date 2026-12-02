@@ -50,7 +50,9 @@ function shellEscape(value: string): string {
  */
 function wrapWithGitAskPass(gitCommand: string, token: string): string {
   const b64Token = Buffer.from(token, "utf8").toString("base64");
-  const askPassVar = 'ASKPASS_SCRIPT="/tmp/.entry_git_askpass_$$.sh"';
+  const askPassVar =
+    'ASKPASS_SCRIPT="$(umask 077 && mktemp /tmp/.entry_git_askpass_XXXXXX.sh)"';
+  const registerTrap = "trap 'rm -f \"$ASKPASS_SCRIPT\"' EXIT INT TERM";
   const writeHelper = [
     "(umask 077 && cat > \"$ASKPASS_SCRIPT\" <<'EOF_ASKPASS'",
     "#!/bin/sh",
@@ -64,6 +66,7 @@ function wrapWithGitAskPass(gitCommand: string, token: string): string {
   ].join("\n");
   return [
     askPassVar,
+    registerTrap,
     writeHelper,
     `GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$ASKPASS_SCRIPT" ${gitCommand}`,
     "gitExit=$?",
@@ -368,12 +371,7 @@ export async function connectBoxd(
     proxyPorts,
     isLegacyContainerImage,
   );
-  await sandbox.setGitHubAuthToken(options?.githubToken);
-  try {
-    await bootstrapWorkspace(sandbox, state, options);
-  } finally {
-    await sandbox.setGitHubAuthToken(undefined);
-  }
+  await bootstrapWorkspace(sandbox, state, options);
   return sandbox;
 }
 
