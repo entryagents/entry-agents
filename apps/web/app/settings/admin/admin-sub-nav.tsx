@@ -10,6 +10,7 @@ import {
   Users,
   MessageSquare,
   Inbox,
+  Server,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -22,6 +23,12 @@ const ADMIN_TABS = [
     label: "Overview",
     href: "/settings/admin",
     icon: ShieldAlert,
+  },
+  {
+    id: "sandboxes",
+    label: "Sandboxes & costs",
+    href: "/settings/admin/sandboxes",
+    icon: Server,
   },
   {
     id: "workflows",

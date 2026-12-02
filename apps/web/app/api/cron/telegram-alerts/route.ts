@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getAdminModelAlerts } from "@/lib/db/admin-activity";
 import { getStuckArchivedSessions } from "@/lib/db/sessions";
 import { kickArchiveSandboxStopWorkflow } from "@/lib/sandbox/archive-sandbox-kick";
+import { reapExpiredBoxdSnapshots } from "@/lib/sandbox/snapshot-retention";
 import { checkAndNotifyTelegramAlerts } from "@/lib/telegram-alerts";
 
 export const dynamic = "force-dynamic";
@@ -66,6 +67,19 @@ export async function GET(req: Request) {
     );
   }
 
+  let expiredSnapshotsDeleted = 0;
+  try {
+    const reaped = await reapExpiredBoxdSnapshots();
+    expiredSnapshotsDeleted = reaped.deletedNames.length;
+    if (expiredSnapshotsDeleted > 0) {
+      console.log(
+        `[cron/telegram-alerts] Reaped ${expiredSnapshotsDeleted} expired Boxd snapshot(s): ${reaped.deletedNames.join(", ")}`,
+      );
+    }
+  } catch (err) {
+    console.error("[cron/telegram-alerts] snapshot reaper failed:", err);
+  }
+
   try {
     const alerts = await getAdminModelAlerts();
     await checkAndNotifyTelegramAlerts(alerts);
@@ -73,11 +87,12 @@ export async function GET(req: Request) {
       ok: true,
       alertCount: alerts.length,
       stuckSessionsRekicked,
+      expiredSnapshotsDeleted,
     });
   } catch (err) {
     console.error("[cron/telegram-alerts] failed:", err);
     return NextResponse.json(
-      { ok: false, stuckSessionsRekicked },
+      { ok: false, stuckSessionsRekicked, expiredSnapshotsDeleted },
       { status: 500 },
     );
   }

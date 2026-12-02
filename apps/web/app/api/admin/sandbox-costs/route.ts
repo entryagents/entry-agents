@@ -1,0 +1,345 @@
+import { NextResponse } from "next/server";
+import {
+  deleteBoxdMachine,
+  deleteBoxdSnapshot,
+  listAllBoxdMachines,
+  listAllBoxdSnapshots,
+} from "@entry-agents/sandbox";
+import { eq, isNotNull, ne, or } from "drizzle-orm";
+import { z } from "zod";
+import {
+  BUILDER_SNAPSHOT_RETENTION_DAYS,
+  getSandboxRuntimeHandle,
+} from "@/lib/billing/sandbox-limits";
+import { db } from "@/lib/db/client";
+import { projects, sessions, users } from "@/lib/db/schema";
+import { isUserAdmin } from "@/lib/db/users";
+import {
+  BOXD_RATES,
+  computeMachineHourlyCostUsd,
+  computeSnapshotCostUsd,
+  getMaxSavedSnapshotsForUser,
+  reapExpiredBoxdSnapshots,
+} from "@/lib/sandbox/snapshot-retention";
+import { getServerSession } from "@/lib/session/get-server-session";
+
+export const dynamic = "force-dynamic";
+
+async function requireAdmin(): Promise<{ userId: string } | null> {
+  const session = await getServerSession();
+  if (!session?.user?.id) return null;
+  const admin = await isUserAdmin(session.user.id).catch(() => false);
+  return admin ? { userId: session.user.id } : null;
+}
+
+export async function GET() {
+  const admin = await requireAdmin();
+  if (!admin) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  try {
+    const nowMs = Date.now();
+    const [liveMachines, liveSnapshots, dbSessions] = await Promise.all([
+      listAllBoxdMachines().catch(() => []),
+      listAllBoxdSnapshots().catch(() => []),
+      db
+        .select({
+          sessionId: sessions.id,
+          userId: sessions.userId,
+          projectId: sessions.projectId,
+          title: sessions.title,
+          sandboxState: sessions.sandboxState,
+          snapshotUrl: sessions.snapshotUrl,
+          snapshotCreatedAt: sessions.snapshotCreatedAt,
+          username: users.username,
+          userPlan: users.plan,
+          isAdmin: users.isAdmin,
+          projectName: projects.name,
+        })
+        .from(sessions)
+        .innerJoin(users, eq(sessions.userId, users.id))
+        .leftJoin(projects, eq(sessions.projectId, projects.id))
+        .where(andOrNonArchived()),
+    ]);
+
+    const machineToSession = new Map<string, (typeof dbSessions)[number]>();
+    const snapshotToSessions = new Map<
+      string,
+      Array<(typeof dbSessions)[number]>
+    >();
+
+    for (const row of dbSessions) {
+      const handle = getSandboxRuntimeHandle(row.sandboxState);
+      if (handle) {
+        machineToSession.set(handle, row);
+      }
+      if (row.snapshotUrl) {
+        const list = snapshotToSessions.get(row.snapshotUrl) ?? [];
+        list.push(row);
+        snapshotToSessions.set(row.snapshotUrl, list);
+      }
+    }
+
+    const machines = liveMachines.map((m) => {
+      const owner =
+        machineToSession.get(m.id) ?? machineToSession.get(m.name) ?? null;
+      const cost = computeMachineHourlyCostUsd({
+        status: m.status,
+        vcpu: m.vcpu,
+        memoryMb: m.memoryMb,
+        diskGb: m.diskGb,
+      });
+      return {
+        id: m.id,
+        name: m.name,
+        status: m.status,
+        vcpu: m.vcpu ?? BOXD_RATES.defaultVcpu,
+        memoryMb: m.memoryMb ?? BOXD_RATES.defaultMemoryMb,
+        diskGb: m.diskGb ?? BOXD_RATES.defaultDiskGb,
+        createdAt: m.createdAt ?? null,
+        ownerUsername: owner?.username ?? null,
+        ownerPlan: owner?.userPlan ?? null,
+        sessionId: owner?.sessionId ?? null,
+        projectName: owner?.projectName ?? null,
+        isOrphaned: owner === null,
+        computePerHr: cost.computePerHr,
+        diskPerHr: cost.diskPerHr,
+        totalPerHr: cost.totalPerHr,
+        projectedPerMonth: cost.totalPerHr * 24 * 30,
+      };
+    });
+
+    const snapshots = liveSnapshots.map((s) => {
+      const owners = snapshotToSessions.get(s.name) ?? [];
+      const primary = owners[0] ?? null;
+      const cost = computeSnapshotCostUsd(s.sizeBytes);
+      const createdMs = s.createdAt
+        ? Date.parse(s.createdAt)
+        : primary?.snapshotCreatedAt
+          ? primary.snapshotCreatedAt.getTime()
+          : nowMs;
+      const ageDays = Math.max(
+        0,
+        (nowMs - (Number.isFinite(createdMs) ? createdMs : nowMs)) /
+          (24 * 60 * 60 * 1000),
+      );
+      const daysRemaining = Math.max(
+        0,
+        BUILDER_SNAPSHOT_RETENTION_DAYS - ageDays,
+      );
+      return {
+        id: s.id,
+        name: s.name,
+        status: s.status,
+        createdAt:
+          s.createdAt ?? primary?.snapshotCreatedAt?.toISOString() ?? null,
+        sizeGib: cost.sizeGib,
+        isEstimatedSize: cost.isEstimated,
+        ageDays,
+        daysRemaining,
+        isExpired: ageDays > BUILDER_SNAPSHOT_RETENTION_DAYS,
+        isOrphaned: owners.length === 0,
+        ownerUsername: primary?.username ?? null,
+        ownerPlan: primary?.userPlan ?? null,
+        sessionCount: owners.length,
+        projectName: primary?.projectName ?? null,
+        costPerDay: cost.perDay,
+        costPer14Days: cost.per14Days,
+        costPerMonth: cost.perMonth,
+      };
+    });
+
+    // Per-user rollup
+    const userMap = new Map<
+      string,
+      {
+        username: string;
+        plan: string;
+        isAdmin: boolean;
+        maxSnapshots: number;
+        activeVms: number;
+        runningVms: number;
+        snapshotCount: number;
+        snapshotGib: number;
+        vmCostPerHr: number;
+        snapshotCostPerMonth: number;
+      }
+    >();
+
+    const ensureUser = (
+      username: string,
+      plan: string,
+      isAdminFlag: boolean,
+    ) => {
+      let entry = userMap.get(username);
+      if (!entry) {
+        entry = {
+          username,
+          plan,
+          isAdmin: isAdminFlag,
+          maxSnapshots: getMaxSavedSnapshotsForUser(isAdminFlag),
+          activeVms: 0,
+          runningVms: 0,
+          snapshotCount: 0,
+          snapshotGib: 0,
+          vmCostPerHr: 0,
+          snapshotCostPerMonth: 0,
+        };
+        userMap.set(username, entry);
+      }
+      return entry;
+    };
+
+    for (const m of machines) {
+      if (!m.ownerUsername) continue;
+      const ownerRow =
+        machineToSession.get(m.id) ?? machineToSession.get(m.name);
+      const u = ensureUser(
+        m.ownerUsername,
+        m.ownerPlan ?? "free",
+        Boolean(ownerRow?.isAdmin),
+      );
+      u.activeVms += 1;
+      if (m.status.toLowerCase() === "running") {
+        u.runningVms += 1;
+      }
+      u.vmCostPerHr += m.totalPerHr;
+    }
+
+    for (const s of snapshots) {
+      if (!s.ownerUsername) continue;
+      const ownerRow = snapshotToSessions.get(s.name)?.[0];
+      const u = ensureUser(
+        s.ownerUsername,
+        s.ownerPlan ?? "free",
+        Boolean(ownerRow?.isAdmin),
+      );
+      u.snapshotCount += 1;
+      u.snapshotGib += s.sizeGib;
+      u.snapshotCostPerMonth += s.costPerMonth;
+    }
+
+    const perUser = [...userMap.values()]
+      .map((u) => ({
+        ...u,
+        projectedMonthlyUsd: u.vmCostPerHr * 24 * 30 + u.snapshotCostPerMonth,
+      }))
+      .sort((a, b) => b.projectedMonthlyUsd - a.projectedMonthlyUsd);
+
+    const runningVmCount = machines.filter(
+      (m) => m.status.toLowerCase() === "running",
+    ).length;
+    const totalVmPerHr = machines.reduce((sum, m) => sum + m.totalPerHr, 0);
+    const totalSnapshotGib = snapshots.reduce((sum, s) => sum + s.sizeGib, 0);
+    const totalSnapshotPerDay = snapshots.reduce(
+      (sum, s) => sum + s.costPerDay,
+      0,
+    );
+    const totalSnapshotPerMonth = snapshots.reduce(
+      (sum, s) => sum + s.costPerMonth,
+      0,
+    );
+    const expiredSnapshotCount = snapshots.filter((s) => s.isExpired).length;
+    const orphanedMachineCount = machines.filter((m) => m.isOrphaned).length;
+    const orphanedSnapshotCount = snapshots.filter((s) => s.isOrphaned).length;
+
+    return NextResponse.json({
+      fetchedAt: new Date(nowMs).toISOString(),
+      rates: BOXD_RATES,
+      retentionDays: BUILDER_SNAPSHOT_RETENTION_DAYS,
+      summary: {
+        totalMachines: machines.length,
+        runningMachines: runningVmCount,
+        idleMachines: machines.length - runningVmCount,
+        orphanedMachines: orphanedMachineCount,
+        totalSnapshots: snapshots.length,
+        expiredSnapshots: expiredSnapshotCount,
+        orphanedSnapshots: orphanedSnapshotCount,
+        totalSnapshotGib,
+        vmBurnPerHrUsd: totalVmPerHr,
+        snapshotBurnPerDayUsd: totalSnapshotPerDay,
+        projectedMonthlyVmUsd: totalVmPerHr * 24 * 30,
+        projectedMonthlySnapshotUsd: totalSnapshotPerMonth,
+        projectedMonthlyTotalUsd:
+          totalVmPerHr * 24 * 30 + totalSnapshotPerMonth,
+      },
+      perUser,
+      machines,
+      snapshots,
+    });
+  } catch (error) {
+    console.error("[admin/sandbox-costs] Failed to load telemetry:", error);
+    return NextResponse.json(
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : "Failed to load sandbox costs",
+      },
+      { status: 500 },
+    );
+  }
+}
+
+function andOrNonArchived() {
+  return or(isNotNull(sessions.snapshotUrl), ne(sessions.status, "archived"));
+}
+
+const adminActionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("reap_expired") }),
+  z.object({
+    action: z.literal("delete_snapshot"),
+    name: z.string().min(1),
+  }),
+  z.object({
+    action: z.literal("delete_machine"),
+    machineId: z.string().min(1),
+  }),
+]);
+
+export async function POST(req: Request) {
+  const admin = await requireAdmin();
+  if (!admin) {
+    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  try {
+    const body: unknown = await req.json();
+    const parsed = adminActionSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Invalid action payload" },
+        { status: 400 },
+      );
+    }
+
+    if (parsed.data.action === "reap_expired") {
+      const result = await reapExpiredBoxdSnapshots();
+      return NextResponse.json({ success: true, ...result });
+    }
+
+    if (parsed.data.action === "delete_snapshot") {
+      await deleteBoxdSnapshot(parsed.data.name);
+      await db
+        .update(sessions)
+        .set({ snapshotUrl: null, snapshotCreatedAt: null })
+        .where(eq(sessions.snapshotUrl, parsed.data.name));
+      return NextResponse.json({ success: true, deleted: parsed.data.name });
+    }
+
+    await deleteBoxdMachine(parsed.data.machineId);
+    return NextResponse.json({
+      success: true,
+      deleted: parsed.data.machineId,
+    });
+  } catch (error) {
+    console.error("[admin/sandbox-costs] Action failed:", error);
+    return NextResponse.json(
+      {
+        error: error instanceof Error ? error.message : "Admin action failed",
+      },
+      { status: 500 },
+    );
+  }
+}

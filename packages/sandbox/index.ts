@@ -127,6 +127,28 @@ export async function deleteAllBoxdMachines(
   const m = await import("./boxd/connect.ts");
   return m.deleteAllBoxdMachines(...args);
 }
+export async function deleteBoxdMachine(
+  ...args: Parameters<(typeof import("./boxd/connect.ts"))["deleteBoxdMachine"]>
+) {
+  const m = await import("./boxd/connect.ts");
+  return m.deleteBoxdMachine(...args);
+}
+export async function listAllBoxdSnapshots(
+  ...args: Parameters<
+    (typeof import("./boxd/connect.ts"))["listAllBoxdSnapshots"]
+  >
+) {
+  const m = await import("./boxd/connect.ts");
+  return m.listAllBoxdSnapshots(...args);
+}
+export async function deleteBoxdSnapshot(
+  ...args: Parameters<
+    (typeof import("./boxd/connect.ts"))["deleteBoxdSnapshot"]
+  >
+) {
+  const m = await import("./boxd/connect.ts");
+  return m.deleteBoxdSnapshot(...args);
+}
 
 // durable background process registry & toolchain bootstrap
 export {
