@@ -23,6 +23,7 @@ import {
   FREE_USER_SANDBOX_INACTIVITY_TIMEOUT_MS,
   getSandboxPlanPolicy,
   getSandboxRuntimeHandle,
+  isSnapshotRestorable,
   resolveFreeTierSandboxReuse,
   resolveSandboxVcpusForPlan,
   selectIdleSandboxesToEvict,
@@ -295,6 +296,13 @@ export async function provisionSessionSandbox(params: {
     isHobbyProfile: isHobbyResourceProfile(),
   });
 
+  const restorableSnapshotId =
+    !sandboxPolicy.sharedVm &&
+    provider.id === "boxd" &&
+    isSnapshotRestorable(session.snapshotUrl, session.snapshotCreatedAt)
+      ? (session.snapshotUrl ?? undefined)
+      : undefined;
+
   const connectWithOptions = async (
     stateOverride: SandboxState | null | undefined,
     createIfMissing: boolean,
@@ -310,10 +318,11 @@ export async function provisionSessionSandbox(params: {
         autoHibernateSeconds: sandboxPolicy.autoHibernateSeconds,
         autoDestroySeconds: sandboxPolicy.autoDestroySeconds,
         ...(provider.id === "boxd" && {
-          workingDirectory: `/tmp/entry-workspace/sessions/${session.id}`,
+          workingDirectory: `/home/boxd/entry-workspace/sessions/${session.id}`,
         }),
         ports: DEFAULT_SANDBOX_PORTS,
         baseSnapshotId: DEFAULT_SANDBOX_BASE_SNAPSHOT_ID,
+        ...(restorableSnapshotId ? { fromSnapshot: restorableSnapshotId } : {}),
         persistent: false,
         resume: true,
         ...(getSandboxDriveConfig(session.id) && {
@@ -354,24 +363,42 @@ export async function provisionSessionSandbox(params: {
       });
 
       for (const candidate of evictions) {
+        let savedSnapshotId: string | null = null;
         try {
           const idleSandbox = await connectSandbox({
             state: candidate.state,
             options: { createIfMissing: false },
           });
+          if (typeof idleSandbox.snapshot === "function") {
+            try {
+              const snap = await idleSandbox.snapshot();
+              if (snap?.snapshotId) {
+                savedSnapshotId = snap.snapshotId;
+              }
+            } catch (snapError) {
+              console.warn(
+                `[sandbox] Best-effort snapshot failed before evicting ${candidate.handle}:`,
+                snapError instanceof Error ? snapError.message : snapError,
+              );
+            }
+          }
           await idleSandbox.stop().catch(() => {});
         } catch {
           // VM may already be stopped/expired; still clear stale session state.
         }
+        const snapshotCreatedAt = savedSnapshotId ? new Date() : null;
         await Promise.all(
           candidate.sessionIds.map((evictedSessionId) =>
             updateSession(evictedSessionId, {
               sandboxState: clearSandboxState(candidate.state),
+              ...(savedSnapshotId
+                ? { snapshotUrl: savedSnapshotId, snapshotCreatedAt }
+                : {}),
             }).catch(() => {}),
           ),
         );
         console.log(
-          `[sandbox] Reclaimed idle LRU sandbox ${candidate.handle} from sessions [${candidate.sessionIds.join(", ")}] to make room for ${session.id}`,
+          `[sandbox] Reclaimed idle LRU sandbox ${candidate.handle} (snapshot=${savedSnapshotId ?? "none"}) from sessions [${candidate.sessionIds.join(", ")}] to make room for ${session.id}`,
         );
       }
     } catch (reclaimError) {
