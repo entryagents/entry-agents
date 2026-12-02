@@ -466,6 +466,26 @@ export function useSessionChatRuntime({
     [chatId],
   );
 
+  const serializedAddToolOutput = useCallback<
+    UseChatHelpers<WebAgentUIMessage>["addToolOutput"]
+  >(
+    async (options) => {
+      // Answering ask_user_question must clear any prior stop-latch and
+      // guarantee the workflow resumes even if sendAutomaticallyWhen did not
+      // fire (for example when a trailing step-start exists or status was ready).
+      userStoppedRef.current = false;
+      clearChatStoppedByUser(chatId);
+      await chatRef.current.addToolOutput(options);
+      if (options.tool === "ask_user_question") {
+        await Promise.resolve();
+        if (chatRef.current.status === "ready") {
+          await serializedSendMessage();
+        }
+      }
+    },
+    [chatId, serializedSendMessage],
+  );
+
   const wrappedChat = useMemo<UseChatHelpers<WebAgentUIMessage>>(
     () => ({
       ...chat,
@@ -473,10 +493,12 @@ export function useSessionChatRuntime({
       regenerate: serializedRegenerate,
       resumeStream: serializedResumeStream,
       addToolApprovalResponse: serializedAddToolApprovalResponse,
+      addToolOutput: serializedAddToolOutput,
     }),
     [
       chat,
       serializedAddToolApprovalResponse,
+      serializedAddToolOutput,
       serializedRegenerate,
       serializedResumeStream,
       serializedSendMessage,
