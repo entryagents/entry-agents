@@ -50,9 +50,12 @@ export interface AdminSandboxAnalytics {
   recentErrors: SandboxErrorRow[];
 }
 
-export async function getAdminSandboxAnalytics(): Promise<AdminSandboxAnalytics> {
+export async function getAdminSandboxAnalytics(
+  window: import("./admin-telemetry").AdminTelemetryWindow = "30d",
+): Promise<AdminSandboxAnalytics> {
+  const { getAdminTelemetryWindowMs } = await import("./admin-telemetry");
   const now = new Date();
-  const cutoff30d = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  const cutoff30d = new Date(now.getTime() - getAdminTelemetryWindowMs(window));
   const cutoff14d = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
 
   const [totalsRow, dailyRows, lifecycleRows, repoRows, errorRows] =
