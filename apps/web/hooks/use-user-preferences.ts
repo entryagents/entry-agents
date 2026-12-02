@@ -3,6 +3,7 @@
 import useSWR from "swr";
 import { fetcher } from "@/lib/swr";
 import type { SandboxType } from "@/components/sandbox-selector-compact";
+import type { EmailPreferences } from "@/lib/email/preferences";
 import type { GlobalSkillRef } from "@/lib/skills/global-skill-refs";
 
 export type DiffMode = "unified" | "split";
@@ -21,6 +22,7 @@ export interface UserPreferences {
   guidedFrontendWorkflowEnabled: boolean;
   globalSkillRefs: GlobalSkillRef[];
   enabledModelIds: string[];
+  emailPreferences: EmailPreferences;
 }
 
 interface PreferencesResponse {

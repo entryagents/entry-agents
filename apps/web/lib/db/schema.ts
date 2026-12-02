@@ -1,5 +1,6 @@
 import type { PluginManifest } from "@entry-agents/agent";
 import type { SandboxState } from "@entry-agents/sandbox";
+import type { EmailPreferences } from "@/lib/email/preferences";
 import type { GlobalSkillRef } from "@/lib/skills/global-skill-refs";
 import {
   boolean,
@@ -601,6 +602,16 @@ export const userPreferences = pgTable("user_preferences", {
     .$type<string[]>()
     .notNull()
     .default([]),
+  emailPreferences: jsonb("email_preferences")
+    .$type<EmailPreferences>()
+    .notNull()
+    .default({
+      taskCompleted: true,
+      taskFailed: true,
+      billingAlerts: true,
+      pullRequests: true,
+      securityAlerts: true,
+    }),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });

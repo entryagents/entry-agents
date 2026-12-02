@@ -6,6 +6,11 @@ import {
   isUserSelectableSandboxType,
 } from "@entry-agents/sandbox/registry.js";
 import {
+  DEFAULT_EMAIL_PREFERENCES,
+  normalizeEmailPreferences,
+  type EmailPreferences,
+} from "@/lib/email/preferences";
+import {
   normalizeGlobalSkillRefs,
   type GlobalSkillRef,
 } from "@/lib/skills/global-skill-refs";
@@ -29,6 +34,7 @@ export interface UserPreferencesData {
   guidedFrontendWorkflowEnabled: boolean;
   globalSkillRefs: GlobalSkillRef[];
   enabledModelIds: string[];
+  emailPreferences?: EmailPreferences;
 }
 
 const DEFAULT_PREFERENCES: UserPreferencesData = {
@@ -46,6 +52,7 @@ const DEFAULT_PREFERENCES: UserPreferencesData = {
   guidedFrontendWorkflowEnabled: false,
   globalSkillRefs: [],
   enabledModelIds: [],
+  emailPreferences: { ...DEFAULT_EMAIL_PREFERENCES },
 };
 
 const VALID_DIFF_MODES: DiffMode[] = ["unified", "split"];
@@ -96,7 +103,7 @@ export function toUserPreferencesData(
     | "guidedFrontendWorkflowEnabled"
     | "globalSkillRefs"
     | "enabledModelIds"
-  > & { compactionThreshold?: number },
+  > & { compactionThreshold?: number; emailPreferences?: EmailPreferences },
 ): UserPreferencesData {
   return {
     defaultModelId: row?.defaultModelId ?? DEFAULT_PREFERENCES.defaultModelId,
@@ -119,6 +126,7 @@ export function toUserPreferencesData(
       DEFAULT_PREFERENCES.guidedFrontendWorkflowEnabled,
     globalSkillRefs: normalizeGlobalSkillRefs(row?.globalSkillRefs),
     enabledModelIds: normalizeEnabledModelIds(row?.enabledModelIds),
+    emailPreferences: normalizeEmailPreferences(row?.emailPreferences),
   };
 }
 
@@ -196,6 +204,8 @@ export async function updateUserPreferences(
         updates.globalSkillRefs ?? DEFAULT_PREFERENCES.globalSkillRefs,
       enabledModelIds:
         updates.enabledModelIds ?? DEFAULT_PREFERENCES.enabledModelIds,
+      emailPreferences:
+        updates.emailPreferences ?? DEFAULT_PREFERENCES.emailPreferences,
     })
     .returning();
 

@@ -1,0 +1,1 @@
+ALTER TABLE "user_preferences" ADD COLUMN "email_preferences" jsonb DEFAULT '{"taskCompleted":true,"taskFailed":true,"billingAlerts":true,"pullRequests":true,"securityAlerts":true}'::jsonb NOT NULL;

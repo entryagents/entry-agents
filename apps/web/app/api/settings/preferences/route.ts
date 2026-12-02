@@ -8,6 +8,10 @@ import { sanitizeUserPreferencesForSession } from "@/lib/model-access";
 import type { SandboxType } from "@/components/sandbox-selector-compact";
 import { isUserSelectableSandboxType } from "@entry-agents/sandbox/registry.js";
 import {
+  emailPreferencesSchema,
+  type EmailPreferences,
+} from "@/lib/email/preferences";
+import {
   globalSkillRefsSchema,
   type GlobalSkillRef,
 } from "@/lib/skills/global-skill-refs";
@@ -27,6 +31,7 @@ interface UpdatePreferencesRequest {
   guidedFrontendWorkflowEnabled?: boolean;
   globalSkillRefs?: GlobalSkillRef[];
   enabledModelIds?: string[];
+  emailPreferences?: EmailPreferences;
 }
 
 export async function GET(req: Request) {
@@ -229,6 +234,19 @@ export async function PATCH(req: Request) {
       );
     }
     updates.enabledModelIds = body.enabledModelIds;
+  }
+
+  if (body.emailPreferences !== undefined) {
+    const parsedEmailPrefs = emailPreferencesSchema.safeParse(
+      body.emailPreferences,
+    );
+    if (!parsedEmailPrefs.success) {
+      return Response.json(
+        { error: "Invalid emailPreferences value" },
+        { status: 400 },
+      );
+    }
+    updates.emailPreferences = parsedEmailPrefs.data;
   }
 
   try {
