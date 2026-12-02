@@ -60,13 +60,13 @@ export async function getAdminSandboxAnalytics(): Promise<AdminSandboxAnalytics>
       db
         .select({
           totalSessions: sql<number>`count(*)::int`,
-          sessions30d: sql<number>`count(*) filter (where ${sessions.createdAt} >= ${cutoff30d})::int`,
+          sessions30d: sql<number>`count(*) filter (where ${sessions.createdAt} >= ${cutoff30d.toISOString()}::timestamptz)::int`,
           totalLinesAdded: sql<number>`coalesce(sum(${sessions.linesAdded}), 0)::bigint`,
           totalLinesRemoved: sql<number>`coalesce(sum(${sessions.linesRemoved}), 0)::bigint`,
           totalPrsOpened: sql<number>`count(*) filter (where ${sessions.prNumber} IS NOT NULL)::int`,
           totalPrsMerged: sql<number>`count(*) filter (where ${sessions.prStatus} = 'merged')::int`,
           distinctRepos: sql<number>`count(distinct (${sessions.repoOwner} || '/' || ${sessions.repoName})) filter (where ${sessions.repoOwner} IS NOT NULL AND ${sessions.repoName} IS NOT NULL)::int`,
-          lifecycleFailures30d: sql<number>`count(*) filter (where ${sessions.createdAt} >= ${cutoff30d} AND (${sessions.lifecycleState} = 'failed' OR ${sessions.lifecycleError} IS NOT NULL))::int`,
+          lifecycleFailures30d: sql<number>`count(*) filter (where ${sessions.createdAt} >= ${cutoff30d.toISOString()}::timestamptz AND (${sessions.lifecycleState} = 'failed' OR ${sessions.lifecycleError} IS NOT NULL))::int`,
         })
         .from(sessions)
         .catch(() => [

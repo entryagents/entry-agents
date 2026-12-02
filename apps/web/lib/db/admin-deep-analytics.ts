@@ -333,7 +333,7 @@ export async function getAdminDeepAnalytics(): Promise<AdminDeepAnalytics> {
           SELECT parts
           FROM chat_messages
           WHERE role = 'assistant'
-            AND created_at >= ${cutoff30d}
+            AND created_at >= ${cutoff30d.toISOString()}::timestamptz
             AND jsonb_typeof(parts) = 'array'
           ORDER BY created_at DESC
           LIMIT 1500
@@ -401,7 +401,7 @@ export async function getAdminDeepAnalytics(): Promise<AdminDeepAnalytics> {
         .select({ count: sql<number>`count(*)::int` })
         .from(users)
         .where(
-          sql`coalesce(${users.lastSeenAt}, ${users.lastLoginAt}) >= ${cutoff7d}`,
+          sql`coalesce(${users.lastSeenAt}, ${users.lastLoginAt}) >= ${cutoff7d.toISOString()}::timestamptz`,
         )
         .then((r) => r[0]?.count ?? 0),
       db

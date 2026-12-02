@@ -43,6 +43,7 @@ export const ADMIN_TELEMETRY_WINDOWS = [
   "1h",
   "24h",
   "7d",
+  "14d",
   "30d",
   "2m",
   "3m",
@@ -68,6 +69,7 @@ export const ADMIN_TELEMETRY_WINDOW_LABELS: Record<
   "1h": "1 hour",
   "24h": "24 hours",
   "7d": "7 days",
+  "14d": "14 days",
   "30d": "30 days",
   "2m": "2 months",
   "3m": "3 months",
@@ -90,6 +92,7 @@ const WINDOW_MS: Record<Exclude<AdminTelemetryWindow, "all">, number> = {
   "1h": 60 * 60 * 1000,
   "24h": DAY_MS,
   "7d": 7 * DAY_MS,
+  "14d": 14 * DAY_MS,
   "30d": 30 * DAY_MS,
   "2m": 60 * DAY_MS,
   "3m": 90 * DAY_MS,
@@ -105,10 +108,18 @@ const WINDOW_MS: Record<Exclude<AdminTelemetryWindow, "all">, number> = {
   "2y": 730 * DAY_MS,
 };
 
+export function getAdminTelemetryWindowMs(
+  window: AdminTelemetryWindow,
+): number {
+  if (window === "all") return 3650 * DAY_MS;
+  return WINDOW_MS[window];
+}
+
 const WINDOW_BUCKETS: Record<AdminTelemetryWindow, number> = {
   "1h": 12,
   "24h": 24,
   "7d": 14,
+  "14d": 14,
   "30d": 15,
   "2m": 15,
   "3m": 15,
