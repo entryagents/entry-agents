@@ -168,7 +168,7 @@ function renderLayout(params: {
                     <table role="presentation" cellpadding="0" cellspacing="0">
                       <tr>
                         <td style="vertical-align:middle;">
-                          <img src="${APP_URL}/entry-logo.png" alt="Entry" width="24" height="24" style="display:block;border-radius:6px;border:0;outline:none;" />
+                          <img src="${APP_URL}/logo-light.png?v=3" alt="Entry" width="26" height="26" style="display:block;border-radius:6px;border:0;outline:none;" />
                         </td>
                         <td style="padding-left:10px;vertical-align:middle;font-size:15px;font-weight:600;color:#1c1917;letter-spacing:-0.02em;">
                           Entry
