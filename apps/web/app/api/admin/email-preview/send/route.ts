@@ -85,7 +85,7 @@ export async function POST(req: Request) {
       case "low-credit-balance":
         return renderLowCreditBalanceEmail({
           name,
-          remainingUsd: "$1.84",
+          usedPercent: 70,
           planName: "Builder",
         });
       case "credits-depleted":

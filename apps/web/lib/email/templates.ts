@@ -22,90 +22,53 @@ type EmailTone = "neutral" | "success" | "warning" | "danger";
 function renderDetailTable(rows: DetailRow[]): string {
   const renderedRows = rows
     .map((row, idx) => {
-      const borderTop = idx === 0 ? "" : "border-top:1px solid #ecebe8;";
+      const borderTop = idx === 0 ? "" : "border-top:1px solid #f1f5f9;";
       const valueFont = row.mono
         ? "font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace;font-size:13px;"
         : "font-size:13.5px;";
       return `<tr>
-        <td style="padding:12px 0;${borderTop}font-size:13px;color:#78716c;width:40%;">
+        <td style="padding:10px 0;${borderTop}font-size:13px;color:#64748b;width:36%;">
           ${escapeHtml(row.label)}
         </td>
-        <td align="right" style="padding:12px 0;${borderTop}${valueFont}font-weight:500;color:#1c1917;font-variant-numeric:tabular-nums;">
+        <td align="right" style="padding:10px 0;${borderTop}${valueFont}font-weight:500;color:#0f172a;font-variant-numeric:tabular-nums;">
           ${escapeHtml(row.value)}
         </td>
       </tr>`;
     })
     .join("");
 
-  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:24px 0 0;border-top:1px solid #e7e5e4;border-bottom:1px solid #e7e5e4;border-collapse:collapse;">
+  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:20px 0 0;border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;border-collapse:collapse;">
     ${renderedRows}
-  </table>`;
-}
-
-function renderStepList(
-  items: Array<{ title: string; detail: string }>,
-): string {
-  const rows = items
-    .map((item, idx) => {
-      const paddingTop = idx === 0 ? "0" : "14px";
-      return `<tr>
-        <td valign="top" style="padding-top:${paddingTop};padding-right:14px;width:24px;">
-          <div style="width:22px;height:22px;line-height:22px;text-align:center;border-radius:999px;background:#f5f5f4;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;font-weight:600;color:#44403c;">
-            ${idx + 1}
-          </div>
-        </td>
-        <td valign="top" style="padding-top:${paddingTop};">
-          <div style="font-size:14px;font-weight:600;color:#1c1917;line-height:1.4;">
-            ${escapeHtml(item.title)}
-          </div>
-          <div style="margin-top:3px;font-size:13.5px;color:#57534e;line-height:1.55;">
-            ${escapeHtml(item.detail)}
-          </div>
-        </td>
-      </tr>`;
-    })
-    .join("");
-
-  return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:24px 0 0;">
-    ${rows}
   </table>`;
 }
 
 function renderLayout(params: {
   previewText: string;
-  category: string;
   heading: string;
   subheading?: string;
   bodyHtml: string;
   ctaLabel?: string;
   ctaUrl?: string;
-  secondaryLinkLabel?: string;
-  secondaryLinkUrl?: string;
-  footerNote?: string;
   tone?: EmailTone;
+  showPreferencesLink?: boolean;
 }): string {
-  const ctaBg = params.tone === "danger" ? "#b91c1c" : "#111111";
+  const ctaBg = params.tone === "danger" ? "#b91c1c" : "#0f172a";
   const ctaBlock =
     params.ctaLabel && params.ctaUrl
-      ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:28px;">
+      ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:24px;">
           <tr>
             <td>
-              <a href="${escapeHtml(params.ctaUrl)}" style="display:inline-block;background:${ctaBg};color:#ffffff;text-decoration:none;font-size:14px;font-weight:500;padding:12px 26px;border-radius:999px;letter-spacing:-0.01em;">
+              <a href="${escapeHtml(params.ctaUrl)}" style="display:inline-block;background:${ctaBg};color:#ffffff;text-decoration:none;font-size:14px;font-weight:500;padding:11px 22px;border-radius:999px;letter-spacing:-0.01em;">
                 ${escapeHtml(params.ctaLabel)}
               </a>
             </td>
-            ${
-              params.secondaryLinkLabel && params.secondaryLinkUrl
-                ? `<td style="padding-left:18px;">
-                    <a href="${escapeHtml(params.secondaryLinkUrl)}" style="font-size:13.5px;font-weight:500;color:#57534e;text-decoration:none;">
-                      ${escapeHtml(params.secondaryLinkLabel)} &rarr;
-                    </a>
-                  </td>`
-                : ""
-            }
           </tr>
         </table>`
       : "";
+
+  const footerLinks = params.showPreferencesLink
+    ? `<a href="${APP_URL}/settings/preferences#notifications" style="color:#64748b;text-decoration:none;">Notifications</a> &middot; <a href="${APP_URL}/terms" style="color:#64748b;text-decoration:none;">Terms of Service</a>`
+    : `<a href="${APP_URL}/terms" style="color:#64748b;text-decoration:none;">Terms of Service</a>`;
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -115,60 +78,56 @@ function renderLayout(params: {
   <meta name="color-scheme" content="light" />
   <title>${escapeHtml(params.heading)}</title>
 </head>
-<body style="margin:0;padding:0;background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif;color:#1c1917;-webkit-font-smoothing:antialiased;">
+<body style="margin:0;padding:0;background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif;color:#0f172a;-webkit-font-smoothing:antialiased;">
   <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">
     ${escapeHtml(params.previewText)}
   </div>
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;">
-    <!-- Full-width solid header -->
     <tr>
-      <td style="background-color:#0f172a;padding:30px 24px;">
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:680px;margin:0 auto;">
+      <td align="center" style="padding:36px 24px 40px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;text-align:left;">
+          <!-- Logo -->
           <tr>
-            <td style="vertical-align:middle;">
-              <img src="${APP_URL}/logo-dark.png?v=3" alt="Entry" width="40" height="40" style="display:block;border-radius:9px;border:0;outline:none;" />
+            <td style="padding-bottom:28px;">
+              <a href="${APP_URL}" style="display:inline-block;text-decoration:none;">
+                <img src="${APP_URL}/logo-light.png?v=3" alt="Entry" width="38" height="38" style="display:block;border-radius:8px;border:0;outline:none;" />
+              </a>
             </td>
           </tr>
-        </table>
-      </td>
-    </tr>
 
-    <!-- Spacious full-width body -->
-    <tr>
-      <td style="padding:40px 24px 44px;">
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:680px;margin:0 auto;">
+          <!-- Content -->
           <tr>
             <td>
-              <h1 style="margin:0;font-size:24px;line-height:1.25;font-weight:600;color:#0f172a;letter-spacing:-0.025em;">
+              <h1 style="margin:0;font-size:22px;line-height:1.3;font-weight:600;color:#0f172a;letter-spacing:-0.02em;">
                 ${escapeHtml(params.heading)}
               </h1>
               ${
                 params.subheading
-                  ? `<p style="margin:8px 0 0;font-size:15px;line-height:1.5;color:#64748b;">
+                  ? `<p style="margin:6px 0 0;font-size:14.5px;line-height:1.5;color:#64748b;">
                       ${escapeHtml(params.subheading)}
                     </p>`
                   : ""
               }
-              <div style="margin-top:16px;font-size:14.5px;line-height:1.65;color:#334155;">
+              <div style="margin-top:14px;font-size:14.5px;line-height:1.6;color:#334155;">
                 ${params.bodyHtml}
               </div>
               ${ctaBlock}
             </td>
           </tr>
-        </table>
-      </td>
-    </tr>
 
-    <!-- Minimal footer -->
-    <tr>
-      <td style="padding:20px 24px 36px;border-top:1px solid #f0efec;">
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:680px;margin:0 auto;">
+          <!-- Footer -->
           <tr>
-            <td style="font-size:12px;line-height:1.6;color:#78716c;">
-              &copy; ${new Date().getFullYear()} Entry
-            </td>
-            <td align="right" style="font-size:12px;line-height:1.6;color:#78716c;white-space:nowrap;">
-              <a href="${APP_URL}/terms" style="color:#57534e;text-decoration:none;">Terms of Service</a>
+            <td style="padding-top:36px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #e2e8f0;padding-top:16px;">
+                <tr>
+                  <td style="padding-top:16px;font-size:12px;line-height:1.5;color:#94a3b8;">
+                    &copy; ${new Date().getFullYear()} Entry
+                  </td>
+                  <td align="right" style="padding-top:16px;font-size:12px;line-height:1.5;color:#94a3b8;white-space:nowrap;">
+                    ${footerLinks}
+                  </td>
+                </tr>
+              </table>
             </td>
           </tr>
         </table>
@@ -189,51 +148,24 @@ export function renderWelcomeEmail(params: {
   name?: string | null;
 }): RenderedEmail {
   const firstName = params.name?.trim().split(/\s+/)[0];
-  const greeting = firstName ? `Hi ${firstName},` : "Welcome,";
+  const greeting = firstName ? `Hi ${firstName},` : "Hi,";
   const ctaUrl = `${APP_URL}/chats`;
 
   const bodyHtml = `
-    <p style="margin:0 0 12px;">${escapeHtml(greeting)}</p>
-    <p style="margin:0;">Your Entry workspace is ready. We added <strong>$1.00 in starter credit</strong> so you can run real tasks immediately—whether you are writing code in an isolated Linux sandbox or working across your connected apps.</p>
-    ${renderStepList([
-      {
-        title: "Start a chat from any device",
-        detail:
-          "Describe a task or attach a GitHub repo. Entry plans, edits, runs tests, and verifies its own work.",
-      },
-      {
-        title: "Close the tab and stay offline",
-        detail:
-          "Long tasks run on durable server workflows in the cloud, so they keep making progress even when your phone is locked.",
-      },
-      {
-        title: "Connect your daily tools",
-        detail:
-          "Link GitHub, Gmail, Google Tasks, Slack, or Notion when you need Entry to act outside the repo.",
-      },
-    ])}
-    ${renderDetailTable([
-      { label: "Starter credit", value: "$1.00", mono: true },
-      { label: "Workspace URL", value: "entry-agents.dev/chats", mono: true },
-    ])}
+    <p style="margin:0;">${escapeHtml(greeting)} your Entry workspace is ready with $1.00 in starter credit.</p>
   `;
 
   return {
     subject: "Welcome to Entry",
     html: renderLayout({
       previewText:
-        "Your workspace is ready with $1.00 in starter credit. Start a task from any device.",
-      category: "Account",
-      heading: "Your workspace is ready",
-      subheading:
-        "Code, research, and run your tools in the cloud—even offline.",
+        "Your Entry workspace is ready with $1.00 in starter credit.",
+      heading: "Welcome to Entry",
       bodyHtml,
-      ctaLabel: "Open workspace",
+      ctaLabel: "Open Entry",
       ctaUrl,
-      secondaryLinkLabel: "Connect apps",
-      secondaryLinkUrl: `${APP_URL}/settings/connections`,
     }),
-    text: `${greeting}\n\nYour Entry workspace is ready with $1.00 in starter credit.\n\n1. Start a chat from any device or attach a GitHub repo.\n2. Close the tab — long tasks keep running in the cloud while you're offline.\n3. Connect GitHub, Gmail, Tasks, Slack, or Notion from Settings.\n\nOpen workspace: ${ctaUrl}\n`,
+    text: `${greeting}\n\nYour Entry workspace is ready with $1.00 in starter credit.\n\nOpen Entry: ${ctaUrl}\n`,
   };
 }
 
@@ -243,33 +175,23 @@ export function renderSubscriptionConfirmedEmail(params: {
   creditGrantUsd: string;
 }): RenderedEmail {
   const firstName = params.name?.trim().split(/\s+/)[0];
-  const greeting = firstName ? `Hi ${firstName},` : "Hello,";
+  const greeting = firstName ? `Hi ${firstName},` : "Hi,";
   const ctaUrl = `${APP_URL}/chats`;
 
   const bodyHtml = `
-    <p style="margin:0 0 12px;">${escapeHtml(greeting)}</p>
-    <p style="margin:0;">Your <strong>Entry ${escapeHtml(params.planName)}</strong> plan is now active. Your monthly usage credits have been added to your balance and are ready across all models.</p>
-    ${renderDetailTable([
-      { label: "Plan", value: `Entry ${params.planName}` },
-      { label: "Usage credit added", value: params.creditGrantUsd, mono: true },
-      { label: "Status", value: "Active" },
-    ])}
+    <p style="margin:0;">${escapeHtml(greeting)} your <strong>Entry ${escapeHtml(params.planName)}</strong> plan is active with <strong>${escapeHtml(params.creditGrantUsd)}</strong> in monthly credits.</p>
   `;
 
   return {
-    subject: `Your Entry ${params.planName} plan is active`,
+    subject: `Entry ${params.planName} is active`,
     html: renderLayout({
-      previewText: `Entry ${params.planName} is active with ${params.creditGrantUsd} in usage credits.`,
-      category: "Billing",
+      previewText: `Your Entry ${params.planName} plan is active with ${params.creditGrantUsd} in monthly credits.`,
       heading: `Entry ${params.planName} is active`,
-      subheading: "Your credits are available immediately across all models.",
       bodyHtml,
-      ctaLabel: "Open workspace",
+      ctaLabel: "Open Entry",
       ctaUrl,
-      secondaryLinkLabel: "Manage billing",
-      secondaryLinkUrl: `${APP_URL}/settings/billing`,
     }),
-    text: `${greeting}\n\nYour Entry ${params.planName} plan is now active and ${params.creditGrantUsd} in usage credits has been added to your balance.\n\nOpen workspace: ${ctaUrl}\nManage billing: ${APP_URL}/settings/billing\n`,
+    text: `${greeting}\n\nYour Entry ${params.planName} plan is active with ${params.creditGrantUsd} in monthly credits.\n\nOpen Entry: ${ctaUrl}\n`,
   };
 }
 
@@ -277,33 +199,24 @@ export function renderSubscriptionCancelledEmail(params: {
   name?: string | null;
 }): RenderedEmail {
   const firstName = params.name?.trim().split(/\s+/)[0];
-  const greeting = firstName ? `Hi ${firstName},` : "Hello,";
+  const greeting = firstName ? `Hi ${firstName},` : "Hi,";
   const ctaUrl = `${APP_URL}/pricing`;
 
   const bodyHtml = `
-    <p style="margin:0 0 12px;">${escapeHtml(greeting)}</p>
-    <p style="margin:0;">Your paid Entry subscription has ended and your account has been moved back to the Free plan. All of your existing chats, history, and connected settings remain intact.</p>
-    ${renderDetailTable([
-      { label: "Current plan", value: "Free" },
-      { label: "Chat history", value: "Preserved" },
-    ])}
+    <p style="margin:0;">${escapeHtml(greeting)} your paid subscription has ended and your account is now on the Free plan. Your chats remain saved.</p>
   `;
 
   return {
     subject: "Your Entry subscription has ended",
     html: renderLayout({
       previewText:
-        "Your account has moved to the Free plan. Your chat history remains intact.",
-      category: "Billing",
+        "Your account is now on the Free plan. Your chats remain saved.",
       heading: "Subscription ended",
-      subheading: "Your account is now on the Free plan.",
       bodyHtml,
       ctaLabel: "View plans",
       ctaUrl,
-      secondaryLinkLabel: "Open workspace",
-      secondaryLinkUrl: `${APP_URL}/chats`,
     }),
-    text: `${greeting}\n\nYour paid Entry subscription has ended and your account has moved back to the Free plan. Your chats and history remain preserved.\n\nView plans: ${ctaUrl}\n`,
+    text: `${greeting}\n\nYour paid subscription has ended and your account is now on the Free plan. Your chats remain saved.\n\nView plans: ${ctaUrl}\n`,
   };
 }
 
@@ -312,32 +225,23 @@ export function renderCreditTopupReceiptEmail(params: {
   amountUsd: string;
 }): RenderedEmail {
   const firstName = params.name?.trim().split(/\s+/)[0];
-  const greeting = firstName ? `Hi ${firstName},` : "Hello,";
+  const greeting = firstName ? `Hi ${firstName},` : "Hi,";
   const ctaUrl = `${APP_URL}/settings/billing`;
 
   const bodyHtml = `
-    <p style="margin:0 0 12px;">${escapeHtml(greeting)}</p>
-    <p style="margin:0;">We received your payment and credited your Entry wallet. Your balance is available immediately for all models and background runs.</p>
-    ${renderDetailTable([
-      { label: "Credit added", value: params.amountUsd, mono: true },
-      { label: "Availability", value: "Immediate" },
-    ])}
+    <p style="margin:0;">${escapeHtml(greeting)} we received your payment and added <strong>${escapeHtml(params.amountUsd)}</strong> to your Entry balance.</p>
   `;
 
   return {
-    subject: `Receipt: ${params.amountUsd} Entry credit top-up`,
+    subject: `Receipt: ${params.amountUsd} added to Entry`,
     html: renderLayout({
-      previewText: `${params.amountUsd} in usage credits added to your Entry wallet.`,
-      category: "Receipt",
-      heading: "Credit top-up confirmed",
-      subheading: `${params.amountUsd} has been added to your Entry balance.`,
+      previewText: `${params.amountUsd} added to your Entry balance.`,
+      heading: `${params.amountUsd} credit added`,
       bodyHtml,
       ctaLabel: "View billing",
       ctaUrl,
-      secondaryLinkLabel: "Open workspace",
-      secondaryLinkUrl: `${APP_URL}/chats`,
     }),
-    text: `${greeting}\n\nWe received your payment and added ${params.amountUsd} in usage credits to your Entry wallet.\n\nView billing: ${ctaUrl}\n`,
+    text: `${greeting}\n\nWe received your payment and added ${params.amountUsd} to your Entry balance.\n\nView billing: ${ctaUrl}\n`,
   };
 }
 
@@ -350,109 +254,102 @@ export function renderBackgroundTaskCompletedEmail(params: {
   costUsd?: string;
 }): RenderedEmail {
   const firstName = params.name?.trim().split(/\s+/)[0];
-  const greeting = firstName ? `Hi ${firstName},` : "Hello,";
+  const greeting = firstName ? `Hi ${firstName},` : "Hi,";
   const ctaUrl = `${APP_URL}/chats/${encodeURIComponent(params.chatId)}`;
 
   const detailRows: DetailRow[] = [
-    { label: "Chat", value: params.chatTitle },
-    { label: "Elapsed time", value: params.durationLabel, mono: true },
-    { label: "Autonomous steps", value: `${params.stepsCount}`, mono: true },
+    { label: "Duration", value: params.durationLabel, mono: true },
+    { label: "Steps", value: `${params.stepsCount}`, mono: true },
   ];
   if (params.costUsd) {
-    detailRows.push({ label: "Total cost", value: params.costUsd, mono: true });
+    detailRows.push({ label: "Cost", value: params.costUsd, mono: true });
   }
 
   const bodyHtml = `
-    <p style="margin:0 0 12px;">${escapeHtml(greeting)}</p>
-    <p style="margin:0;">Your background run completed while you were away. Open the chat to review the final summary, inspect changed files, or send a follow-up.</p>
+    <p style="margin:0;">${escapeHtml(greeting)} your task finished while you were away.</p>
     ${renderDetailTable(detailRows)}
   `;
 
-  const costText = params.costUsd ? `\nTotal cost: ${params.costUsd}` : "";
+  const costText = params.costUsd ? `\nCost: ${params.costUsd}` : "";
 
   return {
     subject: `Task finished: ${params.chatTitle}`,
     html: renderLayout({
-      previewText: `${params.chatTitle} finished in ${params.durationLabel} across ${params.stepsCount} steps.`,
-      category: "Background run",
-      heading: "Your background task finished",
+      previewText: `${params.chatTitle} finished in ${params.durationLabel}.`,
+      heading: "Task finished",
       subheading: params.chatTitle,
       bodyHtml,
       ctaLabel: "Review results",
       ctaUrl,
+      showPreferencesLink: true,
     }),
-    text: `${greeting}\n\nYour background task "${params.chatTitle}" finished while you were away.\n\nElapsed time: ${params.durationLabel}\nAutonomous steps: ${params.stepsCount}${costText}\n\nReview results: ${ctaUrl}\n`,
+    text: `${greeting}\n\nYour task "${params.chatTitle}" finished while you were away.\n\nDuration: ${params.durationLabel}\nSteps: ${params.stepsCount}${costText}\n\nReview results: ${ctaUrl}\n`,
   };
 }
 
+export type CreditUsageStage = 70 | 90 | 100;
+
 export function renderLowCreditBalanceEmail(params: {
   name?: string | null;
-  remainingUsd: string;
-  planName: string;
+  usedPercent?: 70 | 90;
+  planName?: string;
 }): RenderedEmail {
   const firstName = params.name?.trim().split(/\s+/)[0];
   const greeting = firstName ? `Hi ${firstName},` : "Hi,";
   const ctaUrl = `${APP_URL}/settings/billing`;
-  const isTopPlan = params.planName.trim().toLowerCase() === "builder";
+  const usedPercent = params.usedPercent ?? 70;
+  const isTopPlan = (params.planName ?? "").trim().toLowerCase() === "builder";
   const actionLine = isTopPlan
-    ? "Top up credits to keep your runs going without interruption."
-    : "Top up credits or upgrade your plan to keep runs going.";
+    ? "Add credits anytime so your runs don't pause."
+    : "Add credits or upgrade your plan so your runs don't pause.";
 
   const bodyHtml = `
     <p style="margin:0;">${escapeHtml(greeting)} ${escapeHtml(actionLine)}</p>
-    ${renderDetailTable([
-      { label: "Remaining", value: params.remainingUsd, mono: true },
-      { label: "Plan", value: params.planName },
-    ])}
   `;
 
   return {
-    subject: `Low credits: ${params.remainingUsd} left`,
+    subject: `You've used ${usedPercent}% of your Entry credits`,
     html: renderLayout({
-      previewText: `${params.remainingUsd} remaining on your ${params.planName} plan.`,
-      category: "Billing",
-      heading: "Credit balance is low",
+      previewText: `You've used ${usedPercent}% of your Entry credits.`,
+      heading: `You've used ${usedPercent}% of your credits`,
       bodyHtml,
       ctaLabel: "Add credits",
       ctaUrl,
       tone: "warning",
+      showPreferencesLink: true,
     }),
-    text: `${greeting}\n\n${actionLine}\n\nRemaining: ${params.remainingUsd}\nPlan: ${params.planName}\n\nAdd credits: ${ctaUrl}\n`,
+    text: `${greeting}\n\nYou've used ${usedPercent}% of your Entry credits. ${actionLine}\n\nAdd credits: ${ctaUrl}\n`,
   };
 }
 
 export function renderCreditsDepletedEmail(params: {
   name?: string | null;
-  planName: string;
+  planName?: string;
 }): RenderedEmail {
   const firstName = params.name?.trim().split(/\s+/)[0];
   const greeting = firstName ? `Hi ${firstName},` : "Hi,";
   const ctaUrl = `${APP_URL}/settings/billing`;
-  const isTopPlan = params.planName.trim().toLowerCase() === "builder";
+  const isTopPlan = (params.planName ?? "").trim().toLowerCase() === "builder";
   const actionLine = isTopPlan
-    ? "Your balance reached $0.00. Add credits to resume runs."
-    : "Your balance reached $0.00. Add credits or upgrade to resume runs.";
+    ? "Your runs are paused until you add credits."
+    : "Your runs are paused. Add credits or upgrade to continue.";
 
   const bodyHtml = `
     <p style="margin:0;">${escapeHtml(greeting)} ${escapeHtml(actionLine)}</p>
-    ${renderDetailTable([
-      { label: "Balance", value: "$0.00", mono: true },
-      { label: "Plan", value: params.planName },
-    ])}
   `;
 
   return {
-    subject: "Entry credits depleted",
+    subject: "You've used 100% of your Entry credits",
     html: renderLayout({
-      previewText: "Your Entry credit balance reached $0.00.",
-      category: "Billing",
-      heading: "Credits depleted",
+      previewText: "You've used 100% of your Entry credits.",
+      heading: "You've used 100% of your credits",
       bodyHtml,
       ctaLabel: "Add credits",
       ctaUrl,
       tone: "danger",
+      showPreferencesLink: true,
     }),
-    text: `${greeting}\n\n${actionLine}\n\nAdd credits: ${ctaUrl}\n`,
+    text: `${greeting}\n\nYou've used 100% of your Entry credits. ${actionLine}\n\nAdd credits: ${ctaUrl}\n`,
   };
 }
 
@@ -465,10 +362,10 @@ export function renderNewLocationLoginEmail(params: {
 }): RenderedEmail {
   const firstName = params.name?.trim().split(/\s+/)[0];
   const greeting = firstName ? `Hi ${firstName},` : "Hi,";
-  const ctaUrl = `${APP_URL}/settings/accounts`;
+  const ctaUrl = `${APP_URL}/settings/accounts#sessions`;
 
   const bodyHtml = `
-    <p style="margin:0;">${escapeHtml(greeting)} a new sign-in occurred on your account. If this wasn't you, revoke active sessions immediately.</p>
+    <p style="margin:0;">${escapeHtml(greeting)} a new sign-in occurred on your account. If this wasn't you, revoke it from your active sessions.</p>
     ${renderDetailTable([
       { label: "Location", value: params.location },
       { label: "IP", value: params.ipAddress, mono: true },
@@ -481,12 +378,12 @@ export function renderNewLocationLoginEmail(params: {
     subject: `New sign-in from ${params.location}`,
     html: renderLayout({
       previewText: `New sign-in from ${params.location} (${params.ipAddress}).`,
-      category: "Security",
       heading: "New sign-in detected",
       bodyHtml,
       ctaLabel: "Review sessions",
       ctaUrl,
       tone: "warning",
+      showPreferencesLink: true,
     }),
     text: `${greeting}\n\nNew sign-in to Entry.\n\nLocation: ${params.location}\nIP: ${params.ipAddress}\nDevice: ${params.deviceLabel}\nTime: ${params.loginTime}\n\nReview sessions: ${ctaUrl}\n`,
   };
@@ -504,9 +401,8 @@ export function renderPullRequestOpenedEmail(params: {
   const greeting = firstName ? `Hi ${firstName},` : "Hi,";
 
   const bodyHtml = `
-    <p style="margin:0;">${escapeHtml(greeting)} your agent opened a pull request ready for review.</p>
+    <p style="margin:0;">${escapeHtml(greeting)} Entry opened a pull request on <strong>${escapeHtml(params.repoFullName)}</strong>.</p>
     ${renderDetailTable([
-      { label: "Repo", value: params.repoFullName, mono: true },
       { label: "PR", value: `#${params.prNumber} ${params.prTitle}` },
       { label: "Branch", value: params.branchName, mono: true },
     ])}
@@ -516,14 +412,14 @@ export function renderPullRequestOpenedEmail(params: {
     subject: `PR #${params.prNumber} opened on ${params.repoFullName}`,
     html: renderLayout({
       previewText: `PR #${params.prNumber}: ${params.prTitle}`,
-      category: "GitHub",
       heading: `PR #${params.prNumber} is ready`,
       bodyHtml,
-      ctaLabel: "View on GitHub",
+      ctaLabel: "View pull request",
       ctaUrl: params.prUrl,
       tone: "success",
+      showPreferencesLink: true,
     }),
-    text: `${greeting}\n\nPR #${params.prNumber} opened on ${params.repoFullName}: ${params.prTitle}\nBranch: ${params.branchName}\n${params.prUrl}\n`,
+    text: `${greeting}\n\nEntry opened PR #${params.prNumber} on ${params.repoFullName}: ${params.prTitle}\nBranch: ${params.branchName}\n${params.prUrl}\n`,
   };
 }
 
@@ -540,40 +436,24 @@ export function renderChatFailedEmail(params: {
   const ctaUrl = `${APP_URL}/chats/${encodeURIComponent(params.chatId)}`;
   const cleanError = params.errorSummary.trim().slice(0, 280);
 
-  const detailRows: DetailRow[] = [{ label: "Chat", value: params.chatTitle }];
-  if (typeof params.stepsCompleted === "number") {
-    detailRows.push({
-      label: "Steps",
-      value: `${params.stepsCompleted}`,
-      mono: true,
-    });
-  }
-  if (params.durationLabel) {
-    detailRows.push({
-      label: "Duration",
-      value: params.durationLabel,
-      mono: true,
-    });
-  }
-
   const bodyHtml = `
-    <p style="margin:0;">${escapeHtml(greeting)} your run stopped early. Your workspace files are saved.</p>
-    <div style="margin:18px 0 0;padding:12px 14px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace;font-size:12.5px;line-height:1.5;color:#991b1b;word-break:break-word;">
+    <p style="margin:0;">${escapeHtml(greeting)} your run stopped early.</p>
+    <div style="margin:16px 0 0;padding:12px 14px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace;font-size:12.5px;line-height:1.5;color:#991b1b;word-break:break-word;">
       ${escapeHtml(cleanError)}
     </div>
-    ${renderDetailTable(detailRows)}
   `;
 
   return {
-    subject: `Run failed: ${params.chatTitle}`,
+    subject: `Run stopped: ${params.chatTitle}`,
     html: renderLayout({
-      previewText: `Run failed in "${params.chatTitle}": ${cleanError.slice(0, 90)}`,
-      category: "Run failed",
+      previewText: `Run stopped in "${params.chatTitle}": ${cleanError.slice(0, 90)}`,
       heading: "Run stopped early",
+      subheading: params.chatTitle,
       bodyHtml,
       ctaLabel: "Open chat",
       ctaUrl,
       tone: "danger",
+      showPreferencesLink: true,
     }),
     text: `${greeting}\n\nYour run in "${params.chatTitle}" stopped early.\n\nError: ${cleanError}\n\nOpen chat: ${ctaUrl}\n`,
   };

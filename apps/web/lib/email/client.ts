@@ -304,24 +304,24 @@ export async function sendBackgroundTaskCompletedEmail(params: {
 
 export async function sendLowCreditBalanceEmail(params: {
   userId: string;
-  remainingCents: number;
+  usedPercent: 70 | 90;
   planName: string;
+  cycleKey?: string;
 }): Promise<SendEmailResult> {
   const contact = await lookupUserContact(params.userId);
   if (!contact) return { status: "skipped", error: "user_not_found" };
 
-  const remainingUsd = `$${(params.remainingCents / 100).toFixed(2)}`;
-  const dayKey = new Date().toISOString().slice(0, 10);
+  const cycleKey = params.cycleKey ?? new Date().toISOString().slice(0, 10);
   const rendered = renderLowCreditBalanceEmail({
     name: contact.name,
-    remainingUsd,
+    usedPercent: params.usedPercent,
     planName: params.planName,
   });
   return sendTransactionalEmail({
     to: contact.email,
     userId: params.userId,
     template: "low-credit-balance",
-    idempotencyKey: `billing:low-credit:${params.userId}:${dayKey}`,
+    idempotencyKey: `billing:usage-stage:${params.userId}:${cycleKey}:${params.usedPercent}`,
     ...rendered,
   });
 }
@@ -329,11 +329,12 @@ export async function sendLowCreditBalanceEmail(params: {
 export async function sendCreditsDepletedEmail(params: {
   userId: string;
   planName: string;
+  cycleKey?: string;
 }): Promise<SendEmailResult> {
   const contact = await lookupUserContact(params.userId);
   if (!contact) return { status: "skipped", error: "user_not_found" };
 
-  const dayKey = new Date().toISOString().slice(0, 10);
+  const cycleKey = params.cycleKey ?? new Date().toISOString().slice(0, 10);
   const rendered = renderCreditsDepletedEmail({
     name: contact.name,
     planName: params.planName,
@@ -342,7 +343,7 @@ export async function sendCreditsDepletedEmail(params: {
     to: contact.email,
     userId: params.userId,
     template: "credits-depleted",
-    idempotencyKey: `billing:depleted:${params.userId}:${dayKey}`,
+    idempotencyKey: `billing:usage-stage:${params.userId}:${cycleKey}:100`,
     ...rendered,
   });
 }
