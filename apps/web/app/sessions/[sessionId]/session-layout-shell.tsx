@@ -25,7 +25,6 @@ import { ReviewProvider } from "./chats/[chatId]/review-context";
 import { TriageProvider } from "@/components/triage/triage-context";
 import { TriageDeck } from "@/components/triage/triage-deck";
 import { SessionHeader } from "./chats/[chatId]/session-header";
-import { ChatTabs } from "./chats/[chatId]/chat-tabs";
 import { SessionLayoutContext } from "./session-layout-context";
 
 type SessionLayoutShellProps = {
@@ -203,11 +202,6 @@ function SessionLayoutInner({
         )}
       >
         <SessionHeader />
-        {activeChatId && (
-          <div className="md:hidden">
-            <ChatTabs activeChatId={activeChatId} />
-          </div>
-        )}
         <div className="min-h-0 flex-1 overflow-hidden">{children}</div>
       </div>
 

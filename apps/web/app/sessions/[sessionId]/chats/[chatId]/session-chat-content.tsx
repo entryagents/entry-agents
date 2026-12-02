@@ -120,6 +120,7 @@ import { useAutoCommitStatus } from "./hooks/use-auto-commit-status";
 import { useCodeEditor } from "./hooks/use-code-editor";
 import { useDevServer } from "./hooks/use-dev-server";
 import { queuePendingTerminalCommand } from "@/lib/terminal/pending-command";
+import { ForkTurnDialog, type ForkTurnCandidate } from "./fork-turn-dialog";
 import { useGitPanel } from "./git-panel-context";
 import {
   createSandbox,
@@ -1005,7 +1006,10 @@ export function SessionChatContent({
     () => chats.find((candidate) => candidate.id === chatInfo.id) ?? null,
     [chatInfo.id, chats],
   );
-  const handleForkAssistantMessage = useCallback(
+  const [forkTurnCandidate, setForkTurnCandidate] =
+    useState<ForkTurnCandidate | null>(null);
+
+  const executeForkAssistantMessage = useCallback(
     async (messageId: string) => {
       if (forkingAssistantMessageId !== null) {
         return;
@@ -1015,6 +1019,7 @@ export function SessionChatContent({
       try {
         const { persisted } = forkChat(chatInfo.id, messageId);
         const forkedChat = await persisted;
+        setForkTurnCandidate(null);
         router.push(`/chats/${forkedChat.id}`, {
           scroll: false,
         });
@@ -1029,6 +1034,28 @@ export function SessionChatContent({
       }
     },
     [chatInfo.id, forkChat, forkingAssistantMessageId, router],
+  );
+
+  const handleForkAssistantMessage = useCallback(
+    (messageId: string) => {
+      if (forkingAssistantMessageId !== null) {
+        return;
+      }
+      const assistantMessages = messages.filter((m) => m.role === "assistant");
+      const turnIdx = assistantMessages.findIndex((m) => m.id === messageId);
+      const totalTurns = Math.max(1, assistantMessages.length);
+      const turnNumber = turnIdx >= 0 ? turnIdx + 1 : totalTurns;
+      const latestAssistantMessageId =
+        assistantMessages[assistantMessages.length - 1]?.id ?? null;
+
+      setForkTurnCandidate({
+        messageId,
+        turnNumber,
+        totalTurns,
+        latestAssistantMessageId,
+      });
+    },
+    [forkingAssistantMessageId, messages],
   );
   const upsertSyntheticAssistantGitMessage = useCallback(
     async (message: WebAgentUIMessage) => {
@@ -3602,6 +3629,19 @@ export function SessionChatContent({
             onExternalOpenChange={(open) => {
               setMobileShareOpen(open);
               if (!open) setShareRequested(false);
+            }}
+          />
+
+          <ForkTurnDialog
+            candidate={forkTurnCandidate}
+            isForking={forkingAssistantMessageId !== null}
+            onOpenChange={(open) => {
+              if (!open && forkingAssistantMessageId === null) {
+                setForkTurnCandidate(null);
+              }
+            }}
+            onConfirmFork={(messageId) => {
+              void executeForkAssistantMessage(messageId);
             }}
           />
 
