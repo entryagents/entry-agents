@@ -10,6 +10,7 @@ import {
   type Source,
 } from "@entry-agents/sandbox";
 import {
+  ACTIVE_CHAT_RUN_STATUSES,
   getSessionById,
   getSessionsByUserId,
   updateSession,
@@ -21,11 +22,14 @@ import { getPlanDefinition } from "@/lib/billing/plans";
 import {
   FREE_USER_SANDBOX_INACTIVITY_TIMEOUT_MS,
   getSandboxPlanPolicy,
+  getSandboxRuntimeHandle,
   resolveFreeTierSandboxReuse,
   resolveSandboxVcpusForPlan,
+  selectIdleSandboxesToEvict,
 } from "@/lib/billing/sandbox-limits";
+import { ACTIVE_RUN_STALE_MS } from "@/lib/billing/turn-concurrency";
 import { db } from "@/lib/db/client";
-import { users } from "@/lib/db/schema";
+import { chats, sessions, users } from "@/lib/db/schema";
 import { isUserAdmin } from "@/lib/db/users";
 import { isHobbyResourceProfile } from "@/lib/deployment/resource-profile";
 import {
@@ -55,7 +59,7 @@ import {
   isSandboxState,
 } from "@/lib/sandbox/utils";
 import { installGlobalSkills } from "@/lib/skills/global-skill-installer";
-import { eq } from "drizzle-orm";
+import { and, eq, gt, inArray } from "drizzle-orm";
 
 type UserRecord = {
   id: string;
@@ -318,6 +322,65 @@ export async function provisionSessionSandbox(params: {
         createIfMissing,
       },
     });
+
+  const needsFreshDedicatedVm =
+    !sandboxPolicy.sharedVm &&
+    (reuseDecision.mode === "detach-and-provision-fresh" ||
+      (reuseDecision.mode === "dedicated" &&
+        getSandboxRuntimeHandle(session.sandboxState) === null));
+
+  if (needsFreshDedicatedVm) {
+    try {
+      const freshCutoff = new Date(Date.now() - ACTIVE_RUN_STALE_MS);
+      const busyRows = await db
+        .select({ sessionId: chats.sessionId })
+        .from(chats)
+        .innerJoin(sessions, eq(chats.sessionId, sessions.id))
+        .where(
+          and(
+            eq(sessions.userId, session.userId),
+            inArray(chats.status, [...ACTIVE_CHAT_RUN_STATUSES]),
+            gt(chats.runStatusUpdatedAt, freshCutoff),
+          ),
+        );
+      const busySessionIds = new Set(busyRows.map((r) => r.sessionId));
+      const evictions = selectIdleSandboxesToEvict({
+        currentSessionId: session.id,
+        currentSandboxState: session.sandboxState,
+        requestedProviderType: provider.id,
+        maxConcurrentActiveVms: sandboxPolicy.maxConcurrentActiveVms,
+        userSessions,
+        busySessionIds,
+      });
+
+      for (const candidate of evictions) {
+        try {
+          const idleSandbox = await connectSandbox({
+            state: candidate.state,
+            options: { createIfMissing: false },
+          });
+          await idleSandbox.stop().catch(() => {});
+        } catch {
+          // VM may already be stopped/expired; still clear stale session state.
+        }
+        await Promise.all(
+          candidate.sessionIds.map((evictedSessionId) =>
+            updateSession(evictedSessionId, {
+              sandboxState: clearSandboxState(candidate.state),
+            }).catch(() => {}),
+          ),
+        );
+        console.log(
+          `[sandbox] Reclaimed idle LRU sandbox ${candidate.handle} from sessions [${candidate.sessionIds.join(", ")}] to make room for ${session.id}`,
+        );
+      }
+    } catch (reclaimError) {
+      console.warn(
+        "[sandbox] Best-effort idle sandbox reclamation failed:",
+        reclaimError instanceof Error ? reclaimError.message : reclaimError,
+      );
+    }
+  }
 
   let sandbox: Sandbox;
   let stateOverrideForFallback: SandboxState | null | undefined =

@@ -5,6 +5,7 @@ import {
   isSandboxSharedAcrossSessions,
   resolveFreeTierSandboxReuse,
   resolveSandboxVcpusForPlan,
+  selectIdleSandboxesToEvict,
 } from "./sandbox-limits";
 
 function boxdState(machineId?: string): SandboxState {
@@ -236,5 +237,99 @@ describe("getSandboxPlanPolicy (all tier scenarios)", () => {
     expect(policy.sharedVm).toBe(false);
     expect(policy.vcpus).toBe(2);
     expect(policy.maxConcurrentActiveVms).toBe(10);
+  });
+});
+
+describe("selectIdleSandboxesToEvict", () => {
+  test("evicts least-recently-used idle VM when Builder user with 3 completed sessions starts a 4th chat", () => {
+    const evictions = selectIdleSandboxesToEvict({
+      currentSessionId: "s_4",
+      requestedProviderType: "boxd",
+      maxConcurrentActiveVms: 3,
+      busySessionIds: new Set(),
+      userSessions: [
+        {
+          id: "s_1",
+          status: "running",
+          sandboxState: boxdState("mach_1"),
+          lastActivityAt: new Date("2026-12-01T10:00:00Z"),
+        },
+        {
+          id: "s_2",
+          status: "running",
+          sandboxState: boxdState("mach_2"),
+          lastActivityAt: new Date("2026-12-01T08:00:00Z"),
+        },
+        {
+          id: "s_3",
+          status: "running",
+          sandboxState: boxdState("mach_3"),
+          lastActivityAt: new Date("2026-12-01T09:00:00Z"),
+        },
+      ],
+    });
+
+    expect(evictions).toHaveLength(1);
+    expect(evictions[0]?.handle).toBe("boxd:mach_2");
+    expect(evictions[0]?.sessionIds).toEqual(["s_2"]);
+  });
+
+  test("never evicts busy VMs and picks the only idle VM instead", () => {
+    const evictions = selectIdleSandboxesToEvict({
+      currentSessionId: "s_4",
+      requestedProviderType: "boxd",
+      maxConcurrentActiveVms: 3,
+      busySessionIds: new Set(["s_1", "s_2"]),
+      userSessions: [
+        {
+          id: "s_1",
+          status: "running",
+          sandboxState: boxdState("mach_1"),
+          lastActivityAt: new Date("2026-12-01T07:00:00Z"),
+        },
+        {
+          id: "s_2",
+          status: "running",
+          sandboxState: boxdState("mach_2"),
+          lastActivityAt: new Date("2026-12-01T08:00:00Z"),
+        },
+        {
+          id: "s_3",
+          status: "running",
+          sandboxState: boxdState("mach_3"),
+          lastActivityAt: new Date("2026-12-01T12:00:00Z"),
+        },
+      ],
+    });
+
+    expect(evictions).toHaveLength(1);
+    expect(evictions[0]?.handle).toBe("boxd:mach_3");
+  });
+
+  test("returns empty when all 3 VMs are busy or when spare slots remain", () => {
+    const allBusy = selectIdleSandboxesToEvict({
+      currentSessionId: "s_4",
+      requestedProviderType: "boxd",
+      maxConcurrentActiveVms: 3,
+      busySessionIds: new Set(["s_1", "s_2", "s_3"]),
+      userSessions: [
+        { id: "s_1", status: "running", sandboxState: boxdState("mach_1") },
+        { id: "s_2", status: "running", sandboxState: boxdState("mach_2") },
+        { id: "s_3", status: "running", sandboxState: boxdState("mach_3") },
+      ],
+    });
+    expect(allBusy).toEqual([]);
+
+    const hasSpareSlot = selectIdleSandboxesToEvict({
+      currentSessionId: "s_3",
+      requestedProviderType: "boxd",
+      maxConcurrentActiveVms: 3,
+      busySessionIds: new Set(),
+      userSessions: [
+        { id: "s_1", status: "running", sandboxState: boxdState("mach_1") },
+        { id: "s_2", status: "running", sandboxState: boxdState("mach_2") },
+      ],
+    });
+    expect(hasSpareSlot).toEqual([]);
   });
 });
