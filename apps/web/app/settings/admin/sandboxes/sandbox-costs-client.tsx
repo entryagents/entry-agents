@@ -127,6 +127,8 @@ export function SandboxCostsClient() {
     key: string,
     payload:
       | { action: "reap_expired" }
+      | { action: "purge_all_snapshots" }
+      | { action: "purge_orphaned_machines" }
       | { action: "delete_snapshot"; name: string }
       | { action: "delete_machine"; machineId: string },
     successMessage: string,
@@ -142,15 +144,26 @@ export function SandboxCostsClient() {
       const json = (await res.json().catch(() => ({}))) as {
         error?: string;
         deletedNames?: string[];
+        deletedCount?: number;
       };
       if (!res.ok) {
         throw new Error(json.error ?? `HTTP ${res.status}`);
       }
-      setActionNotice(
-        payload.action === "reap_expired"
-          ? `Reaped ${json.deletedNames?.length ?? 0} expired snapshot(s)`
-          : successMessage,
-      );
+      if (payload.action === "reap_expired") {
+        setActionNotice(
+          `Reaped ${json.deletedNames?.length ?? 0} expired snapshot(s)`,
+        );
+      } else if (payload.action === "purge_all_snapshots") {
+        setActionNotice(
+          `Purged ${json.deletedCount ?? 0} snapshot(s) from Boxd`,
+        );
+      } else if (payload.action === "purge_orphaned_machines") {
+        setActionNotice(
+          `Purged ${json.deletedCount ?? 0} orphaned VM(s) from Boxd`,
+        );
+      } else {
+        setActionNotice(successMessage);
+      }
       await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Action failed");
@@ -192,24 +205,48 @@ export function SandboxCostsClient() {
             {formatUsd(data.rates.diskGibPerDay, 4)}/GiB-day
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={busyKey === "reap_expired"}
+            disabled={
+              busyKey === "purge_orphaned_machines" ||
+              summary.orphanedMachines === 0
+            }
             onClick={() =>
               runAction(
-                "reap_expired",
-                { action: "reap_expired" },
-                "Expired snapshots reaped",
+                "purge_orphaned_machines",
+                { action: "purge_orphaned_machines" },
+                "Orphaned VMs purged",
               )
             }
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:border-destructive/40 hover:text-destructive disabled:opacity-50"
           >
             <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
             <span>
-              {busyKey === "reap_expired"
-                ? "Reaping..."
-                : `Reap expired (${summary.expiredSnapshots})`}
+              {busyKey === "purge_orphaned_machines"
+                ? "Purging VMs..."
+                : `Purge orphaned VMs (${summary.orphanedMachines})`}
+            </span>
+          </button>
+          <button
+            type="button"
+            disabled={
+              busyKey === "purge_all_snapshots" || summary.totalSnapshots === 0
+            }
+            onClick={() =>
+              runAction(
+                "purge_all_snapshots",
+                { action: "purge_all_snapshots" },
+                "All snapshots purged",
+              )
+            }
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:border-destructive/40 hover:text-destructive disabled:opacity-50"
+          >
+            <Trash2 className="h-3.5 w-3.5 text-muted-foreground" />
+            <span>
+              {busyKey === "purge_all_snapshots"
+                ? "Purging snapshots..."
+                : `Purge all snapshots (${summary.totalSnapshots})`}
             </span>
           </button>
           <button
