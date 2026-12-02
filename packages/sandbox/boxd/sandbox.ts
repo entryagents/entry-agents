@@ -408,6 +408,10 @@ export class BoxdSandbox implements Sandbox {
   async snapshot(): Promise<SnapshotResult> {
     this.assertRunning();
     const snapshotName = `snap-${this.machineName}`.slice(0, 63);
+    // Boxd returns the existing snapshot untouched when creating with a name
+    // that already exists. Delete any prior snapshot first so the new snapshot
+    // always captures the latest disk state while keeping 1 snapshot per VM.
+    await this.client.snapshots.delete(snapshotName).catch(() => undefined);
     const created = await this.client.snapshots.create(
       this.machineId,
       snapshotName,
