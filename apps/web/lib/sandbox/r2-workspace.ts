@@ -1,0 +1,424 @@
+import { createHash, createHmac } from "node:crypto";
+
+export const DEFAULT_R2_BUCKET = "entry-workspaces";
+export const MAX_WORKSPACE_ARCHIVE_BYTES = 100 * 1024 * 1024; // 100 MB compressed cap
+export const MAX_SINGLE_FILE_SIZE_MB = 25; // Skip accidental >25MB binary blobs
+
+/**
+ * Reproducible dependency, build-cache, and OS noise patterns excluded when
+ * archiving a sandbox workspace to Cloudflare R2.
+ *
+ * Intentionally NEVER excludes:
+ * - .env / .env.* / dotfiles (.gitignore, .eslintrc, .prettierrc, etc.)
+ * - Lockfiles (pnpm-lock.yaml, package-lock.json, bun.lock, Cargo.lock, uv.lock, go.sum)
+ * - Source code, configs, docs, scripts, SQLite DBs, generated PDFs/CSVs/images
+ */
+export const WORKSPACE_EXCLUDE_PATTERNS = [
+  "node_modules",
+  "*/node_modules",
+  ".pnpm-store",
+  "*/.pnpm-store",
+  ".yarn/cache",
+  "*/.yarn/cache",
+  ".venv",
+  "*/.venv",
+  "venv",
+  "*/venv",
+  "__pycache__",
+  "*/__pycache__",
+  ".pytest_cache",
+  "*/.pytest_cache",
+  ".mypy_cache",
+  "*/.mypy_cache",
+  ".ruff_cache",
+  "*/.ruff_cache",
+  ".next",
+  "*/.next",
+  ".nuxt",
+  "*/.nuxt",
+  ".turbo",
+  "*/.turbo",
+  ".parcel-cache",
+  "*/.parcel-cache",
+  ".vite",
+  "*/.vite",
+  ".cache",
+  "*/.cache",
+  ".svelte-kit",
+  "*/.svelte-kit",
+  ".astro",
+  "*/.astro",
+  ".vercel",
+  "*/.vercel",
+  "dist",
+  "*/dist",
+  "build",
+  "*/build",
+  "out",
+  "*/out",
+  "coverage",
+  "*/coverage",
+  ".nyc_output",
+  "*/.nyc_output",
+  "target/debug",
+  "*/target/debug",
+  "target/release",
+  "*/target/release",
+  "vendor/bundle",
+  "*/vendor/bundle",
+  ".gradle",
+  "*/.gradle",
+  ".DS_Store",
+  "*/.DS_Store",
+  "Thumbs.db",
+  "*.swp",
+  "*.tmp",
+] as const;
+
+export type R2Config = {
+  accountId: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  bucket: string;
+  endpoint: string;
+};
+
+export function getR2Config(
+  env: Record<string, string | undefined> = process.env,
+): R2Config | null {
+  const accountId = env.R2_ACCOUNT_ID?.trim();
+  const accessKeyId = env.R2_ACCESS_KEY_ID?.trim();
+  const secretAccessKey = env.R2_SECRET_ACCESS_KEY?.trim();
+  if (!accountId || !accessKeyId || !secretAccessKey) {
+    return null;
+  }
+  const bucket = env.R2_BUCKET_NAME?.trim() || DEFAULT_R2_BUCKET;
+  const endpoint =
+    env.R2_ENDPOINT?.trim() || `https://${accountId}.r2.cloudflarestorage.com`;
+  return { accountId, accessKeyId, secretAccessKey, bucket, endpoint };
+}
+
+export function isR2WorkspaceConfigured(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return getR2Config(env) !== null;
+}
+
+/**
+ * Deterministic R2 object key so every save overwrites in place (zero duplicate
+ * snapshots, zero orphaned versions).
+ */
+export function buildWorkspaceArchiveKey(params: {
+  userId: string;
+  sessionId: string;
+  projectId?: string | null;
+}): string {
+  const safeUser = params.userId.replace(/[^a-zA-Z0-9_-]/g, "_");
+  if (params.projectId) {
+    const safeProject = params.projectId.replace(/[^a-zA-Z0-9_-]/g, "_");
+    return `workspaces/${safeUser}/projects/${safeProject}/workspace.tar.gz`;
+  }
+  const safeSession = params.sessionId.replace(/[^a-zA-Z0-9_-]/g, "_");
+  return `workspaces/${safeUser}/sessions/${safeSession}/workspace.tar.gz`;
+}
+
+function sha256Hex(data: Uint8Array | string): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+function hmacSha256(key: Buffer | string, data: string): Buffer {
+  return createHmac("sha256", key).update(data, "utf8").digest();
+}
+
+function encodeRfc3986(str: string): string {
+  return encodeURIComponent(str).replace(
+    /[!'()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
+function signR2Request(params: {
+  config: R2Config;
+  method: "GET" | "PUT" | "HEAD" | "DELETE";
+  path: string;
+  query?: Record<string, string>;
+  body?: Uint8Array;
+  contentType?: string;
+  now?: Date;
+}): { url: string; headers: Record<string, string> } {
+  const now = params.now ?? new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const region = "auto";
+  const service = "s3";
+
+  const baseUrl = new URL(params.config.endpoint);
+  const host = baseUrl.host;
+  const canonicalUri = params.path
+    .split("/")
+    .map((seg) => encodeRfc3986(seg))
+    .join("/");
+
+  const queryEntries = Object.entries(params.query ?? {}).sort(([a], [b]) =>
+    a.localeCompare(b),
+  );
+  const canonicalQuery = queryEntries
+    .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
+    .join("&");
+
+  const payloadHash = sha256Hex(params.body ?? new Uint8Array(0));
+  const headersToSign: Record<string, string> = {
+    host,
+    "x-amz-content-sha256": payloadHash,
+    "x-amz-date": amzDate,
+  };
+  if (params.contentType) {
+    headersToSign["content-type"] = params.contentType;
+  }
+
+  const sortedHeaderKeys = Object.keys(headersToSign).sort();
+  const canonicalHeaders = sortedHeaderKeys
+    .map((k) => `${k}:${headersToSign[k]!.trim()}\n`)
+    .join("");
+  const signedHeaders = sortedHeaderKeys.join(";");
+
+  const canonicalRequest = [
+    params.method,
+    canonicalUri,
+    canonicalQuery,
+    canonicalHeaders,
+    signedHeaders,
+    payloadHash,
+  ].join("\n");
+
+  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    amzDate,
+    credentialScope,
+    sha256Hex(canonicalRequest),
+  ].join("\n");
+
+  const kDate = hmacSha256(`AWS4${params.config.secretAccessKey}`, dateStamp);
+  const kRegion = hmacSha256(kDate, region);
+  const kService = hmacSha256(kRegion, service);
+  const kSigning = hmacSha256(kService, "aws4_request");
+  const signature = createHmac("sha256", kSigning)
+    .update(stringToSign, "utf8")
+    .digest("hex");
+
+  const authorization = `AWS4-HMAC-SHA256 Credential=${params.config.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
+
+  const url = `${baseUrl.origin}${canonicalUri}${canonicalQuery ? `?${canonicalQuery}` : ""}`;
+  return {
+    url,
+    headers: {
+      ...headersToSign,
+      authorization,
+    },
+  };
+}
+
+export async function r2EnsureBucket(config: R2Config): Promise<void> {
+  const head = signR2Request({
+    config,
+    method: "HEAD",
+    path: `/${config.bucket}`,
+  });
+  const headRes = await fetch(head.url, {
+    method: "HEAD",
+    headers: head.headers,
+  });
+  if (headRes.ok) return;
+
+  const put = signR2Request({
+    config,
+    method: "PUT",
+    path: `/${config.bucket}`,
+  });
+  const putRes = await fetch(put.url, {
+    method: "PUT",
+    headers: put.headers,
+  });
+  if (!putRes.ok && putRes.status !== 409) {
+    throw new Error(
+      `R2 create bucket '${config.bucket}' failed: HTTP ${putRes.status} ${await putRes.text()}`,
+    );
+  }
+}
+
+export async function r2PutObject(
+  config: R2Config,
+  key: string,
+  body: Uint8Array,
+  contentType = "application/gzip",
+): Promise<{ key: string; bytes: number; etag: string | null }> {
+  if (body.byteLength > MAX_WORKSPACE_ARCHIVE_BYTES) {
+    throw new Error(
+      `Workspace archive (${body.byteLength} bytes) exceeds 100 MB safety cap`,
+    );
+  }
+  const signed = signR2Request({
+    config,
+    method: "PUT",
+    path: `/${config.bucket}/${key}`,
+    body,
+    contentType,
+  });
+  const res = await fetch(signed.url, {
+    method: "PUT",
+    headers: signed.headers,
+    body: Buffer.from(body),
+  });
+  if (!res.ok) {
+    throw new Error(
+      `R2 PUT '${key}' failed: HTTP ${res.status} ${await res.text()}`,
+    );
+  }
+  return {
+    key,
+    bytes: body.byteLength,
+    etag: res.headers.get("etag"),
+  };
+}
+
+export async function r2GetObject(
+  config: R2Config,
+  key: string,
+): Promise<Buffer | null> {
+  const signed = signR2Request({
+    config,
+    method: "GET",
+    path: `/${config.bucket}/${key}`,
+  });
+  const res = await fetch(signed.url, {
+    method: "GET",
+    headers: signed.headers,
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    throw new Error(
+      `R2 GET '${key}' failed: HTTP ${res.status} ${await res.text()}`,
+    );
+  }
+  return Buffer.from(await res.arrayBuffer());
+}
+
+export async function r2HeadObject(
+  config: R2Config,
+  key: string,
+): Promise<{ exists: boolean; bytes: number; lastModified: string | null }> {
+  const signed = signR2Request({
+    config,
+    method: "HEAD",
+    path: `/${config.bucket}/${key}`,
+  });
+  const res = await fetch(signed.url, {
+    method: "HEAD",
+    headers: signed.headers,
+  });
+  if (res.status === 404) {
+    return { exists: false, bytes: 0, lastModified: null };
+  }
+  if (!res.ok) {
+    throw new Error(`R2 HEAD '${key}' failed: HTTP ${res.status}`);
+  }
+  return {
+    exists: true,
+    bytes: Number(res.headers.get("content-length") ?? "0"),
+    lastModified: res.headers.get("last-modified"),
+  };
+}
+
+export async function r2DeleteObject(
+  config: R2Config,
+  key: string,
+): Promise<void> {
+  const signed = signR2Request({
+    config,
+    method: "DELETE",
+    path: `/${config.bucket}/${key}`,
+  });
+  const res = await fetch(signed.url, {
+    method: "DELETE",
+    headers: signed.headers,
+  });
+  if (!res.ok && res.status !== 404) {
+    throw new Error(
+      `R2 DELETE '${key}' failed: HTTP ${res.status} ${await res.text()}`,
+    );
+  }
+}
+
+export async function r2ListObjects(
+  config: R2Config,
+  prefix = "workspaces/",
+): Promise<Array<{ key: string; bytes: number; lastModified: string | null }>> {
+  const signed = signR2Request({
+    config,
+    method: "GET",
+    path: `/${config.bucket}`,
+    query: { "list-type": "2", prefix },
+  });
+  const res = await fetch(signed.url, {
+    method: "GET",
+    headers: signed.headers,
+  });
+  if (!res.ok) {
+    throw new Error(
+      `R2 LIST '${prefix}' failed: HTTP ${res.status} ${await res.text()}`,
+    );
+  }
+  const xml = await res.text();
+  const results: Array<{
+    key: string;
+    bytes: number;
+    lastModified: string | null;
+  }> = [];
+  const blockRe = /<Contents>([\s\S]*?)<\/Contents>/g;
+  for (const match of xml.matchAll(blockRe)) {
+    const block = match[1] ?? "";
+    const key = block.match(/<Key>([^<]+)<\/Key>/)?.[1];
+    const size = Number(block.match(/<Size>(\d+)<\/Size>/)?.[1] ?? "0");
+    const lastModified =
+      block.match(/<LastModified>([^<]+)<\/LastModified>/)?.[1] ?? null;
+    if (key) {
+      results.push({ key, bytes: size, lastModified });
+    }
+  }
+  return results;
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * Builds a shell command that archives ONLY useful workspace files from `workDir`
+ * into `outTarGzPath`, skipping reproducible dependency/build caches and files
+ * larger than MAX_SINGLE_FILE_SIZE_MB.
+ */
+export function buildWorkspaceTarCommand(
+  workDir: string,
+  outTarGzPath: string,
+): string {
+  const excludeFlags = WORKSPACE_EXCLUDE_PATTERNS.map(
+    (p) => `--exclude=${shellQuote(p)}`,
+  ).join(" ");
+  // Find oversized files (>25MB) dynamically so accidental ISO/video/model downloads
+  // are skipped without losing normal source files, PDFs, or SQLite DBs.
+  return [
+    `cd ${shellQuote(workDir)}`,
+    `EXFILE="$(mktemp /tmp/.r2_exclude_XXXXXX)"`,
+    `trap 'rm -f "$EXFILE"' EXIT`,
+    `find . -type f -size +${MAX_SINGLE_FILE_SIZE_MB}M -print | sed 's|^\\./||' > "$EXFILE" 2>/dev/null || true`,
+    `tar -czf ${shellQuote(outTarGzPath)} ${excludeFlags} --exclude-from="$EXFILE" .`,
+  ].join(" && ");
+}
+
+export function buildWorkspaceRestoreCommand(
+  workDir: string,
+  inTarGzPath: string,
+): string {
+  return `mkdir -p ${shellQuote(workDir)} && tar -xzf ${shellQuote(inTarGzPath)} -C ${shellQuote(workDir)}`;
+}
