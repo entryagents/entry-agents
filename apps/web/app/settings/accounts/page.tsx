@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 import { AccountsSection, AccountsSectionSkeleton } from "../accounts-section";
+import { ActiveSessionsSection } from "../active-sessions-section";
 import { ProviderConnectionsSection } from "../provider-connections-section";
 import { VercelSection, VercelSectionSkeleton } from "../vercel-section";
 
@@ -33,6 +34,8 @@ export default function AccountsPage() {
       <Suspense fallback={<AccountsSectionSkeleton />}>
         <AccountsSection />
       </Suspense>
+
+      <ActiveSessionsSection />
     </div>
   );
 }
