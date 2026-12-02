@@ -480,11 +480,14 @@ EXAMPLES:
     const bodyFileName = buildWebFetchBodyFileName(url);
     const bodyFilePath = `${WEB_FETCH_BODY_DIR}/${bodyFileName}`;
 
-    // When ANY secret template was resolved, execute strictly server-side via
-    // Node fetch (never inside sandbox.exec("curl ...")!) so plaintext secret
-    // values NEVER touch sandbox memory, process lists, or files, and so
-    // redirect hops can be verified against every secret's URL lock.
-    if (usedSecretNames.length > 0) {
+    const hasSandbox = Boolean(
+      (experimental_context as { sandbox?: unknown } | undefined)?.sandbox,
+    );
+
+    // Execute server-side via SSRF-guarded Node fetch whenever:
+    // 1. Any secret template was resolved (so plaintext secrets never touch the sandbox), OR
+    // 2. No sandbox is currently active (so research/docs lookup stays fast and sandbox-free).
+    if (usedSecretNames.length > 0 || !hasSandbox) {
       const usedSecrets = (secretCtx.secrets ?? []).filter((s) =>
         usedSecretNamesSet.has(s.name),
       );
@@ -616,7 +619,7 @@ EXAMPLES:
           const truncated = safeText.length > MAX_BODY_LENGTH;
           let savedPath: string | undefined;
 
-          if (truncated) {
+          if (truncated && hasSandbox) {
             try {
               const sandbox = await getSandbox(
                 experimental_context,
