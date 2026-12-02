@@ -84,3 +84,8 @@ export {
   type StopSubagentInput,
   type SendParentUpdateInput,
 } from "./subagent-control";
+export { calculateTool, type CalculateInput } from "./calculate";
+export {
+  createDocumentTool,
+  type CreateDocumentInput,
+} from "./create-document";

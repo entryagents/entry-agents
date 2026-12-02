@@ -65,6 +65,8 @@ import {
   sightlineListTool,
   sightlineMapTool,
   skillTool,
+  calculateTool,
+  createDocumentTool,
   stopSubagentTool,
   taskTool,
   teamBoardTool,
@@ -289,6 +291,8 @@ const tools = {
   render_pdf: renderPdfTool(),
   pgx: createPgxTool(),
   stop_subagent: stopSubagentTool,
+  calculate: calculateTool,
+  create_document: createDocumentTool,
 } satisfies ToolSet;
 
 export const openAgent = new ToolLoopAgent({
