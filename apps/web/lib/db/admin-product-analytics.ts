@@ -339,7 +339,7 @@ export async function getAdminProductAnalytics(): Promise<AdminProductAnalytics>
           avg(time_on_page_ms) FILTER (WHERE time_on_page_ms IS NOT NULL AND time_on_page_ms > 500) AS avg_dwell_ms
         FROM client_telemetry_events
         WHERE event_type = 'web_vitals'
-          AND created_at >= ${cutoff30d}
+          AND created_at >= ${cutoff30d.toISOString()}::timestamptz
       `)
       .then((res) => Array.from(res))
       .catch(
@@ -371,7 +371,7 @@ export async function getAdminProductAnalytics(): Promise<AdminProductAnalytics>
           percentile_cont(0.75) WITHIN GROUP (ORDER BY cls) FILTER (WHERE cls IS NOT NULL) AS p75_cls
         FROM client_telemetry_events
         WHERE event_type = 'web_vitals'
-          AND created_at >= ${cutoff30d}
+          AND created_at >= ${cutoff30d.toISOString()}::timestamptz
         GROUP BY path
         ORDER BY samples DESC
         LIMIT 8
@@ -403,7 +403,7 @@ export async function getAdminProductAnalytics(): Promise<AdminProductAnalytics>
           count(*) FILTER (WHERE pixel_ratio >= 2)::int AS retina_count,
           count(*) FILTER (WHERE reduced_motion = true)::int AS reduced_motion_count
         FROM client_telemetry_events
-        WHERE created_at >= ${cutoff30d}
+        WHERE created_at >= ${cutoff30d.toISOString()}::timestamptz
       `)
       .then((res) => Array.from(res))
       .catch(
