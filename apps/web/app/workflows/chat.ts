@@ -93,6 +93,7 @@ import {
   runAutoCreatePrStep,
   continueAgentWorkflowSegmentStep,
   notifyBackgroundTaskCompletedStep,
+  notifyChatFailedStep,
   loadContinuationMessagesStep,
   runPostTurnPluginsStep,
   sendFinish,
@@ -4246,6 +4247,18 @@ export async function runAgentWorkflow(options: Options) {
 
       if (pendingAssistantResponse.parts.length > 0) {
         await persistAssistantMessage(options.chatId, pendingAssistantResponse);
+      }
+
+      if (!wasAborted) {
+        await notifyChatFailedStep({
+          userId: options.userId,
+          workflowRunId,
+          chatId: options.chatId,
+          errorSummary: errorText,
+          stepsCompleted:
+            pendingAssistantResponse.metadata?.stepBreakdown?.length,
+          durationMs: pendingAssistantResponse.metadata?.turnDurationMs,
+        }).catch(() => {});
       }
     }
   } finally {
