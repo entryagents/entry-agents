@@ -3,7 +3,11 @@ import { db } from "@/lib/db/client";
 import { emailLogs, users } from "@/lib/db/schema";
 import {
   renderBackgroundTaskCompletedEmail,
+  renderCreditsDepletedEmail,
   renderCreditTopupReceiptEmail,
+  renderLowCreditBalanceEmail,
+  renderNewLocationLoginEmail,
+  renderPullRequestOpenedEmail,
   renderSubscriptionCancelledEmail,
   renderSubscriptionConfirmedEmail,
   renderWelcomeEmail,
@@ -293,6 +297,105 @@ export async function sendBackgroundTaskCompletedEmail(params: {
     userId: params.userId,
     template: "background-task-completed",
     idempotencyKey: `task-done:${params.workflowRunId}`,
+    ...rendered,
+  });
+}
+
+export async function sendLowCreditBalanceEmail(params: {
+  userId: string;
+  remainingCents: number;
+  planName: string;
+}): Promise<SendEmailResult> {
+  const contact = await lookupUserContact(params.userId);
+  if (!contact) return { status: "skipped", error: "user_not_found" };
+
+  const remainingUsd = `$${(params.remainingCents / 100).toFixed(2)}`;
+  const dayKey = new Date().toISOString().slice(0, 10);
+  const rendered = renderLowCreditBalanceEmail({
+    name: contact.name,
+    remainingUsd,
+    planName: params.planName,
+  });
+  return sendTransactionalEmail({
+    to: contact.email,
+    userId: params.userId,
+    template: "low-credit-balance",
+    idempotencyKey: `billing:low-credit:${params.userId}:${dayKey}`,
+    ...rendered,
+  });
+}
+
+export async function sendCreditsDepletedEmail(params: {
+  userId: string;
+  planName: string;
+}): Promise<SendEmailResult> {
+  const contact = await lookupUserContact(params.userId);
+  if (!contact) return { status: "skipped", error: "user_not_found" };
+
+  const dayKey = new Date().toISOString().slice(0, 10);
+  const rendered = renderCreditsDepletedEmail({
+    name: contact.name,
+    planName: params.planName,
+  });
+  return sendTransactionalEmail({
+    to: contact.email,
+    userId: params.userId,
+    template: "credits-depleted",
+    idempotencyKey: `billing:depleted:${params.userId}:${dayKey}`,
+    ...rendered,
+  });
+}
+
+export async function sendNewLocationLoginEmail(params: {
+  userId: string;
+  location: string;
+  ipAddress: string;
+  deviceLabel: string;
+}): Promise<SendEmailResult> {
+  const contact = await lookupUserContact(params.userId);
+  if (!contact) return { status: "skipped", error: "user_not_found" };
+
+  const dayKey = new Date().toISOString().slice(0, 10);
+  const rendered = renderNewLocationLoginEmail({
+    name: contact.name,
+    location: params.location,
+    ipAddress: params.ipAddress,
+    deviceLabel: params.deviceLabel,
+    loginTime: new Date().toUTCString(),
+  });
+  return sendTransactionalEmail({
+    to: contact.email,
+    userId: params.userId,
+    template: "new-location-login",
+    idempotencyKey: `security:new-login:${params.userId}:${params.ipAddress}:${dayKey}`,
+    ...rendered,
+  });
+}
+
+export async function sendPullRequestOpenedEmail(params: {
+  userId: string;
+  repoFullName: string;
+  prTitle: string;
+  prNumber: number;
+  prUrl: string;
+  branchName: string;
+}): Promise<SendEmailResult> {
+  const contact = await lookupUserContact(params.userId);
+  if (!contact) return { status: "skipped", error: "user_not_found" };
+
+  const rendered = renderPullRequestOpenedEmail({
+    name: contact.name,
+    repoFullName: params.repoFullName,
+    prTitle: params.prTitle,
+    prNumber: params.prNumber,
+    prUrl: params.prUrl,
+    branchName: params.branchName,
+  });
+  return sendTransactionalEmail({
+    to: contact.email,
+    userId: params.userId,
+    template: "pull-request-opened",
+    idempotencyKey: `github:pr:${params.repoFullName}#${params.prNumber}`,
     ...rendered,
   });
 }

@@ -395,3 +395,142 @@ export function renderBackgroundTaskCompletedEmail(params: {
     text: `${greeting}\n\nYour background task "${params.chatTitle}" finished while you were away.\n\nElapsed time: ${params.durationLabel}\nAutonomous steps: ${params.stepsCount}${costText}\n\nReview results: ${ctaUrl}\n`,
   };
 }
+
+export function renderLowCreditBalanceEmail(params: {
+  name?: string | null;
+  remainingUsd: string;
+  planName: string;
+}): RenderedEmail {
+  const firstName = params.name?.trim().split(/\s+/)[0];
+  const greeting = firstName ? `Hi ${firstName},` : "Hello,";
+  const ctaUrl = `${APP_URL}/settings/billing`;
+
+  const bodyHtml = `
+    <p style="margin:0 0 12px;">${escapeHtml(greeting)}</p>
+    <p style="margin:0;">Your Entry credit balance is running low. Top up credits or upgrade your plan to keep background runs and sandboxes uninterrupted.</p>
+    ${renderDetailTable([
+      { label: "Remaining balance", value: params.remainingUsd, mono: true },
+      { label: "Current plan", value: params.planName },
+    ])}
+  `;
+
+  return {
+    subject: `Low credit balance: ${params.remainingUsd} remaining`,
+    html: renderLayout({
+      previewText: `You have ${params.remainingUsd} remaining on your Entry ${params.planName} plan.`,
+      category: "Billing alert",
+      heading: "Your credit balance is running low",
+      subheading: `${params.remainingUsd} remaining`,
+      bodyHtml,
+      ctaLabel: "Top up credits",
+      ctaUrl,
+    }),
+    text: `${greeting}\n\nYour Entry credit balance is running low (${params.remainingUsd} remaining on ${params.planName}).\n\nTop up credits: ${ctaUrl}\n`,
+  };
+}
+
+export function renderCreditsDepletedEmail(params: {
+  name?: string | null;
+  planName: string;
+}): RenderedEmail {
+  const firstName = params.name?.trim().split(/\s+/)[0];
+  const greeting = firstName ? `Hi ${firstName},` : "Hello,";
+  const ctaUrl = `${APP_URL}/settings/billing`;
+
+  const bodyHtml = `
+    <p style="margin:0 0 12px;">${escapeHtml(greeting)}</p>
+    <p style="margin:0;">Your Entry credit balance has reached $0.00. New agent runs are paused until you add credits or upgrade your plan.</p>
+    ${renderDetailTable([
+      { label: "Remaining balance", value: "$0.00", mono: true },
+      { label: "Current plan", value: params.planName },
+    ])}
+  `;
+
+  return {
+    subject: "Entry credits depleted — action needed",
+    html: renderLayout({
+      previewText:
+        "Your Entry credit balance reached $0.00. Add credits to resume agent runs.",
+      category: "Billing alert",
+      heading: "Your credits have been depleted",
+      subheading: "Add credits or upgrade to continue running agents",
+      bodyHtml,
+      ctaLabel: "Manage billing",
+      ctaUrl,
+    }),
+    text: `${greeting}\n\nYour Entry credit balance has reached $0.00 on your ${params.planName} plan. New agent runs are paused until you add credits.\n\nManage billing: ${ctaUrl}\n`,
+  };
+}
+
+export function renderNewLocationLoginEmail(params: {
+  name?: string | null;
+  location: string;
+  ipAddress: string;
+  deviceLabel: string;
+  loginTime: string;
+}): RenderedEmail {
+  const firstName = params.name?.trim().split(/\s+/)[0];
+  const greeting = firstName ? `Hi ${firstName},` : "Hello,";
+  const ctaUrl = `${APP_URL}/settings`;
+
+  const bodyHtml = `
+    <p style="margin:0 0 12px;">${escapeHtml(greeting)}</p>
+    <p style="margin:0;">We noticed a sign-in to your Entry account from a new location or device. If this was you, no action is needed. If not, review your active sessions immediately.</p>
+    ${renderDetailTable([
+      { label: "Location", value: params.location },
+      { label: "IP address", value: params.ipAddress, mono: true },
+      { label: "Device", value: params.deviceLabel },
+      { label: "Time", value: params.loginTime, mono: true },
+    ])}
+  `;
+
+  return {
+    subject: `New sign-in from ${params.location}`,
+    html: renderLayout({
+      previewText: `New sign-in to your Entry account from ${params.location} (${params.ipAddress}).`,
+      category: "Security alert",
+      heading: "New sign-in to your account",
+      subheading: params.location,
+      bodyHtml,
+      ctaLabel: "Review account settings",
+      ctaUrl,
+    }),
+    text: `${greeting}\n\nNew sign-in to your Entry account.\n\nLocation: ${params.location}\nIP address: ${params.ipAddress}\nDevice: ${params.deviceLabel}\nTime: ${params.loginTime}\n\nReview settings: ${ctaUrl}\n`,
+  };
+}
+
+export function renderPullRequestOpenedEmail(params: {
+  name?: string | null;
+  repoFullName: string;
+  prTitle: string;
+  prNumber: number;
+  prUrl: string;
+  branchName: string;
+}): RenderedEmail {
+  const firstName = params.name?.trim().split(/\s+/)[0];
+  const greeting = firstName ? `Hi ${firstName},` : "Hello,";
+
+  const bodyHtml = `
+    <p style="margin:0 0 12px;">${escapeHtml(greeting)}</p>
+    <p style="margin:0;">Your Entry agent opened a new pull request ready for your review.</p>
+    ${renderDetailTable([
+      { label: "Repository", value: params.repoFullName, mono: true },
+      { label: "Pull request", value: `#${params.prNumber} ${params.prTitle}` },
+      { label: "Branch", value: params.branchName, mono: true },
+    ])}
+  `;
+
+  return {
+    subject: `PR #${params.prNumber} opened on ${params.repoFullName}`,
+    html: renderLayout({
+      previewText: `Entry opened PR #${params.prNumber}: ${params.prTitle}`,
+      category: "GitHub",
+      heading: `Pull request #${params.prNumber} is ready`,
+      subheading: params.prTitle,
+      bodyHtml,
+      ctaLabel: "View pull request",
+      ctaUrl: params.prUrl,
+    }),
+    text: `${greeting}\n\nYour Entry agent opened PR #${params.prNumber} on ${params.repoFullName}.\n\nTitle: ${params.prTitle}\nBranch: ${params.branchName}\nLink: ${params.prUrl}\n`,
+  };
+}
