@@ -688,7 +688,7 @@ export async function recordBillableUsage(
   }
 
   const costMicros = Math.max(1, Math.round(costUsd * 1_000_000));
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     // Lock the user row before touching billing_usage_events so parallel
     // charges cannot deadlock upgrading a shared FK lock.
     await prepareLots(tx, userId);
@@ -766,6 +766,13 @@ export async function recordBillableUsage(
       duplicate: false,
     };
   });
+
+  if (!result.duplicate && result.chargedCents > 0) {
+    const { maybeNotifyCreditUsageStage } = await import("./credit-alerts");
+    void maybeNotifyCreditUsageStage(userId, result.balanceCents);
+  }
+
+  return result;
 }
 
 /** Debits usage cost from a user's balance. Never blocks/throws on insufficient balance -- the balance is simply allowed to go negative; enforcement (hard-block for free, soft-cutoff for paid) happens at turn-start, not here. */

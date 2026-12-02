@@ -310,5 +310,31 @@ export function ClientTelemetryBeacon() {
     };
   }, []);
 
+  // Visibility-aware presence heartbeat (every 60s while tab is visible) so
+  // background email notifications skip when the user is actively on the site.
+  useEffect(() => {
+    const pingPresence = () => {
+      if (document.visibilityState !== "visible") return;
+      sendBeaconPayload({
+        eventType: "presence",
+        path: window.location.pathname || "/",
+      });
+    };
+
+    pingPresence();
+    const intervalId = window.setInterval(pingPresence, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        pingPresence();
+      }
+    };
+
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+
   return null;
 }

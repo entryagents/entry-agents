@@ -13,6 +13,7 @@ import {
   renderSubscriptionConfirmedEmail,
   renderWelcomeEmail,
 } from "./templates";
+import { isUserRecentlyActive } from "./presence";
 
 const RESEND_ENDPOINT = "https://api.resend.com/emails";
 const DEFAULT_EMAIL_FROM = "Entry <hello@entry-agents.dev>";
@@ -274,6 +275,10 @@ export async function sendBackgroundTaskCompletedEmail(params: {
   stepsCount: number;
   costUsd?: number;
 }): Promise<SendEmailResult> {
+  if (await isUserRecentlyActive(params.userId)) {
+    return { status: "skipped", error: "user_active_on_site" };
+  }
+
   const contact = await lookupUserContact(params.userId);
   if (!contact) return { status: "skipped", error: "user_not_found" };
 
@@ -411,6 +416,10 @@ export async function sendChatFailedEmail(params: {
   stepsCompleted?: number;
   durationMs?: number;
 }): Promise<SendEmailResult> {
+  if (await isUserRecentlyActive(params.userId)) {
+    return { status: "skipped", error: "user_active_on_site" };
+  }
+
   const contact = await lookupUserContact(params.userId);
   if (!contact) return { status: "skipped", error: "user_not_found" };
 

@@ -7,7 +7,7 @@ import { getServerSession } from "@/lib/session/get-server-session";
 import { extractClientGeo } from "@/lib/telemetry/client-geo";
 
 const beaconSchema = z.object({
-  eventType: z.enum(["page_view", "client_error", "web_vitals"]),
+  eventType: z.enum(["page_view", "client_error", "web_vitals", "presence"]),
   path: z.string().min(1).max(240),
   referrer: z.string().max(240).optional(),
   utmSource: z.string().max(80).optional(),
@@ -76,6 +76,17 @@ export async function POST(req: Request) {
     const geo = extractClientGeo(req.headers);
     const session = await getServerSession().catch(() => null);
     const userId = session?.user?.id ?? null;
+
+    if (data.eventType === "presence") {
+      if (userId) {
+        await db
+          .update(users)
+          .set({ lastSeenAt: new Date() })
+          .where(eq(users.id, userId))
+          .catch(() => {});
+      }
+      return new Response(null, { status: 204 });
+    }
 
     const daySalt = new Date().toISOString().slice(0, 10);
     const visitorHash = createHash("sha256")
