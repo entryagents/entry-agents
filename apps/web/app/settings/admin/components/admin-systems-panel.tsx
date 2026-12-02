@@ -19,8 +19,10 @@ import {
   FolderKanban,
   Mail,
   Plug,
+  Send,
   Webhook,
 } from "lucide-react";
+import { toast } from "sonner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AdminChatTranscriptDialog } from "./admin-chat-transcript-dialog";
 import type {
@@ -113,6 +115,8 @@ export function AdminSystemsPanel() {
   const [data, setData] = useState<AdminSystemsTelemetry | null>(null);
   const [loading, setLoading] = useState(true);
   const [inspectChatId, setInspectChatId] = useState<string | null>(null);
+  const [testTemplate, setTestTemplate] = useState("chat-failed");
+  const [sendingTest, setSendingTest] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -411,54 +415,119 @@ export function AdminSystemsPanel() {
 
         <TabsContent value="emails">
           <div className="overflow-hidden rounded-xl border border-border bg-card">
-            {data.emails.recent.length > 0 ? (
-              <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
-                <span className="text-xs font-medium text-muted-foreground">
-                  Recent transactional emails
-                </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+              <span className="text-xs font-medium text-muted-foreground">
+                Recent transactional emails
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  value={testTemplate}
+                  onChange={(e) => setTestTemplate(e.target.value)}
+                  aria-label="Test email template"
+                  className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                >
+                  <option value="chat-failed">Run failed</option>
+                  <option value="background-task-completed">
+                    Background task finished
+                  </option>
+                  <option value="welcome">Welcome</option>
+                  <option value="low-credit-balance">Low credit balance</option>
+                  <option value="credits-depleted">Credits depleted</option>
+                  <option value="new-location-login">New location login</option>
+                  <option value="pull-request-opened">
+                    Pull request opened
+                  </option>
+                  <option value="subscription-confirmed">
+                    Subscription confirmed
+                  </option>
+                  <option value="subscription-cancelled">
+                    Subscription cancelled
+                  </option>
+                  <option value="credit-topup-receipt">
+                    Credit top-up receipt
+                  </option>
+                </select>
                 <button
                   type="button"
-                  onClick={() => {
-                    const header = [
-                      "id",
-                      "to_email",
-                      "template",
-                      "subject",
-                      "status",
-                      "user_id",
-                      "created_at",
-                    ];
-                    const csvRows = [
-                      header.join(","),
-                      ...data.emails.recent.map((row) =>
-                        [
-                          row.id,
-                          JSON.stringify(row.toEmail),
-                          JSON.stringify(row.template),
-                          JSON.stringify(row.subject),
-                          row.status,
-                          row.userId ?? "",
-                          row.createdAt,
-                        ].join(","),
-                      ),
-                    ];
-                    const blob = new Blob([csvRows.join("\n")], {
-                      type: "text/csv;charset=utf-8",
-                    });
-                    const url = URL.createObjectURL(blob);
-                    const a = document.createElement("a");
-                    a.href = url;
-                    a.download = `entry-email-logs-${new Date().toISOString().slice(0, 10)}.csv`;
-                    a.click();
-                    URL.revokeObjectURL(url);
+                  disabled={sendingTest}
+                  onClick={async () => {
+                    setSendingTest(true);
+                    try {
+                      const res = await fetch("/api/admin/email-preview/send", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ template: testTemplate }),
+                      });
+                      const body = (await res.json().catch(() => null)) as {
+                        ok?: boolean;
+                        result?: { status?: string; error?: string };
+                        error?: string;
+                      } | null;
+                      if (res.ok && body?.ok) {
+                        toast.success(`Test "${testTemplate}" email sent`);
+                      } else {
+                        toast.error(
+                          body?.result?.error ??
+                            body?.error ??
+                            "Failed to send test email",
+                        );
+                      }
+                    } catch {
+                      toast.error("Network error sending test email");
+                    } finally {
+                      setSendingTest(false);
+                    }
                   }}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
                 >
-                  <Download className="size-3.5" strokeWidth={1.5} />
-                  Export CSV
+                  <Send className="size-3.5" strokeWidth={1.5} />
+                  {sendingTest ? "Sending…" : "Send test email"}
                 </button>
+                {data.emails.recent.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const header = [
+                        "id",
+                        "to_email",
+                        "template",
+                        "subject",
+                        "status",
+                        "user_id",
+                        "created_at",
+                      ];
+                      const csvRows = [
+                        header.join(","),
+                        ...data.emails.recent.map((row) =>
+                          [
+                            row.id,
+                            JSON.stringify(row.toEmail),
+                            JSON.stringify(row.template),
+                            JSON.stringify(row.subject),
+                            row.status,
+                            row.userId ?? "",
+                            row.createdAt,
+                          ].join(","),
+                        ),
+                      ];
+                      const blob = new Blob([csvRows.join("\n")], {
+                        type: "text/csv;charset=utf-8",
+                      });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = `entry-email-logs-${new Date().toISOString().slice(0, 10)}.csv`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                  >
+                    <Download className="size-3.5" strokeWidth={1.5} />
+                    Export CSV
+                  </button>
+                ) : null}
               </div>
-            ) : null}
+            </div>
             <div className="overflow-x-auto">
               {data.emails.recent.length === 0 ? (
                 <div className="p-6 text-center text-xs text-muted-foreground">
