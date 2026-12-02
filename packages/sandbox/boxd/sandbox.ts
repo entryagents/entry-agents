@@ -407,7 +407,7 @@ export class BoxdSandbox implements Sandbox {
 
   async snapshot(): Promise<SnapshotResult> {
     this.assertRunning();
-    const snapshotName = `snap-${this.machineName}-${Date.now()}`.slice(0, 63);
+    const snapshotName = `snap-${this.machineName}`.slice(0, 63);
     const created = await this.client.snapshots.create(
       this.machineId,
       snapshotName,

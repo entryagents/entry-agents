@@ -161,6 +161,19 @@ export async function PATCH(
     return Response.json({ error: "Session not found" }, { status: 404 });
   }
 
+  if (
+    typeof body.projectId === "string" &&
+    body.projectId.trim().length > 0 &&
+    body.projectId.trim() !== existingSession.projectId
+  ) {
+    const { migrateSessionToProjectSandbox } =
+      await import("@/lib/sandbox/migrate-to-project");
+    await migrateSessionToProjectSandbox({
+      session: existingSession,
+      targetProjectId: body.projectId.trim(),
+    }).catch(() => {});
+  }
+
   return Response.json({ session: updatedSession });
 }
 

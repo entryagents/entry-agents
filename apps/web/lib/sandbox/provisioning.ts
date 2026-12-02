@@ -353,6 +353,26 @@ export async function provisionSessionSandbox(params: {
           ),
         );
       const busySessionIds = new Set(busyRows.map((r) => r.sessionId));
+      const busyDistinctHandles = new Set<string>();
+      for (const s of userSessions) {
+        if (s.status === "archived" || !s.sandboxState) continue;
+        if (String(s.sandboxState.type) !== provider.id) continue;
+        const handle = getSandboxRuntimeHandle(s.sandboxState);
+        if (!handle) continue;
+        if (busySessionIds.has(s.id)) {
+          busyDistinctHandles.add(handle);
+        }
+      }
+      if (busyDistinctHandles.size >= sandboxPolicy.maxConcurrentActiveVms) {
+        const vmLabel =
+          sandboxPolicy.maxConcurrentActiveVms === 1
+            ? "1 concurrent sandbox"
+            : `${sandboxPolicy.maxConcurrentActiveVms} concurrent sandboxes`;
+        throw new Error(
+          `${vmLabel} are already running on your ${plan.name} plan. Wait for one to finish, or move this chat into a project to share a sandbox.`,
+        );
+      }
+
       const evictions = selectIdleSandboxesToEvict({
         currentSessionId: session.id,
         currentSandboxState: session.sandboxState,
