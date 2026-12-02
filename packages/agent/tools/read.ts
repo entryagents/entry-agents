@@ -73,8 +73,8 @@ function imageMediaTypeForPath(path: string): string | undefined {
   return extension ? IMAGE_MEDIA_TYPES[extension.toLowerCase()] : undefined;
 }
 
-/** 2 MB of raw bytes ~= 2.7 MB once base64-encoded into the tool result. */
-const MAX_IMAGE_RESULT_BYTES = 2 * 1024 * 1024;
+/** 30 KB of raw bytes ~= 40 KB base64 (~10K vision tokens max). */
+const MAX_IMAGE_RESULT_BYTES = 30 * 1024;
 
 export const readFileTool = () =>
   tool({
@@ -126,12 +126,13 @@ USAGE:
 - By default reads up to 500 lines starting from line 1 (pass a higher limit if you know you need more)
 - Use offset and limit for long files (both are line-based, 1-indexed)
 - Negative offset reads the tail: offset=-50 is the last 50 lines
-- Ceilings protect the context window: 500-line default window (explicit limit allowed), 128KB per read, and 2000 chars per line (over-long lines are clamped with a visible marker)
+- Ceilings protect the context window: 500-line default window (explicit limit allowed), 25KB per text read, 30KB raw (~40KB base64) per image read, and 2000 chars per line (over-long lines are clamped with a visible marker)
 - If the file was cut, the result includes nextOffset — pass it as the next offset to resume exactly where it stopped
 - Re-reading the SAME range of an unchanged file returns a cheap "unchanged" notice instead of the full content; a different offset/limit always returns the requested lines
 - Results include line numbers starting at 1 in "N: content" format
 
 WHEN NOT TO USE:
+- You only need an image's dimensions, format, or file size — use \`bash\` with \`identify\` or \`file\` (~8 bytes vs thousands of vision tokens); \`read\` attaches pixel data to the prompt
 - You only need a file's API, exports, or symbol signatures — use \`sightline_file\` (~40 tokens vs thousands)
 - You want to locate a symbol definition or callers — use \`sightline_find\` or \`sightline_callers\`
 
@@ -240,7 +241,7 @@ EXAMPLES:
           }
           return {
             success: false,
-            error: `This image is ${(buffer.byteLength / 1024 / 1024).toFixed(1)} MB, larger than the ${(MAX_IMAGE_RESULT_BYTES / 1024 / 1024).toFixed(0)} MB that can be attached to a tool result. Downscale it (e.g. \`convert in.png -resize 1600x1600 out.png\`) and read the smaller file.`,
+            error: `This image is ${Math.round(buffer.byteLength / 1024)} KB, larger than the ${Math.round(MAX_IMAGE_RESULT_BYTES / 1024)} KB (${Math.round((MAX_IMAGE_RESULT_BYTES * 4) / 3 / 1024)} KB base64) vision budget. If you only need dimensions or format, run \`identify\` via bash. To inspect visually, downscale it first (e.g. \`convert in.png -resize 1200x1200\\> -strip -quality 80 out.jpg\`) and read the smaller file.`,
           };
         }
 
