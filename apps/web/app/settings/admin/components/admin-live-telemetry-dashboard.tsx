@@ -859,7 +859,7 @@ export function AdminLiveTelemetryDashboard() {
 
             {section === "sandboxes" && (
               <>
-                <AdminSandboxAnalyticsPanel />
+                <AdminSandboxAnalyticsPanel windowRange={windowRange} />
                 <ActiveRunsAndSandboxesPanel data={data} />
                 <McpAndFailuresPanel data={data} />
               </>

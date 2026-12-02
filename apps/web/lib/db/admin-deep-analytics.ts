@@ -233,9 +233,12 @@ const LOT_KIND_LABELS: Record<CreditLotKindSummary["kind"], string> = {
   purchased: "Purchased top-ups",
 };
 
-export async function getAdminDeepAnalytics(): Promise<AdminDeepAnalytics> {
+export async function getAdminDeepAnalytics(
+  window: import("./admin-telemetry").AdminTelemetryWindow = "30d",
+): Promise<AdminDeepAnalytics> {
+  const { getAdminTelemetryWindowMs } = await import("./admin-telemetry");
   const now = new Date();
-  const cutoff30d = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  const cutoff30d = new Date(now.getTime() - getAdminTelemetryWindowMs(window));
   const cutoff14d = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
   const cutoff7d = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
   const plus7d = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);

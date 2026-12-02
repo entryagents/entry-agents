@@ -98,13 +98,20 @@ function StateTooltip({
   );
 }
 
-export function AdminSandboxAnalyticsPanel() {
+export function AdminSandboxAnalyticsPanel({
+  windowRange = "30d",
+}: {
+  windowRange?: string;
+}) {
   const [data, setData] = useState<AdminSandboxAnalytics | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/admin/sandbox-analytics", { cache: "no-store" })
+    fetch(
+      `/api/admin/sandbox-analytics?window=${encodeURIComponent(windowRange)}`,
+      { cache: "no-store" },
+    )
       .then((res) => (res.ok ? res.json() : null))
       .then((json: AdminSandboxAnalytics | null) => {
         if (!cancelled && json) setData(json);
@@ -115,7 +122,7 @@ export function AdminSandboxAnalyticsPanel() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [windowRange]);
 
   if (loading && !data) {
     return (
