@@ -1,7 +1,6 @@
 import { redirect } from "next/navigation";
 import { isUserAdmin } from "@/lib/db/users";
 import { getServerSession } from "@/lib/session/get-server-session";
-import { AdminSubNav } from "../admin-sub-nav";
 import { SandboxCostsClient } from "./sandbox-costs-client";
 
 export const dynamic = "force-dynamic";
@@ -27,7 +26,6 @@ export default async function AdminSandboxesPage() {
           retention cleanup.
         </p>
       </div>
-      <AdminSubNav />
       <SandboxCostsClient />
     </div>
   );

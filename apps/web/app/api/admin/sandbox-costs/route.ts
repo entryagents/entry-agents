@@ -288,6 +288,8 @@ function andOrNonArchived() {
 
 const adminActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("reap_expired") }),
+  z.object({ action: z.literal("purge_all_snapshots") }),
+  z.object({ action: z.literal("purge_orphaned_machines") }),
   z.object({
     action: z.literal("delete_snapshot"),
     name: z.string().min(1),
@@ -317,6 +319,48 @@ export async function POST(req: Request) {
     if (parsed.data.action === "reap_expired") {
       const result = await reapExpiredBoxdSnapshots();
       return NextResponse.json({ success: true, ...result });
+    }
+
+    if (parsed.data.action === "purge_all_snapshots") {
+      const snaps = await listAllBoxdSnapshots();
+      let deletedCount = 0;
+      await Promise.allSettled(
+        snaps.map(async (s) => {
+          await deleteBoxdSnapshot(s.name);
+          deletedCount += 1;
+        }),
+      );
+      await db
+        .update(sessions)
+        .set({ snapshotUrl: null, snapshotCreatedAt: null })
+        .where(isNotNull(sessions.snapshotUrl));
+      return NextResponse.json({ success: true, deletedCount });
+    }
+
+    if (parsed.data.action === "purge_orphaned_machines") {
+      const [liveMachines, dbSessions] = await Promise.all([
+        listAllBoxdMachines(),
+        db
+          .select({ sandboxState: sessions.sandboxState })
+          .from(sessions)
+          .where(ne(sessions.status, "archived")),
+      ]);
+      const knownHandles = new Set<string>();
+      for (const row of dbSessions) {
+        const handle = getSandboxRuntimeHandle(row.sandboxState);
+        if (handle) knownHandles.add(handle);
+      }
+      const orphaned = liveMachines.filter(
+        (m) => !knownHandles.has(m.id) && !knownHandles.has(m.name),
+      );
+      let deletedCount = 0;
+      await Promise.allSettled(
+        orphaned.map(async (m) => {
+          await deleteBoxdMachine(m.id);
+          deletedCount += 1;
+        }),
+      );
+      return NextResponse.json({ success: true, deletedCount });
     }
 
     if (parsed.data.action === "delete_snapshot") {
