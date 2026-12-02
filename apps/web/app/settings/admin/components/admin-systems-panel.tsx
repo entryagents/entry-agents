@@ -116,6 +116,7 @@ export function AdminSystemsPanel() {
   const [loading, setLoading] = useState(true);
   const [inspectChatId, setInspectChatId] = useState<string | null>(null);
   const [testTemplate, setTestTemplate] = useState("chat-failed");
+  const [testRecipient, setTestRecipient] = useState("");
   const [sendingTest, setSendingTest] = useState(false);
 
   useEffect(() => {
@@ -447,16 +448,28 @@ export function AdminSystemsPanel() {
                     Credit top-up receipt
                   </option>
                 </select>
+                <input
+                  type="email"
+                  value={testRecipient}
+                  onChange={(e) => setTestRecipient(e.target.value)}
+                  placeholder="Recipient email (optional)…"
+                  aria-label="Test email recipient"
+                  className="h-7 w-48 rounded-md border border-border bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                />
                 <button
                   type="button"
                   disabled={sendingTest}
                   onClick={async () => {
                     setSendingTest(true);
                     try {
+                      const trimmedTo = testRecipient.trim();
                       const res = await fetch("/api/admin/email-preview/send", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ template: testTemplate }),
+                        body: JSON.stringify({
+                          template: testTemplate,
+                          ...(trimmedTo ? { to: trimmedTo } : {}),
+                        }),
                       });
                       const body = (await res.json().catch(() => null)) as {
                         ok?: boolean;
@@ -464,7 +477,9 @@ export function AdminSystemsPanel() {
                         error?: string;
                       } | null;
                       if (res.ok && body?.ok) {
-                        toast.success(`Test "${testTemplate}" email sent`);
+                        toast.success(
+                          `Test "${testTemplate}" email sent${trimmedTo ? ` to ${trimmedTo}` : ""}`,
+                        );
                       } else {
                         toast.error(
                           body?.result?.error ??
