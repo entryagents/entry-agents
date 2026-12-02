@@ -14,7 +14,7 @@
 /** Ceiling 1: the line window (ordinary long files). */
 export const READ_MAX_LINES = 2_000;
 /** Ceiling 2: the byte budget (logs and other wide-content files). */
-export const READ_BYTE_CEILING = 128 * 1024;
+export const READ_BYTE_CEILING = 25 * 1024;
 /** Ceiling 3: the per-line clamp (minified bundles that are one line). */
 export const READ_MAX_LINE_CHARS = 2_000;
 

@@ -70,15 +70,38 @@ export function sanitizeMessageForDatabase<T extends WebAgentUIMessage>(
         output !== null &&
         typeof output === "object"
       ) {
+        let sanitizedOutput = output as Record<string, unknown>;
+        // Unconditionally strip inline base64 image payloads from tool outputs
+        // (e.g. read tool `{ kind: "image", image: { data, mediaType, sizeBytes } }`)
+        // so repeated image reads never bloat PostgreSQL rows.
+        const nestedImage = sanitizedOutput.image;
+        if (
+          nestedImage &&
+          typeof nestedImage === "object" &&
+          typeof (nestedImage as Record<string, unknown>).data === "string" &&
+          ((nestedImage as Record<string, unknown>).data as string).length > 512
+        ) {
+          sanitizedOutput = {
+            ...sanitizedOutput,
+            image: {
+              ...(nestedImage as Record<string, unknown>),
+              data: "[Image binary omitted from db storage]",
+            },
+          };
+          updated = {
+            ...(updated ?? part),
+            output: sanitizedOutput,
+          };
+        }
         try {
-          const serialized = JSON.stringify(output);
-          if (serialized.length > 131_072) {
+          const serialized = JSON.stringify(sanitizedOutput);
+          if (serialized.length > 65_536) {
             updated = {
               ...(updated ?? part),
               output: {
                 truncated: true,
                 preview:
-                  serialized.slice(0, 65_536) +
+                  serialized.slice(0, 32_768) +
                   "\n...[output truncated for db storage]",
               },
             };
