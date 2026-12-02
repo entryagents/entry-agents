@@ -59,10 +59,10 @@ export default function PricingPage() {
       url: `${SITE_URL}/pricing`,
       description:
         plan.id === "free"
-          ? "Free tier with $1.00 starter credit, unlimited chats, and a shared 1 vCPU cloud sandbox."
+          ? "Free tier with $1.00 starter credit, up to 2 concurrent chats, and a shared 1 vCPU cloud sandbox."
           : plan.id === "plus"
-            ? "$3/mo with $6.00 monthly credit, unlimited chats, all models, and a shared 1 vCPU cloud sandbox."
-            : "$10/mo with $28.00 monthly credit, unlimited chats, all models, and up to 3 dedicated 2 vCPU sandboxes with 14-day snapshots.",
+            ? "$3/mo with $6.00 monthly credit, up to 4 concurrent chats, all models, and a shared 1 vCPU cloud sandbox."
+            : "$10/mo with $28.00 monthly credit, up to 10 concurrent chats, all models, and up to 3 dedicated 2 vCPU sandboxes with 14-day snapshots.",
     })),
   };
 

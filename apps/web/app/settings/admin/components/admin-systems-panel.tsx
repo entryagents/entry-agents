@@ -432,12 +432,8 @@ export function AdminSystemsPanel() {
                     Background task finished
                   </option>
                   <option value="welcome">Welcome</option>
-                  <option value="low-credit-balance">Low credit balance</option>
                   <option value="credits-depleted">Credits depleted</option>
                   <option value="new-location-login">New location login</option>
-                  <option value="pull-request-opened">
-                    Pull request opened
-                  </option>
                   <option value="subscription-confirmed">
                     Subscription confirmed
                   </option>

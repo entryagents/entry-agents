@@ -1,20 +1,13 @@
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { users } from "@/lib/db/schema";
-import {
-  sendCreditsDepletedEmail,
-  sendLowCreditBalanceEmail,
-} from "@/lib/email/client";
+import { sendCreditsDepletedEmail } from "@/lib/email/client";
 import { getPlanDefinition } from "./plans";
 
-export type CreditUsageAlertStage = 70 | 90 | 100;
-
-const FREE_PLAN_STARTER_GRANT_CENTS = 100;
+export type CreditUsageAlertStage = 100;
 
 /**
- * Pure threshold evaluator for staged credit alerts (70%, 90%, 100%).
- * Compares remaining spendable credits against the user's current plan
- * grant (or $1.00 starter grant on Free).
+ * Only notify users when their credit grant is 100% exhausted (<= 0 cents).
  */
 export function evaluateCreditUsageStage(input: {
   planId: string | null | undefined;
@@ -23,37 +16,22 @@ export function evaluateCreditUsageStage(input: {
   if (input.creditBalanceCents <= 0) {
     return 100;
   }
-
-  const plan = getPlanDefinition(input.planId);
-  const referenceBudgetCents =
-    plan.creditGrantCents > 0
-      ? plan.creditGrantCents
-      : FREE_PLAN_STARTER_GRANT_CENTS;
-
-  if (referenceBudgetCents <= 0) {
-    return null;
-  }
-
-  const usedRatio = 1 - input.creditBalanceCents / referenceBudgetCents;
-  if (usedRatio >= 0.9) {
-    return 90;
-  }
-  if (usedRatio >= 0.7) {
-    return 70;
-  }
   return null;
 }
 
 /**
- * Best-effort staged credit alert dispatcher (70% -> 90% -> 100%).
- * Strictly DB-idempotent per (userId, billing cycle, stage) via `email_logs`,
- * so each stage is sent at most once per billing cycle.
+ * Best-effort credit exhaustion alert (100% only).
+ * Strictly DB-idempotent per (userId, billing cycle) via `email_logs`.
  */
 export async function maybeNotifyCreditUsageStage(
   userId: string,
   balanceAfterCents: number,
 ): Promise<void> {
   try {
+    if (balanceAfterCents > 0) {
+      return;
+    }
+
     const [row] = await db
       .select({
         plan: users.plan,
@@ -68,34 +46,17 @@ export async function maybeNotifyCreditUsageStage(
       return;
     }
 
-    const stage = evaluateCreditUsageStage({
-      planId: row.plan,
-      creditBalanceCents: balanceAfterCents,
-    });
-    if (!stage) {
-      return;
-    }
-
     const plan = getPlanDefinition(row.plan);
     const cycleKey = row.billingCycleAnchor
       ? row.billingCycleAnchor.toISOString().slice(0, 10)
       : "free";
 
-    if (stage === 100) {
-      await sendCreditsDepletedEmail({
-        userId,
-        planName: plan.name,
-        cycleKey,
-      });
-    } else {
-      await sendLowCreditBalanceEmail({
-        userId,
-        usedPercent: stage,
-        planName: plan.name,
-        cycleKey,
-      });
-    }
+    await sendCreditsDepletedEmail({
+      userId,
+      planName: plan.name,
+      cycleKey,
+    });
   } catch (err) {
-    console.warn("[billing] Best-effort credit usage alert failed:", err);
+    console.warn("[billing] Best-effort credit exhausted alert failed:", err);
   }
 }

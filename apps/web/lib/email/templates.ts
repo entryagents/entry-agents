@@ -287,41 +287,6 @@ export function renderBackgroundTaskCompletedEmail(params: {
   };
 }
 
-export type CreditUsageStage = 70 | 90 | 100;
-
-export function renderLowCreditBalanceEmail(params: {
-  name?: string | null;
-  usedPercent?: 70 | 90;
-  planName?: string;
-}): RenderedEmail {
-  const firstName = params.name?.trim().split(/\s+/)[0];
-  const greeting = firstName ? `Hi ${firstName},` : "Hi,";
-  const ctaUrl = `${APP_URL}/settings/billing`;
-  const usedPercent = params.usedPercent ?? 70;
-  const isTopPlan = (params.planName ?? "").trim().toLowerCase() === "builder";
-  const actionLine = isTopPlan
-    ? "Add credits anytime so your runs don't pause."
-    : "Add credits or upgrade your plan so your runs don't pause.";
-
-  const bodyHtml = `
-    <p style="margin:0;">${escapeHtml(greeting)} ${escapeHtml(actionLine)}</p>
-  `;
-
-  return {
-    subject: `You've used ${usedPercent}% of your Entry credits`,
-    html: renderLayout({
-      previewText: `You've used ${usedPercent}% of your Entry credits.`,
-      heading: `You've used ${usedPercent}% of your credits`,
-      bodyHtml,
-      ctaLabel: "Add credits",
-      ctaUrl,
-      tone: "warning",
-      showPreferencesLink: true,
-    }),
-    text: `${greeting}\n\nYou've used ${usedPercent}% of your Entry credits. ${actionLine}\n\nAdd credits: ${ctaUrl}\n`,
-  };
-}
-
 export function renderCreditsDepletedEmail(params: {
   name?: string | null;
   planName?: string;
@@ -386,40 +351,6 @@ export function renderNewLocationLoginEmail(params: {
       showPreferencesLink: true,
     }),
     text: `${greeting}\n\nNew sign-in to Entry.\n\nLocation: ${params.location}\nIP: ${params.ipAddress}\nDevice: ${params.deviceLabel}\nTime: ${params.loginTime}\n\nReview sessions: ${ctaUrl}\n`,
-  };
-}
-
-export function renderPullRequestOpenedEmail(params: {
-  name?: string | null;
-  repoFullName: string;
-  prTitle: string;
-  prNumber: number;
-  prUrl: string;
-  branchName: string;
-}): RenderedEmail {
-  const firstName = params.name?.trim().split(/\s+/)[0];
-  const greeting = firstName ? `Hi ${firstName},` : "Hi,";
-
-  const bodyHtml = `
-    <p style="margin:0;">${escapeHtml(greeting)} Entry opened a pull request on <strong>${escapeHtml(params.repoFullName)}</strong>.</p>
-    ${renderDetailTable([
-      { label: "PR", value: `#${params.prNumber} ${params.prTitle}` },
-      { label: "Branch", value: params.branchName, mono: true },
-    ])}
-  `;
-
-  return {
-    subject: `PR #${params.prNumber} opened on ${params.repoFullName}`,
-    html: renderLayout({
-      previewText: `PR #${params.prNumber}: ${params.prTitle}`,
-      heading: `PR #${params.prNumber} is ready`,
-      bodyHtml,
-      ctaLabel: "View pull request",
-      ctaUrl: params.prUrl,
-      tone: "success",
-      showPreferencesLink: true,
-    }),
-    text: `${greeting}\n\nEntry opened PR #${params.prNumber} on ${params.repoFullName}: ${params.prTitle}\nBranch: ${params.branchName}\n${params.prUrl}\n`,
   };
 }
 

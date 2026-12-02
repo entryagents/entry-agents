@@ -6,9 +6,7 @@ import {
   renderChatFailedEmail,
   renderCreditsDepletedEmail,
   renderCreditTopupReceiptEmail,
-  renderLowCreditBalanceEmail,
   renderNewLocationLoginEmail,
-  renderPullRequestOpenedEmail,
   renderSubscriptionCancelledEmail,
   renderSubscriptionConfirmedEmail,
   renderWelcomeEmail,
@@ -23,10 +21,8 @@ const bodySchema = z.object({
     "welcome",
     "chat-failed",
     "background-task-completed",
-    "low-credit-balance",
     "credits-depleted",
     "new-location-login",
-    "pull-request-opened",
     "subscription-confirmed",
     "subscription-cancelled",
     "credit-topup-receipt",
@@ -82,12 +78,6 @@ export async function POST(req: Request) {
           stepsCount: 22,
           costUsd: "$0.1420",
         });
-      case "low-credit-balance":
-        return renderLowCreditBalanceEmail({
-          name,
-          usedPercent: 70,
-          planName: "Builder",
-        });
       case "credits-depleted":
         return renderCreditsDepletedEmail({
           name,
@@ -100,15 +90,6 @@ export async function POST(req: Request) {
           ipAddress: "102.89.44.12",
           deviceLabel: "Chrome on macOS",
           loginTime: new Date().toUTCString(),
-        });
-      case "pull-request-opened":
-        return renderPullRequestOpenedEmail({
-          name,
-          repoFullName: "entryagents/entry-agents",
-          prTitle: "fix(agent): cap read image budget and strip DB base64",
-          prNumber: 425,
-          prUrl: "https://github.com/entryagents/entry-agents/pull/425",
-          branchName: "feat/agent-cap-images",
         });
       case "subscription-confirmed":
         return renderSubscriptionConfirmedEmail({

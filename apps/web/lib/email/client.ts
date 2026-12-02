@@ -10,9 +10,7 @@ import {
   renderChatFailedEmail,
   renderCreditsDepletedEmail,
   renderCreditTopupReceiptEmail,
-  renderLowCreditBalanceEmail,
   renderNewLocationLoginEmail,
-  renderPullRequestOpenedEmail,
   renderSubscriptionCancelledEmail,
   renderSubscriptionConfirmedEmail,
   renderWelcomeEmail,
@@ -330,41 +328,11 @@ export async function sendBackgroundTaskCompletedEmail(params: {
   });
 }
 
-export async function sendLowCreditBalanceEmail(params: {
-  userId: string;
-  usedPercent: 70 | 90;
-  planName: string;
-  cycleKey?: string;
-}): Promise<SendEmailResult> {
-  if (!(await isEmailCategoryEnabled(params.userId, "billingAlerts"))) {
-    return { status: "skipped", error: "user_opted_out" };
-  }
-  const contact = await lookupUserContact(params.userId);
-  if (!contact) return { status: "skipped", error: "user_not_found" };
-
-  const cycleKey = params.cycleKey ?? new Date().toISOString().slice(0, 10);
-  const rendered = renderLowCreditBalanceEmail({
-    name: contact.name,
-    usedPercent: params.usedPercent,
-    planName: params.planName,
-  });
-  return sendTransactionalEmail({
-    to: contact.email,
-    userId: params.userId,
-    template: "low-credit-balance",
-    idempotencyKey: `billing:usage-stage:${params.userId}:${cycleKey}:${params.usedPercent}`,
-    ...rendered,
-  });
-}
-
 export async function sendCreditsDepletedEmail(params: {
   userId: string;
   planName: string;
   cycleKey?: string;
 }): Promise<SendEmailResult> {
-  if (!(await isEmailCategoryEnabled(params.userId, "billingAlerts"))) {
-    return { status: "skipped", error: "user_opted_out" };
-  }
   const contact = await lookupUserContact(params.userId);
   if (!contact) return { status: "skipped", error: "user_not_found" };
 
@@ -388,9 +356,6 @@ export async function sendNewLocationLoginEmail(params: {
   ipAddress: string;
   deviceLabel: string;
 }): Promise<SendEmailResult> {
-  if (!(await isEmailCategoryEnabled(params.userId, "securityAlerts"))) {
-    return { status: "skipped", error: "user_opted_out" };
-  }
   const contact = await lookupUserContact(params.userId);
   if (!contact) return { status: "skipped", error: "user_not_found" };
 
@@ -407,37 +372,6 @@ export async function sendNewLocationLoginEmail(params: {
     userId: params.userId,
     template: "new-location-login",
     idempotencyKey: `security:new-login:${params.userId}:${params.ipAddress}:${dayKey}`,
-    ...rendered,
-  });
-}
-
-export async function sendPullRequestOpenedEmail(params: {
-  userId: string;
-  repoFullName: string;
-  prTitle: string;
-  prNumber: number;
-  prUrl: string;
-  branchName: string;
-}): Promise<SendEmailResult> {
-  if (!(await isEmailCategoryEnabled(params.userId, "pullRequests"))) {
-    return { status: "skipped", error: "user_opted_out" };
-  }
-  const contact = await lookupUserContact(params.userId);
-  if (!contact) return { status: "skipped", error: "user_not_found" };
-
-  const rendered = renderPullRequestOpenedEmail({
-    name: contact.name,
-    repoFullName: params.repoFullName,
-    prTitle: params.prTitle,
-    prNumber: params.prNumber,
-    prUrl: params.prUrl,
-    branchName: params.branchName,
-  });
-  return sendTransactionalEmail({
-    to: contact.email,
-    userId: params.userId,
-    template: "pull-request-opened",
-    idempotencyKey: `github:pr:${params.repoFullName}#${params.prNumber}`,
     ...rendered,
   });
 }
