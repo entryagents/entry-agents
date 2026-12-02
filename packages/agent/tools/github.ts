@@ -152,12 +152,18 @@ export function githubCliTool() {
         }
         try {
           const result = await github.cli({ args: input.args });
+          const capText = (text: string | undefined, max = 16_000) => {
+            if (!text || text.length <= max) return text;
+            const head = Math.floor(max * 0.7);
+            const tail = max - head;
+            return `${text.slice(0, head)}\n\n[... ${text.length - max} chars omitted ...]\n\n${text.slice(-tail)}`;
+          };
           return {
             success: result.success,
             action: input.action,
             exitCode: result.exitCode,
-            stdout: result.stdout,
-            stderr: result.stderr,
+            stdout: capText(result.stdout),
+            stderr: capText(result.stderr, 8_000),
             error: result.error,
           };
         } catch (error) {

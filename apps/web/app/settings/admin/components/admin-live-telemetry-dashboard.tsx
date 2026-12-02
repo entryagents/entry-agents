@@ -810,7 +810,9 @@ export function AdminLiveTelemetryDashboard() {
 
             {section === "feed" && <AdminLiveFeedPanel />}
 
-            {section === "traffic" && <AdminProductAnalyticsPanel />}
+            {section === "traffic" && (
+              <AdminProductAnalyticsPanel windowRange={windowRange} />
+            )}
 
             {section === "audience" && <AdminAudienceGeoPanel />}
 
