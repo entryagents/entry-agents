@@ -121,7 +121,7 @@ function renderLayout(params: {
       ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:28px;">
           <tr>
             <td>
-              <a href="${escapeHtml(params.ctaUrl)}" style="display:inline-block;background:${ctaBg};color:#ffffff;text-decoration:none;font-size:14px;font-weight:500;padding:12px 24px;border-radius:8px;letter-spacing:-0.01em;">
+              <a href="${escapeHtml(params.ctaUrl)}" style="display:inline-block;background:${ctaBg};color:#ffffff;text-decoration:none;font-size:14px;font-weight:500;padding:12px 26px;border-radius:999px;letter-spacing:-0.01em;">
                 ${escapeHtml(params.ctaLabel)}
               </a>
             </td>
@@ -154,31 +154,26 @@ function renderLayout(params: {
     <tr>
       <td align="center">
         <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:580px;background:#ffffff;border:1px solid #e7e5e4;border-radius:12px;overflow:hidden;">
-          <!-- Top semantic accent bar -->
+          <!-- Entry Midnight Cloud Header -->
           <tr>
-            <td style="height:3px;background:${tone.bar};font-size:0;line-height:0;">&nbsp;</td>
-          </tr>
-
-          <!-- Entry Cloud Sky Header -->
-          <tr>
-            <td background="${APP_URL}/images/hero-cloud-light.jpg" style="background-color:#eef2f7;background-image:url('${APP_URL}/images/hero-cloud-light.jpg');background-size:cover;background-position:center;padding:28px 32px;border-bottom:1px solid #e5e7eb;">
+            <td background="${APP_URL}/images/hero-cloud-dark.jpg" style="background-color:#0f172a;background-image:url('${APP_URL}/images/hero-cloud-dark.jpg');background-size:cover;background-position:center;padding:28px 32px;">
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
                 <tr>
                   <td style="vertical-align:middle;">
                     <table role="presentation" cellpadding="0" cellspacing="0">
                       <tr>
                         <td style="vertical-align:middle;">
-                          <img src="${APP_URL}/logo-light.png?v=3" alt="Entry" width="28" height="28" style="display:block;border-radius:7px;border:0;outline:none;" />
+                          <img src="${APP_URL}/logo-dark.png?v=3" alt="Entry" width="28" height="28" style="display:block;border-radius:7px;border:0;outline:none;" />
                         </td>
-                        <td style="padding-left:10px;vertical-align:middle;font-size:16px;font-weight:600;color:#0f172a;letter-spacing:-0.025em;">
+                        <td style="padding-left:10px;vertical-align:middle;font-size:16px;font-weight:600;color:#ffffff;letter-spacing:-0.025em;">
                           Entry
                         </td>
                       </tr>
                     </table>
                   </td>
                   <td align="right" style="vertical-align:middle;">
-                    <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(255,255,255,0.88);border:1px solid rgba(15,23,42,0.08);font-size:11.5px;font-weight:500;color:${tone.pillText};">
-                      ${escapeHtml(params.category)}
+                    <span style="display:inline-block;padding:5px 12px;border-radius:999px;background:rgba(15,23,42,0.72);border:1px solid rgba(255,255,255,0.16);font-size:12px;font-weight:500;color:#f8fafc;">
+                      <span style="display:inline-block;width:7px;height:7px;border-radius:999px;background:${tone.dot};margin-right:6px;vertical-align:middle;"></span>${escapeHtml(params.category)}
                     </span>
                   </td>
                 </tr>
@@ -189,7 +184,7 @@ function renderLayout(params: {
           <!-- Main body -->
           <tr>
             <td style="padding:32px;">
-              <h1 style="margin:0;font-size:22px;line-height:1.3;font-weight:600;color:#0f172a;letter-spacing:-0.02em;">
+              <h1 style="margin:0;font-size:23px;line-height:1.28;font-weight:600;color:#0f172a;letter-spacing:-0.025em;">
                 ${escapeHtml(params.heading)}
               </h1>
               ${
@@ -199,7 +194,7 @@ function renderLayout(params: {
                     </p>`
                   : ""
               }
-              <div style="margin-top:18px;font-size:14px;line-height:1.6;color:#334155;">
+              <div style="margin-top:18px;font-size:14px;line-height:1.65;color:#334155;">
                 ${params.bodyHtml}
               </div>
               ${ctaBlock}
@@ -208,18 +203,18 @@ function renderLayout(params: {
 
           <!-- Quiet footer -->
           <tr>
-            <td style="padding:16px 32px;background:#f8fafc;border-top:1px solid #e5e7eb;">
+            <td style="padding:16px 32px;background:#fafaf9;border-top:1px solid #e7e5e4;">
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
                 <tr>
-                  <td style="font-size:12px;line-height:1.6;color:#64748b;">
+                  <td style="font-size:12px;line-height:1.6;color:#78716c;">
                     ${escapeHtml(params.footerNote ?? "Entry · Cloud workspace for AI coding agents")}
                   </td>
-                  <td align="right" style="font-size:12px;line-height:1.6;color:#64748b;white-space:nowrap;">
-                    <a href="${APP_URL}/chats" style="color:#475569;text-decoration:none;">Chats</a>
+                  <td align="right" style="font-size:12px;line-height:1.6;color:#78716c;white-space:nowrap;">
+                    <a href="${APP_URL}/chats" style="color:#57534e;text-decoration:none;">Chats</a>
                     &nbsp;&middot;&nbsp;
-                    <a href="${APP_URL}/settings/billing" style="color:#475569;text-decoration:none;">Billing</a>
+                    <a href="${APP_URL}/settings/billing" style="color:#57534e;text-decoration:none;">Billing</a>
                     &nbsp;&middot;&nbsp;
-                    <a href="mailto:support@entry-agents.dev" style="color:#475569;text-decoration:none;">Support</a>
+                    <a href="mailto:support@entry-agents.dev" style="color:#57534e;text-decoration:none;">Support</a>
                   </td>
                 </tr>
               </table>
