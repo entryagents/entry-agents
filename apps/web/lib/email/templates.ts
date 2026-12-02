@@ -19,36 +19,6 @@ interface DetailRow {
 
 type EmailTone = "neutral" | "success" | "warning" | "danger";
 
-const TONE_STYLES: Record<
-  EmailTone,
-  { bar: string; dot: string; pillBg: string; pillText: string }
-> = {
-  neutral: {
-    bar: "#171717",
-    dot: "#171717",
-    pillBg: "#f5f5f4",
-    pillText: "#44403c",
-  },
-  success: {
-    bar: "#059669",
-    dot: "#10b981",
-    pillBg: "#ecfdf5",
-    pillText: "#047857",
-  },
-  warning: {
-    bar: "#d97706",
-    dot: "#f59e0b",
-    pillBg: "#fffbeb",
-    pillText: "#b45309",
-  },
-  danger: {
-    bar: "#dc2626",
-    dot: "#ef4444",
-    pillBg: "#fef2f2",
-    pillText: "#b91c1c",
-  },
-};
-
 function renderDetailTable(rows: DetailRow[]): string {
   const renderedRows = rows
     .map((row, idx) => {
@@ -114,7 +84,6 @@ function renderLayout(params: {
   footerNote?: string;
   tone?: EmailTone;
 }): string {
-  const tone = TONE_STYLES[params.tone ?? "neutral"];
   const ctaBg = params.tone === "danger" ? "#b91c1c" : "#111111";
   const ctaBlock =
     params.ctaLabel && params.ctaUrl
@@ -146,78 +115,64 @@ function renderLayout(params: {
   <meta name="color-scheme" content="light" />
   <title>${escapeHtml(params.heading)}</title>
 </head>
-<body style="margin:0;padding:0;background:#fafaf9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif;color:#1c1917;-webkit-font-smoothing:antialiased;">
+<body style="margin:0;padding:0;background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif;color:#1c1917;-webkit-font-smoothing:antialiased;">
   <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">
     ${escapeHtml(params.previewText)}
   </div>
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#fafaf9;padding:36px 16px 48px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;">
+    <!-- Full-width Midnight Cloud Header -->
     <tr>
-      <td align="center">
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:580px;background:#ffffff;border:1px solid #e7e5e4;border-radius:12px;overflow:hidden;">
-          <!-- Entry Midnight Cloud Header -->
+      <td background="${APP_URL}/images/hero-cloud-dark.jpg" style="background-color:#0f172a;background-image:url('${APP_URL}/images/hero-cloud-dark.jpg');background-size:cover;background-position:center;padding:36px 24px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:680px;margin:0 auto;">
           <tr>
-            <td background="${APP_URL}/images/hero-cloud-dark.jpg" style="background-color:#0f172a;background-image:url('${APP_URL}/images/hero-cloud-dark.jpg');background-size:cover;background-position:center;padding:28px 32px;">
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-                <tr>
-                  <td style="vertical-align:middle;">
-                    <table role="presentation" cellpadding="0" cellspacing="0">
-                      <tr>
-                        <td style="vertical-align:middle;">
-                          <img src="${APP_URL}/logo-dark.png?v=3" alt="Entry" width="28" height="28" style="display:block;border-radius:7px;border:0;outline:none;" />
-                        </td>
-                        <td style="padding-left:10px;vertical-align:middle;font-size:16px;font-weight:600;color:#ffffff;letter-spacing:-0.025em;">
-                          Entry
-                        </td>
-                      </tr>
-                    </table>
-                  </td>
-                  <td align="right" style="vertical-align:middle;">
-                    <span style="display:inline-block;padding:5px 12px;border-radius:999px;background:rgba(15,23,42,0.72);border:1px solid rgba(255,255,255,0.16);font-size:12px;font-weight:500;color:#f8fafc;">
-                      <span style="display:inline-block;width:7px;height:7px;border-radius:999px;background:${tone.dot};margin-right:6px;vertical-align:middle;"></span>${escapeHtml(params.category)}
-                    </span>
-                  </td>
-                </tr>
-              </table>
+            <td style="vertical-align:middle;">
+              <img src="${APP_URL}/logo-dark.png?v=3" alt="Entry" width="42" height="42" style="display:block;border-radius:10px;border:0;outline:none;" />
             </td>
           </tr>
+        </table>
+      </td>
+    </tr>
 
-          <!-- Main body -->
+    <!-- Spacious full-width body -->
+    <tr>
+      <td style="padding:44px 24px 48px;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:680px;margin:0 auto;">
           <tr>
-            <td style="padding:32px;">
-              <h1 style="margin:0;font-size:23px;line-height:1.28;font-weight:600;color:#0f172a;letter-spacing:-0.025em;">
+            <td>
+              <h1 style="margin:0;font-size:26px;line-height:1.25;font-weight:600;color:#0f172a;letter-spacing:-0.025em;">
                 ${escapeHtml(params.heading)}
               </h1>
               ${
                 params.subheading
-                  ? `<p style="margin:6px 0 0;font-size:14.5px;line-height:1.5;color:#64748b;">
+                  ? `<p style="margin:8px 0 0;font-size:15px;line-height:1.5;color:#64748b;">
                       ${escapeHtml(params.subheading)}
                     </p>`
                   : ""
               }
-              <div style="margin-top:18px;font-size:14px;line-height:1.65;color:#334155;">
+              <div style="margin-top:20px;font-size:15px;line-height:1.65;color:#334155;">
                 ${params.bodyHtml}
               </div>
               ${ctaBlock}
             </td>
           </tr>
+        </table>
+      </td>
+    </tr>
 
-          <!-- Quiet footer -->
+    <!-- Minimal necessary footer -->
+    <tr>
+      <td style="padding:20px 24px 36px;border-top:1px solid #f0efec;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:680px;margin:0 auto;">
           <tr>
-            <td style="padding:16px 32px;background:#fafaf9;border-top:1px solid #e7e5e4;">
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-                <tr>
-                  <td style="font-size:12px;line-height:1.6;color:#78716c;">
-                    ${escapeHtml(params.footerNote ?? "Entry · Cloud workspace for AI coding agents")}
-                  </td>
-                  <td align="right" style="font-size:12px;line-height:1.6;color:#78716c;white-space:nowrap;">
-                    <a href="${APP_URL}/chats" style="color:#57534e;text-decoration:none;">Chats</a>
-                    &nbsp;&middot;&nbsp;
-                    <a href="${APP_URL}/settings/billing" style="color:#57534e;text-decoration:none;">Billing</a>
-                    &nbsp;&middot;&nbsp;
-                    <a href="mailto:support@entry-agents.dev" style="color:#57534e;text-decoration:none;">Support</a>
-                  </td>
-                </tr>
-              </table>
+            <td style="font-size:12px;line-height:1.6;color:#78716c;">
+              &copy; ${new Date().getFullYear()} Entry
+            </td>
+            <td align="right" style="font-size:12px;line-height:1.6;color:#78716c;white-space:nowrap;">
+              <a href="${APP_URL}/chats" style="color:#57534e;text-decoration:none;">Chats</a>
+              &nbsp;&middot;&nbsp;
+              <a href="${APP_URL}/settings/billing" style="color:#57534e;text-decoration:none;">Billing</a>
+              &nbsp;&middot;&nbsp;
+              <a href="mailto:support@entry-agents.dev" style="color:#57534e;text-decoration:none;">Support</a>
             </td>
           </tr>
         </table>
