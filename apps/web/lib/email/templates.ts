@@ -115,12 +115,13 @@ function renderLayout(params: {
   tone?: EmailTone;
 }): string {
   const tone = TONE_STYLES[params.tone ?? "neutral"];
+  const ctaBg = params.tone === "danger" ? "#b91c1c" : "#111111";
   const ctaBlock =
     params.ctaLabel && params.ctaUrl
       ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:28px;">
           <tr>
             <td>
-              <a href="${escapeHtml(params.ctaUrl)}" style="display:inline-block;background:#171717;color:#ffffff;text-decoration:none;font-size:14px;font-weight:500;padding:12px 22px;border-radius:999px;letter-spacing:-0.01em;">
+              <a href="${escapeHtml(params.ctaUrl)}" style="display:inline-block;background:${ctaBg};color:#ffffff;text-decoration:none;font-size:14px;font-weight:500;padding:12px 24px;border-radius:8px;letter-spacing:-0.01em;">
                 ${escapeHtml(params.ctaLabel)}
               </a>
             </td>
@@ -145,29 +146,37 @@ function renderLayout(params: {
   <meta name="color-scheme" content="light" />
   <title>${escapeHtml(params.heading)}</title>
 </head>
-<body style="margin:0;padding:0;background:#ffffff;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif;color:#1c1917;-webkit-font-smoothing:antialiased;">
+<body style="margin:0;padding:0;background:#fafaf9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Inter,Roboto,Helvetica,Arial,sans-serif;color:#1c1917;-webkit-font-smoothing:antialiased;">
   <div style="display:none;max-height:0;overflow:hidden;opacity:0;mso-hide:all;">
     ${escapeHtml(params.previewText)}
   </div>
-  <!-- Top 2px semantic accent bar -->
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-    <tr>
-      <td style="height:3px;background:${tone.bar};font-size:0;line-height:0;">&nbsp;</td>
-    </tr>
-  </table>
-  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff;padding:40px 20px 48px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#fafaf9;padding:36px 16px 48px;">
     <tr>
       <td align="center">
-        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;">
-          <!-- Minimal editorial header -->
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:580px;background:#ffffff;border:1px solid #e7e5e4;border-radius:12px;overflow:hidden;">
+          <!-- Top semantic accent bar -->
           <tr>
-            <td style="padding-bottom:28px;border-bottom:1px solid #ecebe8;">
+            <td style="height:3px;background:${tone.bar};font-size:0;line-height:0;">&nbsp;</td>
+          </tr>
+
+          <!-- Branded Entry header -->
+          <tr>
+            <td style="padding:22px 32px;border-bottom:1px solid #f0efec;">
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
                 <tr>
-                  <td style="font-size:15px;font-weight:600;color:#1c1917;letter-spacing:-0.03em;">
-                    entry<span style="color:#a8a29e;">.</span>
+                  <td style="vertical-align:middle;">
+                    <table role="presentation" cellpadding="0" cellspacing="0">
+                      <tr>
+                        <td style="vertical-align:middle;">
+                          <img src="${APP_URL}/entry-logo.png" alt="Entry" width="24" height="24" style="display:block;border-radius:6px;border:0;outline:none;" />
+                        </td>
+                        <td style="padding-left:10px;vertical-align:middle;font-size:15px;font-weight:600;color:#1c1917;letter-spacing:-0.02em;">
+                          Entry
+                        </td>
+                      </tr>
+                    </table>
                   </td>
-                  <td align="right">
+                  <td align="right" style="vertical-align:middle;">
                     <span style="display:inline-block;padding:4px 10px;border-radius:999px;background:${tone.pillBg};font-size:12px;font-weight:500;color:${tone.pillText};">
                       ${escapeHtml(params.category)}
                     </span>
@@ -179,28 +188,28 @@ function renderLayout(params: {
 
           <!-- Main editorial body -->
           <tr>
-            <td style="padding:32px 0 0;">
-              <h1 style="margin:0;font-size:26px;line-height:1.25;font-weight:600;color:#1c1917;letter-spacing:-0.03em;">
+            <td style="padding:32px;">
+              <h1 style="margin:0;font-size:24px;line-height:1.25;font-weight:600;color:#1c1917;letter-spacing:-0.025em;">
                 ${escapeHtml(params.heading)}
               </h1>
               ${
                 params.subheading
-                  ? `<p style="margin:10px 0 0;font-size:15px;line-height:1.55;color:#57534e;">
+                  ? `<p style="margin:8px 0 0;font-size:15px;line-height:1.55;color:#57534e;">
                       ${escapeHtml(params.subheading)}
                     </p>`
                   : ""
               }
-              <div style="margin-top:22px;font-size:14.5px;line-height:1.68;color:#44403c;">
+              <div style="margin-top:20px;font-size:14.5px;line-height:1.68;color:#44403c;">
                 ${params.bodyHtml}
               </div>
               ${ctaBlock}
             </td>
           </tr>
 
-          <!-- Quiet hairline footer -->
+          <!-- Quiet footer inside card -->
           <tr>
-            <td style="padding:40px 0 0;">
-              <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #ecebe8;padding-top:20px;">
+            <td style="padding:18px 32px;background:#fafaf9;border-top:1px solid #f0efec;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
                 <tr>
                   <td style="font-size:12px;line-height:1.6;color:#78716c;">
                     ${escapeHtml(params.footerNote ?? "Entry Agents · Autonomous engineering workspace")}
