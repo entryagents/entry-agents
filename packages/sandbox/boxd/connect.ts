@@ -401,16 +401,64 @@ export async function listAllBoxdMachines(): Promise<
     name: string;
     status: string;
     createdAt?: string;
+    vcpu?: number;
+    memoryMb?: number;
+    diskGb?: number;
   }>
 > {
   const client = new Boxd();
   const machines = await client.machines.list();
-  return machines.map((m) => ({
-    id: m.id,
-    name: m.name,
-    status: m.status,
-    createdAt: m.createdAt ? String(m.createdAt) : undefined,
-  }));
+  return machines.map((m) => {
+    const raw = m as unknown as {
+      config?: { vcpu?: number; memory?: number; disk?: number };
+    };
+    return {
+      id: m.id,
+      name: m.name,
+      status: m.status,
+      createdAt: m.createdAt ? String(m.createdAt) : undefined,
+      vcpu: raw.config?.vcpu,
+      memoryMb: raw.config?.memory,
+      diskGb: raw.config?.disk,
+    };
+  });
+}
+
+export async function deleteBoxdMachine(machineId: string): Promise<void> {
+  const client = new Boxd();
+  await client.machines.delete(machineId);
+}
+
+export async function listAllBoxdSnapshots(): Promise<
+  Array<{
+    id: string;
+    name: string;
+    status: string;
+    sizeBytes?: number;
+    createdAt?: string;
+  }>
+> {
+  const client = new Boxd();
+  const snapshots = await client.snapshots.list();
+  return snapshots.map((s) => {
+    const raw = s as unknown as {
+      sizeBytes?: number;
+      size_bytes?: number;
+      size?: number;
+    };
+    return {
+      id: s.id,
+      name: s.name,
+      status: s.status,
+      sizeBytes: raw.sizeBytes ?? raw.size_bytes ?? raw.size,
+      createdAt: s.createdAt ? String(s.createdAt) : undefined,
+    };
+  });
+}
+
+export async function deleteBoxdSnapshot(nameOrId: string): Promise<void> {
+  const client = new Boxd();
+  await client.snapshots.delete(nameOrId);
 }
 
 export async function deleteAllBoxdMachines(): Promise<{

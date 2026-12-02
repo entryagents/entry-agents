@@ -54,6 +54,7 @@ import {
   getNextLifecycleVersion,
 } from "@/lib/sandbox/lifecycle";
 import { kickSandboxLifecycleWorkflow } from "@/lib/sandbox/lifecycle-kick";
+import { enforceUserSnapshotCap } from "@/lib/sandbox/snapshot-retention";
 import {
   clearSandboxState,
   isSandboxActive,
@@ -441,6 +442,15 @@ export async function provisionSessionSandbox(params: {
           );
         }),
       );
+
+      if (evictions.length > 0) {
+        await enforceUserSnapshotCap(session.userId, isAdmin).catch((err) => {
+          console.warn(
+            "[sandbox] Failed to enforce user snapshot cap:",
+            err instanceof Error ? err.message : err,
+          );
+        });
+      }
     } catch (reclaimError) {
       console.warn(
         "[sandbox] Best-effort idle sandbox reclamation failed:",
