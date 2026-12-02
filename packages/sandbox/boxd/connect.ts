@@ -12,11 +12,31 @@ import { BoxdSandbox } from "./sandbox.ts";
 import { provisionBoxdMachineWithEviction } from "./eviction.ts";
 import { buildToolchainBootstrapScript } from "../toolchain.ts";
 
-function createBoxdMachine(
+async function createBoxdMachine(
   client: Boxd,
   name: string,
   options?: ConnectOptions,
 ) {
+  if (options?.fromSnapshot) {
+    try {
+      return await client.machines.create({
+        name,
+        fromSnapshot: options.fromSnapshot,
+        isolated: true,
+        config: {
+          autoSuspendTimeout: options.autoSuspendSeconds ?? 180,
+          autoDestroyTimeout: options.autoDestroySeconds ?? 14 * 24 * 3600,
+          ssh: true,
+        },
+      });
+    } catch (error) {
+      console.warn(
+        `[boxd] Failed to restore machine ${name} from snapshot ${options.fromSnapshot}; booting fresh VM:`,
+        error instanceof Error ? error.message : error,
+      );
+    }
+  }
+
   const size = resolveBoxdMachineSize(options?.vcpus);
   return client.machines.create({
     name,

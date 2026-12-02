@@ -50,6 +50,8 @@ export interface ConnectOptions {
   ports?: number[];
   /** Snapshot ID used as the base image for new sandboxes */
   baseSnapshotId?: string;
+  /** Native snapshot name/ID to restore a previously evicted session VM from */
+  fromSnapshot?: string;
   /**
    * Optional persistent drives. Honoured on BOTH paths: newly created
    * sandboxes get them via `create({ mounts })`, and re-connected ones

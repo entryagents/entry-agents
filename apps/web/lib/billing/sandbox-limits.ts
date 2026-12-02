@@ -5,6 +5,25 @@ export const FREE_USER_MAX_SANDBOXES = 1;
 export const FREE_USER_SANDBOX_INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000;
 export const STARTER_SANDBOX_VCPUS = 1;
 export const HIGH_SUBSCRIBER_SANDBOX_VCPUS = 2;
+export const BUILDER_SNAPSHOT_RETENTION_DAYS = 14;
+export const BUILDER_SNAPSHOT_RETENTION_MS =
+  BUILDER_SNAPSHOT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
+export function isSnapshotRestorable(
+  snapshotUrl: string | null | undefined,
+  snapshotCreatedAt: Date | null | undefined,
+  nowMs: number = Date.now(),
+  retentionMs: number = BUILDER_SNAPSHOT_RETENTION_MS,
+): boolean {
+  if (!snapshotUrl || !snapshotUrl.trim()) {
+    return false;
+  }
+  if (!snapshotCreatedAt) {
+    return false;
+  }
+  const ageMs = nowMs - snapshotCreatedAt.getTime();
+  return ageMs >= 0 && ageMs <= retentionMs;
+}
 
 export interface SandboxPlanPolicy {
   sharedVm: boolean;

@@ -200,7 +200,7 @@ export function evaluateTurnConcurrency(input: {
     return {
       allowed: false,
       code: "SANDBOX_LIMIT_REACHED",
-      reason: `Your ${plan.name} plan supports up to ${vmLabel} across separate projects. Chats inside the same project or session share one sandbox and can run in parallel, or wait for another project run to finish.`,
+      reason: `Concurrent chat limit reached (${vmLabel} on ${plan.name}). Wait for a running chat to finish, or group related chats inside a project to run them in parallel.`,
       targetSlotKey,
       activeDistinctSandboxes: distinctSlots.size,
       maxConcurrentSandboxes: policy.maxConcurrentActiveVms,
