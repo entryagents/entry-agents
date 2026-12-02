@@ -1,7 +1,6 @@
 "use client";
 
-import { CloudBackdrop } from "@/components/cloud-backdrop";
-import { CreditCard } from "lucide-react";
+import { ArrowRight, Check } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { LandingFooter } from "@/components/landing/footer";
@@ -12,7 +11,7 @@ import {
   parsePricingSubscribeIntent,
 } from "./pricing-auth-redirect";
 
-interface PlanRow {
+export interface PlanRow {
   id: string;
   name: string;
   priceUsdCents: number;
@@ -20,35 +19,88 @@ interface PlanRow {
   modelAccess: "starter-only" | "all";
 }
 
-interface WindowUsage {
-  usedCents: number;
-  limitCents: number;
-  resetsAt?: string | null;
-}
-
 interface BillingMeResponse {
   plan: string;
   planName: string;
   creditBalanceCents: number;
   creditGrantCents: number;
-  /** Live window usage; non-null for plans with usage windows. */
-  usageWindows: {
-    mode?: "rolling" | "fixed";
-    fiveHour: WindowUsage;
-    weekly: WindowUsage;
-    monthly: WindowUsage;
-  } | null;
 }
 
-const PLAN_BLURB: Record<string, string> = {
-  free: "Try Entry with 5 messages/day and a shared 1 vCPU / 4 GiB cloud workspace. $1 trial credit, no card required.",
-  plus: "$6 monthly AI credit (2x value) with $1.50/5h and $3.50/7d usage windows, high-allowance open coding models, and a shared 1 vCPU / 4 GiB cloud workspace (25 active hrs/mo).",
-  entry:
-    "$28 monthly AI credit (2.8x value) with $6/5h and $14/7d usage windows, full model access, dedicated 2 vCPU / 8 GiB cloud sandboxes per session (up to 3 concurrent VMs), and 50 active hrs/mo.",
+const PLAN_SUMMARY: Record<string, string> = {
+  free: "Start building with a trial credit and a shared cloud sandbox",
+  plus: "All models and 2x monthly credit value on a shared sandbox",
+  entry: "Dedicated 2 vCPU sandboxes with 14-day snapshots and 2.8x credit",
 };
 
-export function PlansCatalog() {
-  const [plans, setPlans] = useState<PlanRow[] | null>(null);
+const PLAN_FEATURES: Record<string, readonly string[]> = {
+  free: [
+    "$1.00 starter credit, no card required",
+    "Unlimited chats",
+    "1 shared cloud sandbox (1 vCPU / 4 GiB)",
+    "Starter coding models",
+  ],
+  plus: [
+    "$6.00 monthly AI credit (2x value)",
+    "Unlimited chats",
+    "1 shared cloud sandbox (1 vCPU / 4 GiB)",
+    "All available models",
+  ],
+  entry: [
+    "$28.00 monthly AI credit (2.8x value)",
+    "Unlimited chats",
+    "Up to 3 dedicated sandboxes (2 vCPU / 8 GiB)",
+    "Automatic 14-day sandbox snapshots",
+    "All available models",
+  ],
+};
+
+const COMPARISON_ROWS: ReadonlyArray<{
+  label: string;
+  free: string;
+  plus: string;
+  entry: string;
+}> = [
+  { label: "Price", free: "$0", plus: "$3 / mo", entry: "$10 / mo" },
+  {
+    label: "Included credit",
+    free: "$1.00 one-time",
+    plus: "$6.00 / mo",
+    entry: "$28.00 / mo",
+  },
+  {
+    label: "Chats",
+    free: "Unlimited",
+    plus: "Unlimited",
+    entry: "Unlimited",
+  },
+  {
+    label: "Cloud sandboxes",
+    free: "1 shared (1 vCPU)",
+    plus: "1 shared (1 vCPU)",
+    entry: "3 dedicated (2 vCPU)",
+  },
+  {
+    label: "Project parallelism",
+    free: "Shared sandbox",
+    plus: "Shared sandbox",
+    entry: "1 sandbox per project",
+  },
+  {
+    label: "Idle snapshots",
+    free: "None",
+    plus: "None",
+    entry: "14-day retention",
+  },
+  {
+    label: "Models",
+    free: "Starter models",
+    plus: "All models",
+    entry: "All models",
+  },
+];
+
+export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
+  const [plans, setPlans] = useState<PlanRow[]>(initialPlans);
   const [pendingPlan, setPendingPlan] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [me, setMe] = useState<BillingMeResponse | null | undefined>(undefined);
@@ -63,11 +115,13 @@ export function PlansCatalog() {
 
   useEffect(() => {
     fetch("/api/billing/plans")
-      .then((res) => res.json())
+      .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        setPlans(data.plans);
+        if (Array.isArray(data?.plans) && data.plans.length > 0) {
+          setPlans(data.plans);
+        }
       })
-      .catch(() => setErrorMessage("Couldn't load plans, try refreshing."));
+      .catch(() => {});
 
     fetch("/api/billing/me")
       .then((res) => (res.ok ? res.json() : null))
@@ -76,16 +130,11 @@ export function PlansCatalog() {
   }, []);
 
   useEffect(() => {
-    if (handledReturnIntentRef.current || me === undefined) {
+    if (handledReturnIntentRef.current || me === undefined || me === null) {
       return;
     }
     const intent = parsePricingSubscribeIntent(window.location.search);
     if (!intent.planId) {
-      return;
-    }
-
-    // If user is still logged out on /pricing?subscribe=..., keep the intent until authenticated
-    if (me === null) {
       return;
     }
 
@@ -110,6 +159,7 @@ export function PlansCatalog() {
     windowMode?: "rolling" | "fixed",
   ) {
     if (planId === "free") {
+      window.location.href = me ? "/chats" : "/login";
       return;
     }
     if (me === null) {
@@ -153,233 +203,236 @@ export function PlansCatalog() {
   }
 
   return (
-    <div className="landing relative isolate min-h-dvh bg-(--l-bg) text-(--l-fg) selection:bg-(--l-fg)/20">
-      <div className="relative z-10">
-        <CloudBackdrop />
-        <LandingNav showSignIn />
+    <div className="landing min-h-dvh bg-(--l-bg) text-(--l-fg)">
+      <LandingNav showSignIn />
 
-        <section className="relative z-10 pt-28 pb-16 sm:pt-36 md:pt-40 md:pb-24">
-          <div className="mx-auto max-w-[1320px] px-4 sm:px-6 lg:px-10">
-            <div className="max-w-[720px]">
-              <h1 className="text-3xl font-semibold leading-[1.06] tracking-tight sm:text-5xl md:text-6xl">
-                Pricing
-              </h1>
-              <p className="mt-4 text-pretty text-base leading-relaxed text-(--l-fg-2) sm:mt-5 sm:text-lg">
-                Credit-based pricing — $1 in credit is $1 of usage, with zero
-                token markup. Subscriptions include a monthly credit grant.
-              </p>
-              <div className="mt-4 inline-flex items-start gap-2.5 rounded-xl border border-(--l-border) bg-(--l-surface) px-3.5 py-2.5 text-xs leading-relaxed text-(--l-fg-2) sm:items-center sm:text-sm">
-                <CreditCard
-                  className="mt-0.5 size-4 shrink-0 text-(--l-fg-3) sm:mt-0"
-                  strokeWidth={1.5}
-                />
-                <span>
-                  Local debit and credit cards, bank transfer, and mobile money
-                  accepted — billed in USD, charged in your local currency.
-                </span>
-              </div>
-              <div className="mt-3 text-sm text-(--l-fg-2)">
-                {/* oxlint-disable-next-line nextjs/no-html-link-for-pages */}
-                <a
-                  href="/model"
-                  className="underline decoration-(--l-fg-3) underline-offset-4 transition-colors hover:text-(--l-fg)"
-                >
-                  See the price of every model &rarr;
-                </a>
-              </div>
-            </div>
+      <main className="mx-auto max-w-[1120px] px-4 pt-28 pb-20 sm:px-6 sm:pt-36 lg:px-8">
+        <header className="max-w-2xl">
+          <h1 className="text-3xl font-semibold tracking-tight sm:text-5xl">
+            Simple credit pricing
+          </h1>
+          <p className="mt-4 text-base leading-relaxed text-(--l-fg-2)">
+            Pay for actual model usage at cost — $1 in credit equals $1 of
+            usage. Unlimited chats on every plan, billed in USD and payable in
+            your local currency.
+          </p>
+          <div className="mt-4">
+            <Link
+              href="/model"
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-(--l-fg) underline decoration-(--l-fg-3) underline-offset-4 transition-colors hover:decoration-(--l-fg)"
+            >
+              View model rates
+              <ArrowRight className="size-3.5" strokeWidth={1.5} />
+            </Link>
+          </div>
+        </header>
 
-            {errorMessage && (
-              <p className="mt-6 text-sm text-red-500">{errorMessage}</p>
-            )}
+        {errorMessage && (
+          <p className="mt-6 text-sm text-red-500">{errorMessage}</p>
+        )}
 
-            {me && (
-              <div className="mt-6 flex flex-col justify-between gap-3 rounded-xl border border-(--l-border) bg-(--l-surface) px-5 py-4 sm:flex-row sm:items-center">
-                <p className="text-sm text-(--l-fg-2)">
-                  Current plan:{" "}
-                  <span className="font-semibold text-(--l-fg)">
-                    {me.planName}
-                  </span>
-                </p>
-                <Link
-                  href="/settings/billing"
-                  className="inline-flex items-center text-sm font-medium text-(--l-fg) underline decoration-(--l-fg-3) underline-offset-4 transition-colors hover:decoration-(--l-fg)"
-                >
-                  Manage billing &amp; usage limits &rarr;
-                </Link>
-              </div>
-            )}
+        {me && (
+          <div className="mt-8 flex flex-col justify-between gap-3 rounded-xl border border-(--l-border) bg-(--l-surface) px-5 py-3.5 sm:flex-row sm:items-center">
+            <p className="text-sm text-(--l-fg-2)">
+              Current plan:{" "}
+              <span className="font-medium text-(--l-fg)">{me.planName}</span>
+            </p>
+            <Link
+              href="/settings/billing"
+              className="inline-flex items-center gap-1 text-sm font-medium text-(--l-fg) underline decoration-(--l-fg-3) underline-offset-4 transition-colors hover:decoration-(--l-fg)"
+            >
+              Manage billing
+              <ArrowRight className="size-3.5" strokeWidth={1.5} />
+            </Link>
+          </div>
+        )}
 
-            <div className="mt-10 grid gap-4 sm:mt-12 sm:grid-cols-2 lg:grid-cols-3">
-              {(plans ?? []).map((plan) => {
-                const isCurrentPlan = me?.plan === plan.id;
-                const isFlagship = plan.id === "entry";
-                const isHighlighted = highlightedPlanId === plan.id;
-                return (
-                  <div
-                    key={plan.id}
-                    className={`flex flex-col justify-between rounded-2xl border bg-(--l-surface) p-5 transition-colors duration-150 sm:p-6 ${
-                      isCurrentPlan || isFlagship || isHighlighted
-                        ? "border-(--l-fg)/70 ring-1 ring-(--l-fg)/15"
-                        : "border-(--l-border)"
+        {/* Plan cards */}
+        <section aria-label="Plans" className="mt-12 grid gap-4 md:grid-cols-3">
+          {plans.map((plan) => {
+            const isCurrent = me?.plan === plan.id;
+            const isBuilder = plan.id === "entry";
+            const isHighlighted = highlightedPlanId === plan.id;
+            const features = PLAN_FEATURES[plan.id] ?? [];
+
+            return (
+              <div
+                key={plan.id}
+                className={`flex flex-col justify-between rounded-xl border bg-(--l-surface) p-6 transition-colors ${
+                  isBuilder || isCurrent || isHighlighted
+                    ? "border-(--l-fg)/60"
+                    : "border-(--l-border)"
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-base font-medium text-(--l-fg)">
+                      {plan.name}
+                    </h2>
+                    {isCurrent ? (
+                      <span className="text-xs font-medium text-(--l-fg-2)">
+                        Current
+                      </span>
+                    ) : (
+                      <span className="font-mono text-xs text-(--l-fg-3) tabular-nums">
+                        {formatUsdCents(plan.creditGrantCents)} credit
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="mt-4 flex items-baseline gap-1">
+                    <span className="text-3xl font-semibold tracking-tight tabular-nums">
+                      {formatUsdCents(plan.priceUsdCents)}
+                    </span>
+                    <span className="text-sm text-(--l-fg-3)">/ month</span>
+                  </div>
+
+                  <p className="mt-3 text-sm leading-relaxed text-(--l-fg-2)">
+                    {PLAN_SUMMARY[plan.id]}
+                  </p>
+
+                  <ul className="mt-6 space-y-2.5 border-t border-(--l-border) pt-5 text-sm text-(--l-fg-2)">
+                    {features.map((feature) => (
+                      <li key={feature} className="flex items-start gap-2.5">
+                        <Check
+                          className="mt-0.5 size-4 shrink-0 text-(--l-fg-3)"
+                          strokeWidth={1.5}
+                        />
+                        <span>{feature}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="mt-8">
+                  <button
+                    type="button"
+                    disabled={isCurrent || pendingPlan !== null}
+                    onClick={() => handleSubscribe(plan.id)}
+                    className={`w-full rounded-lg px-4 py-2.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                      isBuilder
+                        ? "bg-(--l-fg) text-(--l-bg) hover:opacity-90"
+                        : "border border-(--l-border) bg-transparent text-(--l-fg) hover:bg-(--l-surface-2)"
                     }`}
                   >
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="text-lg font-semibold">{plan.name}</div>
-                        {isCurrentPlan ? (
-                          <span className="rounded-md bg-(--l-fg) px-2 py-0.5 text-[11px] font-medium text-(--l-bg)">
-                            Current plan
-                          </span>
-                        ) : (
-                          isFlagship && (
-                            <span className="rounded-md border border-(--l-border) bg-(--l-surface-2) px-2 py-0.5 text-[11px] font-medium text-(--l-fg-2)">
-                              2.8x credit
-                            </span>
-                          )
-                        )}
-                      </div>
-                      <div className="mt-3 text-3xl font-semibold tracking-tight tabular-nums">
-                        {formatUsdCents(plan.priceUsdCents)}
-                        <span className="text-sm font-normal text-(--l-fg-3)">
-                          /mo
-                        </span>
-                      </div>
-                      {plan.priceUsdCents > 0 && (
-                        <div className="mt-1 text-xs text-(--l-fg-3)">
-                          Billed in USD; charged in local currency at checkout
-                        </div>
-                      )}
-                      <p className="mt-3 text-sm leading-relaxed text-(--l-fg-2)">
-                        {PLAN_BLURB[plan.id]}
-                      </p>
-                      <div className="mt-4 space-y-1 border-t border-(--l-border-subtle) pt-3 text-xs text-(--l-fg-2)">
-                        <p className="tabular-nums">
-                          {plan.creditGrantCents > 0
-                            ? `${formatUsdCents(plan.creditGrantCents)} credit ${
-                                plan.priceUsdCents === 0
-                                  ? "one-time"
-                                  : "every renewal"
-                              }`
-                            : "No credit included"}
-                        </p>
-                        <p>
-                          {plan.id === "plus"
-                            ? "High-allowance open models"
-                            : plan.modelAccess === "all"
-                              ? "Every model, full access"
-                              : "Included starter models · 5 msgs/day"}
-                        </p>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={
-                        plan.id === "free" ||
-                        pendingPlan === plan.id ||
-                        isCurrentPlan
-                      }
-                      onClick={() => handleSubscribe(plan.id)}
-                      className={`mt-6 rounded-lg px-4 py-2.5 text-sm font-medium transition-opacity duration-150 disabled:opacity-50 ${
-                        isCurrentPlan
-                          ? "border border-(--l-border) bg-transparent text-(--l-fg)"
-                          : "bg-(--l-btn-bg) text-(--l-btn-fg) hover:opacity-90"
-                      }`}
-                    >
-                      {isCurrentPlan
-                        ? "Your plan"
+                    {isCurrent
+                      ? "Current plan"
+                      : pendingPlan === plan.id
+                        ? "Redirecting..."
                         : plan.id === "free"
-                          ? "Default"
-                          : pendingPlan === plan.id
-                            ? "Redirecting..."
-                            : me
-                              ? "Switch"
-                              : "Subscribe"}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
+                          ? "Start free"
+                          : `Choose ${plan.name}`}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </section>
+
+        {/* Clean comparison table */}
+        <section aria-label="Plan comparison" className="mt-16">
+          <h2 className="text-lg font-medium tracking-tight text-(--l-fg)">
+            Compare plans
+          </h2>
+          <div className="mt-4 overflow-x-auto rounded-xl border border-(--l-border)">
+            <table className="w-full min-w-[560px] border-collapse text-left text-sm">
+              <thead>
+                <tr className="border-b border-(--l-border) bg-(--l-surface)">
+                  <th className="px-4 py-3 font-medium text-(--l-fg-2)">
+                    Feature
+                  </th>
+                  <th className="px-4 py-3 font-medium text-(--l-fg)">Free</th>
+                  <th className="px-4 py-3 font-medium text-(--l-fg)">Plus</th>
+                  <th className="px-4 py-3 font-medium text-(--l-fg)">
+                    Builder
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-(--l-border)">
+                {COMPARISON_ROWS.map((row) => (
+                  <tr key={row.label} className="bg-(--l-bg)">
+                    <td className="px-4 py-3 text-(--l-fg-2)">{row.label}</td>
+                    <td className="px-4 py-3 tabular-nums text-(--l-fg)">
+                      {row.free}
+                    </td>
+                    <td className="px-4 py-3 tabular-nums text-(--l-fg)">
+                      {row.plus}
+                    </td>
+                    <td className="px-4 py-3 font-medium tabular-nums text-(--l-fg)">
+                      {row.entry}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </section>
-      </div>
+      </main>
 
+      {/* Builder window-mode modal */}
       {entryModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-2xl border border-(--l-border) bg-(--l-bg) p-6 text-(--l-fg) shadow-xl">
-            <h2 className="text-base font-semibold tracking-tight">
-              Choose your usage window
-            </h2>
-            <p className="mt-1 text-sm leading-relaxed text-(--l-fg-2)">
-              Pick how your 5-hour ($6), 7-day ($14), and 30-day ($28) limits
-              reset.
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+        >
+          <div className="w-full max-w-md rounded-xl border border-(--l-border) bg-(--l-surface) p-6">
+            <h3 className="text-base font-medium text-(--l-fg)">
+              Choose your Builder usage pace
+            </h3>
+            <p className="mt-1.5 text-sm text-(--l-fg-2)">
+              Both options include the full $28.00 monthly credit grant.
             </p>
 
             <div className="mt-5 space-y-2.5">
               <button
                 type="button"
                 onClick={() => setSelectedEntryMode("rolling")}
-                className={`w-full cursor-pointer rounded-xl border p-4 text-left transition-colors duration-150 ${
+                className={`w-full rounded-lg border p-3.5 text-left transition-colors ${
                   selectedEntryMode === "rolling"
-                    ? "border-(--l-fg) bg-(--l-surface)"
-                    : "border-(--l-border) hover:border-(--l-fg-3)"
+                    ? "border-(--l-fg) bg-(--l-surface-2)"
+                    : "border-(--l-border)"
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium text-(--l-fg)">
-                    Sliding window
-                  </span>
-                  <span className="rounded-md border border-(--l-border) bg-(--l-surface-2) px-2 py-0.5 text-[11px] font-medium text-(--l-fg-2)">
-                    Default
-                  </span>
+                <div className="text-sm font-medium text-(--l-fg)">
+                  Rolling windows
                 </div>
-                <p className="mt-1.5 text-xs leading-relaxed text-(--l-fg-2)">
-                  Capacity returns continuously as older usage ages past each
-                  window.
-                </p>
+                <div className="mt-0.5 text-xs text-(--l-fg-2)">
+                  $6 per 5h window and $14 per 7d window — smooth daily usage
+                </div>
               </button>
-
               <button
                 type="button"
                 onClick={() => setSelectedEntryMode("fixed")}
-                className={`w-full cursor-pointer rounded-xl border p-4 text-left transition-colors duration-150 ${
+                className={`w-full rounded-lg border p-3.5 text-left transition-colors ${
                   selectedEntryMode === "fixed"
-                    ? "border-(--l-fg) bg-(--l-surface)"
-                    : "border-(--l-border) hover:border-(--l-fg-3)"
+                    ? "border-(--l-fg) bg-(--l-surface-2)"
+                    : "border-(--l-border)"
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-medium text-(--l-fg)">
-                    Fixed window
-                  </span>
+                <div className="text-sm font-medium text-(--l-fg)">
+                  Fixed monthly pool
                 </div>
-                <p className="mt-1.5 text-xs leading-relaxed text-(--l-fg-2)">
-                  Resets 100% at the end of each fixed 5-hour, 7-day, and 30-day
-                  cycle.
-                </p>
+                <div className="mt-0.5 text-xs text-(--l-fg-2)">
+                  Use your credit grant at any pace throughout the month
+                </div>
               </button>
             </div>
-
-            <p className="mt-4 text-xs leading-relaxed text-(--l-fg-3)">
-              Locked for this billing cycle. You can change it when your plan
-              renews.
-            </p>
 
             <div className="mt-6 flex items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setEntryModalOpen(false)}
-                className="cursor-pointer rounded-lg border border-(--l-border) px-4 py-2 text-xs font-medium text-(--l-fg-2) transition-colors hover:text-(--l-fg)"
+                className="rounded-lg border border-(--l-border) px-4 py-2 text-sm font-medium text-(--l-fg-2) transition-colors hover:text-(--l-fg)"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={() => handleSubscribe("entry", selectedEntryMode)}
-                className="cursor-pointer rounded-lg bg-(--l-btn-bg) px-4 py-2 text-xs font-medium text-(--l-btn-fg) transition-opacity hover:opacity-90"
+                className="rounded-lg bg-(--l-fg) px-4 py-2 text-sm font-medium text-(--l-bg) transition-opacity hover:opacity-90"
               >
-                Continue
+                Continue to checkout
               </button>
             </div>
           </div>

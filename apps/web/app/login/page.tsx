@@ -13,6 +13,15 @@ export const metadata: Metadata = {
   alternates: {
     canonical: "/login",
   },
+  openGraph: {
+    url: "/login",
+    title: "Sign in | Entry Agents",
+    description:
+      "Sign in with Vercel, Google, or GitHub to open your cloud engineering workspaces.",
+  },
+  twitter: {
+    title: "Sign in | Entry Agents",
+  },
 };
 
 export default async function LoginPage({
