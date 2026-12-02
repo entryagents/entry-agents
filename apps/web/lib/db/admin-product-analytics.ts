@@ -92,9 +92,12 @@ export interface AdminProductAnalytics {
   recentClientErrors: ClientErrorLogRow[];
 }
 
-export async function getAdminProductAnalytics(): Promise<AdminProductAnalytics> {
+export async function getAdminProductAnalytics(
+  window: import("./admin-telemetry").AdminTelemetryWindow = "30d",
+): Promise<AdminProductAnalytics> {
+  const { getAdminTelemetryWindowMs } = await import("./admin-telemetry");
   const now = new Date();
-  const cutoff30d = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+  const cutoff30d = new Date(now.getTime() - getAdminTelemetryWindowMs(window));
   const cutoff14d = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
   const cutoff5m = new Date(now.getTime() - 5 * 60 * 1000);
 

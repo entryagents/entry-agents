@@ -145,13 +145,20 @@ function MiniListCard({
   );
 }
 
-export function AdminProductAnalyticsPanel() {
+export function AdminProductAnalyticsPanel({
+  windowRange = "30d",
+}: {
+  windowRange?: string;
+}) {
   const [data, setData] = useState<AdminProductAnalytics | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/admin/product-analytics", { cache: "no-store" })
+    fetch(
+      `/api/admin/product-analytics?window=${encodeURIComponent(windowRange)}`,
+      { cache: "no-store" },
+    )
       .then((res) => (res.ok ? res.json() : null))
       .then((json: AdminProductAnalytics | null) => {
         if (!cancelled && json) setData(json);
@@ -162,7 +169,7 @@ export function AdminProductAnalyticsPanel() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [windowRange]);
 
   if (loading && !data) {
     return (
