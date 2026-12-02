@@ -348,3 +348,88 @@ export function resolveFreeTierSandboxReuse(input: {
 
   return { mode: "provision-first" };
 }
+
+export interface IdleSandboxEvictionCandidate {
+  handle: string;
+  state: SandboxState;
+  sessionIds: string[];
+  lastActivityMs: number;
+}
+
+/**
+ * Selects the least-recently-used IDLE sandboxes to reclaim when a dedicated-VM
+ * user (e.g. Builder with 3 sandboxes) is about to provision a new sandbox while
+ * already holding `>= maxConcurrentActiveVms` distinct VMs across completed/idle
+ * sessions. Never evicts a sandbox that currently has an actively running turn.
+ */
+export function selectIdleSandboxesToEvict(input: {
+  currentSessionId: string;
+  currentSandboxState?: SandboxState | null;
+  requestedProviderType: string;
+  maxConcurrentActiveVms: number;
+  userSessions: SessionSandboxCandidate[];
+  busySessionIds: ReadonlySet<string>;
+}): IdleSandboxEvictionCandidate[] {
+  if (input.maxConcurrentActiveVms <= 0) {
+    return [];
+  }
+
+  const currentHandle = getSandboxRuntimeHandle(input.currentSandboxState);
+  const byHandle = new Map<
+    string,
+    {
+      state: SandboxState;
+      sessionIds: string[];
+      lastActivityMs: number;
+      hasBusySession: boolean;
+    }
+  >();
+
+  for (const s of input.userSessions) {
+    if (s.status === "archived" || !s.sandboxState) continue;
+    if (String(s.sandboxState.type) !== input.requestedProviderType) continue;
+    const handle = getSandboxRuntimeHandle(s.sandboxState);
+    if (!handle || handle === currentHandle) continue;
+
+    const activityMs = (s.lastActivityAt ?? s.updatedAt)?.getTime() ?? 0;
+    const isBusy =
+      s.id === input.currentSessionId || input.busySessionIds.has(s.id);
+    const existing = byHandle.get(handle);
+    if (existing) {
+      existing.sessionIds.push(s.id);
+      if (activityMs > existing.lastActivityMs) {
+        existing.lastActivityMs = activityMs;
+      }
+      if (isBusy) {
+        existing.hasBusySession = true;
+      }
+    } else {
+      byHandle.set(handle, {
+        state: s.sandboxState,
+        sessionIds: [s.id],
+        lastActivityMs: activityMs,
+        hasBusySession: isBusy,
+      });
+    }
+  }
+
+  const distinctCount = byHandle.size;
+  if (distinctCount < input.maxConcurrentActiveVms) {
+    return [];
+  }
+
+  const slotsToReclaim = distinctCount - input.maxConcurrentActiveVms + 1;
+  const idleCandidates: IdleSandboxEvictionCandidate[] = [];
+  for (const [handle, entry] of byHandle.entries()) {
+    if (entry.hasBusySession) continue;
+    idleCandidates.push({
+      handle,
+      state: entry.state,
+      sessionIds: entry.sessionIds,
+      lastActivityMs: entry.lastActivityMs,
+    });
+  }
+
+  idleCandidates.sort((a, b) => a.lastActivityMs - b.lastActivityMs);
+  return idleCandidates.slice(0, slotsToReclaim);
+}
