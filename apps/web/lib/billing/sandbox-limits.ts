@@ -46,7 +46,7 @@ export function getSandboxPlanPolicy(
       maxConcurrentActiveVms: 10,
       autoSuspendSeconds: 300,
       autoHibernateSeconds: 1200,
-      autoDestroySeconds: 30 * 24 * 3600,
+      autoDestroySeconds: 2 * 3600,
       monthlyActiveHoursLimit: 500,
     };
   }
@@ -59,7 +59,7 @@ export function getSandboxPlanPolicy(
       maxConcurrentActiveVms: 1,
       autoSuspendSeconds: 180,
       autoHibernateSeconds: 600,
-      autoDestroySeconds: 7 * 24 * 3600,
+      autoDestroySeconds: 1800,
       monthlyActiveHoursLimit: 5,
     };
   }
@@ -71,20 +71,20 @@ export function getSandboxPlanPolicy(
       maxConcurrentActiveVms: 1,
       autoSuspendSeconds: 180,
       autoHibernateSeconds: 600,
-      autoDestroySeconds: 14 * 24 * 3600,
+      autoDestroySeconds: 1800,
       monthlyActiveHoursLimit: 25,
     };
   }
 
   // Builder ("entry") and legacy dedicated tiers: dedicated per-session 2 vCPU VMs, max 3 concurrent.
-  // Generous yet aggressive idle timeouts (5m suspend, 15m hibernate) to keep compute costs tight.
+  // Short 2h autoDestroy keeps idle Boxd VM costs near $0 while workspace files persist in Cloudflare R2.
   return {
     sharedVm: false,
     vcpus: HIGH_SUBSCRIBER_SANDBOX_VCPUS,
     maxConcurrentActiveVms: 3,
     autoSuspendSeconds: 300,
     autoHibernateSeconds: 900,
-    autoDestroySeconds: 14 * 24 * 3600,
+    autoDestroySeconds: 2 * 3600,
     monthlyActiveHoursLimit: 50,
   };
 }

@@ -54,6 +54,11 @@ import {
   getNextLifecycleVersion,
 } from "@/lib/sandbox/lifecycle";
 import { kickSandboxLifecycleWorkflow } from "@/lib/sandbox/lifecycle-kick";
+import {
+  isR2SnapshotUrl,
+  restoreSandboxWorkspaceFromR2,
+  saveSandboxWorkspaceToR2,
+} from "@/lib/sandbox/r2-sandbox-io";
 import { enforceUserSnapshotCap } from "@/lib/sandbox/snapshot-retention";
 import {
   clearSandboxState,
@@ -297,9 +302,8 @@ export async function provisionSessionSandbox(params: {
     isHobbyProfile: isHobbyResourceProfile(),
   });
 
-  const restorableSnapshotId =
-    !sandboxPolicy.sharedVm &&
-    provider.id === "boxd" &&
+  const restorableR2SnapshotUrl =
+    isR2SnapshotUrl(session.snapshotUrl) &&
     isSnapshotRestorable(session.snapshotUrl, session.snapshotCreatedAt)
       ? (session.snapshotUrl ?? undefined)
       : undefined;
@@ -323,7 +327,6 @@ export async function provisionSessionSandbox(params: {
         }),
         ports: DEFAULT_SANDBOX_PORTS,
         baseSnapshotId: DEFAULT_SANDBOX_BASE_SNAPSHOT_ID,
-        ...(restorableSnapshotId ? { fromSnapshot: restorableSnapshotId } : {}),
         persistent: false,
         resume: true,
         ...(getSandboxDriveConfig(session.id) && {
@@ -386,30 +389,33 @@ export async function provisionSessionSandbox(params: {
       const EVICTION_TIMEOUT_MS = 20_000;
       await Promise.allSettled(
         evictions.map(async (candidate) => {
-          let savedSnapshotId: string | null = null;
+          let savedSnapshotUrl: string | null = null;
+          const primaryEvictedSession = userSessions.find((s) =>
+            candidate.sessionIds.includes(s.id),
+          );
           const reclaimOne = async () => {
             try {
               const idleSandbox = await connectSandbox({
                 state: candidate.state,
                 options: { createIfMissing: false },
               });
-              if (typeof idleSandbox.snapshot === "function") {
-                try {
-                  const snap = await idleSandbox.snapshot();
-                  if (snap?.snapshotId) {
-                    savedSnapshotId = snap.snapshotId;
-                  }
-                } catch (snapError) {
-                  console.warn(
-                    `[sandbox] Best-effort snapshot failed before evicting ${candidate.handle}:`,
-                    snapError instanceof Error ? snapError.message : snapError,
-                  );
+              try {
+                const archived = await saveSandboxWorkspaceToR2({
+                  sandbox: idleSandbox,
+                  userId: session.userId,
+                  sessionId: candidate.sessionIds[0] ?? session.id,
+                  projectId: primaryEvictedSession?.projectId,
+                });
+                if (archived?.snapshotUrl) {
+                  savedSnapshotUrl = archived.snapshotUrl;
                 }
+              } catch (archiveErr) {
+                console.warn(
+                  `[sandbox] Best-effort R2 workspace archive failed before evicting ${candidate.handle}:`,
+                  archiveErr instanceof Error ? archiveErr.message : archiveErr,
+                );
               }
-              if (
-                savedSnapshotId &&
-                typeof idleSandbox.destroy === "function"
-              ) {
+              if (typeof idleSandbox.destroy === "function") {
                 await idleSandbox.destroy().catch(() => {});
               } else {
                 await idleSandbox.stop().catch(() => {});
@@ -426,19 +432,19 @@ export async function provisionSessionSandbox(params: {
             ),
           ]);
 
-          const snapshotCreatedAt = savedSnapshotId ? new Date() : null;
+          const snapshotCreatedAt = savedSnapshotUrl ? new Date() : null;
           await Promise.all(
             candidate.sessionIds.map((evictedSessionId) =>
               updateSession(evictedSessionId, {
                 sandboxState: clearSandboxState(candidate.state),
-                ...(savedSnapshotId
-                  ? { snapshotUrl: savedSnapshotId, snapshotCreatedAt }
+                ...(savedSnapshotUrl
+                  ? { snapshotUrl: savedSnapshotUrl, snapshotCreatedAt }
                   : {}),
               }).catch(() => {}),
             ),
           );
           console.log(
-            `[sandbox] Reclaimed idle LRU sandbox ${candidate.handle} (snapshot=${savedSnapshotId ?? "none"}) from sessions [${candidate.sessionIds.join(", ")}] to make room for ${session.id}`,
+            `[sandbox] Reclaimed idle LRU sandbox ${candidate.handle} (r2Archive=${savedSnapshotUrl ?? "none"}) from sessions [${candidate.sessionIds.join(", ")}] to make room for ${session.id}`,
           );
         }),
       );
@@ -487,6 +493,18 @@ export async function provisionSessionSandbox(params: {
     if (setupToken) {
       await revokeInstallationToken(setupToken.token);
     }
+  }
+
+  if (restorableR2SnapshotUrl) {
+    await restoreSandboxWorkspaceFromR2({
+      sandbox,
+      snapshotUrl: restorableR2SnapshotUrl,
+    }).catch((restoreErr) => {
+      console.warn(
+        `[sandbox] Failed to restore R2 workspace ${restorableR2SnapshotUrl} for session ${session.id}:`,
+        restoreErr instanceof Error ? restoreErr.message : restoreErr,
+      );
+    });
   }
 
   const rawSandboxState = sandbox.getState?.();

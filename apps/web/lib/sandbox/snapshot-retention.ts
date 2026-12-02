@@ -11,6 +11,19 @@ import {
 } from "@/lib/billing/sandbox-limits";
 import { db } from "@/lib/db/client";
 import { sessions } from "@/lib/db/schema";
+import { extractR2KeyFromSnapshotUrl, isR2SnapshotUrl } from "./r2-sandbox-io";
+import { getR2Config, r2DeleteObject } from "./r2-workspace";
+
+async function deleteSnapshotBackingObject(snapshotUrl: string): Promise<void> {
+  if (isR2SnapshotUrl(snapshotUrl)) {
+    const config = getR2Config();
+    if (config) {
+      await r2DeleteObject(config, extractR2KeyFromSnapshotUrl(snapshotUrl));
+    }
+    return;
+  }
+  await deleteBoxdSnapshot(snapshotUrl);
+}
 
 export const BUILDER_MAX_SAVED_SNAPSHOTS = 5;
 export const ADMIN_MAX_SAVED_SNAPSHOTS = 10;
@@ -141,9 +154,9 @@ export async function enforceUserSnapshotCap(
 
   await Promise.allSettled(
     overflow.map(async (item) => {
-      await deleteBoxdSnapshot(item.snapshotUrl).catch((err) => {
+      await deleteSnapshotBackingObject(item.snapshotUrl).catch((err) => {
         console.warn(
-          `[snapshot-retention] Failed to delete overflow Boxd snapshot ${item.snapshotUrl}:`,
+          `[snapshot-retention] Failed to delete overflow snapshot ${item.snapshotUrl}:`,
           err instanceof Error ? err.message : err,
         );
       });
@@ -169,8 +182,9 @@ export async function enforceUserSnapshotCap(
 }
 
 /**
- * Deletes all Boxd snapshots older than 14 days (both DB-tracked sessions and
- * any orphaned Boxd snapshots) so expired snapshots never accrue storage charges.
+ * Deletes all snapshots older than 14 days (R2 workspace archives, DB-tracked
+ * snapshots, and any orphaned Boxd snapshots) so expired snapshots never accrue
+ * storage charges.
  */
 export async function reapExpiredBoxdSnapshots(
   nowMs: number = Date.now(),
@@ -201,7 +215,7 @@ export async function reapExpiredBoxdSnapshots(
 
   await Promise.allSettled(
     [...uniqueExpiredNames].map(async (snapName) => {
-      await deleteBoxdSnapshot(snapName).catch(() => {});
+      await deleteSnapshotBackingObject(snapName).catch(() => {});
       deletedNames.add(snapName);
     }),
   );
