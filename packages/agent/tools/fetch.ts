@@ -614,9 +614,72 @@ EXAMPLES:
             continue;
           }
 
-          const rawText = await response.text();
+          const contentType = (
+            response.headers.get("content-type") ?? ""
+          ).toLowerCase();
+          const mimeType = contentType.split(";")[0]?.trim() ?? "";
+          const isBinaryContent =
+            mimeType.startsWith("image/") ||
+            mimeType.startsWith("audio/") ||
+            mimeType.startsWith("video/") ||
+            mimeType.startsWith("font/") ||
+            mimeType === "application/zip" ||
+            mimeType === "application/x-zip-compressed" ||
+            mimeType === "application/pdf" ||
+            mimeType === "application/octet-stream" ||
+            mimeType === "application/gzip" ||
+            mimeType === "application/x-gzip" ||
+            mimeType === "application/x-tar" ||
+            mimeType === "application/x-7z-compressed" ||
+            mimeType.startsWith("application/vnd.");
+
+          if (isBinaryContent) {
+            await response.body?.cancel().catch(() => {});
+            const contentLength = response.headers.get("content-length");
+            const sizeNote = contentLength ? `, ${contentLength} bytes` : "";
+            return {
+              success: false,
+              status: response.status,
+              error: `Fetch returned binary content (${mimeType}${sizeNote}), which web_fetch cannot decode as text. Use the bash tool to download and inspect binary files or archives (e.g., curl -L -o file <url>).`,
+            };
+          }
+
+          const MAX_HOST_FETCH_BYTES = 512 * 1024;
+          let rawText = "";
+          let hitByteCap = false;
+          if (response.body) {
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let totalBytes = 0;
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (value) {
+                  totalBytes += value.byteLength;
+                  if (totalBytes > MAX_HOST_FETCH_BYTES) {
+                    const excess = totalBytes - MAX_HOST_FETCH_BYTES;
+                    const keep = value.subarray(0, value.byteLength - excess);
+                    rawText += decoder.decode(keep, { stream: false });
+                    hitByteCap = true;
+                    await reader.cancel().catch(() => {});
+                    break;
+                  }
+                  rawText += decoder.decode(value, { stream: true });
+                }
+              }
+              if (!hitByteCap) {
+                rawText += decoder.decode();
+              }
+            } finally {
+              reader.releaseLock();
+            }
+          } else {
+            rawText = await response.text();
+          }
+
           const safeText = redact(rawText);
-          const truncated = safeText.length > MAX_BODY_LENGTH;
+          const truncated = hitByteCap || safeText.length > MAX_BODY_LENGTH;
           let savedPath: string | undefined;
 
           if (truncated && hasSandbox) {

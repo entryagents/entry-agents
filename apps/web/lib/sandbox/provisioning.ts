@@ -382,45 +382,65 @@ export async function provisionSessionSandbox(params: {
         busySessionIds,
       });
 
-      for (const candidate of evictions) {
-        let savedSnapshotId: string | null = null;
-        try {
-          const idleSandbox = await connectSandbox({
-            state: candidate.state,
-            options: { createIfMissing: false },
-          });
-          if (typeof idleSandbox.snapshot === "function") {
+      const EVICTION_TIMEOUT_MS = 20_000;
+      await Promise.allSettled(
+        evictions.map(async (candidate) => {
+          let savedSnapshotId: string | null = null;
+          const reclaimOne = async () => {
             try {
-              const snap = await idleSandbox.snapshot();
-              if (snap?.snapshotId) {
-                savedSnapshotId = snap.snapshotId;
+              const idleSandbox = await connectSandbox({
+                state: candidate.state,
+                options: { createIfMissing: false },
+              });
+              if (typeof idleSandbox.snapshot === "function") {
+                try {
+                  const snap = await idleSandbox.snapshot();
+                  if (snap?.snapshotId) {
+                    savedSnapshotId = snap.snapshotId;
+                  }
+                } catch (snapError) {
+                  console.warn(
+                    `[sandbox] Best-effort snapshot failed before evicting ${candidate.handle}:`,
+                    snapError instanceof Error ? snapError.message : snapError,
+                  );
+                }
               }
-            } catch (snapError) {
-              console.warn(
-                `[sandbox] Best-effort snapshot failed before evicting ${candidate.handle}:`,
-                snapError instanceof Error ? snapError.message : snapError,
-              );
+              if (
+                savedSnapshotId &&
+                typeof idleSandbox.destroy === "function"
+              ) {
+                await idleSandbox.destroy().catch(() => {});
+              } else {
+                await idleSandbox.stop().catch(() => {});
+              }
+            } catch {
+              // VM may already be stopped/expired; still clear stale session state.
             }
-          }
-          await idleSandbox.stop().catch(() => {});
-        } catch {
-          // VM may already be stopped/expired; still clear stale session state.
-        }
-        const snapshotCreatedAt = savedSnapshotId ? new Date() : null;
-        await Promise.all(
-          candidate.sessionIds.map((evictedSessionId) =>
-            updateSession(evictedSessionId, {
-              sandboxState: clearSandboxState(candidate.state),
-              ...(savedSnapshotId
-                ? { snapshotUrl: savedSnapshotId, snapshotCreatedAt }
-                : {}),
-            }).catch(() => {}),
-          ),
-        );
-        console.log(
-          `[sandbox] Reclaimed idle LRU sandbox ${candidate.handle} (snapshot=${savedSnapshotId ?? "none"}) from sessions [${candidate.sessionIds.join(", ")}] to make room for ${session.id}`,
-        );
-      }
+          };
+
+          await Promise.race([
+            reclaimOne(),
+            new Promise<void>((resolve) =>
+              setTimeout(resolve, EVICTION_TIMEOUT_MS),
+            ),
+          ]);
+
+          const snapshotCreatedAt = savedSnapshotId ? new Date() : null;
+          await Promise.all(
+            candidate.sessionIds.map((evictedSessionId) =>
+              updateSession(evictedSessionId, {
+                sandboxState: clearSandboxState(candidate.state),
+                ...(savedSnapshotId
+                  ? { snapshotUrl: savedSnapshotId, snapshotCreatedAt }
+                  : {}),
+              }).catch(() => {}),
+            ),
+          );
+          console.log(
+            `[sandbox] Reclaimed idle LRU sandbox ${candidate.handle} (snapshot=${savedSnapshotId ?? "none"}) from sessions [${candidate.sessionIds.join(", ")}] to make room for ${session.id}`,
+          );
+        }),
+      );
     } catch (reclaimError) {
       console.warn(
         "[sandbox] Best-effort idle sandbox reclamation failed:",
