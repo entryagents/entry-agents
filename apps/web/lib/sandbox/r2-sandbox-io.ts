@@ -6,10 +6,9 @@ import {
   buildWorkspaceRestoreCommand,
   buildWorkspaceTarCommand,
   getR2Config,
-  MAX_WORKSPACE_ARCHIVE_BYTES,
   r2EnsureBucket,
-  r2GetObject,
-  r2PutObject,
+  r2HeadObject,
+  r2PresignUrl,
 } from "./r2-workspace";
 
 export const R2_SNAPSHOT_PREFIX = "r2:";
@@ -22,11 +21,15 @@ export function extractR2KeyFromSnapshotUrl(url: string): string {
   return url.slice(R2_SNAPSHOT_PREFIX.length);
 }
 
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 /**
- * Archives only useful files in `sandbox.workingDirectory` (excluding
- * node_modules, .next, .venv, target, build caches, and >25MB blobs) and
- * uploads the compressed tarball to Cloudflare R2 under a deterministic key.
- * Returns `r2:<key>` on success, or `null` if R2 is not configured.
+ * Archives useful files in `sandbox.workingDirectory` and uploads the tarball
+ * directly from the Boxd VM to Cloudflare R2 using a 5-minute presigned PUT
+ * URL. Supports arbitrarily large projects (150 MB+) with zero Vercel memory
+ * buffering and zero `ARG_MAX` limits.
  */
 export async function saveSandboxWorkspaceToR2(params: {
   sandbox: Sandbox;
@@ -39,48 +42,53 @@ export async function saveSandboxWorkspaceToR2(params: {
 
   await r2EnsureBucket(config);
 
-  const tmpTar = `/tmp/.entry_r2_save_${Date.now()}.tar.gz`;
-  const tarCmd = buildWorkspaceTarCommand(
-    params.sandbox.workingDirectory,
-    tmpTar,
-  );
-  const packRes = await params.sandbox.exec(
-    `${tarCmd} && base64 -w 0 ${tmpTar}; ec=$?; rm -f ${tmpTar}; exit $ec`,
-    params.sandbox.workingDirectory,
-    30_000,
-  );
-  if (!packRes.success || !packRes.stdout) {
-    throw new Error(
-      `Failed to archive workspace: ${packRes.stderr || "empty output"}`,
-    );
-  }
-
-  const tarBuffer = Buffer.from(packRes.stdout.trim(), "base64");
-  if (tarBuffer.byteLength === 0) {
-    return null;
-  }
-  if (tarBuffer.byteLength > MAX_WORKSPACE_ARCHIVE_BYTES) {
-    throw new Error(
-      `Workspace archive (${tarBuffer.byteLength} bytes) exceeds 100 MB limit`,
-    );
-  }
-
   const key = buildWorkspaceArchiveKey({
     userId: params.userId,
     sessionId: params.sessionId,
     projectId: params.projectId,
   });
-  await r2PutObject(config, key, tarBuffer);
+  const putUrl = r2PresignUrl({
+    config,
+    method: "PUT",
+    key,
+    expiresSeconds: 300,
+  });
 
+  const tmpTar = `/tmp/.entry_r2_save_${Date.now()}.tar.gz`;
+  const tarCmd = buildWorkspaceTarCommand(
+    params.sandbox.workingDirectory,
+    tmpTar,
+  );
+  const uploadCmd = [
+    `trap 'rm -f ${shellQuote(tmpTar)}' EXIT`,
+    tarCmd,
+    `SIZE=$(wc -c < ${shellQuote(tmpTar)})`,
+    `curl -sfS -X PUT --upload-file ${shellQuote(tmpTar)} -H 'Content-Type: application/gzip' ${shellQuote(putUrl)}`,
+    `printf '%s' "$SIZE"`,
+  ].join(" && ");
+
+  const res = await params.sandbox.exec(
+    uploadCmd,
+    params.sandbox.workingDirectory,
+    90_000,
+  );
+  if (!res.success) {
+    throw new Error(
+      `Failed to stream workspace archive to R2: ${res.stderr || "unknown error"}`,
+    );
+  }
+
+  const bytes = Number.parseInt((res.stdout ?? "").trim(), 10) || 0;
   return {
     snapshotUrl: `${R2_SNAPSHOT_PREFIX}${key}`,
-    bytes: tarBuffer.byteLength,
+    bytes,
   };
 }
 
 /**
- * Downloads a workspace tarball from Cloudflare R2 and extracts it into
- * `sandbox.workingDirectory`.
+ * Streams a workspace tarball directly from Cloudflare R2 into the Boxd VM
+ * using a 5-minute presigned GET URL and extracts it into `workingDirectory`.
+ * Handles 150 MB+ projects with zero `ARG_MAX` or serverless memory limits.
  */
 export async function restoreSandboxWorkspaceFromR2(params: {
   sandbox: Sandbox;
@@ -92,27 +100,39 @@ export async function restoreSandboxWorkspaceFromR2(params: {
   }
 
   const key = extractR2KeyFromSnapshotUrl(params.snapshotUrl);
-  const tarBuffer = await r2GetObject(config, key);
-  if (!tarBuffer || tarBuffer.byteLength === 0) {
+  const head = await r2HeadObject(config, key);
+  if (!head.exists || head.bytes === 0) {
     return { restored: false, bytes: 0 };
   }
 
+  const getUrl = r2PresignUrl({
+    config,
+    method: "GET",
+    key,
+    expiresSeconds: 300,
+  });
+
   const tmpTar = `/tmp/.entry_r2_restore_${Date.now()}.tar.gz`;
-  const b64 = tarBuffer.toString("base64");
   const restoreCmd = buildWorkspaceRestoreCommand(
     params.sandbox.workingDirectory,
     tmpTar,
   );
+  const cmd = [
+    `trap 'rm -f ${shellQuote(tmpTar)}' EXIT`,
+    `curl -sfS -o ${shellQuote(tmpTar)} ${shellQuote(getUrl)}`,
+    restoreCmd,
+  ].join(" && ");
+
   const res = await params.sandbox.exec(
-    `printf '%s' '${b64}' | base64 -d > ${tmpTar} && ${restoreCmd}; ec=$?; rm -f ${tmpTar}; exit $ec`,
+    cmd,
     params.sandbox.workingDirectory,
-    30_000,
+    90_000,
   );
   if (!res.success) {
     throw new Error(
-      `Failed to extract R2 workspace archive: ${res.stderr || "unknown error"}`,
+      `Failed to stream/extract R2 workspace archive: ${res.stderr || "unknown error"}`,
     );
   }
 
-  return { restored: true, bytes: tarBuffer.byteLength };
+  return { restored: true, bytes: head.bytes };
 }
