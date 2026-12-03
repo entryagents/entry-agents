@@ -182,39 +182,45 @@ describe("resolveSandboxVcpusForPlan", () => {
 });
 
 describe("getSandboxPlanPolicy (all tier scenarios)", () => {
-  test("free tier enforces 1 shared 1-vCPU VM, 3m suspend, 10m hibernate, 7d TTL, 5 hrs/mo", () => {
+  test("free tier enforces 1 shared 1-vCPU VM, 3m suspend, 10m hibernate, 30m destroy, 3 R2 workspaces (7d)", () => {
     expect(getSandboxPlanPolicy("free")).toEqual({
       sharedVm: true,
       vcpus: 1,
       maxConcurrentActiveVms: 1,
       autoSuspendSeconds: 180,
       autoHibernateSeconds: 600,
-      autoDestroySeconds: 7 * 24 * 3600,
+      autoDestroySeconds: 1800,
       monthlyActiveHoursLimit: 5,
+      maxSavedSnapshots: 3,
+      snapshotRetentionDays: 7,
     });
   });
 
-  test("plus ($3) enforces 1 shared 1-vCPU VM, 3m suspend, 10m hibernate, 14d TTL, 25 hrs/mo", () => {
+  test("plus ($3) enforces 1 shared 1-vCPU VM, 3m suspend, 10m hibernate, 30m destroy, 10 R2 workspaces (14d)", () => {
     expect(getSandboxPlanPolicy("plus")).toEqual({
       sharedVm: true,
       vcpus: 1,
       maxConcurrentActiveVms: 1,
       autoSuspendSeconds: 180,
       autoHibernateSeconds: 600,
-      autoDestroySeconds: 14 * 24 * 3600,
+      autoDestroySeconds: 1800,
       monthlyActiveHoursLimit: 25,
+      maxSavedSnapshots: 10,
+      snapshotRetentionDays: 14,
     });
   });
 
-  test("builder ($10 / entry) gets dedicated 2-vCPU VMs up to 3 concurrent, 5m suspend, 15m hibernate, 14d TTL, 50 hrs/mo", () => {
+  test("builder ($10 / entry) gets dedicated 2-vCPU VMs up to 3 concurrent, 5m suspend, 15m hibernate, 2h destroy, 25 R2 workspaces (30d)", () => {
     expect(getSandboxPlanPolicy("entry")).toEqual({
       sharedVm: false,
       vcpus: 2,
       maxConcurrentActiveVms: 3,
       autoSuspendSeconds: 300,
       autoHibernateSeconds: 900,
-      autoDestroySeconds: 14 * 24 * 3600,
+      autoDestroySeconds: 2 * 3600,
       monthlyActiveHoursLimit: 50,
+      maxSavedSnapshots: 25,
+      snapshotRetentionDays: 30,
     });
 
     const shared = boxdState("mach_shared_1");

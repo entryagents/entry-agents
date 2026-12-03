@@ -302,9 +302,16 @@ export async function provisionSessionSandbox(params: {
     isHobbyProfile: isHobbyResourceProfile(),
   });
 
+  const snapshotRetentionMs =
+    sandboxPolicy.snapshotRetentionDays * 24 * 60 * 60 * 1000;
   const restorableR2SnapshotUrl =
     isR2SnapshotUrl(session.snapshotUrl) &&
-    isSnapshotRestorable(session.snapshotUrl, session.snapshotCreatedAt)
+    isSnapshotRestorable(
+      session.snapshotUrl,
+      session.snapshotCreatedAt,
+      Date.now(),
+      snapshotRetentionMs,
+    )
       ? (session.snapshotUrl ?? undefined)
       : undefined;
 
@@ -450,12 +457,14 @@ export async function provisionSessionSandbox(params: {
       );
 
       if (evictions.length > 0) {
-        await enforceUserSnapshotCap(session.userId, isAdmin).catch((err) => {
-          console.warn(
-            "[sandbox] Failed to enforce user snapshot cap:",
-            err instanceof Error ? err.message : err,
-          );
-        });
+        await enforceUserSnapshotCap(session.userId, isAdmin, plan.id).catch(
+          (err) => {
+            console.warn(
+              "[sandbox] Failed to enforce user snapshot cap:",
+              err instanceof Error ? err.message : err,
+            );
+          },
+        );
       }
     } catch (reclaimError) {
       console.warn(
