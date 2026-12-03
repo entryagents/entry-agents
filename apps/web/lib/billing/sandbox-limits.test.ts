@@ -166,7 +166,7 @@ describe("resolveSandboxVcpusForPlan", () => {
         isAdmin: true,
         providerType: "boxd",
       }),
-    ).toBe(2);
+    ).toBe(1);
   });
 
   test("respects Vercel Hobby 1 vCPU ceiling", () => {
@@ -182,43 +182,43 @@ describe("resolveSandboxVcpusForPlan", () => {
 });
 
 describe("getSandboxPlanPolicy (all tier scenarios)", () => {
-  test("free tier enforces 1 shared 1-vCPU VM, 3m suspend, 10m hibernate, 30m destroy, 3 R2 workspaces (7d)", () => {
+  test("free tier enforces 1 shared 1-vCPU VM, 2m suspend, 3.6m destroy, 3 R2 workspaces (7d)", () => {
     expect(getSandboxPlanPolicy("free")).toEqual({
       sharedVm: true,
       vcpus: 1,
       maxConcurrentActiveVms: 1,
-      autoSuspendSeconds: 180,
-      autoHibernateSeconds: 600,
-      autoDestroySeconds: 1800,
+      autoSuspendSeconds: 120,
+      autoHibernateSeconds: 180,
+      autoDestroySeconds: 216,
       monthlyActiveHoursLimit: 5,
       maxSavedSnapshots: 3,
       snapshotRetentionDays: 7,
     });
   });
 
-  test("plus ($3) enforces 1 shared 1-vCPU VM, 3m suspend, 10m hibernate, 30m destroy, 10 R2 workspaces (14d)", () => {
+  test("plus ($3) enforces 1 shared 1-vCPU VM, 3m suspend, 6m destroy, 10 R2 workspaces (14d)", () => {
     expect(getSandboxPlanPolicy("plus")).toEqual({
       sharedVm: true,
       vcpus: 1,
       maxConcurrentActiveVms: 1,
       autoSuspendSeconds: 180,
-      autoHibernateSeconds: 600,
-      autoDestroySeconds: 1800,
+      autoHibernateSeconds: 300,
+      autoDestroySeconds: 360,
       monthlyActiveHoursLimit: 25,
       maxSavedSnapshots: 10,
       snapshotRetentionDays: 14,
     });
   });
 
-  test("builder ($10 / entry) gets dedicated 2-vCPU VMs up to 3 concurrent, 5m suspend, 15m hibernate, 2h destroy, 25 R2 workspaces (30d)", () => {
+  test("builder ($10 / entry) gets dedicated 2-vCPU VMs up to 5 concurrent, 5m suspend, 9.6m destroy, 25 R2 workspaces (30d)", () => {
     expect(getSandboxPlanPolicy("entry")).toEqual({
       sharedVm: false,
       vcpus: 2,
-      maxConcurrentActiveVms: 3,
+      maxConcurrentActiveVms: 5,
       autoSuspendSeconds: 300,
-      autoHibernateSeconds: 900,
-      autoDestroySeconds: 2 * 3600,
-      monthlyActiveHoursLimit: 50,
+      autoHibernateSeconds: 480,
+      autoDestroySeconds: 576,
+      monthlyActiveHoursLimit: 60,
       maxSavedSnapshots: 25,
       snapshotRetentionDays: 30,
     });
@@ -238,11 +238,13 @@ describe("getSandboxPlanPolicy (all tier scenarios)", () => {
     expect(upgradeRes.mode).toBe("detach-and-provision-fresh");
   });
 
-  test("admin gets elevated dedicated 2-vCPU policy", () => {
-    const policy = getSandboxPlanPolicy("free", true);
-    expect(policy.sharedVm).toBe(false);
-    expect(policy.vcpus).toBe(2);
-    expect(policy.maxConcurrentActiveVms).toBe(10);
+  test("admin follows the exact same limits as their plan", () => {
+    expect(getSandboxPlanPolicy("free", true)).toEqual(
+      getSandboxPlanPolicy("free", false),
+    );
+    expect(getSandboxPlanPolicy("entry", true)).toEqual(
+      getSandboxPlanPolicy("entry", false),
+    );
   });
 });
 
