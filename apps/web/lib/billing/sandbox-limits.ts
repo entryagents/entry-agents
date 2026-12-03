@@ -39,31 +39,17 @@ export interface SandboxPlanPolicy {
 
 export function getSandboxPlanPolicy(
   planId: string | null | undefined,
-  isAdmin = false,
+  _isAdmin = false,
 ): SandboxPlanPolicy {
-  if (isAdmin) {
-    return {
-      sharedVm: false,
-      vcpus: HIGH_SUBSCRIBER_SANDBOX_VCPUS,
-      maxConcurrentActiveVms: 10,
-      autoSuspendSeconds: 300,
-      autoHibernateSeconds: 1200,
-      autoDestroySeconds: 2 * 3600,
-      monthlyActiveHoursLimit: 500,
-      maxSavedSnapshots: 50,
-      snapshotRetentionDays: 30,
-    };
-  }
-
   const plan = getPlanDefinition(planId);
   if (plan.id === "free") {
     return {
       sharedVm: true,
       vcpus: STARTER_SANDBOX_VCPUS,
       maxConcurrentActiveVms: 1,
-      autoSuspendSeconds: 180,
-      autoHibernateSeconds: 600,
-      autoDestroySeconds: 1800,
+      autoSuspendSeconds: 120,
+      autoHibernateSeconds: 180,
+      autoDestroySeconds: 216, // 3 min + 20%
       monthlyActiveHoursLimit: 5,
       maxSavedSnapshots: 3,
       snapshotRetentionDays: 7,
@@ -76,24 +62,24 @@ export function getSandboxPlanPolicy(
       vcpus: STARTER_SANDBOX_VCPUS,
       maxConcurrentActiveVms: 1,
       autoSuspendSeconds: 180,
-      autoHibernateSeconds: 600,
-      autoDestroySeconds: 1800,
+      autoHibernateSeconds: 300,
+      autoDestroySeconds: 360, // 5 min + 20%
       monthlyActiveHoursLimit: 25,
       maxSavedSnapshots: 10,
       snapshotRetentionDays: 14,
     };
   }
 
-  // Builder ("entry") and legacy dedicated tiers: dedicated per-session 2 vCPU VMs, max 3 concurrent.
-  // Short 2h autoDestroy keeps idle Boxd VM costs near $0 while workspace files persist in Cloudflare R2.
+  // Builder ("entry") and legacy dedicated tiers: ephemeral 2-vCPU VMs, up to 5 concurrent.
+  // 9.6m (8m + 20%) autoDestroy keeps idle Boxd VM costs at $0 while workspaces persist in R2.
   return {
     sharedVm: false,
     vcpus: HIGH_SUBSCRIBER_SANDBOX_VCPUS,
-    maxConcurrentActiveVms: 3,
+    maxConcurrentActiveVms: 5,
     autoSuspendSeconds: 300,
-    autoHibernateSeconds: 900,
-    autoDestroySeconds: 2 * 3600,
-    monthlyActiveHoursLimit: 50,
+    autoHibernateSeconds: 480,
+    autoDestroySeconds: 576, // 8 min + 20%
+    monthlyActiveHoursLimit: 60,
     maxSavedSnapshots: 25,
     snapshotRetentionDays: 30,
   };
@@ -296,8 +282,7 @@ export function resolveFreeTierSandboxReuse(input: {
   userSessions: SessionSandboxCandidate[];
 }): FreeTierSandboxResolution {
   const plan = getPlanDefinition(input.userPlan);
-  const isSharedPlan =
-    !input.isAdmin && (plan.id === "free" || plan.id === "plus");
+  const isSharedPlan = plan.id === "free" || plan.id === "plus";
 
   const hasProjectScope = Boolean(
     input.currentProjectId || (input.currentRepoOwner && input.currentRepoName),

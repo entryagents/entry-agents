@@ -93,6 +93,7 @@ export async function saveSandboxWorkspaceToR2(params: {
 export async function restoreSandboxWorkspaceFromR2(params: {
   sandbox: Sandbox;
   snapshotUrl: string;
+  expectedUserId: string;
 }): Promise<{ restored: boolean; bytes: number }> {
   const config = getR2Config();
   if (!config || !isR2SnapshotUrl(params.snapshotUrl)) {
@@ -100,6 +101,17 @@ export async function restoreSandboxWorkspaceFromR2(params: {
   }
 
   const key = extractR2KeyFromSnapshotUrl(params.snapshotUrl);
+  const safeExpectedUser = params.expectedUserId.replace(
+    /[^a-zA-Z0-9_-]/g,
+    "_",
+  );
+  const expectedPrefix = `workspaces/${safeExpectedUser}/`;
+  if (!key.startsWith(expectedPrefix)) {
+    throw new Error(
+      `Refusing cross-user R2 workspace restore: key '${key}' does not belong to user '${safeExpectedUser}'`,
+    );
+  }
+
   const head = await r2HeadObject(config, key);
   if (!head.exists || head.bytes === 0) {
     return { restored: false, bytes: 0 };

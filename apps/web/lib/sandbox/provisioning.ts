@@ -508,6 +508,7 @@ export async function provisionSessionSandbox(params: {
     await restoreSandboxWorkspaceFromR2({
       sandbox,
       snapshotUrl: restorableR2SnapshotUrl,
+      expectedUserId: session.userId,
     }).catch((restoreErr) => {
       console.warn(
         `[sandbox] Failed to restore R2 workspace ${restorableR2SnapshotUrl} for session ${session.id}:`,
