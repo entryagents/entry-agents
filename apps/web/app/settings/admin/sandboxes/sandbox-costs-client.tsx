@@ -32,7 +32,13 @@ type SandboxCostsResponse = {
     snapshotBurnPerDayUsd: number;
     projectedMonthlyVmUsd: number;
     projectedMonthlySnapshotUsd: number;
+    projectedMonthlyR2Usd: number;
     projectedMonthlyTotalUsd: number;
+    r2Configured: boolean;
+    r2Bucket: string | null;
+    r2ObjectCount: number;
+    r2TotalGb: number;
+    r2FreeTierGb: number;
   };
   perUser: Array<{
     username: string;
@@ -84,6 +90,11 @@ type SandboxCostsResponse = {
     costPer14Days: number;
     costPerMonth: number;
   }>;
+  r2Workspaces: Array<{
+    key: string;
+    sizeMb: number;
+    lastModified: string | null;
+  }>;
 };
 
 function formatUsd(amount: number, decimals = 2): string {
@@ -129,6 +140,7 @@ export function SandboxCostsClient() {
       | { action: "reap_expired" }
       | { action: "purge_all_snapshots" }
       | { action: "purge_orphaned_machines" }
+      | { action: "delete_r2_object"; key: string }
       | { action: "delete_snapshot"; name: string }
       | { action: "delete_machine"; machineId: string },
     successMessage: string,
@@ -308,15 +320,16 @@ export function SandboxCostsClient() {
 
         <div className="rounded-xl border border-border/80 bg-card p-5">
           <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>Saved snapshots</span>
+            <span>Cloudflare R2 storage</span>
             <HardDrive className="h-4 w-4" />
           </div>
           <div className="mt-2 text-2xl font-medium tracking-tight text-foreground tabular-nums">
-            {summary.totalSnapshots}
+            {summary.r2ObjectCount}
           </div>
           <div className="mt-1 text-xs text-muted-foreground tabular-nums">
-            {summary.totalSnapshotGib.toFixed(1)} GiB ·{" "}
-            {formatUsd(summary.snapshotBurnPerDayUsd, 3)}/day
+            {summary.r2Configured
+              ? `${summary.r2TotalGb.toFixed(2)} / ${summary.r2FreeTierGb} GB free · ${formatUsd(summary.projectedMonthlyR2Usd)}/mo`
+              : "R2 not configured"}
           </div>
         </div>
 
@@ -329,8 +342,11 @@ export function SandboxCostsClient() {
             {formatUsd(summary.projectedMonthlyTotalUsd)}
           </div>
           <div className="mt-1 text-xs text-muted-foreground tabular-nums">
-            VMs {formatUsd(summary.projectedMonthlyVmUsd)} + Snaps{" "}
-            {formatUsd(summary.projectedMonthlySnapshotUsd)}
+            VMs {formatUsd(summary.projectedMonthlyVmUsd)} + R2{" "}
+            {formatUsd(summary.projectedMonthlyR2Usd)}
+            {summary.totalSnapshots > 0
+              ? ` + Boxd snaps ${formatUsd(summary.projectedMonthlySnapshotUsd)}`
+              : ""}
           </div>
         </div>
       </div>
@@ -571,6 +587,78 @@ export function SandboxCostsClient() {
                             `snap:${s.name}`,
                             { action: "delete_snapshot", name: s.name },
                             `Deleted snapshot ${s.name}`,
+                          )
+                        }
+                        className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2 text-[11px] text-muted-foreground transition-colors hover:border-destructive/40 hover:text-destructive disabled:opacity-50"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>Delete</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      {/* Cloudflare R2 Workspaces */}
+      <section className="rounded-xl border border-border/80 bg-card">
+        <div className="border-b border-border/80 px-5 py-3.5">
+          <h2 className="text-sm font-medium text-foreground">
+            Cloudflare R2 workspaces ({data.r2Workspaces.length})
+          </h2>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Bucket {summary.r2Bucket ?? "unconfigured"} ·{" "}
+            {summary.r2TotalGb.toFixed(3)} GB used of {summary.r2FreeTierGb} GB
+            free tier ($0.015/GB-mo above 10 GB)
+          </p>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-border/60 text-muted-foreground">
+                <th className="px-5 py-2.5 font-medium">Archive key</th>
+                <th className="px-4 py-2.5 text-right font-medium">Size</th>
+                <th className="px-4 py-2.5 text-right font-medium">
+                  Last saved
+                </th>
+                <th className="px-5 py-2.5 text-right font-medium">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border/50 tabular-nums">
+              {data.r2Workspaces.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={4}
+                    className="px-5 py-6 text-center text-muted-foreground"
+                  >
+                    No workspace archives in Cloudflare R2 yet
+                  </td>
+                </tr>
+              ) : (
+                data.r2Workspaces.map((obj) => (
+                  <tr key={obj.key} className="hover:bg-muted/20">
+                    <td className="px-5 py-2.5 font-mono text-[11px] text-foreground">
+                      {obj.key}
+                    </td>
+                    <td className="px-4 py-2.5 text-right text-muted-foreground">
+                      {obj.sizeMb.toFixed(2)} MB
+                    </td>
+                    <td className="px-4 py-2.5 text-right text-muted-foreground">
+                      {obj.lastModified
+                        ? new Date(obj.lastModified).toLocaleString()
+                        : "—"}
+                    </td>
+                    <td className="px-5 py-2.5 text-right">
+                      <button
+                        type="button"
+                        disabled={busyKey === `r2:${obj.key}`}
+                        onClick={() =>
+                          runAction(
+                            `r2:${obj.key}`,
+                            { action: "delete_r2_object", key: obj.key },
+                            `Deleted R2 archive ${obj.key}`,
                           )
                         }
                         className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2 text-[11px] text-muted-foreground transition-colors hover:border-destructive/40 hover:text-destructive disabled:opacity-50"

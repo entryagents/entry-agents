@@ -21,9 +21,17 @@ import {
   getMaxSavedSnapshotsForUser,
   reapExpiredBoxdSnapshots,
 } from "@/lib/sandbox/snapshot-retention";
+import {
+  getR2Config,
+  r2DeleteObject,
+  r2ListObjects,
+} from "@/lib/sandbox/r2-workspace";
 import { getServerSession } from "@/lib/session/get-server-session";
 
 export const dynamic = "force-dynamic";
+
+const R2_FREE_TIER_GB = 10;
+const R2_PRICE_PER_GB_MONTH = 0.015;
 
 async function requireAdmin(): Promise<{ userId: string } | null> {
   const session = await getServerSession();
@@ -244,6 +252,15 @@ export async function GET() {
     const orphanedMachineCount = machines.filter((m) => m.isOrphaned).length;
     const orphanedSnapshotCount = snapshots.filter((s) => s.isOrphaned).length;
 
+    const r2Config = getR2Config();
+    const r2Objects = r2Config
+      ? await r2ListObjects(r2Config, "workspaces/").catch(() => [])
+      : [];
+    const r2TotalBytes = r2Objects.reduce((sum, o) => sum + o.bytes, 0);
+    const r2TotalGb = r2TotalBytes / 1024 ** 3;
+    const r2BillableGb = Math.max(0, r2TotalGb - R2_FREE_TIER_GB);
+    const r2MonthlyUsd = r2BillableGb * R2_PRICE_PER_GB_MONTH;
+
     return NextResponse.json({
       fetchedAt: new Date(nowMs).toISOString(),
       rates: BOXD_RATES,
@@ -261,12 +278,23 @@ export async function GET() {
         snapshotBurnPerDayUsd: totalSnapshotPerDay,
         projectedMonthlyVmUsd: totalVmPerHr * 24 * 30,
         projectedMonthlySnapshotUsd: totalSnapshotPerMonth,
+        projectedMonthlyR2Usd: r2MonthlyUsd,
         projectedMonthlyTotalUsd:
-          totalVmPerHr * 24 * 30 + totalSnapshotPerMonth,
+          totalVmPerHr * 24 * 30 + totalSnapshotPerMonth + r2MonthlyUsd,
+        r2Configured: r2Config !== null,
+        r2Bucket: r2Config?.bucket ?? null,
+        r2ObjectCount: r2Objects.length,
+        r2TotalGb,
+        r2FreeTierGb: R2_FREE_TIER_GB,
       },
       perUser,
       machines,
       snapshots,
+      r2Workspaces: r2Objects.map((o) => ({
+        key: o.key,
+        sizeMb: o.bytes / 1024 ** 2,
+        lastModified: o.lastModified,
+      })),
     });
   } catch (error) {
     console.error("[admin/sandbox-costs] Failed to load telemetry:", error);
@@ -290,6 +318,10 @@ const adminActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("reap_expired") }),
   z.object({ action: z.literal("purge_all_snapshots") }),
   z.object({ action: z.literal("purge_orphaned_machines") }),
+  z.object({
+    action: z.literal("delete_r2_object"),
+    key: z.string().min(1),
+  }),
   z.object({
     action: z.literal("delete_snapshot"),
     name: z.string().min(1),
@@ -361,6 +393,22 @@ export async function POST(req: Request) {
         }),
       );
       return NextResponse.json({ success: true, deletedCount });
+    }
+
+    if (parsed.data.action === "delete_r2_object") {
+      const r2Config = getR2Config();
+      if (!r2Config) {
+        return NextResponse.json(
+          { error: "Cloudflare R2 is not configured" },
+          { status: 400 },
+        );
+      }
+      await r2DeleteObject(r2Config, parsed.data.key);
+      await db
+        .update(sessions)
+        .set({ snapshotUrl: null, snapshotCreatedAt: null })
+        .where(eq(sessions.snapshotUrl, `r2:${parsed.data.key}`));
+      return NextResponse.json({ success: true, deleted: parsed.data.key });
     }
 
     if (parsed.data.action === "delete_snapshot") {

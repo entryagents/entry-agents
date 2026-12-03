@@ -64,7 +64,7 @@ export function getSandboxPlanPolicy(
       autoSuspendSeconds: 180,
       autoHibernateSeconds: 300,
       autoDestroySeconds: 360, // 5 min + 20%
-      monthlyActiveHoursLimit: 25,
+      monthlyActiveHoursLimit: 20,
       maxSavedSnapshots: 10,
       snapshotRetentionDays: 14,
     };
@@ -79,7 +79,7 @@ export function getSandboxPlanPolicy(
     autoSuspendSeconds: 300,
     autoHibernateSeconds: 480,
     autoDestroySeconds: 576, // 8 min + 20%
-    monthlyActiveHoursLimit: 60,
+    monthlyActiveHoursLimit: 30,
     maxSavedSnapshots: 25,
     snapshotRetentionDays: 30,
   };
