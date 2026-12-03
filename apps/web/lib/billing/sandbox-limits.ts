@@ -33,6 +33,8 @@ export interface SandboxPlanPolicy {
   autoHibernateSeconds: number;
   autoDestroySeconds: number;
   monthlyActiveHoursLimit: number;
+  maxSavedSnapshots: number;
+  snapshotRetentionDays: number;
 }
 
 export function getSandboxPlanPolicy(
@@ -48,6 +50,8 @@ export function getSandboxPlanPolicy(
       autoHibernateSeconds: 1200,
       autoDestroySeconds: 2 * 3600,
       monthlyActiveHoursLimit: 500,
+      maxSavedSnapshots: 50,
+      snapshotRetentionDays: 30,
     };
   }
 
@@ -61,6 +65,8 @@ export function getSandboxPlanPolicy(
       autoHibernateSeconds: 600,
       autoDestroySeconds: 1800,
       monthlyActiveHoursLimit: 5,
+      maxSavedSnapshots: 3,
+      snapshotRetentionDays: 7,
     };
   }
 
@@ -73,6 +79,8 @@ export function getSandboxPlanPolicy(
       autoHibernateSeconds: 600,
       autoDestroySeconds: 1800,
       monthlyActiveHoursLimit: 25,
+      maxSavedSnapshots: 10,
+      snapshotRetentionDays: 14,
     };
   }
 
@@ -86,6 +94,8 @@ export function getSandboxPlanPolicy(
     autoHibernateSeconds: 900,
     autoDestroySeconds: 2 * 3600,
     monthlyActiveHoursLimit: 50,
+    maxSavedSnapshots: 25,
+    snapshotRetentionDays: 30,
   };
 }
 

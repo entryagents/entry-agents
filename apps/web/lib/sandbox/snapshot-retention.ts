@@ -8,6 +8,7 @@ import { and, desc, eq, isNotNull, lt, ne } from "drizzle-orm";
 import {
   BUILDER_SNAPSHOT_RETENTION_DAYS,
   BUILDER_SNAPSHOT_RETENTION_MS,
+  getSandboxPlanPolicy,
 } from "@/lib/billing/sandbox-limits";
 import { db } from "@/lib/db/client";
 import { sessions } from "@/lib/db/schema";
@@ -25,8 +26,8 @@ async function deleteSnapshotBackingObject(snapshotUrl: string): Promise<void> {
   await deleteBoxdSnapshot(snapshotUrl);
 }
 
-export const BUILDER_MAX_SAVED_SNAPSHOTS = 5;
-export const ADMIN_MAX_SAVED_SNAPSHOTS = 10;
+export const BUILDER_MAX_SAVED_SNAPSHOTS = 25;
+export const ADMIN_MAX_SAVED_SNAPSHOTS = 50;
 
 /**
  * Verified Boxd USD billing rates (queried from Boxd API):
@@ -45,8 +46,11 @@ export const BOXD_RATES = {
   defaultMemoryMb: 4096,
 } as const;
 
-export function getMaxSavedSnapshotsForUser(isAdmin: boolean): number {
-  return isAdmin ? ADMIN_MAX_SAVED_SNAPSHOTS : BUILDER_MAX_SAVED_SNAPSHOTS;
+export function getMaxSavedSnapshotsForUser(
+  isAdmin: boolean,
+  planId?: string | null,
+): number {
+  return getSandboxPlanPolicy(planId, isAdmin).maxSavedSnapshots;
 }
 
 export function computeMachineHourlyCostUsd(params: {
@@ -104,8 +108,9 @@ export function computeSnapshotCostUsd(sizeBytes?: number): {
 export async function enforceUserSnapshotCap(
   userId: string,
   isAdmin = false,
+  planId?: string | null,
 ): Promise<{ evictedCount: number; evictedSnapshots: string[] }> {
-  const maxSnapshots = getMaxSavedSnapshotsForUser(isAdmin);
+  const maxSnapshots = getMaxSavedSnapshotsForUser(isAdmin, planId);
   const rows = await db
     .select({
       id: sessions.id,

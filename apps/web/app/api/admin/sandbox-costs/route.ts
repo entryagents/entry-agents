@@ -178,7 +178,7 @@ export async function GET() {
           username,
           plan,
           isAdmin: isAdminFlag,
-          maxSnapshots: getMaxSavedSnapshotsForUser(isAdminFlag),
+          maxSnapshots: getMaxSavedSnapshotsForUser(isAdminFlag, plan),
           activeVms: 0,
           runningVms: 0,
           snapshotCount: 0,
