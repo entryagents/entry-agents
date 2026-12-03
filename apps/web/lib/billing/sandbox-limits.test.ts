@@ -204,7 +204,7 @@ describe("getSandboxPlanPolicy (all tier scenarios)", () => {
       autoSuspendSeconds: 180,
       autoHibernateSeconds: 300,
       autoDestroySeconds: 360,
-      monthlyActiveHoursLimit: 25,
+      monthlyActiveHoursLimit: 20,
       maxSavedSnapshots: 10,
       snapshotRetentionDays: 14,
     });
@@ -218,7 +218,7 @@ describe("getSandboxPlanPolicy (all tier scenarios)", () => {
       autoSuspendSeconds: 300,
       autoHibernateSeconds: 480,
       autoDestroySeconds: 576,
-      monthlyActiveHoursLimit: 60,
+      monthlyActiveHoursLimit: 30,
       maxSavedSnapshots: 25,
       snapshotRetentionDays: 30,
     });
