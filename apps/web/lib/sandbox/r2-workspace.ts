@@ -219,6 +219,76 @@ function signR2Request(params: {
   };
 }
 
+/**
+ * Generates a short-lived AWS SigV4 presigned URL (default 5 minutes) so a
+ * Boxd VM can stream arbitrarily large workspaces (150 MB+) directly to/from
+ * Cloudflare R2 via `curl` without buffering through Vercel serverless memory
+ * or hitting Linux `ARG_MAX` limits.
+ */
+export function r2PresignUrl(params: {
+  config: R2Config;
+  method: "GET" | "PUT";
+  key: string;
+  expiresSeconds?: number;
+  now?: Date;
+}): string {
+  const now = params.now ?? new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
+  const dateStamp = amzDate.slice(0, 8);
+  const region = "auto";
+  const service = "s3";
+  const expires = Math.max(60, Math.min(3600, params.expiresSeconds ?? 300));
+
+  const baseUrl = new URL(params.config.endpoint);
+  const host = baseUrl.host;
+  const path = `/${params.config.bucket}/${params.key}`;
+  const canonicalUri = path
+    .split("/")
+    .map((seg) => encodeRfc3986(seg))
+    .join("/");
+
+  const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
+  const queryParams: Record<string, string> = {
+    "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
+    "X-Amz-Credential": `${params.config.accessKeyId}/${credentialScope}`,
+    "X-Amz-Date": amzDate,
+    "X-Amz-Expires": String(expires),
+    "X-Amz-SignedHeaders": "host",
+  };
+
+  const canonicalQuery = Object.entries(queryParams)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
+    .join("&");
+
+  const canonicalHeaders = `host:${host}\n`;
+  const canonicalRequest = [
+    params.method,
+    canonicalUri,
+    canonicalQuery,
+    canonicalHeaders,
+    "host",
+    "UNSIGNED-PAYLOAD",
+  ].join("\n");
+
+  const stringToSign = [
+    "AWS4-HMAC-SHA256",
+    amzDate,
+    credentialScope,
+    sha256Hex(canonicalRequest),
+  ].join("\n");
+
+  const kDate = hmacSha256(`AWS4${params.config.secretAccessKey}`, dateStamp);
+  const kRegion = hmacSha256(kDate, region);
+  const kService = hmacSha256(kRegion, service);
+  const kSigning = hmacSha256(kService, "aws4_request");
+  const signature = createHmac("sha256", kSigning)
+    .update(stringToSign, "utf8")
+    .digest("hex");
+
+  return `${baseUrl.origin}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+}
+
 export async function r2EnsureBucket(config: R2Config): Promise<void> {
   const head = signR2Request({
     config,
