@@ -49,13 +49,19 @@ function formatRelativeTime(iso: string): string {
   return `${Math.floor(hrs / 24)}d ago`;
 }
 
-function useDeepAnalytics() {
+function useDeepAnalytics(windowRange: string) {
   const [data, setData] = useState<AdminDeepAnalytics | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/admin/deep-analytics", { cache: "no-store" })
+    setLoading(true);
+    fetch(
+      `/api/admin/deep-analytics?window=${encodeURIComponent(windowRange)}`,
+      {
+        cache: "no-store",
+      },
+    )
       .then((res) => (res.ok ? res.json() : null))
       .then((json: AdminDeepAnalytics | null) => {
         if (!cancelled && json) setData(json);
@@ -66,7 +72,7 @@ function useDeepAnalytics() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [windowRange]);
 
   return { data, loading };
 }
@@ -188,8 +194,12 @@ function StepDepthTooltip({
   );
 }
 
-export function AdminToolsAndFunnelPanel() {
-  const { data, loading } = useDeepAnalytics();
+export function AdminToolsAndFunnelPanel({
+  windowRange = "30d",
+}: {
+  windowRange?: string;
+} = {}) {
+  const { data, loading } = useDeepAnalytics(windowRange);
 
   if (loading && !data) {
     return (
@@ -236,7 +246,7 @@ export function AdminToolsAndFunnelPanel() {
             {formatCount(tools.totalToolCallsSampled)}
           </p>
           <p className="mt-1 font-mono text-xs tabular-nums text-muted-foreground">
-            {formatCount(tools.topTools.length)} distinct tools (30d)
+            {formatCount(tools.topTools.length)} distinct tools ({windowRange})
           </p>
         </div>
 
@@ -313,7 +323,7 @@ export function AdminToolsAndFunnelPanel() {
         <div className="overflow-hidden rounded-xl border border-border bg-card">
           <div className="border-b border-border px-4 py-3">
             <h3 className="text-sm font-medium text-foreground">
-              Top agent tools (30d)
+              Top agent tools ({windowRange})
             </h3>
             <p className="text-xs text-muted-foreground">
               Most frequently invoked tools across recent assistant turns
@@ -442,7 +452,7 @@ export function AdminToolsAndFunnelPanel() {
         <div className="overflow-hidden rounded-xl border border-border bg-card">
           <div className="border-b border-border px-4 py-3">
             <h3 className="text-sm font-medium text-foreground">
-              Agent step depth distribution (30d)
+              Agent step depth distribution ({windowRange})
             </h3>
             <p className="text-xs text-muted-foreground">
               How many reasoning/tool steps each workflow run takes
@@ -506,7 +516,7 @@ export function AdminToolsAndFunnelPanel() {
           <div className="flex items-center justify-between border-b border-border px-4 py-3">
             <div>
               <h3 className="text-sm font-medium text-foreground">
-                Hourly platform activity (UTC, 30d)
+                Hourly platform activity (UTC, {windowRange})
               </h3>
               <p className="text-xs text-muted-foreground">
                 Peak usage hours across user prompts and workflow runs
@@ -631,8 +641,12 @@ function ErrorCategoryTooltip({
   );
 }
 
-export function AdminErrorTaxonomyPanel() {
-  const { data, loading } = useDeepAnalytics();
+export function AdminErrorTaxonomyPanel({
+  windowRange = "30d",
+}: {
+  windowRange?: string;
+} = {}) {
+  const { data, loading } = useDeepAnalytics(windowRange);
 
   if (loading && !data) {
     return <div className="h-48 rounded-xl border border-border bg-card p-4" />;
@@ -654,7 +668,7 @@ export function AdminErrorTaxonomyPanel() {
         <div className="rounded-xl border border-border bg-card p-4">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-muted-foreground">
-              Failed runs (30d)
+              Failed runs ({windowRange})
             </span>
             <AlertTriangle
               className="size-4 text-muted-foreground"
@@ -672,7 +686,7 @@ export function AdminErrorTaxonomyPanel() {
         <div className="rounded-xl border border-border bg-card p-4">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-muted-foreground">
-              Completed runs (30d)
+              Completed runs ({windowRange})
             </span>
             <CheckCircle2
               className="size-4 text-muted-foreground"
@@ -699,7 +713,7 @@ export function AdminErrorTaxonomyPanel() {
           <p className="mt-1 font-mono text-xs tabular-nums text-muted-foreground">
             {errors.categories[0]
               ? `${formatCount(errors.categories[0].count)} runs (${errors.categories[0].sharePct.toFixed(1)}% of failures)`
-              : "Zero failed workflow runs in the last 30 days"}
+              : "Zero failed workflow runs in {windowRange}"}
           </p>
         </div>
       </div>
@@ -708,7 +722,7 @@ export function AdminErrorTaxonomyPanel() {
         <div className="overflow-hidden rounded-xl border border-border bg-card">
           <div className="border-b border-border px-4 py-3">
             <h3 className="text-sm font-medium text-foreground">
-              Daily run outcomes (14d)
+              Daily run outcomes ({windowRange})
             </h3>
             <p className="text-xs text-muted-foreground">
               Completed, aborted, and failed workflow runs
@@ -774,7 +788,7 @@ export function AdminErrorTaxonomyPanel() {
         <div className="overflow-hidden rounded-xl border border-border bg-card">
           <div className="border-b border-border px-4 py-3">
             <h3 className="text-sm font-medium text-foreground">
-              Error categories (30d)
+              Error categories ({windowRange})
             </h3>
             <p className="text-xs text-muted-foreground">
               Automatic root-cause classification of failed runs
@@ -783,7 +797,7 @@ export function AdminErrorTaxonomyPanel() {
           <div className="p-4">
             {errors.categories.length === 0 ? (
               <div className="flex h-56 items-center justify-center text-xs text-muted-foreground">
-                No failures recorded in the last 30 days
+                No failures recorded in {windowRange}
               </div>
             ) : (
               <div className="h-56 w-full">
@@ -837,7 +851,7 @@ export function AdminErrorTaxonomyPanel() {
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div>
             <h3 className="text-sm font-medium text-foreground">
-              Top error signatures (30d)
+              Top error signatures ({windowRange})
             </h3>
             <p className="text-xs text-muted-foreground">
               Deduplicated failure messages grouped by root cause
@@ -869,7 +883,7 @@ export function AdminErrorTaxonomyPanel() {
                   const url = URL.createObjectURL(blob);
                   const a = document.createElement("a");
                   a.href = url;
-                  a.download = `error-signatures-30d-${new Date().toISOString().slice(0, 10)}.csv`;
+                  a.download = `error-signatures-${windowRange}-${new Date().toISOString().slice(0, 10)}.csv`;
                   a.click();
                   URL.revokeObjectURL(url);
                 }}

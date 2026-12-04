@@ -165,7 +165,7 @@ export function AdminSandboxAnalyticsPanel({
             {formatCount(totals.totalSessions)}
           </p>
           <p className="mt-1 font-mono text-xs tabular-nums text-muted-foreground">
-            {formatCount(totals.sessions30d)} in last 30d ·{" "}
+            {formatCount(totals.sessions30d)} in {windowRange} ·{" "}
             {formatCount(totals.distinctRepos)} repos
           </p>
         </div>
@@ -215,7 +215,7 @@ export function AdminSandboxAnalyticsPanel({
         <div className="rounded-xl border border-border bg-card p-4">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-muted-foreground">
-              Sandbox failures (30d)
+              Sandbox failures ({windowRange})
             </span>
             <AlertTriangle
               className="size-4 text-muted-foreground"
@@ -242,7 +242,7 @@ export function AdminSandboxAnalyticsPanel({
         <div className="overflow-hidden rounded-xl border border-border bg-card lg:col-span-2">
           <div className="border-b border-border px-4 py-3">
             <h3 className="text-sm font-medium text-foreground">
-              Daily workspaces created (14d)
+              Daily workspaces created ({windowRange})
             </h3>
             <p className="text-xs text-muted-foreground">
               New sessions provisioned, PRs created, and failed sandboxes (UTC)
