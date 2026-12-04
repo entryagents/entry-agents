@@ -816,11 +816,13 @@ export function AdminLiveTelemetryDashboard() {
 
             {section === "audience" && <AdminAudienceGeoPanel />}
 
-            {section === "tools" && <AdminToolsAndFunnelPanel />}
+            {section === "tools" && (
+              <AdminToolsAndFunnelPanel windowRange={windowRange} />
+            )}
 
             {section === "errors" && (
               <div className="space-y-6">
-                <AdminErrorTaxonomyPanel />
+                <AdminErrorTaxonomyPanel windowRange={windowRange} />
                 <AdminEconomicsPanel />
               </div>
             )}
@@ -852,7 +854,7 @@ export function AdminLiveTelemetryDashboard() {
 
             {section === "plugins" && (
               <div className="space-y-6">
-                <AdminAdoptionAnalyticsPanel />
+                <AdminAdoptionAnalyticsPanel windowRange={windowRange} />
                 <PluginsAndTeamsPanel data={data} />
               </div>
             )}

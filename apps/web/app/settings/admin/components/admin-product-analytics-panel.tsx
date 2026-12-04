@@ -202,7 +202,7 @@ export function AdminProductAnalyticsPanel({
         <div className="rounded-xl border border-border bg-card p-4">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-muted-foreground">
-              Page views (30d)
+              Page views ({windowRange})
             </span>
             <Eye className="size-4 text-muted-foreground" strokeWidth={1.5} />
           </div>
@@ -217,7 +217,7 @@ export function AdminProductAnalyticsPanel({
         <div className="rounded-xl border border-border bg-card p-4">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-muted-foreground">
-              Unique visitors (30d)
+              Unique visitors ({windowRange})
             </span>
             <Users className="size-4 text-muted-foreground" strokeWidth={1.5} />
           </div>
@@ -247,7 +247,7 @@ export function AdminProductAnalyticsPanel({
         <div className="rounded-xl border border-border bg-card p-4">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-muted-foreground">
-              Browser JS errors (30d)
+              Browser JS errors ({windowRange})
             </span>
             <Bug className="size-4 text-muted-foreground" strokeWidth={1.5} />
           </div>
@@ -278,7 +278,7 @@ export function AdminProductAnalyticsPanel({
         <div className="overflow-hidden rounded-xl border border-border bg-card">
           <div className="border-b border-border px-4 py-3">
             <h3 className="text-sm font-medium text-foreground">
-              Daily page views &amp; visitors (14d)
+              Daily page views &amp; visitors ({windowRange})
             </h3>
             <p className="text-xs text-muted-foreground">
               Route traffic across desktop and mobile clients (UTC)
@@ -358,7 +358,7 @@ export function AdminProductAnalyticsPanel({
           <div className="flex items-start justify-between gap-2 border-b border-border px-4 py-3">
             <div>
               <h3 className="text-sm font-medium text-foreground">
-                Top routes (30d)
+                Top routes ({windowRange})
               </h3>
               <p className="text-xs text-muted-foreground">
                 Most visited normalized application paths
@@ -381,7 +381,7 @@ export function AdminProductAnalyticsPanel({
                   const url = URL.createObjectURL(blob);
                   const a = document.createElement("a");
                   a.href = url;
-                  a.download = `entry-top-routes-30d-${new Date().toISOString().slice(0, 10)}.csv`;
+                  a.download = `entry-top-routes-${windowRange}-${new Date().toISOString().slice(0, 10)}.csv`;
                   a.click();
                   URL.revokeObjectURL(url);
                 }}

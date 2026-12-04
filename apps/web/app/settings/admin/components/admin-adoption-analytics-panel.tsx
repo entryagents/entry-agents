@@ -98,13 +98,21 @@ function CompactionTooltip({
   );
 }
 
-export function AdminAdoptionAnalyticsPanel() {
+export function AdminAdoptionAnalyticsPanel({
+  windowRange = "30d",
+}: {
+  windowRange?: string;
+} = {}) {
   const [data, setData] = useState<AdminAdoptionAnalytics | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/admin/adoption-analytics", { cache: "no-store" })
+    setLoading(true);
+    fetch(
+      `/api/admin/adoption-analytics?window=${encodeURIComponent(windowRange)}`,
+      { cache: "no-store" },
+    )
       .then((res) => (res.ok ? res.json() : null))
       .then((json: AdminAdoptionAnalytics | null) => {
         if (!cancelled && json) setData(json);
@@ -115,7 +123,7 @@ export function AdminAdoptionAnalyticsPanel() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [windowRange]);
 
   if (loading && !data) {
     return (
@@ -320,12 +328,12 @@ export function AdminAdoptionAnalyticsPanel() {
               />
               <div>
                 <h3 className="text-sm font-medium text-foreground">
-                  Context compaction trend (14d)
+                  Context compaction trend ({windowRange})
                 </h3>
                 <p className="text-xs text-muted-foreground">
                   {formatCount(data.compaction.events30d)} events ·{" "}
                   {formatCount(data.compaction.tokensReclaimed30d)} tokens
-                  reclaimed (30d)
+                  reclaimed ({windowRange})
                 </p>
               </div>
             </div>
