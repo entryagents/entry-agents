@@ -15,6 +15,16 @@ export type {
   OpenAgentModelInput,
 } from "./open-agent";
 export { defaultModel, defaultModelLabel, openAgent } from "./open-agent";
+export {
+  DEFAULT_AGENT_AUTO_ROUTE_CONFIG,
+  decideAutoRouteStep,
+  isComplexCodingPrompt,
+  isDeepSeekPeakUtcHour,
+  selectFlashExecutorModel,
+  type AutoRouteConfig,
+  type AutoRouteDecision,
+  type AutoRouteDecisionInput,
+} from "./lib/auto-route";
 // Skills exports
 export { discoverSkills, parseSkillFrontmatter } from "./skills/discovery";
 export {

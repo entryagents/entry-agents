@@ -74,11 +74,13 @@ minimumReleaseAgeIgnoreMissingTime: false
 minimumReleaseAgeStrict: true
 
 allowBuilds:
+  "@mongodb-js/zstd": false
   "@nestjs/core": false
   "@swc/core": true
   cbor-extract: true
   electron: false
   esbuild: true
+  node-liblzma: false
   # protobufjs is pulled in transitively via @grpc/proto-loader and runs a
   # postinstall script, though its tarball already ships prebuilt index.js/dist.
   # Explicitly disallowing its build script prevents ERR_PNPM_IGNORED_BUILDS on Vercel/pnpm.

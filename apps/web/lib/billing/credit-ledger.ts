@@ -687,7 +687,46 @@ export async function recordBillableUsage(
     };
   }
 
-  const costMicros = Math.max(1, Math.round(costUsd * 1_000_000));
+  let effectiveCostUsd = costUsd;
+  if (opts.modelId) {
+    try {
+      const [
+        { getModelDealsConfig },
+        { computeBilledCostUsd, resolveModelDealRule },
+      ] = await Promise.all([
+        import("./model-deals-store"),
+        import("./model-deals"),
+      ]);
+      const [userRow] = await db
+        .select({ plan: users.plan })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1);
+      const dealsConfig = await getModelDealsConfig();
+      const rule = resolveModelDealRule(
+        opts.modelId,
+        userRow?.plan,
+        dealsConfig,
+      );
+      effectiveCostUsd = computeBilledCostUsd(costUsd, rule.stretchMultiplier);
+    } catch {
+      // Fall back to 1.0x pass-through if deals config fails to load.
+    }
+  }
+
+  if (effectiveCostUsd <= 0) {
+    const [existing] = await db
+      .select({ balance: users.creditBalanceCents })
+      .from(users)
+      .where(eq(users.id, userId));
+    return {
+      balanceCents: existing?.balance ?? 0,
+      chargedCents: 0,
+      duplicate: false,
+    };
+  }
+
+  const costMicros = Math.max(1, Math.round(effectiveCostUsd * 1_000_000));
   const result = await db.transaction(async (tx) => {
     // Lock the user row before touching billing_usage_events so parallel
     // charges cannot deadlock upgrading a shared FK lock.
@@ -889,7 +928,7 @@ export async function setBillingSubscriptionCode(
  */
 export async function syncSubscriptionPlan(
   userId: string,
-  planId: "free" | "plus" | "entry" | "pro" | "max" | "goat",
+  planId: PlanId | "goat",
   subscriptionCode: string,
 ): Promise<void> {
   const { normalizePlanId } = await import("@/lib/billing/plans");

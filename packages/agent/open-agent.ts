@@ -69,6 +69,7 @@ import {
   createDocumentTool,
   archiveTool,
   dataTransformTool,
+  virtualBashTool,
   stopSubagentTool,
   taskTool,
   teamBoardTool,
@@ -297,6 +298,7 @@ const tools = {
   create_document: createDocumentTool,
   archive_tool: archiveTool,
   data_transform: dataTransformTool,
+  virtual_bash: virtualBashTool,
 } satisfies ToolSet;
 
 export const openAgent = new ToolLoopAgent({

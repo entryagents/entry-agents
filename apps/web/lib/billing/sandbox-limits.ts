@@ -42,46 +42,59 @@ export function getSandboxPlanPolicy(
   _isAdmin = false,
 ): SandboxPlanPolicy {
   const plan = getPlanDefinition(planId);
-  if (plan.id === "free") {
+  if (plan.tier === "free") {
     return {
       sharedVm: true,
       vcpus: STARTER_SANDBOX_VCPUS,
       maxConcurrentActiveVms: 1,
       autoSuspendSeconds: 120,
       autoHibernateSeconds: 180,
-      autoDestroySeconds: 216, // 3 min + 20%
-      monthlyActiveHoursLimit: 5,
+      autoDestroySeconds: 216,
+      monthlyActiveHoursLimit: plan.sandboxHoursCap,
       maxSavedSnapshots: 3,
-      snapshotRetentionDays: 7,
+      snapshotRetentionDays: plan.snapshotRetentionDays,
     };
   }
 
-  if (plan.id === "plus") {
+  if (plan.tier === "sprint") {
     return {
       sharedVm: true,
       vcpus: STARTER_SANDBOX_VCPUS,
-      maxConcurrentActiveVms: 1,
+      maxConcurrentActiveVms: plan.maxConcurrentVms,
       autoSuspendSeconds: 180,
       autoHibernateSeconds: 300,
-      autoDestroySeconds: 360, // 5 min + 20%
-      monthlyActiveHoursLimit: 20,
+      autoDestroySeconds: 360,
+      monthlyActiveHoursLimit: plan.sandboxHoursCap,
       maxSavedSnapshots: 10,
-      snapshotRetentionDays: 14,
+      snapshotRetentionDays: plan.snapshotRetentionDays,
     };
   }
 
-  // Builder ("entry") and legacy dedicated tiers: ephemeral 2-vCPU VMs, up to 5 concurrent.
-  // 9.6m (8m + 20%) autoDestroy keeps idle Boxd VM costs at $0 while workspaces persist in R2.
+  if (plan.tier === "scale") {
+    return {
+      sharedVm: false,
+      vcpus: HIGH_SUBSCRIBER_SANDBOX_VCPUS,
+      maxConcurrentActiveVms: plan.maxConcurrentVms, // 2 concurrent VMs (2 vCPU / 4 GiB)
+      autoSuspendSeconds: 300,
+      autoHibernateSeconds: 480,
+      autoDestroySeconds: 576,
+      monthlyActiveHoursLimit: plan.sandboxHoursCap,
+      maxSavedSnapshots: 30,
+      snapshotRetentionDays: plan.snapshotRetentionDays, // 30-day snapshots
+    };
+  }
+
+  // Builder (weekly / monthly): 1 concurrent VM (2 vCPU / 4 GiB), 14-day R2 snapshots
   return {
     sharedVm: false,
     vcpus: HIGH_SUBSCRIBER_SANDBOX_VCPUS,
-    maxConcurrentActiveVms: 5,
+    maxConcurrentActiveVms: plan.maxConcurrentVms,
     autoSuspendSeconds: 300,
     autoHibernateSeconds: 480,
-    autoDestroySeconds: 576, // 8 min + 20%
-    monthlyActiveHoursLimit: 30,
+    autoDestroySeconds: 576,
+    monthlyActiveHoursLimit: plan.sandboxHoursCap,
     maxSavedSnapshots: 25,
-    snapshotRetentionDays: 30,
+    snapshotRetentionDays: plan.snapshotRetentionDays,
   };
 }
 
@@ -94,33 +107,34 @@ export interface WorkflowRunPlanLimits {
 /**
  * Plan-tiered background execution caps:
  * - Free:    30m single window, 0 auto-continues (30m max), 50 steps/turn
- * - Plus:    2h window, 1 background auto-continue (4h max), 200 steps/turn
- * - Builder / Pro / Max / Admin: 4h window, 3 background auto-continues (16h max), 400 steps/turn
+ * - Sprint:  2h window, 1 background auto-continue (4h max), 200 steps/turn
+ * - Builder: 4h window, 3 background auto-continues (16h max), 400 steps/turn
+ * - Scale:   4h window, 5 background auto-continues (24h max), 500 steps/turn
  */
 export function getWorkflowRunPlanLimits(
   planId: string | null | undefined,
-  isAdmin = false,
+  _isAdmin = false,
 ): WorkflowRunPlanLimits {
-  if (isAdmin) {
-    return {
-      maxSteps: 400,
-      windowDurationMs: 4 * 60 * 60 * 1000,
-      maxAutoContinuations: 3,
-    };
-  }
   const plan = getPlanDefinition(planId);
-  if (plan.id === "free") {
+  if (plan.tier === "free") {
     return {
       maxSteps: 50,
       windowDurationMs: 30 * 60 * 1000,
       maxAutoContinuations: 0,
     };
   }
-  if (plan.id === "plus") {
+  if (plan.tier === "sprint") {
     return {
       maxSteps: 200,
       windowDurationMs: 2 * 60 * 60 * 1000,
       maxAutoContinuations: 1,
+    };
+  }
+  if (plan.tier === "scale") {
+    return {
+      maxSteps: 500,
+      windowDurationMs: 4 * 60 * 60 * 1000,
+      maxAutoContinuations: 5,
     };
   }
   return {

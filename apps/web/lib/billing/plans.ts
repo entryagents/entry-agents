@@ -17,7 +17,21 @@
  *   charge anchor (matching Bachs billing_cycle: { interval: "month", frequency: 1 }).
  */
 
-export type PlanId = "free" | "plus" | "entry" | "pro" | "max";
+export type PlanCadence = "free" | "weekly" | "monthly";
+export type PlanTierGroup = "free" | "sprint" | "builder" | "scale";
+
+export type PlanId =
+  | "free"
+  | "sprint_weekly"
+  | "sprint_monthly"
+  | "builder_weekly"
+  | "builder_monthly"
+  | "scale_weekly"
+  | "scale_monthly"
+  | "plus"
+  | "entry"
+  | "pro"
+  | "max";
 
 /**
  * Usage windows -- exclusive to the "Entry" plan (id "entry").
@@ -327,21 +341,29 @@ export function findExceededUsageWindow(
 export interface PlanDefinition {
   id: PlanId;
   name: string;
-  /** Monthly subscription price, in USD cents. 0 for the free plan. */
+  tier: PlanTierGroup;
+  cadence: PlanCadence;
+  /** Cycle length in days: 7 for weekly, 28 for monthly, null for free. */
+  cycleDays: number | null;
+  /** Subscription price, in USD cents. 0 for the free plan. */
   priceUsdCents: number;
-  /** Credit granted on signup (free) or each successful renewal (paid), in USD cents. */
+  /** Base credit balance granted on signup (free) or each renewal (100% of price for paid), in USD cents. */
   creditGrantCents: number;
-  /** "starter-only" restricts to admin-configured free tier models; "all" is unrestricted. */
+  /** "starter-only" restricts to free/flash models; "all" is unrestricted. */
   modelAccess: "starter-only" | "all";
-  /**
-   * Optional usage windows (see PlanUsageWindows). Exclusive to the Entry
-   * plan (id "entry").
-   */
+  /** Optional daily prompt cap (e.g. 5 for Free). */
+  dailyPromptLimit?: number | null;
+  /** Max background chat run duration label shown in pricing/billing UI. */
+  backgroundRunLabel: string;
+  /** Max concurrent Boxd VMs allowed. */
+  maxConcurrentVms: number;
+  /** Active Boxd sandbox hours per cycle. */
+  sandboxHoursCap: number;
+  /** R2 workspace snapshot retention days. */
+  snapshotRetentionDays: number;
+  /** Optional usage pacing windows (5h burst / 7d weekly / cycle). */
   usageWindows?: PlanUsageWindows;
-  /**
-   * Bachs product id (prod_...), created once from this catalog and then
-   * pinned here.
-   */
+  /** Bachs product id (prod_...). */
   bachsProductId: string | null;
 }
 
@@ -349,21 +371,180 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
   free: {
     id: "free",
     name: "Free",
+    tier: "free",
+    cadence: "free",
+    cycleDays: null,
     priceUsdCents: 0,
-    creditGrantCents: 100, // $1 one-time trial
+    creditGrantCents: 50, // $0.50 starter credit
     modelAccess: "starter-only",
+    dailyPromptLimit: 5,
+    backgroundRunLabel: "30 min / chat",
+    maxConcurrentVms: 1,
+    sandboxHoursCap: 2,
+    snapshotRetentionDays: 7,
     bachsProductId: null,
   },
+  sprint_weekly: {
+    id: "sprint_weekly",
+    name: "Sprint",
+    tier: "sprint",
+    cadence: "weekly",
+    cycleDays: 7,
+    priceUsdCents: 150, // $1.50 / 7d
+    creditGrantCents: 150, // 100% base credit
+    modelAccess: "all",
+    dailyPromptLimit: null,
+    backgroundRunLabel: "4 hrs / chat",
+    maxConcurrentVms: 1,
+    sandboxHoursCap: 6,
+    snapshotRetentionDays: 7,
+    usageWindows: {
+      fiveHourLimitCents: 60, // 40% burst
+      weeklyLimitCents: 150,
+      monthlyLimitCents: 150,
+    },
+    bachsProductId:
+      process.env.BACHS_SPRINT_WEEKLY_PRODUCT_ID?.trim() ||
+      process.env.BACHS_PLUS_PRODUCT_ID?.trim() ||
+      "prod_ddeee2a64adf4e8d8860",
+  },
+  sprint_monthly: {
+    id: "sprint_monthly",
+    name: "Sprint",
+    tier: "sprint",
+    cadence: "monthly",
+    cycleDays: 28,
+    priceUsdCents: 400, // $4.00 / 28d
+    creditGrantCents: 400, // 100% base credit
+    modelAccess: "all",
+    dailyPromptLimit: null,
+    backgroundRunLabel: "4 hrs / chat",
+    maxConcurrentVms: 1,
+    sandboxHoursCap: 20,
+    snapshotRetentionDays: 14,
+    usageWindows: {
+      fiveHourLimitCents: 100, // 25% burst
+      weeklyLimitCents: 150, // weekly pacing
+      monthlyLimitCents: 400,
+    },
+    bachsProductId:
+      process.env.BACHS_SPRINT_MONTHLY_PRODUCT_ID?.trim() ||
+      process.env.BACHS_PLUS_PRODUCT_ID?.trim() ||
+      "prod_ddeee2a64adf4e8d8860",
+  },
+  builder_weekly: {
+    id: "builder_weekly",
+    name: "Builder",
+    tier: "builder",
+    cadence: "weekly",
+    cycleDays: 7,
+    priceUsdCents: 350, // $3.50 / 7d
+    creditGrantCents: 350, // 100% base credit
+    modelAccess: "all",
+    dailyPromptLimit: null,
+    backgroundRunLabel: "16 hrs / chat",
+    maxConcurrentVms: 1,
+    sandboxHoursCap: 10,
+    snapshotRetentionDays: 14,
+    usageWindows: {
+      fiveHourLimitCents: 105, // 30% burst
+      weeklyLimitCents: 350,
+      monthlyLimitCents: 350,
+    },
+    bachsProductId:
+      process.env.BACHS_BUILDER_WEEKLY_PRODUCT_ID?.trim() ||
+      process.env.BACHS_BUILDER_PRODUCT_ID?.trim() ||
+      "prod_0ee1234af4d84b01a84a",
+  },
+  builder_monthly: {
+    id: "builder_monthly",
+    name: "Builder",
+    tier: "builder",
+    cadence: "monthly",
+    cycleDays: 28,
+    priceUsdCents: 1000, // $10.00 / 28d
+    creditGrantCents: 1000, // 100% base credit
+    modelAccess: "all",
+    dailyPromptLimit: null,
+    backgroundRunLabel: "16 hrs / chat",
+    maxConcurrentVms: 1,
+    sandboxHoursCap: 30,
+    snapshotRetentionDays: 14,
+    usageWindows: {
+      fiveHourLimitCents: 200, // 20% 5-hour burst cap
+      weeklyLimitCents: 250, // 25% weekly pacing on 28d cycle
+      monthlyLimitCents: 1000,
+    },
+    bachsProductId:
+      process.env.BACHS_BUILDER_MONTHLY_PRODUCT_ID?.trim() ||
+      process.env.BACHS_BUILDER_PRODUCT_ID?.trim() ||
+      "prod_0ee1234af4d84b01a84a",
+  },
+  scale_weekly: {
+    id: "scale_weekly",
+    name: "Scale",
+    tier: "scale",
+    cadence: "weekly",
+    cycleDays: 7,
+    priceUsdCents: 800, // $8.00 / 7d
+    creditGrantCents: 800, // 100% base credit
+    modelAccess: "all",
+    dailyPromptLimit: null,
+    backgroundRunLabel: "24 hrs / chat",
+    maxConcurrentVms: 2,
+    sandboxHoursCap: 20,
+    snapshotRetentionDays: 30,
+    usageWindows: {
+      fiveHourLimitCents: 280, // 35% 5-hour burst cap
+      weeklyLimitCents: 800, // no weekly split lock
+      monthlyLimitCents: 800,
+    },
+    bachsProductId:
+      process.env.BACHS_SCALE_WEEKLY_PRODUCT_ID?.trim() ||
+      "prod_7db0c6044eb54e9497e3",
+  },
+  scale_monthly: {
+    id: "scale_monthly",
+    name: "Scale",
+    tier: "scale",
+    cadence: "monthly",
+    cycleDays: 28,
+    priceUsdCents: 2500, // $25.00 / 28d
+    creditGrantCents: 2500, // 100% base credit
+    modelAccess: "all",
+    dailyPromptLimit: null,
+    backgroundRunLabel: "24 hrs / chat",
+    maxConcurrentVms: 2,
+    sandboxHoursCap: 60,
+    snapshotRetentionDays: 30,
+    usageWindows: {
+      fiveHourLimitCents: 875, // 35% 5-hour burst cap
+      weeklyLimitCents: 2500, // no weekly split lock
+      monthlyLimitCents: 2500,
+    },
+    bachsProductId:
+      process.env.BACHS_SCALE_MONTHLY_PRODUCT_ID?.trim() ||
+      "prod_7436be95761d4ab5a071",
+  },
+  // Legacy plan IDs retained for backwards compatibility with existing DB rows:
   plus: {
     id: "plus",
-    name: "Plus",
-    priceUsdCents: 300, // $3/mo
-    creditGrantCents: 600, // $6 credit (2x)
+    name: "Sprint",
+    tier: "sprint",
+    cadence: "monthly",
+    cycleDays: 28,
+    priceUsdCents: 400,
+    creditGrantCents: 400,
     modelAccess: "all",
+    dailyPromptLimit: null,
+    backgroundRunLabel: "4 hrs / chat",
+    maxConcurrentVms: 1,
+    sandboxHoursCap: 20,
+    snapshotRetentionDays: 14,
     usageWindows: {
-      fiveHourLimitCents: 150, // $1.50 per 5 hours
-      weeklyLimitCents: 350, // $3.50 per 7 days
-      monthlyLimitCents: 600, // $6.00 per 1-month cycle
+      fiveHourLimitCents: 100,
+      weeklyLimitCents: 150,
+      monthlyLimitCents: 400,
     },
     bachsProductId:
       process.env.BACHS_PLUS_PRODUCT_ID?.trim() || "prod_ddeee2a64adf4e8d8860",
@@ -371,13 +552,21 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
   entry: {
     id: "entry",
     name: "Builder",
-    priceUsdCents: 1000, // $10/mo
-    creditGrantCents: 2800, // $28 credit (2.8x)
+    tier: "builder",
+    cadence: "monthly",
+    cycleDays: 28,
+    priceUsdCents: 1000,
+    creditGrantCents: 1000,
     modelAccess: "all",
+    dailyPromptLimit: null,
+    backgroundRunLabel: "16 hrs / chat",
+    maxConcurrentVms: 1,
+    sandboxHoursCap: 30,
+    snapshotRetentionDays: 14,
     usageWindows: {
-      fiveHourLimitCents: 600, // $6.00 per 5 hours
-      weeklyLimitCents: 1400, // $14.00 per 7 days
-      monthlyLimitCents: 2800, // $28.00 per 1-month cycle
+      fiveHourLimitCents: 200,
+      weeklyLimitCents: 250,
+      monthlyLimitCents: 1000,
     },
     bachsProductId:
       process.env.BACHS_BUILDER_PRODUCT_ID?.trim() ||
@@ -386,23 +575,47 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
   pro: {
     id: "pro",
     name: "Builder",
-    priceUsdCents: 2000, // $20/mo (legacy)
-    creditGrantCents: 10000, // $100 credit (legacy)
+    tier: "builder",
+    cadence: "monthly",
+    cycleDays: 28,
+    priceUsdCents: 2000,
+    creditGrantCents: 2000,
     modelAccess: "all",
+    dailyPromptLimit: null,
+    backgroundRunLabel: "16 hrs / chat",
+    maxConcurrentVms: 2,
+    sandboxHoursCap: 40,
+    snapshotRetentionDays: 30,
     bachsProductId: "prod_7db0c6044eb54e9497e3",
   },
   max: {
     id: "max",
-    name: "Builder",
-    priceUsdCents: 4000, // $40/mo (legacy)
-    creditGrantCents: 18000, // $180 credit (legacy)
+    name: "Scale",
+    tier: "scale",
+    cadence: "monthly",
+    cycleDays: 28,
+    priceUsdCents: 2500,
+    creditGrantCents: 2500,
     modelAccess: "all",
+    dailyPromptLimit: null,
+    backgroundRunLabel: "24 hrs / chat",
+    maxConcurrentVms: 2,
+    sandboxHoursCap: 60,
+    snapshotRetentionDays: 30,
     bachsProductId: "prod_7436be95761d4ab5a071",
   },
 };
 
 export const PLAN_IDS = Object.keys(PLAN_CATALOG) as PlanId[];
-export const ACTIVE_PLAN_IDS: readonly PlanId[] = ["free", "plus", "entry"];
+export const ACTIVE_PLAN_IDS: readonly PlanId[] = [
+  "free",
+  "sprint_weekly",
+  "sprint_monthly",
+  "builder_weekly",
+  "builder_monthly",
+  "scale_weekly",
+  "scale_monthly",
+];
 
 /**
  * Normalizes a persisted or incoming plan identifier, mapping legacy `"goat"`

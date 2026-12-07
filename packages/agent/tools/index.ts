@@ -95,3 +95,4 @@ export {
   type ZipEntrySummary,
 } from "./archive";
 export { dataTransformTool, type DataTransformInput } from "./data-transform";
+export { virtualBashTool, type VirtualBashInput } from "./virtual-bash";

@@ -182,7 +182,7 @@ describe("resolveSandboxVcpusForPlan", () => {
 });
 
 describe("getSandboxPlanPolicy (all tier scenarios)", () => {
-  test("free tier enforces 1 shared 1-vCPU VM, 2m suspend, 3.6m destroy, 3 R2 workspaces (7d)", () => {
+  test("free tier enforces 1 shared 1-vCPU VM, 2m suspend, 3.6m destroy, 2 active hrs, 3 R2 workspaces (7d)", () => {
     expect(getSandboxPlanPolicy("free")).toEqual({
       sharedVm: true,
       vcpus: 1,
@@ -190,13 +190,13 @@ describe("getSandboxPlanPolicy (all tier scenarios)", () => {
       autoSuspendSeconds: 120,
       autoHibernateSeconds: 180,
       autoDestroySeconds: 216,
-      monthlyActiveHoursLimit: 5,
+      monthlyActiveHoursLimit: 2,
       maxSavedSnapshots: 3,
       snapshotRetentionDays: 7,
     });
   });
 
-  test("plus ($3) enforces 1 shared 1-vCPU VM, 3m suspend, 6m destroy, 10 R2 workspaces (14d)", () => {
+  test("plus ($4 / Sprint) enforces 1 shared 1-vCPU VM, 3m suspend, 6m destroy, 10 R2 workspaces (14d)", () => {
     expect(getSandboxPlanPolicy("plus")).toEqual({
       sharedVm: true,
       vcpus: 1,
@@ -210,17 +210,17 @@ describe("getSandboxPlanPolicy (all tier scenarios)", () => {
     });
   });
 
-  test("builder ($10 / entry) gets dedicated 2-vCPU VMs up to 5 concurrent, 5m suspend, 9.6m destroy, 25 R2 workspaces (30d)", () => {
+  test("builder ($10 / entry) gets dedicated 2-vCPU VM (1 concurrent), 5m suspend, 9.6m destroy, 14d snapshots", () => {
     expect(getSandboxPlanPolicy("entry")).toEqual({
       sharedVm: false,
       vcpus: 2,
-      maxConcurrentActiveVms: 5,
+      maxConcurrentActiveVms: 1,
       autoSuspendSeconds: 300,
       autoHibernateSeconds: 480,
       autoDestroySeconds: 576,
       monthlyActiveHoursLimit: 30,
       maxSavedSnapshots: 25,
-      snapshotRetentionDays: 30,
+      snapshotRetentionDays: 14,
     });
 
     const shared = boxdState("mach_shared_1");
