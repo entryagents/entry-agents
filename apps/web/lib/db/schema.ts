@@ -30,7 +30,22 @@ export const users = pgTable("users", {
   // --- Billing (Bachs-backed credit plans) ---
   // "free" | "plus" | "entry" | "pro" | "max" -- see lib/billing/plans.ts for the
   // catalog (price, credit grant, model access) each id maps to.
-  plan: text("plan", { enum: ["free", "plus", "entry", "pro", "max", "x"] })
+  plan: text("plan", {
+    enum: [
+      "free",
+      "sprint_weekly",
+      "sprint_monthly",
+      "builder_weekly",
+      "builder_monthly",
+      "scale_weekly",
+      "scale_monthly",
+      "plus",
+      "entry",
+      "pro",
+      "max",
+      "x",
+    ],
+  })
     .notNull()
     .default("free"),
   // Spendable balance, in USD cents, against the live model cost catalog.

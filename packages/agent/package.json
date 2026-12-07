@@ -19,6 +19,7 @@
     "@ai-sdk/openai-compatible": "catalog:",
     "@entry-agents/sandbox": "workspace:*",
     "ai": "catalog:",
+    "just-bash": "^3.6.2",
     "zod": "catalog:"
   },
   "devDependencies": {

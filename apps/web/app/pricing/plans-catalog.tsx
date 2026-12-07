@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, Check } from "lucide-react";
+import { ArrowRight, Check, Clock, Percent } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { LandingFooter } from "@/components/landing/footer";
@@ -11,12 +11,29 @@ import {
   parsePricingSubscribeIntent,
 } from "./pricing-auth-redirect";
 
+export interface PlanDealBadge {
+  modelId: string;
+  label: string;
+  category: "free" | "flash" | "mid" | "frontier";
+  stretchMultiplier: number;
+  badge: string;
+}
+
 export interface PlanRow {
   id: string;
   name: string;
+  tier: "free" | "sprint" | "builder" | "scale";
+  cadence: "free" | "weekly" | "monthly";
+  cycleDays: number | null;
   priceUsdCents: number;
   creditGrantCents: number;
   modelAccess: "starter-only" | "all";
+  dailyPromptLimit?: number | null;
+  backgroundRunLabel: string;
+  maxConcurrentVms: number;
+  sandboxHoursCap: number;
+  snapshotRetentionDays: number;
+  deals?: PlanDealBadge[];
 }
 
 interface BillingMeResponse {
@@ -26,91 +43,48 @@ interface BillingMeResponse {
   creditGrantCents: number;
 }
 
-const PLAN_SUMMARY: Record<string, string> = {
-  free: "Start building with a shared cloud sandbox",
-  plus: "All models on a shared cloud sandbox",
-  entry: "Dedicated 2 vCPU sandboxes with 14-day snapshots",
+const TIER_SUBTITLE: Record<PlanRow["tier"], string> = {
+  free: "Try Entry with starter credit and sandbox-free tools",
+  sprint: "All models with Flash stretch and 4-hour background runs",
+  builder: "Higher Flash stretch, 16-hour runs, and 14-day snapshots",
+  scale: "2 concurrent VMs, 3x Flash stretch, and 30-day snapshots",
 };
 
-const PLAN_FEATURES: Record<string, readonly string[]> = {
-  free: [
-    "$1.00 starter credit, no card required",
-    "Up to 2 concurrent chats",
-    "1 shared cloud sandbox (1 vCPU / 4 GiB)",
-    "Starter coding models",
-  ],
-  plus: [
-    "$6.00 monthly AI credit (2x value)",
-    "Up to 4 concurrent chats",
-    "1 shared cloud sandbox (1 vCPU / 4 GiB)",
-    "All available models",
-  ],
-  entry: [
-    "$28.00 monthly AI credit (2.8x value)",
-    "Up to 10 concurrent chats",
-    "Up to 3 dedicated sandboxes (2 vCPU / 8 GiB)",
-    "Automatic 14-day sandbox snapshots",
-    "All available models",
-  ],
-};
+function getFlashStretchLabel(plan: PlanRow): string {
+  const flash = plan.deals?.find((d) => d.category === "flash");
+  if (flash && flash.stretchMultiplier > 1) {
+    return `${flash.stretchMultiplier}x Flash stretch`;
+  }
+  return plan.tier === "free" ? "1.5x Flash stretch" : "Flash stretch included";
+}
 
-const COMPARISON_ROWS: ReadonlyArray<{
-  label: string;
-  free: string;
-  plus: string;
-  entry: string;
-}> = [
-  { label: "Price", free: "$0", plus: "$3 / mo", entry: "$10 / mo" },
-  {
-    label: "Included credit",
-    free: "$1.00 one-time",
-    plus: "$6.00 / mo",
-    entry: "$28.00 / mo",
-  },
-  {
-    label: "Concurrent chats",
-    free: "2",
-    plus: "4",
-    entry: "10",
-  },
-  {
-    label: "Cloud sandboxes",
-    free: "1 shared (1 vCPU)",
-    plus: "1 shared (1 vCPU)",
-    entry: "3 dedicated (2 vCPU)",
-  },
-  {
-    label: "Project parallelism",
-    free: "Shared sandbox",
-    plus: "Shared sandbox",
-    entry: "1 sandbox per project",
-  },
-  {
-    label: "Idle snapshots",
-    free: "None",
-    plus: "None",
-    entry: "14-day retention",
-  },
-  {
-    label: "Models",
-    free: "Starter models",
-    plus: "All models",
-    entry: "All models",
-  },
-];
+function getPlanBullets(plan: PlanRow): string[] {
+  const baseCredit = formatUsdCents(plan.creditGrantCents);
+  const bullets = [
+    plan.tier === "free"
+      ? `${baseCredit} starter credit · ${plan.dailyPromptLimit ?? 5} daily prompts`
+      : `${baseCredit} base credit (100% of plan price)`,
+    `${getFlashStretchLabel(plan)} · :free models at $0`,
+    `Background runs up to ${plan.backgroundRunLabel}`,
+    plan.maxConcurrentVms === 1
+      ? `1 active VM · ${plan.sandboxHoursCap} active hrs / cycle`
+      : `${plan.maxConcurrentVms} concurrent VMs (2 vCPU / 4 GiB) · ${plan.sandboxHoursCap} hrs`,
+    `${plan.snapshotRetentionDays}-day R2 workspace snapshots`,
+  ];
+  if (plan.id === "builder_monthly") {
+    bullets.push("25% weekly pacing · 20% 5-hour burst cap");
+  } else if (plan.tier === "scale") {
+    bullets.push("No weekly lock · 35% 5-hour burst cap");
+  }
+  return bullets;
+}
 
 export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
   const [plans, setPlans] = useState<PlanRow[]>(initialPlans);
+  const [cadence, setCadence] = useState<"weekly" | "monthly">("monthly");
   const [pendingPlan, setPendingPlan] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [me, setMe] = useState<BillingMeResponse | null | undefined>(undefined);
-  const [entryModalOpen, setEntryModalOpen] = useState(false);
-  const [selectedEntryMode, setSelectedEntryMode] = useState<
-    "rolling" | "fixed"
-  >("rolling");
-  const [highlightedPlanId, setHighlightedPlanId] = useState<string | null>(
-    null,
-  );
   const handledReturnIntentRef = useRef(false);
 
   useEffect(() => {
@@ -129,310 +103,315 @@ export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
       .catch(() => setMe(null));
   }, []);
 
+  const startCheckout = async (planId: string) => {
+    if (me === null) {
+      window.location.href = buildPricingLoginRedirectUrl(planId);
+      return;
+    }
+    setPendingPlan(planId);
+    setErrorMessage(null);
+    try {
+      const res = await fetch("/api/billing/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ planId }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        checkoutUrl?: string;
+        error?: string;
+      };
+      if (!res.ok || !json.checkoutUrl) {
+        throw new Error(json.error ?? `Checkout failed (HTTP ${res.status})`);
+      }
+      window.location.href = json.checkoutUrl;
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Could not start checkout",
+      );
+      setPendingPlan(null);
+    }
+  };
+
   useEffect(() => {
     if (handledReturnIntentRef.current || me === undefined || me === null) {
       return;
     }
     const intent = parsePricingSubscribeIntent(window.location.search);
-    if (!intent.planId) {
-      return;
-    }
-
+    if (!intent.planId) return;
     handledReturnIntentRef.current = true;
-    window.history.replaceState({}, "", "/pricing");
+    void startCheckout(intent.planId);
+  });
 
-    if (me.plan === intent.planId) {
-      return;
-    }
+  const visiblePlans = plans.filter(
+    (p) => p.cadence === "free" || p.cadence === cadence,
+  );
 
-    setHighlightedPlanId(intent.planId);
-    if (intent.planId === "entry") {
-      if (intent.windowMode) {
-        setSelectedEntryMode(intent.windowMode);
-      }
-      setEntryModalOpen(true);
-    }
-  }, [me]);
-
-  async function handleSubscribe(
-    planId: string,
-    windowMode?: "rolling" | "fixed",
-  ) {
-    if (planId === "free") {
-      window.location.href = me ? "/chats" : "/login";
-      return;
-    }
-    if (me === null) {
-      setPendingPlan(planId);
-      window.location.href = buildPricingLoginRedirectUrl(planId, windowMode);
-      return;
-    }
-    if (planId === "entry" && !windowMode) {
-      setEntryModalOpen(true);
-      return;
-    }
-    setEntryModalOpen(false);
-    setErrorMessage(null);
-    setPendingPlan(planId);
-    try {
-      const res = await fetch("/api/billing/checkout", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          planId,
-          ...(windowMode ? { windowMode } : {}),
-        }),
-      });
-      if (res.status === 401) {
-        window.location.href = buildPricingLoginRedirectUrl(planId, windowMode);
-        return;
-      }
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error ?? "Checkout failed");
-      }
-      if (data.updated) {
-        window.location.reload();
-        return;
-      }
-      window.location.href = data.checkoutUrl;
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : "Checkout failed");
-      setPendingPlan(null);
-    }
-  }
+  const cycleSuffix = cadence === "weekly" ? "/ 7d" : "/ 28d";
 
   return (
-    <div className="landing min-h-dvh bg-(--l-bg) text-(--l-fg)">
-      <LandingNav showSignIn />
+    <div className="min-h-screen bg-background text-foreground">
+      <LandingNav />
 
-      <main className="mx-auto max-w-[1120px] px-4 pt-28 pb-20 sm:px-6 sm:pt-36 lg:px-8">
-        <header className="max-w-2xl">
-          <h1 className="text-3xl font-semibold tracking-tight sm:text-5xl">
-            Pricing
-          </h1>
-          <p className="mt-4 text-base leading-relaxed text-(--l-fg-2)">
-            Pay for actual model usage at cost — $1 in credit equals $1 of
-            usage. Billed in USD and payable in your local currency.
-          </p>
-          <div className="mt-4">
-            <Link
-              href="/model"
-              className="inline-flex items-center gap-1.5 text-sm font-medium text-(--l-fg) underline decoration-(--l-fg-3) underline-offset-4 transition-colors hover:decoration-(--l-fg)"
-            >
-              View model rates
-              <ArrowRight className="size-3.5" strokeWidth={1.5} />
-            </Link>
+      <main className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:py-16">
+        {/* Header + Cadence Toggle */}
+        <div className="flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">
+          <div className="max-w-xl space-y-2">
+            <h1 className="text-3xl font-medium tracking-tight text-foreground sm:text-4xl">
+              Pricing
+            </h1>
+            <p className="text-sm leading-relaxed text-muted-foreground sm:text-base">
+              Every paid plan includes 100% of its price as base credit, plus
+              Flash model stretch and never-expiring Extra Credits.
+            </p>
           </div>
-        </header>
+
+          <div
+            className="inline-flex w-fit items-center rounded-lg border border-border bg-muted/40 p-1"
+            role="tablist"
+            aria-label="Billing cadence"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={cadence === "weekly"}
+              onClick={() => setCadence("weekly")}
+              className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                cadence === "weekly"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Weekly (7 days)
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={cadence === "monthly"}
+              onClick={() => setCadence("monthly")}
+              className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                cadence === "monthly"
+                  ? "bg-background text-foreground shadow-xs"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Monthly (28 days)
+            </button>
+          </div>
+        </div>
+
+        {/* Active Model Deals Strip */}
+        <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-border/80 bg-muted/20 px-4 py-3 text-xs text-muted-foreground">
+          <div className="inline-flex items-center gap-1.5 font-medium text-foreground">
+            <Percent className="h-3.5 w-3.5 text-muted-foreground" />
+            <span>Active model deals</span>
+          </div>
+          <span>
+            DeepSeek V4.1 Flash &amp; GLM 5.3 Flash: 1.5x–3.0x stretch
+          </span>
+          <span>:free models billed at $0.00</span>
+          <span>Extra Credits never expire and bypass pacing limits</span>
+        </div>
 
         {errorMessage && (
-          <p className="mt-6 text-sm text-red-500">{errorMessage}</p>
-        )}
-
-        {me && (
-          <div className="mt-8 flex flex-col justify-between gap-3 rounded-xl border border-(--l-border) bg-(--l-surface) px-5 py-3.5 sm:flex-row sm:items-center">
-            <p className="text-sm text-(--l-fg-2)">
-              Current plan:{" "}
-              <span className="font-medium text-(--l-fg)">{me.planName}</span>
-            </p>
-            <Link
-              href="/settings/billing"
-              className="inline-flex items-center gap-1 text-sm font-medium text-(--l-fg) underline decoration-(--l-fg-3) underline-offset-4 transition-colors hover:decoration-(--l-fg)"
-            >
-              Manage billing
-              <ArrowRight className="size-3.5" strokeWidth={1.5} />
-            </Link>
+          <div className="mt-4 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-2.5 text-xs text-destructive">
+            {errorMessage}
           </div>
         )}
 
-        {/* Plan cards */}
-        <section aria-label="Plans" className="mt-12 grid gap-4 md:grid-cols-3">
-          {plans.map((plan) => {
+        {/* 4 Plan Cards */}
+        <div className="mt-8 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
+          {visiblePlans.map((plan) => {
+            const isBuilder = plan.tier === "builder";
             const isCurrent = me?.plan === plan.id;
-            const isBuilder = plan.id === "entry";
-            const isHighlighted = highlightedPlanId === plan.id;
-            const features = PLAN_FEATURES[plan.id] ?? [];
+            const bullets = getPlanBullets(plan);
 
             return (
               <div
                 key={plan.id}
-                className={`flex flex-col justify-between rounded-xl border bg-(--l-surface) p-6 transition-colors ${
-                  isBuilder || isCurrent || isHighlighted
-                    ? "border-(--l-fg)/60"
-                    : "border-(--l-border)"
+                className={`flex flex-col justify-between rounded-2xl border p-6 ${
+                  isBuilder
+                    ? "border-foreground/30 bg-card shadow-xs"
+                    : "border-border/80 bg-card"
                 }`}
               >
                 <div>
                   <div className="flex items-center justify-between gap-2">
-                    <h2 className="text-base font-medium text-(--l-fg)">
+                    <h2 className="text-base font-medium text-foreground">
                       {plan.name}
                     </h2>
-                    {isCurrent && (
-                      <span className="text-xs font-medium text-(--l-fg-2)">
-                        Current
+                    {isBuilder && (
+                      <span className="text-xs font-medium text-muted-foreground">
+                        Popular
                       </span>
                     )}
                   </div>
 
-                  <div className="mt-4 flex items-baseline gap-1">
-                    <span className="text-3xl font-semibold tracking-tight tabular-nums">
+                  <div className="mt-3 flex items-baseline gap-1 tabular-nums">
+                    <span className="text-3xl font-medium tracking-tight text-foreground">
                       {formatUsdCents(plan.priceUsdCents)}
                     </span>
-                    <span className="text-sm text-(--l-fg-3)">/ month</span>
+                    <span className="text-xs text-muted-foreground">
+                      {plan.cadence === "free" ? "forever" : cycleSuffix}
+                    </span>
                   </div>
 
-                  <p className="mt-3 text-sm leading-relaxed text-(--l-fg-2)">
-                    {PLAN_SUMMARY[plan.id]}
+                  <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                    {TIER_SUBTITLE[plan.tier]}
                   </p>
 
-                  <ul className="mt-6 space-y-2.5 border-t border-(--l-border) pt-5 text-sm text-(--l-fg-2)">
-                    {features.map((feature) => (
-                      <li key={feature} className="flex items-start gap-2.5">
-                        <Check
-                          className="mt-0.5 size-4 shrink-0 text-(--l-fg-3)"
-                          strokeWidth={1.5}
-                        />
-                        <span>{feature}</span>
+                  <div className="mt-4 flex items-center gap-1.5 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-1.5 text-xs text-foreground tabular-nums">
+                    <Clock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    <span>Background runs: {plan.backgroundRunLabel}</span>
+                  </div>
+
+                  <ul className="mt-5 space-y-2.5 text-xs text-muted-foreground">
+                    {bullets.map((line) => (
+                      <li key={line} className="flex items-start gap-2">
+                        <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-foreground" />
+                        <span>{line}</span>
                       </li>
                     ))}
                   </ul>
                 </div>
 
-                <div className="mt-8">
-                  <button
-                    type="button"
-                    disabled={isCurrent || pendingPlan !== null}
-                    onClick={() => handleSubscribe(plan.id)}
-                    className={`w-full rounded-lg px-4 py-2.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                      isBuilder
-                        ? "bg-(--l-fg) text-(--l-bg) hover:opacity-90"
-                        : "border border-(--l-border) bg-transparent text-(--l-fg) hover:bg-(--l-surface-2)"
-                    }`}
-                  >
-                    {isCurrent
-                      ? "Current plan"
-                      : pendingPlan === plan.id
-                        ? "Redirecting..."
-                        : plan.id === "free"
-                          ? "Start free"
+                <div className="mt-6">
+                  {plan.tier === "free" ? (
+                    <Link
+                      href={me ? "/chats" : "/login"}
+                      className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                    >
+                      <span>{me ? "Open workspace" : "Start free"}</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Link>
+                  ) : isCurrent ? (
+                    <Link
+                      href="/settings/billing"
+                      className="flex h-9 w-full items-center justify-center rounded-lg border border-border bg-muted/40 px-3 text-xs font-medium text-muted-foreground"
+                    >
+                      Current plan
+                    </Link>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={pendingPlan !== null}
+                      onClick={() => void startCheckout(plan.id)}
+                      className={`flex h-9 w-full items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-opacity disabled:opacity-50 ${
+                        isBuilder
+                          ? "bg-foreground text-background hover:opacity-90"
+                          : "border border-border bg-background text-foreground hover:bg-muted"
+                      }`}
+                    >
+                      <span>
+                        {pendingPlan === plan.id
+                          ? "Redirecting..."
                           : `Choose ${plan.name}`}
-                  </button>
+                      </span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             );
           })}
-        </section>
+        </div>
 
-        {/* Clean comparison table */}
-        <section aria-label="Plan comparison" className="mt-16">
-          <h2 className="text-lg font-medium tracking-tight text-(--l-fg)">
-            Compare plans
-          </h2>
-          <div className="mt-4 overflow-x-auto rounded-xl border border-(--l-border)">
-            <table className="w-full min-w-[560px] border-collapse text-left text-sm">
+        {/* Comparison Table */}
+        <section className="mt-12 rounded-2xl border border-border/80 bg-card">
+          <div className="border-b border-border/80 px-6 py-4">
+            <h2 className="text-sm font-medium text-foreground">
+              Compare plans ({cadence === "weekly" ? "7-day" : "28-day"} cycle)
+            </h2>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
               <thead>
-                <tr className="border-b border-(--l-border) bg-(--l-surface)">
-                  <th className="px-4 py-3 font-medium text-(--l-fg-2)">
-                    Feature
-                  </th>
-                  <th className="px-4 py-3 font-medium text-(--l-fg)">Free</th>
-                  <th className="px-4 py-3 font-medium text-(--l-fg)">Plus</th>
-                  <th className="px-4 py-3 font-medium text-(--l-fg)">
-                    Builder
-                  </th>
+                <tr className="border-b border-border/60 text-muted-foreground">
+                  <th className="px-6 py-3 font-medium">Feature</th>
+                  {visiblePlans.map((p) => (
+                    <th key={p.id} className="px-4 py-3 font-medium">
+                      {p.name}
+                    </th>
+                  ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-(--l-border)">
-                {COMPARISON_ROWS.map((row) => (
-                  <tr key={row.label} className="bg-(--l-bg)">
-                    <td className="px-4 py-3 text-(--l-fg-2)">{row.label}</td>
-                    <td className="px-4 py-3 tabular-nums text-(--l-fg)">
-                      {row.free}
+              <tbody className="divide-y divide-border/50 tabular-nums">
+                <tr>
+                  <td className="px-6 py-3 text-muted-foreground">Price</td>
+                  {visiblePlans.map((p) => (
+                    <td
+                      key={p.id}
+                      className="px-4 py-3 font-medium text-foreground"
+                    >
+                      {formatUsdCents(p.priceUsdCents)}
+                      {p.cadence === "free" ? "" : ` ${cycleSuffix}`}
                     </td>
-                    <td className="px-4 py-3 tabular-nums text-(--l-fg)">
-                      {row.plus}
+                  ))}
+                </tr>
+                <tr>
+                  <td className="px-6 py-3 text-muted-foreground">
+                    Base credit balance
+                  </td>
+                  {visiblePlans.map((p) => (
+                    <td key={p.id} className="px-4 py-3 text-foreground">
+                      {formatUsdCents(p.creditGrantCents)}
                     </td>
-                    <td className="px-4 py-3 font-medium tabular-nums text-(--l-fg)">
-                      {row.entry}
+                  ))}
+                </tr>
+                <tr>
+                  <td className="px-6 py-3 text-muted-foreground">
+                    Flash stretch
+                  </td>
+                  {visiblePlans.map((p) => (
+                    <td key={p.id} className="px-4 py-3 text-foreground">
+                      {getFlashStretchLabel(p)}
                     </td>
-                  </tr>
-                ))}
+                  ))}
+                </tr>
+                <tr>
+                  <td className="px-6 py-3 text-muted-foreground">
+                    Background chat run limit
+                  </td>
+                  {visiblePlans.map((p) => (
+                    <td key={p.id} className="px-4 py-3 text-foreground">
+                      {p.backgroundRunLabel}
+                    </td>
+                  ))}
+                </tr>
+                <tr>
+                  <td className="px-6 py-3 text-muted-foreground">
+                    Concurrent active VMs
+                  </td>
+                  {visiblePlans.map((p) => (
+                    <td key={p.id} className="px-4 py-3 text-foreground">
+                      {p.maxConcurrentVms}
+                    </td>
+                  ))}
+                </tr>
+                <tr>
+                  <td className="px-6 py-3 text-muted-foreground">
+                    Active sandbox hours
+                  </td>
+                  {visiblePlans.map((p) => (
+                    <td key={p.id} className="px-4 py-3 text-foreground">
+                      {p.sandboxHoursCap} hrs
+                    </td>
+                  ))}
+                </tr>
+                <tr>
+                  <td className="px-6 py-3 text-muted-foreground">
+                    R2 workspace snapshots
+                  </td>
+                  {visiblePlans.map((p) => (
+                    <td key={p.id} className="px-4 py-3 text-foreground">
+                      {p.snapshotRetentionDays} days
+                    </td>
+                  ))}
+                </tr>
               </tbody>
             </table>
           </div>
         </section>
       </main>
-
-      {/* Builder window-mode modal */}
-      {entryModalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
-        >
-          <div className="w-full max-w-md rounded-xl border border-(--l-border) bg-(--l-surface) p-6">
-            <h3 className="text-base font-medium text-(--l-fg)">
-              Choose your Builder usage pace
-            </h3>
-            <p className="mt-1.5 text-sm text-(--l-fg-2)">
-              Both options include the full $28.00 monthly credit grant.
-            </p>
-
-            <div className="mt-5 space-y-2.5">
-              <button
-                type="button"
-                onClick={() => setSelectedEntryMode("rolling")}
-                className={`w-full rounded-lg border p-3.5 text-left transition-colors ${
-                  selectedEntryMode === "rolling"
-                    ? "border-(--l-fg) bg-(--l-surface-2)"
-                    : "border-(--l-border)"
-                }`}
-              >
-                <div className="text-sm font-medium text-(--l-fg)">
-                  Rolling windows
-                </div>
-                <div className="mt-0.5 text-xs text-(--l-fg-2)">
-                  $6 per 5h window and $14 per 7d window — smooth daily usage
-                </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSelectedEntryMode("fixed")}
-                className={`w-full rounded-lg border p-3.5 text-left transition-colors ${
-                  selectedEntryMode === "fixed"
-                    ? "border-(--l-fg) bg-(--l-surface-2)"
-                    : "border-(--l-border)"
-                }`}
-              >
-                <div className="text-sm font-medium text-(--l-fg)">
-                  Fixed monthly pool
-                </div>
-                <div className="mt-0.5 text-xs text-(--l-fg-2)">
-                  Use your credit grant at any pace throughout the month
-                </div>
-              </button>
-            </div>
-
-            <div className="mt-6 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setEntryModalOpen(false)}
-                className="rounded-lg border border-(--l-border) px-4 py-2 text-sm font-medium text-(--l-fg-2) transition-colors hover:text-(--l-fg)"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSubscribe("entry", selectedEntryMode)}
-                className="rounded-lg bg-(--l-fg) px-4 py-2 text-sm font-medium text-(--l-bg) transition-opacity hover:opacity-90"
-              >
-                Continue to checkout
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       <LandingFooter />
     </div>

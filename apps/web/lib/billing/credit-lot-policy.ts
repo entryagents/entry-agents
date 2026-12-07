@@ -23,7 +23,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const FREE_CREDIT_TTL_DAYS = 30;
 export const GIFTED_CREDIT_TTL_DAYS = 90;
-export const PURCHASED_CREDIT_TTL_DAYS = 90;
+/** Extra Credits (pay-as-you-go top-ups) never expire. */
+export const PURCHASED_CREDIT_TTL_DAYS = 36_500;
 
 const KIND_TIE_PRIORITY: Record<CreditLotKind, number> = {
   free: 0,

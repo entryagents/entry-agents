@@ -966,34 +966,36 @@ async function resolveChatModelRuntime(params: {
   // (refill-soon vs top-up wording) and an admin's balance privileges
   // don't accidentally re-enable a balance block they're exempt from.
   if (planUsageWindows) {
-    const { getUsageWindowTotals } =
+    const { getUsageWindowTotals, getUserCreditBreakdown } =
       await import("@/lib/billing/credit-ledger");
     const { findExceededUsageWindow } = await import("@/lib/billing/plans");
-    const totals = await getUsageWindowTotals(params.userId);
+    const [totals, breakdown] = await Promise.all([
+      getUsageWindowTotals(params.userId),
+      getUserCreditBreakdown(params.userId).catch(() => null),
+    ]);
+    const hasExtraCredits = (breakdown?.purchasedCreditCents ?? 0) > 0;
     const exceeded = findExceededUsageWindow(totals, planUsageWindows);
-    if (exceeded) {
+    if (exceeded && !hasExtraCredits) {
       // Returned, not thrown -- see UsageBlocked above.
       return {
         blockedNotice:
           exceeded === "fiveHour"
-            ? "You've hit your 5-hour usage limit."
+            ? "You've hit your 5-hour usage limit. Wait for the window to reset, upgrade your plan, or add $5 Extra Credits to keep going immediately."
             : exceeded === "weekly"
-              ? "You've hit your 7-day usage limit."
-              : "You've hit your monthly usage limit.",
+              ? "You've hit your 7-day usage limit. Upgrade to Builder/Scale or add $5 Extra Credits to bypass weekly pacing."
+              : "You've hit your cycle usage limit. Upgrade your plan or add Extra Credits to continue.",
       };
     }
 
     // Accuracy (2026-09-15): the turn's window budget is the tightest
-    // REMAINING allowance across all windows. runAgentStep decrements
-    // it after every model step and aborts the instant it hits zero, so
-    // a turn stops exactly at the window edge mid-turn instead of
-    // overshooting by up to one whole turn before the next pre-turn
-    // gate notices.
-    windowBudgetCents = Math.min(
-      planUsageWindows.fiveHourLimitCents - totals.last5HoursCents,
-      planUsageWindows.weeklyLimitCents - totals.last7DaysCents,
-      planUsageWindows.monthlyLimitCents - totals.last30DaysCents,
-    );
+    // REMAINING allowance across all windows. Extra Credits bypass pacing caps.
+    windowBudgetCents = hasExtraCredits
+      ? null
+      : Math.min(
+          planUsageWindows.fiveHourLimitCents - totals.last5HoursCents,
+          planUsageWindows.weeklyLimitCents - totals.last7DaysCents,
+          planUsageWindows.monthlyLimitCents - totals.last30DaysCents,
+        );
   }
   const [mainModelSelection, subagentModelSelection] = await Promise.all([
     resolveChatModelSelection({

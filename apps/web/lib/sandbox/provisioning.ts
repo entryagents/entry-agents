@@ -330,7 +330,9 @@ export async function provisionSessionSandbox(params: {
         autoHibernateSeconds: sandboxPolicy.autoHibernateSeconds,
         autoDestroySeconds: sandboxPolicy.autoDestroySeconds,
         ...(provider.id === "boxd" && {
-          workingDirectory: `/home/boxd/entry-workspace/sessions/${session.id}`,
+          workingDirectory: session.projectId
+            ? `/home/boxd/entry-workspace/projects/${session.projectId}`
+            : `/home/boxd/entry-workspace/scratchpad/chats/${session.id}`,
         }),
         ports: DEFAULT_SANDBOX_PORTS,
         baseSnapshotId: DEFAULT_SANDBOX_BASE_SNAPSHOT_ID,

@@ -1,4 +1,6 @@
-import { PLAN_CATALOG, PLAN_IDS } from "@/lib/billing/plans";
+import { ACTIVE_PLAN_IDS, PLAN_CATALOG } from "@/lib/billing/plans";
+import { getActiveDealsSummaryForPlan } from "@/lib/billing/model-deals";
+import { getModelDealsConfig } from "@/lib/billing/model-deals-store";
 import {
   checkPlanRateLimit,
   getClientIp,
@@ -7,7 +9,6 @@ import {
   rateLimitExceededResponse,
 } from "@/lib/api-rate-limit";
 
-const ACTIVE_PLAN_IDS = new Set(["free", "plus", "entry"]);
 const ALLOWED_METHODS = ["GET", "HEAD", "OPTIONS"] as const;
 
 export async function GET(req: Request) {
@@ -19,20 +20,31 @@ export async function GET(req: Request) {
     return rateLimitExceededResponse(rl);
   }
 
-  const plans = PLAN_IDS.filter((id) => ACTIVE_PLAN_IDS.has(id)).map((id) => {
+  const dealsConfig = await getModelDealsConfig();
+  const plans = ACTIVE_PLAN_IDS.map((id) => {
     const plan = PLAN_CATALOG[id];
     return {
       id: plan.id,
-      slug: plan.id === "entry" ? "builder" : plan.id,
+      slug: plan.tier,
       name: plan.name,
+      tier: plan.tier,
+      cadence: plan.cadence,
+      cycleDays: plan.cycleDays,
       priceUsdCents: plan.priceUsdCents,
       creditGrantCents: plan.creditGrantCents,
       modelAccess: plan.modelAccess,
+      dailyPromptLimit: plan.dailyPromptLimit ?? null,
+      backgroundRunLabel: plan.backgroundRunLabel,
+      maxConcurrentVms: plan.maxConcurrentVms,
+      sandboxHoursCap: plan.sandboxHoursCap,
+      snapshotRetentionDays: plan.snapshotRetentionDays,
+      usageWindows: plan.usageWindows ?? null,
+      deals: getActiveDealsSummaryForPlan(plan.id, dealsConfig),
     };
   });
 
   return Response.json(
-    { plans },
+    { plans, dealsUpdatedAt: dealsConfig.updatedAt },
     {
       headers: {
         ...rl.headers,

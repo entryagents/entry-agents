@@ -11,6 +11,7 @@ import {
   MessageSquare,
   Inbox,
   Server,
+  Percent,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -23,6 +24,12 @@ const ADMIN_TABS = [
     label: "Overview",
     href: "/settings/admin",
     icon: ShieldAlert,
+  },
+  {
+    id: "deals",
+    label: "Model deals",
+    href: "/settings/admin/deals",
+    icon: Percent,
   },
   {
     id: "sandboxes",
