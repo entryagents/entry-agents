@@ -47,24 +47,88 @@ const TIER_SUBTITLE: Record<PlanRow["tier"], string> = {
   free: "Try Entry with starter credit and sandbox-free tools",
   sprint: "All models with Flash stretch and 4-hour background runs",
   builder: "Higher Flash stretch, 16-hour runs, and 14-day snapshots",
-  scale: "2 concurrent VMs, 3x Flash stretch, and 30-day snapshots",
+  scale: "2 concurrent VMs, highest Flash stretch, and 30-day snapshots",
 };
 
 function getFlashStretchLabel(plan: PlanRow): string {
-  const flash = plan.deals?.find((d) => d.category === "flash");
-  if (flash && flash.stretchMultiplier > 1) {
-    return `${flash.stretchMultiplier}x Flash stretch`;
+  const flashDeals = (plan.deals ?? []).filter(
+    (d) => d.category === "flash" && d.stretchMultiplier > 1,
+  );
+  if (flashDeals.length > 0) {
+    const maxStretch = Math.max(...flashDeals.map((d) => d.stretchMultiplier));
+    return `${maxStretch}x Flash stretch`;
   }
-  return plan.tier === "free" ? "1.5x Flash stretch" : "Flash stretch included";
+  const anyStretch = (plan.deals ?? []).filter((d) => d.stretchMultiplier > 1);
+  if (anyStretch.length > 0) {
+    const maxStretch = Math.max(...anyStretch.map((d) => d.stretchMultiplier));
+    return `Up to ${maxStretch}x model stretch`;
+  }
+  return "Standard rate (1x)";
+}
+
+function getLiveDealsStripSummary(plans: PlanRow[]): {
+  stretchedLabel: string | null;
+  hasFreeModels: boolean;
+} {
+  const stretchedModels = new Map<
+    string,
+    { label: string; min: number; max: number }
+  >();
+  let hasFreeModels = false;
+
+  for (const plan of plans) {
+    for (const deal of plan.deals ?? []) {
+      if (deal.stretchMultiplier === 0) {
+        hasFreeModels = true;
+      } else if (deal.stretchMultiplier > 1) {
+        const existing = stretchedModels.get(deal.modelId);
+        if (existing) {
+          existing.min = Math.min(existing.min, deal.stretchMultiplier);
+          existing.max = Math.max(existing.max, deal.stretchMultiplier);
+        } else {
+          stretchedModels.set(deal.modelId, {
+            label: deal.label,
+            min: deal.stretchMultiplier,
+            max: deal.stretchMultiplier,
+          });
+        }
+      }
+    }
+  }
+
+  if (stretchedModels.size === 0) {
+    return { stretchedLabel: null, hasFreeModels };
+  }
+
+  const entries = Array.from(stretchedModels.values());
+  const globalMin = Math.min(...entries.map((e) => e.min));
+  const globalMax = Math.max(...entries.map((e) => e.max));
+  const names = entries.slice(0, 3).map((e) => e.label);
+  const nameText =
+    entries.length > 3
+      ? `${names.join(", ")} +${entries.length - 3} more`
+      : names.join(" & ");
+  const rangeText =
+    globalMin === globalMax
+      ? `${globalMax}x stretch`
+      : `${globalMin}x–${globalMax}x stretch`;
+
+  return {
+    stretchedLabel: `${nameText}: ${rangeText}`,
+    hasFreeModels,
+  };
 }
 
 function getPlanBullets(plan: PlanRow): string[] {
   const baseCredit = formatUsdCents(plan.creditGrantCents);
+  const hasFree = (plan.deals ?? []).some((d) => d.stretchMultiplier === 0);
   const bullets = [
     plan.tier === "free"
       ? `${baseCredit} starter credit · ${plan.dailyPromptLimit ?? 5} daily prompts`
       : `${baseCredit} base credit (100% of plan price)`,
-    `${getFlashStretchLabel(plan)} · :free models at $0`,
+    hasFree
+      ? `${getFlashStretchLabel(plan)} · :free models at $0`
+      : getFlashStretchLabel(plan),
     `Background runs up to ${plan.backgroundRunLabel}`,
     plan.maxConcurrentVms === 1
       ? `1 active VM · ${plan.sandboxHoursCap} active hrs / cycle`
@@ -88,7 +152,7 @@ export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
   const handledReturnIntentRef = useRef(false);
 
   useEffect(() => {
-    fetch("/api/billing/plans")
+    fetch("/api/billing/plans", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (Array.isArray(data?.plans) && data.plans.length > 0) {
@@ -145,6 +209,7 @@ export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
   const visiblePlans = plans.filter(
     (p) => p.cadence === "free" || p.cadence === cadence,
   );
+  const liveDealsSummary = getLiveDealsStripSummary(plans);
 
   const cycleSuffix = cadence === "weekly" ? "/ 7d" : "/ 28d";
 
@@ -161,7 +226,7 @@ export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
             </h1>
             <p className="text-sm leading-relaxed text-muted-foreground sm:text-base">
               Every paid plan includes 100% of its price as base credit, plus
-              Flash model stretch and never-expiring Extra Credits.
+              active model stretch deals and never-expiring Extra Credits.
             </p>
           </div>
 
@@ -199,16 +264,18 @@ export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
           </div>
         </div>
 
-        {/* Active Model Deals Strip */}
-        <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-border/80 bg-muted/20 px-4 py-3 text-xs text-muted-foreground">
+        {/* Active Model Deals Strip (100% live from admin deals config) */}
+        <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-border/80 bg-muted/20 px-4 py-3 text-xs text-muted-foreground tabular-nums">
           <div className="inline-flex items-center gap-1.5 font-medium text-foreground">
             <Percent className="h-3.5 w-3.5 text-muted-foreground" />
             <span>Active model deals</span>
           </div>
-          <span>
-            DeepSeek V4.1 Flash &amp; GLM 5.3 Flash: 1.5x–3.0x stretch
-          </span>
-          <span>:free models billed at $0.00</span>
+          {liveDealsSummary.stretchedLabel && (
+            <span>{liveDealsSummary.stretchedLabel}</span>
+          )}
+          {liveDealsSummary.hasFreeModels && (
+            <span>:free models billed at $0.00</span>
+          )}
           <span>Extra Credits never expire and bypass pacing limits</span>
         </div>
 

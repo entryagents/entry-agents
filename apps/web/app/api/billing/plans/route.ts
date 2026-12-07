@@ -9,6 +9,8 @@ import {
   rateLimitExceededResponse,
 } from "@/lib/api-rate-limit";
 
+export const dynamic = "force-dynamic";
+
 const ALLOWED_METHODS = ["GET", "HEAD", "OPTIONS"] as const;
 
 export async function GET(req: Request) {
@@ -48,7 +50,7 @@ export async function GET(req: Request) {
     {
       headers: {
         ...rl.headers,
-        "Cache-Control": "public, max-age=60, stale-while-revalidate=300",
+        "Cache-Control": "no-store",
       },
     },
   );

@@ -33,7 +33,7 @@ const MODAL_COPY: Record<
   free_daily_limit: {
     title: "Daily prompt limit reached",
     subtitle:
-      "Free includes 5 prompts per day. Upgrade to Sprint for unlimited prompts, 1.8x–2.0x Flash stretch, and 4-hour background runs.",
+      "Free includes 5 prompts per day. Upgrade to Sprint for unlimited prompts, higher Flash credit stretch, and 4-hour background runs.",
     primaryPlanId: "sprint_weekly",
     primaryLabel: "Upgrade to Sprint Weekly",
     primaryPrice: "$1.50 / 7d",
@@ -44,7 +44,7 @@ const MODAL_COPY: Record<
   sprint_weekly_or_vm_limit: {
     title: "Sprint limit reached",
     subtitle:
-      "Upgrade to Builder for higher weekly pacing, 2.2x–2.5x Flash stretch, 16-hour background runs, and 14-day snapshots — or add $5 Extra Credits that never expire.",
+      "Upgrade to Builder for higher weekly pacing, higher Flash credit stretch, 16-hour background runs, and 14-day snapshots — or add $5 Extra Credits that never expire.",
     primaryPlanId: "builder_monthly",
     primaryLabel: "Upgrade to Builder Monthly",
     primaryPrice: "$10 / 28d",
@@ -55,7 +55,7 @@ const MODAL_COPY: Record<
   builder_limit: {
     title: "Builder limit reached",
     subtitle:
-      "Upgrade to Scale for 2 concurrent VMs (2 vCPU / 4 GiB), no weekly lock, 3.0x Flash stretch, 24-hour background runs, and 30-day snapshots.",
+      "Upgrade to Scale for 2 concurrent VMs (2 vCPU / 4 GiB), no weekly lock, our highest Flash credit stretch, 24-hour background runs, and 30-day snapshots.",
     primaryPlanId: "scale_monthly",
     primaryLabel: "Upgrade to Scale Monthly",
     primaryPrice: "$25 / 28d",

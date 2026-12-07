@@ -734,6 +734,7 @@ async function resolveChatModelRuntime(params: {
   overrideModelId?: string | null;
   overrideReasoningEffort?: string | null;
   teamRoleModels?: Record<string, string>;
+  latestPromptText?: string;
 }): Promise<ChatModelRuntime | UsageBlocked> {
   "use step";
 
@@ -997,9 +998,27 @@ async function resolveChatModelRuntime(params: {
           planUsageWindows.monthlyLimitCents - totals.last30DaysCents,
         );
   }
+  let effectiveRequestedModelId = selectedModelId;
+  if (selectedModelId === "auto") {
+    const [{ getModelDealsConfig }, { decideAutoRouteStep }] =
+      await Promise.all([
+        import("@/lib/billing/model-deals-store"),
+        import("@entry-agents/agent"),
+      ]);
+    const dealsConfig = await getModelDealsConfig();
+    const autoDecision = decideAutoRouteStep({
+      userPlan: isAdminUser ? "scale_monthly" : resolvedPlanId,
+      promptText: params.latestPromptText ?? "",
+      stepNumber: 0,
+      consecutiveToolErrors: 0,
+      config: dealsConfig.autoRoute,
+    });
+    effectiveRequestedModelId = autoDecision.modelId;
+  }
+
   const [mainModelSelection, subagentModelSelection] = await Promise.all([
     resolveChatModelSelection({
-      selectedModelId,
+      selectedModelId: effectiveRequestedModelId,
       reasoningEffort: requestedReasoningEffort,
       missingModelLabel: "Selected model",
     }),
@@ -1054,8 +1073,10 @@ async function resolveChatModelRuntime(params: {
   // Auto-heal: if the model resolved to a different active gateway model
   // (e.g. chat was previously pinned to an unavailable free model),
   // persist the healed model to the chat row so it never fails again.
+  // Never overwrite an explicit "auto" selection.
   if (
     !params.overrideModelId &&
+    selectedModelId !== "auto" &&
     chat &&
     mainModelSelection.id !== chat.modelId
   ) {
@@ -2545,6 +2566,15 @@ export async function runAgentWorkflow(options: Options) {
       : persistInputMessages(options.chatId, resolvedMessages);
   const initialTeamRoleModels =
     options.teamRoleModels ?? options.agentOptions?.teamRoleModels;
+  const latestPromptText = Array.isArray(latestMessage.parts)
+    ? latestMessage.parts
+        .filter(
+          (part): part is { type: "text"; text: string } =>
+            part.type === "text" && typeof part.text === "string",
+        )
+        .map((part) => part.text)
+        .join("\n")
+    : "";
   const modelRuntimePromise = resolveChatModelRuntime({
     userId: options.userId,
     sessionId: options.sessionId,
@@ -2552,6 +2582,7 @@ export async function runAgentWorkflow(options: Options) {
     requestUrl: options.requestUrl,
     authSession: options.authSession,
     workflowRunId,
+    ...(latestPromptText ? { latestPromptText } : {}),
     ...(options.overrideModelId !== undefined
       ? { overrideModelId: options.overrideModelId }
       : {}),
