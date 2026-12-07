@@ -47,193 +47,25 @@ export interface ModelDealsConfig {
 export const MODEL_DEALS_SETTINGS_ID = "model_deals_config";
 
 export const DEFAULT_AUTO_ROUTE_CONFIG: AutoRoutePeakConfig = {
-  respectDeepSeekPeakUtc: true,
+  respectDeepSeekPeakUtc: false,
   peakStartUtcHour: 0,
   peakEndUtcHour: 16,
-  offPeakFlashModelId: "deepseek-v4.1-flash",
-  peakFlashModelId: "glm-5.3-flash",
-  plannerModelId: "step-5-preview",
+  offPeakFlashModelId: "",
+  peakFlashModelId: "",
+  plannerModelId: "",
 };
 
-export const DEFAULT_MODEL_DEALS: ModelDealEntry[] = [
-  {
-    modelId: "deepseek-v4.1-flash",
-    label: "DeepSeek V4.1 Flash",
-    category: "flash",
-    defaultRule: { enabled: true, stretchMultiplier: 1.5, badge: "1.5x Flash" },
-    byPlan: {
-      free: { enabled: true, stretchMultiplier: 1.5, badge: "1.5x Flash" },
-      sprint_weekly: {
-        enabled: true,
-        stretchMultiplier: 1.8,
-        badge: "1.8x Stretch",
-      },
-      sprint_monthly: {
-        enabled: true,
-        stretchMultiplier: 2,
-        badge: "2.0x Stretch",
-      },
-      builder_weekly: {
-        enabled: true,
-        stretchMultiplier: 2.2,
-        badge: "2.2x Stretch",
-      },
-      builder_monthly: {
-        enabled: true,
-        stretchMultiplier: 2.5,
-        badge: "2.5x Stretch",
-      },
-      scale_weekly: {
-        enabled: true,
-        stretchMultiplier: 2.8,
-        badge: "2.8x Stretch",
-      },
-      scale_monthly: {
-        enabled: true,
-        stretchMultiplier: 3,
-        badge: "3.0x Stretch",
-      },
-    },
-  },
-  {
-    modelId: "glm-5.3-flash",
-    label: "GLM 5.3 Flash",
-    category: "flash",
-    defaultRule: { enabled: true, stretchMultiplier: 1.5, badge: "1.5x Flash" },
-    byPlan: {
-      free: { enabled: true, stretchMultiplier: 1.5, badge: "1.5x Flash" },
-      sprint_weekly: {
-        enabled: true,
-        stretchMultiplier: 1.8,
-        badge: "1.8x Stretch",
-      },
-      sprint_monthly: {
-        enabled: true,
-        stretchMultiplier: 2,
-        badge: "2.0x Stretch",
-      },
-      builder_weekly: {
-        enabled: true,
-        stretchMultiplier: 2.2,
-        badge: "2.2x Stretch",
-      },
-      builder_monthly: {
-        enabled: true,
-        stretchMultiplier: 2.5,
-        badge: "2.5x Stretch",
-      },
-      scale_weekly: {
-        enabled: true,
-        stretchMultiplier: 2.8,
-        badge: "2.8x Stretch",
-      },
-      scale_monthly: {
-        enabled: true,
-        stretchMultiplier: 3,
-        badge: "3.0x Stretch",
-      },
-    },
-  },
-  {
-    modelId: "glm-5.3",
-    label: "GLM 5.3 Coder",
-    category: "mid",
-    defaultRule: { enabled: true, stretchMultiplier: 1.3, badge: "1.3x Mid" },
-    byPlan: {
-      free: { enabled: false, stretchMultiplier: 1 },
-      sprint_weekly: {
-        enabled: true,
-        stretchMultiplier: 1.25,
-        badge: "1.25x",
-      },
-      sprint_monthly: {
-        enabled: true,
-        stretchMultiplier: 1.4,
-        badge: "1.4x",
-      },
-      builder_weekly: {
-        enabled: true,
-        stretchMultiplier: 1.5,
-        badge: "1.5x",
-      },
-      builder_monthly: {
-        enabled: true,
-        stretchMultiplier: 1.6,
-        badge: "1.6x",
-      },
-      scale_weekly: {
-        enabled: true,
-        stretchMultiplier: 1.75,
-        badge: "1.75x",
-      },
-      scale_monthly: {
-        enabled: true,
-        stretchMultiplier: 2,
-        badge: "2.0x",
-      },
-    },
-  },
-  {
-    modelId: "step-5-preview",
-    label: "Step 5 Preview",
-    category: "frontier",
-    defaultRule: { enabled: true, stretchMultiplier: 1, badge: "1x" },
-    byPlan: {
-      free: { enabled: false, stretchMultiplier: 1 },
-    },
-  },
-  {
-    modelId: "kimi-k3",
-    label: "Kimi K3",
-    category: "frontier",
-    defaultRule: { enabled: true, stretchMultiplier: 1, badge: "1x" },
-    byPlan: {
-      free: { enabled: false, stretchMultiplier: 1 },
-    },
-  },
-  {
-    modelId: "claude-haiku-5.5",
-    label: "Claude Haiku 5.5",
-    category: "frontier",
-    defaultRule: { enabled: true, stretchMultiplier: 1, badge: "1x" },
-    byPlan: {
-      free: { enabled: false, stretchMultiplier: 1 },
-    },
-  },
-  {
-    modelId: "gpt-6-luna",
-    label: "GPT-6 Luna",
-    category: "frontier",
-    defaultRule: { enabled: true, stretchMultiplier: 1, badge: "1x" },
-    byPlan: {
-      free: { enabled: false, stretchMultiplier: 1 },
-    },
-  },
-  {
-    modelId: "mimo-v2.6-flash:free",
-    label: "MiMo V2.6 Flash (:free)",
-    category: "free",
-    defaultRule: { enabled: true, stretchMultiplier: 0, badge: "Free ($0)" },
-    byPlan: {},
-  },
-  {
-    modelId: "qwen3.8-flash:free",
-    label: "Qwen 3.8 Flash (:free)",
-    category: "free",
-    defaultRule: { enabled: true, stretchMultiplier: 0, badge: "Free ($0)" },
-    byPlan: {},
-  },
-];
+/**
+ * No hardcoded models or deals — all models are fetched live from the gateway
+ * and configured in real time from `/settings/admin/deals`.
+ */
+export const DEFAULT_MODEL_DEALS: ModelDealEntry[] = [];
 
 export function getDefaultModelDealsConfig(): ModelDealsConfig {
   return {
     updatedAt: new Date(0).toISOString(),
     autoRoute: { ...DEFAULT_AUTO_ROUTE_CONFIG },
-    deals: DEFAULT_MODEL_DEALS.map((d) => ({
-      ...d,
-      defaultRule: { ...d.defaultRule },
-      byPlan: { ...d.byPlan },
-    })),
+    deals: [],
   };
 }
 

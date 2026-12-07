@@ -199,8 +199,7 @@ export function ModelDealsAdminClient() {
         <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <label className="space-y-1 text-xs">
             <span className="text-muted-foreground">Planner model</span>
-            <input
-              type="text"
+            <select
               value={config.autoRoute.plannerModelId}
               onChange={(e) =>
                 setConfig({
@@ -211,13 +210,19 @@ export function ModelDealsAdminClient() {
                   },
                 })
               }
-              className="h-8 w-full rounded-lg border border-border bg-background px-2.5 font-mono text-xs text-foreground"
-            />
+              className="h-8 w-full rounded-lg border border-border bg-background px-2 font-mono text-xs text-foreground"
+            >
+              <option value="">Select gateway model</option>
+              {config.deals.map((d) => (
+                <option key={d.modelId} value={d.modelId}>
+                  {d.label} ({d.modelId})
+                </option>
+              ))}
+            </select>
           </label>
           <label className="space-y-1 text-xs">
             <span className="text-muted-foreground">Off-peak Flash model</span>
-            <input
-              type="text"
+            <select
               value={config.autoRoute.offPeakFlashModelId}
               onChange={(e) =>
                 setConfig({
@@ -228,13 +233,19 @@ export function ModelDealsAdminClient() {
                   },
                 })
               }
-              className="h-8 w-full rounded-lg border border-border bg-background px-2.5 font-mono text-xs text-foreground"
-            />
+              className="h-8 w-full rounded-lg border border-border bg-background px-2 font-mono text-xs text-foreground"
+            >
+              <option value="">Select gateway model</option>
+              {config.deals.map((d) => (
+                <option key={d.modelId} value={d.modelId}>
+                  {d.label} ({d.modelId})
+                </option>
+              ))}
+            </select>
           </label>
           <label className="space-y-1 text-xs">
             <span className="text-muted-foreground">Peak UTC Flash model</span>
-            <input
-              type="text"
+            <select
               value={config.autoRoute.peakFlashModelId}
               onChange={(e) =>
                 setConfig({
@@ -245,8 +256,15 @@ export function ModelDealsAdminClient() {
                   },
                 })
               }
-              className="h-8 w-full rounded-lg border border-border bg-background px-2.5 font-mono text-xs text-foreground"
-            />
+              className="h-8 w-full rounded-lg border border-border bg-background px-2 font-mono text-xs text-foreground"
+            >
+              <option value="">Select gateway model</option>
+              {config.deals.map((d) => (
+                <option key={d.modelId} value={d.modelId}>
+                  {d.label} ({d.modelId})
+                </option>
+              ))}
+            </select>
           </label>
           <div className="space-y-1 text-xs">
             <label className="flex items-center gap-2 text-xs text-foreground">

@@ -1013,7 +1013,7 @@ async function resolveChatModelRuntime(params: {
       consecutiveToolErrors: 0,
       config: dealsConfig.autoRoute,
     });
-    effectiveRequestedModelId = autoDecision.modelId;
+    effectiveRequestedModelId = autoDecision.modelId || null;
   }
 
   const [mainModelSelection, subagentModelSelection] = await Promise.all([

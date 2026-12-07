@@ -31,9 +31,9 @@ const dealsConfigSchema = z.object({
     respectDeepSeekPeakUtc: z.boolean(),
     peakStartUtcHour: z.number().int().min(0).max(23),
     peakEndUtcHour: z.number().int().min(0).max(24),
-    offPeakFlashModelId: z.string().min(1),
-    peakFlashModelId: z.string().min(1),
-    plannerModelId: z.string().min(1),
+    offPeakFlashModelId: z.string(),
+    peakFlashModelId: z.string(),
+    plannerModelId: z.string(),
   }),
   deals: z.array(
     z.object({
@@ -69,35 +69,28 @@ export async function GET() {
   ]);
 
   const savedById = new Map(config.deals.map((d) => [d.modelId, d]));
-  const mergedDeals: ModelDealsConfig["deals"] = [];
-
-  for (const model of liveModels) {
+  const mergedDeals: ModelDealsConfig["deals"] = liveModels.map((model) => {
     const existing = savedById.get(model.id);
     if (existing) {
-      mergedDeals.push(existing);
-      savedById.delete(model.id);
-    } else {
-      const category = inferCategory(model.id);
-      const isFree = category === "free";
-      const defaultRule = {
+      return {
+        ...existing,
+        label: model.name || existing.label || model.id,
+      };
+    }
+    const category = inferCategory(model.id);
+    const isFree = category === "free";
+    return {
+      modelId: model.id,
+      label: model.name || model.id,
+      category,
+      defaultRule: {
         enabled: true,
         stretchMultiplier: isFree ? 0 : 1,
         badge: isFree ? "Free ($0)" : "1x",
-      };
-      mergedDeals.push({
-        modelId: model.id,
-        label: model.name || model.id,
-        category,
-        defaultRule,
-        byPlan: {},
-      });
-    }
-  }
-
-  // Keep any manually saved deals that aren't currently in the live list
-  for (const remaining of savedById.values()) {
-    mergedDeals.push(remaining);
-  }
+      },
+      byPlan: {},
+    };
+  });
 
   return NextResponse.json(
     { ...config, deals: mergedDeals },
