@@ -404,7 +404,7 @@ export async function getAdminModelCatalog(): Promise<AdminModelCatalogRow[]> {
         cost: model.cost,
         contextWindow: model.context_window,
         hardBlocked: isModelHardBlocked(model.id),
-        adminDisabled: override?.disabled ?? false,
+        adminDisabled: override ? override.disabled : true,
         updatedAt: override?.updatedAt
           ? override.updatedAt.toISOString()
           : null,

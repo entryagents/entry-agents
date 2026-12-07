@@ -56,17 +56,35 @@ describe("Battle Test Matrix — Bad, Good & Mixed Scenarios", () => {
     });
 
     test("handles unknown, empty, prefixed, and malicious model IDs safely", () => {
-      expect(resolveModelDealRule("", "free").stretchMultiplier).toBe(1);
+      const adminCfg = getDefaultModelDealsConfig();
+      adminCfg.deals = [
+        {
+          modelId: "deepseek-v4.1-flash",
+          label: "DeepSeek V4.1 Flash",
+          category: "flash",
+          defaultRule: { enabled: true, stretchMultiplier: 1.5 },
+          byPlan: {
+            scale_monthly: { enabled: true, stretchMultiplier: 3 },
+          },
+        },
+      ];
+      expect(resolveModelDealRule("", "free", adminCfg).stretchMultiplier).toBe(
+        1,
+      );
       expect(
-        resolveModelDealRule("../../../etc/passwd", "builder_monthly")
+        resolveModelDealRule("../../../etc/passwd", "builder_monthly", adminCfg)
           .stretchMultiplier,
       ).toBe(1);
       expect(
-        resolveModelDealRule("deepseek/deepseek-v4.1-flash", "scale_monthly")
-          .stretchMultiplier,
+        resolveModelDealRule(
+          "deepseek/deepseek-v4.1-flash",
+          "scale_monthly",
+          adminCfg,
+        ).stretchMultiplier,
       ).toBe(3);
       expect(
-        resolveModelDealRule("brand-new-model:free", "free").stretchMultiplier,
+        resolveModelDealRule("brand-new-model:free", "free", adminCfg)
+          .stretchMultiplier,
       ).toBe(0);
     });
 
@@ -84,11 +102,24 @@ describe("Battle Test Matrix — Bad, Good & Mixed Scenarios", () => {
 
     test("admin toggling a model off on a plan disables it immediately", () => {
       const cfg = getDefaultModelDealsConfig();
-      const flash = cfg.deals.find((d) => d.modelId === "deepseek-v4.1-flash")!;
-      flash.byPlan.sprint_weekly = {
-        enabled: false,
-        stretchMultiplier: 1.8,
-      };
+      cfg.deals = [
+        {
+          modelId: "deepseek-v4.1-flash",
+          label: "DeepSeek V4.1 Flash",
+          category: "flash",
+          defaultRule: { enabled: true, stretchMultiplier: 1.5 },
+          byPlan: {
+            sprint_weekly: {
+              enabled: false,
+              stretchMultiplier: 1.8,
+            },
+            sprint_monthly: {
+              enabled: true,
+              stretchMultiplier: 2,
+            },
+          },
+        },
+      ];
       expect(
         resolveModelDealRule("deepseek-v4.1-flash", "sprint_weekly", cfg)
           .enabled,

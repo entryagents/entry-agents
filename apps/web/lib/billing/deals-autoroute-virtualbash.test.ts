@@ -63,13 +63,51 @@ describe("Plans, Model Deals, Auto-Route, Reservations & just-bash", () => {
   });
 
   test("Model Deals stretch_multiplier formula keeps :free at $0, stretches Flash, and passes frontier through at 1.0x", () => {
-    const freeFlash = resolveModelDealRule("deepseek-v4.1-flash", "free");
+    const adminCfg = {
+      updatedAt: new Date().toISOString(),
+      autoRoute: {
+        respectDeepSeekPeakUtc: true,
+        peakStartUtcHour: 0,
+        peakEndUtcHour: 16,
+        offPeakFlashModelId: "deepseek-v4.1-flash",
+        peakFlashModelId: "glm-5.3-flash",
+        plannerModelId: "step-5-preview",
+      },
+      deals: [
+        {
+          modelId: "deepseek-v4.1-flash",
+          label: "DeepSeek V4.1 Flash",
+          category: "flash" as const,
+          defaultRule: { enabled: true, stretchMultiplier: 1.5 },
+          byPlan: {
+            free: { enabled: true, stretchMultiplier: 1.5 },
+            builder_monthly: { enabled: true, stretchMultiplier: 2.5 },
+          },
+        },
+        {
+          modelId: "glm-5.3-flash",
+          label: "GLM 5.3 Flash",
+          category: "flash" as const,
+          defaultRule: { enabled: true, stretchMultiplier: 1.5 },
+          byPlan: {
+            scale_monthly: { enabled: true, stretchMultiplier: 3 },
+          },
+        },
+      ],
+    };
+
+    const freeFlash = resolveModelDealRule(
+      "deepseek-v4.1-flash",
+      "free",
+      adminCfg,
+    );
     expect(freeFlash.stretchMultiplier).toBe(1.5);
     expect(computeBilledCostCents(15, freeFlash.stretchMultiplier)).toBe(10);
 
     const builderMonthlyFlash = resolveModelDealRule(
       "deepseek-v4.1-flash",
       "builder_monthly",
+      adminCfg,
     );
     expect(builderMonthlyFlash.stretchMultiplier).toBe(2.5);
     expect(
@@ -79,22 +117,31 @@ describe("Plans, Model Deals, Auto-Route, Reservations & just-bash", () => {
     const scaleMonthlyFlash = resolveModelDealRule(
       "glm-5.3-flash",
       "scale_monthly",
+      adminCfg,
     );
     expect(scaleMonthlyFlash.stretchMultiplier).toBe(3);
     expect(
       computeBilledCostCents(30, scaleMonthlyFlash.stretchMultiplier),
     ).toBe(10);
 
-    const frontier = resolveModelDealRule("kimi-k3", "builder_monthly");
+    const frontier = resolveModelDealRule(
+      "kimi-k3",
+      "builder_monthly",
+      adminCfg,
+    );
     expect(frontier.stretchMultiplier).toBe(1);
     expect(computeBilledCostCents(42, frontier.stretchMultiplier)).toBe(42);
 
-    const freeModel = resolveModelDealRule("mimo-v2.6-flash:free", "free");
+    const freeModel = resolveModelDealRule(
+      "mimo-v2.6-flash:free",
+      "free",
+      adminCfg,
+    );
     expect(freeModel.stretchMultiplier).toBe(0);
     expect(computeBilledCostCents(99, freeModel.stretchMultiplier)).toBe(0);
 
     expect(
-      getActiveDealsSummaryForPlan("builder_monthly").length,
+      getActiveDealsSummaryForPlan("builder_monthly", adminCfg).length,
     ).toBeGreaterThan(0);
   });
 

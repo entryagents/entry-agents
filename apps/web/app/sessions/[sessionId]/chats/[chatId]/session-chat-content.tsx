@@ -68,6 +68,8 @@ import { parseRaceCommand, pickRaceModels } from "@/lib/race/parse";
 import { collectAutoApprovableIds } from "@/lib/chat/permission-approval";
 import { extractTriagePromptsFromMessages } from "@/lib/triage/deck";
 import { useUntilLoop } from "./hooks/use-until-loop";
+import { useUpgradeLimitModal } from "./hooks/use-upgrade-limit-modal";
+import { UpgradeLimitModal } from "@/components/billing/upgrade-limit-modal";
 import { OpenFileProvider } from "@/components/tool-call/open-file-context";
 import { Button } from "@/components/ui/button";
 import { useSidebar } from "@/components/ui/sidebar";
@@ -883,6 +885,11 @@ export function SessionChatContent({
     hadInitialMessages,
     initialMessages,
   } = useSessionChatRuntimeContext();
+  const upgradeLimitModal = useUpgradeLimitModal({
+    planId: userPlan?.id,
+    creditGateReason: creditGate?.reason ?? null,
+    chatErrorMessage: chat.error?.message ?? null,
+  });
   const {
     sandboxInfo,
     diff,
@@ -3068,8 +3075,8 @@ export function SessionChatContent({
   ]);
 
   const handleUpgradeRequired = useCallback(
-    () => router.push("/pricing"),
-    [router],
+    () => upgradeLimitModal.openModal(),
+    [upgradeLimitModal],
   );
 
   const handleStopStream = useCallback(() => {
@@ -4079,6 +4086,20 @@ export function SessionChatContent({
           setTimeout(() => {
             composerRef.current?.focus();
           }, 100);
+        }}
+      />
+      <UpgradeLimitModal
+        open={upgradeLimitModal.open}
+        reason={upgradeLimitModal.reason}
+        detailMessage={upgradeLimitModal.detailMessage}
+        onClose={() => upgradeLimitModal.closeModal()}
+        onSelectPlan={(planId) => {
+          upgradeLimitModal.closeModal();
+          router.push(`/pricing?subscribe=${encodeURIComponent(planId)}`);
+        }}
+        onBuyExtraCredits={(amountCents) => {
+          upgradeLimitModal.closeModal();
+          router.push(`/settings/billing?topup=${amountCents}`);
         }}
       />
     </>

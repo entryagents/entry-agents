@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckIcon, ChevronDown, Lock } from "lucide-react";
+import { CheckIcon, ChevronDown, Lock, Route } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import {
   getProviderDisplayName,
@@ -30,6 +30,8 @@ import {
 import { groupByProvider, type ModelOption } from "@/lib/model-options";
 import { selectLatestGatewayModelId } from "@/lib/models";
 import { cn } from "@/lib/utils";
+
+const AUTO_MODEL_ID = "auto";
 
 interface ModelSelectorCompactProps {
   value: string;
@@ -123,12 +125,14 @@ export function ModelSelectorCompact({
     [modelOptions, latestModelId],
   );
 
-  const selectedOption = modelOptions.find(
-    (option) => option.id === optimisticModelId,
-  );
+  const isAutoSelected = optimisticModelId === AUTO_MODEL_ID;
+  const selectedOption = isAutoSelected
+    ? undefined
+    : modelOptions.find((option) => option.id === optimisticModelId);
 
   useEffect(() => {
     if (
+      !isAutoSelected &&
       modelOptions.length > 0 &&
       !selectedOption &&
       fallbackOption &&
@@ -138,6 +142,7 @@ export function ModelSelectorCompact({
       onChange(fallbackOption.id);
     }
   }, [
+    isAutoSelected,
     modelOptions.length,
     selectedOption,
     fallbackOption,
@@ -146,14 +151,16 @@ export function ModelSelectorCompact({
   ]);
 
   const isSelectedModelLocked =
+    !isAutoSelected &&
     isFreeTierLocked &&
     Boolean(optimisticModelId) &&
     !unlockedModelIds.has(optimisticModelId);
 
-  const displayText =
-    selectedOption?.shortLabel ??
-    fallbackOption?.shortLabel ??
-    optimisticModelId;
+  const displayText = isAutoSelected
+    ? "Auto"
+    : (selectedOption?.shortLabel ??
+      fallbackOption?.shortLabel ??
+      optimisticModelId);
 
   const groups = useMemo(() => groupByProvider(modelOptions), [modelOptions]);
 
@@ -178,11 +185,15 @@ export function ModelSelectorCompact({
               isSelectedModelLocked && "text-amber-600 dark:text-amber-400",
             )}
           >
-            {selectedOption && (
-              <ProviderIcon
-                provider={selectedOption.provider}
-                className="size-3.5 shrink-0"
-              />
+            {isAutoSelected ? (
+              <Route className="size-3.5 shrink-0" strokeWidth={1.5} />
+            ) : (
+              selectedOption && (
+                <ProviderIcon
+                  provider={selectedOption.provider}
+                  className="size-3.5 shrink-0"
+                />
+              )
             )}
             <span className="max-w-[148px] truncate sm:max-w-[168px]">
               {displayText}
@@ -204,6 +215,28 @@ export function ModelSelectorCompact({
           <Command>
             <CommandList className="max-h-72">
               <CommandEmpty>No models found.</CommandEmpty>
+              <CommandGroup heading="Routing">
+                <CommandItem
+                  value="auto smart route planner flash"
+                  onSelect={() => handleSelect(AUTO_MODEL_ID)}
+                  className="flex items-center gap-1.5"
+                >
+                  <Route
+                    className="mr-0.5 size-3.5 shrink-0 opacity-75"
+                    strokeWidth={1.5}
+                  />
+                  <span className="min-w-0 truncate">Auto</span>
+                  <span className="ml-1 shrink-0 text-[11px] text-muted-foreground">
+                    Smart route
+                  </span>
+                  <CheckIcon
+                    className={cn(
+                      "ml-auto size-4 shrink-0 text-primary transition-opacity",
+                      isAutoSelected ? "opacity-100" : "opacity-0",
+                    )}
+                  />
+                </CommandItem>
+              </CommandGroup>
               {groups.map((group) => (
                 <CommandGroup
                   key={group.provider}

@@ -199,8 +199,7 @@ export function ModelDealsAdminClient() {
         <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <label className="space-y-1 text-xs">
             <span className="text-muted-foreground">Planner model</span>
-            <input
-              type="text"
+            <select
               value={config.autoRoute.plannerModelId}
               onChange={(e) =>
                 setConfig({
@@ -211,13 +210,19 @@ export function ModelDealsAdminClient() {
                   },
                 })
               }
-              className="h-8 w-full rounded-lg border border-border bg-background px-2.5 font-mono text-xs text-foreground"
-            />
+              className="h-8 w-full rounded-lg border border-border bg-background px-2 font-mono text-xs text-foreground"
+            >
+              <option value="">Select gateway model</option>
+              {config.deals.map((d) => (
+                <option key={d.modelId} value={d.modelId}>
+                  {d.label} ({d.modelId})
+                </option>
+              ))}
+            </select>
           </label>
           <label className="space-y-1 text-xs">
             <span className="text-muted-foreground">Off-peak Flash model</span>
-            <input
-              type="text"
+            <select
               value={config.autoRoute.offPeakFlashModelId}
               onChange={(e) =>
                 setConfig({
@@ -228,13 +233,19 @@ export function ModelDealsAdminClient() {
                   },
                 })
               }
-              className="h-8 w-full rounded-lg border border-border bg-background px-2.5 font-mono text-xs text-foreground"
-            />
+              className="h-8 w-full rounded-lg border border-border bg-background px-2 font-mono text-xs text-foreground"
+            >
+              <option value="">Select gateway model</option>
+              {config.deals.map((d) => (
+                <option key={d.modelId} value={d.modelId}>
+                  {d.label} ({d.modelId})
+                </option>
+              ))}
+            </select>
           </label>
           <label className="space-y-1 text-xs">
             <span className="text-muted-foreground">Peak UTC Flash model</span>
-            <input
-              type="text"
+            <select
               value={config.autoRoute.peakFlashModelId}
               onChange={(e) =>
                 setConfig({
@@ -245,41 +256,198 @@ export function ModelDealsAdminClient() {
                   },
                 })
               }
-              className="h-8 w-full rounded-lg border border-border bg-background px-2.5 font-mono text-xs text-foreground"
-            />
+              className="h-8 w-full rounded-lg border border-border bg-background px-2 font-mono text-xs text-foreground"
+            >
+              <option value="">Select gateway model</option>
+              {config.deals.map((d) => (
+                <option key={d.modelId} value={d.modelId}>
+                  {d.label} ({d.modelId})
+                </option>
+              ))}
+            </select>
           </label>
-          <label className="flex items-center gap-2 pt-5 text-xs text-foreground">
-            <input
-              type="checkbox"
-              checked={config.autoRoute.respectDeepSeekPeakUtc}
-              onChange={(e) =>
-                setConfig({
-                  ...config,
-                  autoRoute: {
-                    ...config.autoRoute,
-                    respectDeepSeekPeakUtc: e.target.checked,
-                  },
-                })
-              }
-            />
-            <span>
-              Peak UTC ({config.autoRoute.peakStartUtcHour}:00–
-              {config.autoRoute.peakEndUtcHour}:00)
-            </span>
-          </label>
+          <div className="space-y-1 text-xs">
+            <label className="flex items-center gap-2 text-xs text-foreground">
+              <input
+                type="checkbox"
+                checked={config.autoRoute.respectDeepSeekPeakUtc}
+                onChange={(e) =>
+                  setConfig({
+                    ...config,
+                    autoRoute: {
+                      ...config.autoRoute,
+                      respectDeepSeekPeakUtc: e.target.checked,
+                    },
+                  })
+                }
+              />
+              <span>DeepSeek Peak UTC window</span>
+            </label>
+            <div className="flex items-center gap-1.5 pt-0.5">
+              <input
+                type="number"
+                min={0}
+                max={23}
+                aria-label="Peak start UTC hour"
+                disabled={!config.autoRoute.respectDeepSeekPeakUtc}
+                value={config.autoRoute.peakStartUtcHour}
+                onChange={(e) =>
+                  setConfig({
+                    ...config,
+                    autoRoute: {
+                      ...config.autoRoute,
+                      peakStartUtcHour: Math.max(
+                        0,
+                        Math.min(23, Number(e.target.value) || 0),
+                      ),
+                    },
+                  })
+                }
+                className="h-8 w-14 rounded-lg border border-border bg-background px-2 text-right font-mono text-xs text-foreground disabled:opacity-40"
+              />
+              <span className="text-muted-foreground">to</span>
+              <input
+                type="number"
+                min={0}
+                max={24}
+                aria-label="Peak end UTC hour"
+                disabled={!config.autoRoute.respectDeepSeekPeakUtc}
+                value={config.autoRoute.peakEndUtcHour}
+                onChange={(e) =>
+                  setConfig({
+                    ...config,
+                    autoRoute: {
+                      ...config.autoRoute,
+                      peakEndUtcHour: Math.max(
+                        0,
+                        Math.min(24, Number(e.target.value) || 0),
+                      ),
+                    },
+                  })
+                }
+                className="h-8 w-14 rounded-lg border border-border bg-background px-2 text-right font-mono text-xs text-foreground disabled:opacity-40"
+              />
+              <span className="text-muted-foreground">UTC</span>
+            </div>
+          </div>
         </div>
       </section>
 
       {/* Per-Plan Stretch Multiplier Matrix */}
       <section className="rounded-xl border border-border/80 bg-card">
-        <div className="border-b border-border/80 px-5 py-3.5">
-          <h2 className="text-sm font-medium text-foreground">
-            Per-plan model deals and stretch multipliers
-          </h2>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            0 = free ($0 billed), 1.0 = pass-through, 2.5 = 2.5x credit stretch.
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/80 px-5 py-3.5">
+          <div>
+            <h2 className="text-sm font-medium text-foreground">
+              Per-plan model deals and stretch multipliers
+            </h2>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              0 = free ($0 billed), 1.0 = pass-through, 2.5 = 2.5x credit
+              stretch. Changes go live immediately across billing and pricing.
+            </p>
+          </div>
         </div>
+
+        {/* Add any model deal row */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const form = e.currentTarget;
+            const formData = new FormData(form);
+            const rawId = String(formData.get("modelId") ?? "").trim();
+            const rawLabel = String(formData.get("label") ?? "").trim();
+            const category = String(formData.get("category") ?? "flash") as
+              | "free"
+              | "flash"
+              | "mid"
+              | "frontier";
+            const baseStretch = Number(formData.get("stretch") ?? "1") || 0;
+            if (!rawId) return;
+            if (config.deals.some((d) => d.modelId === rawId)) {
+              setError(`Model "${rawId}" is already in the table`);
+              return;
+            }
+            const defaultRule = {
+              enabled: true,
+              stretchMultiplier: baseStretch,
+              badge:
+                baseStretch === 0
+                  ? "Free ($0)"
+                  : baseStretch === 1
+                    ? "1x"
+                    : `${baseStretch}x Stretch`,
+            };
+            const byPlan = Object.fromEntries(
+              TIERS.map((t) => [t.id, { ...defaultRule }]),
+            );
+            setConfig({
+              ...config,
+              deals: [
+                ...config.deals,
+                {
+                  modelId: rawId,
+                  label: rawLabel || rawId,
+                  category,
+                  defaultRule,
+                  byPlan,
+                },
+              ],
+            });
+            setError(null);
+            form.reset();
+          }}
+          className="flex flex-wrap items-end gap-2 border-b border-border/60 bg-muted/20 px-5 py-3 text-xs"
+        >
+          <label className="min-w-[180px] flex-1 space-y-1">
+            <span className="text-muted-foreground">Add model ID</span>
+            <input
+              name="modelId"
+              type="text"
+              placeholder="e.g. deepseek-v4.2-flash"
+              className="h-8 w-full rounded-lg border border-border bg-background px-2.5 font-mono text-xs text-foreground"
+            />
+          </label>
+          <label className="min-w-[150px] flex-1 space-y-1">
+            <span className="text-muted-foreground">Display label</span>
+            <input
+              name="label"
+              type="text"
+              placeholder="e.g. DeepSeek V4.2 Flash"
+              className="h-8 w-full rounded-lg border border-border bg-background px-2.5 text-xs text-foreground"
+            />
+          </label>
+          <label className="w-28 space-y-1">
+            <span className="text-muted-foreground">Category</span>
+            <select
+              name="category"
+              defaultValue="flash"
+              className="h-8 w-full rounded-lg border border-border bg-background px-2 text-xs text-foreground"
+            >
+              <option value="flash">Flash</option>
+              <option value="mid">Mid</option>
+              <option value="frontier">Frontier</option>
+              <option value="free">Free</option>
+            </select>
+          </label>
+          <label className="w-24 space-y-1">
+            <span className="text-muted-foreground">Default stretch</span>
+            <input
+              name="stretch"
+              type="number"
+              step="0.1"
+              min="0"
+              max="20"
+              defaultValue="1.5"
+              className="h-8 w-full rounded-lg border border-border bg-background px-2 text-right font-mono text-xs text-foreground"
+            />
+          </label>
+          <button
+            type="submit"
+            className="inline-flex h-8 items-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+          >
+            Add model
+          </button>
+        </form>
+
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
@@ -293,6 +461,7 @@ export function ModelDealsAdminClient() {
                     {t.label}
                   </th>
                 ))}
+                <th className="px-3 py-2.5 text-right font-medium">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/50 tabular-nums">
@@ -339,6 +508,20 @@ export function ModelDealsAdminClient() {
                       </td>
                     );
                   })}
+                  <td className="px-3 py-2.5 text-right">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setConfig({
+                          ...config,
+                          deals: config.deals.filter((_, i) => i !== idx),
+                        })
+                      }
+                      className="rounded-md px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-destructive"
+                    >
+                      Remove
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>

@@ -22,7 +22,7 @@ import type { OpenAIResponsesProviderOptions } from "@ai-sdk/openai";
  * redeploy to pick up a new model.
  *
  * Env vars (set in Vercel, values come from the entry-gateway deployment):
- *   GATEWAY_BASE_URL - the entry-gateway's base URL, e.g. https://entry-gateway-six.vercel.app/v1
+ *   GATEWAY_BASE_URL - the entry-gateway's base URL, e.g. https://gateway.entry-agents.dev/v1
  *   GATEWAY_API_KEY  - one of entry-gateway's GATEWAY_API_KEYS
  *
  * Model IDs are whatever entry-gateway routes (currently Opencode Zen's

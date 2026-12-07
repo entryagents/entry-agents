@@ -9,6 +9,7 @@ import {
   saveModelDealsConfig,
 } from "@/lib/billing/model-deals-store";
 import { isUserAdmin } from "@/lib/db/users";
+import { fetchAllLanguageModelsForAdmin } from "@/lib/models-with-context";
 import { getServerSession } from "@/lib/session/get-server-session";
 
 export const dynamic = "force-dynamic";
@@ -29,10 +30,10 @@ const dealsConfigSchema = z.object({
   autoRoute: z.object({
     respectDeepSeekPeakUtc: z.boolean(),
     peakStartUtcHour: z.number().int().min(0).max(23),
-    peakEndUtcHour: z.number().int().min(0).max(23),
-    offPeakFlashModelId: z.string().min(1),
-    peakFlashModelId: z.string().min(1),
-    plannerModelId: z.string().min(1),
+    peakEndUtcHour: z.number().int().min(0).max(24),
+    offPeakFlashModelId: z.string(),
+    peakFlashModelId: z.string(),
+    plannerModelId: z.string(),
   }),
   deals: z.array(
     z.object({
@@ -45,14 +46,58 @@ const dealsConfigSchema = z.object({
   ),
 });
 
+function inferCategory(modelId: string): "free" | "flash" | "mid" | "frontier" {
+  const lower = modelId.toLowerCase();
+  if (lower.endsWith(":free") || lower.includes("/free")) return "free";
+  if (
+    lower.includes("flash") ||
+    lower.includes("mini") ||
+    lower.includes("haiku")
+  ) {
+    return "flash";
+  }
+  return "frontier";
+}
+
 export async function GET() {
   if (!(await requireAdmin())) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const config = await getModelDealsConfig();
-  return NextResponse.json(config, {
-    headers: { "Cache-Control": "no-store" },
+  const [config, liveModels] = await Promise.all([
+    getModelDealsConfig(),
+    fetchAllLanguageModelsForAdmin().catch(() => []),
+  ]);
+
+  const savedById = new Map(config.deals.map((d) => [d.modelId, d]));
+  const mergedDeals: ModelDealsConfig["deals"] = liveModels.map((model) => {
+    const existing = savedById.get(model.id);
+    if (existing) {
+      return {
+        ...existing,
+        label: model.name || existing.label || model.id,
+      };
+    }
+    const category = inferCategory(model.id);
+    const isFree = category === "free";
+    return {
+      modelId: model.id,
+      label: model.name || model.id,
+      category,
+      defaultRule: {
+        enabled: true,
+        stretchMultiplier: isFree ? 0 : 1,
+        badge: isFree ? "Free ($0)" : "1x",
+      },
+      byPlan: {},
+    };
   });
+
+  return NextResponse.json(
+    { ...config, deals: mergedDeals },
+    {
+      headers: { "Cache-Control": "no-store" },
+    },
+  );
 }
 
 export async function PUT(req: Request) {
