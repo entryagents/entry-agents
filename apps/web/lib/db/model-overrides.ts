@@ -25,6 +25,21 @@ export async function getDisabledModelIdSet(): Promise<Set<string>> {
   return new Set(rows.map((row) => row.modelId));
 }
 
+/**
+ * Returns the set of model IDs explicitly enabled by an admin
+ * (`disabled = false`). All other gateway models are disabled by default.
+ */
+export async function getEnabledModelIdSet(): Promise<Set<string>> {
+  const rows = await db
+    .select({
+      modelId: modelOverrides.modelId,
+    })
+    .from(modelOverrides)
+    .where(eq(modelOverrides.disabled, false));
+
+  return new Set(rows.map((row) => row.modelId));
+}
+
 export interface ModelOverrideRow {
   modelId: string;
   disabled: boolean;

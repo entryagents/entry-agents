@@ -2,9 +2,10 @@ import { describe, expect, mock, test } from "bun:test";
 
 mock.module("server-only", () => ({}));
 
-const overrideSpy = mock(async () => new Set<string>());
+const enabledSpy = mock(async () => new Set<string>());
 mock.module("@/lib/db/model-overrides", () => ({
-  getDisabledModelIdSet: overrideSpy,
+  getDisabledModelIdSet: mock(async () => new Set<string>()),
+  getEnabledModelIdSet: enabledSpy,
 }));
 
 const { filterDisabledModels, isModelDisabled, isModelHardBlocked } =
@@ -20,23 +21,32 @@ describe("model availability", () => {
   });
 
   test("isModelDisabled matches the hard block without touching the DB", async () => {
-    overrideSpy.mockClear();
+    enabledSpy.mockClear();
     expect(await isModelDisabled("openai/gpt-5.4-pro")).toBe(true);
-    expect(overrideSpy).not.toHaveBeenCalled();
+    expect(enabledSpy).not.toHaveBeenCalled();
   });
 
-  test("isModelDisabled checks the DB override set for non-hard-blocked models", async () => {
-    overrideSpy.mockImplementationOnce(async () => new Set(["mimo-v2-pro"]));
-    expect(await isModelDisabled("mimo-v2-pro")).toBe(true);
+  test("models are disabled by default unless explicitly enabled by admin", async () => {
+    enabledSpy.mockImplementationOnce(async () => new Set(["openai/gpt-5.5"]));
     expect(await isModelDisabled("openai/gpt-5.5")).toBe(false);
+    enabledSpy.mockImplementationOnce(async () => new Set(["openai/gpt-5.5"]));
+    expect(await isModelDisabled("mimo-v2-pro")).toBe(true);
   });
 
-  test("filters disabled models from available model lists", async () => {
-    overrideSpy.mockImplementationOnce(async () => new Set<string>());
+  test("filters out all unenabled models and hard-blocked models", async () => {
+    enabledSpy.mockImplementationOnce(
+      async () =>
+        new Set([
+          "openai/gpt-5.5",
+          "openai/gpt-5.5-pro",
+          "anthropic/claude-opus-4.6",
+        ]),
+    );
     const models = [
       { id: "openai/gpt-5.5", name: "GPT 5.5" },
       { id: "openai/gpt-5.5-pro", name: "GPT 5.5 Pro" },
       { id: "anthropic/claude-opus-4.6", name: "Claude Opus 4.6" },
+      { id: "unenabled-gateway-model", name: "Unenabled" },
     ];
 
     expect(await filterDisabledModels(models)).toEqual([
@@ -45,16 +55,14 @@ describe("model availability", () => {
     ]);
   });
 
-  test("filters admin-disabled models via the DB override set", async () => {
-    overrideSpy.mockImplementationOnce(async () => new Set(["openai/gpt-5.5"]));
+  test("returns empty when admin has not enabled any models yet", async () => {
+    enabledSpy.mockImplementationOnce(async () => new Set<string>());
     const models = [
       { id: "openai/gpt-5.5", name: "GPT 5.5" },
       { id: "anthropic/claude-opus-4.6", name: "Claude Opus 4.6" },
     ];
 
-    expect(await filterDisabledModels(models)).toEqual([
-      { id: "anthropic/claude-opus-4.6", name: "Claude Opus 4.6" },
-    ]);
+    expect(await filterDisabledModels(models)).toEqual([]);
   });
 
   // resolveAvailableModelId (silent-substitution helper) was removed

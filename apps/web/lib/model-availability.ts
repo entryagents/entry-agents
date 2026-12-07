@@ -1,4 +1,4 @@
-import { getDisabledModelIdSet } from "@/lib/db/model-overrides";
+import { getEnabledModelIdSet } from "@/lib/db/model-overrides";
 
 interface GatewayHealthResponse {
   ok?: boolean;
@@ -141,8 +141,8 @@ export async function isModelDisabled(modelId: string): Promise<boolean> {
     return true;
   }
 
-  const disabledIds = await getDisabledModelIdSet();
-  if (disabledIds.has(modelId)) {
+  const enabledIds = await getEnabledModelIdSet();
+  if (!enabledIds.has(modelId)) {
     return true;
   }
 
@@ -153,8 +153,8 @@ export async function isModelDisabled(modelId: string): Promise<boolean> {
 export async function filterDisabledModels<T extends { id: string }>(
   models: T[],
 ): Promise<T[]> {
-  const [disabledIds, health] = await Promise.all([
-    getDisabledModelIdSet(),
+  const [enabledIds, health] = await Promise.all([
+    getEnabledModelIdSet(),
     fetchGatewayHealth(),
   ]);
 
@@ -168,7 +168,7 @@ export async function filterDisabledModels<T extends { id: string }>(
 
   return models.filter((model) => {
     if (isModelHardBlocked(model.id)) return false;
-    if (disabledIds.has(model.id)) return false;
+    if (!enabledIds.has(model.id)) return false;
 
     if (
       breakers[`model:${model.id}`] === "open" ||
