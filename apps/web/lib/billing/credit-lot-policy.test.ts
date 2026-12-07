@@ -70,10 +70,10 @@ describe("allocateSpend (FEFO)", () => {
 });
 
 describe("expiry windows", () => {
-  test("free is 30d, gifted is 90d, purchased is 90d", () => {
+  test("free is 30d, gifted is 90d, purchased Extra Credits never expire (36500d)", () => {
     expect(FREE_CREDIT_TTL_DAYS).toBe(30);
     expect(GIFTED_CREDIT_TTL_DAYS).toBe(90);
-    expect(PURCHASED_CREDIT_TTL_DAYS).toBe(90);
+    expect(PURCHASED_CREDIT_TTL_DAYS).toBe(36_500);
     expect(expiryForNewLot("free", now).getTime() - now.getTime()).toBe(
       30 * day,
     );
@@ -81,7 +81,7 @@ describe("expiry windows", () => {
       90 * day,
     );
     expect(expiryForNewLot("purchased", now).getTime() - now.getTime()).toBe(
-      90 * day,
+      PURCHASED_CREDIT_TTL_DAYS * day,
     );
   });
 });
@@ -124,6 +124,8 @@ describe("splitLegacyBalance", () => {
     });
     const purchased = seeds.filter((s) => s.kind === "purchased");
     expect(purchased.map((s) => s.cents)).toEqual([100, 50]);
-    expect(purchased[1]?.expiresAt.getTime()).toBe(old.getTime() + 90 * day);
+    expect(purchased[1]?.expiresAt.getTime()).toBe(
+      old.getTime() + PURCHASED_CREDIT_TTL_DAYS * day,
+    );
   });
 });
