@@ -180,6 +180,9 @@ export function evaluateTurnConcurrency(input: {
     };
   }
 
+  const targetHasLiveSandbox =
+    getSandboxRuntimeHandle(input.targetSession.sandboxState) !== null;
+
   const usesExistingSandbox = distinctSlots.has(targetSlotKey);
   if (usesExistingSandbox) {
     return {
@@ -189,6 +192,21 @@ export function evaluateTurnConcurrency(input: {
       activeDistinctSandboxes: distinctSlots.size,
       maxConcurrentSandboxes: policy.maxConcurrentActiveVms,
       sameSandboxActiveTurns,
+    };
+  }
+
+  // Standalone chats with no active VM (e.g. text-only Q&A, research, virtual_bash,
+  // web_fetch, github_cli) do NOT occupy a sandbox slot and must never be blocked
+  // by another chat's running VM. If the turn later invokes a real VM tool, lazy
+  // sandbox provisioning enforces maxConcurrentActiveVms at that point.
+  if (!targetHasLiveSandbox && !targetHasProjectScope) {
+    return {
+      allowed: true,
+      targetSlotKey,
+      usesExistingSandbox: false,
+      activeDistinctSandboxes: distinctSlots.size,
+      maxConcurrentSandboxes: policy.maxConcurrentActiveVms,
+      sameSandboxActiveTurns: 0,
     };
   }
 

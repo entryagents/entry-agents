@@ -205,7 +205,7 @@ describe("evaluateTurnConcurrency — sandbox-aware concurrent chats", () => {
     expect(fourthProject.allowed).toBe(false);
     if (!fourthProject.allowed) {
       expect(fourthProject.code).toBe("SANDBOX_LIMIT_REACHED");
-      expect(fourthProject.reason).toContain("3 concurrent sandboxes");
+      expect(fourthProject.reason).toContain("1 concurrent sandbox");
     }
 
     // Another chat inside repo-2 (already active) uses 0 extra sandboxes -> ALLOWED!
@@ -225,6 +225,30 @@ describe("evaluateTurnConcurrency — sandbox-aware concurrent chats", () => {
     if (sameProjectChat.allowed) {
       expect(sameProjectChat.usesExistingSandbox).toBe(true);
     }
+  });
+
+  test("allows a new standalone chat without a sandbox to run even when Builder's 1 active VM is busy on another chat", () => {
+    const decision = evaluateTurnConcurrency({
+      planId: "entry",
+      targetChatId: "new-text-chat",
+      targetWorkflowRunId: "run-new",
+      targetSession: {
+        id: "standalone-session-2",
+        sandboxState: { type: "boxd" } as SandboxState,
+      },
+      activeRuns: [
+        {
+          chatId: "busy-sandbox-chat",
+          sessionId: "standalone-session-1",
+          workflowRunId: "run-busy",
+          status: "running",
+          runStatusUpdatedAt: new Date(now - 5_000),
+          sandboxState: makeBoxdState("vm-busy-1"),
+        },
+      ],
+      nowMs: now,
+    });
+    expect(decision.allowed).toBe(true);
   });
 
   test("ignores stale crashed runs older than 15 minutes", () => {
