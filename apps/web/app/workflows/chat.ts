@@ -2266,8 +2266,6 @@ async function performAgentVercelCli(params: {
 // existing GitHub credential broker (withTemporaryGitHubAuth /
 // setGitHubAuthToken -- the same mechanism auto-commit-direct.ts already
 // uses for git push), so this placeholder is never actually presented to
-// GitHub and is harmless even if it leaked.
-const GITHUB_CLI_PLACEHOLDER_TOKEN = "sandboxed-cli-do-not-use";
 
 // One-time-per-command install guard for `gh` -- the sandbox base image
 // isn't guaranteed to ship the GitHub CLI (and, as of 2026-09-12, we
@@ -2403,32 +2401,43 @@ async function performAgentGithubCli(params: {
     params.repoOwner && params.repoName
       ? `GH_REPO=${params.repoOwner}/${params.repoName} `
       : "";
-  // Preserve the real GH_TOKEN / GITHUB_TOKEN injected by BoxdSandbox.commandEnv()
-  // instead of overwriting GH_TOKEN with the legacy placeholder string (which caused
-  // 401 Bad Credentials on Boxd where there is no egress token-swapping proxy).
-  const command = `${ENSURE_GH_CLI_INSTALLED}; export PATH="$HOME/.local/bin:$PATH"; GH_TOKEN="\${GH_TOKEN:-\${GITHUB_TOKEN:-${GITHUB_CLI_PLACEHOLDER_TOKEN}}}" ${repoEnv}gh ${params.args}`;
+  const command = `${ENSURE_GH_CLI_INSTALLED}; export PATH="$HOME/.local/bin:$PATH"; ${repoEnv}gh ${params.args}`;
+
+  const runWithToken = async (token: string) => {
+    const res = await withTemporaryGitHubAuth(sandbox, token, () =>
+      sandbox.exec(command, params.workingDirectory, 120000),
+    );
+    const redact = (text: string) =>
+      text ? text.split(token).join("[REDACTED]") : text;
+    return {
+      success: res.success,
+      exitCode: res.exitCode,
+      stdout: redact(res.stdout),
+      stderr: redact(res.stderr),
+    };
+  };
 
   const tokenToUse = authToken;
   try {
-    const result = await withTemporaryGitHubAuth(sandbox, tokenToUse, () =>
-      sandbox.exec(command, params.workingDirectory, 120000),
-    );
+    let execResult = await runWithToken(tokenToUse);
 
-    const redact = (text: string) =>
-      text
-        ? text
-            .split(tokenToUse)
-            .join("[REDACTED]")
-            .split(GITHUB_CLI_PLACEHOLDER_TOKEN)
-            .join("[REDACTED]")
-        : text;
+    // If a repo-scoped installation token failed with auth/scope error
+    // (e.g. accessing another repo or user endpoint), retry once with the
+    // user's connected GitHub OAuth token.
+    const combinedErr = `${execResult.stderr}\n${execResult.stdout}`;
+    const isAuthOrScopeError =
+      !execResult.success &&
+      /bad credentials|invalid credentials|authentication failed|401|resource not accessible by integration/i.test(
+        combinedErr,
+      );
+    if (isAuthOrScopeError && shouldRevokeToken) {
+      const userOAuthToken = await getUserGitHubToken(params.userId);
+      if (userOAuthToken && userOAuthToken !== tokenToUse) {
+        execResult = await runWithToken(userOAuthToken);
+      }
+    }
 
-    return withoutUndefined({
-      success: result.success,
-      exitCode: result.exitCode,
-      stdout: redact(result.stdout),
-      stderr: redact(result.stderr),
-    });
+    return withoutUndefined(execResult);
   } finally {
     if (shouldRevokeToken) {
       await revokeInstallationToken(tokenToUse).catch((error) =>

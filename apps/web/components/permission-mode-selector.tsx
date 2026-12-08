@@ -41,11 +41,10 @@ const ICONS: Record<PermissionMode, typeof ShieldCheck> = {
 };
 
 const TRIGGER_TONE: Record<PermissionMode, string> = {
-  ask: "border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground",
-  autoAccept:
-    "border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+  ask: "text-muted-foreground hover:text-foreground",
+  autoAccept: "text-muted-foreground hover:text-foreground",
   fullAccess:
-    "border-red-500/20 bg-red-500/[0.06] text-red-600 hover:bg-red-500/[0.11] dark:border-red-400/25 dark:bg-red-500/10 dark:text-red-400",
+    "text-red-600 hover:text-red-500 dark:text-red-400 dark:hover:text-red-300",
 };
 
 const ORDER: PermissionMode[] = ["ask", "autoAccept", "fullAccess"];
@@ -76,12 +75,11 @@ export function PermissionModeSelector({
               disabled={disabled}
               aria-label={`Permissions: ${LABELS[value]}`}
               className={cn(
-                "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] disabled:pointer-events-none disabled:opacity-60",
+                "inline-flex shrink-0 cursor-pointer items-center justify-center p-0 transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] disabled:pointer-events-none disabled:opacity-60",
                 TRIGGER_TONE[value],
               )}
             >
-              <Icon className="size-3.5 shrink-0" strokeWidth={1.5} />
-              <span className="hidden sm:inline">{LABELS[value]}</span>
+              <Icon className="size-4 shrink-0" strokeWidth={1.5} />
             </button>
           </PopoverTrigger>
         </TooltipTrigger>

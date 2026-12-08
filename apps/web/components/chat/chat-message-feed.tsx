@@ -944,15 +944,24 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
     );
   }
 
+  const recentAssistantIds = new Set<string>();
+  for (let i = groupedRenderMessages.length - 1; i >= 0; i--) {
+    const item = groupedRenderMessages[i];
+    if (item?.message.role === "assistant") {
+      recentAssistantIds.add(item.message.id);
+      if (recentAssistantIds.size >= 6) break;
+    }
+  }
+
   return (
     <div className="space-y-4">
       {groupedRenderMessages.map(
-        ({ message: m, groups, isStreaming: isMessageStreaming }, idx) => {
+        ({ message: m, groups, isStreaming: isMessageStreaming }) => {
           const modelSwitch = modelSwitches.get(m.id);
           const isOlderHeavyAssistant =
             !isMessageStreaming &&
-            idx < groupedRenderMessages.length - 1 &&
             m.role === "assistant" &&
+            !recentAssistantIds.has(m.id) &&
             m.parts.length > 60;
           const isFoldedHeavy =
             isOlderHeavyAssistant && !expandedHeavyMessages.has(m.id);
