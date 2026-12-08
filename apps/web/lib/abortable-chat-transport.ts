@@ -745,6 +745,7 @@ export class AbortableChatTransport<
   ) {
     const state = this._state;
     const myGeneration = ++state.streamGeneration;
+    state.activeWorkflowRunId = null;
     state.lastChunkAt = 0;
     // Supersede any prior SSE reader so two streams can never ping-pong messages.
     state.readController.abort();

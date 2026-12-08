@@ -1771,11 +1771,19 @@ async function resolveCurrentSandboxContext(
   if (current?.sandboxState) {
     const { hasResumableSandboxState } = await import("@/lib/sandbox/utils");
     if (hasResumableSandboxState(current.sandboxState)) {
+      const localRootDir =
+        current.sandboxState.type === "local" &&
+        "rootDir" in current.sandboxState &&
+        typeof current.sandboxState.rootDir === "string"
+          ? current.sandboxState.rootDir
+          : null;
       return {
         ...agentOptions.sandbox,
         state: current.sandboxState,
         workingDirectory:
-          agentOptions.sandbox?.workingDirectory ?? "/workspace",
+          agentOptions.sandbox?.workingDirectory ??
+          localRootDir ??
+          "/var/tmp/entry/workspace",
       };
     }
   }
