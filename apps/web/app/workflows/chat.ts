@@ -3123,7 +3123,11 @@ export async function runAgentWorkflow(options: Options) {
       }
       let result: Awaited<ReturnType<typeof runAgentStep>>;
 
-      const effectiveContextWindow = resolvedContextWindow ?? 200_000;
+      const rawContextWindow = resolvedContextWindow ?? 200_000;
+      const effectiveContextWindow =
+        userCompactionThreshold === undefined && rawContextWindow >= 800_000
+          ? Math.min(rawContextWindow, 180_000)
+          : rawContextWindow;
       const effectiveCompactionThreshold =
         userCompactionThreshold ?? modelMeta?.compactionThreshold;
       const compactionTriggerTokens = Math.floor(
@@ -4916,6 +4920,37 @@ const runAgentStep = async (
                   args: input.args,
                 }),
               );
+            },
+            getGitToken: async (): Promise<string | null> => {
+              const { getUserGitHubToken } = await import("@/lib/github/token");
+              const oauthToken = await getUserGitHubToken(userId).catch(
+                () => null,
+              );
+              if (oauthToken) {
+                return oauthToken;
+              }
+              if (githubContext.repoOwner && githubContext.repoName) {
+                const { verifyRepoAccess } =
+                  await import("@/lib/github/access");
+                const { mintInstallationToken } =
+                  await import("@/lib/github/app");
+                const access = await verifyRepoAccess({
+                  userId,
+                  owner: githubContext.repoOwner,
+                  repo: githubContext.repoName,
+                }).catch(() => ({ ok: false as const }));
+                if (access.ok) {
+                  const scoped = await mintInstallationToken({
+                    installationId: access.installationId,
+                    repositoryIds: [access.repositoryId],
+                    permissions: { contents: "write" },
+                  }).catch(() => null);
+                  if (scoped?.token) {
+                    return scoped.token;
+                  }
+                }
+              }
+              return null;
             },
           }
         : undefined,

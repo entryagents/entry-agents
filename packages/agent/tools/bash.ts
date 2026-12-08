@@ -15,6 +15,9 @@ interface BashSecretContext {
   secrets?: RuntimeSecret[];
   secretRedactor?: SecretRedactor;
   onSecretUsed?: (names: string[]) => void;
+  github?: {
+    getGitToken?: () => Promise<string | null>;
+  };
 }
 
 function getSecretContext(experimental_context: unknown): BashSecretContext {
@@ -22,6 +25,49 @@ function getSecretContext(experimental_context: unknown): BashSecretContext {
     return {};
   }
   return experimental_context as BashSecretContext;
+}
+
+const GIT_NETWORK_COMMAND_PATTERN =
+  /\bgit\b[\s\S]*\b(?:push|pull|fetch|clone|ls-remote|submodule)\b/i;
+
+export function needsGitAuth(command: string): boolean {
+  return GIT_NETWORK_COMMAND_PATTERN.test(command);
+}
+
+function shellEscapeSingle(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * Wraps a shell command with an ephemeral, mode-0700 GIT_ASKPASS helper
+ * cleaned up via EXIT/INT/TERM trap so `git push/pull/fetch/clone` works
+ * seamlessly with the user's connected GitHub account without ever persisting
+ * tokens to disk or `.git/config`.
+ */
+export function wrapCommandWithGitAskPass(
+  command: string,
+  token: string,
+): string {
+  const b64Token = Buffer.from(token, "utf8").toString("base64");
+  return [
+    'ASKPASS_SCRIPT="$(umask 077 && mktemp /tmp/.entry_git_askpass_XXXXXX.sh)"',
+    "trap 'rm -f \"$ASKPASS_SCRIPT\"' EXIT INT TERM",
+    "(umask 077 && cat > \"$ASKPASS_SCRIPT\" <<'EOF_ENTRY_ASKPASS'",
+    "#!/bin/sh",
+    'case "$1" in',
+    '  *Username*|*username*) printf "%s\\n" "x-access-token" ;;',
+    `  *) printf "%s" ${shellEscapeSingle(b64Token)} | base64 -d ;;`,
+    "esac",
+    "EOF_ENTRY_ASKPASS",
+    ")",
+    'chmod 700 "$ASKPASS_SCRIPT"',
+    "export GIT_TERMINAL_PROMPT=0",
+    'export GIT_ASKPASS="$ASKPASS_SCRIPT"',
+    command,
+    "__entry_git_exit=$?",
+    'rm -f "$ASKPASS_SCRIPT"',
+    "(exit $__entry_git_exit)",
+  ].join("\n");
 }
 
 function buildSandboxSecretEnv(
@@ -304,6 +350,8 @@ DO NOT USE FOR:
 - Code search (grep, rg, ag) - use grepTool
 
 IMPORTANT:
+- GitHub HTTPS authentication is injected automatically for git clone/fetch/pull/push when the user has connected GitHub — run git commands directly without probing env vars or asking for a PAT
+- Store cloned repos and working files inside the persistent workspace directory (never /tmp, which is wiped when the sandbox suspends between turns)
 - Never chain commands with ';' or '&&' - use separate tool calls for each logical step
 - Never use interactive commands (vim, nano, top, bash, ssh, etc.)
 - Always quote file paths that may contain spaces
@@ -429,7 +477,33 @@ EXAMPLES:
           : defaultTimeout;
 
       // Source session-scoped environment file if it exists so secrets and env vars persist across calls
-      const effectiveCommand = `if [ -f "$HOME/.entry_session_env" ]; then set -a; . "$HOME/.entry_session_env"; set +a; fi; ${command}`;
+      let effectiveCommand = `if [ -f "$HOME/.entry_session_env" ]; then set -a; . "$HOME/.entry_session_env"; set +a; fi; ${command}`;
+
+      // Automatically inject an ephemeral, mode-0700 GIT_ASKPASS helper for
+      // git network commands when the user has connected GitHub, and ensure
+      // the token can never leak into stdout/stderr.
+      let ephemeralGitToken: string | null = null;
+      if (needsGitAuth(command) && secretCtx.github?.getGitToken) {
+        try {
+          ephemeralGitToken = await secretCtx.github.getGitToken();
+        } catch {
+          ephemeralGitToken = null;
+        }
+        if (ephemeralGitToken) {
+          effectiveCommand = wrapCommandWithGitAskPass(
+            effectiveCommand,
+            ephemeralGitToken,
+          );
+        }
+      }
+
+      const redactAll = (value: string) => {
+        const base = redact(value);
+        if (!ephemeralGitToken || !base.includes(ephemeralGitToken)) {
+          return base;
+        }
+        return base.replaceAll(ephemeralGitToken, "[REDACTED]");
+      };
 
       const result = await sandbox.exec(
         effectiveCommand,
@@ -454,7 +528,7 @@ EXAMPLES:
           await reconnectSandboxAfterMigration(experimental_context);
         if (freshSandbox) {
           const retryResult = await freshSandbox.exec(
-            command,
+            effectiveCommand,
             workingDir,
             timeoutMs,
             {
@@ -465,8 +539,8 @@ EXAMPLES:
           return {
             success: retryResult.success,
             exitCode: retryResult.exitCode,
-            stdout: redact(sanitizeCommandOutput(retryResult.stdout)),
-            stderr: redact(sanitizeCommandOutput(retryResult.stderr)),
+            stdout: redactAll(sanitizeCommandOutput(retryResult.stdout)),
+            stderr: redactAll(sanitizeCommandOutput(retryResult.stderr)),
             ...(retryResult.truncated && { truncated: true }),
             migration: {
               sandboxMigrated: true,
@@ -482,8 +556,8 @@ EXAMPLES:
       return {
         success: result.success,
         exitCode: result.exitCode,
-        stdout: redact(sanitizeCommandOutput(result.stdout)),
-        stderr: redact(sanitizeCommandOutput(result.stderr)),
+        stdout: redactAll(sanitizeCommandOutput(result.stdout)),
+        stderr: redactAll(sanitizeCommandOutput(result.stderr)),
         ...(result.truncated && { truncated: true }),
         ...(migrationNotice ? { migration: migrationNotice } : {}),
         ...(toolHint ? { hint: toolHint } : {}),
