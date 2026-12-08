@@ -1777,13 +1777,18 @@ async function resolveCurrentSandboxContext(
         typeof current.sandboxState.rootDir === "string"
           ? current.sandboxState.rootDir
           : null;
+      const rawWorkingDir =
+        agentOptions.sandbox?.workingDirectory ??
+        localRootDir ??
+        "/var/tmp/entry/workspace";
+      const workingDirectory =
+        current.sandboxState.type === "boxd" && rawWorkingDir === "/workspace"
+          ? "/var/tmp/entry/workspace"
+          : rawWorkingDir;
       return {
         ...agentOptions.sandbox,
         state: current.sandboxState,
-        workingDirectory:
-          agentOptions.sandbox?.workingDirectory ??
-          localRootDir ??
-          "/var/tmp/entry/workspace",
+        workingDirectory,
       };
     }
   }
@@ -1998,6 +2003,25 @@ async function deleteSandboxStep(
  * PRs and issues, comments, reviews, labels, branches, releases -- not
  * just whatever handful of actions we thought to hardcode.
  */
+async function findUserGithubSecretToken(
+  userId: string,
+): Promise<string | null> {
+  const { getDecryptedUserSecretsForExecution } =
+    await import("@/lib/db/secrets");
+  const { secrets } = await getDecryptedUserSecretsForExecution(userId).catch(
+    () => ({ secrets: [] }),
+  );
+  const ghSecret = secrets.find(
+    (s) =>
+      s.allowedHosts?.some((h) => /(?:^|\.)github\.com$/i.test(h.trim())) ||
+      /^(?:GH_TOKEN|GITHUB_TOKEN|GITHUB_PAT)$/i.test(s.name),
+  );
+  return ghSecret?.value ?? null;
+}
+
+const INTEGRATION_SCOPE_ERROR_HINT =
+  "Entry's GitHub App token only has write access to repositories where the Entry GitHub App is installed (your own repos and forks). GitHub blocks creating PRs or issues directly on external upstream repositories (`Resource not accessible by integration`). Open the PR via the GitHub compare URL on your pushed fork branch, or add a GitHub Personal Access Token (e.g. `GITHUB_PAT` locked to `api.github.com`) in Settings → Secrets.";
+
 async function performAgentGithubApiRequest(params: {
   userId: string;
   // Optional since GitHub was decoupled from the session's repo: an
@@ -2020,20 +2044,13 @@ async function performAgentGithubApiRequest(params: {
   const { getOctokit, getUserOctokit } = await import("@/lib/github/client");
 
   let octokit = await getUserOctokit(params.userId);
+  let usedSecretFallback = false;
   if (!octokit) {
-    const { getDecryptedUserSecretsForExecution } =
-      await import("@/lib/db/secrets");
-    const { secrets } = await getDecryptedUserSecretsForExecution(
-      params.userId,
-    ).catch(() => ({ secrets: [] }));
-    const ghSecret = secrets.find(
-      (s) =>
-        s.allowedHosts?.some((h) => /(?:^|\.)github\.com$/i.test(h.trim())) ||
-        /^(?:GH_TOKEN|GITHUB_TOKEN|GITHUB_PAT)$/i.test(s.name),
-    );
-    if (ghSecret?.value) {
-      const res = await getOctokit(ghSecret.value);
+    const secretToken = await findUserGithubSecretToken(params.userId);
+    if (secretToken) {
+      const res = await getOctokit(secretToken);
       octokit = res.octokit;
+      usedSecretFallback = true;
     }
   }
   if (!octokit) {
@@ -2052,8 +2069,8 @@ async function performAgentGithubApiRequest(params: {
     ? rawPath
     : `/repos/${params.repoOwner ?? ""}/${params.repoName ?? ""}/${rawPath.replace(/^\/+/, "")}`;
 
-  try {
-    const response = await octokit.request(
+  const runRequest = async (client: NonNullable<typeof octokit>) => {
+    const response = await client.request(
       `${params.method} ${fullPath}`,
       params.params ?? {},
     );
@@ -2062,11 +2079,53 @@ async function performAgentGithubApiRequest(params: {
       status: response.status,
       ...(response.data !== undefined ? { data: response.data } : {}),
     });
+  };
+
+  try {
+    return await runRequest(octokit);
   } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "GitHub API request failed";
     const status =
       typeof error === "object" && error !== null && "status" in error
         ? (error as { status?: number }).status
         : undefined;
+
+    if (
+      !usedSecretFallback &&
+      status === 403 &&
+      /resource not accessible by integration/i.test(message)
+    ) {
+      const secretToken = await findUserGithubSecretToken(params.userId);
+      if (secretToken) {
+        try {
+          const { octokit: patOctokit } = await getOctokit(secretToken);
+          if (patOctokit) {
+            return await runRequest(patOctokit);
+          }
+        } catch (retryErr) {
+          const retryMsg =
+            retryErr instanceof Error ? retryErr.message : message;
+          const retryStatus =
+            typeof retryErr === "object" &&
+            retryErr !== null &&
+            "status" in retryErr
+              ? (retryErr as { status?: number }).status
+              : status;
+          return withoutUndefined({
+            success: false,
+            ...(retryStatus !== undefined ? { status: retryStatus } : {}),
+            error: retryMsg,
+          });
+        }
+      }
+      return withoutUndefined({
+        success: false,
+        status: 403,
+        error: `${message}. ${INTEGRATION_SCOPE_ERROR_HINT}`,
+      });
+    }
+
     return withoutUndefined({
       success: false,
       // Omit (never assign) an undefined status: the Workflow SDK cannot
@@ -2074,8 +2133,7 @@ async function performAgentGithubApiRequest(params: {
       // non-retryable USER_ERROR that kills the whole run -- the
       // "context step value / problematicValue undefined" failure.
       ...(status !== undefined ? { status } : {}),
-      error:
-        error instanceof Error ? error.message : "GitHub API request failed",
+      error: message,
     });
   }
 }
@@ -2384,19 +2442,11 @@ async function performAgentGithubCli(params: {
   }
 
   // 3. Fall back to a user API key locked to github.com / api.github.com.
+  let usedSecretFallback = false;
   if (!authToken) {
-    const { getDecryptedUserSecretsForExecution } =
-      await import("@/lib/db/secrets");
-    const { secrets } = await getDecryptedUserSecretsForExecution(
-      params.userId,
-    ).catch(() => ({ secrets: [] }));
-    const ghSecret = secrets.find(
-      (s) =>
-        s.allowedHosts?.some((h) => /(?:^|\.)github\.com$/i.test(h.trim())) ||
-        /^(?:GH_TOKEN|GITHUB_TOKEN|GITHUB_PAT)$/i.test(s.name),
-    );
-    if (ghSecret?.value) {
-      authToken = ghSecret.value;
+    authToken = await findUserGithubSecretToken(params.userId);
+    if (authToken) {
+      usedSecretFallback = true;
     }
   }
 
@@ -2435,17 +2485,43 @@ async function performAgentGithubCli(params: {
     // If a repo-scoped installation token failed with auth/scope error
     // (e.g. accessing another repo or user endpoint), retry once with the
     // user's connected GitHub OAuth token.
-    const combinedErr = `${execResult.stderr}\n${execResult.stdout}`;
-    const isAuthOrScopeError =
-      !execResult.success &&
+    const isAuthOrScopeError = (r: {
+      success: boolean;
+      stderr: string;
+      stdout: string;
+    }) =>
+      !r.success &&
       /bad credentials|invalid credentials|authentication failed|401|resource not accessible by integration/i.test(
-        combinedErr,
+        `${r.stderr}\n${r.stdout}`,
       );
-    if (isAuthOrScopeError && shouldRevokeToken) {
+
+    if (isAuthOrScopeError(execResult) && shouldRevokeToken) {
       const userOAuthToken = await getUserGitHubToken(params.userId);
       if (userOAuthToken && userOAuthToken !== tokenToUse) {
         execResult = await runWithToken(userOAuthToken);
       }
+    }
+
+    // If the GitHub App token is still blocked by integration repo scope
+    // (e.g. opening a PR on an external upstream repo), fall back to a
+    // user-configured GitHub PAT in Settings -> Secrets.
+    if (isAuthOrScopeError(execResult) && !usedSecretFallback) {
+      const secretToken = await findUserGithubSecretToken(params.userId);
+      if (secretToken && secretToken !== tokenToUse) {
+        execResult = await runWithToken(secretToken);
+      }
+    }
+
+    if (
+      !execResult.success &&
+      /resource not accessible by integration/i.test(
+        `${execResult.stderr}\n${execResult.stdout}`,
+      )
+    ) {
+      return withoutUndefined({
+        ...execResult,
+        error: INTEGRATION_SCOPE_ERROR_HINT,
+      });
     }
 
     return withoutUndefined(execResult);
