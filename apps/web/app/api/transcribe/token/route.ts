@@ -57,7 +57,7 @@ export async function POST() {
     });
 
     if (response.status === 403) {
-      return Response.json({ fallback: true });
+      return Response.json({ fallback: true, deepgramAvailable: true });
     }
 
     if (!response.ok) {
@@ -66,22 +66,23 @@ export async function POST() {
         `Deepgram token grant failed (${response.status}):`,
         errorBody.slice(0, 500),
       );
-      return Response.json({ fallback: true });
+      return Response.json({ fallback: true, deepgramAvailable: true });
     }
 
     const data = (await response.json()) as DeepgramGrantResponse;
     if (!data.access_token) {
-      return Response.json({ fallback: true });
+      return Response.json({ fallback: true, deepgramAvailable: true });
     }
 
     return Response.json({
       token: data.access_token,
       scheme: "bearer",
       expiresIn: data.expires_in ?? 60,
+      deepgramAvailable: true,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error("Deepgram token grant failed:", message);
-    return Response.json({ fallback: true });
+    return Response.json({ fallback: true, deepgramAvailable: true });
   }
 }

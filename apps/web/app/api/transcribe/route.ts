@@ -33,7 +33,7 @@ export async function POST(req: Request) {
 
   const limited = await checkRateLimit({
     key: rateLimitKey(["transcribe", session.user.id]),
-    limit: 5,
+    limit: 60,
     windowMs: 60_000,
   });
   if (limited) {
@@ -48,39 +48,73 @@ export async function POST(req: Request) {
     );
   }
 
-  let body: TranscribeRequestBody;
-  try {
-    body = (await req.json()) as TranscribeRequestBody;
-  } catch {
-    return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+  const maxRawBytes = 7.5 * 1024 * 1024;
+  let audioBuffer: Buffer;
+  let contentType = "audio/webm";
+
+  const reqContentType = req.headers.get("content-type") ?? "";
+  if (reqContentType.includes("multipart/form-data")) {
+    let formData: FormData;
+    try {
+      formData = await req.formData();
+    } catch {
+      return Response.json({ error: "Invalid form data" }, { status: 400 });
+    }
+    const file = formData.get("audio");
+    if (!(file instanceof Blob) || file.size === 0) {
+      return Response.json(
+        { error: "Missing required field: audio" },
+        { status: 400 },
+      );
+    }
+    if (file.size > maxRawBytes) {
+      return Response.json(
+        { error: "Audio file too large. Maximum size is approximately 7.5MB." },
+        { status: 413 },
+      );
+    }
+    const mimeField = formData.get("mimeType");
+    const rawMime =
+      typeof mimeField === "string" && mimeField.trim().length > 0
+        ? mimeField
+        : file.type || "audio/webm";
+    contentType = rawMime.split(";")[0]?.trim() || "audio/webm";
+    audioBuffer = Buffer.from(await file.arrayBuffer());
+  } else {
+    let body: TranscribeRequestBody;
+    try {
+      body = (await req.json()) as TranscribeRequestBody;
+    } catch {
+      return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+    }
+
+    const { audio, mimeType } = body;
+
+    if (!audio || typeof audio !== "string") {
+      return Response.json(
+        { error: "Missing required field: audio" },
+        { status: 400 },
+      );
+    }
+
+    // Limit audio size to ~7.5MB of raw audio (10MB base64)
+    const maxBase64Length = 10 * 1024 * 1024;
+    if (audio.length > maxBase64Length) {
+      return Response.json(
+        { error: "Audio file too large. Maximum size is approximately 7.5MB." },
+        { status: 413 },
+      );
+    }
+
+    const base64Payload = audio.includes(",")
+      ? (audio.split(",")[1] ?? "")
+      : audio;
+    audioBuffer = Buffer.from(base64Payload, "base64");
+    contentType =
+      typeof mimeType === "string" && mimeType.trim().length > 0
+        ? mimeType.split(";")[0]?.trim() || "audio/webm"
+        : "audio/webm";
   }
-
-  const { audio, mimeType } = body;
-
-  if (!audio || typeof audio !== "string") {
-    return Response.json(
-      { error: "Missing required field: audio" },
-      { status: 400 },
-    );
-  }
-
-  // Limit audio size to ~7.5MB of raw audio (10MB base64)
-  const maxBase64Length = 10 * 1024 * 1024;
-  if (audio.length > maxBase64Length) {
-    return Response.json(
-      { error: "Audio file too large. Maximum size is approximately 7.5MB." },
-      { status: 413 },
-    );
-  }
-
-  const base64Payload = audio.includes(",")
-    ? (audio.split(",")[1] ?? "")
-    : audio;
-  const audioBuffer = Buffer.from(base64Payload, "base64");
-  const contentType =
-    typeof mimeType === "string" && mimeType.trim().length > 0
-      ? mimeType.split(";")[0]?.trim() || "audio/webm"
-      : "audio/webm";
 
   try {
     const response = await fetch(DEEPGRAM_LISTEN_URL, {
@@ -89,7 +123,7 @@ export async function POST(req: Request) {
         Authorization: `Token ${apiKey}`,
         "Content-Type": contentType,
       },
-      body: audioBuffer,
+      body: new Uint8Array(audioBuffer),
     });
 
     if (!response.ok) {

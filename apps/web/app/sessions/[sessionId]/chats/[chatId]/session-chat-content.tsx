@@ -85,6 +85,7 @@ import {
 } from "@/components/ui/dialog";
 
 import { ContextUsageHeaderButton } from "@/components/context-usage-header-button";
+import { useModelSelectorContextInfo } from "@/components/model-selector-context-view";
 import {
   Tooltip,
   TooltipContent,
@@ -3515,6 +3516,16 @@ export function SessionChatContent({
     [archiveSession, router, updateSessionPullRequest],
   );
 
+  const composerContextInfo = useModelSelectorContextInfo({
+    messages: renderMessages,
+    modelId: chatInfo.modelId ?? "",
+    modelOptions,
+    contextLimit,
+    onCompact: () => void handleCompactConversation(),
+    isCompacting,
+    isBusy: isChatInFlight,
+  });
+
   const workspaceElement = gitPanelOpen ? (
     <WorkspacePanel
       session={session}
@@ -3888,6 +3899,7 @@ export function SessionChatContent({
                     chatId={chatInfo.id}
                     sentPrompts={sentPrompts}
                     onRunShellCommand={handleRunShellCommand}
+                    contextInfo={composerContextInfo}
                     contextUsageSlot={
                       <span className="inline-flex md:hidden">
                         <ContextUsageHeaderButton
