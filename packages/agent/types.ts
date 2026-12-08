@@ -192,6 +192,13 @@ export interface GithubToolContext {
    * performAgentGithubCli in app/workflows/chat.ts.
    */
   cli: (input: { args: string }) => Promise<GithubRawCliResult>;
+  /**
+   * Returns a fresh GitHub token (repo-scoped App token or user OAuth token)
+   * for ephemeral mode-0700 GIT_ASKPASS injection during bash git network
+   * commands (`git push/pull/fetch/clone/ls-remote/submodule`). Never persisted
+   * to disk or `.git/config`.
+   */
+  getGitToken?: () => Promise<string | null>;
 }
 
 export interface GithubRawCliResult {
