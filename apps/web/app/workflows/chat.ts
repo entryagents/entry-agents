@@ -1128,7 +1128,10 @@ async function resolveChatModelRuntime(params: {
     enforceCreditBlock: !isAdminUser,
     workflowRunLimits: (
       await import("@/lib/billing/sandbox-limits")
-    ).getWorkflowRunPlanLimits(resolvedPlanId, isAdminUser),
+    ).getWorkflowRunPlanLimits(
+      isAdminUser ? "scale_monthly" : resolvedPlanId,
+      isAdminUser,
+    ),
     guidedFrontendWorkflowEnabled:
       preferences?.guidedFrontendWorkflowEnabled ?? false,
   });

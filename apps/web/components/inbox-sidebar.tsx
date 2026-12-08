@@ -27,8 +27,6 @@ import { GitHubImportDialog } from "@/components/github-import-dialog";
 import { SessionChildChats } from "@/components/sidebar/session-child-chats";
 import { SidebarProjectsSection } from "@/components/sidebar-projects-section";
 import {
-  DesktopBalanceBox,
-  DesktopCodexBillingStatus,
   useBillingMe,
   formatExpirationDate,
 } from "@/components/sidebar-billing-widget";
@@ -1090,10 +1088,9 @@ export function InboxSidebar({
           )}
         </div>
 
-        {/* Usage Meters + Clickable User Profile Popover & Balance Box */}
+        {/* Clickable User Profile Popover */}
         {sidebarUser ? (
-          <div className="mt-1.5 space-y-2 border-t border-border/60 px-2 pt-2.5 pb-2">
-            <DesktopCodexBillingStatus />
+          <div className="mt-1.5 border-t border-border/60 px-2 pt-2 pb-2">
             <div className="flex items-center gap-1.5">
               <Popover open={profileMenuOpen} onOpenChange={setProfileMenuOpen}>
                 <PopoverTrigger asChild>
@@ -1290,8 +1287,6 @@ export function InboxSidebar({
                   </div>
                 </PopoverContent>
               </Popover>
-
-              <DesktopBalanceBox />
             </div>
           </div>
         ) : null}

@@ -88,10 +88,32 @@ export function AssistantMessageGroups({
             ? message.metadata.turnError
             : null;
 
+  const isHardError = Boolean(
+    !message.metadata?.windowExhausted &&
+    !message.metadata?.creditExhausted &&
+    !message.metadata?.turnSpendCapped &&
+    !message.metadata?.turnTimedOut &&
+    !isStreaming &&
+    message.metadata?.turnError,
+  );
+
   const stopNoticeCard = stopNotice ? (
-    <p role="status" className="mt-2 text-sm text-muted-foreground">
-      {stopNotice}
-    </p>
+    <div
+      role={isHardError ? "alert" : "status"}
+      className={`mt-3 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium ${
+        isHardError
+          ? "border-destructive/25 bg-destructive/[0.06] text-destructive"
+          : "border-amber-500/25 bg-amber-500/[0.06] text-amber-700 dark:border-amber-400/20 dark:bg-amber-400/[0.08] dark:text-amber-300"
+      }`}
+    >
+      <span
+        className={`size-1.5 shrink-0 rounded-full ${
+          isHardError ? "bg-destructive" : "bg-amber-500"
+        }`}
+        aria-hidden="true"
+      />
+      <span>{stopNotice}</span>
+    </div>
   ) : null;
 
   // If no collapsible content, just render children directly
