@@ -192,7 +192,7 @@ Actions:
       viewportWidth: z.number().int().min(320).max(2560).optional(),
       viewportHeight: z.number().int().min(320).max(2560).optional(),
     }),
-    execute: async (input, { experimental_context }) => {
+    execute: async (input, { experimental_context, abortSignal }) => {
       const { sandbox } = await getSandboxForCommand(experimental_context);
       const workingDirectory = sandbox.workingDirectory;
 
@@ -395,12 +395,40 @@ Actions:
         return { success: false, error: built.error };
       }
 
-      const res = await sandbox.exec(
-        built.cmd,
-        workingDirectory,
-        Math.max(input.timeoutMs ?? 60_000, 30_000),
+      const timeoutMs = Math.min(
+        Math.max(input.timeoutMs ?? 60_000, 15_000),
+        120_000,
       );
+      const timeoutSec = Math.ceil(timeoutMs / 1000);
+      const guardedCmd = `if command -v timeout >/dev/null 2>&1; then timeout -k 5s ${timeoutSec}s bash -lc ${shellEscape(built.cmd)}; else ${built.cmd}; fi`;
+
+      let res: Awaited<ReturnType<typeof sandbox.exec>>;
+      try {
+        res = await sandbox.exec(
+          guardedCmd,
+          workingDirectory,
+          timeoutMs + 5_000,
+          {
+            signal: abortSignal,
+          },
+        );
+      } catch (err) {
+        return {
+          success: false,
+          error:
+            err instanceof Error
+              ? `browser ${input.action} timed out or failed: ${err.message}`
+              : `browser ${input.action} failed`,
+        };
+      }
+
       if (!res.success) {
+        if (res.exitCode === 124 || res.exitCode === 137) {
+          return {
+            success: false,
+            error: `browser ${input.action} timed out after ${timeoutSec}s. For raw files, APIs, or source code URLs, use web_fetch instead of browser.`,
+          };
+        }
         return {
           success: false,
           error: (
