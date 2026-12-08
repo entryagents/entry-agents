@@ -2,10 +2,7 @@
 
 import { ChevronLeft, ExternalLink } from "lucide-react";
 import Link from "next/link";
-import {
-  formatExpirationDate,
-  useBillingMe,
-} from "@/components/sidebar-billing-widget";
+import { useBillingMe } from "@/components/sidebar-billing-widget";
 import { formatUsdCents } from "@/lib/format-usd";
 import { cn } from "@/lib/utils";
 
@@ -16,168 +13,170 @@ function getUsageWindowPercent(usedCents: number, limitCents: number): number {
   return Math.max(1, Math.min(99, Math.floor((usedCents / limitCents) * 100)));
 }
 
+function formatResetCountdown(
+  resetsAt: string | null | undefined,
+  mode: "rolling" | "fixed",
+  fallbackWindow: string,
+): string {
+  if (resetsAt) {
+    const diffMs = new Date(resetsAt).getTime() - Date.now();
+    if (Number.isFinite(diffMs) && diffMs > 0) {
+      const totalMins = Math.ceil(diffMs / 60_000);
+      const days = Math.floor(totalMins / (60 * 24));
+      const hours = Math.floor((totalMins % (60 * 24)) / 60);
+      const mins = totalMins % 60;
+      if (days > 0) {
+        return `Resets in ${days}d ${hours}h`;
+      }
+      if (hours > 0) {
+        return `Resets in ${hours}h ${mins}m`;
+      }
+      return `Resets in ${mins}m`;
+    }
+  }
+  return mode === "rolling"
+    ? `Rolling ${fallbackWindow} window`
+    : `Fixed ${fallbackWindow} window`;
+}
+
 export function ModelSelectorUsageView({
   onBack,
-  contextUsageSlot,
 }: {
   onBack: () => void;
   contextUsageSlot?: React.ReactNode;
 }) {
   const { data, isLoading } = useBillingMe();
 
-  const isPlusPlan = data?.plan === "plus";
-  const defaultGrantCents = isPlusPlan ? 600 : 2800;
-  const grantCents =
-    data && data.creditGrantCents > 0
-      ? data.creditGrantCents
-      : defaultGrantCents;
-
   const windows = data?.usageWindows ?? null;
-  const monthlyRemainingCents = windows
-    ? Math.max(0, windows.monthly.limitCents - windows.monthly.usedCents)
-    : (data?.creditBalanceCents ?? 0);
-  const effectiveRemainingCents =
-    data && data.creditBalanceCents >= 0
-      ? windows
-        ? Math.min(data.creditBalanceCents, monthlyRemainingCents)
-        : data.creditBalanceCents
-      : 0;
+  const mode: "rolling" | "fixed" = windows?.mode ?? "rolling";
 
-  const extraCredits = data?.topUpBalanceCents ?? 0;
+  const rows = windows
+    ? [
+        {
+          id: "5h",
+          label: "5h limit",
+          win: windows.fiveHour,
+          resetText: formatResetCountdown(
+            windows.fiveHour.resetsAt,
+            mode,
+            "5h",
+          ),
+        },
+        {
+          id: "7d",
+          label: "7d limit",
+          win: windows.weekly,
+          resetText: formatResetCountdown(windows.weekly.resetsAt, mode, "7d"),
+        },
+        {
+          id: "max",
+          label: "Max spend",
+          win: windows.monthly,
+          resetText: null,
+        },
+      ]
+    : [];
 
   return (
-    <div className="p-3 sm:p-2.5">
-      <button
-        type="button"
-        onClick={onBack}
-        className="flex w-full items-center gap-1.5 rounded-lg px-1.5 py-1.5 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/60 cursor-pointer sm:py-1 sm:text-xs"
-      >
-        <ChevronLeft
-          className="size-4 text-muted-foreground sm:size-3.5"
-          strokeWidth={1.75}
-        />
-        <span>Usage</span>
-      </button>
+    <div className="p-2">
+      <div className="flex items-center justify-between gap-2 px-1">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-1 rounded-lg px-1 py-1 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted/60 cursor-pointer"
+        >
+          <ChevronLeft
+            className="size-3.5 text-muted-foreground"
+            strokeWidth={1.75}
+          />
+          <span>Usage</span>
+        </button>
+        {windows ? (
+          <span className="text-[11px] text-muted-foreground">
+            {mode === "rolling" ? "Rolling" : "Fixed"}
+          </span>
+        ) : null}
+      </div>
 
-      <div className="mt-2.5 space-y-3 px-1.5 pb-2 text-sm sm:text-xs">
+      <div className="mt-2 space-y-2.5 px-2 pb-1 text-xs">
         {isLoading && !data ? (
-          <div className="py-6 text-center text-muted-foreground">
+          <div className="py-3 text-center text-muted-foreground">
             Loading usage...
           </div>
-        ) : data ? (
+        ) : rows.length > 0 ? (
           <>
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="font-medium text-foreground">
-                {data.planName || "Current plan"}
-              </span>
-              <span className="shrink-0 font-mono text-xs tabular-nums">
-                <span className="font-medium text-foreground">
-                  {formatUsdCents(effectiveRemainingCents)}
-                </span>
-                <span className="ml-1 text-muted-foreground">left</span>
-              </span>
-            </div>
-
-            {windows ? (
-              <div className="space-y-2">
-                {(
-                  [
-                    { label: "5h", win: windows.fiveHour },
-                    { label: "7d", win: windows.weekly },
-                    { label: "30d", win: windows.monthly },
-                  ] as const
-                ).map(({ label, win }) => {
-                  const pct = getUsageWindowPercent(
-                    win.usedCents,
-                    win.limitCents,
-                  );
-                  const isFull = win.usedCents >= win.limitCents;
-                  const isWarn = !isFull && pct >= 80;
-                  return (
-                    <div key={label} className="flex items-center gap-2.5">
-                      <span className="w-7 shrink-0 font-mono text-xs text-muted-foreground sm:text-[11px]">
-                        {label}
+            {rows.map(({ id, label, win, resetText }) => {
+              const pct = getUsageWindowPercent(win.usedCents, win.limitCents);
+              const isFull = win.usedCents >= win.limitCents;
+              const isWarn = !isFull && pct >= 80;
+              return (
+                <div key={id} className="space-y-1">
+                  <div className="flex items-baseline justify-between gap-2 tabular-nums">
+                    <span className="font-medium text-foreground">{label}</span>
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      <span className="text-foreground/90">
+                        {formatUsdCents(win.usedCents)}
                       </span>
-                      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-foreground/[0.08]">
-                        <div
-                          className={cn(
-                            "h-full rounded-full transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
-                            isFull
-                              ? "bg-red-500"
-                              : isWarn
-                                ? "bg-amber-500"
-                                : "bg-foreground/75",
-                          )}
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
+                      {" / "}
+                      {formatUsdCents(win.limitCents)}
                       <span
                         className={cn(
-                          "w-9 shrink-0 text-right font-mono text-xs tabular-nums sm:text-[11px]",
+                          "ml-1.5",
                           isFull
                             ? "font-medium text-red-500 dark:text-red-400"
                             : isWarn
                               ? "font-medium text-amber-600 dark:text-amber-400"
-                              : pct > 0
-                                ? "text-foreground/85"
-                                : "text-muted-foreground/70",
+                              : "text-muted-foreground",
                         )}
                       >
                         {pct}%
                       </span>
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/[0.08]">
+                    <div
+                      className={cn(
+                        "h-full rounded-full transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                        isFull
+                          ? "bg-red-500"
+                          : isWarn
+                            ? "bg-amber-500"
+                            : "bg-foreground/75",
+                      )}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                  {resetText ? (
+                    <div className="text-[11px] text-muted-foreground/80 tabular-nums">
+                      {resetText}
                     </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>Plan grant</span>
-                <span className="font-mono tabular-nums text-foreground">
-                  {formatUsdCents(data.creditBalanceCents)} /{" "}
-                  {formatUsdCents(grantCents)}
-                </span>
-              </div>
-            )}
+                  ) : null}
+                </div>
+              );
+            })}
 
-            {extraCredits > 0 ? (
-              <div className="flex items-center justify-between text-xs text-muted-foreground">
-                <span>Extra credits</span>
-                <span className="font-mono tabular-nums text-foreground">
-                  {formatUsdCents(extraCredits)}
-                </span>
-              </div>
-            ) : null}
-
-            {data.expiresAt &&
-            new Date(data.expiresAt).getTime() > Date.now() ? (
-              <div className="flex items-center justify-between border-t border-border/50 pt-2 text-xs text-muted-foreground">
-                <span>Renews</span>
-                <span className="font-mono tabular-nums text-foreground/85">
-                  {formatExpirationDate(data.expiresAt)}
-                </span>
-              </div>
-            ) : null}
-
-            {contextUsageSlot ? (
-              <div className="flex items-center justify-between border-t border-border/50 pt-2 text-xs">
-                <span className="text-muted-foreground">Chat context</span>
-                <div>{contextUsageSlot}</div>
-              </div>
-            ) : null}
-
-            <div className="border-t border-border/50 pt-2">
+            <div className="border-t border-border/50 pt-1.5">
               <Link
                 href="/settings/usage"
-                className="flex items-center justify-between rounded-lg px-1.5 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+                className="flex items-center justify-between rounded-md px-1 py-1 text-[11.5px] text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
               >
-                <span>Open full usage &amp; billing</span>
-                <ExternalLink className="size-3.5" strokeWidth={1.5} />
+                <span>Open full usage</span>
+                <ExternalLink className="size-3" strokeWidth={1.5} />
               </Link>
             </div>
           </>
         ) : (
-          <div className="py-4 text-center text-xs text-muted-foreground">
-            Unable to load usage
+          <div className="space-y-2 py-1">
+            <div className="text-muted-foreground">
+              No pacing limits on {data?.planName || "current plan"}
+            </div>
+            <Link
+              href="/settings/usage"
+              className="flex items-center justify-between rounded-md px-1 py-1 text-[11.5px] text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+            >
+              <span>Open full usage</span>
+              <ExternalLink className="size-3" strokeWidth={1.5} />
+            </Link>
           </div>
         )}
       </div>
