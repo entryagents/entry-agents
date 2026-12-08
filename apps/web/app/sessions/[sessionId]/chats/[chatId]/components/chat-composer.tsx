@@ -39,7 +39,6 @@ import {
   nextPermissionMode,
   PermissionModeSelector,
 } from "@/components/permission-mode-selector";
-import { ReasoningEffortSelector } from "@/components/reasoning-effort-selector";
 import { SelectedSkillsPreview } from "@/components/selected-skills-preview";
 import { SlashCommandDropdown } from "@/components/slash-command-dropdown";
 import { TextAttachmentsPreview } from "@/components/text-attachments-preview";
@@ -62,11 +61,7 @@ import {
   isValidImageType,
 } from "@/lib/image-utils";
 import type { ModelOption } from "@/lib/model-options";
-import {
-  getReasoningEffortLevels,
-  isReasoningCapableModel,
-  sanitizeReasoningEffort,
-} from "@/lib/model-reasoning";
+import { sanitizeReasoningEffort } from "@/lib/model-reasoning";
 import {
   clearChatDraft,
   type PromptRecallState,
@@ -605,13 +600,6 @@ export const ChatComposer = memo(
       inputRef.current?.focus();
     };
 
-    const selectedModelLevels = useMemo(
-      () =>
-        modelId && isReasoningCapableModel(modelId, modelOptions)
-          ? getReasoningEffortLevels(modelId, modelOptions)
-          : [],
-      [modelId, modelOptions],
-    );
     const defaultReasoningEffort = useMemo(
       () =>
         modelOptions.find((m) => m.id === modelId)?.defaultReasoningEffort ??
@@ -1051,16 +1039,10 @@ export const ChatComposer = memo(
                       freePlanModelId={freePlanModelId}
                       freeTierUnlockedModelIds={freeTierAllowedModelIds}
                       onUpgradeRequired={onUpgradeRequired}
-                    />
-                  )}
-                  {modelId && selectedModelLevels.length > 0 && (
-                    <ReasoningEffortSelector
-                      value={sanitizedReasoningEffort}
-                      defaultEffort={defaultReasoningEffort}
-                      levels={selectedModelLevels}
-                      disabled={isArchived || modelOptionsLoading}
-                      appliesToNextPrompt={isBusy}
-                      onChange={onReasoningEffortChange}
+                      reasoningEffort={sanitizedReasoningEffort}
+                      defaultReasoningEffort={defaultReasoningEffort}
+                      onReasoningEffortChange={onReasoningEffortChange}
+                      contextUsageSlot={contextUsageSlot}
                     />
                   )}
                   <PermissionModeSelector
@@ -1068,7 +1050,6 @@ export const ChatComposer = memo(
                     onChange={onPermissionModeChange}
                     disabled={isArchived || isTogglingPermissionMode}
                   />
-                  {contextUsageSlot}
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1">

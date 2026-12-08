@@ -484,10 +484,16 @@ EXAMPLES:
       (experimental_context as { sandbox?: unknown } | undefined)?.sandbox,
     );
 
-    // Execute server-side via SSRF-guarded Node fetch whenever:
-    // 1. Any secret template was resolved (so plaintext secrets never touch the sandbox), OR
-    // 2. No sandbox is currently active (so research/docs lookup stays fast and sandbox-free).
-    if (usedSecretNames.length > 0 || !hasSandbox) {
+    const runServerSideFetch = async (): Promise<
+      | {
+          success: true;
+          status: number;
+          body: string;
+          truncated: boolean;
+          savedTo?: string;
+        }
+      | { success: false; status?: number; error: string }
+    > => {
       const usedSecrets = (secretCtx.secrets ?? []).filter((s) =>
         usedSecretNamesSet.has(s.name),
       );
@@ -728,6 +734,13 @@ EXAMPLES:
         success: false,
         error: "Fetch failed: Too many redirects",
       };
+    };
+
+    // Execute server-side via SSRF-guarded Node fetch whenever:
+    // 1. Any secret template was resolved (so plaintext secrets never touch the sandbox), OR
+    // 2. No sandbox is currently active (so research/docs lookup stays fast and sandbox-free).
+    if (usedSecretNames.length > 0 || !hasSandbox) {
+      return runServerSideFetch();
     }
 
     const sandbox = await getSandbox(experimental_context, "web_fetch");
@@ -853,6 +866,19 @@ EXAMPLES:
         );
 
         if (result.exitCode !== 0 && result.exitCode !== 23) {
+          const errText = `${result.stderr || ""} ${result.stdout || ""}`;
+          const isSandboxNetworkFailure =
+            result.exitCode === 6 ||
+            result.exitCode === 7 ||
+            result.exitCode === 28 ||
+            result.exitCode === 35 ||
+            result.exitCode === 56 ||
+            /failed to connect|could not resolve|couldn't connect|timed out|operation timed out/i.test(
+              errText,
+            );
+          if (isSandboxNetworkFailure) {
+            return runServerSideFetch();
+          }
           return {
             success: false,
             error: redact(
@@ -938,6 +964,14 @@ EXAMPLES:
         };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
+        if (
+          !abortSignal?.aborted &&
+          /timed out|timeout|econnrefused|enotfound|fetch failed|sandbox/i.test(
+            message,
+          )
+        ) {
+          return runServerSideFetch();
+        }
         return {
           success: false,
           error: redact(`Fetch failed: ${message}`),

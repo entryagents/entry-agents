@@ -1,7 +1,16 @@
 "use client";
 
-import { CheckIcon, ChevronDown, Lock, Route } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import {
+  CheckIcon,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Gauge,
+  Lock,
+  Route,
+} from "lucide-react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { ModelSelectorUsageView } from "@/components/model-selector-usage-view";
 import {
   getProviderDisplayName,
   ProviderIcon,
@@ -52,7 +61,18 @@ interface ModelSelectorCompactProps {
   /** Called when a Free-tier user clicks "Upgrade" inside the locked-
    * model popup -- typically routes to /pricing. */
   onUpgradeRequired?: () => void;
+  /** Optional unified Thinking effort state (replaces separate composer effort dropdown). */
+  reasoningEffort?: string | null;
+  defaultReasoningEffort?: string | null;
+  onReasoningEffortChange?: (effort: string) => void;
+  /** Optional chat context usage widget rendered inside the Usage drill-down view. */
+  contextUsageSlot?: ReactNode;
 }
+
+type SelectorView =
+  | { kind: "models" }
+  | { kind: "effort"; model: ModelOption }
+  | { kind: "usage" };
 
 export function ModelSelectorCompact({
   value,
@@ -65,6 +85,10 @@ export function ModelSelectorCompact({
   freePlanModelId,
   freeTierUnlockedModelIds,
   onUpgradeRequired,
+  reasoningEffort,
+  defaultReasoningEffort,
+  onReasoningEffortChange,
+  contextUsageSlot,
 }: ModelSelectorCompactProps) {
   const unlockedModelIds = useMemo(
     () =>
@@ -76,12 +100,20 @@ export function ModelSelectorCompact({
     [freePlanModelId, freeTierUnlockedModelIds],
   );
   const [open, setOpen] = useState(false);
+  const [view, setView] = useState<SelectorView>({ kind: "models" });
   const [lockedModel, setLockedModel] = useState<ModelOption | null>(null);
   const [optimisticModelId, setOptimisticModelId] = useState(value);
 
   useEffect(() => {
     setOptimisticModelId(value);
   }, [value]);
+
+  const handleOpenChange = (nextOpen: boolean) => {
+    setOpen(nextOpen);
+    if (!nextOpen) {
+      setView({ kind: "models" });
+    }
+  };
 
   useEffect(() => {
     if (disabled) {
@@ -112,6 +144,7 @@ export function ModelSelectorCompact({
     setOptimisticModelId(modelId);
     onChange(modelId);
     setOpen(false);
+    setView({ kind: "models" });
   };
 
   const latestModelId = useMemo(
@@ -162,11 +195,34 @@ export function ModelSelectorCompact({
       fallbackOption?.shortLabel ??
       optimisticModelId);
 
+  const selectedEffortLabel = useMemo(() => {
+    if (
+      !onReasoningEffortChange ||
+      !selectedOption?.reasoningEffortLevels ||
+      selectedOption.reasoningEffortLevels.length === 0
+    ) {
+      return null;
+    }
+    const activeVal =
+      reasoningEffort ??
+      defaultReasoningEffort ??
+      selectedOption.defaultReasoningEffort;
+    const match = selectedOption.reasoningEffortLevels.find(
+      (l) => l.value === activeVal,
+    );
+    return match?.label ?? null;
+  }, [
+    onReasoningEffortChange,
+    selectedOption,
+    reasoningEffort,
+    defaultReasoningEffort,
+  ]);
+
   const groups = useMemo(() => groupByProvider(modelOptions), [modelOptions]);
 
   return (
     <>
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover open={open} onOpenChange={handleOpenChange}>
         <PopoverTrigger asChild>
           <button
             type="button"
@@ -195,9 +251,14 @@ export function ModelSelectorCompact({
                 />
               )
             )}
-            <span className="max-w-[148px] truncate sm:max-w-[168px]">
+            <span className="max-w-[136px] truncate sm:max-w-[168px]">
               {displayText}
             </span>
+            {selectedEffortLabel && (
+              <span className="hidden text-[11px] font-normal text-muted-foreground/75 sm:inline">
+                {selectedEffortLabel}
+              </span>
+            )}
             {isSelectedModelLocked && (
               <Lock className="size-3 shrink-0" strokeWidth={1.75} />
             )}
@@ -205,106 +266,222 @@ export function ModelSelectorCompact({
           </button>
         </PopoverTrigger>
         <PopoverContent
-          className="w-72 p-0"
+          className="w-72 overflow-hidden rounded-xl border-border/80 p-0 shadow-md"
           align="start"
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             onCloseAutoFocus?.();
           }}
         >
-          <Command>
-            <CommandList className="max-h-72">
-              <CommandEmpty>No models found.</CommandEmpty>
-              <CommandGroup heading="Routing">
-                <CommandItem
-                  value="auto smart route planner flash"
-                  onSelect={() => handleSelect(AUTO_MODEL_ID)}
-                  className="flex items-center gap-1.5"
-                >
-                  <Route
-                    className="mr-0.5 size-3.5 shrink-0 opacity-75"
-                    strokeWidth={1.5}
-                  />
-                  <span className="min-w-0 truncate">Auto</span>
-                  <span className="ml-1 shrink-0 text-[11px] text-muted-foreground">
-                    Smart route
-                  </span>
-                  <CheckIcon
-                    className={cn(
-                      "ml-auto size-4 shrink-0 text-primary transition-opacity",
-                      isAutoSelected ? "opacity-100" : "opacity-0",
-                    )}
-                  />
-                </CommandItem>
-              </CommandGroup>
-              {groups.map((group) => (
-                <CommandGroup
-                  key={group.provider}
-                  heading={getProviderDisplayName(group.provider)}
-                >
-                  {group.options.map((option) => {
-                    const isLocked =
-                      isFreeTierLocked && !unlockedModelIds.has(option.id);
-                    const isSelected = optimisticModelId === option.id;
-                    return (
-                      <CommandItem
-                        key={option.id}
-                        value={`${option.label} ${option.shortLabel} ${option.provider} ${option.id}`}
-                        onSelect={() => {
-                          if (isLocked) {
-                            setOpen(false);
-                            setLockedModel(option);
-                            return;
-                          }
-                          handleSelect(option.id);
-                        }}
-                        className={cn(
-                          "flex items-center gap-1.5",
-                          isLocked && "opacity-60",
-                        )}
-                      >
-                        <ProviderIcon
-                          provider={option.provider}
-                          className="mr-0.5 size-3.5 shrink-0 opacity-75"
+          {view.kind === "usage" ? (
+            <ModelSelectorUsageView
+              onBack={() => setView({ kind: "models" })}
+              contextUsageSlot={contextUsageSlot}
+            />
+          ) : view.kind === "effort" ? (
+            <div className="p-2">
+              <button
+                type="button"
+                onClick={() => setView({ kind: "models" })}
+                className="flex w-full items-center gap-1.5 rounded-lg px-1.5 py-1 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted/60 cursor-pointer"
+              >
+                <ChevronLeft
+                  className="size-3.5 text-muted-foreground"
+                  strokeWidth={1.75}
+                />
+                <span className="truncate">{view.model.shortLabel}</span>
+              </button>
+              <div className="mt-2 px-2 text-[11px] text-muted-foreground">
+                Thinking effort
+              </div>
+              <div className="mt-1 space-y-0.5">
+                {(view.model.reasoningEffortLevels ?? []).map((level) => {
+                  const isCurrentModel = optimisticModelId === view.model.id;
+                  const activeEffort =
+                    reasoningEffort ??
+                    defaultReasoningEffort ??
+                    view.model.defaultReasoningEffort;
+                  const isActive =
+                    isCurrentModel && activeEffort === level.value;
+                  return (
+                    <button
+                      key={level.value}
+                      type="button"
+                      onClick={() => {
+                        if (!isCurrentModel) {
+                          setOptimisticModelId(view.model.id);
+                          onChange(view.model.id);
+                        }
+                        onReasoningEffortChange?.(level.value);
+                        setOpen(false);
+                        setView({ kind: "models" });
+                      }}
+                      className={cn(
+                        "flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition-colors cursor-pointer",
+                        isActive
+                          ? "bg-muted/70 font-medium text-foreground"
+                          : "text-foreground/90 hover:bg-muted/50",
+                      )}
+                    >
+                      <span>{level.label}</span>
+                      {isActive && (
+                        <CheckIcon
+                          className="size-3.5 shrink-0 text-foreground"
+                          strokeWidth={1.75}
                         />
-                        <span className="min-w-0 truncate">
-                          {option.shortLabel}
-                        </span>
-                        {isLocked ? (
-                          <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-                            <Lock className="size-3" />
-                            Upgrade
-                          </span>
-                        ) : (
-                          <>
-                            {option.id === latestModelId && (
-                              <span className="ml-auto shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                                latest
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : (
+            <>
+              <Command>
+                <CommandList className="max-h-72">
+                  <CommandEmpty>No models found.</CommandEmpty>
+                  <CommandGroup heading="Model">
+                    <CommandItem
+                      value="auto smart route planner flash"
+                      onSelect={() => handleSelect(AUTO_MODEL_ID)}
+                      className="flex items-center gap-1.5"
+                    >
+                      <Route
+                        className="mr-0.5 size-3.5 shrink-0 opacity-75"
+                        strokeWidth={1.5}
+                      />
+                      <span className="min-w-0 truncate">Auto</span>
+                      <span className="ml-1 shrink-0 text-[11px] text-muted-foreground">
+                        Smart route
+                      </span>
+                      <CheckIcon
+                        className={cn(
+                          "ml-auto size-4 shrink-0 text-primary transition-opacity",
+                          isAutoSelected ? "opacity-100" : "opacity-0",
+                        )}
+                      />
+                    </CommandItem>
+                  </CommandGroup>
+                  {groups.map((group) => (
+                    <CommandGroup
+                      key={group.provider}
+                      heading={getProviderDisplayName(group.provider)}
+                    >
+                      {group.options.map((option) => {
+                        const isLocked =
+                          isFreeTierLocked && !unlockedModelIds.has(option.id);
+                        const isSelected = optimisticModelId === option.id;
+                        const hasEffortLevels =
+                          Boolean(onReasoningEffortChange) &&
+                          Array.isArray(option.reasoningEffortLevels) &&
+                          option.reasoningEffortLevels.length > 0;
+                        const optionEffortLabel = isSelected
+                          ? selectedEffortLabel
+                          : option.reasoningEffortLevels?.find(
+                              (l) => l.value === option.defaultReasoningEffort,
+                            )?.label;
+
+                        return (
+                          <CommandItem
+                            key={option.id}
+                            value={`${option.label} ${option.shortLabel} ${option.provider} ${option.id}`}
+                            onSelect={() => {
+                              if (isLocked) {
+                                setOpen(false);
+                                setLockedModel(option);
+                                return;
+                              }
+                              handleSelect(option.id);
+                            }}
+                            className={cn(
+                              "flex items-center gap-1.5",
+                              isLocked && "opacity-60",
+                            )}
+                          >
+                            <ProviderIcon
+                              provider={option.provider}
+                              className="mr-0.5 size-3.5 shrink-0 opacity-75"
+                            />
+                            <span className="min-w-0 truncate">
+                              {option.shortLabel}
+                            </span>
+                            {optionEffortLabel && !isLocked && (
+                              <span className="shrink-0 text-[11px] text-muted-foreground/80">
+                                {optionEffortLabel}
                               </span>
                             )}
-                            <CheckIcon
-                              className={cn(
-                                "ml-auto size-4 shrink-0 text-primary transition-opacity",
-                                isSelected ? "opacity-100" : "opacity-0",
-                              )}
-                            />
-                          </>
-                        )}
-                      </CommandItem>
-                    );
-                  })}
-                </CommandGroup>
-              ))}
-            </CommandList>
-          </Command>
-          {appliesToNextPrompt ? (
-            <div className="border-t border-border bg-muted/30 px-2.5 py-2">
-              <p className="text-[11px] leading-snug text-muted-foreground">
-                Changes apply cleanly to your next prompt without interrupting
-                the current run.
-              </p>
-            </div>
-          ) : null}
+                            {isLocked ? (
+                              <span className="ml-auto flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                                <Lock className="size-3" />
+                                Upgrade
+                              </span>
+                            ) : (
+                              <span className="ml-auto flex shrink-0 items-center gap-1">
+                                {option.id === latestModelId && (
+                                  <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                    latest
+                                  </span>
+                                )}
+                                <CheckIcon
+                                  className={cn(
+                                    "size-3.5 shrink-0 text-primary transition-opacity",
+                                    isSelected ? "opacity-100" : "opacity-0",
+                                  )}
+                                />
+                                {hasEffortLevels && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Configure thinking effort for ${option.shortLabel}`}
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      setView({
+                                        kind: "effort",
+                                        model: option,
+                                      });
+                                    }}
+                                    className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground cursor-pointer"
+                                  >
+                                    <ChevronRight
+                                      className="size-3.5"
+                                      strokeWidth={1.6}
+                                    />
+                                  </button>
+                                )}
+                              </span>
+                            )}
+                          </CommandItem>
+                        );
+                      })}
+                    </CommandGroup>
+                  ))}
+                </CommandList>
+              </Command>
+              {appliesToNextPrompt ? (
+                <div className="border-t border-border/60 bg-muted/30 px-2.5 py-1.5">
+                  <p className="text-[11px] leading-snug text-muted-foreground">
+                    Applies to your next prompt without interrupting the current
+                    run.
+                  </p>
+                </div>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => setView({ kind: "usage" })}
+                className="flex w-full items-center gap-2 border-t border-border/70 px-3 py-2 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted/50 cursor-pointer"
+              >
+                <Gauge
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                  strokeWidth={1.5}
+                />
+                <span className="flex-1">View usage</span>
+                <ChevronRight
+                  className="size-3.5 shrink-0 text-muted-foreground"
+                  strokeWidth={1.6}
+                />
+              </button>
+            </>
+          )}
         </PopoverContent>
       </Popover>
       <Dialog
