@@ -5,6 +5,8 @@ import { BrushCleaning, ChevronLeft, Loader2 } from "lucide-react";
 import { useMemo } from "react";
 import type { WebAgentUIMessage } from "@/app/types";
 import {
+  type ContextSegment,
+  type SessionUsageTotals,
   deriveContextWindowBreakdown,
   formatCostUsd,
   formatPercentDisplay,
@@ -22,9 +24,11 @@ export interface ModelSelectorContextInfo {
   bufferTokens: number;
   pct: number;
   warn: boolean;
-  cacheHitRate: number | null;
-  costUsd: number | undefined;
+  segments: ContextSegment[];
+  detailed: boolean;
+  sessionTotals: SessionUsageTotals;
   compactionCount: number;
+  messageCount: number;
   onCompact?: () => void;
   isCompacting?: boolean;
   isBusy?: boolean;
@@ -71,9 +75,11 @@ export function useModelSelectorContextInfo({
       bufferTokens: view.buffer,
       pct: view.pct,
       warn: view.warn,
-      cacheHitRate: view.sessionTotals.cacheHitRate,
-      costUsd: view.sessionTotals.costUsd,
+      segments: view.segments,
+      detailed: view.detailed,
+      sessionTotals: view.sessionTotals,
       compactionCount,
+      messageCount: messages.length,
       onCompact,
       isCompacting,
       isBusy,
@@ -136,6 +142,14 @@ export function ContextRingIcon({
   );
 }
 
+const SEGMENT_OPACITIES = [
+  "bg-foreground/85",
+  "bg-foreground/60",
+  "bg-foreground/42",
+  "bg-foreground/28",
+  "bg-foreground/18",
+];
+
 export function ModelSelectorContextView({
   info,
   onBack,
@@ -148,6 +162,10 @@ export function ModelSelectorContextView({
   const pctDisplay = formatPercentDisplay(info.pct);
   const clampedPct = Math.max(0, Math.min(100, info.pct));
   const isCritical = clampedPct >= 90;
+  const totalCacheTokens =
+    info.sessionTotals.cacheReadTokens + info.sessionTotals.cacheWriteTokens;
+  const totalOutputTokens =
+    info.sessionTotals.outputTokens + info.sessionTotals.reasoningTokens;
 
   return (
     <div className="p-2">
@@ -164,41 +182,80 @@ export function ModelSelectorContextView({
           <span>Context</span>
         </button>
         <span className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
-          {pctDisplay}%
+          {pctDisplay}% · {formatTokens(info.usedTokens)} /{" "}
+          {formatTokens(info.maxTokens)}
         </span>
       </div>
 
       <div className="mt-2 space-y-2.5 px-2 pb-1 text-xs">
         <div className="space-y-1.5">
-          <div className="flex items-baseline justify-between gap-2 tabular-nums">
+          <div className="flex items-baseline justify-between gap-2">
             <span className="truncate font-medium text-foreground">
               {info.modelName || "Context window"}
             </span>
-            <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-              <span className="text-foreground/90">
-                {formatTokens(info.usedTokens)}
-              </span>
-              {" / "}
-              {formatTokens(info.maxTokens)}
-            </span>
           </div>
 
-          <div className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/[0.08]">
-            <div
-              className={cn(
-                "h-full rounded-full transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
-                isCritical
-                  ? "bg-red-500"
-                  : info.warn
-                    ? "bg-amber-500"
-                    : "bg-foreground/75",
-              )}
-              style={{ width: `${clampedPct}%` }}
-            />
+          <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-foreground/[0.08]">
+            {info.detailed && info.segments.length > 0 ? (
+              info.segments.map((seg, idx) => {
+                const segPct =
+                  info.maxTokens > 0
+                    ? Math.max(0, (seg.tokens / info.maxTokens) * 100)
+                    : 0;
+                if (segPct <= 0) return null;
+                return (
+                  <div
+                    key={seg.name}
+                    className={cn(
+                      "h-full transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                      SEGMENT_OPACITIES[idx % SEGMENT_OPACITIES.length],
+                    )}
+                    style={{ width: `${segPct}%` }}
+                    title={`${seg.name}: ${formatTokens(seg.tokens)}`}
+                  />
+                );
+              })
+            ) : (
+              <div
+                className={cn(
+                  "h-full rounded-full transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                  isCritical
+                    ? "bg-red-500"
+                    : info.warn
+                      ? "bg-amber-500"
+                      : "bg-foreground/75",
+                )}
+                style={{ width: `${clampedPct}%` }}
+              />
+            )}
           </div>
         </div>
 
         <div className="space-y-1 text-[11.5px]">
+          {info.detailed && info.segments.length > 0
+            ? info.segments.map((seg, idx) => (
+                <div
+                  key={seg.name}
+                  className="flex items-center justify-between gap-2 text-muted-foreground"
+                >
+                  <span className="flex min-w-0 items-center gap-1.5 truncate">
+                    <span
+                      className={cn(
+                        "size-1.5 shrink-0 rounded-full",
+                        SEGMENT_OPACITIES[idx % SEGMENT_OPACITIES.length],
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{seg.name}</span>
+                  </span>
+                  <span className="shrink-0 font-mono text-foreground/90 tabular-nums">
+                    {formatTokens(seg.tokens)} (
+                    {formatShare(seg.tokens, info.maxTokens)})
+                  </span>
+                </div>
+              ))
+            : null}
+
           <div className="flex items-center justify-between gap-2 text-muted-foreground">
             <span>Free space</span>
             <span className="font-mono text-foreground/90 tabular-nums">
@@ -210,37 +267,61 @@ export function ModelSelectorContextView({
             <div className="flex items-center justify-between gap-2 text-muted-foreground">
               <span>Autocompact buffer</span>
               <span className="font-mono text-foreground/90 tabular-nums">
-                {formatTokens(info.bufferTokens)}
+                {formatTokens(info.bufferTokens)} (
+                {formatShare(info.bufferTokens, info.maxTokens)})
               </span>
             </div>
           ) : null}
-          <div className="flex items-center justify-between gap-2 text-muted-foreground">
-            <span>Cache hit</span>
-            <span className="font-mono text-foreground/90 tabular-nums">
-              {info.cacheHitRate !== null ? `${info.cacheHitRate}%` : "—"}
+        </div>
+
+        <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 border-t border-border/60 pt-2 text-[11px]">
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-muted-foreground">Total input</span>
+            <span className="font-mono text-foreground tabular-nums">
+              {formatTokens(info.sessionTotals.totalInputTokens)}
             </span>
           </div>
-          <div className="flex items-center justify-between gap-2 text-muted-foreground">
-            <span>Session cost</span>
-            <span className="font-mono text-foreground/90 tabular-nums">
-              {formatCostUsd(info.costUsd)}
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-muted-foreground">Total cache</span>
+            <span className="font-mono text-foreground tabular-nums">
+              {formatTokens(totalCacheTokens)}
             </span>
           </div>
-          {info.compactionCount > 0 ? (
-            <div className="flex items-center justify-between gap-2 text-muted-foreground">
-              <span>Compactions</span>
-              <span className="font-mono text-foreground/90 tabular-nums">
-                {info.compactionCount}
-              </span>
-            </div>
-          ) : null}
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-muted-foreground">Output</span>
+            <span className="font-mono text-foreground tabular-nums">
+              {formatTokens(totalOutputTokens)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-muted-foreground">Cache hit</span>
+            <span className="font-mono text-foreground tabular-nums">
+              {info.sessionTotals.cacheHitRate !== null
+                ? `${info.sessionTotals.cacheHitRate}%`
+                : "—"}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-muted-foreground">Compactions</span>
+            <span className="font-mono text-foreground tabular-nums">
+              {info.compactionCount}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-muted-foreground">Cost</span>
+            <span className="font-mono text-foreground tabular-nums">
+              {formatCostUsd(info.sessionTotals.costUsd)}
+            </span>
+          </div>
         </div>
 
         {info.onCompact ? (
           <div className="border-t border-border/50 pt-2">
             <button
               type="button"
-              disabled={info.isCompacting || info.isBusy}
+              disabled={
+                info.isCompacting || info.isBusy || info.messageCount < 2
+              }
               onClick={() => {
                 info.onCompact?.();
                 onClose?.();
