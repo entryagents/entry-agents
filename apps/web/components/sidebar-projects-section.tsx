@@ -22,6 +22,7 @@ import {
 import type { SessionWithUnread } from "@/hooks/use-sessions";
 import type { SidebarProjectGroup } from "@/lib/sessions/group-projects";
 
+const DEFAULT_VISIBLE_PROJECTS = 5;
 const DEFAULT_VISIBLE_PROJECT_CHATS = 7;
 
 export interface SidebarProjectsSectionProps {
@@ -56,6 +57,7 @@ export function SidebarProjectsSection({
   renderSessionRow,
 }: SidebarProjectsSectionProps) {
   const [sectionOpen, setSectionOpen] = useState(true);
+  const [showAllProjects, setShowAllProjects] = useState(false);
   // Every project starts COLLAPSED by default until the user clicks it
   const [expandedProjects, setExpandedProjects] = useState<
     Record<string, boolean>
@@ -192,7 +194,10 @@ export function SidebarProjectsSection({
             </div>
           ) : (
             <div className="space-y-1">
-              {projects.map((project) => {
+              {(showAllProjects
+                ? projects
+                : projects.slice(0, DEFAULT_VISIBLE_PROJECTS)
+              ).map((project) => {
                 const containsActive = project.sessions.some(
                   (s) => s.id === activeSessionId,
                 );
@@ -410,6 +415,17 @@ export function SidebarProjectsSection({
                   </div>
                 );
               })}
+              {projects.length > DEFAULT_VISIBLE_PROJECTS ? (
+                <button
+                  type="button"
+                  onClick={() => setShowAllProjects((prev) => !prev)}
+                  className="flex h-7 w-full items-center rounded-lg px-2 text-left text-[12px] text-muted-foreground/80 transition-colors duration-120 hover:bg-foreground/[0.04] hover:text-foreground cursor-pointer"
+                >
+                  {showAllProjects
+                    ? "Show less"
+                    : `See more (${projects.length - DEFAULT_VISIBLE_PROJECTS})`}
+                </button>
+              ) : null}
             </div>
           )}
         </div>
