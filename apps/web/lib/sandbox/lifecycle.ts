@@ -344,17 +344,38 @@ export async function evaluateSandboxLifecycle(
       }
     }
 
+    let savedSnapshotUrl: string | null = session.snapshotUrl ?? null;
+    let savedSnapshotCreatedAt: Date | null = session.snapshotCreatedAt ?? null;
+    try {
+      const { saveSandboxWorkspaceToR2 } = await import("./r2-sandbox-io");
+      const archived = await saveSandboxWorkspaceToR2({
+        sandbox,
+        userId: session.userId,
+        sessionId,
+        projectId: session.projectId,
+      });
+      if (archived?.snapshotUrl) {
+        savedSnapshotUrl = archived.snapshotUrl;
+        savedSnapshotCreatedAt = new Date();
+      }
+    } catch (r2Err) {
+      console.warn(
+        `[Lifecycle] R2 workspace backup before hibernation failed for session ${sessionId}:`,
+        r2Err,
+      );
+    }
+
     await sandbox.stop();
 
     const clearedState = clearSandboxState(sandboxState);
     await updateSession(sessionId, {
-      snapshotUrl: null,
-      snapshotCreatedAt: null,
+      snapshotUrl: savedSnapshotUrl,
+      snapshotCreatedAt: savedSnapshotCreatedAt,
       sandboxState: clearedState,
       ...buildHibernatedLifecycleUpdate(),
     });
     console.log(
-      `[Lifecycle] Hibernated sandbox for session ${sessionId} (reason=${reason}, volume=${getModalVolumeName(clearedState) ?? "none"}).`,
+      `[Lifecycle] Hibernated sandbox for session ${sessionId} (reason=${reason}, snapshot=${savedSnapshotUrl ?? "none"}, volume=${getModalVolumeName(clearedState) ?? "none"}).`,
     );
     return { action: "hibernated" };
   } catch (error) {

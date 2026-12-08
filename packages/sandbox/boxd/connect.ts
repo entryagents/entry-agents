@@ -249,13 +249,35 @@ async function bootstrapWorkspace(
     .catch(() => undefined);
 }
 
+let cachedBoxdClient: Boxd | null = null;
+let cachedBoxdClientKey: string | null = null;
+
+/**
+ * Reuses a single `Boxd` client (and its cached 1-hour JWT + HTTP/2 gRPC
+ * channel) across all sandbox operations in this worker instead of creating a
+ * new `new Boxd()` per call and hitting Boxd's 30 token-exchanges / 60s limit.
+ */
+function getSharedBoxdClient(): Boxd {
+  const key = [
+    process.env.BOXD_API_KEY ?? "",
+    process.env.BOXD_TOKEN ?? "",
+    process.env.BOXD_BASE_URL ?? "",
+    process.env.BOXD_API_URL ?? "",
+  ].join("\0");
+  if (!cachedBoxdClient || cachedBoxdClientKey !== key) {
+    cachedBoxdClient = new Boxd();
+    cachedBoxdClientKey = key;
+  }
+  return cachedBoxdClient;
+}
+
 export async function connectBoxd(
   state: BoxdState,
   options?: ConnectOptions,
 ): Promise<Sandbox> {
   if (!isBoxdConfigured())
     throw new Error("boxd is not configured: set BOXD_API_KEY or BOXD_TOKEN");
-  const client = new Boxd();
+  const client = getSharedBoxdClient();
   // Older sessions may have a durable machineId but no machineName because
   // they were created before deterministic naming was persisted. Resolve the
   // machine by id first and recover its provider name instead of forcing the
@@ -406,7 +428,7 @@ export async function listAllBoxdMachines(): Promise<
     diskGb?: number;
   }>
 > {
-  const client = new Boxd();
+  const client = getSharedBoxdClient();
   const machines = await client.machines.list();
   return machines.map((m) => {
     const raw = m as unknown as {
@@ -425,7 +447,7 @@ export async function listAllBoxdMachines(): Promise<
 }
 
 export async function deleteBoxdMachine(machineId: string): Promise<void> {
-  const client = new Boxd();
+  const client = getSharedBoxdClient();
   await client.machines.delete(machineId);
 }
 
@@ -438,7 +460,7 @@ export async function listAllBoxdSnapshots(): Promise<
     createdAt?: string;
   }>
 > {
-  const client = new Boxd();
+  const client = getSharedBoxdClient();
   const snapshots = await client.snapshots.list();
   return snapshots.map((s) => {
     const raw = s as unknown as {
@@ -457,7 +479,7 @@ export async function listAllBoxdSnapshots(): Promise<
 }
 
 export async function deleteBoxdSnapshot(nameOrId: string): Promise<void> {
-  const client = new Boxd();
+  const client = getSharedBoxdClient();
   await client.snapshots.delete(nameOrId);
 }
 
@@ -465,7 +487,7 @@ export async function deleteAllBoxdMachines(): Promise<{
   deletedCount: number;
   remainingCount: number;
 }> {
-  const client = new Boxd();
+  const client = getSharedBoxdClient();
   const machines = await client.machines.list();
   let deletedCount = 0;
   for (const m of machines) {

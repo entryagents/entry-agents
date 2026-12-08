@@ -3123,11 +3123,7 @@ export async function runAgentWorkflow(options: Options) {
       }
       let result: Awaited<ReturnType<typeof runAgentStep>>;
 
-      const rawContextWindow = resolvedContextWindow ?? 200_000;
-      const effectiveContextWindow =
-        userCompactionThreshold === undefined && rawContextWindow >= 800_000
-          ? Math.min(rawContextWindow, 180_000)
-          : rawContextWindow;
+      const effectiveContextWindow = resolvedContextWindow ?? 200_000;
       const effectiveCompactionThreshold =
         userCompactionThreshold ?? modelMeta?.compactionThreshold;
       const compactionTriggerTokens = Math.floor(
