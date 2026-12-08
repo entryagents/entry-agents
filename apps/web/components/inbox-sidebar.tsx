@@ -894,46 +894,22 @@ export function InboxSidebar({
           </div>
         </div>
 
-        {/* Active / Archive */}
-        <div className="mt-2 mb-2 px-1.5">
-          <div className="grid grid-cols-2 gap-0.5 rounded-lg bg-foreground/[0.04] p-0.5">
-            <button
-              type="button"
-              onClick={() => setShowArchived(false)}
-              className={`flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-[12px] font-medium transition-[background-color,color] duration-120 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer ${
-                !showArchived
-                  ? "bg-background text-foreground shadow-2xs"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <span>Active</span>
-              {activeSessions.length > 0 ? (
-                <span className="font-mono text-[11px] tabular-nums text-muted-foreground/75">
-                  {activeSessions.length}
-                </span>
-              ) : null}
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowArchived(true)}
-              className={`flex h-7 items-center justify-center gap-1.5 rounded-md px-2 text-[12px] font-medium transition-[background-color,color] duration-120 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer ${
-                showArchived
-                  ? "bg-background text-foreground shadow-2xs"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <span>Archive</span>
-              {archivedCount > 0 ? (
-                <span className="font-mono text-[11px] tabular-nums text-muted-foreground/75">
-                  {archivedCount}
-                </span>
-              ) : null}
-            </button>
-          </div>
-        </div>
-
         {/* Unified Smooth Repository & Session Branch Tree */}
-        <div className="min-h-0 flex-1 overflow-y-auto px-1.5 sable-side-list">
+        <div className="mt-1 min-h-0 flex-1 overflow-y-auto px-1.5 sable-side-list">
+          {showArchived ? (
+            <div className="mb-1.5 flex h-7 items-center justify-between px-1.5">
+              <button
+                type="button"
+                onClick={() => setShowArchived(false)}
+                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.04] hover:text-foreground cursor-pointer"
+              >
+                <span>← Chats</span>
+              </button>
+              <span className="font-mono text-[11px] tabular-nums text-muted-foreground/80">
+                Archived{archivedCount > 0 ? ` (${archivedCount})` : ""}
+              </span>
+            </div>
+          ) : null}
           {showLoadingSkeleton ? (
             <div className="space-y-1 p-1">
               {Array.from({ length: 5 }).map((_, index) => (
@@ -988,6 +964,20 @@ export function InboxSidebar({
                     <span className="text-[11.5px] font-medium text-muted-foreground">
                       Chats
                     </span>
+                    {archivedCount > 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowArchived(true)}
+                        title={`View archived chats (${archivedCount})`}
+                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground/80 transition-colors hover:bg-foreground/[0.04] hover:text-foreground cursor-pointer tabular-nums"
+                      >
+                        <Archive
+                          className="size-3 shrink-0"
+                          strokeWidth={1.5}
+                        />
+                        <span>{archivedCount}</span>
+                      </button>
+                    ) : null}
                   </div>
                   <div className="space-y-0.5">
                     {(showAllChats
