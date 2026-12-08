@@ -18,7 +18,6 @@ import {
   ArrowUp,
   Check,
   Inbox,
-  Loader2,
   Mic,
   Paperclip,
   Square,
@@ -35,10 +34,12 @@ import { FileSuggestionsDropdown } from "@/components/file-suggestions-dropdown"
 import { ImageAttachmentsPreview } from "@/components/image-attachments-preview";
 import { useInlineQuestion } from "@/components/inline-question-input";
 import { ModelSelectorCompact } from "@/components/model-selector-compact";
+import type { ModelSelectorContextInfo } from "@/components/model-selector-context-view";
 import {
   nextPermissionMode,
   PermissionModeSelector,
 } from "@/components/permission-mode-selector";
+import { ComposerVoiceBar } from "./composer-voice-bar";
 import { SelectedSkillsPreview } from "@/components/selected-skills-preview";
 import { SlashCommandDropdown } from "@/components/slash-command-dropdown";
 import { TextAttachmentsPreview } from "@/components/text-attachments-preview";
@@ -140,6 +141,7 @@ interface ChatComposerProps {
   onSendInboxMessage: (text: string) => Promise<boolean | undefined>;
   onStopStream: () => void;
   contextUsageSlot?: ReactNode;
+  contextInfo?: ModelSelectorContextInfo | null;
   topPanelsSlot?: ReactNode;
   overlaySlot?: ReactNode;
 }
@@ -183,6 +185,7 @@ export const ChatComposer = memo(
       onSendInboxMessage,
       onStopStream,
       contextUsageSlot,
+      contextInfo,
       topPanelsSlot,
       overlaySlot,
     },
@@ -283,8 +286,12 @@ export const ChatComposer = memo(
 
     const {
       state: recordingState,
+      elapsedSeconds: recordingElapsedSeconds,
+      audioLevels: recordingAudioLevels,
       error: recordingError,
       clearError: clearRecordingError,
+      cancelRecording,
+      stopRecording,
       toggleRecording,
     } = useAudioRecording({ onTranscript: handleLiveTranscript });
 
@@ -592,6 +599,22 @@ export const ChatComposer = memo(
         voiceBaseInputRef.current = input;
       }
       const transcribedText = await toggleRecording();
+      if (transcribedText) {
+        setInput((prev) =>
+          prev ? `${prev} ${transcribedText}` : transcribedText,
+        );
+      }
+      inputRef.current?.focus();
+    };
+
+    const handleVoiceCancel = () => {
+      cancelRecording();
+      setInput(voiceBaseInputRef.current);
+      inputRef.current?.focus();
+    };
+
+    const handleVoiceConfirm = async () => {
+      const transcribedText = await stopRecording();
       if (transcribedText) {
         setInput((prev) =>
           prev ? `${prev} ${transcribedText}` : transcribedText,
@@ -999,201 +1022,202 @@ export const ChatComposer = memo(
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-2 px-3 pb-2">
-                <div className="flex min-w-0 items-center gap-1.5 sm:gap-2 overflow-hidden">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    onClick={openFilePicker}
-                    disabled={isArchived}
-                    className="h-8 w-8 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
-                  >
-                    <Paperclip className="h-4 w-4" />
-                  </Button>
-                  {modelId && (
-                    <ModelSelectorCompact
-                      value={modelId}
-                      modelOptions={modelOptions}
-                      disabled={isArchived || modelOptionsLoading}
-                      appliesToNextPrompt={isBusy}
-                      onCloseAutoFocus={() => {
-                        window.requestAnimationFrame(() => {
-                          const textarea = inputRef.current;
-                          if (!textarea) {
-                            return;
-                          }
-                          textarea.focus();
-                          const nextCursorPosition = Math.min(
-                            cursorPosition,
-                            textarea.value.length,
-                          );
-                          textarea.setSelectionRange(
-                            nextCursorPosition,
-                            nextCursorPosition,
-                          );
-                        });
-                      }}
-                      onChange={onModelChange}
-                      isFreeTierLocked={isFreeTierLocked}
-                      freePlanModelId={freePlanModelId}
-                      freeTierUnlockedModelIds={freeTierAllowedModelIds}
-                      onUpgradeRequired={onUpgradeRequired}
-                      reasoningEffort={sanitizedReasoningEffort}
-                      defaultReasoningEffort={defaultReasoningEffort}
-                      onReasoningEffortChange={onReasoningEffortChange}
-                      contextUsageSlot={contextUsageSlot}
-                    />
-                  )}
-                  <PermissionModeSelector
-                    value={permissionMode}
-                    onChange={onPermissionModeChange}
-                    disabled={isArchived || isTogglingPermissionMode}
-                  />
-                </div>
-
-                <div className="flex shrink-0 items-center gap-1">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    onClick={handleMicClick}
-                    disabled={isArchived || recordingState === "processing"}
-                    className={`relative h-8 w-8 rounded-full ${
-                      recordingState === "recording"
-                        ? "text-red-500"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {recordingState === "recording" && (
-                      <span className="absolute inset-0 animate-pulse rounded-full bg-red-500/30" />
-                    )}
-                    {recordingState === "processing" ? (
-                      <Loader2 className="h-5 w-5 animate-spin" />
-                    ) : (
-                      <Mic className="h-5 w-5" />
-                    )}
-                  </Button>
-
-                  {showInlineQuestion ? (
+              {recordingState !== "idle" ? (
+                <ComposerVoiceBar
+                  state={recordingState}
+                  elapsedSeconds={recordingElapsedSeconds}
+                  audioLevels={recordingAudioLevels}
+                  onCancel={handleVoiceCancel}
+                  onConfirm={() => void handleVoiceConfirm()}
+                />
+              ) : (
+                <div className="flex items-center justify-between gap-2 px-3 pb-2">
+                  <div className="flex min-w-0 items-center gap-1.5 sm:gap-2 overflow-hidden">
                     <Button
                       type="button"
-                      size="sm"
-                      onClick={(e) => {
-                        e.preventDefault();
-                        inlineQuestion.handleNext();
-                      }}
-                      disabled={!inlineQuestion.hasCurrentAnswer}
-                      className="h-8 rounded-full bg-primary px-3 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-30"
-                    >
-                      <Check className="h-3 w-3" />
-                      <span className="sm:hidden">
-                        {inlineQuestion.compactButtonLabel}
-                      </span>
-                      <span className="hidden sm:inline">
-                        {inlineQuestion.buttonLabel}
-                      </span>
-                    </Button>
-                  ) : isBusy && !hasComposerContent ? (
-                    <Button
-                      type="button"
+                      variant="ghost"
                       size="icon"
-                      onClick={onStopStream}
-                      className="h-8 w-8 rounded-full bg-destructive text-destructive-foreground hover:bg-destructive/90"
-                      style={{ touchAction: "manipulation" }}
+                      onClick={openFilePicker}
+                      disabled={isArchived}
+                      className="h-8 w-8 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
                     >
-                      <Square className="h-3 w-3 fill-current" />
+                      <Paperclip className="h-4 w-4" />
                     </Button>
-                  ) : (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <span className="relative inline-flex">
-                          <Button
-                            type="submit"
-                            size="icon"
-                            onTouchEnd={() => {
-                              inputRef.current?.blur();
-                            }}
-                            disabled={
-                              isArchived ||
-                              Boolean(composerGate) ||
-                              (isShellMode
-                                ? !canRunShell
-                                : !isBusy && !hasComposerContent)
+                    {modelId && (
+                      <ModelSelectorCompact
+                        value={modelId}
+                        modelOptions={modelOptions}
+                        disabled={isArchived || modelOptionsLoading}
+                        appliesToNextPrompt={isBusy}
+                        onCloseAutoFocus={() => {
+                          window.requestAnimationFrame(() => {
+                            const textarea = inputRef.current;
+                            if (!textarea) {
+                              return;
                             }
-                            className={`h-8 w-8 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-30 ${
-                              composerGate
-                                ? "pointer-events-none select-none blur-[1.5px]"
-                                : ""
-                            }`}
-                          >
-                            {isShellMode ? (
-                              <Terminal className="h-4 w-4" />
-                            ) : (
-                              <ArrowUp className="h-4 w-4" />
+                            textarea.focus();
+                            const nextCursorPosition = Math.min(
+                              cursorPosition,
+                              textarea.value.length,
+                            );
+                            textarea.setSelectionRange(
+                              nextCursorPosition,
+                              nextCursorPosition,
+                            );
+                          });
+                        }}
+                        onChange={onModelChange}
+                        isFreeTierLocked={isFreeTierLocked}
+                        freePlanModelId={freePlanModelId}
+                        freeTierUnlockedModelIds={freeTierAllowedModelIds}
+                        onUpgradeRequired={onUpgradeRequired}
+                        reasoningEffort={sanitizedReasoningEffort}
+                        defaultReasoningEffort={defaultReasoningEffort}
+                        onReasoningEffortChange={onReasoningEffortChange}
+                        contextUsageSlot={contextUsageSlot}
+                        contextInfo={contextInfo}
+                      />
+                    )}
+                    <PermissionModeSelector
+                      value={permissionMode}
+                      onChange={onPermissionModeChange}
+                      disabled={isArchived || isTogglingPermissionMode}
+                    />
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      onClick={handleMicClick}
+                      disabled={isArchived}
+                      aria-label="Start voice input"
+                      className="h-8 w-8 rounded-full text-muted-foreground transition-colors hover:text-foreground"
+                    >
+                      <Mic className="size-4" strokeWidth={1.6} />
+                    </Button>
+
+                    {showInlineQuestion ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          inlineQuestion.handleNext();
+                        }}
+                        disabled={!inlineQuestion.hasCurrentAnswer}
+                        className="h-8 rounded-full bg-primary px-3 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-30"
+                      >
+                        <Check className="h-3 w-3" />
+                        <span className="sm:hidden">
+                          {inlineQuestion.compactButtonLabel}
+                        </span>
+                        <span className="hidden sm:inline">
+                          {inlineQuestion.buttonLabel}
+                        </span>
+                      </Button>
+                    ) : isBusy && !hasComposerContent ? (
+                      <Button
+                        type="button"
+                        size="icon"
+                        onClick={onStopStream}
+                        className="h-8 w-8 rounded-full bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                        style={{ touchAction: "manipulation" }}
+                      >
+                        <Square className="h-3 w-3 fill-current" />
+                      </Button>
+                    ) : (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span className="relative inline-flex">
+                            <Button
+                              type="submit"
+                              size="icon"
+                              onTouchEnd={() => {
+                                inputRef.current?.blur();
+                              }}
+                              disabled={
+                                isArchived ||
+                                Boolean(composerGate) ||
+                                (isShellMode
+                                  ? !canRunShell
+                                  : !isBusy && !hasComposerContent)
+                              }
+                              className={`h-8 w-8 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-30 ${
+                                composerGate
+                                  ? "pointer-events-none select-none blur-[1.5px]"
+                                  : ""
+                              }`}
+                            >
+                              {isShellMode ? (
+                                <Terminal className="h-4 w-4" />
+                              ) : (
+                                <ArrowUp className="h-4 w-4" />
+                              )}
+                            </Button>
+                            {isBusy && !isShellMode && (
+                              <span
+                                className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white ring-2 ring-background"
+                                aria-hidden="true"
+                              >
+                                {queuedCount + 1}
+                              </span>
                             )}
-                          </Button>
-                          {isBusy && !isShellMode && (
-                            <span
-                              className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white ring-2 ring-background"
-                              aria-hidden="true"
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent side="top">
+                          {isShellMode
+                            ? "Run in terminal"
+                            : isBusy
+                              ? `Queue message (position ${queuedCount + 1})`
+                              : "Send message"}
+                        </TooltipContent>
+                      </Tooltip>
+                    )}
+                    {isBusy && !isShellMode && input.trim().length > 0 && (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span className="relative inline-flex">
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="secondary"
+                              disabled={
+                                isArchived ||
+                                Boolean(composerGate) ||
+                                isSendingInbox
+                              }
+                              onClick={async () => {
+                                const text = input.trim();
+                                if (!text) return;
+                                setInput("");
+                                await onSendInboxMessage(text);
+                                inputRef.current?.blur();
+                              }}
+                              className="h-8 w-8 rounded-full border border-primary/30 bg-primary/10 text-primary hover:bg-primary/20"
+                              aria-label="Send to agent inbox"
                             >
-                              {queuedCount + 1}
-                            </span>
-                          )}
-                        </span>
-                      </TooltipTrigger>
-                      <TooltipContent side="top">
-                        {isShellMode
-                          ? "Run in terminal"
-                          : isBusy
-                            ? `Queue message (position ${queuedCount + 1})`
-                            : "Send message"}
-                      </TooltipContent>
-                    </Tooltip>
-                  )}
-                  {isBusy && !isShellMode && input.trim().length > 0 && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <span className="relative inline-flex">
-                          <Button
-                            type="button"
-                            size="icon"
-                            variant="secondary"
-                            disabled={
-                              isArchived ||
-                              Boolean(composerGate) ||
-                              isSendingInbox
-                            }
-                            onClick={async () => {
-                              const text = input.trim();
-                              if (!text) return;
-                              setInput("");
-                              await onSendInboxMessage(text);
-                              inputRef.current?.blur();
-                            }}
-                            className="h-8 w-8 rounded-full border border-primary/30 bg-primary/10 text-primary hover:bg-primary/20"
-                            aria-label="Send to agent inbox"
-                          >
-                            <Inbox className="h-4 w-4" />
-                          </Button>
-                          {inboxUnreadCount > 0 && (
-                            <span
-                              className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-none text-primary-foreground ring-2 ring-background"
-                              aria-hidden="true"
-                            >
-                              {inboxUnreadCount}
-                            </span>
-                          )}
-                        </span>
-                      </TooltipTrigger>
-                      <TooltipContent side="top">
-                        Send to agent inbox (agent reads on next step)
-                      </TooltipContent>
-                    </Tooltip>
-                  )}
+                              <Inbox className="h-4 w-4" />
+                            </Button>
+                            {inboxUnreadCount > 0 && (
+                              <span
+                                className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-none text-primary-foreground ring-2 ring-background"
+                                aria-hidden="true"
+                              >
+                                {inboxUnreadCount}
+                              </span>
+                            )}
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent side="top">
+                          Send to agent inbox (agent reads on next step)
+                        </TooltipContent>
+                      </Tooltip>
+                    )}
+                  </div>
                 </div>
-              </div>
+              )}
             </form>
           </div>
 

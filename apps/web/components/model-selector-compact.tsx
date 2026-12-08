@@ -1,5 +1,6 @@
 "use client";
 
+import { formatTokens } from "@entry-agents/shared";
 import {
   CheckIcon,
   ChevronDown,
@@ -10,6 +11,12 @@ import {
   Route,
 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { formatPercentDisplay } from "@/app/sessions/[sessionId]/chats/[chatId]/workspace/context-usage-model";
+import {
+  ContextRingIcon,
+  ModelSelectorContextView,
+  type ModelSelectorContextInfo,
+} from "@/components/model-selector-context-view";
 import { ModelSelectorUsageView } from "@/components/model-selector-usage-view";
 import {
   getProviderDisplayName,
@@ -59,12 +66,14 @@ interface ModelSelectorCompactProps {
   defaultReasoningEffort?: string | null;
   onReasoningEffortChange?: (effort: string) => void;
   contextUsageSlot?: ReactNode;
+  contextInfo?: ModelSelectorContextInfo | null;
 }
 
 type SelectorView =
   | { kind: "models" }
   | { kind: "effort"; model: ModelOption }
-  | { kind: "usage" };
+  | { kind: "usage" }
+  | { kind: "context" };
 
 export function ModelSelectorCompact({
   value,
@@ -81,6 +90,7 @@ export function ModelSelectorCompact({
   defaultReasoningEffort,
   onReasoningEffortChange,
   contextUsageSlot,
+  contextInfo,
 }: ModelSelectorCompactProps) {
   const isMobile = useIsMobile();
   const unlockedModelIds = useMemo(
@@ -253,7 +263,13 @@ export function ModelSelectorCompact({
   );
 
   const panelBody =
-    view.kind === "usage" ? (
+    view.kind === "context" && contextInfo ? (
+      <ModelSelectorContextView
+        info={contextInfo}
+        onBack={() => setView({ kind: "models" })}
+        onClose={() => handleOpenChange(false)}
+      />
+    ) : view.kind === "usage" ? (
       <ModelSelectorUsageView
         onBack={() => setView({ kind: "models" })}
         contextUsageSlot={contextUsageSlot}
@@ -435,10 +451,33 @@ export function ModelSelectorCompact({
             </p>
           </div>
         ) : null}
+        {contextInfo && contextInfo.maxTokens > 0 ? (
+          <button
+            type="button"
+            onClick={() => setView({ kind: "context" })}
+            className="flex w-full items-center gap-2 border-t border-border/70 px-3.5 py-2.5 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/50 cursor-pointer sm:px-3 sm:py-2 sm:text-xs"
+          >
+            <ContextRingIcon
+              pct={contextInfo.pct}
+              warn={contextInfo.warn}
+              className="size-4 sm:size-3.5"
+            />
+            <span className="flex-1">Context</span>
+            <span className="font-mono text-xs font-normal text-muted-foreground tabular-nums sm:text-[11px]">
+              {formatTokens(contextInfo.usedTokens)} /{" "}
+              {formatTokens(contextInfo.maxTokens)} ·{" "}
+              {formatPercentDisplay(contextInfo.pct)}%
+            </span>
+            <ChevronRight
+              className="size-4 shrink-0 text-muted-foreground sm:size-3.5"
+              strokeWidth={1.6}
+            />
+          </button>
+        ) : null}
         <button
           type="button"
           onClick={() => setView({ kind: "usage" })}
-          className="flex w-full items-center gap-2 border-t border-border/70 px-3.5 py-3 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/50 cursor-pointer sm:px-3 sm:py-2 sm:text-xs"
+          className="flex w-full items-center gap-2 border-t border-border/70 px-3.5 py-2.5 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/50 cursor-pointer sm:px-3 sm:py-2 sm:text-xs"
         >
           <Gauge
             className="size-4 shrink-0 text-muted-foreground sm:size-3.5"

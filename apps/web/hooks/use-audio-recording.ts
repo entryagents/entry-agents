@@ -2,7 +2,12 @@
 
 import { useState, useCallback, useRef, useEffect } from "react";
 
-type RecordingState = "idle" | "recording" | "processing";
+export type RecordingState = "idle" | "recording" | "processing";
+export type TranscriptionEngine =
+  | "deepgram-ws"
+  | "deepgram-live"
+  | "browser"
+  | null;
 
 interface TranscribeResponse {
   text?: string;
@@ -14,6 +19,7 @@ interface TokenGrantResponse {
   token?: string;
   scheme?: "bearer" | "token";
   fallback?: boolean;
+  deepgramAvailable?: boolean;
   error?: string;
 }
 
@@ -77,22 +83,12 @@ export interface UseAudioRecordingOptions {
 const DEEPGRAM_WS_URL =
   "wss://api.deepgram.com/v1/listen?model=nova-3&interim_results=true&smart_format=true&punctuate=true&language=en&endpointing=300";
 
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.addEventListener("loadend", () => {
-      const result = reader.result as string;
-      const base64 = result.split(",")[1];
-      if (base64) {
-        resolve(base64);
-      } else {
-        reject(new Error("Failed to convert blob to base64"));
-      }
-    });
-    reader.addEventListener("error", () => reject(reader.error));
-    reader.readAsDataURL(blob);
-  });
-}
+const LIVE_DEEPGRAM_POLL_INTERVAL_MS = 1_200;
+const WAVEFORM_BAR_COUNT = 24;
+const EMPTY_LEVELS: number[] = Array.from(
+  { length: WAVEFORM_BAR_COUNT },
+  () => 0,
+);
 
 function getSupportedMimeType(): string {
   const mimeTypes = [
@@ -110,14 +106,42 @@ function getSupportedMimeType(): string {
   return "";
 }
 
+async function transcribeBlobWithDeepgram(
+  blob: Blob,
+  mimeType: string,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; text?: string; error?: string; status: number }> {
+  const formData = new FormData();
+  formData.append("audio", blob, "recording.webm");
+  formData.append("mimeType", mimeType);
+
+  const response = await fetch("/api/transcribe", {
+    method: "POST",
+    body: formData,
+    signal,
+  });
+
+  const data = (await response.json().catch(() => ({}))) as TranscribeResponse;
+  return {
+    ok: response.ok,
+    text: data.text,
+    error: data.error,
+    status: response.status,
+  };
+}
+
 export function useAudioRecording(options?: UseAudioRecordingOptions) {
   const [state, setState] = useState<RecordingState>("idle");
   const [error, setError] = useState<string | null>(null);
+  const [engine, setEngine] = useState<TranscriptionEngine>(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [audioLevels, setAudioLevels] = useState<number[]>(EMPTY_LEVELS);
 
   const onTranscriptRef = useRef(options?.onTranscript);
   onTranscriptRef.current = options?.onTranscript;
 
   const isRecordingRef = useRef(false);
+  const cancelledRef = useRef(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
@@ -131,9 +155,117 @@ export function useAudioRecording(options?: UseAudioRecordingOptions) {
   const interimTranscriptRef = useRef<string>("");
   const keepAliveTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Live browser SpeechRecognition state (used when Deepgram token grant is unavailable)
+  // Live Deepgram progressive REST streaming state (when /v1/auth/grant is 403)
+  const liveDeepgramTimerRef = useRef<ReturnType<typeof setInterval> | null>(
+    null,
+  );
+  const liveDeepgramInFlightRef = useRef(false);
+  const liveDeepgramLastChunkCountRef = useRef(0);
+  const liveDeepgramAbortRef = useRef<AbortController | null>(null);
+
+  // Real-time audio level analyser + elapsed timer
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRafRef = useRef<number | null>(null);
+  const elapsedTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const startedAtRef = useRef<number>(0);
+
+  // Native browser SpeechRecognition fallback (only when Deepgram is unconfigured)
   const speechRecRef = useRef<BrowserSpeechRecognition | null>(null);
   const usingSpeechRecRef = useRef(false);
+
+  const stopAudioMeter = useCallback(() => {
+    if (analyserRafRef.current !== null) {
+      cancelAnimationFrame(analyserRafRef.current);
+      analyserRafRef.current = null;
+    }
+    if (elapsedTimerRef.current !== null) {
+      clearInterval(elapsedTimerRef.current);
+      elapsedTimerRef.current = null;
+    }
+    const ctx = audioCtxRef.current;
+    audioCtxRef.current = null;
+    if (ctx) {
+      ctx.close().catch(() => {});
+    }
+    setAudioLevels(EMPTY_LEVELS);
+  }, []);
+
+  const startAudioMeter = useCallback(
+    (stream: MediaStream | null) => {
+      stopAudioMeter();
+      startedAtRef.current = Date.now();
+      setElapsedSeconds(0);
+      elapsedTimerRef.current = setInterval(() => {
+        if (!isRecordingRef.current) return;
+        setElapsedSeconds(
+          Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000)),
+        );
+      }, 250);
+
+      if (!stream || typeof window === "undefined") return;
+      const AudioCtxCtor =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (!AudioCtxCtor) return;
+
+      try {
+        const ctx = new AudioCtxCtor();
+        audioCtxRef.current = ctx;
+        const source = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 128;
+        analyser.smoothingTimeConstant = 0.72;
+        source.connect(analyser);
+
+        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+        let lastFrameAt = 0;
+
+        const tick = (now: number) => {
+          if (!isRecordingRef.current) return;
+          if (now - lastFrameAt >= 50) {
+            lastFrameAt = now;
+            analyser.getByteFrequencyData(dataArray);
+            // Sample the vocal frequency range (bins 1..32) into 24 symmetric bars
+            const nextLevels: number[] = [];
+            const usableBins = Math.min(32, dataArray.length);
+            for (let i = 0; i < WAVEFORM_BAR_COUNT; i += 1) {
+              const distFromCenter =
+                Math.abs(i - (WAVEFORM_BAR_COUNT - 1) / 2) /
+                ((WAVEFORM_BAR_COUNT - 1) / 2);
+              const binIdx = Math.min(
+                usableBins - 1,
+                Math.max(1, Math.floor(distFromCenter * (usableBins - 2)) + 1),
+              );
+              const raw = (dataArray[binIdx] ?? 0) / 255;
+              // Slight boost for quiet speech so bars visibly breathe
+              const normalized = Math.min(1, raw ** 0.78);
+              nextLevels.push(normalized);
+            }
+            setAudioLevels(nextLevels);
+          }
+          analyserRafRef.current = requestAnimationFrame(tick);
+        };
+        analyserRafRef.current = requestAnimationFrame(tick);
+      } catch {
+        // Ignore AudioContext restriction errors
+      }
+    },
+    [stopAudioMeter],
+  );
+
+  const stopLiveDeepgramPoller = useCallback(() => {
+    if (liveDeepgramTimerRef.current !== null) {
+      clearInterval(liveDeepgramTimerRef.current);
+      liveDeepgramTimerRef.current = null;
+    }
+    if (liveDeepgramAbortRef.current) {
+      liveDeepgramAbortRef.current.abort();
+      liveDeepgramAbortRef.current = null;
+    }
+    liveDeepgramInFlightRef.current = false;
+    liveDeepgramLastChunkCountRef.current = 0;
+  }, []);
 
   const cleanupLiveSocket = useCallback(() => {
     if (keepAliveTimerRef.current) {
@@ -173,12 +305,19 @@ export function useAudioRecording(options?: UseAudioRecordingOptions) {
   useEffect(() => {
     return () => {
       isRecordingRef.current = false;
+      stopAudioMeter();
+      stopLiveDeepgramPoller();
       cleanupLiveSocket();
       cleanupSpeechRecognition();
       streamRef.current?.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
     };
-  }, [cleanupLiveSocket, cleanupSpeechRecognition]);
+  }, [
+    cleanupLiveSocket,
+    cleanupSpeechRecognition,
+    stopAudioMeter,
+    stopLiveDeepgramPoller,
+  ]);
 
   const emitTranscript = useCallback(() => {
     const combined = [finalTranscriptRef.current, interimTranscriptRef.current]
@@ -189,6 +328,7 @@ export function useAudioRecording(options?: UseAudioRecordingOptions) {
 
   const startRecording = useCallback(async () => {
     setError(null);
+    cancelledRef.current = false;
     finalTranscriptRef.current = "";
     interimTranscriptRef.current = "";
     audioChunksRef.current = [];
@@ -197,7 +337,8 @@ export function useAudioRecording(options?: UseAudioRecordingOptions) {
     usingSpeechRecRef.current = false;
 
     try {
-      // Request a short-lived Deepgram JWT for real-time WebSocket streaming.
+      // Request a short-lived Deepgram JWT for direct WebSocket streaming,
+      // and check whether server-side Deepgram Nova-3 is configured.
       let tokenData: TokenGrantResponse | null = null;
       try {
         const tokenRes = await fetch("/api/transcribe/token", {
@@ -211,11 +352,16 @@ export function useAudioRecording(options?: UseAudioRecordingOptions) {
       }
 
       const canUseDeepgramWs = Boolean(tokenData?.token && !tokenData.fallback);
+      const canUseDeepgramLive = Boolean(tokenData?.deepgramAvailable);
 
-      // Path 1: Deepgram Nova-3 live WebSocket streaming
+      // Path 1: Deepgram Nova-3 direct WebSocket streaming
       if (canUseDeepgramWs && tokenData?.token) {
         const stream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
         });
         streamRef.current = stream;
 
@@ -243,7 +389,7 @@ export function useAudioRecording(options?: UseAudioRecordingOptions) {
         });
 
         ws.addEventListener("message", (event) => {
-          if (typeof event.data !== "string") return;
+          if (typeof event.data !== "string" || cancelledRef.current) return;
           try {
             const msg = JSON.parse(event.data) as DeepgramStreamMessage;
             if (msg.type !== "Results") return;
@@ -294,12 +440,98 @@ export function useAudioRecording(options?: UseAudioRecordingOptions) {
 
         mediaRecorder.start(250);
         isRecordingRef.current = true;
+        setEngine("deepgram-ws");
         setState("recording");
+        startAudioMeter(stream);
         return;
       }
 
-      // Path 2: Native browser real-time SpeechRecognition (instant word-by-word
-      // streaming into the composer without waiting for stop).
+      // Path 2: Deepgram Nova-3 progressive live streaming via `/api/transcribe`
+      // Used whenever DEEPGRAM_API_KEY is configured even if `/v1/auth/grant`
+      // lacks Member scope — delivers real-time Deepgram Nova-3 accuracy &
+      // punctuation without falling back to Chrome's native SpeechRecognition.
+      if (canUseDeepgramLive) {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+        streamRef.current = stream;
+
+        const mimeType = getSupportedMimeType();
+        mimeTypeRef.current = mimeType;
+
+        const mediaRecorder = new MediaRecorder(
+          stream,
+          mimeType ? { mimeType } : undefined,
+        );
+        mediaRecorderRef.current = mediaRecorder;
+
+        mediaRecorder.ondataavailable = (event) => {
+          if (event.data.size > 0) {
+            audioChunksRef.current.push(event.data);
+          }
+        };
+
+        mediaRecorder.start(250);
+        isRecordingRef.current = true;
+        setEngine("deepgram-live");
+        setState("recording");
+        startAudioMeter(stream);
+
+        liveDeepgramTimerRef.current = setInterval(() => {
+          if (!isRecordingRef.current || cancelledRef.current) return;
+          if (liveDeepgramInFlightRef.current) return;
+          const chunkCount = audioChunksRef.current.length;
+          if (
+            chunkCount === 0 ||
+            chunkCount === liveDeepgramLastChunkCountRef.current
+          ) {
+            return;
+          }
+
+          liveDeepgramInFlightRef.current = true;
+          liveDeepgramLastChunkCountRef.current = chunkCount;
+          const snapshotMime = mimeTypeRef.current || "audio/webm";
+          const snapshotBlob = new Blob(audioChunksRef.current, {
+            type: snapshotMime,
+          });
+          const controller = new AbortController();
+          liveDeepgramAbortRef.current = controller;
+
+          void transcribeBlobWithDeepgram(
+            snapshotBlob,
+            snapshotMime,
+            controller.signal,
+          )
+            .then((result) => {
+              if (!isRecordingRef.current || cancelledRef.current) return;
+              if (result.ok && typeof result.text === "string") {
+                const cleaned = result.text.trim();
+                if (cleaned) {
+                  finalTranscriptRef.current = cleaned;
+                  interimTranscriptRef.current = "";
+                  emitTranscript();
+                }
+              }
+            })
+            .catch(() => {
+              // Ignore aborted or transient interim poll errors; final pass will run on stop
+            })
+            .finally(() => {
+              if (liveDeepgramAbortRef.current === controller) {
+                liveDeepgramAbortRef.current = null;
+              }
+              liveDeepgramInFlightRef.current = false;
+            });
+        }, LIVE_DEEPGRAM_POLL_INTERVAL_MS);
+
+        return;
+      }
+
+      // Path 3: Native browser SpeechRecognition fallback (only if Deepgram is unconfigured)
       const SpeechRecognitionCtor = getBrowserSpeechRecognitionCtor();
       if (SpeechRecognitionCtor && onTranscriptRef.current) {
         const recognition = new SpeechRecognitionCtor();
@@ -310,6 +542,7 @@ export function useAudioRecording(options?: UseAudioRecordingOptions) {
         usingSpeechRecRef.current = true;
 
         recognition.addEventListener("result", (rawEvent) => {
+          if (cancelledRef.current) return;
           const event = rawEvent as unknown as BrowserSpeechRecognitionEvent;
           let interim = "";
           for (let i = event.resultIndex; i < event.results.length; i += 1) {
@@ -332,17 +565,17 @@ export function useAudioRecording(options?: UseAudioRecordingOptions) {
           const errCode = (rawEvent as unknown as { error?: string }).error;
           if (errCode === "not-allowed" || errCode === "service-not-allowed") {
             isRecordingRef.current = false;
+            stopAudioMeter();
             cleanupSpeechRecognition();
             setError(
               "Microphone access denied. Please allow microphone access to use voice input.",
             );
             setState("idle");
+            setEngine(null);
           }
         });
 
         recognition.addEventListener("end", () => {
-          // Chrome/Safari can end recognition after a brief silence; auto-restart
-          // while the user is still actively recording.
           if (isRecordingRef.current && speechRecRef.current === recognition) {
             try {
               recognition.start();
@@ -354,34 +587,18 @@ export function useAudioRecording(options?: UseAudioRecordingOptions) {
 
         recognition.start();
         isRecordingRef.current = true;
+        setEngine("browser");
         setState("recording");
+        startAudioMeter(null);
         return;
       }
 
-      // Path 3: Batch MediaRecorder + `/api/transcribe` fallback (e.g. Firefox)
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
-
-      const mimeType = getSupportedMimeType();
-      mimeTypeRef.current = mimeType;
-
-      const mediaRecorder = new MediaRecorder(
-        stream,
-        mimeType ? { mimeType } : undefined,
-      );
-      mediaRecorderRef.current = mediaRecorder;
-
-      mediaRecorder.ondataavailable = (event) => {
-        if (event.data.size > 0) {
-          audioChunksRef.current.push(event.data);
-        }
-      };
-
-      mediaRecorder.start();
-      isRecordingRef.current = true;
-      setState("recording");
+      setError("Voice transcription is not available in this browser.");
+      setState("idle");
     } catch (err) {
       isRecordingRef.current = false;
+      stopAudioMeter();
+      stopLiveDeepgramPoller();
       cleanupLiveSocket();
       cleanupSpeechRecognition();
       streamRef.current?.getTracks().forEach((track) => track.stop());
@@ -398,8 +615,50 @@ export function useAudioRecording(options?: UseAudioRecordingOptions) {
         setError(`Failed to start recording: ${message}`);
       }
       setState("idle");
+      setEngine(null);
     }
-  }, [cleanupLiveSocket, cleanupSpeechRecognition, emitTranscript]);
+  }, [
+    cleanupLiveSocket,
+    cleanupSpeechRecognition,
+    emitTranscript,
+    startAudioMeter,
+    stopAudioMeter,
+    stopLiveDeepgramPoller,
+  ]);
+
+  const cancelRecording = useCallback(() => {
+    cancelledRef.current = true;
+    isRecordingRef.current = false;
+    stopAudioMeter();
+    stopLiveDeepgramPoller();
+    cleanupLiveSocket();
+    cleanupSpeechRecognition();
+
+    const mediaRecorder = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    if (mediaRecorder && mediaRecorder.state !== "inactive") {
+      mediaRecorder.onstop = null;
+      try {
+        mediaRecorder.stop();
+      } catch {
+        // Ignore stop error
+      }
+    }
+
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    streamRef.current = null;
+    audioChunksRef.current = [];
+    finalTranscriptRef.current = "";
+    interimTranscriptRef.current = "";
+    setElapsedSeconds(0);
+    setEngine(null);
+    setState("idle");
+  }, [
+    cleanupLiveSocket,
+    cleanupSpeechRecognition,
+    stopAudioMeter,
+    stopLiveDeepgramPoller,
+  ]);
 
   const stopRecording = useCallback(async (): Promise<string | null> => {
     if (state !== "recording") {
@@ -407,16 +666,20 @@ export function useAudioRecording(options?: UseAudioRecordingOptions) {
     }
 
     isRecordingRef.current = false;
+    stopAudioMeter();
+    stopLiveDeepgramPoller();
 
-    // If using live browser SpeechRecognition, stop immediately (text is already live in composer)
+    // If using live browser SpeechRecognition, stop immediately
     if (usingSpeechRecRef.current) {
       cleanupSpeechRecognition();
+      setEngine(null);
       setState("idle");
       return null;
     }
 
     const mediaRecorder = mediaRecorderRef.current;
     if (!mediaRecorder) {
+      setEngine(null);
       setState("idle");
       return null;
     }
@@ -425,11 +688,20 @@ export function useAudioRecording(options?: UseAudioRecordingOptions) {
       mediaRecorder.onstop = async () => {
         streamRef.current?.getTracks().forEach((track) => track.stop());
         streamRef.current = null;
+        mediaRecorderRef.current = null;
 
-        const usedLiveStreaming = wsConnectedRef.current;
+        if (cancelledRef.current) {
+          cleanupLiveSocket();
+          setEngine(null);
+          setState("idle");
+          resolve(null);
+          return;
+        }
+
+        const usedLiveWs = wsConnectedRef.current;
         const ws = wsRef.current;
 
-        if (usedLiveStreaming) {
+        if (usedLiveWs) {
           if (ws && ws.readyState === WebSocket.OPEN) {
             try {
               ws.send(JSON.stringify({ type: "CloseStream" }));
@@ -439,12 +711,14 @@ export function useAudioRecording(options?: UseAudioRecordingOptions) {
             await new Promise((resolve) => setTimeout(resolve, 350));
           }
           cleanupLiveSocket();
+          setEngine(null);
           setState("idle");
           resolve(null);
           return;
         }
 
-        // Batch fallback via `/api/transcribe`
+        // Final Deepgram Nova-3 pass on the full recorded audio to guarantee
+        // the last words are captured with full punctuation.
         cleanupLiveSocket();
         setState("processing");
 
@@ -453,45 +727,68 @@ export function useAudioRecording(options?: UseAudioRecordingOptions) {
           type: mimeType,
         });
 
+        if (audioBlob.size === 0) {
+          setEngine(null);
+          setState("idle");
+          resolve(null);
+          return;
+        }
+
         try {
-          const base64Audio = await blobToBase64(audioBlob);
-
-          const response = await fetch("/api/transcribe", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              audio: base64Audio,
-              mimeType,
-            }),
-          });
-
-          const data = (await response.json()) as TranscribeResponse;
-
-          if (!response.ok) {
-            setError(data.error ?? "Transcription failed");
+          const result = await transcribeBlobWithDeepgram(audioBlob, mimeType);
+          if (!result.ok) {
+            // If we already streamed live Deepgram text, keep it instead of wiping
+            if (!finalTranscriptRef.current) {
+              setError(result.error ?? "Transcription failed");
+            }
+            setEngine(null);
             setState("idle");
             resolve(null);
             return;
           }
 
+          const finalText = result.text?.trim() ?? "";
+          if (finalText) {
+            finalTranscriptRef.current = finalText;
+            interimTranscriptRef.current = "";
+            emitTranscript();
+          }
+          setEngine(null);
           setState("idle");
-          resolve(data.text ?? null);
+          resolve(null);
         } catch (err) {
-          const message = err instanceof Error ? err.message : String(err);
-          setError(`Transcription failed: ${message}`);
+          if (!finalTranscriptRef.current) {
+            const message = err instanceof Error ? err.message : String(err);
+            setError(`Transcription failed: ${message}`);
+          }
+          setEngine(null);
           setState("idle");
           resolve(null);
         }
       };
 
-      mediaRecorder.stop();
+      try {
+        mediaRecorder.stop();
+      } catch {
+        setEngine(null);
+        setState("idle");
+        resolve(null);
+      }
     });
-  }, [state, cleanupLiveSocket, cleanupSpeechRecognition]);
+  }, [
+    state,
+    cleanupLiveSocket,
+    cleanupSpeechRecognition,
+    emitTranscript,
+    stopAudioMeter,
+    stopLiveDeepgramPoller,
+  ]);
 
   const toggleRecording = useCallback(async (): Promise<string | null> => {
     if (state === "recording") {
       return stopRecording();
-    } else if (state === "idle") {
+    }
+    if (state === "idle") {
       await startRecording();
       return null;
     }
@@ -504,10 +801,14 @@ export function useAudioRecording(options?: UseAudioRecordingOptions) {
 
   return {
     state,
+    engine,
+    elapsedSeconds,
+    audioLevels,
     error,
     clearError,
     startRecording,
     stopRecording,
+    cancelRecording,
     toggleRecording,
     isRecording: state === "recording",
     isProcessing: state === "processing",

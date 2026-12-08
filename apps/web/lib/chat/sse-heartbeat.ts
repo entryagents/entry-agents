@@ -1,22 +1,23 @@
+const OPEN_BYTES = new TextEncoder().encode(": open\n\n");
 const KEEPALIVE_BYTES = new TextEncoder().encode(": keepalive\n\n");
 
-export const DEFAULT_SSE_HEARTBEAT_INTERVAL_MS = 10_000;
+export const DEFAULT_SSE_HEARTBEAT_INTERVAL_MS = 5_000;
 
 /**
  * Wraps a `text/event-stream` `Response` so that an SSE comment
  * (`: keepalive\n\n`) is emitted whenever `intervalMs` elapses without an
- * upstream chunk.
+ * upstream chunk, plus an immediate `: open\n\n` frame on stream start.
  *
  * Why this is required:
  * 1. Mobile carriers, NAT gateways, and reverse proxies silently half-close
  *    idle SSE connections during long reasoning phases (30-60s) or long tool
- *    commands (e.g. `bash`). Periodic keepalive frames keep the TCP stream
+ *    commands (e.g. `bash`). Periodic 5s keepalive frames keep the TCP stream
  *    alive across every proxy hop.
  * 2. The browser transport (`AbortableChatTransport`) updates `lastChunkAt` on
- *    every received byte. With a guaranteed 10s server heartbeat, the client
+ *    every received byte. With a guaranteed 5s server heartbeat, the client
  *    can distinguish with 100% certainty between a healthy thinking/tool-call
- *    stream (bytes arrive every <=10s) and a genuinely dead/half-open socket
- *    (0 bytes for >25s).
+ *    stream (bytes arrive every <=5s) and a genuinely dead/half-open socket
+ *    (0 bytes for >15s).
  * 3. SSE comments (`: ...\n\n`) are ignored by the WHATWG EventSource /
  *    `eventsource-parser` / AI SDK `parseJsonEventStream`, so they never alter
  *    chunk indices or message payloads.
@@ -44,6 +45,14 @@ export function withSseHeartbeat(
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
+      try {
+        controller.enqueue(OPEN_BYTES);
+        lastActivityAt = Date.now();
+      } catch {
+        closed = true;
+        return;
+      }
+
       heartbeatTimer = setInterval(
         () => {
           if (closed) {
