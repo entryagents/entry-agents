@@ -140,6 +140,7 @@ export class BoxdSandbox implements Sandbox {
       command: ["stat", "-c", "%F|%s|%Y", path],
       cwd: BOXD_WORKING_DIRECTORY,
       env: this.commandEnv(),
+      timeout: 30_000,
     });
     if (!result.success) throw new Error(result.stderr || "boxd stat failed");
     const [kind, size, mtime] = result.stdout.trim().split("|");
@@ -156,6 +157,7 @@ export class BoxdSandbox implements Sandbox {
       command: ["test", "-e", path],
       cwd: BOXD_WORKING_DIRECTORY,
       env: this.commandEnv(),
+      timeout: 30_000,
     });
     if (!result.success)
       throw new Error(result.stderr || `Path does not exist: ${path}`);
@@ -171,6 +173,7 @@ export class BoxdSandbox implements Sandbox {
       command: ["mkdir", "-p", path],
       cwd: BOXD_WORKING_DIRECTORY,
       env: this.commandEnv(),
+      timeout: 30_000,
     });
   }
 
@@ -349,7 +352,6 @@ export class BoxdSandbox implements Sandbox {
     if (this.stopped) return;
     await this.hooks?.beforeStop?.(this);
     await this.client.machines.delete(this.machineId);
-    await this.client.close();
     this.stopped = true;
   }
 
