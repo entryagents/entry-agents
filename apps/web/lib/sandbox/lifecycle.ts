@@ -286,7 +286,137 @@ export async function evaluateSandboxLifecycle(
   const nowMs = Date.now();
   const dueAtMs = getLifecycleDueAtMs(session);
 
-  if (nowMs < dueAtMs) {
+  // Evaluate tiered aggressive auto-destroy (primary vs secondary VM slots)
+  // and incremental sandbox overflow metering when userId is present.
+  let tieredIdleDue = false;
+  let zeroBalanceHardStop = false;
+  let overflowReconcileContext: {
+    userId: string;
+    planId: string;
+    isAdmin: boolean;
+    priorWeightedSecondsInCycle: number;
+    elapsedSeconds: number;
+    vcpus?: number | null;
+  } | null = null;
+
+  if (session.userId) {
+    try {
+      const [
+        { getUserBillingState },
+        { isUserAdmin },
+        { getSandboxPolicyConfig },
+        { evaluateTieredIdleDestroy },
+        { getUserSandboxUsageSummary },
+        { getSandboxRuntimeHandle },
+        sessionsModule,
+      ] = await Promise.all([
+        import("@/lib/billing/credit-ledger"),
+        import("@/lib/db/users"),
+        import("@/lib/billing/sandbox-policy-store"),
+        import("@/lib/billing/sandbox-metering"),
+        import("@/lib/billing/sandbox-overflow-ledger"),
+        import("@/lib/billing/sandbox-limits"),
+        import("@/lib/db/sessions"),
+      ]);
+
+      const [billing, isAdmin, policyConfig] = await Promise.all([
+        getUserBillingState(session.userId),
+        isUserAdmin(session.userId),
+        getSandboxPolicyConfig(),
+      ]);
+
+      const billingPlan = billing?.plan ?? "free";
+      const usageSummary = await getUserSandboxUsageSummary({
+        userId: session.userId,
+        planId: billingPlan,
+        isAdmin,
+        billingCycleAnchor: billing?.billingCycleAnchor ?? null,
+      });
+
+      const lastActivityMs =
+        session.lastActivityAt?.getTime() ??
+        session.updatedAt?.getTime() ??
+        nowMs;
+      const elapsedSeconds = Math.max(
+        0,
+        Math.min(24 * 3600, Math.round((nowMs - lastActivityMs) / 1000)),
+      );
+      const vcpus =
+        "vcpus" in sandboxState && typeof sandboxState.vcpus === "number"
+          ? sandboxState.vcpus
+          : 1;
+
+      overflowReconcileContext = {
+        userId: session.userId,
+        planId: billingPlan,
+        isAdmin,
+        priorWeightedSecondsInCycle: usageSummary.usedWeightedSeconds,
+        elapsedSeconds,
+        vcpus,
+      };
+
+      if (usageSummary.billingMode === "blocked" && !isAdmin) {
+        zeroBalanceHardStop = true;
+      }
+
+      if (typeof sessionsModule.getSessionsByUserId === "function") {
+        const userSessions = await sessionsModule.getSessionsByUserId(
+          session.userId,
+        );
+        const byHandle = new Map<
+          string,
+          {
+            handle: string;
+            sessionIds: string[];
+            lastActivityAtMs: number;
+            isBusy: boolean;
+          }
+        >();
+        for (const s of userSessions) {
+          if (!canOperateOnSandbox(s.sandboxState)) continue;
+          const handle = getSandboxRuntimeHandle(s.sandboxState) ?? s.id;
+          const activityMs =
+            s.lastActivityAt?.getTime() ?? s.updatedAt?.getTime() ?? 0;
+          const existing = byHandle.get(handle);
+          if (existing) {
+            existing.sessionIds.push(s.id);
+            existing.lastActivityAtMs = Math.max(
+              existing.lastActivityAtMs,
+              activityMs,
+            );
+          } else {
+            byHandle.set(handle, {
+              handle,
+              sessionIds: [s.id],
+              lastActivityAtMs: activityMs,
+              isBusy: false,
+            });
+          }
+        }
+
+        const currentHandle =
+          getSandboxRuntimeHandle(sandboxState) ?? session.id;
+        const evals = evaluateTieredIdleDestroy({
+          planId: billingPlan,
+          isAdmin,
+          leases: Array.from(byHandle.values()),
+          nowMs,
+          config: policyConfig,
+        });
+        const currentEval = evals.find((e) => e.handle === currentHandle);
+        if (currentEval?.shouldDestroy) {
+          tieredIdleDue = true;
+        }
+      }
+    } catch (meteringErr) {
+      console.warn(
+        `[Lifecycle] Tiered idle/metering check skipped for session ${sessionId}:`,
+        meteringErr,
+      );
+    }
+  }
+
+  if (nowMs < dueAtMs && !tieredIdleDue && !zeroBalanceHardStop) {
     return { action: "skipped", reason: "not-due-yet" };
   }
 
@@ -302,7 +432,7 @@ export async function evaluateSandboxLifecycle(
     return { action: "migration-needed" };
   }
 
-  if (await hasActiveStreamForSession(sessionId)) {
+  if (!zeroBalanceHardStop && (await hasActiveStreamForSession(sessionId))) {
     return { action: "skipped", reason: "active-workflow" };
   }
 
@@ -366,6 +496,31 @@ export async function evaluateSandboxLifecycle(
     }
 
     await sandbox.stop();
+
+    if (
+      overflowReconcileContext &&
+      overflowReconcileContext.elapsedSeconds > 0
+    ) {
+      try {
+        const { reconcileSandboxOverflowCharge } =
+          await import("@/lib/billing/sandbox-overflow-ledger");
+        await reconcileSandboxOverflowCharge({
+          userId: overflowReconcileContext.userId,
+          sessionId,
+          planId: overflowReconcileContext.planId,
+          isAdmin: overflowReconcileContext.isAdmin,
+          elapsedSeconds: overflowReconcileContext.elapsedSeconds,
+          priorWeightedSecondsInCycle:
+            overflowReconcileContext.priorWeightedSecondsInCycle,
+          vcpus: overflowReconcileContext.vcpus,
+        });
+      } catch (reconcileErr) {
+        console.warn(
+          `[Lifecycle] Overflow reconciliation failed for session ${sessionId}:`,
+          reconcileErr,
+        );
+      }
+    }
 
     const clearedState = clearSandboxState(sandboxState);
     await updateSession(sessionId, {

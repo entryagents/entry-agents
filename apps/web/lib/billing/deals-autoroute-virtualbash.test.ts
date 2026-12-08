@@ -54,7 +54,7 @@ describe("Plans, Model Deals, Auto-Route, Reservations & just-bash", () => {
 
     expect(PLAN_CATALOG.scale_weekly.priceUsdCents).toBe(800);
     expect(PLAN_CATALOG.scale_monthly.priceUsdCents).toBe(2500);
-    expect(PLAN_CATALOG.scale_monthly.maxConcurrentVms).toBe(2);
+    expect(PLAN_CATALOG.scale_monthly.maxConcurrentVms).toBe(6);
     expect(PLAN_CATALOG.scale_monthly.snapshotRetentionDays).toBe(30);
     expect(PLAN_CATALOG.scale_monthly.usageWindows?.fiveHourLimitCents).toBe(
       875,
@@ -256,10 +256,10 @@ describe("Plans, Model Deals, Auto-Route, Reservations & just-bash", () => {
   test("Sandbox & background run limits reflect Free, Sprint, Builder, and Scale", () => {
     expect(getSandboxPlanPolicy("free").monthlyActiveHoursLimit).toBe(2);
     expect(getSandboxPlanPolicy("builder_monthly").maxConcurrentActiveVms).toBe(
-      1,
+      3,
     );
     expect(getSandboxPlanPolicy("scale_monthly").maxConcurrentActiveVms).toBe(
-      2,
+      6,
     );
     expect(getWorkflowRunPlanLimits("free").maxAutoContinuations).toBe(0);
     expect(

@@ -33,6 +33,7 @@ import {
   railTabAt,
   type RailTabId,
 } from "./rail-tabs";
+import { ComputeSpecToggle } from "@/components/billing/compute-spec-toggle";
 import { WorkspaceContextTab } from "./workspace-context-tab";
 import { WorkspaceRailTabs } from "./workspace-rail-tabs";
 import { WorkspaceTasksTab } from "./workspace-tasks-tab";
@@ -276,31 +277,39 @@ export function WorkspacePanel({
           counts={counts}
           onPick={pickBuiltinTab}
         />
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              className="rail-btn shrink-0"
-              data-active="true"
-              onClick={() => setGitPanelOpen(false)}
-              aria-label="Hide panel"
-            >
-              <X
-                size={16}
-                strokeWidth={1.6}
-                className="lg:hidden"
-                aria-hidden="true"
-              />
-              <PanelRight
-                size={15}
-                strokeWidth={1.6}
-                className="hidden lg:block"
-                aria-hidden="true"
-              />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">Hide panel</TooltipContent>
-        </Tooltip>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {gitPanelProps.session.projectId ? (
+            <ComputeSpecToggle
+              projectId={gitPanelProps.session.projectId}
+              hasLiveSandbox={gitPanelProps.hasSandbox}
+            />
+          ) : null}
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                className="rail-btn shrink-0"
+                data-active="true"
+                onClick={() => setGitPanelOpen(false)}
+                aria-label="Hide panel"
+              >
+                <X
+                  size={16}
+                  strokeWidth={1.6}
+                  className="lg:hidden"
+                  aria-hidden="true"
+                />
+                <PanelRight
+                  size={15}
+                  strokeWidth={1.6}
+                  className="hidden lg:block"
+                  aria-hidden="true"
+                />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">Hide panel</TooltipContent>
+          </Tooltip>
+        </div>
       </div>
 
       <div className="rail-body" data-dir={dir}>

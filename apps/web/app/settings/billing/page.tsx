@@ -15,6 +15,12 @@ import { formatUsdCents } from "@/lib/format-usd";
 
 const PLAN_MONTHLY_PRICE_CENTS: Record<string, number> = {
   free: 0,
+  sprint_weekly: 150,
+  sprint_monthly: 400,
+  builder_weekly: 350,
+  builder_monthly: 1000,
+  scale_weekly: 800,
+  scale_monthly: 2500,
   plus: 300,
   entry: 1000,
   goat: 1000,
@@ -179,6 +185,86 @@ export default function SettingsBillingPage() {
           </div>
         </div>
       </section>
+
+      {/* Sandbox Compute Section */}
+      {billing.sandboxUsage ? (
+        <section className="rounded-xl border border-border bg-card p-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-semibold text-foreground">
+                  Sandbox compute
+                </h2>
+                <span
+                  className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium ${
+                    billing.sandboxUsage.billingMode === "included"
+                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                      : billing.sandboxUsage.billingMode === "overflow"
+                        ? "border-border bg-muted text-foreground"
+                        : "border-destructive/30 bg-destructive/10 text-destructive"
+                  }`}
+                >
+                  {billing.sandboxUsage.billingMode === "included"
+                    ? "Included ($0 drain)"
+                    : billing.sandboxUsage.billingMode === "overflow"
+                      ? "Balance overflow active"
+                      : "VM cap reached"}
+                </span>
+              </div>
+              <p className="max-w-xl text-sm leading-relaxed text-muted-foreground">
+                {isPaidPlan
+                  ? `No separate sandbox bill. After your ${billing.sandboxUsage.includedHours}h included 1-vCPU-equivalent hours, extra compute draws automatically from your existing balance (${formatUsdCents(billing.sandboxUsage.standardOverflowCentsPerHour)}/hr 1 vCPU${billing.heavyVmAllowed ? ` · ${formatUsdCents(billing.sandboxUsage.heavyOverflowCentsPerHour)}/hr 2 vCPU Heavy` : ""}).`
+                  : `Free includes ${billing.sandboxUsage.includedHours}h of Linux VM compute (1 vCPU / 2 GiB). Upgrade to Sprint Weekly ($1.50 / 7d) for 6h included + balance overflow.`}
+              </p>
+            </div>
+            <div className="shrink-0 text-left sm:text-right tabular-nums">
+              <div className="text-sm font-semibold text-foreground">
+                {billing.sandboxUsage.usedHours.toFixed(1)}h /{" "}
+                {billing.sandboxUsage.includedHours}h included
+              </div>
+              <div className="text-xs text-muted-foreground">
+                Up to {billing.maxConcurrentVms ?? 1} concurrent{" "}
+                {(billing.maxConcurrentVms ?? 1) === 1 ? "VM" : "VMs"}
+                {billing.heavyVmAllowed ? " · 2 vCPU Heavy enabled" : ""}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-4 space-y-1.5">
+            <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  billing.sandboxUsage.billingMode === "blocked"
+                    ? "bg-destructive"
+                    : billing.sandboxUsage.billingMode === "overflow"
+                      ? "bg-foreground"
+                      : "bg-emerald-500"
+                }`}
+                style={{
+                  width: `${Math.min(
+                    100,
+                    billing.sandboxUsage.includedHours > 0
+                      ? Math.round(
+                          (billing.sandboxUsage.usedHours /
+                            billing.sandboxUsage.includedHours) *
+                            100,
+                        )
+                      : 100,
+                  )}%`,
+                }}
+              />
+            </div>
+            {billing.sandboxUsage.overflowCentsThisCycle > 0 ? (
+              <p className="text-xs text-muted-foreground tabular-nums">
+                Overflow compute billed from balance this cycle:{" "}
+                <span className="font-medium text-foreground">
+                  {formatUsdCents(billing.sandboxUsage.overflowCentsThisCycle)}
+                </span>
+              </p>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
 
       {/* Credit Balance Section */}
       <section className="rounded-xl border border-border bg-card p-5">

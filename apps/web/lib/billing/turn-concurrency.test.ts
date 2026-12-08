@@ -205,7 +205,7 @@ describe("evaluateTurnConcurrency — sandbox-aware concurrent chats", () => {
     expect(fourthProject.allowed).toBe(false);
     if (!fourthProject.allowed) {
       expect(fourthProject.code).toBe("SANDBOX_LIMIT_REACHED");
-      expect(fourthProject.reason).toContain("1 concurrent sandbox");
+      expect(fourthProject.reason).toContain("3 concurrent sandboxes");
     }
 
     // Another chat inside repo-2 (already active) uses 0 extra sandboxes -> ALLOWED!

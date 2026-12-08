@@ -232,6 +232,11 @@ export const projects = pgTable(
     repoOwner: text("repo_owner"),
     repoName: text("repo_name"),
     defaultBranch: text("default_branch"),
+    sandboxTier: text("sandbox_tier", {
+      enum: ["standard", "heavy"],
+    })
+      .notNull()
+      .default("standard"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().notNull(),
   },
@@ -753,6 +758,7 @@ export const creditTransactions = pgTable(
         "subscription_grant",
         "topup",
         "usage_debit",
+        "sandbox_overflow",
         "grant_expiry",
         "refund",
         "admin_adjustment",

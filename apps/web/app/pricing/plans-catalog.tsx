@@ -33,6 +33,8 @@ export interface PlanRow {
   maxConcurrentVms: number;
   sandboxHoursCap: number;
   snapshotRetentionDays: number;
+  heavyVmAllowed?: boolean;
+  overflowAllowed?: boolean;
   deals?: PlanDealBadge[];
 }
 
@@ -44,10 +46,10 @@ interface BillingMeResponse {
 }
 
 const TIER_SUBTITLE: Record<PlanRow["tier"], string> = {
-  free: "Try Entry with starter credit and sandbox-free tools",
-  sprint: "All models with Flash stretch and 4-hour background runs",
-  builder: "Higher Flash stretch, 16-hour runs, and 14-day snapshots",
-  scale: "2 concurrent VMs, highest Flash stretch, and 30-day snapshots",
+  free: "Try Entry with starter credit, 2h Linux VM, and :free models",
+  sprint: "All models, 6h–12h included VM hours, and 4-hour background runs",
+  builder: "3 concurrent VMs, 10h–20h included VM hours, and 16-hour runs",
+  scale: "6 concurrent VMs, opt-in 2 vCPU / 4 GiB Heavy VMs, and 24-hour runs",
 };
 
 function getFlashStretchLabel(plan: PlanRow): string {
@@ -122,6 +124,17 @@ function getLiveDealsStripSummary(plans: PlanRow[]): {
 function getPlanBullets(plan: PlanRow): string[] {
   const baseCredit = formatUsdCents(plan.creditGrantCents);
   const hasFree = (plan.deals ?? []).some((d) => d.stretchMultiplier === 0);
+  const vmLine =
+    plan.tier === "scale"
+      ? `${plan.maxConcurrentVms} concurrent VMs · 2 vCPU / 4 GiB Heavy toggle`
+      : plan.maxConcurrentVms === 1
+        ? "1 active Linux VM (1 vCPU / 2 GiB)"
+        : `${plan.maxConcurrentVms} concurrent Linux VMs (1 vCPU / 2 GiB)`;
+  const sandboxHoursLine =
+    plan.tier === "free"
+      ? `${plan.sandboxHoursCap}h included VM hours (hard cap)`
+      : `${plan.sandboxHoursCap}h included VM hours + $0.12/hr balance overflow`;
+
   const bullets = [
     plan.tier === "free"
       ? `${baseCredit} starter credit · ${plan.dailyPromptLimit ?? 5} daily prompts`
@@ -129,10 +142,9 @@ function getPlanBullets(plan: PlanRow): string[] {
     hasFree
       ? `${getFlashStretchLabel(plan)} · :free models at $0`
       : getFlashStretchLabel(plan),
+    vmLine,
+    sandboxHoursLine,
     `Background runs up to ${plan.backgroundRunLabel}`,
-    plan.maxConcurrentVms === 1
-      ? `1 active VM · ${plan.sandboxHoursCap} active hrs / cycle`
-      : `${plan.maxConcurrentVms} concurrent VMs (2 vCPU / 4 GiB) · ${plan.sandboxHoursCap} hrs`,
     `${plan.snapshotRetentionDays}-day R2 workspace snapshots`,
   ];
   if (plan.id === "builder_monthly") {
@@ -456,11 +468,37 @@ export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
                 </tr>
                 <tr>
                   <td className="px-6 py-3 text-muted-foreground">
-                    Active sandbox hours
+                    VM compute spec
+                  </td>
+                  {visiblePlans.map((p) => (
+                    <td key={p.id} className="px-4 py-3 text-foreground">
+                      {p.tier === "scale"
+                        ? "1 vCPU / 2 GiB (opt-in 2 vCPU / 4 GiB)"
+                        : "1 vCPU / 2 GiB"}
+                    </td>
+                  ))}
+                </tr>
+                <tr>
+                  <td className="px-6 py-3 text-muted-foreground">
+                    Included sandbox hours ($0)
                   </td>
                   {visiblePlans.map((p) => (
                     <td key={p.id} className="px-4 py-3 text-foreground">
                       {p.sandboxHoursCap} hrs
+                    </td>
+                  ))}
+                </tr>
+                <tr>
+                  <td className="px-6 py-3 text-muted-foreground">
+                    Sandbox overflow (no separate bill)
+                  </td>
+                  {visiblePlans.map((p) => (
+                    <td key={p.id} className="px-4 py-3 text-foreground">
+                      {p.tier === "free"
+                        ? "Hard cap (virtual_bash stays free)"
+                        : p.tier === "scale"
+                          ? "$0.12/hr (1 vCPU) · $0.24/hr (2 vCPU) from balance"
+                          : "$0.12/hr from existing balance"}
                     </td>
                   ))}
                 </tr>
@@ -478,6 +516,26 @@ export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
             </table>
           </div>
         </section>
+
+        {/* Link to standalone /compare page */}
+        <div className="mt-8 flex flex-col items-start justify-between gap-4 rounded-2xl border border-border/80 bg-muted/20 px-6 py-5 sm:flex-row sm:items-center">
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-foreground">
+              Comparing cloud coding agents
+            </p>
+            <p className="text-xs text-muted-foreground">
+              See how Entry Agents compares against Tembo, RepoBird, Kilo Code,
+              and AWS Kiro on pricing, VM billing, and background run duration.
+            </p>
+          </div>
+          <Link
+            href="/compare"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+          >
+            <span>Compare Entry Agents vs. other cloud coding agents</span>
+            <ArrowRight className="h-3.5 w-3.5" />
+          </Link>
+        </div>
       </main>
 
       <LandingFooter />

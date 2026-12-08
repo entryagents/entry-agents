@@ -420,7 +420,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     dailyPromptLimit: null,
     backgroundRunLabel: "4 hrs / chat",
     maxConcurrentVms: 1,
-    sandboxHoursCap: 20,
+    sandboxHoursCap: 12,
     snapshotRetentionDays: 14,
     usageWindows: {
       fiveHourLimitCents: 100, // 25% burst
@@ -443,7 +443,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     modelAccess: "all",
     dailyPromptLimit: null,
     backgroundRunLabel: "16 hrs / chat",
-    maxConcurrentVms: 1,
+    maxConcurrentVms: 3,
     sandboxHoursCap: 10,
     snapshotRetentionDays: 14,
     usageWindows: {
@@ -467,8 +467,8 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     modelAccess: "all",
     dailyPromptLimit: null,
     backgroundRunLabel: "16 hrs / chat",
-    maxConcurrentVms: 1,
-    sandboxHoursCap: 30,
+    maxConcurrentVms: 3,
+    sandboxHoursCap: 20,
     snapshotRetentionDays: 14,
     usageWindows: {
       fiveHourLimitCents: 200, // 20% 5-hour burst cap
@@ -491,7 +491,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     modelAccess: "all",
     dailyPromptLimit: null,
     backgroundRunLabel: "24 hrs / chat",
-    maxConcurrentVms: 2,
+    maxConcurrentVms: 6,
     sandboxHoursCap: 20,
     snapshotRetentionDays: 30,
     usageWindows: {
@@ -514,8 +514,8 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     modelAccess: "all",
     dailyPromptLimit: null,
     backgroundRunLabel: "24 hrs / chat",
-    maxConcurrentVms: 2,
-    sandboxHoursCap: 60,
+    maxConcurrentVms: 6,
+    sandboxHoursCap: 50,
     snapshotRetentionDays: 30,
     usageWindows: {
       fiveHourLimitCents: 875, // 35% 5-hour burst cap
@@ -539,7 +539,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     dailyPromptLimit: null,
     backgroundRunLabel: "4 hrs / chat",
     maxConcurrentVms: 1,
-    sandboxHoursCap: 20,
+    sandboxHoursCap: 12,
     snapshotRetentionDays: 14,
     usageWindows: {
       fiveHourLimitCents: 100,
@@ -560,8 +560,8 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     modelAccess: "all",
     dailyPromptLimit: null,
     backgroundRunLabel: "16 hrs / chat",
-    maxConcurrentVms: 1,
-    sandboxHoursCap: 30,
+    maxConcurrentVms: 3,
+    sandboxHoursCap: 20,
     snapshotRetentionDays: 14,
     usageWindows: {
       fiveHourLimitCents: 200,
@@ -583,8 +583,8 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     modelAccess: "all",
     dailyPromptLimit: null,
     backgroundRunLabel: "16 hrs / chat",
-    maxConcurrentVms: 2,
-    sandboxHoursCap: 40,
+    maxConcurrentVms: 3,
+    sandboxHoursCap: 20,
     snapshotRetentionDays: 30,
     bachsProductId: "prod_7db0c6044eb54e9497e3",
   },
@@ -599,8 +599,8 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     modelAccess: "all",
     dailyPromptLimit: null,
     backgroundRunLabel: "24 hrs / chat",
-    maxConcurrentVms: 2,
-    sandboxHoursCap: 60,
+    maxConcurrentVms: 6,
+    sandboxHoursCap: 50,
     snapshotRetentionDays: 30,
     bachsProductId: "prod_7436be95761d4ab5a071",
   },

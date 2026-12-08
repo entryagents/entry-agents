@@ -34,6 +34,18 @@ export interface BillingMeResponse {
     weekly: UsageWindowMetric;
     monthly: UsageWindowMetric;
   } | null;
+  maxConcurrentVms?: number;
+  heavyVmAllowed?: boolean;
+  sandboxUsage?: {
+    includedHours: number;
+    includedSeconds: number;
+    usedWeightedSeconds: number;
+    usedHours: number;
+    overflowCentsThisCycle: number;
+    billingMode: "included" | "overflow" | "blocked";
+    standardOverflowCentsPerHour: number;
+    heavyOverflowCentsPerHour: number;
+  } | null;
 }
 
 export function formatExpirationDate(isoString: string): string {

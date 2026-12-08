@@ -452,7 +452,7 @@ describe("Battle Test Matrix — Bad, Good & Mixed Scenarios", () => {
         expect(plan.backgroundRunLabel.length).toBeGreaterThan(0);
         expect(policy.maxConcurrentActiveVms).toBeGreaterThanOrEqual(1);
         expect(policy.monthlyActiveHoursLimit).toBeGreaterThanOrEqual(2);
-        expect(policy.autoDestroySeconds).toBeGreaterThanOrEqual(180);
+        expect(policy.autoDestroySeconds).toBeGreaterThanOrEqual(120);
         expect(policy.snapshotRetentionDays).toBeGreaterThanOrEqual(7);
         expect(wf.maxSteps).toBeGreaterThanOrEqual(50);
         expect(wf.windowDurationMs).toBeGreaterThanOrEqual(30 * 60 * 1000);
