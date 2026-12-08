@@ -30,71 +30,53 @@ export function ComposerVoiceBar({
 
   return (
     <div
-      className="flex h-10 items-center justify-between gap-2 px-3 pb-2"
+      className="flex items-center gap-3 px-3 pb-2"
       role="status"
       aria-live="polite"
+      aria-label={isProcessing ? "Finalizing transcription" : "Voice recording"}
     >
-      <div className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl border border-border/60 bg-muted/40 px-3 py-1.5">
-        <div className="flex shrink-0 items-center gap-2">
-          {isProcessing ? (
-            <Loader2
-              className="size-3.5 animate-spin text-muted-foreground"
-              strokeWidth={1.75}
-            />
-          ) : (
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        onClick={onCancel}
+        disabled={isProcessing}
+        aria-label="Cancel voice input"
+        className="h-8 w-8 shrink-0 rounded-full text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
+      >
+        <X className="size-4" strokeWidth={1.75} />
+      </Button>
+
+      <div
+        className="flex h-8 min-w-0 flex-1 items-center justify-center gap-[3px] overflow-hidden"
+        aria-hidden="true"
+      >
+        {audioLevels.map((level, idx) => {
+          const normalized = isProcessing
+            ? 0.08
+            : Math.max(0.08, Math.min(1, level));
+          const heightPx = Math.round(3 + normalized * 21);
+          return (
             <span
-              className="size-2 shrink-0 rounded-full bg-red-500"
-              aria-hidden="true"
+              key={idx}
+              className={cn(
+                "w-[2px] shrink-0 rounded-full transition-[height,background-color] duration-75 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                isProcessing
+                  ? "bg-muted-foreground/30"
+                  : level > 0.12
+                    ? "bg-foreground/85"
+                    : "bg-foreground/20",
+              )}
+              style={{ height: `${heightPx}px` }}
             />
-          )}
-          <span className="text-xs font-medium text-foreground">
-            {isProcessing ? "Transcribing" : "Listening"}
-          </span>
-        </div>
-
-        <div
-          className="flex h-5 min-w-0 flex-1 items-center justify-center gap-[3px] overflow-hidden"
-          aria-hidden="true"
-        >
-          {audioLevels.map((level, idx) => {
-            const clamped = isProcessing
-              ? 0.14
-              : Math.max(0.14, Math.min(1, level));
-            const heightPx = Math.round(4 + clamped * 16);
-            return (
-              <span
-                key={idx}
-                className={cn(
-                  "w-[2px] shrink-0 rounded-full transition-[height,background-color] duration-75 ease-[cubic-bezier(0.22,1,0.36,1)]",
-                  isProcessing
-                    ? "bg-muted-foreground/35"
-                    : level > 0.18
-                      ? "bg-foreground/85"
-                      : "bg-muted-foreground/40",
-                )}
-                style={{ height: `${heightPx}px` }}
-              />
-            );
-          })}
-        </div>
-
-        <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
-          {formatDuration(elapsedSeconds)}
-        </span>
+          );
+        })}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          onClick={onCancel}
-          disabled={isProcessing}
-          aria-label="Cancel voice input"
-          className="h-8 w-8 rounded-full text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground"
-        >
-          <X className="size-4" strokeWidth={1.75} />
-        </Button>
+      <div className="flex shrink-0 items-center gap-2">
+        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          {formatDuration(elapsedSeconds)}
+        </span>
         <Button
           type="button"
           size="icon"

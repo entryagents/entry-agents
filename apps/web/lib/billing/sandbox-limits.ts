@@ -113,8 +113,15 @@ export interface WorkflowRunPlanLimits {
  */
 export function getWorkflowRunPlanLimits(
   planId: string | null | undefined,
-  _isAdmin = false,
+  isAdmin = false,
 ): WorkflowRunPlanLimits {
+  if (isAdmin) {
+    return {
+      maxSteps: 500,
+      windowDurationMs: 4 * 60 * 60 * 1000,
+      maxAutoContinuations: 5,
+    };
+  }
   const plan = getPlanDefinition(planId);
   if (plan.tier === "free") {
     return {
