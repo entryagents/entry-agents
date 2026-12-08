@@ -544,10 +544,17 @@ export async function provisionSessionSandbox(params: {
     });
   }
 
-  await installSessionGlobalSkills({
+  // Install global skills in the background once the sandbox is already active
+  // so sandbox startup stays instant and is never blocked by downloads.
+  void installSessionGlobalSkills({
     session,
     sandbox,
     didSetupWorkspace,
+  }).catch((err) => {
+    console.warn(
+      `[sandbox] Background global skill install failed for session ${session.id}:`,
+      err instanceof Error ? err.message : err,
+    );
   });
 
   kickSandboxLifecycleWorkflow({

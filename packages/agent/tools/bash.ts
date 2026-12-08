@@ -275,7 +275,8 @@ export const bashTool = (options?: ToolOptions) =>
 
       return false;
     },
-    description: `Execute a bash command in the user's shell (non-interactive).
+    description: `Execute a bash command in the user's Linux sandbox (non-interactive; boots a VM if not already running).
+For pure in-memory/stateless shell pipelines (jq, awk, sed, grep, diff, sort, CSV/JSON transforms) that do NOT need repo files, OS packages, daemons, or builds/tests, use \`virtual_bash\` instead (instant, zero VM boot).
 
 WHEN TO USE:
 - Running existing project commands (build, test, lint, typecheck)
