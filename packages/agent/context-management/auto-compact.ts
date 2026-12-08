@@ -12,14 +12,14 @@ import { emitCompactionEvent } from "./compaction-telemetry";
  * Fraction of the effective context budget that, once crossed, triggers
  * auto-compaction of older tool call/result payloads.
  */
-export const AUTO_COMPACT_THRESHOLD = 0.8;
+export const AUTO_COMPACT_THRESHOLD = 0.95;
 
 /**
  * Minimum token savings required before pruning superseded file/dir reads
- * proactively ahead of the hard threshold (avoids invalidating the prompt
- * cache prefix on small/medium chats for minor savings).
+ * proactively ahead of the hard threshold (avoids tiny prefix churn on
+ * small chats, while eliminating massive duplicate file-read bloat early).
  */
-export const SUPERSEDED_PRUNE_MIN_SAVINGS_TOKENS = 32_000;
+export const SUPERSEDED_PRUNE_MIN_SAVINGS_TOKENS = 24_000;
 
 export const SYSTEM_AND_TOOLS_OVERHEAD_TOKENS = 15_000;
 
@@ -31,10 +31,10 @@ export const TAIL_TOKEN_BUDGET = 24_000;
  * For 1M-context models (deepSeek, step-5, gemini, 1M claude), compacting only
  * at 950K tokens wastes cost and degrades attention. When no explicit threshold
  * override is given and the window is >= 800K, cap the effective pre-compaction
- * budget to 110K tokens (~88K trigger at 0.80).
+ * budget to 180K tokens (~171K trigger at 0.95).
  */
 export const LARGE_CONTEXT_WINDOW_FLOOR = 800_000;
-export const LARGE_CONTEXT_SOFT_CAP_TOKENS = 110_000;
+export const LARGE_CONTEXT_SOFT_CAP_TOKENS = 180_000;
 
 const COMPACTED_TOOL_NOTICE =
   "[Older tool output removed by auto-compaction to stay within the model's context window. " +

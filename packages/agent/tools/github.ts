@@ -75,6 +75,88 @@ export type GithubCliToolInput = z.infer<typeof githubCliInputSchema>;
  * a clear error instead of failing silently when nothing is injected, or
  * when no repo is connected yet.
  */
+const GITHUB_BOILERPLATE_KEYS = new Set([
+  "node_id",
+  "gravatar_id",
+  "followers_url",
+  "following_url",
+  "gists_url",
+  "starred_url",
+  "subscriptions_url",
+  "organizations_url",
+  "repos_url",
+  "events_url",
+  "received_events_url",
+  "hooks_url",
+  "issue_events_url",
+  "assignees_url",
+  "branches_url",
+  "tags_url",
+  "blobs_url",
+  "git_tags_url",
+  "git_refs_url",
+  "trees_url",
+  "statuses_url",
+  "languages_url",
+  "stargazers_url",
+  "contributors_url",
+  "subscribers_url",
+  "subscription_url",
+  "commits_url",
+  "git_commits_url",
+  "comments_url",
+  "issue_comment_url",
+  "contents_url",
+  "compare_url",
+  "merges_url",
+  "archive_url",
+  "downloads_url",
+  "issues_url",
+  "pulls_url",
+  "milestones_url",
+  "notifications_url",
+  "labels_url",
+  "releases_url",
+  "deployments_url",
+  "keys_url",
+  "collaborators_url",
+  "teams_url",
+  "forks_url",
+  "mirror_url",
+]);
+
+const MAX_GITHUB_API_DATA_CHARS = 12_000;
+
+export function stripGitHubBoilerplate(value: unknown, depth = 0): unknown {
+  if (depth > 8 || value === null || typeof value !== "object") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => stripGitHubBoilerplate(item, depth + 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+    if (GITHUB_BOILERPLATE_KEYS.has(key)) continue;
+    out[key] = stripGitHubBoilerplate(val, depth + 1);
+  }
+  return out;
+}
+
+export function boundGitHubApiData(data: unknown): unknown {
+  const cleaned = stripGitHubBoilerplate(data);
+  const serialized = JSON.stringify(cleaned);
+  if (!serialized || serialized.length <= MAX_GITHUB_API_DATA_CHARS) {
+    return cleaned;
+  }
+  const head = Math.floor(MAX_GITHUB_API_DATA_CHARS * 0.75);
+  const tail = MAX_GITHUB_API_DATA_CHARS - head;
+  return {
+    truncated: true,
+    originalChars: serialized.length,
+    preview: `${serialized.slice(0, head)}\n\n[... ${serialized.length - MAX_GITHUB_API_DATA_CHARS} chars omitted — narrow per_page/query to inspect specific items ...]\n\n${serialized.slice(-tail)}`,
+  };
+}
+
 export function githubCliTool() {
   return tool({
     description:
@@ -194,7 +276,7 @@ export function githubCliTool() {
           success: result.success,
           action: input.action,
           status: result.status,
-          data: result.data,
+          data: boundGitHubApiData(result.data),
           error: result.error,
         };
       } catch (error) {
@@ -210,7 +292,7 @@ export function githubCliTool() {
     },
     toModelOutput: ({ output }) =>
       serializeBoundedForModel(output, {
-        maxChars: 16_000,
+        maxChars: 12_000,
         label: "github_cli output",
       }),
   });
