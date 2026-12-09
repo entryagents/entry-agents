@@ -107,6 +107,23 @@ export function mergePreservingLocalWork(
             : undefined;
 
       // Both exist: combine parts and metadata so neither loses work or billing metrics
+      const mergedToolStartedAt = (() => {
+        const serverMap = serverMsg.metadata?.toolStartedAt;
+        const localMap = localMsg.metadata?.toolStartedAt;
+        if (!serverMap && !localMap) return undefined;
+        const combined: Record<string, number> = {
+          ...localMap,
+        };
+        if (serverMap) {
+          for (const [id, ts] of Object.entries(serverMap)) {
+            const existing = combined[id];
+            combined[id] =
+              typeof existing === "number" ? Math.min(existing, ts) : ts;
+          }
+        }
+        return Object.keys(combined).length > 0 ? combined : undefined;
+      })();
+
       const mergedMetadata =
         serverMsg.metadata || localMsg.metadata
           ? {
@@ -124,6 +141,9 @@ export function mergePreservingLocalWork(
                 localMsg.metadata?.lastStepUsage,
               stepBreakdown: preferredStepBreakdown,
               ...(preferredTps !== undefined ? { tps: preferredTps } : {}),
+              ...(mergedToolStartedAt
+                ? { toolStartedAt: mergedToolStartedAt }
+                : {}),
             }
           : undefined;
 

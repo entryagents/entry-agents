@@ -325,6 +325,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
             isStreaming={isToolPartStreaming}
             activeApprovalId={activeApprovalId}
             cwd={cwd}
+            toolStartedAt={m.metadata?.toolStartedAt}
             onApprove={onApproveTool}
             onDeny={onDenyTool}
           />
@@ -559,6 +560,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
             isStreaming={item.isStreaming}
             activeApprovalId={activeApprovalId}
             cwd={cwd}
+            toolStartedAt={m.metadata?.toolStartedAt}
             onApprove={onApproveTool}
             onDeny={onDenyTool}
           />

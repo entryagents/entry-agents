@@ -12,6 +12,7 @@ import {
 import { DEFAULT_WORKING_DIRECTORY } from "@/lib/sandbox/config";
 import { ToolkitBrandIcon } from "@/components/toolkit-icons";
 import { ToolLayout } from "./tool-layout";
+import { ToolTimingProvider } from "./tool-timing-context";
 import { BashRenderer } from "./renderers/bash-renderer";
 import { ReadRenderer } from "./renderers/read-renderer";
 import { WriteRenderer } from "./renderers/write-renderer";
@@ -40,6 +41,7 @@ export type ToolCallProps = {
   activeApprovalId?: string | null;
   cwd?: string;
   isStreaming?: boolean;
+  toolStartedAt?: Record<string, number>;
   onApprove?: (id: string) => void;
   onDeny?: (id: string, reason?: string) => void;
 };
@@ -52,9 +54,38 @@ export function ToolCall({
   activeApprovalId = null,
   cwd = DEFAULT_WORKING_DIRECTORY,
   isStreaming = false,
+  toolStartedAt,
   onApprove,
   onDeny,
 }: ToolCallProps) {
+  const toolCallId =
+    "toolCallId" in part && typeof part.toolCallId === "string"
+      ? part.toolCallId
+      : undefined;
+  const startedAt = toolCallId ? toolStartedAt?.[toolCallId] : undefined;
+
+  return (
+    <ToolTimingProvider toolCallId={toolCallId} startedAt={startedAt}>
+      <ToolCallBody
+        part={part}
+        activeApprovalId={activeApprovalId}
+        cwd={cwd}
+        isStreaming={isStreaming}
+        onApprove={onApprove}
+        onDeny={onDeny}
+      />
+    </ToolTimingProvider>
+  );
+}
+
+function ToolCallBody({
+  part,
+  activeApprovalId = null,
+  cwd = DEFAULT_WORKING_DIRECTORY,
+  isStreaming = false,
+  onApprove,
+  onDeny,
+}: Omit<ToolCallProps, "toolStartedAt">) {
   const state = extractRenderState(part, activeApprovalId, isStreaming);
   const approvalProps = { onApprove, onDeny };
 
