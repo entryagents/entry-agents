@@ -254,41 +254,70 @@ export default function SettingsBillingPage() {
             </div>
 
             {billing.sandboxUsage.runway ? (
-              <div className="grid grid-cols-1 gap-2 pt-1 text-xs tabular-nums sm:grid-cols-3">
-                <div className="rounded-lg border border-border/70 bg-muted/25 px-3 py-2">
-                  <div className="text-muted-foreground">
-                    1 vCPU · 4 GB (1×)
-                  </div>
-                  <div className="mt-0.5 font-medium text-foreground">
-                    {billing.sandboxUsage.runway.inOverflow
-                      ? `${billing.sandboxUsage.runway.bySize["1x4"].overflowLabel} from balance`
-                      : `${billing.sandboxUsage.runway.bySize["1x4"].includedLabel} included left`}
-                  </div>
-                </div>
+              <div
+                className={`grid grid-cols-1 gap-2 pt-1 text-xs tabular-nums ${
+                  billing.heavyVmAllowed ? "sm:grid-cols-3" : "sm:grid-cols-2"
+                }`}
+              >
                 {billing.heavyVmAllowed ? (
                   <>
-                    <div className="rounded-lg border border-border/70 bg-muted/25 px-3 py-2">
+                    <div className="rounded-lg border border-border/70 bg-muted/25 px-3 py-2.5">
+                      <div className="text-muted-foreground">
+                        1 vCPU · 4 GB (1×)
+                      </div>
+                      <div className="mt-0.5 font-medium text-foreground">
+                        {billing.sandboxUsage.runway.inOverflow
+                          ? `${billing.sandboxUsage.runway.bySize["1x4"].overflowLabel} balance runway`
+                          : `${billing.sandboxUsage.runway.bySize["1x4"].includedLabel} included left`}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-border/70 bg-muted/25 px-3 py-2.5">
                       <div className="text-muted-foreground">
                         2 vCPU · 8 GB (2×)
                       </div>
                       <div className="mt-0.5 font-medium text-foreground">
                         {billing.sandboxUsage.runway.inOverflow
-                          ? `${billing.sandboxUsage.runway.bySize["2x8"].overflowLabel} from balance`
+                          ? `${billing.sandboxUsage.runway.bySize["2x8"].overflowLabel} balance runway`
                           : `${billing.sandboxUsage.runway.bySize["2x8"].includedLabel} included left`}
                       </div>
                     </div>
-                    <div className="rounded-lg border border-border/70 bg-muted/25 px-3 py-2">
+                    <div className="rounded-lg border border-border/70 bg-muted/25 px-3 py-2.5">
                       <div className="text-muted-foreground">
                         4 vCPU · 16 GB (4×)
                       </div>
                       <div className="mt-0.5 font-medium text-foreground">
                         {billing.sandboxUsage.runway.inOverflow
-                          ? `${billing.sandboxUsage.runway.bySize["4x16"].overflowLabel} from balance`
+                          ? `${billing.sandboxUsage.runway.bySize["4x16"].overflowLabel} balance runway`
                           : `${billing.sandboxUsage.runway.bySize["4x16"].includedLabel} included left`}
                       </div>
                     </div>
                   </>
-                ) : null}
+                ) : (
+                  <>
+                    <div className="rounded-lg border border-border/70 bg-muted/25 px-3 py-2.5">
+                      <div className="text-muted-foreground">
+                        {billing.sandboxUsage.runway.inOverflow
+                          ? "Overflow this cycle"
+                          : "Included remaining"}
+                      </div>
+                      <div className="mt-0.5 font-medium text-foreground">
+                        {billing.sandboxUsage.runway.inOverflow
+                          ? `${Math.max(0, billing.sandboxUsage.usedHours - billing.sandboxUsage.includedHours).toFixed(1)}h ($${(billing.sandboxUsage.overflowCentsThisCycle / 100).toFixed(2)} from balance)`
+                          : `${billing.sandboxUsage.runway.bySize["1x4"].includedLabel} left at 1 vCPU · 4 GB`}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-border/70 bg-muted/25 px-3 py-2.5">
+                      <div className="text-muted-foreground">
+                        Balance runway (1 vCPU · $0.12/hr)
+                      </div>
+                      <div className="mt-0.5 font-medium text-foreground">
+                        {billing.plan !== "free"
+                          ? `${billing.sandboxUsage.runway.bySize["1x4"].overflowLabel} available`
+                          : "Upgrade to Sprint for balance overflow"}
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
             ) : null}
 
