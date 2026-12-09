@@ -154,13 +154,10 @@ export function ModelSelectorContextView({
   const pctDisplay = formatPercentDisplay(info.pct);
   const clampedPct = Math.max(0, Math.min(100, info.pct));
   const isCritical = clampedPct >= 90;
-  const cacheReadTokens = info.sessionTotals.cacheReadTokens;
-  const totalOutputTokens =
-    info.sessionTotals.outputTokens + info.sessionTotals.reasoningTokens;
 
   return (
-    <div className="p-2">
-      <div className="flex items-center justify-between gap-2 px-1">
+    <div className="p-2.5">
+      <div className="flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={onBack}
@@ -172,17 +169,19 @@ export function ModelSelectorContextView({
           />
           <span>Context</span>
         </button>
-        <span className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
-          {pctDisplay}% · {formatTokens(info.usedTokens)} /{" "}
-          {formatTokens(info.maxTokens)}
+        <span className="truncate text-[11px] font-medium text-muted-foreground">
+          {info.modelName || "Context window"}
         </span>
       </div>
 
-      <div className="mt-2 space-y-2.5 px-2 pb-1 text-xs">
+      <div className="mt-2 space-y-3 px-1 pb-0.5 text-xs">
         <div className="space-y-1.5">
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="truncate font-medium text-foreground">
-              {info.modelName || "Context window"}
+          <div className="flex items-baseline justify-between gap-2 tabular-nums">
+            <span className="text-sm font-semibold text-foreground">
+              {pctDisplay}%
+            </span>
+            <span className="font-mono text-[11px] text-muted-foreground">
+              {formatTokens(info.usedTokens)} / {formatTokens(info.maxTokens)}
             </span>
           </div>
 
@@ -199,70 +198,82 @@ export function ModelSelectorContextView({
               style={{ width: `${clampedPct}%` }}
             />
           </div>
-        </div>
 
-        <div className="space-y-1 text-[11.5px]">
-          <div className="flex items-center justify-between gap-2 text-muted-foreground">
-            <span>Free space</span>
-            <span className="font-mono text-foreground/90 tabular-nums">
-              {formatTokens(info.freeTokens)} (
-              {formatShare(info.freeTokens, info.maxTokens)})
-            </span>
-          </div>
-          {info.bufferTokens > 0 ? (
+          <div className="space-y-1 pt-1 text-[11px]">
             <div className="flex items-center justify-between gap-2 text-muted-foreground">
-              <span>Autocompact buffer</span>
+              <span>Free space</span>
               <span className="font-mono text-foreground/90 tabular-nums">
-                {formatTokens(info.bufferTokens)} (
-                {formatShare(info.bufferTokens, info.maxTokens)})
+                {formatTokens(info.freeTokens)} (
+                {formatShare(info.freeTokens, info.maxTokens)})
               </span>
             </div>
-          ) : null}
+            {info.bufferTokens > 0 ? (
+              <div className="flex items-center justify-between gap-2 text-muted-foreground">
+                <span>Autocompact buffer</span>
+                <span className="font-mono text-foreground/90 tabular-nums">
+                  {formatTokens(info.bufferTokens)} (
+                  {formatShare(info.bufferTokens, info.maxTokens)})
+                </span>
+              </div>
+            ) : null}
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 border-t border-border/60 pt-2 text-[11px]">
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-muted-foreground">Total input</span>
-            <span className="font-mono text-foreground tabular-nums">
+        <div className="grid grid-cols-2 gap-1.5 border-t border-border/60 pt-2.5 text-[11px]">
+          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+            <div className="text-muted-foreground">Total input</div>
+            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
               {formatTokens(info.sessionTotals.totalInputTokens)}
-            </span>
+            </div>
           </div>
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-muted-foreground">Cache read</span>
-            <span className="font-mono text-foreground tabular-nums">
-              {formatTokens(cacheReadTokens)}
-            </span>
+          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+            <div className="text-muted-foreground">Cache read</div>
+            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
+              {formatTokens(info.sessionTotals.cacheReadTokens)}
+            </div>
           </div>
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-muted-foreground">Output</span>
-            <span className="font-mono text-foreground tabular-nums">
-              {formatTokens(totalOutputTokens)}
-            </span>
+          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+            <div className="text-muted-foreground">New input</div>
+            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
+              {formatTokens(info.sessionTotals.inputTokens)}
+            </div>
           </div>
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-muted-foreground">Cache hit</span>
-            <span className="font-mono text-foreground tabular-nums">
+          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+            <div className="text-muted-foreground">Cache hit</div>
+            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
               {info.sessionTotals.cacheHitRate !== null
                 ? `${info.sessionTotals.cacheHitRate}%`
                 : "—"}
-            </span>
+            </div>
           </div>
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-muted-foreground">Compactions</span>
-            <span className="font-mono text-foreground tabular-nums">
+          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+            <div className="text-muted-foreground">Output</div>
+            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
+              {formatTokens(info.sessionTotals.outputTokens)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+            <div className="text-muted-foreground">Reasoning</div>
+            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
+              {formatTokens(info.sessionTotals.reasoningTokens)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+            <div className="text-muted-foreground">Compactions</div>
+            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
               {info.compactionCount}
-            </span>
+            </div>
           </div>
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-muted-foreground">Cost</span>
-            <span className="font-mono text-foreground tabular-nums">
+          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+            <div className="text-muted-foreground">Cost</div>
+            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
               {formatCostUsd(info.sessionTotals.costUsd)}
-            </span>
+            </div>
           </div>
         </div>
 
         {info.onCompact ? (
-          <div className="border-t border-border/50 pt-2">
+          <div className="pt-0.5">
             <button
               type="button"
               disabled={

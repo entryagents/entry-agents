@@ -342,24 +342,12 @@ export function WorkspaceContextTab({
                 value={formatTokens(view.sessionTotals.totalInputTokens)}
               />
               <Stat
-                label="New input"
-                value={formatTokens(view.sessionTotals.inputTokens)}
-              />
-              <Stat
-                label="Output"
-                value={formatTokens(view.sessionTotals.outputTokens)}
-              />
-              <Stat
                 label="Cache read"
                 value={formatTokens(view.sessionTotals.cacheReadTokens)}
               />
               <Stat
-                label="Cache write"
-                value={formatTokens(view.sessionTotals.cacheWriteTokens)}
-              />
-              <Stat
-                label="Reasoning"
-                value={formatTokens(view.sessionTotals.reasoningTokens)}
+                label="New input"
+                value={formatTokens(view.sessionTotals.inputTokens)}
               />
               <Stat
                 label="Cache hit"
@@ -368,6 +356,14 @@ export function WorkspaceContextTab({
                     ? `${view.sessionTotals.cacheHitRate}%`
                     : "—"
                 }
+              />
+              <Stat
+                label="Output"
+                value={formatTokens(view.sessionTotals.outputTokens)}
+              />
+              <Stat
+                label="Reasoning"
+                value={formatTokens(view.sessionTotals.reasoningTokens)}
               />
               <Stat label="Turns" value={String(view.sessionTotals.turns)} />
               <Stat label="Compactions" value={String(compactionCount)} />
