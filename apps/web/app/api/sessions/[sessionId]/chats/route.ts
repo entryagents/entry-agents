@@ -51,38 +51,39 @@ export async function GET(req: Request, context: RouteContext) {
 }
 
 export async function POST(req: Request, context: RouteContext) {
-  const authResult = await requireAuthenticatedUser();
+  const [authResult, { sessionId }] = await Promise.all([
+    requireAuthenticatedUser(),
+    context.params,
+  ]);
   if (!authResult.ok) {
     return authResult.response;
   }
 
-  const session = await getServerSession();
-  const { sessionId } = await context.params;
-
-  const sessionContext = await requireOwnedSession({
-    userId: authResult.userId,
-    sessionId,
-  });
+  const [session, sessionContext, parsedBody, rawPreferences] =
+    await Promise.all([
+      getServerSession(),
+      requireOwnedSession({
+        userId: authResult.userId,
+        sessionId,
+      }),
+      req.json().catch(() => null),
+      getUserPreferences(authResult.userId),
+    ]);
   if (!sessionContext.ok) {
     return sessionContext.response;
   }
 
   let requestedChatId: string | null = null;
-  try {
-    const body = await req.json();
-    if (
-      typeof body === "object" &&
-      body !== null &&
-      "id" in body &&
-      body.id !== undefined
-    ) {
-      if (typeof body.id !== "string" || body.id.length === 0) {
-        return Response.json({ error: "Invalid chat id" }, { status: 400 });
-      }
-      requestedChatId = body.id;
+  if (
+    typeof parsedBody === "object" &&
+    parsedBody !== null &&
+    "id" in parsedBody &&
+    parsedBody.id !== undefined
+  ) {
+    if (typeof parsedBody.id !== "string" || parsedBody.id.length === 0) {
+      return Response.json({ error: "Invalid chat id" }, { status: 400 });
     }
-  } catch {
-    requestedChatId = null;
+    requestedChatId = parsedBody.id;
   }
 
   if (requestedChatId) {
@@ -96,7 +97,7 @@ export async function POST(req: Request, context: RouteContext) {
   }
 
   const preferences = sanitizeUserPreferencesForSession(
-    await getUserPreferences(authResult.userId),
+    rawPreferences,
     session,
     req.url,
   );

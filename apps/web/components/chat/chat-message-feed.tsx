@@ -467,11 +467,11 @@ const ChatMessageRow = memo(function ChatMessageRow({
     const renderTextChunk = (chunk: TextFlowChunk) => (
       <div
         className={cn(
-          "flex min-w-0 justify-start py-1.5",
+          "flex min-w-0 justify-start py-0.5",
           chunk.isAnswer &&
             !isMessageStreaming &&
             chunk.partIndex > 0 &&
-            "pt-2.5",
+            "pt-1",
         )}
       >
         <div

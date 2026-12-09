@@ -821,14 +821,14 @@
 }
 
 .sable-fold-text + .sable-fold-text > .sable-collapse-inner > div {
-  padding-top: 8px;
+  padding-top: 6px;
 }
 
 .sable-tl-fold.sable-nest
   + .sable-fold-text:not(.sable-nest)
   > .sable-collapse-inner
   > div[data-answer] {
-  padding-top: 10px;
+  padding-top: 4px;
 }
 
 /* Quiet nod after the answer ("Committed.", "Done.") */
@@ -850,8 +850,8 @@
 
 .sable-tl-work {
   position: relative;
-  padding-top: 2px;
-  padding-bottom: 2px;
+  padding-top: 0;
+  padding-bottom: 0;
   min-width: 0;
 }
 
@@ -860,7 +860,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 28px;
+  min-height: 22px;
   width: 100%;
   min-width: 0;
 }

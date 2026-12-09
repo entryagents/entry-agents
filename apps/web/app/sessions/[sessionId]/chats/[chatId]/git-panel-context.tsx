@@ -10,7 +10,6 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { useIsMobile } from "@/hooks/use-mobile";
 
 export type GitPanelTab =
   | "diff"
@@ -161,8 +160,6 @@ const GitPanelContext = createContext<GitPanelContextValue | undefined>(
 );
 
 export function GitPanelProvider({ children }: { children: ReactNode }) {
-  const isMobile = useIsMobile();
-
   const [gitPanelOpen, setGitPanelOpen] = useState(false);
   const [isWorkspaceExpanded, setIsWorkspaceExpanded] = useState(false);
   const [openFiles, setOpenFiles] = useState<string[]>([]);
@@ -292,13 +289,9 @@ export function GitPanelProvider({ children }: { children: ReactNode }) {
 
   const openFileTab = useCallback(
     (filePath: string) => {
-      if (isMobile) {
-        openAgentFileTab(filePath);
-        return;
-      }
       openWorkspaceFile(filePath);
     },
-    [isMobile, openAgentFileTab, openWorkspaceFile],
+    [openWorkspaceFile],
   );
 
   const value = useMemo(

@@ -201,7 +201,7 @@ export async function GET(req: Request, context: RouteContext) {
         status: 304,
         headers: {
           ETag: etag,
-          "Cache-Control": "private, no-cache, stale-while-revalidate=30",
+          "Cache-Control": "private, max-age=5, stale-while-revalidate=60",
         },
       });
     }
@@ -223,7 +223,7 @@ export async function GET(req: Request, context: RouteContext) {
       return Response.json(response, {
         headers: {
           ETag: etag,
-          "Cache-Control": "private, no-cache, stale-while-revalidate=30",
+          "Cache-Control": "private, max-age=5, stale-while-revalidate=60",
         },
       });
     }

@@ -1,18 +1,7 @@
 "use client";
 
 import { File as DiffsFile } from "@pierre/diffs/react";
-import {
-  Check,
-  Code2,
-  Copy,
-  Download,
-  Eye,
-  FileText,
-  GitCompare,
-  RefreshCw,
-  WrapText,
-  X,
-} from "lucide-react";
+import { Check, Code2, Copy, Download, Eye, FileText, X } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
@@ -86,7 +75,7 @@ function getDefaultViewMode(filePath: string): ViewMode {
 }
 
 export function FileTabView() {
-  const { focusedFilePath, openDiffToFile, closeAgentFileTab } = useGitPanel();
+  const { focusedFilePath, closeAgentFileTab } = useGitPanel();
   const { session } = useSessionChatMetadataContext();
   const { resolvedTheme } = useTheme();
 
@@ -94,12 +83,14 @@ export function FileTabView() {
   const [viewMode, setViewMode] = useState<ViewMode>(() =>
     focusedFilePath ? getDefaultViewMode(focusedFilePath) : "code",
   );
-  const [wrapLines, setWrapLines] = useState(() =>
-    focusedFilePath
-      ? [...wrappedFileExtensions].some((ext) =>
-          focusedFilePath.toLowerCase().endsWith(ext),
-        )
-      : false,
+  const wrapLines = useMemo(
+    () =>
+      focusedFilePath
+        ? [...wrappedFileExtensions].some((ext) =>
+            focusedFilePath.toLowerCase().endsWith(ext),
+          )
+        : false,
+    [focusedFilePath],
   );
 
   const requestUrl = useMemo(() => {
@@ -108,11 +99,16 @@ export function FileTabView() {
     return `/api/sessions/${session.id}/files/content?${params.toString()}`;
   }, [focusedFilePath, session.id]);
 
-  const { data, error, isLoading, isValidating, mutate } =
-    useSWR<WorkspaceFileContentResponse>(requestUrl, fetcher, {
+  const { data, error, isLoading } = useSWR<WorkspaceFileContentResponse>(
+    requestUrl,
+    fetcher,
+    {
       revalidateOnFocus: false,
       shouldRetryOnError: false,
-    });
+      dedupingInterval: 10_000,
+      keepPreviousData: true,
+    },
+  );
 
   const language = useMemo(
     () => (focusedFilePath ? getFileLanguage(focusedFilePath) : "Plain Text"),
@@ -163,7 +159,6 @@ export function FileTabView() {
   }
 
   const fileName = focusedFilePath.split("/").pop() ?? focusedFilePath;
-  const isRefreshing = isValidating && !isLoading;
   const errorMessage = error?.message ?? null;
   const binaryPreview = data?.contentBase64
     ? `data:${data.mimeType ?? "application/octet-stream"};base64,${data.contentBase64}`
@@ -242,44 +237,6 @@ export function FileTabView() {
             </div>
           )}
 
-          {/* Line Wrap Toggle */}
-          {(!hasPreviewSupport || viewMode === "code") && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className={cn(
-                    "h-7 w-7 px-0 cursor-pointer",
-                    wrapLines && "text-primary bg-primary/10",
-                  )}
-                  onClick={() => setWrapLines((prev) => !prev)}
-                >
-                  <WrapText className="h-3.5 w-3.5" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">
-                {wrapLines ? "Disable line wrap" : "Wrap long lines"}
-              </TooltipContent>
-            </Tooltip>
-          )}
-
-          {/* Compare changes toggle */}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-7 w-7 px-0 cursor-pointer text-muted-foreground hover:text-foreground"
-                onClick={() => openDiffToFile(focusedFilePath)}
-                aria-label="Compare file changes"
-              >
-                <GitCompare className="h-3.5 w-3.5" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">Compare changes</TooltipContent>
-          </Tooltip>
-
           {/* Copy content */}
           <Tooltip>
             <TooltipTrigger asChild>
@@ -324,23 +281,6 @@ export function FileTabView() {
               <TooltipContent side="bottom">Download</TooltipContent>
             </Tooltip>
           )}
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => void mutate()}
-                disabled={isLoading || isRefreshing}
-                className="h-7 w-7 px-0 cursor-pointer text-muted-foreground hover:text-foreground"
-              >
-                <RefreshCw
-                  className={cn("h-3.5 w-3.5", isRefreshing && "animate-spin")}
-                />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">Refresh</TooltipContent>
-          </Tooltip>
 
           {/* Close tab */}
           <Tooltip>

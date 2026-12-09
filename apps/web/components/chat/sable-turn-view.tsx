@@ -599,11 +599,15 @@ export const SableTurnView = memo(function SableTurnView({
       if (chunk.kind !== "steps") return;
       const existing = timings.get(chunk.key);
       if (!existing) {
+        // Never fabricate `Date.now() - effectiveTurnStartMs` when mounting an
+        // already-settled historical turn — that produced bogus durations like
+        // "Worked 5h 8m" on a 2-step inner group when the whole turn was 4h 37m.
+        if (!isStreaming) return;
         const startMs =
           idx === 0 && effectiveTurnStartMs ? effectiveTurnStartMs : now;
         timings.set(chunk.key, {
           startMs,
-          endMs: isStreaming && idx === lastIdx ? undefined : now,
+          endMs: idx === lastIdx ? undefined : now,
         });
       } else if ((!isStreaming || idx < lastIdx) && !existing.endMs) {
         existing.endMs = now;

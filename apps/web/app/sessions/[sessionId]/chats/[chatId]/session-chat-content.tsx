@@ -1970,7 +1970,11 @@ export function SessionChatContent({
     }
 
     const isFirstChatInSession = initialIsOnlyChatInSession;
-    const isFirstMessageInChat = !hadInitialMessages && messages.length === 0;
+    const isDefaultTitle =
+      !chatInfo.title?.trim() ||
+      /^new chat(?:\s+\d+)?$/i.test(chatInfo.title.trim());
+    const isFirstMessageInChat =
+      (!hadInitialMessages && messages.length === 0) || isDefaultTitle;
     const trimmedText = messageText.trim();
     const shouldGenerateTitle =
       isFirstMessageInChat &&

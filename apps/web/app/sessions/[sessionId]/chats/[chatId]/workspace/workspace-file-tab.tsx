@@ -80,6 +80,8 @@ export function WorkspaceFileTab({
     {
       revalidateOnFocus: false,
       shouldRetryOnError: false,
+      dedupingInterval: 10_000,
+      keepPreviousData: true,
     },
   );
 
