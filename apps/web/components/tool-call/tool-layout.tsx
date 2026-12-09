@@ -7,6 +7,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { ApprovalButtons } from "./approval-buttons";
 import { Elapsed } from "./elapsed";
+import { useToolTiming } from "./tool-timing-context";
 
 export type ToolLayoutProps = {
   name: string;
@@ -89,6 +90,7 @@ export function ToolLayout({
   nameClassName,
   onHeaderClick,
 }: ToolLayoutProps) {
+  const toolTiming = useToolTiming();
   const initialExpanded = autoExpanded ?? defaultExpanded;
   const [isExpanded, setIsExpanded] = useState(initialExpanded);
   const prevAutoExpandedRef = useRef(autoExpanded);
@@ -287,7 +289,11 @@ export function ToolLayout({
               {meta}
             </span>
           ) : isRunning ? (
-            <Elapsed active />
+            <Elapsed
+              active
+              toolCallId={toolTiming.toolCallId}
+              startedAt={toolTiming.startedAt}
+            />
           ) : null}
         </div>
         {hasExpandedDetails && !isRunning && (

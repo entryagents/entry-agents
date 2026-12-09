@@ -5896,6 +5896,16 @@ const runAgentStep = async (
 
         let lastMidStepCheckpointAt = 0;
         let midStepCheckpointInFlight = false;
+        let pendingMidStepCheckpoint = false;
+        let pendingMidStepCheckpointForced = false;
+        let midStepCheckpointTimer: ReturnType<typeof setTimeout> | null = null;
+        let midStepCheckpointsStopped = false;
+        const liveToolStartedAt: Record<string, number> = {
+          ...(lastOriginalMessage?.role === "assistant" &&
+          lastOriginalMessage.metadata?.toolStartedAt
+            ? lastOriginalMessage.metadata.toolStartedAt
+            : {}),
+        };
         const baseStepParts: WebAgentUIMessage["parts"] =
           lastOriginalMessage?.role === "assistant" &&
           Array.isArray(lastOriginalMessage.parts)
@@ -5954,6 +5964,9 @@ const runAgentStep = async (
               ...(liveStepBreakdown.length > 0
                 ? { stepBreakdown: liveStepBreakdown }
                 : {}),
+              ...(Object.keys(liveToolStartedAt).length > 0
+                ? { toolStartedAt: { ...liveToolStartedAt } }
+                : {}),
             },
           };
           if (stepSecretRedactor?.hasSecrets()) {
@@ -5963,19 +5976,50 @@ const runAgentStep = async (
         };
 
         const maybeScheduleMidStepCheckpoint = (force = false) => {
-          if (midStepCheckpointInFlight) return;
-          const now = Date.now();
-          if (!force && now - lastMidStepCheckpointAt < 1_500) {
+          if (midStepCheckpointsStopped) return;
+          if (midStepCheckpointInFlight) {
+            // Never drop a forced checkpoint (e.g. tool-input-available) or
+            // trailing text update while an earlier write is still in flight.
+            pendingMidStepCheckpoint = true;
+            if (force) {
+              pendingMidStepCheckpointForced = true;
+            }
             return;
+          }
+          const now = Date.now();
+          const elapsed = now - lastMidStepCheckpointAt;
+          if (!force && elapsed < 1_500) {
+            if (!midStepCheckpointTimer) {
+              midStepCheckpointTimer = setTimeout(() => {
+                midStepCheckpointTimer = null;
+                maybeScheduleMidStepCheckpoint(false);
+              }, 1_500 - elapsed);
+            }
+            return;
+          }
+          if (midStepCheckpointTimer) {
+            clearTimeout(midStepCheckpointTimer);
+            midStepCheckpointTimer = null;
           }
           const snapshot = buildLiveAssistantSnapshot();
           if (!snapshot) return;
           lastMidStepCheckpointAt = now;
           midStepCheckpointInFlight = true;
+          pendingMidStepCheckpoint = false;
+          pendingMidStepCheckpointForced = false;
           void persistAssistantMessageInternal(chatId, snapshot)
             .catch(() => {})
             .finally(() => {
               midStepCheckpointInFlight = false;
+              if (
+                !midStepCheckpointsStopped &&
+                (pendingMidStepCheckpoint || pendingMidStepCheckpointForced)
+              ) {
+                const retryForced = pendingMidStepCheckpointForced;
+                pendingMidStepCheckpoint = false;
+                pendingMidStepCheckpointForced = false;
+                maybeScheduleMidStepCheckpoint(retryForced);
+              }
             });
         };
 
@@ -6358,6 +6402,9 @@ const runAgentStep = async (
             if (!liveStepToolParts.has(part.toolCallId)) {
               liveStepToolOrder.push(part.toolCallId);
             }
+            if (liveToolStartedAt[part.toolCallId] === undefined) {
+              liveToolStartedAt[part.toolCallId] = Date.now();
+            }
             liveStepToolParts.set(part.toolCallId, {
               type: `tool-${part.toolName}`,
               toolCallId: part.toolCallId,
@@ -6467,6 +6514,13 @@ const runAgentStep = async (
               }
             }
           }
+        }
+        midStepCheckpointsStopped = true;
+        pendingMidStepCheckpoint = false;
+        pendingMidStepCheckpointForced = false;
+        if (midStepCheckpointTimer) {
+          clearTimeout(midStepCheckpointTimer);
+          midStepCheckpointTimer = null;
         }
         if (!streamWriteFailed) {
           try {

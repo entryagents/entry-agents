@@ -105,6 +105,8 @@ export type WebAgentMessageMetadata = {
     postTokens: number;
     focus?: string;
   };
+  /** Epoch-ms start timestamps keyed by toolCallId so running tool timers persist across page reloads. */
+  toolStartedAt?: Record<string, number>;
 };
 
 export type WebAgentGitDataStatus = "pending" | "success" | "error" | "skipped";
