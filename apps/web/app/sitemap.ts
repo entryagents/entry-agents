@@ -16,6 +16,7 @@ import { SITE_URL } from "@/lib/site";
 const INDEXABLE_PATHS = [
   "/",
   "/pricing",
+  "/compare",
   "/model",
   "/ai-coding-agent",
   "/guide",

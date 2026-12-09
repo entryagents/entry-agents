@@ -6,22 +6,24 @@ const content = `# Entry Agents (also known as Entry)
 
 ## Full context
 
-Entry Agents, also known as Entry, helps you build software by describing what you want in plain language. Start with a blank Workspace, uploaded files, or an optional GitHub repository. The agent can research, edit files, run commands, build applications, test results, and explain its work. Git branches, commits, and pull requests are optional ways to deliver the result.
+Entry Agents, also known as Entry, helps you build software by describing what you want in plain language (by text or live voice dictation). Start with a blank Workspace, uploaded files, or an optional GitHub repository. The agent can research, edit files, run commands, build applications, test results, preview live ports, and explain its work. Git branches, commits, and pull requests are optional ways to deliver the result.
 
 Key facts:
 
-- Every session runs in an isolated sandbox no other session can reach; sandboxes hibernate when inactive and restore with filesystem state intact.
-- Model usage is credit-based. There is no separate Workspace or sandbox fee. Current model prices and context windows are published at ${SITE_URL}/model.
-- Sign-in uses Vercel, Google or GitHub OAuth; expired sandbox filesystems are discarded, while committed work persists in Git.
+- Every session runs in an isolated Linux cloud workspace (1 vCPU / 2 GB default, with opt-in 2 vCPU / 4 GB Heavy VMs on Scale). Builder supports up to 3 concurrent VMs and Scale supports up to 6.
+- Plans are available weekly ($1.50 Sprint, $3.50 Builder, $8 Scale) or monthly ($4 Sprint, $10 Builder, $25 Scale), plus Free ($0) and never-expiring Extra Credits. 100% of every paid plan goes to model credit, with cloud workspace hours included and extra VM hours drawing from your balance ($0.12/hr · $0.24/hr on 2 vCPU).
+- Current model prices and context windows are published at ${SITE_URL}/model.
+- Durable server workflows run up to 24 hours in the background with automatic workspace snapshots (7 to 30 days).
 
-The extended version of this file, including the beginner navigation guide and pricing explanation, is at ${SITE_URL}/llms-full.txt.
+The extended version of this file, including full plan details and capabilities, is at ${SITE_URL}/llms-full.txt.
 
 ## Public pages
 
 - [Entry Agents](${SITE_URL}/): Product overview and sign-in.
-- [Builder guide](${SITE_URL}/guide): Hands-on playbook with quickstart paths, copy-ready prompt recipes, workspace controls, and turn-saving habits.
+- [Builder guide](${SITE_URL}/guide): Hands-on playbook with quickstart paths, copy-ready prompt recipes, workspace controls, compute sizing, and turn-saving habits.
 - [Architecture](${SITE_URL}/ai-coding-agent): Cloud workspace vs local IDE copilot comparison, turn execution lifecycle, and VM/credential isolation boundaries.
-- [Pricing](${SITE_URL}/pricing): Credit-based plans for Entry Agents.
+- [Pricing](${SITE_URL}/pricing): Weekly and monthly plans for Entry Agents.
+- [Compare](${SITE_URL}/compare): Side-by-side comparison of Entry Agents vs. Tembo, RepoBird, Kilo Code, and AWS Kiro.
 - [Models](${SITE_URL}/model): Supported model prices and context windows.
 - [About](${SITE_URL}/about): Why Entry Agents exists and core engineering commitments.
 - [Privacy Policy](${SITE_URL}/privacy): Account, workspace, integration, and billing data practices.
@@ -29,10 +31,10 @@ The extended version of this file, including the beginner navigation guide and p
 
 ## Product capabilities
 
-- Autonomous agents for building software, researching, editing files, and running commands.
-- Workspace sandboxes with filesystem, outbound network, and runtime access.
-- Optional Git branches, commits, and pull requests when a repository is connected.
-- Durable, resumable agent workflows.
+- Autonomous coding agents, Team Wave parallel refactors, and live voice dictation.
+- Isolated Linux cloud workspaces with HTTPS port previews, workspace snapshots, and opt-in Heavy 2 vCPU / 4 GB compute on Scale.
+- Optional Git branches, commits, and pull requests (plus GITHUB_PAT secret support for external upstream repos).
+- Durable, resumable agent workflows with background runs up to 24 hours.
 
 Canonical site: ${SITE_URL}
 `;

@@ -45,13 +45,13 @@ const COMPARISON_ROWS = [
     dimension: "Where code runs",
     localCopilot: "Shares your laptop CPU, local ports, and dirty working tree",
     entryCloud:
-      "Dedicated isolated Ubuntu 24.04 VM provisioned per session on its own git branch",
+      "Dedicated isolated Ubuntu 24.04 VM per project — up to 3 concurrent VMs on Builder or 6 on Scale (with opt-in 2 vCPU / 4 GB Heavy VMs)",
   },
   {
     dimension: "Closing your laptop",
     localCopilot: "Kills the active turn, shell command, and dev server",
     entryCloud:
-      "Server-checkpointed workflow completes tests and reconciles diffs across devices",
+      "Server-checkpointed workflow runs up to 24 hours in the background and reconciles messages, tool timers, and diffs across devices",
   },
   {
     dimension: "Parallel changes",
@@ -77,19 +77,19 @@ const COMPARISON_ROWS = [
 
 const EXECUTION_STAGES = [
   {
-    name: "Provision & checkout",
+    name: "Provision & restore",
     detail:
-      "Opening a session attaches or boots a private Linux VM, mounts uploaded files or checks out your repository branch via ephemeral credentials, and restores cached dependencies.",
+      "Opening a session attaches or boots a private Linux VM (1 vCPU / 2 GB default, or 2 vCPU / 4 GB Heavy on Scale), restores your latest workspace snapshot, and checks out your branch with ephemeral credentials.",
   },
   {
     name: "Tool loop or Team Wave",
     detail:
-      "The agent reads files, runs shell commands, executes tests, and inspects live port output. Multi-module tasks split into dependency waves with locked contracts and non-overlapping file claims.",
+      "Lightweight commands run immediately in-memory while full OS tools execute inside your Linux VM. Multi-module tasks split into dependency waves with locked contracts and non-overlapping file claims.",
   },
   {
     name: "Durable checkpointing",
     detail:
-      "Every step persists on the server workflow runtime rather than a fragile browser socket, so page reloads, network drops, and phone handoffs pick up at the exact live step.",
+      "Every mid-step tool call, message, and timer persists on the server workflow runtime rather than a browser socket, so page reloads, network drops, and phone handoffs pick up cleanly.",
   },
   {
     name: "Diff review & delivery",
@@ -109,11 +109,11 @@ const BOUNDARIES = [
   },
   {
     title: "Scoped secret injection",
-    body: "Third-party API keys saved in Settings → Secrets are injected at runtime by variable reference ($KEY_NAME) so raw credentials never enter your prompt history.",
+    body: "Third-party API keys saved in Settings → Secrets are injected at runtime by variable reference ($KEY_NAME) or locked to allowed hosts (such as GITHUB_PAT for external upstream PRs).",
   },
   {
-    title: "Automatic idle suspend",
-    body: "Inactive VMs suspend automatically after your last command and wake cleanly with filesystem state intact when you return.",
+    title: "Automatic workspace snapshots",
+    body: "Inactive VMs snapshot your workspace to cloud storage (7 to 30 days depending on plan) and restore cleanly when you resume work.",
   },
 ] as const;
 
