@@ -5288,7 +5288,10 @@ const runAgentStep = async (
         onCommandStart: async (info) => {
           const { updateSession } = await import("@/lib/db/sessions");
           try {
-            await updateSession(sessionId, { activeSandboxCommand: info });
+            await updateSession(sessionId, {
+              activeSandboxCommand: info,
+              lifecycleState: "active",
+            });
           } catch (error) {
             console.warn(
               `[sandbox-lifecycle] Failed to persist active command for session ${sessionId}:`,
