@@ -47,8 +47,8 @@ const COMPARISON_ROWS: MatrixRow[] = [
     kiro: "Monthly only",
   },
   {
-    feature: "Sandbox VM billing",
-    entry: "Included hours + balance overflow",
+    feature: "Workspace billing",
+    entry: "Included hours · extra from credit balance",
     tembo: "Billed from minute 1",
     repobird: "PR-runner container",
     kilo: "Separate compute bill ($0.60–$1.20/hr)",
@@ -99,11 +99,11 @@ const COMPARISON_ROWS: MatrixRow[] = [
 const HIGHLIGHTS = [
   {
     title: "Start at $1.50/week or $4/month",
-    body: "Every paid plan puts 100% of its price into model credit. Use a 7-day plan for a sprint or switch to monthly when you ship daily.",
+    body: "Every paid plan puts 100% of its price into model credit. Use a weekly plan for a sprint or switch to monthly when you ship daily.",
   },
   {
-    title: "No separate sandbox bill",
-    body: "Included Linux VM hours drain $0. Past included hours, extra compute draws from your existing balance at $0.12/hr (1 vCPU) or $0.24/hr (2 vCPU).",
+    title: "Workspaces and models in one balance",
+    body: "Every plan includes cloud Linux VM hours. If you run past your included hours, extra compute draws from your existing credit balance at $0.12/hr ($0.24/hr on 2 vCPU).",
   },
   {
     title: "Real cloud workspaces that keep running",

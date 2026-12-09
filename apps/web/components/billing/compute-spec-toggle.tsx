@@ -70,7 +70,7 @@ export function ComputeSpecToggle({
         reason: "scale_heavy_vm",
         errorCode: "SCALE_REQUIRED_FOR_HEAVY_VM",
         detailMessage:
-          "2 vCPU / 4 GiB Heavy VMs are available on Scale ($8/7d or $25/28d).",
+          "2 vCPU / 4 GB Heavy VMs are available on Scale ($8/wk or $25/mo).",
       });
       return;
     }
@@ -172,7 +172,7 @@ export function ComputeSpecToggle({
               </div>
             </div>
             {currentTier === "standard" ? (
-              <Check className="mt-0.5 size-3.5 shrink-0 text-emerald-500" />
+              <Check className="mt-0.5 size-3.5 shrink-0 text-foreground" />
             ) : null}
           </button>
 
@@ -202,7 +202,7 @@ export function ComputeSpecToggle({
               </div>
             </div>
             {currentTier === "heavy" ? (
-              <Check className="mt-0.5 size-3.5 shrink-0 text-emerald-500" />
+              <Check className="mt-0.5 size-3.5 shrink-0 text-foreground" />
             ) : null}
           </button>
         </div>
