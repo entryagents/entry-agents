@@ -51,12 +51,16 @@ const FILE_EXT_BADGES: Record<string, { label: string; colorClass: string }> = {
   env: { label: "ENV", colorClass: "text-amber-600 dark:text-amber-400" },
 };
 
-const SVG_PR_OPEN =
+export const SVG_PR_OPEN =
   '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="inline-block h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>';
-const SVG_PR_MERGED =
+export const SVG_PR_MERGED =
   '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="inline-block h-3.5 w-3.5 shrink-0 text-violet-600 dark:text-violet-400"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M6 21V9a9 9 0 0 0 9 9"/></svg>';
-const SVG_ISSUE =
+export const SVG_PR_CLOSED =
+  '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="inline-block h-3.5 w-3.5 shrink-0 text-red-600 dark:text-red-400"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M6 9v12"/><path d="m21 3-6 6"/><path d="m15 3 6 6"/></svg>';
+export const SVG_ISSUE =
   '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="inline-block h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/></svg>';
+export const SVG_ISSUE_CLOSED =
+  '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="inline-block h-3.5 w-3.5 shrink-0 text-red-600 dark:text-red-400"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>';
 const SVG_COMMIT =
   '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="inline-block h-3.5 w-3.5 shrink-0 text-muted-foreground"><circle cx="12" cy="12" r="3"/><line x1="3" y1="12" x2="9" y2="12"/><line x1="15" y1="12" x2="21" y2="12"/></svg>';
 const SVG_FILE_CODE =
@@ -84,18 +88,22 @@ function renderGitHubLinkHtml(
     }
     const parts = url.pathname.split("/").filter(Boolean);
     if (parts.length < 4) return null;
-    const section = parts[2];
+    const [owner, repo, section, target] = parts;
     const plainText = innerHtml.replace(/<[^>]+>/g, "");
 
     let iconHtml: string | null = null;
-    if (section === "pull" && /^\d+$/.test(parts[3] ?? "")) {
-      iconHtml = /\bmerged\b/i.test(plainText) ? SVG_PR_MERGED : SVG_PR_OPEN;
-    } else if (section === "issues" && /^\d+$/.test(parts[3] ?? "")) {
-      iconHtml = SVG_ISSUE;
-    } else if (
-      section === "commit" &&
-      /^[0-9a-f]{7,40}$/i.test(parts[3] ?? "")
-    ) {
+    let ghLinkAttr = "";
+    if (section === "pull" && /^\d+$/.test(target ?? "")) {
+      iconHtml = /\bmerged\b/i.test(plainText)
+        ? SVG_PR_MERGED
+        : /\bclosed\b/i.test(plainText)
+          ? SVG_PR_CLOSED
+          : SVG_PR_OPEN;
+      ghLinkAttr = ` data-gh-link="${escapeHtmlAttribute(`${owner}/${repo}/pull/${target}`)}"`;
+    } else if (section === "issues" && /^\d+$/.test(target ?? "")) {
+      iconHtml = /\bclosed\b/i.test(plainText) ? SVG_ISSUE_CLOSED : SVG_ISSUE;
+      ghLinkAttr = ` data-gh-link="${escapeHtmlAttribute(`${owner}/${repo}/issues/${target}`)}"`;
+    } else if (section === "commit" && /^[0-9a-f]{7,40}$/i.test(target ?? "")) {
       iconHtml = SVG_COMMIT;
     } else if (section === "blob" && parts.length >= 5) {
       iconHtml = renderFileBadgeHtml(parts.slice(4).join("/"));
@@ -103,7 +111,7 @@ function renderGitHubLinkHtml(
 
     if (!iconHtml) return null;
 
-    return `<a href="${escapeHtmlAttribute(rawHref)}" target="_blank" rel="noopener noreferrer" class="inline-flex max-w-full items-center gap-1 align-baseline font-medium text-foreground no-underline transition-colors hover:underline">${iconHtml}<span>${innerHtml}</span></a>`;
+    return `<a href="${escapeHtmlAttribute(rawHref)}"${ghLinkAttr} target="_blank" rel="noopener noreferrer" class="inline-flex max-w-full items-center gap-1 align-baseline font-medium text-foreground no-underline transition-colors hover:underline"><span data-gh-icon="true" class="inline-flex shrink-0">${iconHtml}</span><span>${innerHtml}</span></a>`;
   } catch {
     return null;
   }

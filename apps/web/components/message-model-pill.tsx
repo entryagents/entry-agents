@@ -187,29 +187,41 @@ export function MessageModelPill({
       : undefined;
 
   const rawUsage = totalMessageUsage ?? lastStepUsage;
-  const effectiveInputTokens =
-    rawUsage?.inputTokens ?? stepAggregatedUsage?.inputTokens ?? 0;
-  const effectiveOutputTokens =
-    rawUsage?.outputTokens ?? stepAggregatedUsage?.outputTokens ?? 0;
-  const effectiveCacheReadTokens =
-    rawUsage?.inputTokenDetails?.cacheReadTokens ??
-    rawUsage?.cachedInputTokens ??
-    stepAggregatedUsage?.cacheReadTokens ??
-    0;
-  const effectiveCacheWriteTokens =
-    rawUsage?.inputTokenDetails?.cacheWriteTokens ??
-    stepAggregatedUsage?.cacheWriteTokens ??
-    0;
-  const effectiveReasoningTokens =
-    rawUsage?.outputTokenDetails?.reasoningTokens ??
-    rawUsage?.reasoningTokens ??
-    stepAggregatedUsage?.reasoningTokens ??
-    0;
-  const totalTokens =
-    rawUsage?.totalTokens ??
-    (effectiveInputTokens + effectiveOutputTokens > 0
-      ? effectiveInputTokens + effectiveOutputTokens
-      : (stepAggregatedUsage?.totalTokens ?? 0));
+  const useStepAggregate = Boolean(
+    stepAggregatedUsage &&
+    stepAggregatedUsage.inputTokens > 0 &&
+    stepAggregatedUsage.inputTokens >= (rawUsage?.inputTokens ?? 0),
+  );
+  const effectiveInputTokens = useStepAggregate
+    ? (stepAggregatedUsage?.inputTokens ?? 0)
+    : (rawUsage?.inputTokens ?? stepAggregatedUsage?.inputTokens ?? 0);
+  const effectiveOutputTokens = useStepAggregate
+    ? (stepAggregatedUsage?.outputTokens ?? 0)
+    : (rawUsage?.outputTokens ?? stepAggregatedUsage?.outputTokens ?? 0);
+  const effectiveCacheReadTokens = useStepAggregate
+    ? (stepAggregatedUsage?.cacheReadTokens ?? 0)
+    : (rawUsage?.inputTokenDetails?.cacheReadTokens ??
+      rawUsage?.cachedInputTokens ??
+      stepAggregatedUsage?.cacheReadTokens ??
+      0);
+  const effectiveCacheWriteTokens = useStepAggregate
+    ? (stepAggregatedUsage?.cacheWriteTokens ?? 0)
+    : (rawUsage?.inputTokenDetails?.cacheWriteTokens ??
+      stepAggregatedUsage?.cacheWriteTokens ??
+      0);
+  const effectiveReasoningTokens = useStepAggregate
+    ? (stepAggregatedUsage?.reasoningTokens ?? 0)
+    : (rawUsage?.outputTokenDetails?.reasoningTokens ??
+      rawUsage?.reasoningTokens ??
+      stepAggregatedUsage?.reasoningTokens ??
+      0);
+  const totalTokens = useStepAggregate
+    ? (stepAggregatedUsage?.totalTokens ??
+      effectiveInputTokens + effectiveOutputTokens)
+    : (rawUsage?.totalTokens ??
+      (effectiveInputTokens + effectiveOutputTokens > 0
+        ? effectiveInputTokens + effectiveOutputTokens
+        : (stepAggregatedUsage?.totalTokens ?? 0)));
 
   // Uncached input = full-price input tokens (in minus any cache read/write).
   const effectiveUncachedInputTokens = Math.max(
