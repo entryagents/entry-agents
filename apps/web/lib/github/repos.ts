@@ -103,6 +103,59 @@ export function filterRepositories(
   return filtered.slice(0, normalizedLimit);
 }
 
+async function fetchUserAccessibleRepoFullNames(
+  userToken: string,
+): Promise<Set<string>> {
+  const fullNames = new Set<string>();
+  const perPage = 100;
+
+  for (let page = 1; page <= INSTALLATION_REPOS_MAX_PAGES; page++) {
+    const endpoint = new URL("https://api.github.com/user/repos");
+    endpoint.searchParams.set(
+      "affiliation",
+      "owner,collaborator,organization_member",
+    );
+    endpoint.searchParams.set("per_page", `${perPage}`);
+    endpoint.searchParams.set("page", `${page}`);
+
+    const response = await fetch(endpoint, {
+      headers: {
+        Authorization: `Bearer ${userToken}`,
+        Accept: "application/vnd.github.v3+json",
+      },
+    });
+
+    if (!response.ok) {
+      const body = await response.text();
+      throw new Error(
+        `Failed to fetch user repositories: ${response.status} ${body}`,
+      );
+    }
+
+    const json: unknown = await response.json();
+    if (!Array.isArray(json)) {
+      break;
+    }
+
+    for (const item of json) {
+      if (
+        item &&
+        typeof item === "object" &&
+        "full_name" in item &&
+        typeof item.full_name === "string"
+      ) {
+        fullNames.add(item.full_name.toLowerCase());
+      }
+    }
+
+    if (json.length < perPage) {
+      break;
+    }
+  }
+
+  return fullNames;
+}
+
 /**
  * List repositories accessible to the user through a specific GitHub App
  * installation. Uses the user's OAuth token so GitHub computes the
@@ -122,6 +175,97 @@ export async function listUserInstallationRepositories({
   const perPage = 50;
   const maxPages = INSTALLATION_REPOS_MAX_PAGES;
   const matchedRepos: z.infer<typeof installationRepoSchema>[] = [];
+
+  const { isGitHubOAuthAppToken } = await import("./oauth-config");
+  if (isGitHubOAuthAppToken(userToken)) {
+    const {
+      isGitHubAppConfigured,
+      mintReadOnlyInstallationToken,
+      revokeInstallationToken,
+    } = await import("./app");
+
+    if (isGitHubAppConfigured()) {
+      const [accessibleFullNames, installationToken] = await Promise.all([
+        fetchUserAccessibleRepoFullNames(userToken),
+        mintReadOnlyInstallationToken(installationId),
+      ]);
+
+      try {
+        for (let page = 1; page <= maxPages; page++) {
+          const endpoint = new URL(
+            "https://api.github.com/installation/repositories",
+          );
+          endpoint.searchParams.set("per_page", `${perPage}`);
+          endpoint.searchParams.set("page", `${page}`);
+
+          const response = await fetch(endpoint, {
+            headers: {
+              Authorization: `Bearer ${installationToken}`,
+              Accept: "application/vnd.github.v3+json",
+            },
+          });
+
+          if (!response.ok) {
+            const body = await response.text();
+            throw new Error(
+              `Failed to fetch installation repositories: ${response.status} ${body}`,
+            );
+          }
+
+          const json = await response.json();
+          const parsed = installationReposResponseSchema.safeParse(json);
+          if (!parsed.success) {
+            throw new Error(
+              "Invalid GitHub installation repositories response",
+            );
+          }
+
+          if (parsed.data.repositories.length === 0) {
+            break;
+          }
+
+          const pageMatches = parsed.data.repositories.filter((repo) => {
+            if (!accessibleFullNames.has(repo.full_name.toLowerCase())) {
+              return false;
+            }
+            const matchesOwner = ownerFilter
+              ? repo.owner.login.toLowerCase() === ownerFilter
+              : true;
+
+            const matchesQuery = queryFilter
+              ? repo.name.toLowerCase().includes(queryFilter)
+              : true;
+
+            return matchesOwner && matchesQuery;
+          });
+
+          matchedRepos.push(...pageMatches);
+
+          if (matchedRepos.length >= normalizedLimit) {
+            break;
+          }
+
+          if (parsed.data.repositories.length < perPage) {
+            break;
+          }
+        }
+      } finally {
+        await revokeInstallationToken(installationToken).catch(() => {});
+      }
+
+      matchedRepos.sort(compareRepositoriesByRecentActivity);
+
+      return matchedRepos.slice(0, normalizedLimit).map((repo) => ({
+        name: repo.name,
+        full_name: repo.full_name,
+        description: repo.description,
+        private: repo.private,
+        clone_url: repo.clone_url,
+        updated_at: repo.updated_at,
+        language: repo.language,
+      }));
+    }
+  }
 
   for (let page = 1; page <= maxPages; page++) {
     const endpoint = new URL(

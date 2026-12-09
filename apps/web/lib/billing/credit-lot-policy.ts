@@ -6,7 +6,7 @@
  *   - Monthly plan (`plan`): exact end of the 1-month billing cycle.
  *   - Free (`free`): 30 days from signup.
  *   - Gifted (`gifted`): 90 days (3 months) from grant.
- *   - Purchased (`purchased`): 90 days from purchase.
+ *   - Purchased (`purchased`): never expires (100-year sentinel for FEFO order).
  *
  * Consumption order (First-Expiring, First-Out / FEFO):
  *   1. Earliest `expiresAt` first across all active non-expired lots, so no

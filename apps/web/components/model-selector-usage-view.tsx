@@ -48,6 +48,8 @@ export function ModelSelectorUsageView({
   const { data, isLoading } = useBillingMe();
 
   const windows = data?.usageWindows ?? null;
+  const sandboxUsage = data?.sandboxUsage ?? null;
+  const maxConcurrentVms = data?.maxConcurrentVms ?? 1;
   const mode: "rolling" | "fixed" = windows?.mode ?? "rolling";
 
   const rows = windows
@@ -77,6 +79,20 @@ export function ModelSelectorUsageView({
       ]
     : [];
 
+  const vmPct = sandboxUsage
+    ? sandboxUsage.includedHours > 0
+      ? Math.min(
+          100,
+          Math.round(
+            (sandboxUsage.usedHours / sandboxUsage.includedHours) * 100,
+          ),
+        )
+      : 100
+    : 0;
+  const vmBlocked = sandboxUsage?.billingMode === "blocked";
+  const vmOverflow = sandboxUsage?.billingMode === "overflow";
+  const vmWarn = !vmBlocked && (vmOverflow || vmPct >= 80);
+
   return (
     <div className="p-2">
       <div className="flex items-center justify-between gap-2 px-1">
@@ -101,9 +117,9 @@ export function ModelSelectorUsageView({
       <div className="mt-2 space-y-2.5 px-2 pb-1 text-xs">
         {isLoading && !data ? (
           <div className="py-3 text-center text-muted-foreground">
-            Loading usage...
+            Loading usage
           </div>
-        ) : rows.length > 0 ? (
+        ) : rows.length > 0 || sandboxUsage ? (
           <>
             {rows.map(({ id, label, win, resetText }) => {
               const pct = getUsageWindowPercent(win.usedCents, win.limitCents);
@@ -154,6 +170,58 @@ export function ModelSelectorUsageView({
                 </div>
               );
             })}
+
+            {sandboxUsage ? (
+              <div
+                className={cn(
+                  "space-y-1",
+                  rows.length > 0 && "border-t border-border/50 pt-2",
+                )}
+              >
+                <div className="flex items-baseline justify-between gap-2 tabular-nums">
+                  <span className="font-medium text-foreground">Cloud VM</span>
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    <span className="text-foreground/90">
+                      {sandboxUsage.usedHours.toFixed(1)}h
+                    </span>
+                    {" / "}
+                    {sandboxUsage.includedHours}h
+                    <span
+                      className={cn(
+                        "ml-1.5",
+                        vmBlocked
+                          ? "font-medium text-red-500 dark:text-red-400"
+                          : vmWarn
+                            ? "font-medium text-amber-600 dark:text-amber-400"
+                            : "text-muted-foreground",
+                      )}
+                    >
+                      {vmPct}%
+                    </span>
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/[0.08]">
+                  <div
+                    className={cn(
+                      "h-full rounded-full transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                      vmBlocked
+                        ? "bg-red-500"
+                        : vmWarn
+                          ? "bg-amber-500"
+                          : "bg-foreground/75",
+                    )}
+                    style={{ width: `${vmPct}%` }}
+                  />
+                </div>
+                <div className="text-[11px] text-muted-foreground/80 tabular-nums">
+                  {vmBlocked
+                    ? "VM limit reached"
+                    : vmOverflow
+                      ? `Using credit balance (${formatUsdCents(sandboxUsage.standardOverflowCentsPerHour)}/hr)`
+                      : `Up to ${maxConcurrentVms} concurrent ${maxConcurrentVms === 1 ? "VM" : "VMs"}`}
+                </div>
+              </div>
+            ) : null}
 
             <div className="border-t border-border/50 pt-1.5">
               <Link

@@ -399,8 +399,9 @@ export default function SettingsBillingPage() {
                   />
                 </span>
                 <span className="font-mono text-sm tabular-nums text-foreground">
-                  {formatUsdCents(planCreditCents)} /{" "}
-                  {formatUsdCents(grantCents)}
+                  {planCreditCents > grantCents
+                    ? formatUsdCents(planCreditCents)
+                    : `${formatUsdCents(planCreditCents)} / ${formatUsdCents(grantCents)}`}
                 </span>
               </div>
             ) : null}
@@ -478,8 +479,9 @@ export default function SettingsBillingPage() {
                     Monthly plan
                   </td>
                   <td className="py-3 md:py-2 font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
-                    {formatUsdCents(planCreditCents)} /{" "}
-                    {formatUsdCents(grantCents)}
+                    {planCreditCents > grantCents
+                      ? formatUsdCents(planCreditCents)
+                      : `${formatUsdCents(planCreditCents)} / ${formatUsdCents(grantCents)}`}
                   </td>
                   <td className="py-3 md:py-2 text-right font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
                     {hasFutureRenewal && billing.expiresAt
@@ -527,9 +529,7 @@ export default function SettingsBillingPage() {
                     {formatUsdCents(topUpBalanceCents)}
                   </td>
                   <td className="py-3 md:py-2 text-right font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
-                    {billing.topUpExpiresAt
-                      ? formatExpirationDate(billing.topUpExpiresAt)
-                      : "90 days"}
+                    Never expires
                   </td>
                 </tr>
               ) : null}

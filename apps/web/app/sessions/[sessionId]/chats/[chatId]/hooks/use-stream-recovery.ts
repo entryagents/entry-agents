@@ -180,6 +180,10 @@ export function useStreamRecovery({
 
         if (serverChat?.status === "cancelled") {
           divergenceTrackerRef.current.reset();
+          if (live.isChatInFlight) {
+            retryChatStream({ auto: true, strategy: "soft" });
+            return;
+          }
           markChatStoppedByUser(chatId);
           if (previous?.stamp !== serverStamp) {
             await onReconcileSnapshot?.();

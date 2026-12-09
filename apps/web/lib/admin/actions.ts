@@ -95,9 +95,11 @@ async function requireAdmin(): Promise<string> {
  * Uses HTTP Basic auth with clientId:clientSecret.
  */
 async function revokeGitHubToken(token: string): Promise<boolean> {
-  const clientId = process.env.NEXT_PUBLIC_GITHUB_CLIENT_ID;
-  const clientSecret = process.env.GITHUB_CLIENT_SECRET;
-  if (!clientId || !clientSecret) return false;
+  const { getGitHubTokenRevocationConfig } =
+    await import("@/lib/github/oauth-config");
+  const revocationConfig = getGitHubTokenRevocationConfig(token);
+  if (!revocationConfig) return false;
+  const { clientId, clientSecret } = revocationConfig;
 
   try {
     const res = await fetch(

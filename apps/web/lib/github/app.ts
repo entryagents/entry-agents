@@ -76,7 +76,7 @@ export function isGitHubAppConfigured(): boolean {
   );
 }
 
-async function getAppJwt(): Promise<string> {
+export async function getAppJwt(): Promise<string> {
   const { appId, privateKey } = getGitHubAppConfig();
 
   const auth = createAppAuth({
@@ -136,6 +136,47 @@ export async function mintInstallationToken(params: {
     repositoryIds,
     permissions,
   };
+}
+
+/**
+ * Mints a metadata-only installation token across an installation's selected
+ * repositories so the backend can enumerate installation repositories when the
+ * user authenticated with a standalone GitHub OAuth App (`gho_`) token.
+ * Callers must revoke the token in a `finally` block.
+ */
+export async function mintReadOnlyInstallationToken(
+  installationId: number,
+): Promise<string> {
+  const appJwt = await getAppJwt();
+  const response = await fetch(
+    `https://api.github.com/app/installations/${installationId}/access_tokens`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${appJwt}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+      body: JSON.stringify({
+        permissions: { metadata: "read" },
+      }),
+    },
+  );
+
+  if (!response.ok) {
+    const body = await response.text();
+    throw new Error(
+      `Failed to mint read-only GitHub installation token: ${response.status} ${body}`,
+    );
+  }
+
+  const payload: unknown = await response.json();
+  const parsed = installationTokenResponseSchema.safeParse(payload);
+  if (!parsed.success) {
+    throw new Error("Invalid GitHub installation token response");
+  }
+
+  return parsed.data.token;
 }
 
 export async function revokeInstallationToken(token: string): Promise<void> {

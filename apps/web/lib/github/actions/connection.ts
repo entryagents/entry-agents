@@ -3,6 +3,7 @@
 import { cookies } from "next/headers";
 import { deleteInstallationsByUserId } from "@/lib/db/installations";
 import { deleteGitHubAccountLink, hasGitHubAccount } from "@/lib/github/users";
+import { getGitHubTokenRevocationConfig } from "@/lib/github/oauth-config";
 import { getUserGitHubToken } from "@/lib/github/token";
 import { getServerSession } from "@/lib/session/get-server-session";
 
@@ -26,9 +27,9 @@ export async function unlinkGitHub(): Promise<{
     try {
       const token = await getUserGitHubToken(session.user.id);
       if (token) {
-        const clientId = process.env.NEXT_PUBLIC_GITHUB_CLIENT_ID;
-        const clientSecret = process.env.GITHUB_CLIENT_SECRET;
-        if (clientId && clientSecret) {
+        const revocationConfig = getGitHubTokenRevocationConfig(token);
+        if (revocationConfig) {
+          const { clientId, clientSecret } = revocationConfig;
           await fetch(`https://api.github.com/applications/${clientId}/token`, {
             method: "DELETE",
             headers: {
