@@ -99,7 +99,7 @@ export function PricingMatrix({
           render: (p) =>
             p.tier === "free"
               ? `${p.sandboxHoursCap} hrs`
-              : `${p.sandboxHoursCap} hrs + balance overflow`,
+              : `${p.sandboxHoursCap} hrs (extra from balance)`,
         },
         {
           label: "Background run limit",
@@ -123,8 +123,8 @@ export function PricingMatrix({
           Compare plans
         </h2>
         <p className="text-xs text-(--l-fg-3)">
-          {cadence === "weekly" ? "7-day cycle" : "28-day cycle"} · Prices in
-          USD
+          {cadence === "weekly" ? "Weekly billing" : "Monthly billing"} · Prices
+          in USD
         </p>
       </div>
 

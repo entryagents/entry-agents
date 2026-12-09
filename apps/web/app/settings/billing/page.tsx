@@ -186,35 +186,33 @@ export default function SettingsBillingPage() {
         </div>
       </section>
 
-      {/* Sandbox Compute Section */}
+      {/* Workspace Compute Section */}
       {billing.sandboxUsage ? (
         <section className="rounded-xl border border-border bg-card p-5">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-semibold text-foreground">
-                  Sandbox compute
+                  Cloud workspaces
                 </h2>
                 <span
                   className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium ${
-                    billing.sandboxUsage.billingMode === "included"
-                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-                      : billing.sandboxUsage.billingMode === "overflow"
-                        ? "border-border bg-muted text-foreground"
-                        : "border-destructive/30 bg-destructive/10 text-destructive"
+                    billing.sandboxUsage.billingMode === "blocked"
+                      ? "border-destructive/30 bg-destructive/10 text-destructive"
+                      : "border-border bg-muted/50 text-foreground"
                   }`}
                 >
                   {billing.sandboxUsage.billingMode === "included"
-                    ? "Included ($0 drain)"
+                    ? "Included hours"
                     : billing.sandboxUsage.billingMode === "overflow"
-                      ? "Balance overflow active"
-                      : "VM cap reached"}
+                      ? "Using credit balance"
+                      : "VM limit reached"}
                 </span>
               </div>
               <p className="max-w-xl text-sm leading-relaxed text-muted-foreground">
                 {isPaidPlan
-                  ? `No separate sandbox bill. After your ${billing.sandboxUsage.includedHours}h included 1-vCPU-equivalent hours, extra compute draws automatically from your existing balance (${formatUsdCents(billing.sandboxUsage.standardOverflowCentsPerHour)}/hr 1 vCPU${billing.heavyVmAllowed ? ` · ${formatUsdCents(billing.sandboxUsage.heavyOverflowCentsPerHour)}/hr 2 vCPU Heavy` : ""}).`
-                  : `Free includes ${billing.sandboxUsage.includedHours}h of Linux VM compute (1 vCPU / 2 GiB). Upgrade to Sprint Weekly ($1.50 / 7d) for 6h included + balance overflow.`}
+                  ? `Includes ${billing.sandboxUsage.includedHours} hrs of cloud Linux compute per cycle. Additional VM hours draw from your credit balance (${formatUsdCents(billing.sandboxUsage.standardOverflowCentsPerHour)}/hr${billing.heavyVmAllowed ? ` · ${formatUsdCents(billing.sandboxUsage.heavyOverflowCentsPerHour)}/hr on 2 vCPU` : ""}).`
+                  : `Includes ${billing.sandboxUsage.includedHours} hrs of cloud Linux compute (1 vCPU / 2 GB). Upgrade to Sprint ($1.50/wk) for 6 hrs included and balance-backed extra hours.`}
               </p>
             </div>
             <div className="shrink-0 text-left sm:text-right tabular-nums">
@@ -236,9 +234,7 @@ export default function SettingsBillingPage() {
                 className={`h-full rounded-full transition-all ${
                   billing.sandboxUsage.billingMode === "blocked"
                     ? "bg-destructive"
-                    : billing.sandboxUsage.billingMode === "overflow"
-                      ? "bg-foreground"
-                      : "bg-emerald-500"
+                    : "bg-foreground"
                 }`}
                 style={{
                   width: `${Math.min(

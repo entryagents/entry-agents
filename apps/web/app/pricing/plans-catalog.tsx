@@ -134,9 +134,7 @@ function getPlanBullets(plan: PlanRow): string[] {
       : plan.maxConcurrentVms === 1
         ? "1 cloud Linux VM (1 vCPU / 2 GB)"
         : `${plan.maxConcurrentVms} concurrent Linux VMs`,
-    plan.tier === "free"
-      ? `${plan.sandboxHoursCap} hrs included VM compute`
-      : `${plan.sandboxHoursCap} hrs VM included, then balance overflow`,
+    `${plan.sandboxHoursCap} hrs cloud VM included`,
     `Up to ${plan.backgroundRunLabel} background runs · ${plan.snapshotRetentionDays}d snapshots`,
   ];
 }
@@ -396,8 +394,8 @@ export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
           {/* Quiet single-row footer bar inside the grid */}
           <div className="flex flex-col items-start justify-between gap-3 border-t border-(--l-border) bg-(--l-surface-3) px-6 py-4 text-xs text-(--l-fg-2) sm:flex-row sm:items-center">
             <span>
-              No separate sandbox bill. Extra compute past included hours draws
-              from your balance at $0.12/hr (1 vCPU) or $0.24/hr (2 vCPU).
+              Cloud workspaces and models share one balance. Extra VM hours draw
+              from your credit at $0.12/hr ($0.24/hr on 2 vCPU).
             </span>
             <Link
               href="/compare"

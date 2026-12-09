@@ -126,28 +126,23 @@ export function UpgradeLimitModal({
           <div className="min-w-0 flex-1">
             {isFreeModal ? (
               <div className="space-y-2">
-                <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/[0.08] px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                <div className="inline-flex items-center gap-1.5 rounded-full border border-border bg-muted/50 px-2.5 py-0.5 text-[11px] font-medium text-foreground">
                   <Sparkles className="size-3 shrink-0" strokeWidth={1.75} />
                   <span>
-                    You&apos;re on a roll · Workspace &amp; chat saved right
-                    where you left off
+                    Workspace &amp; chat saved right where you left off
                   </span>
                 </div>
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
                     <span>
-                      {isSandboxCap
-                        ? "Free sandbox allowance"
-                        : "Daily prompts"}
+                      {isSandboxCap ? "Free workspace hours" : "Daily prompts"}
                     </span>
                     <span className="font-mono text-foreground">
-                      {isSandboxCap
-                        ? "2 / 2 sandbox hrs"
-                        : "5 / 5 daily prompts"}
+                      {isSandboxCap ? "2 / 2 VM hrs" : "5 / 5 daily prompts"}
                     </span>
                   </div>
                   <div className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/[0.08]">
-                    <div className="h-full w-full rounded-full bg-emerald-500" />
+                    <div className="h-full w-full rounded-full bg-foreground" />
                   </div>
                 </div>
               </div>
@@ -202,12 +197,11 @@ export function UpgradeLimitModal({
               Don&apos;t lose your momentum — keep shipping for $1.50
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
-              No monthly lock-in, no separate VM bill. Try a{" "}
+              No monthly commitment — try{" "}
               <span className="font-medium text-foreground">
-                7-day Sprint for $1.50
-              </span>{" "}
-              (less than a coffee) — 100% goes straight into your wallet and
-              stretches up to{" "}
+                Sprint Weekly for $1.50
+              </span>
+              . 100% goes straight into your model balance and stretches up to{" "}
               <span className="font-medium text-foreground">$2.70</span> on
               Flash models.
             </p>
@@ -215,53 +209,50 @@ export function UpgradeLimitModal({
             <ul className="mt-4 space-y-2 rounded-xl border border-border/70 bg-muted/25 p-3.5 text-xs text-muted-foreground">
               <li className="flex items-start gap-2">
                 <Check
-                  className="mt-0.5 size-3.5 shrink-0 text-emerald-500"
-                  strokeWidth={2}
+                  className="mt-0.5 size-3.5 shrink-0 text-foreground"
+                  strokeWidth={1.75}
                 />
                 <span>
                   <strong className="font-medium text-foreground">
                     100% credit pass-through:
                   </strong>{" "}
-                  $1.50 balance stretching up to $2.70 on DeepSeek V4.1 &amp;
-                  GLM-5.3 Flash (1.8× deal) + Smart Auto-Route unlocked
+                  $1.50 balance stretching up to $2.70 on Flash models
                 </span>
               </li>
               <li className="flex items-start gap-2">
                 <Check
-                  className="mt-0.5 size-3.5 shrink-0 text-emerald-500"
-                  strokeWidth={2}
+                  className="mt-0.5 size-3.5 shrink-0 text-foreground"
+                  strokeWidth={1.75}
                 />
                 <span>
                   <strong className="font-medium text-foreground">
-                    No separate sandbox bill:
+                    Workspaces included:
                   </strong>{" "}
-                  6h included Linux VM hours + instant virtual_bash + 3-day
-                  snapshots &amp; 4h background runs
+                  6 hrs cloud Linux VM, 3-day snapshots, and 4h background runs
                 </span>
               </li>
               <li className="flex items-start gap-2">
                 <Check
-                  className="mt-0.5 size-3.5 shrink-0 text-emerald-500"
-                  strokeWidth={2}
+                  className="mt-0.5 size-3.5 shrink-0 text-foreground"
+                  strokeWidth={1.75}
                 />
                 <span>
                   <strong className="font-medium text-foreground">
-                    All frontier models unlocked:
+                    All frontier models:
                   </strong>{" "}
-                  Switch to Kimi K3, Step 5, Claude Haiku 5.5, or GPT-6 Luna
-                  anytime
+                  Switch to any supported model anytime
                 </span>
               </li>
               <li className="flex items-start gap-2">
                 <Check
-                  className="mt-0.5 size-3.5 shrink-0 text-emerald-500"
-                  strokeWidth={2}
+                  className="mt-0.5 size-3.5 shrink-0 text-foreground"
+                  strokeWidth={1.75}
                 />
                 <span>
                   <strong className="font-medium text-foreground">
-                    Zero commitment:
+                    Flexible billing:
                   </strong>{" "}
-                  Try 7 days risk-free; cancel or pause anytime
+                  Weekly or monthly — cancel anytime
                 </span>
               </li>
             </ul>
@@ -272,9 +263,9 @@ export function UpgradeLimitModal({
                 onClick={
                   onSelectPlan ? () => onSelectPlan("sprint_weekly") : undefined
                 }
-                className="flex h-10 w-full items-center justify-between rounded-lg bg-emerald-600 px-4 text-sm font-medium text-white transition-colors hover:bg-emerald-500 cursor-pointer"
+                className="flex h-10 w-full items-center justify-between rounded-lg bg-foreground px-4 text-sm font-medium text-background transition-opacity hover:opacity-90 cursor-pointer"
               >
-                <span>Try Sprint Weekly — $1.50 / 7 days</span>
+                <span>Try Sprint Weekly — $1.50 / week</span>
                 <ArrowRight className="size-4 shrink-0" strokeWidth={1.75} />
               </ActionButton>
 
@@ -287,8 +278,7 @@ export function UpgradeLimitModal({
                 }
                 className="flex h-9 w-full items-center justify-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted cursor-pointer"
               >
-                Or grab Sprint Monthly ($4 / 28 days) — save 33% &amp; get 2.0×
-                Flash stretch
+                Or choose Sprint Monthly ($4 / month) — save 33%
               </ActionButton>
             </div>
 
@@ -303,7 +293,7 @@ export function UpgradeLimitModal({
                   onSwitchToFreeModel?.();
                   onClose();
                 }}
-                className="font-medium text-foreground underline decoration-border underline-offset-4 transition-colors hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer"
+                className="font-medium text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground cursor-pointer"
               >
                 Keep chatting on :free models ($0)
               </button>
@@ -337,28 +327,28 @@ export function UpgradeLimitModal({
                   <li>Up to 2.0× Flash stretch</li>
                 </ul>
               </div>
-              <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/[0.05] p-3 text-xs">
+              <div className="rounded-xl border border-foreground/20 bg-muted/40 p-3 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium text-foreground">Builder</span>
-                  <span className="font-mono text-[11px] text-emerald-700 tabular-nums dark:text-emerald-300">
-                    $10 / 28d
+                  <span className="font-mono text-[11px] text-foreground tabular-nums">
+                    $10 / mo
                   </span>
                 </div>
                 <ul className="mt-2 space-y-1.5 text-foreground/90">
                   <li className="flex items-center gap-1.5">
-                    <Check className="size-3 shrink-0 text-emerald-500" />
+                    <Check className="size-3 shrink-0 text-foreground" />
                     <span>$10 → up to $25 Flash (2.5×)</span>
                   </li>
                   <li className="flex items-center gap-1.5">
-                    <Check className="size-3 shrink-0 text-emerald-500" />
-                    <span>3 concurrent Boxd VMs</span>
+                    <Check className="size-3 shrink-0 text-foreground" />
+                    <span>3 concurrent cloud VMs</span>
                   </li>
                   <li className="flex items-center gap-1.5">
-                    <Check className="size-3 shrink-0 text-emerald-500" />
-                    <span>20h included + auto overflow</span>
+                    <Check className="size-3 shrink-0 text-foreground" />
+                    <span>20 hrs VM included</span>
                   </li>
                   <li className="flex items-center gap-1.5">
-                    <Check className="size-3 shrink-0 text-emerald-500" />
+                    <Check className="size-3 shrink-0 text-foreground" />
                     <span>14-day snapshots · 16h runs</span>
                   </li>
                 </ul>
@@ -373,9 +363,9 @@ export function UpgradeLimitModal({
                     ? () => onSelectPlan("builder_monthly")
                     : undefined
                 }
-                className="flex h-10 w-full items-center justify-between rounded-lg bg-emerald-600 px-4 text-sm font-medium text-white transition-colors hover:bg-emerald-500 cursor-pointer"
+                className="flex h-10 w-full items-center justify-between rounded-lg bg-foreground px-4 text-sm font-medium text-background transition-opacity hover:opacity-90 cursor-pointer"
               >
-                <span>Upgrade to Builder — $10 / 28 days</span>
+                <span>Upgrade to Builder — $10 / month</span>
                 <ArrowRight className="size-4 shrink-0" strokeWidth={1.75} />
               </ActionButton>
 
@@ -389,7 +379,7 @@ export function UpgradeLimitModal({
                   }
                   className="flex h-9 w-full items-center justify-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted cursor-pointer"
                 >
-                  Builder Weekly — $3.50 / 7d
+                  Builder Weekly — $3.50 / wk
                 </ActionButton>
                 <ActionButton
                   href="/settings/billing?topup=500"
@@ -403,7 +393,7 @@ export function UpgradeLimitModal({
                 </ActionButton>
               </div>
               <p className="text-center text-[11px] text-muted-foreground">
-                Extra Credits never expire and bypass pacing windows
+                Extra Credits never expire
               </p>
             </div>
           </div>
@@ -415,59 +405,60 @@ export function UpgradeLimitModal({
               className="text-lg font-medium tracking-tight text-foreground"
             >
               {isHeavyVmModal
-                ? "Unlock 2 vCPU / 4 GiB Heavy VMs on Scale"
-                : "Build without watching the meter on Scale"}
+                ? "2 vCPU / 4 GB Heavy VMs on Scale"
+                : "Build without limits on Scale"}
             </h2>
             <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
               {detailMessage ||
-                "Scale unlocks 6 concurrent VMs, opt-in 2 vCPU / 4 GiB Heavy VMs per project, 50h included sandbox hours, and no weekly pacing locks."}
+                "Scale includes 6 concurrent VMs, opt-in 2 vCPU / 4 GB Heavy VMs per project, and 50 hrs of cloud Linux compute."}
             </p>
 
             <ul className="mt-4 space-y-2 rounded-xl border border-border/70 bg-muted/25 p-3.5 text-xs text-muted-foreground">
               <li className="flex items-start gap-2">
                 <Check
-                  className="mt-0.5 size-3.5 shrink-0 text-emerald-500"
-                  strokeWidth={2}
+                  className="mt-0.5 size-3.5 shrink-0 text-foreground"
+                  strokeWidth={1.75}
                 />
                 <span>
                   <strong className="font-medium text-foreground">
                     $25 → up to $75 Flash usage (3.0×):
                   </strong>{" "}
-                  highest model stretch + no weekly lock (35% 5h burst)
+                  highest model stretch with no weekly lock
                 </span>
               </li>
               <li className="flex items-start gap-2">
                 <Check
-                  className="mt-0.5 size-3.5 shrink-0 text-emerald-500"
-                  strokeWidth={2}
+                  className="mt-0.5 size-3.5 shrink-0 text-foreground"
+                  strokeWidth={1.75}
                 />
                 <span>
                   <strong className="font-medium text-foreground">
-                    6 concurrent VMs + opt-in 2 vCPU / 4 GiB Heavy VMs:
+                    6 concurrent VMs + 2 vCPU / 4 GB Heavy toggle:
                   </strong>{" "}
-                  toggle Heavy compute per project anytime
+                  enable Heavy compute per project anytime
                 </span>
               </li>
               <li className="flex items-start gap-2">
                 <Check
-                  className="mt-0.5 size-3.5 shrink-0 text-emerald-500"
-                  strokeWidth={2}
+                  className="mt-0.5 size-3.5 shrink-0 text-foreground"
+                  strokeWidth={1.75}
                 />
                 <span>
                   <strong className="font-medium text-foreground">
-                    50h included sandbox + seamless balance overflow:
+                    50 hrs cloud VM included:
                   </strong>{" "}
-                  $0.12/hr standard · $0.24/hr heavy overflow
+                  extra VM hours draw from your balance ($0.12/hr · $0.24/hr on
+                  2 vCPU)
                 </span>
               </li>
               <li className="flex items-start gap-2">
                 <Check
-                  className="mt-0.5 size-3.5 shrink-0 text-emerald-500"
-                  strokeWidth={2}
+                  className="mt-0.5 size-3.5 shrink-0 text-foreground"
+                  strokeWidth={1.75}
                 />
                 <span>
                   <strong className="font-medium text-foreground">
-                    24h background runs &amp; 30-day R2 snapshots
+                    24h background runs &amp; 30-day workspace snapshots
                   </strong>
                 </span>
               </li>
@@ -479,9 +470,9 @@ export function UpgradeLimitModal({
                 onClick={
                   onSelectPlan ? () => onSelectPlan("scale_monthly") : undefined
                 }
-                className="flex h-10 w-full items-center justify-between rounded-lg bg-emerald-600 px-4 text-sm font-medium text-white transition-colors hover:bg-emerald-500 cursor-pointer"
+                className="flex h-10 w-full items-center justify-between rounded-lg bg-foreground px-4 text-sm font-medium text-background transition-opacity hover:opacity-90 cursor-pointer"
               >
-                <span>Upgrade to Scale — $25 / 28 days</span>
+                <span>Upgrade to Scale — $25 / month</span>
                 <ArrowRight className="size-4 shrink-0" strokeWidth={1.75} />
               </ActionButton>
 
@@ -495,7 +486,7 @@ export function UpgradeLimitModal({
                   }
                   className="flex h-9 w-full items-center justify-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted cursor-pointer"
                 >
-                  Scale Weekly — $8 / 7d
+                  Scale Weekly — $8 / wk
                 </ActionButton>
                 <ActionButton
                   href="/settings/billing?topup=500"

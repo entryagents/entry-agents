@@ -86,7 +86,7 @@ export function FreePromptNudgeChip({
         className="flex min-w-0 flex-1 items-center gap-1.5 text-left transition-colors hover:text-foreground"
       >
         <Zap
-          className="h-3.5 w-3.5 shrink-0 text-emerald-500"
+          className="h-3.5 w-3.5 shrink-0 text-foreground"
           strokeWidth={1.75}
           aria-hidden="true"
         />
@@ -95,12 +95,12 @@ export function FreePromptNudgeChip({
             1 free prompt left today
           </span>
           <span className="mx-1.5 text-border">·</span>
-          <span className="font-medium text-emerald-600 dark:text-emerald-400">
-            Unlock 7 days of Sprint for $1.50
+          <span className="font-medium text-foreground underline decoration-border underline-offset-4">
+            Try Sprint for $1.50/wk
           </span>
         </span>
         <ArrowRight
-          className="h-3 w-3 shrink-0 text-emerald-600 dark:text-emerald-400"
+          className="h-3 w-3 shrink-0 text-foreground"
           strokeWidth={1.75}
           aria-hidden="true"
         />

@@ -11,7 +11,7 @@ import { PlansCatalog, type PlanRow } from "./plans-catalog";
 export const metadata: Metadata = {
   title: "Pricing",
   description:
-    "Entry plans — Free ($0), Sprint ($1.50/wk or $4/mo), Builder ($3.50/wk or $10/mo), and Scale ($8/wk or $25/mo) with Flash credit stretch, no separate sandbox bill, and never-expiring Extra Credits.",
+    "Entry plans — Free ($0), Sprint ($1.50/wk or $4/mo), Builder ($3.50/wk or $10/mo), and Scale ($8/wk or $25/mo) with included cloud Linux workspaces and never-expiring Extra Credits.",
   alternates: {
     canonical: "/pricing",
   },
