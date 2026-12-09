@@ -32,7 +32,7 @@ const SECTIONS = [
   },
   {
     heading: "2. Subscriptions, credits, and usage limits",
-    body: "Entry Agents offers a free tier with $1 trial credit as well as paid subscription plans (Plus and Builder) that allocate compute credits billed according to published model token rates. Usage exceeding active plan windows or credit balances may be paused until replenished or renewed.",
+    body: "Entry Agents offers a Free tier ($0.50 starter credit) as well as weekly and monthly paid plans (Sprint, Builder, and Scale) and never-expiring Extra Credits. Plan credits cover model usage at published rates plus included cloud workspace hours, with additional VM compute drawing from your available credit balance. Usage exceeding active plan limits or credit balances may be paused until replenished or renewed.",
   },
   {
     heading: "3. Code ownership and output review",

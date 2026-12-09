@@ -49,7 +49,8 @@ export default async function ModelPage() {
                 >
                   plans
                 </a>{" "}
-                for monthly credit bundles.
+                for weekly and monthly pricing, Flash stretch deals, and
+                included cloud workspaces.
               </p>
             </div>
 

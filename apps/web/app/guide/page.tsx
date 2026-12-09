@@ -10,7 +10,7 @@ import { PromptRecipeCard } from "./prompt-recipe-card";
 
 const title = "Entry Agents Builder Guide";
 const description =
-  "Hands-on playbook for shipping software in Entry Agents: 2-minute quickstart, copy-ready prompt recipes, workspace controls, secret bindings, and turn-saving habits.";
+  "Hands-on playbook for shipping software in Entry Agents: quickstart paths, copy-ready prompt recipes, cloud workspace controls, compute sizing, secrets, and turn-saving habits.";
 
 export const metadata: Metadata = {
   title,
@@ -19,6 +19,7 @@ export const metadata: Metadata = {
     "Entry Agents guide",
     "AI coding agent prompts",
     "Team Wave workflow",
+    "cloud Linux coding workspace",
     "how to use Entry Agents",
   ],
   alternates: { canonical: "/guide" },
@@ -56,6 +57,7 @@ const GUIDE_SECTIONS: readonly GuideJumpSection[] = [
   { id: "quickstart", label: "First 2 minutes" },
   { id: "recipes", label: "Prompt recipes" },
   { id: "controls", label: "Workspace controls" },
+  { id: "compute", label: "Workspaces & credits" },
   { id: "habits", label: "Turn-saving habits" },
 ];
 
@@ -71,9 +73,9 @@ const QUICKSTART_MODES = [
       "Connect GitHub in Settings → Accounts, pick your repository when starting a session, and Entry checks out an isolated branch ready for verified PRs.",
   },
   {
-    title: "Upload specs or assets",
+    title: "Upload specs or dictate",
     steps:
-      "Drop screenshots, CSVs, or zip archives straight into the composer. Entry mounts them in your workspace so the agent can inspect exact pixels or schemas.",
+      "Drop screenshots, CSVs, or zip archives into the composer, or use live voice dictation right from the mic button to describe changes hands-free.",
   },
 ] as const;
 
@@ -108,34 +110,68 @@ Run pnpm check and tests in the workspace, then push clean commits to the same b
 
 const WORKSPACE_CONTROLS = [
   {
-    control: "Diff inspector",
+    control: "Diff & review tab",
     purpose:
-      "Inspect every added and deleted line per file before committing or pushing.",
+      "Inspect every added and deleted line per file, comment on specific lines, and verify checks before committing or pushing.",
   },
   {
     control: "Live port preview",
     purpose:
-      "Open running dev servers inside the workspace over HTTPS to verify desktop and mobile layouts.",
+      "Open running dev servers inside the workspace over HTTPS to verify desktop and mobile layouts without local tunneling.",
+  },
+  {
+    control: "Compute spec toggle",
+    purpose:
+      "All workspaces default to 1 vCPU / 2 GB. On Scale, toggle 2 vCPU / 4 GB Heavy VMs per project directly from the workspace header with optional Snapshot & Restart Now.",
+  },
+  {
+    control: "Context bar & /compact",
+    purpose:
+      "Inspect live context-window usage right in the composer and run /compact anytime to summarize older turns without resetting your workspace files.",
+  },
+  {
+    control: "Live voice input",
+    purpose:
+      "Click the microphone in the composer for real-time speech-to-text streaming as you speak.",
+  },
+  {
+    control: "Model, deals & effort picker",
+    purpose:
+      "Switch models and reasoning depth mid-chat, use Smart Auto-Route or Flash stretch deals to extend your balance, or switch to :free models at $0.",
   },
   {
     control: "Fork turn",
     purpose:
-      "Branch a conversation at any past assistant reply to try an alternative architecture without losing your current thread.",
+      "Branch a conversation at any past assistant reply to test an alternative architecture without losing your current thread.",
   },
   {
-    control: "Model & effort picker",
+    control: "Secrets & external GitHub PRs",
     purpose:
-      "Switch models and reasoning depth mid-chat inside any session, or compare live rates on /model.",
+      "Store private API keys once under Settings → Secrets ($KEY_NAME). Entry's GitHub App pushes directly to your repos and forks; to open PRs on external upstream repos, add a GITHUB_PAT secret locked to api.github.com.",
   },
   {
-    control: "Secrets ($KEY_NAME)",
+    control: "Custom MCP servers & skills",
     purpose:
-      "Store private API keys once under Settings → Secrets and reference them by variable name instead of pasting keys into prompts.",
+      "Attach remote HTTP/SSE or sandbox stdio endpoints in Settings → MCP Servers, and manage reusable workspace skills in Settings → Skills.",
+  },
+] as const;
+
+const WORKSPACE_BILLING_BASICS = [
+  {
+    title: "One balance for models and workspaces",
+    body: "100% of every paid plan goes straight to your model credit balance, with cloud Linux VM hours included. If you use more VM hours than your plan includes, extra compute draws from your existing balance at $0.12/hr ($0.24/hr on 2 vCPU).",
   },
   {
-    control: "Custom MCP servers",
-    purpose:
-      "Attach remote HTTP/SSE or sandbox stdio endpoints in Settings → MCP Servers to expose internal APIs to the agent.",
+    title: "Parallel VMs across projects",
+    body: "Run up to 3 concurrent cloud Linux VMs on Builder or 6 on Scale across separate repositories. Multiple chats inside the same project share one workspace without using an extra VM slot.",
+  },
+  {
+    title: "Durable background runs & snapshots",
+    body: "Long installs, builds, and test suites keep running on server checkpoints for up to 4h (Sprint), 16h (Builder), or 24h (Scale). Workspaces snapshot automatically (up to 30 days on Scale) and tool timers resume accurately after page reloads.",
+  },
+  {
+    title: "Weekly plans & Extra Credits",
+    body: "Start with a weekly plan ($1.50 Sprint, $3.50 Builder, $8 Scale) or save 33% on monthly billing ($4, $10, $25). Add never-expiring Extra Credits anytime from Settings → Billing.",
   },
 ] as const;
 
@@ -149,8 +185,8 @@ const HABITS = [
     body: "One pasted screenshot communicates layout bugs faster than three paragraphs of CSS description.",
   },
   {
-    title: "Tune reasoning effort per task",
-    body: "Raise reasoning effort for debugging and multi-file edits, then dial it down for quick copy passes. Compare live rates on Models.",
+    title: "Tune reasoning effort & models per task",
+    body: "Raise reasoning effort for debugging and multi-file edits, then switch to Flash models for fast passes. Compare live rates on Models.",
   },
   {
     title: "Close the tab on long runs",
@@ -200,8 +236,8 @@ export default function GuidePage() {
         </h1>
         <p className="mt-4 max-w-[62ch] text-pretty text-base leading-relaxed text-(--l-fg-2) sm:text-lg">
           A practical reference for going from first prompt to verified branch —
-          copyable prompt recipes, workspace controls, and habits that get more
-          out of every turn.
+          copyable prompt recipes, workspace controls, cloud compute sizing, and
+          habits that get more out of every turn.
         </p>
 
         <GuideJumpNav sections={GUIDE_SECTIONS} />
@@ -253,7 +289,7 @@ export default function GuidePage() {
                 {WORKSPACE_CONTROLS.map((item) => (
                   <div
                     key={item.control}
-                    className="grid gap-1.5 px-4 py-3.5 sm:grid-cols-[200px_1fr] sm:gap-6 sm:px-5"
+                    className="grid gap-1.5 px-4 py-3.5 sm:grid-cols-[220px_1fr] sm:gap-6 sm:px-5"
                   >
                     <dt className="text-xs font-semibold text-(--l-fg) sm:text-sm">
                       {item.control}
@@ -264,6 +300,41 @@ export default function GuidePage() {
                   </div>
                 ))}
               </dl>
+            </div>
+          </Section>
+
+          <Section id="compute" title="Workspaces, compute & credits">
+            <p>
+              See live limits on{" "}
+              <Link
+                href="/pricing"
+                className="font-medium text-(--l-fg) underline decoration-(--l-border) underline-offset-4 hover:decoration-(--l-fg)"
+              >
+                Pricing
+              </Link>{" "}
+              or side-by-side differences on{" "}
+              <Link
+                href="/compare"
+                className="font-medium text-(--l-fg) underline decoration-(--l-border) underline-offset-4 hover:decoration-(--l-fg)"
+              >
+                Compare
+              </Link>
+              .
+            </p>
+            <div className="grid gap-4 sm:grid-cols-2">
+              {WORKSPACE_BILLING_BASICS.map((item) => (
+                <div
+                  key={item.title}
+                  className="rounded-xl border border-(--l-border) bg-(--l-surface) p-5"
+                >
+                  <h3 className="text-sm font-semibold text-(--l-fg)">
+                    {item.title}
+                  </h3>
+                  <p className="mt-1.5 text-xs leading-relaxed text-(--l-fg-2) sm:text-[13px]">
+                    {item.body}
+                  </p>
+                </div>
+              ))}
             </div>
           </Section>
 

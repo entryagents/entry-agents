@@ -12,51 +12,54 @@ const content = `# Entry Agents — full context for LLMs
 
 ## What Entry Agents is
 
-Entry Agents, also known as Entry or Entry Agents AI, (entry-agents.dev) is a plain-language AI coding workspace. Each session can begin empty, contain uploaded files, or connect to a GitHub repository. The agent can explore, research, edit, run commands, build applications, test results, explain unfamiliar code, and optionally help deliver the result through GitHub.
+Entry Agents, also known as Entry or Entry Agents AI, (entry-agents.dev) is a cloud AI coding workspace. Each session can begin empty, contain uploaded files, or connect to a GitHub repository. The agent can explore, research, edit, run commands, build applications, verify layouts over HTTPS port previews, run parallel Team Wave refactors, and optionally deliver work through GitHub.
 
 Key properties:
 
-- Agents run in the cloud inside a persistent Workspace machine. Nothing is installed locally; sessions start from the browser after signing in with Vercel, Google or GitHub.
-- Every session has an isolated Workspace with filesystem, outbound network and runtime access, on its own branch.
-- Work ships through normal Git: branches, commits, diffs and pull requests.
+- Agents run in the cloud inside isolated Ubuntu 24.04 Linux workspaces. Nothing is installed locally; sessions start from any desktop or mobile browser after signing in with Vercel, Google, or GitHub.
+- Builders can run multiple independent repositories in parallel (up to 3 concurrent VMs on Builder, up to 6 on Scale), with an opt-in 2 vCPU / 4 GB Heavy VM toggle per project on Scale.
+- Durable server-checkpointed turns continue running even when you close your laptop or reload the page (up to 24 hours on Scale), with live voice dictation, context-window compaction (/compact), and automatic workspace snapshots.
+- Work ships through normal Git: branches, commits, diffs, and pull requests.
 
 ## How a session works
 
 1. Sign in and create a session from a blank Workspace, uploaded files, or a connected GitHub repository.
-2. The platform provisions a private Workspace with filesystem, outbound network, and runtime access.
-3. You describe the task in chat; the agent plans, researches, edits files, builds software, and runs commands.
-4. If a repository is connected, the agent can commit to its session branch.
-5. When the task is done, Git push and pull requests are available as optional delivery paths.
-6. Sandboxes auto-hibernate when inactive and can be resumed; expired sandbox filesystems are discarded, while committed work persists in Git.
+2. Entry provisions or wakes a private Linux workspace, restores your latest workspace snapshot, and checks out your branch with ephemeral credentials.
+3. Describe the task in chat (text or live voice); the agent plans, edits files, runs shell commands and tests, and opens live HTTPS port previews.
+4. Review diffs line-by-line, comment on changes, or fork a turn to test an alternate approach.
+5. When ready, commit, push, or open a pull request. To create PRs directly on external upstream repositories, users can store a GITHUB_PAT secret locked to api.github.com in Settings → Secrets.
 
 ## Pricing and credits
 
-Usage is credit-based for model usage ($1 in credit = $1 of usage, zero token markup). Entry Agents does not charge a separate Workspace or sandbox fee:
+100% of every paid plan goes straight to your model credit balance, with cloud Linux workspace hours included. Cloud workspaces and models share one balance: extra VM hours past your included allowance draw from your existing credit balance ($0.12/hr on 1 vCPU / 2 GB, $0.24/hr on 2 vCPU / 4 GB Heavy). Never-expiring Extra Credits ($5 / $20) can be added anytime on paid plans.
 
-- **Free ($0/mo):** $1.00 one-time starter credit, up to 2 concurrent chats, starter models, 1 shared 1 vCPU / 4 GiB cloud sandbox.
-- **Plus ($3/mo):** $6.00 monthly AI credit (2x value), up to 4 concurrent chats, all available models, 1 shared 1 vCPU / 4 GiB cloud sandbox.
-- **Builder ($10/mo):** $28.00 monthly AI credit (2.8x value), up to 10 concurrent chats, all available models, up to 3 dedicated 2 vCPU / 8 GiB cloud sandboxes with automatic 14-day snapshots.
+- **Free ($0):** $0.50 starter credit, 5 prompts/day, starter and :free models ($0), 1 cloud Linux VM (1 vCPU / 2 GB), 2 hrs included VM compute, 30 min background runs, 7-day workspace snapshots.
+- **Sprint ($1.50/wk or $4/mo):** $1.50 (weekly) or $4 (monthly) model credit + Flash stretch deals, all frontier and :free models, 1 cloud Linux VM (1 vCPU / 2 GB), 6 hrs (weekly) or 12 hrs (monthly) VM included + balance-backed extra hours, 4h background runs, 14-day snapshots.
+- **Builder ($3.50/wk or $10/mo):** $3.50 (weekly) or $10 (monthly) model credit + higher Flash stretch deals, all models, 3 concurrent cloud Linux VMs (1 vCPU / 2 GB), 10 hrs (weekly) or 20 hrs (monthly) VM included + balance-backed extra hours, 16h background runs, 14-day snapshots.
+- **Scale ($8/wk or $25/mo):** $8 (weekly) or $25 (monthly) model credit + highest Flash stretch deals, all models, 6 concurrent cloud Linux VMs with opt-in 2 vCPU / 4 GB Heavy VM toggle per project, 20 hrs (weekly) or 50 hrs (monthly) VM included + balance-backed extra hours, 24h background runs, 30-day snapshots.
 
-Current plans and checkout are at ${SITE_URL}/pricing. Current model prices and context windows are at ${SITE_URL}/model.
+Current plans and checkout are at ${SITE_URL}/pricing. Side-by-side comparison against other cloud coding agents is at ${SITE_URL}/compare. Current model prices and context windows are at ${SITE_URL}/model.
 
 ## Public pages
 
 - [Entry Agents](${SITE_URL}/): Product overview and sign-in.
-- [Builder guide](${SITE_URL}/guide): Quickstart paths, copy-ready prompt recipes, workspace controls, and turn-saving habits.
+- [Builder guide](${SITE_URL}/guide): Quickstart paths, copy-ready prompt recipes, workspace controls, compute sizing, and turn-saving habits.
 - [Architecture](${SITE_URL}/ai-coding-agent): Cloud workspace vs local IDE copilot comparison, turn execution lifecycle, and isolation boundaries.
-- [Pricing](${SITE_URL}/pricing): Credit-based plans.
-- [Models](${SITE_URL}/model): Supported models, prices and context windows.
+- [Pricing](${SITE_URL}/pricing): Weekly and monthly credit-backed plans.
+- [Compare](${SITE_URL}/compare): Side-by-side comparison vs. Tembo, RepoBird, Kilo Code, and AWS Kiro.
+- [Models](${SITE_URL}/model): Supported models, prices, and context windows.
 - [About](${SITE_URL}/about): Why Entry Agents exists and engineering commitments.
 - [Privacy Policy](${SITE_URL}/privacy): Data isolation, OAuth permissions, and billing practices.
 - [Terms of Service](${SITE_URL}/terms): Terms governing workspace access, credits, and acceptable use.
-- [Sign in](${SITE_URL}/login): Sign in with Vercel, Google or GitHub.
+- [Sign in](${SITE_URL}/login): Sign in with Vercel, Google, or GitHub.
 
 ## References
 
 - [llms.txt standard](https://llmstxt.org/): the convention this file and ${SITE_URL}/llms.txt follow.
 - [Schema.org](https://schema.org/): the vocabulary used by this site's structured data.
 - [Model prices and context windows](${SITE_URL}/model): current model choices, prices, and context windows.
-- [Pricing](${SITE_URL}/pricing): credit-based plans and subscription details.
+- [Pricing](${SITE_URL}/pricing): weekly and monthly plans and subscription details.
+- [Compare](${SITE_URL}/compare): cloud coding agent comparison.
 
 Canonical site: ${SITE_URL}
 `;

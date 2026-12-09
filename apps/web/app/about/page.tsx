@@ -42,14 +42,14 @@ const COMMITMENTS = [
       "Agents should verify edits with real compilers, tests, diffs, and browser previews before declaring a task finished.",
   },
   {
-    label: "No token markup",
+    label: "One transparent balance",
     detail:
-      "Every credit dollar maps directly to published provider model rates with prompt caching passed through in full.",
+      "100% of every paid plan goes to model credit with prompt caching passed through in full, Flash stretch deals, included cloud VM hours, and never-expiring Extra Credits.",
   },
   {
     label: "Work that outlives your tab",
     detail:
-      "Engineering tasks take minutes, not milliseconds. Execution belongs on durable server infrastructure, not a brittle laptop socket.",
+      "Engineering tasks take minutes or hours, not milliseconds. Execution runs on durable server checkpoints (up to 24h on Scale) with automatic workspace snapshots.",
   },
   {
     label: "You own every commit",
