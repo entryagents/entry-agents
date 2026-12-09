@@ -85,21 +85,46 @@ export function PricingMatrix({
       rows: [
         {
           label: "Concurrent Linux VMs",
-          render: (p) => String(p.maxConcurrentVms),
+          render: (p) =>
+            p.tier === "scale"
+              ? `${p.maxConcurrentVms} VMs (${p.maxConcurrentVcpus ?? 8} active vCPUs)`
+              : String(p.maxConcurrentVms),
         },
         {
           label: "Compute size",
           render: (p) =>
             p.tier === "scale"
-              ? "1 vCPU / 2 GB · 2 vCPU / 4 GB toggle"
-              : "1 vCPU / 2 GB",
+              ? "1 / 2 / 4 vCPU (up to 16 GB · Session Boost)"
+              : "1 vCPU · 4 GB · 100 GB",
         },
         {
           label: "Included VM hours",
           render: (p) =>
             p.tier === "free"
-              ? `${p.sandboxHoursCap} hrs`
-              : `${p.sandboxHoursCap} hrs (extra from balance)`,
+              ? `${p.sandboxHoursCap} vCPU-hrs`
+              : p.tier === "scale"
+                ? `${p.sandboxHoursCap} vCPU-hrs (${p.sandboxHoursCap}h / ${Math.floor(p.sandboxHoursCap / 2)}h / ${Math.floor(p.sandboxHoursCap / 4)}h)`
+                : `${p.sandboxHoursCap} vCPU-hrs (extra from balance)`,
+        },
+        {
+          label: "Balance overflow rate",
+          render: (p) =>
+            p.tier === "free"
+              ? false
+              : p.tier === "scale"
+                ? "$0.12 / $0.24 / $0.48 per hr"
+                : "$0.12 / hr",
+        },
+        {
+          label: "Weekly pacing",
+          render: (p) =>
+            p.tier === "builder" && p.cadence === "monthly"
+              ? "Resets every 7 days while balance remains"
+              : p.tier === "scale"
+                ? "No weekly lock (35% 5h burst)"
+                : p.tier === "free"
+                  ? "5 prompts / day"
+                  : "Flexible within cycle",
         },
         {
           label: "Background run limit",

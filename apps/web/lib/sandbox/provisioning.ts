@@ -296,15 +296,35 @@ export async function provisionSessionSandbox(params: {
 
   const sandboxPolicy = getSandboxPlanPolicy(plan.id, isAdmin);
 
+  const [userBillingPrefs] = await db
+    .select({
+      billingAnchorAt: users.billingAnchorAt,
+      currentPeriodStart: users.currentPeriodStart,
+      currentPeriodEnd: users.currentPeriodEnd,
+      autoStepDownOnOverflow: users.autoStepDownOnOverflow,
+    })
+    .from(users)
+    .where(eq(users.id, session.userId))
+    .limit(1)
+    .catch(() => []);
+
   // Enforce pre-flight zero-balance Boxd gate when included hours AND wallet are exhausted
+  let sandboxUsage: Awaited<
+    ReturnType<
+      typeof import("@/lib/billing/sandbox-overflow-ledger").getUserSandboxUsageSummary
+    >
+  > | null = null;
   if (provider.id === "boxd" && !isAdmin) {
     const { getUserSandboxUsageSummary } =
       await import("@/lib/billing/sandbox-overflow-ledger");
-    const sandboxUsage = await getUserSandboxUsageSummary({
+    sandboxUsage = await getUserSandboxUsageSummary({
       userId: session.userId,
       planId: plan.id,
       isAdmin: false,
       billingCycleAnchor: billingState?.billingCycleAnchor,
+      billingAnchorAt: userBillingPrefs?.billingAnchorAt ?? null,
+      currentPeriodStart: userBillingPrefs?.currentPeriodStart ?? null,
+      currentPeriodEnd: userBillingPrefs?.currentPeriodEnd ?? null,
     }).catch(() => null);
     if (sandboxUsage?.billingMode === "blocked") {
       const capMsg =
@@ -316,22 +336,65 @@ export async function provisionSessionSandbox(params: {
   }
 
   let projectSandboxTier: "standard" | "heavy" = "standard";
+  let projectSandboxSize: "1x4" | "2x8" | "4x16" = "1x4";
   if (session.projectId) {
     const { projects } = await import("@/lib/db/schema");
     const [projRow] = await db
-      .select({ sandboxTier: projects.sandboxTier })
+      .select({
+        sandboxTier: projects.sandboxTier,
+        sandboxSize: projects.sandboxSize,
+      })
       .from(projects)
       .where(eq(projects.id, session.projectId))
       .limit(1)
       .catch(() => []);
-    if (projRow?.sandboxTier === "heavy") {
+    if (projRow?.sandboxSize === "4x16" || projRow?.sandboxSize === "2x8") {
+      projectSandboxSize = projRow.sandboxSize;
+      projectSandboxTier = "heavy";
+    } else if (projRow?.sandboxTier === "heavy") {
+      projectSandboxSize = "2x8";
       projectSandboxTier = "heavy";
     }
   }
 
+  // Anti-waste guard: if user has autoStepDownOnOverflow enabled (default true)
+  // and included vCPU-hours are exhausted while on 2x8/4x16, step down to 1x4
+  // ($0.12/hr overflow instead of $0.24/$0.48) before booting.
+  if (
+    provider.id === "boxd" &&
+    session.projectId &&
+    projectSandboxSize !== "1x4" &&
+    userBillingPrefs?.autoStepDownOnOverflow !== false &&
+    sandboxUsage?.runway.remainingWeightedSeconds === 0
+  ) {
+    projectSandboxSize = "1x4";
+    projectSandboxTier = "standard";
+    const { projects } = await import("@/lib/db/schema");
+    await db
+      .update(projects)
+      .set({
+        sandboxSize: "1x4",
+        sandboxTier: "standard",
+        updatedAt: new Date(),
+      })
+      .where(eq(projects.id, session.projectId))
+      .catch(() => {});
+  }
+
+  const { resolveSandboxSizeForPlan } =
+    await import("@/lib/billing/sandbox-limits");
+  const resolvedBoxdSize = resolveSandboxSizeForPlan({
+    planId: plan.id,
+    isAdmin,
+    sandboxSize: projectSandboxSize,
+    sandboxTier: projectSandboxTier,
+    providerType: provider.id,
+    isHobbyProfile: isHobbyResourceProfile(),
+  });
   const sandboxVcpus = resolveSandboxVcpusForPlan({
     planId: plan.id,
     isAdmin,
+    sandboxSize: resolvedBoxdSize,
     sandboxTier: projectSandboxTier,
     providerType: provider.id,
     isHobbyProfile: isHobbyResourceProfile(),
@@ -361,6 +424,7 @@ export async function provisionSessionSandbox(params: {
         gitUser,
         timeout: DEFAULT_SANDBOX_TIMEOUT_MS,
         vcpus: sandboxVcpus,
+        ...(provider.id === "boxd" ? { boxdSize: resolvedBoxdSize } : {}),
         autoSuspendSeconds: sandboxPolicy.autoSuspendSeconds,
         autoHibernateSeconds: sandboxPolicy.autoHibernateSeconds,
         autoDestroySeconds: sandboxPolicy.autoDestroySeconds,
@@ -389,35 +453,76 @@ export async function provisionSessionSandbox(params: {
   if (needsFreshDedicatedVm) {
     try {
       const freshCutoff = new Date(Date.now() - ACTIVE_RUN_STALE_MS);
-      const busyRows = await db
-        .select({ sessionId: chats.sessionId })
-        .from(chats)
-        .innerJoin(sessions, eq(chats.sessionId, sessions.id))
-        .where(
-          and(
-            eq(sessions.userId, session.userId),
-            inArray(chats.status, [...ACTIVE_CHAT_RUN_STATUSES]),
-            gt(chats.runStatusUpdatedAt, freshCutoff),
+      const { projects } = await import("@/lib/db/schema");
+      const [busyRows, userProjectRows] = await Promise.all([
+        db
+          .select({ sessionId: chats.sessionId })
+          .from(chats)
+          .innerJoin(sessions, eq(chats.sessionId, sessions.id))
+          .where(
+            and(
+              eq(sessions.userId, session.userId),
+              inArray(chats.status, [...ACTIVE_CHAT_RUN_STATUSES]),
+              gt(chats.runStatusUpdatedAt, freshCutoff),
+            ),
           ),
+        db
+          .select({
+            id: projects.id,
+            sandboxSize: projects.sandboxSize,
+            sandboxTier: projects.sandboxTier,
+          })
+          .from(projects)
+          .where(eq(projects.userId, session.userId))
+          .catch(() => []),
+      ]);
+      const projectVcpusMap = new Map<string, number>();
+      for (const proj of userProjectRows) {
+        projectVcpusMap.set(
+          proj.id,
+          resolveSandboxVcpusForPlan({
+            planId: plan.id,
+            isAdmin,
+            sandboxSize: proj.sandboxSize,
+            sandboxTier: proj.sandboxTier,
+            providerType: provider.id,
+          }),
         );
+      }
+
       const busySessionIds = new Set(busyRows.map((r) => r.sessionId));
-      const busyDistinctHandles = new Set<string>();
-      for (const s of userSessions) {
+      const busyHandleVcpus = new Map<string, number>();
+      const enrichedUserSessions = userSessions.map((s) => ({
+        ...s,
+        vcpus: s.projectId ? (projectVcpusMap.get(s.projectId) ?? 1) : 1,
+      }));
+      for (const s of enrichedUserSessions) {
         if (s.status === "archived" || !s.sandboxState) continue;
         if (String(s.sandboxState.type) !== provider.id) continue;
         const handle = getSandboxRuntimeHandle(s.sandboxState);
         if (!handle) continue;
         if (busySessionIds.has(s.id)) {
-          busyDistinctHandles.add(handle);
+          busyHandleVcpus.set(
+            handle,
+            Math.max(busyHandleVcpus.get(handle) ?? 1, s.vcpus),
+          );
         }
       }
-      if (busyDistinctHandles.size >= sandboxPolicy.maxConcurrentActiveVms) {
+
+      const busyTotalVcpus = Array.from(busyHandleVcpus.values()).reduce(
+        (sum, v) => sum + v,
+        0,
+      );
+      if (
+        busyHandleVcpus.size >= sandboxPolicy.maxConcurrentActiveVms ||
+        busyTotalVcpus + sandboxVcpus > sandboxPolicy.maxConcurrentVcpus
+      ) {
         const vmLabel =
           sandboxPolicy.maxConcurrentActiveVms === 1
             ? "1 concurrent sandbox"
-            : `${sandboxPolicy.maxConcurrentActiveVms} concurrent sandboxes`;
+            : `${sandboxPolicy.maxConcurrentActiveVms} concurrent sandboxes (up to ${sandboxPolicy.maxConcurrentVcpus} active vCPUs)`;
         throw new Error(
-          `${vmLabel} are already running on your ${plan.name} plan. Wait for one to finish, or move this chat into a project to share a sandbox.`,
+          `SANDBOX_CONCURRENCY_LIMIT_REACHED: ${vmLabel} are already running on your ${plan.name} plan. Wait for a busy workspace to finish, or drop to 1 vCPU to fit within your concurrency limit.`,
         );
       }
 
@@ -426,7 +531,9 @@ export async function provisionSessionSandbox(params: {
         currentSandboxState: session.sandboxState,
         requestedProviderType: provider.id,
         maxConcurrentActiveVms: sandboxPolicy.maxConcurrentActiveVms,
-        userSessions,
+        maxConcurrentVcpus: sandboxPolicy.maxConcurrentVcpus,
+        requestedVcpus: sandboxVcpus,
+        userSessions: enrichedUserSessions,
         busySessionIds,
       });
 

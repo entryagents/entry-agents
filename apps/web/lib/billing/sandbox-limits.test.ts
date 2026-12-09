@@ -203,6 +203,8 @@ describe("getSandboxPlanPolicy (all tier scenarios)", () => {
       sharedVm: true,
       vcpus: 1,
       maxConcurrentActiveVms: 1,
+      maxConcurrentVcpus: 1,
+      allowedSizes: ["1x4"],
       autoSuspendSeconds: 120,
       autoHibernateSeconds: 120,
       autoDestroySeconds: 120,
@@ -220,6 +222,8 @@ describe("getSandboxPlanPolicy (all tier scenarios)", () => {
       sharedVm: true,
       vcpus: 1,
       maxConcurrentActiveVms: 1,
+      maxConcurrentVcpus: 1,
+      allowedSizes: ["1x4"],
       autoSuspendSeconds: 180,
       autoHibernateSeconds: 180,
       autoDestroySeconds: 180,
@@ -237,6 +241,8 @@ describe("getSandboxPlanPolicy (all tier scenarios)", () => {
       sharedVm: false,
       vcpus: 1,
       maxConcurrentActiveVms: 3,
+      maxConcurrentVcpus: 3,
+      allowedSizes: ["1x4"],
       autoSuspendSeconds: 180,
       autoHibernateSeconds: 180,
       autoDestroySeconds: 180,
@@ -246,6 +252,23 @@ describe("getSandboxPlanPolicy (all tier scenarios)", () => {
       heavyVmAllowed: false,
       maxSavedSnapshots: 25,
       snapshotRetentionDays: 14,
+    });
+
+    expect(getSandboxPlanPolicy("scale_monthly")).toEqual({
+      sharedVm: false,
+      vcpus: 1,
+      maxConcurrentActiveVms: 6,
+      maxConcurrentVcpus: 8,
+      allowedSizes: ["1x4", "2x8", "4x16"],
+      autoSuspendSeconds: 300,
+      autoHibernateSeconds: 300,
+      autoDestroySeconds: 300,
+      secondaryAutoDestroySeconds: 90,
+      monthlyActiveHoursLimit: 60,
+      overflowAllowed: true,
+      heavyVmAllowed: true,
+      maxSavedSnapshots: 30,
+      snapshotRetentionDays: 30,
     });
 
     const shared = boxdState("mach_shared_1");
@@ -364,5 +387,62 @@ describe("selectIdleSandboxesToEvict", () => {
       ],
     });
     expect(hasSpareSlot).toEqual([]);
+  });
+
+  test("Scale 6 VMs / 8 active vCPUs: booting a 4x16 when 6 idle 1x4 VMs exist evicts 2 LRU idle VMs", () => {
+    const evictions = selectIdleSandboxesToEvict({
+      currentSessionId: "s_new_4x16",
+      requestedProviderType: "boxd",
+      maxConcurrentActiveVms: 6,
+      maxConcurrentVcpus: 8,
+      requestedVcpus: 4,
+      busySessionIds: new Set(["s_1"]),
+      userSessions: [
+        {
+          id: "s_1",
+          status: "running",
+          sandboxState: boxdState("mach_1"),
+          lastActivityAt: new Date("2026-12-01T01:00:00Z"),
+        },
+        {
+          id: "s_2",
+          status: "running",
+          sandboxState: boxdState("mach_2"),
+          lastActivityAt: new Date("2026-12-01T02:00:00Z"),
+        },
+        {
+          id: "s_3",
+          status: "running",
+          sandboxState: boxdState("mach_3"),
+          lastActivityAt: new Date("2026-12-01T03:00:00Z"),
+        },
+        {
+          id: "s_4",
+          status: "running",
+          sandboxState: boxdState("mach_4"),
+          lastActivityAt: new Date("2026-12-01T04:00:00Z"),
+        },
+        {
+          id: "s_5",
+          status: "running",
+          sandboxState: boxdState("mach_5"),
+          lastActivityAt: new Date("2026-12-01T05:00:00Z"),
+        },
+        {
+          id: "s_6",
+          status: "running",
+          sandboxState: boxdState("mach_6"),
+          lastActivityAt: new Date("2026-12-01T06:00:00Z"),
+        },
+      ],
+    });
+
+    // 6 active 1x4 VMs (6 vCPUs) + requested 4x16 (4 vCPUs) = 10 vCPUs > 8 vCPU cap
+    // Need to evict 2 idle VMs (s_2 and s_3), never evicting busy s_1.
+    expect(evictions).toHaveLength(2);
+    expect(evictions.map((e) => e.handle)).toEqual([
+      "boxd:mach_2",
+      "boxd:mach_3",
+    ]);
   });
 });

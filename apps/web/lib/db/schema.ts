@@ -66,6 +66,17 @@ export const users = pgTable("users", {
   // When the current paid billing cycle renews/re-grants credit. Null for
   // free-plan users (no recurring cycle).
   billingCycleAnchor: timestamp("billing_cycle_anchor"),
+  // Immutable billing anchor used for UTC month-end clamping (Jan 31 -> Feb 28/29 -> Mar 31)
+  billingAnchorAt: timestamp("billing_anchor_at"),
+  // Authoritative Bachs UTC cycle boundaries (or anchored fallback)
+  currentPeriodStart: timestamp("current_period_start"),
+  currentPeriodEnd: timestamp("current_period_end"),
+  subscriptionStatus: text("subscription_status"),
+  cancelAtPeriodEnd: boolean("cancel_at_period_end").notNull().default(false),
+  // Anti-waste default: step pinned 2x8/4x16 Scale projects down to 1x4 before paid overflow
+  autoStepDownOnOverflow: boolean("auto_step_down_on_overflow")
+    .notNull()
+    .default(true),
   // Bachs customer record (cust_...). Renamed from paystack_customer_code
   // when the provider was swapped; same meaning, provider-neutral name.
   billingCustomerCode: text("billing_customer_code"),
@@ -237,6 +248,16 @@ export const projects = pgTable(
     })
       .notNull()
       .default("standard"),
+    sandboxSize: text("sandbox_size", {
+      enum: ["1x4", "2x8", "4x16"],
+    })
+      .notNull()
+      .default("1x4"),
+    sandboxSizeMode: text("sandbox_size_mode", {
+      enum: ["session_boost", "pinned"],
+    })
+      .notNull()
+      .default("session_boost"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().notNull(),
   },

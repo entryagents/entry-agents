@@ -16,6 +16,11 @@ import {
   resolvePlanForProductId,
   type EntryWindowMode,
 } from "@/lib/billing/plans";
+import {
+  buildSubscriptionCycleIdempotencyKey,
+  isSubscriptionStatusEligibleForGrant,
+  resolveBillingPeriod,
+} from "@/lib/billing/cycle-boundaries";
 import { findUserIdByBillingCustomerCode } from "@/lib/billing/credit-ledger";
 import { addLot, expirePlanLots, prepareLots } from "@/lib/billing/credit-lots";
 
@@ -30,6 +35,13 @@ export interface ChargeOutcome {
   metadataWindowMode?: EntryWindowMode | string | null;
   productId: string | null;
   fallbackAmountCents: number | null;
+  /** Authoritative Bachs UTC cycle start (current_period_start / previously_billed_at). */
+  currentPeriodStart?: Date | string | null;
+  /** Authoritative Bachs UTC cycle end (current_period_end / next_billed_at). */
+  currentPeriodEnd?: Date | string | null;
+  /** Bachs subscription status (never mint next cycle lot while past_due/unpaid). */
+  subscriptionStatus?: string | null;
+  cancelAtPeriodEnd?: boolean;
 }
 
 /** Credits a successful charge atomically with its idempotency marker. */
@@ -65,6 +77,12 @@ export async function processChargeSuccess(
   }
   if (!isTopup && !planId) {
     throw new Error(`Unresolved subscription plan for ${outcome.reference}`);
+  }
+  if (
+    !isTopup &&
+    !isSubscriptionStatusEligibleForGrant(outcome.subscriptionStatus)
+  ) {
+    return { credited: false, alreadyProcessed: false };
   }
 
   const result = await db.transaction(async (tx) => {
@@ -108,7 +126,47 @@ export async function processChargeSuccess(
       });
     } else {
       const plan = getPlanDefinition(planId!);
-      const newAnchor = new Date();
+      const now = new Date();
+      const [existingUserRow] = await tx
+        .select({ billingAnchorAt: users.billingAnchorAt })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1);
+      const resolvedPeriod = resolveBillingPeriod({
+        cadence: plan.cadence,
+        billingAnchorAt: existingUserRow?.billingAnchorAt ?? now,
+        bachs:
+          outcome.currentPeriodStart || outcome.currentPeriodEnd
+            ? {
+                currentPeriodStart: outcome.currentPeriodStart,
+                currentPeriodEnd: outcome.currentPeriodEnd,
+              }
+            : null,
+        now,
+      });
+
+      // Deduplicate subscription cycle grants per (subscriptionId, periodStart)
+      // so repeated subscription.updated / invoice.paid deliveries never double-mint.
+      const cycleKey = outcome.subscriptionId
+        ? buildSubscriptionCycleIdempotencyKey({
+            subscriptionId: outcome.subscriptionId,
+            periodStart: resolvedPeriod.periodStart,
+          })
+        : null;
+      if (cycleKey) {
+        const [existingCycle] = await tx
+          .select({ id: billingWebhookEvents.id })
+          .from(billingWebhookEvents)
+          .where(eq(billingWebhookEvents.eventKey, cycleKey))
+          .limit(1);
+        if (existingCycle) {
+          return { credited: false, alreadyProcessed: true };
+        }
+      }
+
+      const newAnchor = resolvedPeriod.periodStart;
+      const immutableAnchor =
+        existingUserRow?.billingAnchorAt ?? resolvedPeriod.periodStart;
       const prepared = await prepareLots(tx, userId);
       const ended = await expirePlanLots(
         tx,
@@ -122,6 +180,7 @@ export async function processChargeSuccess(
         balanceBeforeCents: ended.balanceCents,
         plan: planId!,
         billingCycleAnchor: newAnchor,
+        expiresAt: resolvedPeriod.periodEnd,
         billingReference: outcome.reference,
       });
       const [updated] = await tx
@@ -131,12 +190,30 @@ export async function processChargeSuccess(
           billingSubscriptionCode: outcome.subscriptionId ?? undefined,
           plan: planId!,
           billingCycleAnchor: newAnchor,
+          billingAnchorAt: immutableAnchor,
+          currentPeriodStart: resolvedPeriod.periodStart,
+          currentPeriodEnd: resolvedPeriod.periodEnd,
+          subscriptionStatus: outcome.subscriptionStatus ?? "active",
+          cancelAtPeriodEnd: Boolean(outcome.cancelAtPeriodEnd),
           creditBalanceCents: sql`${users.creditBalanceCents} + ${plan.creditGrantCents}`,
         })
         .where(eq(users.id, userId))
         .returning({ creditBalanceCents: users.creditBalanceCents });
       if (!updated)
         throw new Error(`User ${userId} not found for subscription`);
+
+      if (cycleKey) {
+        await tx.insert(billingWebhookEvents).values({
+          id: nanoid(),
+          eventKey: cycleKey,
+          eventType: "subscription.cycle_grant",
+          payload: {
+            subscriptionId: outcome.subscriptionId,
+            periodStart: resolvedPeriod.periodStart.toISOString(),
+            periodEnd: resolvedPeriod.periodEnd.toISOString(),
+          },
+        });
+      }
 
       if (plan.id === "entry") {
         // Lock the Entry window mode to this new 1-month billingCycleAnchor.

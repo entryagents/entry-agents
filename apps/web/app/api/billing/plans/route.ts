@@ -48,6 +48,11 @@ export async function GET(req: Request) {
       dailyPromptLimit: plan.dailyPromptLimit ?? null,
       backgroundRunLabel: plan.backgroundRunLabel,
       maxConcurrentVms: plan.maxConcurrentVms,
+      maxConcurrentVcpus: plan.maxConcurrentVcpus,
+      allowedSizes:
+        plan.tier === "scale"
+          ? (["1x4", "2x8", "4x16"] as const)
+          : (["1x4"] as const),
       sandboxHoursCap,
       snapshotRetentionDays: plan.snapshotRetentionDays,
       heavyVmAllowed: plan.tier === "scale",
@@ -64,6 +69,7 @@ export async function GET(req: Request) {
       overflowRates: {
         standardCentsPerHour: sandboxPolicyConfig.standardOverflowCentsPerHour,
         heavyCentsPerHour: sandboxPolicyConfig.heavyOverflowCentsPerHour,
+        ultraCentsPerHour: sandboxPolicyConfig.ultraOverflowCentsPerHour ?? 48,
       },
     },
     {

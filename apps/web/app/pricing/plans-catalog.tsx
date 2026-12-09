@@ -31,6 +31,7 @@ export interface PlanRow {
   dailyPromptLimit?: number | null;
   backgroundRunLabel: string;
   maxConcurrentVms: number;
+  maxConcurrentVcpus?: number;
   sandboxHoursCap: number;
   snapshotRetentionDays: number;
   heavyVmAllowed?: boolean;
@@ -46,10 +47,10 @@ interface BillingMeResponse {
 }
 
 const TIER_SUBTITLE: Record<PlanRow["tier"], string> = {
-  free: "Try Entry with starter credit and a cloud workspace",
+  free: "Try Entry with starter credit and a 1 vCPU · 4 GB workspace",
   sprint: "All frontier models with Flash stretch and 4h runs",
   builder: "3 concurrent Linux VMs and 16h background runs",
-  scale: "6 concurrent VMs, 2 vCPU Heavy toggle, and 24h runs",
+  scale: "6 concurrent VMs (8 vCPUs), 1 / 2 / 4 vCPU sizes, and 24h runs",
 };
 
 function formatCleanPrice(cents: number): string {
@@ -130,11 +131,13 @@ function getPlanBullets(plan: PlanRow): string[] {
         : "All frontier and :free models"
       : "Starter and :free models",
     plan.tier === "scale"
-      ? `${plan.maxConcurrentVms} concurrent VMs · 2 vCPU / 4 GB toggle`
+      ? `${plan.maxConcurrentVms} concurrent VMs (${plan.maxConcurrentVcpus ?? 8} vCPUs) · 1 / 2 / 4 vCPU up to 16 GB`
       : plan.maxConcurrentVms === 1
-        ? "1 cloud Linux VM (1 vCPU / 2 GB)"
-        : `${plan.maxConcurrentVms} concurrent Linux VMs`,
-    `${plan.sandboxHoursCap} hrs cloud VM included`,
+        ? "1 cloud Linux VM (1 vCPU · 4 GB · 100 GB)"
+        : `${plan.maxConcurrentVms} concurrent VMs (1 vCPU · 4 GB · 100 GB)`,
+    plan.tier === "scale"
+      ? `${plan.sandboxHoursCap} vCPU-hrs included (${plan.sandboxHoursCap}h @ 1x4 · ${Math.floor(plan.sandboxHoursCap / 2)}h @ 2x8 · ${Math.floor(plan.sandboxHoursCap / 4)}h @ 4x16)`
+      : `${plan.sandboxHoursCap} vCPU-hrs cloud VM included`,
     `Up to ${plan.backgroundRunLabel} background runs · ${plan.snapshotRetentionDays}d snapshots`,
   ];
 }

@@ -1,6 +1,6 @@
 import "server-only";
 
-import { and, eq, gte, isNotNull, sql } from "drizzle-orm";
+import { and, eq, gte, isNotNull, lt, sql } from "drizzle-orm";
 import { generateId } from "ai";
 import { db } from "@/lib/db/client";
 import {
@@ -12,15 +12,26 @@ import {
 } from "@/lib/db/schema";
 import { getUserCreditBreakdown } from "./credit-ledger";
 import { spendFromLots } from "./credit-lots";
+import { resolveBillingPeriod } from "./cycle-boundaries";
 import { getPlanDefinition } from "./plans";
 import {
+  BOXD_SIZE_SPECS,
+  normalizeBoxdSizeId,
+  type BoxdSizeId,
+  type SandboxComputeTier,
+} from "./sandbox-limits";
+import {
   canBootBoxdSandbox,
+  DEFAULT_ULTRA_OVERFLOW_CENTS_PER_HOUR,
   evaluateSandboxMeteringSlice,
   getIncludedSandboxSecondsForPlan,
   type SandboxMeteringSliceResult,
 } from "./sandbox-metering";
 import { getSandboxPolicyConfig } from "./sandbox-policy-store";
-import type { SandboxComputeTier } from "./sandbox-limits";
+import {
+  computeSandboxRunway,
+  type SandboxRunwaySnapshot,
+} from "./sandbox-runway";
 
 export interface UserSandboxUsageSummary {
   includedHours: number;
@@ -31,19 +42,26 @@ export interface UserSandboxUsageSummary {
   billingMode: "included" | "overflow" | "blocked";
   standardOverflowCentsPerHour: number;
   heavyOverflowCentsPerHour: number;
+  ultraOverflowCentsPerHour: number;
+  periodStart: string;
+  periodEnd: string;
+  runway: SandboxRunwaySnapshot;
 }
 
 /**
- * Computes a user's current-cycle weighted (1-vCPU-equivalent) sandbox usage
- * and billing mode (`included` | `overflow` | `blocked`) from actual
- * `workflow_runs` execution durations on sandboxed sessions and
- * `sandbox_overflow` ledger debits.
+ * Computes a user's current-cycle weighted (vCPU-equivalent) sandbox usage,
+ * live integer runway across 1x4 / 2x8 / 4x16, and billing mode
+ * (`included` | `overflow` | `blocked`) anchored to `[periodStart, periodEnd)`.
  */
 export async function getUserSandboxUsageSummary(params: {
   userId: string;
   planId: string | null | undefined;
   isAdmin?: boolean;
   billingCycleAnchor?: Date | string | null;
+  billingAnchorAt?: Date | string | null;
+  currentPeriodStart?: Date | string | null;
+  currentPeriodEnd?: Date | string | null;
+  activeTotalVcpus?: number;
 }): Promise<UserSandboxUsageSummary> {
   const policyConfig = await getSandboxPolicyConfig();
   const plan = getPlanDefinition(params.planId);
@@ -53,10 +71,17 @@ export async function getUserSandboxUsageSummary(params: {
   );
   const includedHours = Number((includedSeconds / 3600).toFixed(2));
 
-  const cycleDays = plan.cycleDays ?? 30;
-  const cycleStart = params.billingCycleAnchor
-    ? new Date(params.billingCycleAnchor)
-    : new Date(Date.now() - cycleDays * 24 * 60 * 60 * 1000);
+  const period = resolveBillingPeriod({
+    cadence: plan.cadence,
+    billingAnchorAt: params.billingAnchorAt ?? params.billingCycleAnchor,
+    bachs:
+      params.currentPeriodStart && params.currentPeriodEnd
+        ? {
+            currentPeriodStart: params.currentPeriodStart,
+            currentPeriodEnd: params.currentPeriodEnd,
+          }
+        : null,
+  });
 
   const [overflowAgg, runDurationAgg, breakdown] = await Promise.all([
     db
@@ -68,14 +93,19 @@ export async function getUserSandboxUsageSummary(params: {
         and(
           eq(creditTransactions.userId, params.userId),
           eq(creditTransactions.type, "sandbox_overflow"),
-          gte(creditTransactions.createdAt, cycleStart),
+          gte(creditTransactions.createdAt, period.periodStart),
+          lt(creditTransactions.createdAt, period.periodEnd),
         ),
       ),
     db
       .select({
-        weightedSeconds: sql<number>`coalesce(round(sum(
+        weightedSeconds: sql<number>`coalesce(floor(sum(
           greatest(0, least(${workflowRuns.totalDurationMs}, 86400000)) *
-          (case when ${projects.sandboxTier} = 'heavy' then 2 else 1 end)
+          (case
+            when ${projects.sandboxSize} = '4x16' then 4
+            when ${projects.sandboxSize} = '2x8' or ${projects.sandboxTier} = 'heavy' then 2
+            else 1
+          end)
         ) / 1000.0), 0)::int`,
       })
       .from(workflowRuns)
@@ -84,7 +114,8 @@ export async function getUserSandboxUsageSummary(params: {
       .where(
         and(
           eq(workflowRuns.userId, params.userId),
-          gte(workflowRuns.createdAt, cycleStart),
+          gte(workflowRuns.createdAt, period.periodStart),
+          lt(workflowRuns.createdAt, period.periodEnd),
           isNotNull(sessions.sandboxState),
         ),
       ),
@@ -97,12 +128,10 @@ export async function getUserSandboxUsageSummary(params: {
   );
 
   const overflowCentsThisCycle = Number(overflowAgg[0]?.totalCents ?? 0);
-  // If overflow charges already occurred, usedWeightedSeconds is at least includedSeconds + billed overflow
   if (overflowCentsThisCycle > 0) {
-    const billedOverflowSec = Math.round(
-      (overflowCentsThisCycle /
-        Math.max(1, policyConfig.standardOverflowCentsPerHour)) *
-        3600,
+    const billedOverflowSec = Math.floor(
+      (overflowCentsThisCycle * 3600) /
+        Math.max(1, policyConfig.standardOverflowCentsPerHour),
     );
     usedWeightedSeconds = Math.max(
       usedWeightedSeconds,
@@ -123,6 +152,25 @@ export async function getUserSandboxUsageSummary(params: {
     ? bootCheck.billingMode
     : "blocked";
 
+  const ultraRate =
+    policyConfig.ultraOverflowCentsPerHour ??
+    DEFAULT_ULTRA_OVERFLOW_CENTS_PER_HOUR;
+
+  const runway = computeSandboxRunway({
+    includedWeightedSecondsTotal: includedSeconds,
+    usedWeightedSeconds,
+    walletBalanceCents:
+      Math.max(0, breakdown.planCreditCents) +
+      Math.max(0, breakdown.purchasedCreditCents),
+    allowOverflow: plan.tier !== "free",
+    activeTotalVcpus: params.activeTotalVcpus,
+    overflowRatesCentsPerHour: {
+      "1x4": policyConfig.standardOverflowCentsPerHour,
+      "2x8": policyConfig.heavyOverflowCentsPerHour,
+      "4x16": ultraRate,
+    },
+  });
+
   return {
     includedHours,
     includedSeconds,
@@ -132,6 +180,10 @@ export async function getUserSandboxUsageSummary(params: {
     billingMode,
     standardOverflowCentsPerHour: policyConfig.standardOverflowCentsPerHour,
     heavyOverflowCentsPerHour: policyConfig.heavyOverflowCentsPerHour,
+    ultraOverflowCentsPerHour: ultraRate,
+    periodStart: period.periodStart.toISOString(),
+    periodEnd: period.periodEnd.toISOString(),
+    runway,
   };
 }
 
@@ -148,6 +200,7 @@ export async function reconcileSandboxOverflowCharge(params: {
   isAdmin?: boolean;
   elapsedSeconds: number;
   priorWeightedSecondsInCycle: number;
+  sandboxSize?: BoxdSizeId | string | null;
   sandboxTier?: SandboxComputeTier | string | null;
   vcpus?: number | null;
 }): Promise<SandboxMeteringSliceResult> {
@@ -161,6 +214,7 @@ export async function reconcileSandboxOverflowCharge(params: {
     isAdmin: params.isAdmin,
     elapsedSeconds: params.elapsedSeconds,
     priorWeightedSecondsInCycle: params.priorWeightedSecondsInCycle,
+    sandboxSize: params.sandboxSize,
     sandboxTier: params.sandboxTier,
     vcpus: params.vcpus,
     planBalanceCents: breakdown.planCreditCents,
@@ -183,10 +237,14 @@ export async function reconcileSandboxOverflowCharge(params: {
       await spendFromLots(tx, params.userId, debitCents);
 
       const balanceAfter = updated?.balanceAfter ?? 0;
-      const specLabel =
-        params.sandboxTier === "heavy" || (params.vcpus ?? 1) >= 2
-          ? "2 vCPU / 4 GiB"
-          : "1 vCPU / 2 GiB";
+      const resolvedSize: BoxdSizeId = params.sandboxSize
+        ? normalizeBoxdSizeId(params.sandboxSize)
+        : (params.vcpus ?? 1) >= 4
+          ? "4x16"
+          : params.sandboxTier === "heavy" || (params.vcpus ?? 1) >= 2
+            ? "2x8"
+            : "1x4";
+      const specLabel = BOXD_SIZE_SPECS[resolvedSize].label;
 
       await tx.insert(creditTransactions).values({
         id: generateId(),
@@ -194,7 +252,7 @@ export async function reconcileSandboxOverflowCharge(params: {
         type: "sandbox_overflow",
         amountCents: -debitCents,
         balanceAfterCents: balanceAfter,
-        description: `Sandbox overflow (${specLabel} · ${Math.round(slice.overflowWeightedSeconds / 60)}m)`,
+        description: `Sandbox overflow (${specLabel} · ${Math.max(1, Math.round(slice.overflowWeightedSeconds / 60))} vCPU-min)`,
         billingReference: `sandbox:${params.sessionId}:${Date.now()}`,
       });
     });

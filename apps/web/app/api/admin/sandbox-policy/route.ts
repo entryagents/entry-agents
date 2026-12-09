@@ -9,7 +9,24 @@ import {
 const sandboxPolicyUpdateSchema = z.object({
   standardOverflowCentsPerHour: z.number().int().min(0).max(500),
   heavyOverflowCentsPerHour: z.number().int().min(0).max(1000),
+  ultraOverflowCentsPerHour: z.number().int().min(0).max(2000).optional(),
   includedHoursByPlan: z.record(z.string(), z.number().min(0).max(1000)),
+  maxConcurrentVmsByTier: z
+    .object({
+      free: z.number().int().min(1).max(20),
+      sprint: z.number().int().min(1).max(20),
+      builder: z.number().int().min(1).max(20),
+      scale: z.number().int().min(1).max(50),
+    })
+    .optional(),
+  maxConcurrentVcpusByTier: z
+    .object({
+      free: z.number().int().min(1).max(32),
+      sprint: z.number().int().min(1).max(32),
+      builder: z.number().int().min(1).max(32),
+      scale: z.number().int().min(1).max(64),
+    })
+    .optional(),
   idleDestroySeconds: z.object({
     free: z.number().int().min(30).max(3600),
     sprint: z.number().int().min(30).max(3600),

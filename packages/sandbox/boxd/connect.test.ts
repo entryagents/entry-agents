@@ -55,6 +55,14 @@ const fakeClient = {
     setBotProtection: async (id: string, enabled: boolean) => {
       calls.push({ method: "machines.setBotProtection", args: [id, enabled] });
     },
+    resize: async (id: string, params: { vcpu?: number; memory?: string }) => {
+      calls.push({ method: "machines.resize", args: [id, params] });
+      return {
+        vcpu: params.vcpu ?? 1,
+        memoryBytes: (params.vcpu ?? 1) * 4 * 1024 ** 3,
+        rebooted: true,
+      };
+    },
     waitUntilReady: async (id: string, opts?: unknown) => {
       calls.push({ method: "machines.waitUntilReady", args: [id, opts] });
       if (waitUntilReadyError) {
@@ -145,6 +153,72 @@ describe("connectBoxd stability", () => {
       expect(methods).toContain("machines.waitUntilReady");
       expect(methods).not.toContain("machines.delete");
       expect(methods).not.toContain("machines.create");
+    } finally {
+      fakeClient.machines.get = origGet;
+    }
+  });
+
+  test("verifies booted VM size and auto-resizes when snapshot/existing VM size differs from requested 4x16", async () => {
+    let resized = false;
+    const origGet = fakeClient.machines.get;
+    const origResize = fakeClient.machines.resize;
+    fakeClient.machines.get = async (idOrName: string) => {
+      calls.push({ method: "machines.get", args: [idOrName] });
+      return {
+        id: "vm_1",
+        name: "entry-test",
+        status: "running",
+        resources: resized
+          ? { vcpu: 4, memoryBytes: 16 * 1024 ** 3, diskBytes: 100 * 1024 ** 3 }
+          : { vcpu: 1, memoryBytes: 4 * 1024 ** 3, diskBytes: 100 * 1024 ** 3 },
+      };
+    };
+    fakeClient.machines.resize = async (
+      id: string,
+      params: { vcpu?: number; memory?: string },
+    ) => {
+      resized = true;
+      return origResize(id, params);
+    };
+
+    try {
+      const sandbox = await connectBoxd(
+        { machineId: "vm_1", machineName: "entry-test" },
+        { boxdSize: "4x16" },
+      );
+      expect(sandbox.type).toBe("cloud");
+      const resizeCall = calls.find((c) => c.method === "machines.resize");
+      expect(resizeCall?.args[1]).toEqual({ vcpu: 4, memory: "16G" });
+      expect(calls.map((c) => c.method)).toContain("machines.waitUntilReady");
+    } finally {
+      fakeClient.machines.get = origGet;
+      fakeClient.machines.resize = origResize;
+    }
+  });
+
+  test("throws BoxdSizeVerificationError if VM still mismatches requested size after resize", async () => {
+    const origGet = fakeClient.machines.get;
+    fakeClient.machines.get = async (idOrName: string) => {
+      calls.push({ method: "machines.get", args: [idOrName] });
+      return {
+        id: "vm_1",
+        name: "entry-test",
+        status: "running",
+        resources: {
+          vcpu: 1,
+          memoryBytes: 4 * 1024 ** 3,
+          diskBytes: 100 * 1024 ** 3,
+        },
+      };
+    };
+
+    try {
+      await expect(
+        connectBoxd(
+          { machineId: "vm_1", machineName: "entry-test" },
+          { boxdSize: "4x16" },
+        ),
+      ).rejects.toThrow(/instead of requested 4x16/);
     } finally {
       fakeClient.machines.get = origGet;
     }

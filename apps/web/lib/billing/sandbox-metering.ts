@@ -1,22 +1,40 @@
 import { getPlanDefinition, type PlanId } from "./plans";
 import {
+  BOXD_SIZE_SPECS,
   getSandboxPlanPolicy,
+  type BoxdSizeId,
   type SandboxComputeTier,
 } from "./sandbox-limits";
 
-export const DEFAULT_STANDARD_OVERFLOW_CENTS_PER_HOUR = 12; // $0.12/hr (1 vCPU / 2 GiB)
-export const DEFAULT_HEAVY_OVERFLOW_CENTS_PER_HOUR = 24; // $0.24/hr (2 vCPU / 4 GiB)
+export const DEFAULT_STANDARD_OVERFLOW_CENTS_PER_HOUR = 12; // $0.12/hr (1x4: 1 vCPU / 4 GiB)
+export const DEFAULT_HEAVY_OVERFLOW_CENTS_PER_HOUR = 24; // $0.24/hr (2x8: 2 vCPU / 8 GiB)
+export const DEFAULT_ULTRA_OVERFLOW_CENTS_PER_HOUR = 48; // $0.48/hr (4x16: 4 vCPU / 16 GiB)
 
 export const SANDBOX_POLICY_SETTINGS_ID = "sandbox-policy-config";
 
 export interface SandboxPolicyConfig {
   updatedAt: string;
-  /** Overflow compute rate in USD cents/hour for 1 vCPU / 2 GiB standard VMs. */
+  /** Overflow compute rate in USD cents/hour for 1x4 (1 vCPU / 4 GiB) VMs. */
   standardOverflowCentsPerHour: number;
-  /** Overflow compute rate in USD cents/hour for 2 vCPU / 4 GiB heavy VMs. */
+  /** Overflow compute rate in USD cents/hour for 2x8 (2 vCPU / 8 GiB) VMs. */
   heavyOverflowCentsPerHour: number;
-  /** Included 1-vCPU-equivalent sandbox hours per cycle by plan ID. */
+  /** Overflow compute rate in USD cents/hour for 4x16 (4 vCPU / 16 GiB) VMs. */
+  ultraOverflowCentsPerHour?: number;
+  /** Included vCPU-hours per cycle by plan ID. */
   includedHoursByPlan: Partial<Record<PlanId, number>>;
+  /** Optional admin overrides for max concurrent VMs & active vCPUs per plan tier. */
+  maxConcurrentVmsByTier?: {
+    free: number;
+    sprint: number;
+    builder: number;
+    scale: number;
+  };
+  maxConcurrentVcpusByTier?: {
+    free: number;
+    sprint: number;
+    builder: number;
+    scale: number;
+  };
   /** Tiered idle destroy thresholds (seconds) for multi-VM plans. */
   idleDestroySeconds: {
     free: number;
@@ -33,6 +51,7 @@ export function getDefaultSandboxPolicyConfig(): SandboxPolicyConfig {
     updatedAt: new Date(0).toISOString(),
     standardOverflowCentsPerHour: DEFAULT_STANDARD_OVERFLOW_CENTS_PER_HOUR,
     heavyOverflowCentsPerHour: DEFAULT_HEAVY_OVERFLOW_CENTS_PER_HOUR,
+    ultraOverflowCentsPerHour: DEFAULT_ULTRA_OVERFLOW_CENTS_PER_HOUR,
     includedHoursByPlan: {
       free: 2,
       sprint_weekly: 6,
@@ -40,7 +59,19 @@ export function getDefaultSandboxPolicyConfig(): SandboxPolicyConfig {
       builder_weekly: 10,
       builder_monthly: 20,
       scale_weekly: 20,
-      scale_monthly: 50,
+      scale_monthly: 60,
+    },
+    maxConcurrentVmsByTier: {
+      free: 1,
+      sprint: 1,
+      builder: 3,
+      scale: 6,
+    },
+    maxConcurrentVcpusByTier: {
+      free: 1,
+      sprint: 1,
+      builder: 3,
+      scale: 8,
     },
     idleDestroySeconds: {
       free: 120,
@@ -69,27 +100,53 @@ export function getIncludedSandboxSecondsForPlan(
 }
 
 /**
- * Returns the 1-vCPU-equivalent weight for a VM spec:
- * - Standard (1 vCPU / 2 GiB) => 1x
- * - Heavy (2 vCPU / 4 GiB) => 2x (so 50h 1-vCPU-equiv = 25h on 2 vCPU)
+ * Returns the vCPU-hour burn weight for a Boxd machine size:
+ * - 1x4 (1 vCPU / 4 GiB) => 1x
+ * - 2x8 (2 vCPU / 8 GiB) => 2x
+ * - 4x16 (4 vCPU / 16 GiB) => 4x
  */
 export function getSandboxVcpuWeight(
-  sandboxTier: SandboxComputeTier | string | null | undefined,
+  sandboxSizeOrTier:
+    | BoxdSizeId
+    | SandboxComputeTier
+    | string
+    | null
+    | undefined,
   vcpus?: number | null,
-): number {
-  if (sandboxTier === "heavy" || (typeof vcpus === "number" && vcpus >= 2)) {
-    return 2;
+): 1 | 2 | 4 {
+  if (
+    sandboxSizeOrTier === "4x16" ||
+    (typeof vcpus === "number" && vcpus >= 4)
+  ) {
+    return BOXD_SIZE_SPECS["4x16"].weight;
   }
-  return 1;
+  if (
+    sandboxSizeOrTier === "2x8" ||
+    sandboxSizeOrTier === "heavy" ||
+    (typeof vcpus === "number" && vcpus >= 2)
+  ) {
+    return BOXD_SIZE_SPECS["2x8"].weight;
+  }
+  return BOXD_SIZE_SPECS["1x4"].weight;
 }
 
 export function getOverflowRateCentsPerHour(
-  sandboxTier: SandboxComputeTier | string | null | undefined,
+  sandboxSizeOrTier:
+    | BoxdSizeId
+    | SandboxComputeTier
+    | string
+    | null
+    | undefined,
   config?: SandboxPolicyConfig,
   vcpus?: number | null,
 ): number {
-  const isHeavy = getSandboxVcpuWeight(sandboxTier, vcpus) >= 2;
-  if (isHeavy) {
+  const weight = getSandboxVcpuWeight(sandboxSizeOrTier, vcpus);
+  if (weight >= 4) {
+    return (
+      config?.ultraOverflowCentsPerHour ?? DEFAULT_ULTRA_OVERFLOW_CENTS_PER_HOUR
+    );
+  }
+  if (weight >= 2) {
     return (
       config?.heavyOverflowCentsPerHour ?? DEFAULT_HEAVY_OVERFLOW_CENTS_PER_HOUR
     );
@@ -105,9 +162,10 @@ export interface SandboxMeteringSliceInput {
   isAdmin?: boolean;
   /** Wall-clock elapsed seconds for this metering slice. */
   elapsedSeconds: number;
-  /** Already-consumed 1-vCPU-equivalent seconds earlier in the current cycle. */
+  /** Already-consumed vCPU-equivalent seconds earlier in the current cycle. */
   priorWeightedSecondsInCycle: number;
-  /** VM compute tier ("standard" | "heavy"). */
+  /** Boxd machine size ("1x4" | "2x8" | "4x16") or legacy compute tier ("standard" | "heavy"). */
+  sandboxSize?: BoxdSizeId | string | null;
   sandboxTier?: SandboxComputeTier | string | null;
   vcpus?: number | null;
   /** User's current plan balance (expiring cycle credits), in cents. */
@@ -188,8 +246,11 @@ export function evaluateSandboxMeteringSlice(
     input.planId,
     input.config,
   );
-  const weight = getSandboxVcpuWeight(input.sandboxTier, input.vcpus);
-  const weightedSeconds = Math.round(safeElapsed * weight);
+  const weight = getSandboxVcpuWeight(
+    input.sandboxSize ?? input.sandboxTier,
+    input.vcpus,
+  );
+  const weightedSeconds = Math.floor(safeElapsed * weight);
 
   const remainingIncludedBefore = Math.max(0, includedCapSeconds - safePrior);
   const includedWeightedSeconds = Math.min(
@@ -255,14 +316,17 @@ export function evaluateSandboxMeteringSlice(
     };
   }
 
-  // overflowWeightedSeconds is already in 1-vCPU-equivalent seconds;
-  // standard rate ($0.12/hr) * 1-vCPU-equiv hours === $0.24/hr for 2-vCPU wall hours!
-  const standardRateCentsPerHr =
-    input.config?.standardOverflowCentsPerHour ??
-    DEFAULT_STANDARD_OVERFLOW_CENTS_PER_HOUR;
+  // Compute overflow charge from the wall-clock overflow seconds at the size's
+  // configured hourly rate ($0.12/hr 1x4, $0.24/hr 2x8, $0.48/hr 4x16).
+  const overflowWallSeconds = overflowWeightedSeconds / weight;
+  const sizeRateCentsPerHr = getOverflowRateCentsPerHour(
+    input.sandboxSize ?? input.sandboxTier,
+    input.config,
+    input.vcpus,
+  );
   const rawChargeCents = Math.max(
     1,
-    Math.round((overflowWeightedSeconds / 3600) * standardRateCentsPerHr),
+    Math.round((overflowWallSeconds / 3600) * sizeRateCentsPerHr),
   );
   const actualChargeCents = Math.min(rawChargeCents, totalWalletCents);
   const deductedFromPlanCents = Math.min(actualChargeCents, safePlanBal);

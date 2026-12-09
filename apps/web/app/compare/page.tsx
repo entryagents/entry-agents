@@ -48,15 +48,15 @@ const COMPARISON_ROWS: MatrixRow[] = [
   },
   {
     feature: "Workspace billing",
-    entry: "Included hours · extra from credit balance",
-    tembo: "Billed from minute 1",
+    entry: "Included vCPU-hrs · extra from credit balance",
+    tembo: "Billed from minute 1 ($0.0378/vCPU-hr + RAM)",
     repobird: "PR-runner container",
     kilo: "Separate compute bill ($0.60–$1.20/hr)",
     kiro: "Local IDE only",
   },
   {
     feature: "Concurrent cloud VMs",
-    entry: "Up to 3 (Builder) · 6 (Scale)",
+    entry: "Up to 3 (Builder) · 6 VMs / 8 vCPUs (Scale)",
     tembo: "Queued tasks",
     repobird: "Async PR runs",
     kilo: "Cloud container per task",
@@ -64,7 +64,7 @@ const COMPARISON_ROWS: MatrixRow[] = [
   },
   {
     feature: "Heavy compute option",
-    entry: "2 vCPU / 4 GB toggle (Scale)",
+    entry: "1 / 2 / 4 vCPU up to 16 GB · Session Boost auto-revert",
     tembo: "Fixed profile",
     repobird: "Fixed profile",
     kilo: "Separate hourly tier",
@@ -80,34 +80,38 @@ const COMPARISON_ROWS: MatrixRow[] = [
   },
   {
     feature: "Models & stretch",
-    entry: "All frontier + Flash stretch + :free",
+    entry: "All frontier + 2x–3x Flash stretch + :free",
     tembo: "Selected models",
     repobird: "Multi-model",
-    kilo: "BYO / list rates",
-    kiro: "Claude tiers",
+    kilo: "BYO / list rates (5% top-up fee)",
+    kiro: "Claude tiers (opaque credits)",
   },
   {
     feature: "Extra credits",
-    entry: "Never expire",
+    entry: "Never expire · 0% processing fee",
     tembo: "Monthly reset",
     repobird: "Monthly reset",
-    kilo: "Top-up wallet",
-    kiro: "2x rate, 12-mo expiry",
+    kilo: "5% processing fee",
+    kiro: "$0.04/credit (2x rate, 12-mo expiry)",
   },
 ];
 
 const HIGHLIGHTS = [
   {
-    title: "Start at $1.50/week or $4/month",
-    body: "Every paid plan puts 100% of its price into model credit. Use a weekly plan for a sprint or switch to monthly when you ship daily.",
+    title: "$4–$25 plans plus weekly pay-as-you-ship",
+    body: "Start at $1.50/week or $4/month with 100% price-to-credit pass-through. Scale up for a sprint or stay on calendar-month billing.",
   },
   {
-    title: "Workspaces and models in one balance",
-    body: "Every plan includes cloud Linux VM hours. If you run past your included hours, extra compute draws from your existing credit balance at $0.12/hr ($0.24/hr on 2 vCPU).",
+    title: "No separate sandbox bill",
+    body: "Every plan includes vCPU-hours (up to 60 vCPU-hrs on Scale). Extra compute draws automatically from your credit balance at $0.12 / $0.24 / $0.48 per hr.",
   },
   {
-    title: "Real cloud workspaces that keep running",
-    body: "Run up to 3 concurrent VMs on Builder or 6 on Scale with workspace snapshots and durable background runs up to 24 hours.",
+    title: "Instant virtual_bash + ~1.7s Boxd Linux VMs",
+    body: "Read-only commands run instantly at zero VM cost. When real Linux compute is needed, boot 1–4 vCPU (up to 16 GB RAM) with Session Boost auto-revert.",
+  },
+  {
+    title: "Model Deals (2x–3x stretch) + Smart Auto-Route",
+    body: "Stretch your wallet up to 3x on Flash models, route automatically by task, and fall back to $0 :free models without losing your workspace.",
   },
 ];
 
@@ -120,11 +124,12 @@ export default function ComparePage() {
         {/* Editorial Header */}
         <header className="max-w-2xl">
           <h1 className="font-display text-balance text-3xl font-semibold leading-[1.06] tracking-[-0.03em] text-(--l-fg) sm:text-5xl">
-            How Entry compares to other cloud coding agents
+            Cloud coding agents without the $20–$60 tax—or a separate VM bill
           </h1>
           <p className="mt-4 text-sm leading-relaxed text-(--l-fg-2) sm:text-base">
-            One wallet for models and Linux workspaces, starting at $1.50 a week
-            instead of $20–$60 a month.
+            Start at $1.50/week or $4/month. Instant zero-boot virtual_bash,
+            on-demand 1–4 vCPU Boxd Linux sandboxes, and 2x–3x Model Deals in
+            one transparent wallet.
           </p>
           <div className="mt-7 flex flex-wrap items-center gap-3">
             <Link
@@ -212,10 +217,10 @@ export default function ComparePage() {
           </div>
         </section>
 
-        {/* Clean 3-Column Differences Strip */}
-        <section className="mt-16 grid grid-cols-1 divide-y divide-(--l-border) overflow-hidden rounded-2xl border border-(--l-border) bg-(--l-surface) md:grid-cols-3 md:divide-x md:divide-y-0">
+        {/* Why Developers Switch 4-Card Breakdown */}
+        <section className="mt-16 grid grid-cols-1 gap-px overflow-hidden rounded-2xl border border-(--l-border) bg-(--l-border) sm:grid-cols-2 lg:grid-cols-4">
           {HIGHLIGHTS.map((item) => (
-            <div key={item.title} className="p-6 sm:p-7">
+            <div key={item.title} className="bg-(--l-surface) p-6">
               <h2 className="text-sm font-medium text-(--l-fg)">
                 {item.title}
               </h2>

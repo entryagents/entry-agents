@@ -211,27 +211,29 @@ export default function SettingsBillingPage() {
               </div>
               <p className="max-w-xl text-sm leading-relaxed text-muted-foreground">
                 {isPaidPlan
-                  ? `Includes ${billing.sandboxUsage.includedHours} hrs of cloud Linux compute per cycle. Additional VM hours draw from your credit balance (${formatUsdCents(billing.sandboxUsage.standardOverflowCentsPerHour)}/hr${billing.heavyVmAllowed ? ` · ${formatUsdCents(billing.sandboxUsage.heavyOverflowCentsPerHour)}/hr on 2 vCPU` : ""}).`
-                  : `Includes ${billing.sandboxUsage.includedHours} hrs of cloud Linux compute (1 vCPU / 2 GB). Upgrade to Sprint ($1.50/wk) for 6 hrs included and balance-backed extra hours.`}
+                  ? `Includes ${billing.sandboxUsage.includedHours} vCPU-hrs per cycle. Additional VM hours draw from your credit balance (${formatUsdCents(billing.sandboxUsage.standardOverflowCentsPerHour)}/hr${billing.heavyVmAllowed ? ` · ${formatUsdCents(billing.sandboxUsage.heavyOverflowCentsPerHour)}/hr on 2x8 · ${formatUsdCents(billing.sandboxUsage.ultraOverflowCentsPerHour ?? 48)}/hr on 4x16` : ""}).`
+                  : `Includes ${billing.sandboxUsage.includedHours} vCPU-hrs (1 vCPU · 4 GB · 100 GB). Upgrade to Sprint ($1.50/wk) for 6 vCPU-hrs included and balance-backed extra hours.`}
               </p>
             </div>
             <div className="shrink-0 text-left sm:text-right tabular-nums">
               <div className="text-sm font-semibold text-foreground">
                 {billing.sandboxUsage.usedHours.toFixed(1)}h /{" "}
-                {billing.sandboxUsage.includedHours}h included
+                {billing.sandboxUsage.includedHours} vCPU-hrs included
               </div>
               <div className="text-xs text-muted-foreground">
                 Up to {billing.maxConcurrentVms ?? 1} concurrent{" "}
                 {(billing.maxConcurrentVms ?? 1) === 1 ? "VM" : "VMs"}
-                {billing.heavyVmAllowed ? " · 2 vCPU Heavy enabled" : ""}
+                {billing.heavyVmAllowed
+                  ? ` (${billing.maxConcurrentVcpus ?? 8} active vCPUs · 1 / 2 / 4 vCPU)`
+                  : ""}
               </div>
             </div>
           </div>
 
-          <div className="mt-4 space-y-1.5">
+          <div className="mt-4 space-y-2.5">
             <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
               <div
-                className={`h-full rounded-full transition-all ${
+                className={`h-full rounded-full transition-[width] duration-200 ${
                   billing.sandboxUsage.billingMode === "blocked"
                     ? "bg-destructive"
                     : "bg-foreground"
@@ -250,6 +252,87 @@ export default function SettingsBillingPage() {
                 }}
               />
             </div>
+
+            {billing.sandboxUsage.runway ? (
+              <div className="grid grid-cols-1 gap-2 pt-1 text-xs tabular-nums sm:grid-cols-3">
+                <div className="rounded-lg border border-border/70 bg-muted/25 px-3 py-2">
+                  <div className="text-muted-foreground">
+                    1 vCPU · 4 GB (1×)
+                  </div>
+                  <div className="mt-0.5 font-medium text-foreground">
+                    {billing.sandboxUsage.runway.inOverflow
+                      ? `${billing.sandboxUsage.runway.bySize["1x4"].overflowLabel} from balance`
+                      : `${billing.sandboxUsage.runway.bySize["1x4"].includedLabel} included left`}
+                  </div>
+                </div>
+                {billing.heavyVmAllowed ? (
+                  <>
+                    <div className="rounded-lg border border-border/70 bg-muted/25 px-3 py-2">
+                      <div className="text-muted-foreground">
+                        2 vCPU · 8 GB (2×)
+                      </div>
+                      <div className="mt-0.5 font-medium text-foreground">
+                        {billing.sandboxUsage.runway.inOverflow
+                          ? `${billing.sandboxUsage.runway.bySize["2x8"].overflowLabel} from balance`
+                          : `${billing.sandboxUsage.runway.bySize["2x8"].includedLabel} included left`}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-border/70 bg-muted/25 px-3 py-2">
+                      <div className="text-muted-foreground">
+                        4 vCPU · 16 GB (4×)
+                      </div>
+                      <div className="mt-0.5 font-medium text-foreground">
+                        {billing.sandboxUsage.runway.inOverflow
+                          ? `${billing.sandboxUsage.runway.bySize["4x16"].overflowLabel} from balance`
+                          : `${billing.sandboxUsage.runway.bySize["4x16"].includedLabel} included left`}
+                      </div>
+                    </div>
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+
+            {billing.heavyVmAllowed ? (
+              <label
+                htmlFor="auto-step-down-overflow"
+                aria-label="Auto-step down to 1 vCPU before overflow"
+                className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs"
+              >
+                <div>
+                  <div className="font-medium text-foreground">
+                    Auto-step down to 1 vCPU before overflow
+                  </div>
+                  <div className="text-muted-foreground">
+                    Automatically drops 2x8 and 4x16 workspaces back to 1x4
+                    ($0.12/hr) when included vCPU-hours run out.
+                  </div>
+                </div>
+                <input
+                  id="auto-step-down-overflow"
+                  type="checkbox"
+                  defaultChecked={billing.autoStepDownOnOverflow ?? true}
+                  onChange={async (e) => {
+                    const checked = e.target.checked;
+                    const res = await fetch("/api/billing/me", {
+                      method: "PATCH",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ autoStepDownOnOverflow: checked }),
+                    });
+                    if (res.ok) {
+                      toast.success(
+                        checked
+                          ? "Auto-step down enabled before paid overflow"
+                          : "Auto-step down disabled",
+                      );
+                    } else {
+                      toast.error("Could not update preference");
+                    }
+                  }}
+                  className="size-4 shrink-0 rounded border-border"
+                />
+              </label>
+            ) : null}
+
             {billing.sandboxUsage.overflowCentsThisCycle > 0 ? (
               <p className="text-xs text-muted-foreground tabular-nums">
                 Overflow compute billed from balance this cycle:{" "}

@@ -62,8 +62,10 @@ export async function GET(
   return Response.json({
     projectId: project.id,
     sandboxTier: effectiveTier,
+    sandboxSize:
+      project.sandboxSize ?? (effectiveTier === "heavy" ? "2x8" : "1x4"),
     vcpus,
-    ramGib: vcpus >= 2 ? 4 : 2,
+    ramGib: vcpus >= 4 ? 16 : vcpus >= 2 ? 8 : 4,
     heavyVmAllowed: policy.heavyVmAllowed,
     planId,
   });
@@ -117,7 +119,7 @@ export async function PATCH(
     return Response.json(
       {
         error:
-          "2 vCPU / 4 GiB Heavy VMs are available exclusively on Scale ($8/7d or $25/28d).",
+          "2 vCPU · 8 GB and 4 vCPU · 16 GB Heavy VMs are available exclusively on Scale ($8/wk or $25/mo).",
         code: "SCALE_REQUIRED_FOR_HEAVY_VM",
       },
       { status: 403 },
@@ -128,6 +130,7 @@ export async function PATCH(
     .update(projects)
     .set({
       sandboxTier: parsedBody.sandboxTier,
+      sandboxSize: parsedBody.sandboxTier === "heavy" ? "2x8" : "1x4",
       updatedAt: new Date(),
     })
     .where(

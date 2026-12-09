@@ -170,7 +170,7 @@ describe("Sandbox metering, tiered auto-destroy, Heavy VM & upgrade modals", () 
     const heavyOverflow = evaluateSandboxMeteringSlice({
       planId: "scale_monthly",
       elapsedSeconds: 3600,
-      priorWeightedSecondsInCycle: 50 * 3600,
+      priorWeightedSecondsInCycle: 60 * 3600,
       sandboxTier: "heavy",
       planBalanceCents: 1000,
       extraCreditsCents: 0,
@@ -317,8 +317,76 @@ describe("Sandbox metering, tiered auto-destroy, Heavy VM & upgrade modals", () 
     expect(
       resolveUpgradeModalFromError({
         planId: "builder_monthly",
+        errorCode: "SANDBOX_CONCURRENCY_LIMIT_REACHED",
+      }),
+    ).toBe("builder_limit");
+
+    expect(
+      resolveUpgradeModalFromError({
+        planId: "builder_monthly",
         errorMessage: "Unrelated network error",
       }),
     ).toBeNull();
+  });
+
+  test("4x16 Heavy VM burns 4x included vCPU-seconds and bills $0.48/hr in overflow", () => {
+    const cfg = getDefaultSandboxPolicyConfig();
+    // 1h on 4x16 while inside Scale Monthly 60 vCPU-hrs -> 4 vCPU-hrs consumed, $0 charged
+    const included = evaluateSandboxMeteringSlice({
+      planId: "scale_monthly",
+      elapsedSeconds: 3600,
+      priorWeightedSecondsInCycle: 0,
+      sandboxSize: "4x16",
+      planBalanceCents: 2500,
+      extraCreditsCents: 0,
+      config: cfg,
+    });
+    expect(included.weightedSeconds).toBe(4 * 3600);
+    expect(included.overflowChargeCents).toBe(0);
+    expect(included.billingMode).toBe("included");
+
+    // 1h on 4x16 after 60 vCPU-hrs exhausted -> $0.48 (48 cents) overflow
+    const overflow = evaluateSandboxMeteringSlice({
+      planId: "scale_monthly",
+      elapsedSeconds: 3600,
+      priorWeightedSecondsInCycle: 60 * 3600,
+      sandboxSize: "4x16",
+      planBalanceCents: 2500,
+      extraCreditsCents: 0,
+      config: cfg,
+    });
+    expect(overflow.overflowChargeCents).toBe(48);
+    expect(overflow.remainingPlanBalanceCents).toBe(2452);
+    expect(overflow.billingMode).toBe("overflow");
+  });
+
+  test("Scale 8-vCPU eviction reclaims enough idle LRU 1x4 VMs to fit a 4x16 boot without evicting busy VMs", async () => {
+    const { selectIdleSandboxesToEvict } = await import("./sandbox-limits");
+    const now = Date.now();
+    // 6 existing 1x4 VMs (6 vCPUs total). Booting a 4x16 (+4 vCPUs = 10 > 8)
+    // must evict 2 oldest idle VMs (6 - 2 + 4 = 8 vCPUs, 6 - 2 + 1 = 5 <= 6 VMs).
+    const sessions = [1, 2, 3, 4, 5, 6].map((i) => ({
+      id: `s-${i}`,
+      status: "active",
+      sandboxState: {
+        type: "boxd" as const,
+        machineId: `vm-${i}`,
+        machineName: `entry-${i}`,
+      },
+      lastActivityAt: new Date(now - (10 - i) * 60_000),
+      vcpus: 1,
+    }));
+
+    const evicted = selectIdleSandboxesToEvict({
+      currentSessionId: "s-new",
+      requestedProviderType: "boxd",
+      maxConcurrentActiveVms: 6,
+      maxConcurrentVcpus: 8,
+      requestedVcpus: 4,
+      userSessions: sessions,
+      busySessionIds: new Set(["s-1"]), // oldest s-1 is busy -> must NOT be evicted!
+    });
+
+    expect(evicted.map((e) => e.handle)).toEqual(["boxd:vm-2", "boxd:vm-3"]);
   });
 });

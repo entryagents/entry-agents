@@ -155,9 +155,9 @@ export function SandboxPolicyControls() {
         <h3 className="text-xs font-medium text-foreground">
           Balance overflow rates (cents / hour)
         </h3>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-            <span>Standard 1 vCPU / 2 GiB (¢/hr)</span>
+            <span>1x4 · 1 vCPU · 4 GB (¢/hr)</span>
             <input
               type="number"
               min={1}
@@ -173,7 +173,7 @@ export function SandboxPolicyControls() {
             />
           </label>
           <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-            <span>Heavy 2 vCPU / 4 GiB (¢/hr, Scale only)</span>
+            <span>2x8 · 2 vCPU · 8 GB (¢/hr, Scale)</span>
             <input
               type="number"
               min={1}
@@ -183,6 +183,22 @@ export function SandboxPolicyControls() {
                 setConfig({
                   ...config,
                   heavyOverflowCentsPerHour: Number(e.target.value) || 0,
+                })
+              }
+              className="h-8 rounded-lg border border-border bg-background px-2.5 text-xs text-foreground tabular-nums"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+            <span>4x16 · 4 vCPU · 16 GB (¢/hr, Scale)</span>
+            <input
+              type="number"
+              min={1}
+              max={2000}
+              value={config.ultraOverflowCentsPerHour ?? 48}
+              onChange={(e) =>
+                setConfig({
+                  ...config,
+                  ultraOverflowCentsPerHour: Number(e.target.value) || 0,
                 })
               }
               className="h-8 rounded-lg border border-border bg-background px-2.5 text-xs text-foreground tabular-nums"

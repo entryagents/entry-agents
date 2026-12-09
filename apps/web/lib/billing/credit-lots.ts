@@ -12,7 +12,8 @@ import {
   type SpendableLot,
   splitLegacyBalance,
 } from "./credit-lot-policy";
-import { addOneCalendarMonth } from "./plans";
+import { resolveBillingPeriod } from "./cycle-boundaries";
+import { getPlanDefinition } from "./plans";
 
 export type LotTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -25,7 +26,7 @@ export interface PreparedLots {
 }
 
 const KIND_LABEL: Record<CreditLotKind, string> = {
-  plan: "Monthly plan credit expired",
+  plan: "Plan credit expired",
   free: "Free credit expired",
   gifted: "Gifted credit expired",
   purchased: "Purchased credit expired",
@@ -63,10 +64,19 @@ export function planPeriodEndFor(
   plan: string,
   anchor: Date | null,
   now: Date,
+  explicitPeriodEnd?: Date | null,
 ): Date | null {
   if (plan === "free") return null;
-  const end = addOneCalendarMonth(anchor ?? now);
-  return end.getTime() > now.getTime() ? end : addOneCalendarMonth(now);
+  if (explicitPeriodEnd && explicitPeriodEnd.getTime() > now.getTime()) {
+    return explicitPeriodEnd;
+  }
+  const def = getPlanDefinition(plan);
+  const resolved = resolveBillingPeriod({
+    cadence: def.cadence,
+    billingAnchorAt: anchor ?? now,
+    now,
+  });
+  return resolved.periodEnd;
 }
 
 async function seedLegacyLots(
@@ -283,6 +293,7 @@ export async function addLot(
     balanceBeforeCents: number;
     plan: string;
     billingCycleAnchor: Date | null;
+    expiresAt?: Date | null;
     billingReference?: string | null;
     now?: Date;
   },
@@ -299,7 +310,8 @@ export async function addLot(
             input.plan === "free" ? "paid" : input.plan,
             input.billingCycleAnchor,
             now,
-          ) ?? addOneCalendarMonth(now),
+            input.expiresAt,
+          ) ?? new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000),
         )
       : expiryForNewLot(input.kind, now);
 

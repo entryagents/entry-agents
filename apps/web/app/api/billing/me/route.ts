@@ -65,12 +65,47 @@ export async function GET() {
     };
   }
 
+  const [{ eq }, { db }, { users }] = await Promise.all([
+    import("drizzle-orm"),
+    import("@/lib/db/client"),
+    import("@/lib/db/schema"),
+  ]);
+  const [userMeta] = await db
+    .select({
+      billingAnchorAt: users.billingAnchorAt,
+      currentPeriodStart: users.currentPeriodStart,
+      currentPeriodEnd: users.currentPeriodEnd,
+      subscriptionStatus: users.subscriptionStatus,
+      cancelAtPeriodEnd: users.cancelAtPeriodEnd,
+      autoStepDownOnOverflow: users.autoStepDownOnOverflow,
+    })
+    .from(users)
+    .where(eq(users.id, session.user.id))
+    .limit(1);
+
   const anchorDate = state.billingCycleAnchor
     ? new Date(state.billingCycleAnchor)
     : null;
   const isPaidPlan = state.plan && state.plan !== "free";
-  const expiresAt =
-    anchorDate && isPaidPlan
+  const { resolveBillingPeriod } =
+    await import("@/lib/billing/cycle-boundaries");
+  const resolvedPeriod =
+    isPaidPlan && (anchorDate || userMeta?.currentPeriodEnd)
+      ? resolveBillingPeriod({
+          cadence: plan.cadence,
+          billingAnchorAt: userMeta?.billingAnchorAt ?? anchorDate,
+          bachs:
+            userMeta?.currentPeriodStart && userMeta?.currentPeriodEnd
+              ? {
+                  currentPeriodStart: userMeta.currentPeriodStart,
+                  currentPeriodEnd: userMeta.currentPeriodEnd,
+                }
+              : null,
+        })
+      : null;
+  const expiresAt = resolvedPeriod
+    ? resolvedPeriod.periodEnd.toISOString()
+    : anchorDate && isPaidPlan
       ? addOneCalendarMonth(anchorDate).toISOString()
       : null;
 
@@ -83,17 +118,18 @@ export async function GET() {
     planId: state.plan,
     isAdmin,
     billingCycleAnchor: anchorDate,
+    billingAnchorAt: userMeta?.billingAnchorAt,
+    currentPeriodStart: userMeta?.currentPeriodStart,
+    currentPeriodEnd: userMeta?.currentPeriodEnd,
   }).catch(() => null);
 
   let dailyPromptsUsed: number | null = null;
   if (typeof plan.dailyPromptLimit === "number" && plan.dailyPromptLimit > 0) {
     try {
-      const [{ and, eq, gte, sql }, { db }, { usageEvents }] =
-        await Promise.all([
-          import("drizzle-orm"),
-          import("@/lib/db/client"),
-          import("@/lib/db/schema"),
-        ]);
+      const [{ and, gte, sql }, { usageEvents }] = await Promise.all([
+        import("drizzle-orm"),
+        import("@/lib/db/schema"),
+      ]);
       const now = new Date();
       const utcStart = new Date(
         Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
@@ -129,9 +165,16 @@ export async function GET() {
       giftedExpiresAt: breakdown.giftedExpiresAt,
       topUpExpiresAt: null,
       billingCycleAnchor: anchorDate?.toISOString() ?? null,
+      currentPeriodStart: resolvedPeriod?.periodStart.toISOString() ?? null,
+      currentPeriodEnd: resolvedPeriod?.periodEnd.toISOString() ?? null,
+      subscriptionStatus: userMeta?.subscriptionStatus ?? null,
+      cancelAtPeriodEnd: Boolean(userMeta?.cancelAtPeriodEnd),
+      autoStepDownOnOverflow: userMeta?.autoStepDownOnOverflow ?? true,
       expiresAt,
       usageWindows,
       maxConcurrentVms: sandboxPolicy.maxConcurrentActiveVms,
+      maxConcurrentVcpus: sandboxPolicy.maxConcurrentVcpus,
+      allowedSandboxSizes: sandboxPolicy.allowedSizes,
       heavyVmAllowed: sandboxPolicy.heavyVmAllowed,
       sandboxUsage,
       dailyPromptLimit: plan.dailyPromptLimit ?? null,
@@ -143,4 +186,44 @@ export async function GET() {
       },
     },
   );
+}
+
+export async function PATCH(req: Request) {
+  const session = await getServerSession();
+  if (!session?.user?.id) {
+    return Response.json({ error: "Not authenticated" }, { status: 401 });
+  }
+
+  let body: { autoStepDownOnOverflow?: unknown };
+  try {
+    body = (await req.json()) as { autoStepDownOnOverflow?: unknown };
+  } catch {
+    return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+
+  if (typeof body.autoStepDownOnOverflow !== "boolean") {
+    return Response.json(
+      { error: "Expected { autoStepDownOnOverflow: boolean }" },
+      { status: 400 },
+    );
+  }
+
+  const [{ eq }, { db }, { users }] = await Promise.all([
+    import("drizzle-orm"),
+    import("@/lib/db/client"),
+    import("@/lib/db/schema"),
+  ]);
+
+  await db
+    .update(users)
+    .set({
+      autoStepDownOnOverflow: body.autoStepDownOnOverflow,
+      updatedAt: new Date(),
+    })
+    .where(eq(users.id, session.user.id));
+
+  return Response.json({
+    ok: true,
+    autoStepDownOnOverflow: body.autoStepDownOnOverflow,
+  });
 }

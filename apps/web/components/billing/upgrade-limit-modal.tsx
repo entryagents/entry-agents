@@ -25,6 +25,7 @@ export type StructuredLimitErrorCode =
   | "PLAN_WINDOW_LIMIT_REACHED"
   | "PLAN_BALANCE_EXHAUSTED"
   | "SANDBOX_CAP_REACHED"
+  | "SANDBOX_CONCURRENCY_LIMIT_REACHED"
   | "SCALE_REQUIRED_FOR_HEAVY_VM";
 
 interface UpgradeLimitModalProps {
@@ -405,12 +406,12 @@ export function UpgradeLimitModal({
               className="text-lg font-medium tracking-tight text-foreground"
             >
               {isHeavyVmModal
-                ? "2 vCPU / 4 GB Heavy VMs on Scale"
-                : "Build without limits on Scale"}
+                ? "2 vCPU and 4 vCPU Heavy VMs on Scale"
+                : "Build without watching the meter on Scale"}
             </h2>
             <p className="mt-1.5 text-xs leading-relaxed text-muted-foreground">
               {detailMessage ||
-                "Scale includes 6 concurrent VMs, opt-in 2 vCPU / 4 GB Heavy VMs per project, and 50 hrs of cloud Linux compute."}
+                "Scale includes 6 concurrent VMs (up to 8 active vCPUs), configurable 1 / 2 / 4 vCPU (up to 16 GB RAM) with Session Boost auto-revert, and 60 vCPU-hrs included."}
             </p>
 
             <ul className="mt-4 space-y-2 rounded-xl border border-border/70 bg-muted/25 p-3.5 text-xs text-muted-foreground">
@@ -423,7 +424,7 @@ export function UpgradeLimitModal({
                   <strong className="font-medium text-foreground">
                     $25 → up to $75 Flash usage (3.0×):
                   </strong>{" "}
-                  highest model stretch with no weekly lock
+                  highest model stretch with no weekly lock (35% 5h burst)
                 </span>
               </li>
               <li className="flex items-start gap-2">
@@ -433,9 +434,10 @@ export function UpgradeLimitModal({
                 />
                 <span>
                   <strong className="font-medium text-foreground">
-                    6 concurrent VMs + 2 vCPU / 4 GB Heavy toggle:
+                    6 concurrent VMs (up to 8 active vCPUs):
                   </strong>{" "}
-                  enable Heavy compute per project anytime
+                  switch between 1x4, 2x8, and 4x16 (up to 4 vCPU · 16 GB) with
+                  Session Boost auto-revert
                 </span>
               </li>
               <li className="flex items-start gap-2">
@@ -445,10 +447,10 @@ export function UpgradeLimitModal({
                 />
                 <span>
                   <strong className="font-medium text-foreground">
-                    50 hrs cloud VM included:
+                    60 vCPU-hrs included (60h / 30h / 15h):
                   </strong>{" "}
-                  extra VM hours draw from your balance ($0.12/hr · $0.24/hr on
-                  2 vCPU)
+                  extra VM hours draw from your balance ($0.12 / $0.24 / $0.48
+                  per hr)
                 </span>
               </li>
               <li className="flex items-start gap-2">

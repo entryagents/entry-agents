@@ -529,6 +529,67 @@ export async function evaluateSandboxLifecycle(
       sandboxState: clearedState,
       ...buildHibernatedLifecycleUpdate(),
     });
+
+    // Anti-waste backend guarantees on idle destroy/stop:
+    // 1. Session Boost auto-revert: if project is in `session_boost` mode and on
+    //    `2x8` or `4x16`, revert back to `1x4` when the VM sleeps/destroys.
+    // 2. Auto-step-down on overflow: if user has `autoStepDownOnOverflow` enabled
+    //    and included weighted seconds are exhausted, step `2x8`/`4x16` down to `1x4`.
+    if (session.projectId) {
+      try {
+        const [{ and, eq, ne }, { db }, { projects, users }] =
+          await Promise.all([
+            import("drizzle-orm"),
+            import("@/lib/db/client"),
+            import("@/lib/db/schema"),
+          ]);
+        const [[proj], [userRow]] = await Promise.all([
+          db
+            .select({
+              sandboxSize: projects.sandboxSize,
+              sandboxSizeMode: projects.sandboxSizeMode,
+            })
+            .from(projects)
+            .where(eq(projects.id, session.projectId))
+            .limit(1),
+          db
+            .select({ autoStepDownOnOverflow: users.autoStepDownOnOverflow })
+            .from(users)
+            .where(eq(users.id, session.userId))
+            .limit(1),
+        ]);
+
+        const isHeavy = proj && proj.sandboxSize !== "1x4";
+        const shouldRevertBoost =
+          isHeavy && proj.sandboxSizeMode === "session_boost";
+        const shouldStepDownOverflow =
+          isHeavy &&
+          userRow?.autoStepDownOnOverflow !== false &&
+          zeroBalanceHardStop;
+
+        if (shouldRevertBoost || shouldStepDownOverflow) {
+          await db
+            .update(projects)
+            .set({
+              sandboxSize: "1x4",
+              sandboxTier: "standard",
+              updatedAt: new Date(),
+            })
+            .where(
+              and(
+                eq(projects.id, session.projectId),
+                ne(projects.sandboxSize, "1x4"),
+              ),
+            );
+        }
+      } catch (revertErr) {
+        console.warn(
+          `[Lifecycle] Best-effort Session Boost auto-revert failed for project ${session.projectId}:`,
+          revertErr,
+        );
+      }
+    }
+
     console.log(
       `[Lifecycle] Hibernated sandbox for session ${sessionId} (reason=${reason}, snapshot=${savedSnapshotUrl ?? "none"}, volume=${getModalVolumeName(clearedState) ?? "none"}).`,
     );

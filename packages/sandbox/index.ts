@@ -33,6 +33,17 @@ export {
   type SandboxConnectConfig,
 } from "./factory.ts";
 
+export {
+  BOXD_SIZE_IDS,
+  BOXD_SIZE_SPECS,
+  normalizeBoxdSizeId,
+  resolveBoxdMachineSize,
+  type BoxdMachineSize,
+  type BoxdMemorySize,
+  type BoxdSizeId,
+  type BoxdSizeSpec,
+} from "./boxd/config.ts";
+
 export type { SandboxState } from "./state.ts";
 
 // provider registry -- provider metadata + capabilities are importable
