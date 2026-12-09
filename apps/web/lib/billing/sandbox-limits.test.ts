@@ -150,21 +150,36 @@ describe("resolveSandboxVcpusForPlan", () => {
     ).toBe(1);
   });
 
-  test("assigns 2 vCPUs to high subscribers and admins", () => {
+  test("defaults to 1 vCPU across all plans and grants 2 vCPUs only to Scale with heavy sandboxTier", () => {
     expect(
       resolveSandboxVcpusForPlan({ planId: "entry", providerType: "boxd" }),
-    ).toBe(2);
+    ).toBe(1);
     expect(
-      resolveSandboxVcpusForPlan({ planId: "pro", providerType: "boxd" }),
-    ).toBe(2);
+      resolveSandboxVcpusForPlan({
+        planId: "entry",
+        providerType: "boxd",
+        sandboxTier: "heavy",
+      }),
+    ).toBe(1);
     expect(
-      resolveSandboxVcpusForPlan({ planId: "max", providerType: "boxd" }),
+      resolveSandboxVcpusForPlan({
+        planId: "scale_monthly",
+        providerType: "boxd",
+      }),
+    ).toBe(1);
+    expect(
+      resolveSandboxVcpusForPlan({
+        planId: "scale_monthly",
+        providerType: "boxd",
+        sandboxTier: "heavy",
+      }),
     ).toBe(2);
     expect(
       resolveSandboxVcpusForPlan({
         planId: "free",
         isAdmin: true,
         providerType: "boxd",
+        sandboxTier: "heavy",
       }),
     ).toBe(1);
   });
@@ -172,53 +187,63 @@ describe("resolveSandboxVcpusForPlan", () => {
   test("respects Vercel Hobby 1 vCPU ceiling", () => {
     expect(
       resolveSandboxVcpusForPlan({
-        planId: "pro",
+        planId: "scale_monthly",
         isAdmin: true,
         providerType: "vercel",
         isHobbyProfile: true,
+        sandboxTier: "heavy",
       }),
     ).toBe(1);
   });
 });
 
 describe("getSandboxPlanPolicy (all tier scenarios)", () => {
-  test("free tier enforces 1 shared 1-vCPU VM, 2m suspend, 3.6m destroy, 2 active hrs, 3 R2 workspaces (7d)", () => {
+  test("free tier enforces 1 shared 1-vCPU VM, 120s destroy, 2 active hrs hard cap, 3 R2 workspaces (7d)", () => {
     expect(getSandboxPlanPolicy("free")).toEqual({
       sharedVm: true,
       vcpus: 1,
       maxConcurrentActiveVms: 1,
       autoSuspendSeconds: 120,
-      autoHibernateSeconds: 180,
-      autoDestroySeconds: 216,
+      autoHibernateSeconds: 120,
+      autoDestroySeconds: 120,
+      secondaryAutoDestroySeconds: 120,
       monthlyActiveHoursLimit: 2,
+      overflowAllowed: false,
+      heavyVmAllowed: false,
       maxSavedSnapshots: 3,
       snapshotRetentionDays: 7,
     });
   });
 
-  test("plus ($4 / Sprint) enforces 1 shared 1-vCPU VM, 3m suspend, 6m destroy, 10 R2 workspaces (14d)", () => {
+  test("plus ($4 / Sprint) enforces 1 shared 1-vCPU VM, 180s destroy, 12 included hrs + overflow, 10 R2 workspaces (14d)", () => {
     expect(getSandboxPlanPolicy("plus")).toEqual({
       sharedVm: true,
       vcpus: 1,
       maxConcurrentActiveVms: 1,
       autoSuspendSeconds: 180,
-      autoHibernateSeconds: 300,
-      autoDestroySeconds: 360,
-      monthlyActiveHoursLimit: 20,
+      autoHibernateSeconds: 180,
+      autoDestroySeconds: 180,
+      secondaryAutoDestroySeconds: 180,
+      monthlyActiveHoursLimit: 12,
+      overflowAllowed: true,
+      heavyVmAllowed: false,
       maxSavedSnapshots: 10,
       snapshotRetentionDays: 14,
     });
   });
 
-  test("builder ($10 / entry) gets dedicated 2-vCPU VM (1 concurrent), 5m suspend, 9.6m destroy, 14d snapshots", () => {
+  test("builder ($10 / entry) gets 3 concurrent 1-vCPU VMs, tiered 180s/60s destroy, 20 included hrs + overflow, 14d snapshots", () => {
     expect(getSandboxPlanPolicy("entry")).toEqual({
       sharedVm: false,
-      vcpus: 2,
-      maxConcurrentActiveVms: 1,
-      autoSuspendSeconds: 300,
-      autoHibernateSeconds: 480,
-      autoDestroySeconds: 576,
-      monthlyActiveHoursLimit: 30,
+      vcpus: 1,
+      maxConcurrentActiveVms: 3,
+      autoSuspendSeconds: 180,
+      autoHibernateSeconds: 180,
+      autoDestroySeconds: 180,
+      secondaryAutoDestroySeconds: 60,
+      monthlyActiveHoursLimit: 20,
+      overflowAllowed: true,
+      heavyVmAllowed: false,
       maxSavedSnapshots: 25,
       snapshotRetentionDays: 14,
     });

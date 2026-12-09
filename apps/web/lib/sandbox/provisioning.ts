@@ -295,9 +295,44 @@ export async function provisionSessionSandbox(params: {
   });
 
   const sandboxPolicy = getSandboxPlanPolicy(plan.id, isAdmin);
+
+  // Enforce pre-flight zero-balance Boxd gate when included hours AND wallet are exhausted
+  if (provider.id === "boxd" && !isAdmin) {
+    const { getUserSandboxUsageSummary } =
+      await import("@/lib/billing/sandbox-overflow-ledger");
+    const sandboxUsage = await getUserSandboxUsageSummary({
+      userId: session.userId,
+      planId: plan.id,
+      isAdmin: false,
+      billingCycleAnchor: billingState?.billingCycleAnchor,
+    }).catch(() => null);
+    if (sandboxUsage?.billingMode === "blocked") {
+      const capMsg =
+        plan.tier === "free"
+          ? "SANDBOX_CAP_REACHED: You've used your 2 included sandbox hours on Free. Upgrade to Sprint Weekly ($1.50 / 7d) for 6h included Linux VM hours, or keep chatting on :free models with virtual_bash."
+          : "SANDBOX_CAP_REACHED: Included sandbox hours and wallet balance are both exhausted. Add $5 Extra Credits or upgrade your plan to keep booting Linux VMs.";
+      throw new Error(capMsg);
+    }
+  }
+
+  let projectSandboxTier: "standard" | "heavy" = "standard";
+  if (session.projectId) {
+    const { projects } = await import("@/lib/db/schema");
+    const [projRow] = await db
+      .select({ sandboxTier: projects.sandboxTier })
+      .from(projects)
+      .where(eq(projects.id, session.projectId))
+      .limit(1)
+      .catch(() => []);
+    if (projRow?.sandboxTier === "heavy") {
+      projectSandboxTier = "heavy";
+    }
+  }
+
   const sandboxVcpus = resolveSandboxVcpusForPlan({
     planId: plan.id,
     isAdmin,
+    sandboxTier: projectSandboxTier,
     providerType: provider.id,
     isHobbyProfile: isHobbyResourceProfile(),
   });

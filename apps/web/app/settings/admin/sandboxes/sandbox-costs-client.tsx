@@ -9,6 +9,7 @@ import {
   Server,
   Trash2,
 } from "lucide-react";
+import { SandboxPolicyControls } from "./sandbox-policy-controls";
 
 type SandboxCostsResponse = {
   fetchedAt: string;
@@ -66,6 +67,8 @@ type SandboxCostsResponse = {
     sessionId: string | null;
     projectName: string | null;
     isOrphaned: boolean;
+    idleTier?: "primary" | "secondary" | null;
+    billingMode?: "included" | "overflow" | "blocked" | null;
     computePerHr: number;
     diskPerHr: number;
     totalPerHr: number;
@@ -431,6 +434,9 @@ export function SandboxCostsClient() {
         </div>
       </section>
 
+      {/* Live Admin Sandbox Policy Controls */}
+      <SandboxPolicyControls />
+
       {/* Live Boxd VMs */}
       <section className="rounded-xl border border-border/80 bg-card">
         <div className="border-b border-border/80 px-5 py-3.5">
@@ -446,6 +452,7 @@ export function SandboxCostsClient() {
                 <th className="px-4 py-2.5 font-medium">Owner</th>
                 <th className="px-4 py-2.5 font-medium">Status</th>
                 <th className="px-4 py-2.5 font-medium">Spec</th>
+                <th className="px-4 py-2.5 font-medium">Mode / Tier</th>
                 <th className="px-4 py-2.5 text-right font-medium">Rate</th>
                 <th className="px-5 py-2.5 text-right font-medium">Action</th>
               </tr>
@@ -454,7 +461,7 @@ export function SandboxCostsClient() {
               {data.machines.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={6}
+                    colSpan={7}
                     className="px-5 py-6 text-center text-muted-foreground"
                   >
                     No live Boxd machines
@@ -480,8 +487,38 @@ export function SandboxCostsClient() {
                     </td>
                     <td className="px-4 py-2.5 text-foreground">{m.status}</td>
                     <td className="px-4 py-2.5 text-muted-foreground">
-                      {m.vcpu} vCPU · {(m.memoryMb / 1024).toFixed(0)} GiB ·{" "}
-                      {m.diskGb} GB
+                      <span
+                        className={
+                          m.vcpu >= 2
+                            ? "font-medium text-emerald-600 dark:text-emerald-400"
+                            : ""
+                        }
+                      >
+                        {m.vcpu} vCPU
+                      </span>{" "}
+                      · {(m.memoryMb / 1024).toFixed(0)} GiB · {m.diskGb} GB
+                    </td>
+                    <td className="px-4 py-2.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {m.billingMode ? (
+                          <span
+                            className={`inline-flex rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                              m.billingMode === "overflow"
+                                ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                : m.billingMode === "blocked"
+                                  ? "bg-destructive/15 text-destructive"
+                                  : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                            }`}
+                          >
+                            {m.billingMode}
+                          </span>
+                        ) : null}
+                        {m.idleTier ? (
+                          <span className="inline-flex rounded border border-border/70 px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                            {m.idleTier}
+                          </span>
+                        ) : null}
+                      </div>
                     </td>
                     <td className="px-4 py-2.5 text-right text-foreground">
                       {formatUsd(m.totalPerHr, 4)}/hr

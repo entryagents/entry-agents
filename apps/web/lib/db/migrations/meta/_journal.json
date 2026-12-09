@@ -631,6 +631,13 @@
       "when": 1796204098987,
       "tag": "0089_special_sersi",
       "breakpoints": true
+    },
+    {
+      "idx": 90,
+      "version": "7",
+      "when": 1796765822403,
+      "tag": "0090_lumpy_invaders",
+      "breakpoints": true
     }
   ]
 }

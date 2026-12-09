@@ -58,11 +58,13 @@ export async function GET() {
           projectId: sessions.projectId,
           title: sessions.title,
           sandboxState: sessions.sandboxState,
+          lastActivityAt: sessions.lastActivityAt,
           snapshotUrl: sessions.snapshotUrl,
           snapshotCreatedAt: sessions.snapshotCreatedAt,
           username: users.username,
           userPlan: users.plan,
           isAdmin: users.isAdmin,
+          billingCycleAnchor: users.billingCycleAnchor,
           projectName: projects.name,
         })
         .from(sessions)
@@ -89,6 +91,69 @@ export async function GET() {
       }
     }
 
+    // Group live machines by owner to classify primary (most recently active) vs secondary idle-destroy tier
+    const ownerMachineRanks = new Map<
+      string,
+      Map<string, "primary" | "secondary">
+    >();
+    const ownerUsageModes = new Map<
+      string,
+      "included" | "overflow" | "blocked"
+    >();
+    const { getUserSandboxUsageSummary } =
+      await import("@/lib/billing/sandbox-overflow-ledger");
+
+    const machinesByOwner = new Map<
+      string,
+      Array<{
+        id: string;
+        activityMs: number;
+        userPlan: string | null;
+        isAdmin: boolean;
+        billingCycleAnchor: Date | null;
+      }>
+    >();
+    for (const m of liveMachines) {
+      const owner =
+        machineToSession.get(m.id) ?? machineToSession.get(m.name) ?? null;
+      if (!owner) continue;
+      const activityMs =
+        owner.lastActivityAt?.getTime() ??
+        (m.createdAt ? Date.parse(m.createdAt) : 0);
+      const list = machinesByOwner.get(owner.userId) ?? [];
+      list.push({
+        id: m.id,
+        activityMs: Number.isFinite(activityMs) ? activityMs : 0,
+        userPlan: owner.userPlan,
+        isAdmin: Boolean(owner.isAdmin),
+        billingCycleAnchor: owner.billingCycleAnchor ?? null,
+      });
+      machinesByOwner.set(owner.userId, list);
+    }
+
+    await Promise.all(
+      Array.from(machinesByOwner.entries()).map(async ([userId, list]) => {
+        list.sort((a, b) => b.activityMs - a.activityMs);
+        const rankMap = new Map<string, "primary" | "secondary">();
+        list.forEach((item, idx) => {
+          rankMap.set(item.id, idx === 0 ? "primary" : "secondary");
+        });
+        ownerMachineRanks.set(userId, rankMap);
+        const first = list[0];
+        if (first) {
+          const summary = await getUserSandboxUsageSummary({
+            userId,
+            planId: first.userPlan,
+            isAdmin: first.isAdmin,
+            billingCycleAnchor: first.billingCycleAnchor,
+          }).catch(() => null);
+          if (summary) {
+            ownerUsageModes.set(userId, summary.billingMode);
+          }
+        }
+      }),
+    );
+
     const machines = liveMachines.map((m) => {
       const owner =
         machineToSession.get(m.id) ?? machineToSession.get(m.name) ?? null;
@@ -98,6 +163,12 @@ export async function GET() {
         memoryMb: m.memoryMb,
         diskGb: m.diskGb,
       });
+      const idleTier = owner
+        ? (ownerMachineRanks.get(owner.userId)?.get(m.id) ?? "primary")
+        : null;
+      const billingMode = owner
+        ? (ownerUsageModes.get(owner.userId) ?? "included")
+        : null;
       return {
         id: m.id,
         name: m.name,
@@ -111,6 +182,8 @@ export async function GET() {
         sessionId: owner?.sessionId ?? null,
         projectName: owner?.projectName ?? null,
         isOrphaned: owner === null,
+        idleTier,
+        billingMode,
         computePerHr: cost.computePerHr,
         diskPerHr: cost.diskPerHr,
         totalPerHr: cost.totalPerHr,

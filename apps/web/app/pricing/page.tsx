@@ -2,13 +2,16 @@ import type { Metadata } from "next";
 import { ACTIVE_PLAN_IDS, PLAN_CATALOG } from "@/lib/billing/plans";
 import { getActiveDealsSummaryForPlan } from "@/lib/billing/model-deals";
 import { getModelDealsConfig } from "@/lib/billing/model-deals-store";
+import { getSandboxPlanPolicy } from "@/lib/billing/sandbox-limits";
+import { getIncludedSandboxSecondsForPlan } from "@/lib/billing/sandbox-metering";
+import { getSandboxPolicyConfig } from "@/lib/billing/sandbox-policy-store";
 import { SITE_URL } from "@/lib/site";
 import { PlansCatalog, type PlanRow } from "./plans-catalog";
 
 export const metadata: Metadata = {
   title: "Pricing",
   description:
-    "Entry plans — Free ($0), Sprint ($1.50/wk or $4/mo), Builder ($3.50/wk or $10/mo), and Scale ($8/wk or $25/mo) with Flash credit stretch and never-expiring Extra Credits.",
+    "Entry plans — Free ($0), Sprint ($1.50/wk or $4/mo), Builder ($3.50/wk or $10/mo), and Scale ($8/wk or $25/mo) with Flash credit stretch, no separate sandbox bill, and never-expiring Extra Credits.",
   alternates: {
     canonical: "/pricing",
   },
@@ -16,21 +19,30 @@ export const metadata: Metadata = {
     url: "/pricing",
     title: "Entry Agents pricing — Weekly and Monthly coding agent plans",
     description:
-      "Free ($0), Sprint ($1.50/wk or $4/mo), Builder ($3.50/wk or $10/mo), and Scale ($8/wk or $25/mo) with Flash credit stretch.",
+      "Free ($0), Sprint ($1.50/wk or $4/mo), Builder ($3.50/wk or $10/mo), and Scale ($8/wk or $25/mo) with Flash credit stretch and included Linux VM hours.",
   },
   twitter: {
     title: "Entry Agents pricing — Weekly and Monthly coding agent plans",
     description:
-      "Free ($0), Sprint ($1.50/wk or $4/mo), Builder ($3.50/wk or $10/mo), and Scale ($8/wk or $25/mo) with Flash credit stretch.",
+      "Free ($0), Sprint ($1.50/wk or $4/mo), Builder ($3.50/wk or $10/mo), and Scale ($8/wk or $25/mo) with Flash credit stretch and included Linux VM hours.",
   },
 };
 
 export const dynamic = "force-dynamic";
 
 async function getInitialPlans(): Promise<PlanRow[]> {
-  const dealsConfig = await getModelDealsConfig();
+  const [dealsConfig, sandboxPolicyConfig] = await Promise.all([
+    getModelDealsConfig(),
+    getSandboxPolicyConfig(),
+  ]);
   return ACTIVE_PLAN_IDS.map((id) => {
     const plan = PLAN_CATALOG[id];
+    const sandboxPolicy = getSandboxPlanPolicy(plan.id, false);
+    const includedHours = Number(
+      (
+        getIncludedSandboxSecondsForPlan(plan.id, sandboxPolicyConfig) / 3600
+      ).toFixed(1),
+    );
     return {
       id: plan.id,
       name: plan.name,
@@ -43,8 +55,10 @@ async function getInitialPlans(): Promise<PlanRow[]> {
       dailyPromptLimit: plan.dailyPromptLimit ?? null,
       backgroundRunLabel: plan.backgroundRunLabel,
       maxConcurrentVms: plan.maxConcurrentVms,
-      sandboxHoursCap: plan.sandboxHoursCap,
+      sandboxHoursCap: includedHours,
       snapshotRetentionDays: plan.snapshotRetentionDays,
+      heavyVmAllowed: sandboxPolicy.heavyVmAllowed,
+      overflowAllowed: sandboxPolicy.overflowAllowed,
       deals: getActiveDealsSummaryForPlan(plan.id, dealsConfig),
     };
   });

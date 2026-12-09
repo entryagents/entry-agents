@@ -74,6 +74,47 @@ export async function GET() {
       ? addOneCalendarMonth(anchorDate).toISOString()
       : null;
 
+  const { getSandboxPlanPolicy } = await import("@/lib/billing/sandbox-limits");
+  const { getUserSandboxUsageSummary } =
+    await import("@/lib/billing/sandbox-overflow-ledger");
+  const sandboxPolicy = getSandboxPlanPolicy(state.plan, isAdmin);
+  const sandboxUsage = await getUserSandboxUsageSummary({
+    userId: session.user.id,
+    planId: state.plan,
+    isAdmin,
+    billingCycleAnchor: anchorDate,
+  }).catch(() => null);
+
+  let dailyPromptsUsed: number | null = null;
+  if (typeof plan.dailyPromptLimit === "number" && plan.dailyPromptLimit > 0) {
+    try {
+      const [{ and, eq, gte, sql }, { db }, { usageEvents }] =
+        await Promise.all([
+          import("drizzle-orm"),
+          import("@/lib/db/client"),
+          import("@/lib/db/schema"),
+        ]);
+      const now = new Date();
+      const utcStart = new Date(
+        Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
+      );
+      const [row] = await db
+        .select({
+          count: sql<number>`count(*)::int`,
+        })
+        .from(usageEvents)
+        .where(
+          and(
+            eq(usageEvents.userId, session.user.id),
+            gte(usageEvents.createdAt, utcStart),
+          ),
+        );
+      dailyPromptsUsed = Number(row?.count ?? 0);
+    } catch {
+      dailyPromptsUsed = null;
+    }
+  }
+
   return Response.json(
     {
       plan: state.plan,
@@ -90,6 +131,11 @@ export async function GET() {
       billingCycleAnchor: anchorDate?.toISOString() ?? null,
       expiresAt,
       usageWindows,
+      maxConcurrentVms: sandboxPolicy.maxConcurrentActiveVms,
+      heavyVmAllowed: sandboxPolicy.heavyVmAllowed,
+      sandboxUsage,
+      dailyPromptLimit: plan.dailyPromptLimit ?? null,
+      dailyPromptsUsed,
     },
     {
       headers: {

@@ -25,14 +25,25 @@ export function isSnapshotRestorable(
   return ageMs >= 0 && ageMs <= retentionMs;
 }
 
+export type SandboxComputeTier = "standard" | "heavy";
+
 export interface SandboxPlanPolicy {
   sharedVm: boolean;
+  /** Default vCPU count (1 vCPU / 2 GiB standard across all plans; Scale may opt into 2 vCPU / 4 GiB per project). */
   vcpus: number;
   maxConcurrentActiveVms: number;
   autoSuspendSeconds: number;
   autoHibernateSeconds: number;
+  /** Primary (most recently active) VM idle-destroy threshold in seconds. */
   autoDestroySeconds: number;
+  /** Secondary / extra active VMs (slots #2..N) aggressive idle-destroy threshold in seconds. */
+  secondaryAutoDestroySeconds: number;
+  /** Included $0-drain 1-vCPU-equivalent sandbox hours per billing cycle. */
   monthlyActiveHoursLimit: number;
+  /** Whether paid balance overflow ($0.12/hr 1 vCPU, $0.24/hr 2 vCPU) is enabled once included hours run out. */
+  overflowAllowed: boolean;
+  /** Whether this plan may opt into 2 vCPU / 4 GiB Heavy VMs per project. */
+  heavyVmAllowed: boolean;
   maxSavedSnapshots: number;
   snapshotRetentionDays: number;
 }
@@ -48,9 +59,12 @@ export function getSandboxPlanPolicy(
       vcpus: STARTER_SANDBOX_VCPUS,
       maxConcurrentActiveVms: 1,
       autoSuspendSeconds: 120,
-      autoHibernateSeconds: 180,
-      autoDestroySeconds: 216,
-      monthlyActiveHoursLimit: plan.sandboxHoursCap,
+      autoHibernateSeconds: 120,
+      autoDestroySeconds: 120,
+      secondaryAutoDestroySeconds: 120,
+      monthlyActiveHoursLimit: plan.sandboxHoursCap, // 2h hard cap
+      overflowAllowed: false,
+      heavyVmAllowed: false,
       maxSavedSnapshots: 3,
       snapshotRetentionDays: plan.snapshotRetentionDays,
     };
@@ -60,11 +74,14 @@ export function getSandboxPlanPolicy(
     return {
       sharedVm: true,
       vcpus: STARTER_SANDBOX_VCPUS,
-      maxConcurrentActiveVms: plan.maxConcurrentVms,
+      maxConcurrentActiveVms: plan.maxConcurrentVms, // 1 concurrent VM
       autoSuspendSeconds: 180,
-      autoHibernateSeconds: 300,
-      autoDestroySeconds: 360,
-      monthlyActiveHoursLimit: plan.sandboxHoursCap,
+      autoHibernateSeconds: 180,
+      autoDestroySeconds: 180,
+      secondaryAutoDestroySeconds: 180,
+      monthlyActiveHoursLimit: plan.sandboxHoursCap, // 6h wk / 12h mo
+      overflowAllowed: true,
+      heavyVmAllowed: false,
       maxSavedSnapshots: 10,
       snapshotRetentionDays: plan.snapshotRetentionDays,
     };
@@ -73,26 +90,32 @@ export function getSandboxPlanPolicy(
   if (plan.tier === "scale") {
     return {
       sharedVm: false,
-      vcpus: HIGH_SUBSCRIBER_SANDBOX_VCPUS,
-      maxConcurrentActiveVms: plan.maxConcurrentVms, // 2 concurrent VMs (2 vCPU / 4 GiB)
+      vcpus: STARTER_SANDBOX_VCPUS, // 1 vCPU default; opt-in 2 vCPU Heavy VM toggle per project
+      maxConcurrentActiveVms: plan.maxConcurrentVms, // 6 concurrent VMs
       autoSuspendSeconds: 300,
-      autoHibernateSeconds: 480,
-      autoDestroySeconds: 576,
-      monthlyActiveHoursLimit: plan.sandboxHoursCap,
+      autoHibernateSeconds: 300,
+      autoDestroySeconds: 300, // Primary VM: 5 min
+      secondaryAutoDestroySeconds: 90, // Secondary VMs (#2-#6): 90s
+      monthlyActiveHoursLimit: plan.sandboxHoursCap, // 20h wk / 50h mo
+      overflowAllowed: true,
+      heavyVmAllowed: true,
       maxSavedSnapshots: 30,
       snapshotRetentionDays: plan.snapshotRetentionDays, // 30-day snapshots
     };
   }
 
-  // Builder (weekly / monthly): 1 concurrent VM (2 vCPU / 4 GiB), 14-day R2 snapshots
+  // Builder (weekly / monthly): 3 concurrent VMs (1 vCPU / 2 GiB), tiered 180s / 60s destroy
   return {
     sharedVm: false,
-    vcpus: HIGH_SUBSCRIBER_SANDBOX_VCPUS,
-    maxConcurrentActiveVms: plan.maxConcurrentVms,
-    autoSuspendSeconds: 300,
-    autoHibernateSeconds: 480,
-    autoDestroySeconds: 576,
-    monthlyActiveHoursLimit: plan.sandboxHoursCap,
+    vcpus: STARTER_SANDBOX_VCPUS,
+    maxConcurrentActiveVms: plan.maxConcurrentVms, // 3 concurrent VMs
+    autoSuspendSeconds: 180,
+    autoHibernateSeconds: 180,
+    autoDestroySeconds: 180, // Primary VM: 3 min
+    secondaryAutoDestroySeconds: 60, // Secondary VMs (#2-#3): 60s
+    monthlyActiveHoursLimit: plan.sandboxHoursCap, // 10h wk / 20h mo
+    overflowAllowed: true,
+    heavyVmAllowed: false,
     maxSavedSnapshots: 25,
     snapshotRetentionDays: plan.snapshotRetentionDays,
   };
@@ -152,14 +175,17 @@ export function getWorkflowRunPlanLimits(
 }
 
 /**
- * Resolves sandbox vCPU allocation by subscription tier:
- * - High subscribers (`entry` / Builder, `pro`, `max`) and admins receive 2 vCPUs.
- * - Free and entry-level (`plus`) subscribers stay on 1 vCPU for sustainable economics.
- * - Vercel Hobby profile enforces a 1 vCPU platform cap regardless of plan.
+ * Resolves sandbox vCPU allocation strictly from verified plan + project
+ * `sandboxTier` (never trusting raw client vCPU numbers):
+ * - Standard (`"standard"` or unset): 1 vCPU / 2 GiB on all plans.
+ * - Heavy (`"heavy"`): 2 vCPU / 4 GiB ONLY when plan is Scale (`scale_weekly` /
+ *   `scale_monthly` / legacy `max`) or admin. Non-Scale tiers are always clamped
+ *   back to 1 vCPU.
  */
 export function resolveSandboxVcpusForPlan(input: {
   planId: string | null | undefined;
   isAdmin?: boolean;
+  sandboxTier?: SandboxComputeTier | string | null;
   providerType?: string | null;
   isHobbyProfile?: boolean;
 }): number {
@@ -167,7 +193,11 @@ export function resolveSandboxVcpusForPlan(input: {
     return STARTER_SANDBOX_VCPUS;
   }
 
-  return getSandboxPlanPolicy(input.planId, Boolean(input.isAdmin)).vcpus;
+  const policy = getSandboxPlanPolicy(input.planId, Boolean(input.isAdmin));
+  if (input.sandboxTier === "heavy" && policy.heavyVmAllowed) {
+    return HIGH_SUBSCRIBER_SANDBOX_VCPUS;
+  }
+  return STARTER_SANDBOX_VCPUS;
 }
 
 export interface SessionSandboxCandidate {

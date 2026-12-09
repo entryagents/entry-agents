@@ -22,9 +22,19 @@ export async function GET(req: Request) {
     return rateLimitExceededResponse(rl);
   }
 
-  const dealsConfig = await getModelDealsConfig();
+  const { getSandboxPolicyConfig } =
+    await import("@/lib/billing/sandbox-policy-store");
+  const [dealsConfig, sandboxPolicyConfig] = await Promise.all([
+    getModelDealsConfig(),
+    getSandboxPolicyConfig(),
+  ]);
   const plans = ACTIVE_PLAN_IDS.map((id) => {
     const plan = PLAN_CATALOG[id];
+    const overrideHours = sandboxPolicyConfig.includedHoursByPlan[plan.id];
+    const sandboxHoursCap =
+      typeof overrideHours === "number" && Number.isFinite(overrideHours)
+        ? overrideHours
+        : plan.sandboxHoursCap;
     return {
       id: plan.id,
       slug: plan.tier,
@@ -38,15 +48,24 @@ export async function GET(req: Request) {
       dailyPromptLimit: plan.dailyPromptLimit ?? null,
       backgroundRunLabel: plan.backgroundRunLabel,
       maxConcurrentVms: plan.maxConcurrentVms,
-      sandboxHoursCap: plan.sandboxHoursCap,
+      sandboxHoursCap,
       snapshotRetentionDays: plan.snapshotRetentionDays,
+      heavyVmAllowed: plan.tier === "scale",
+      overflowAllowed: plan.tier !== "free",
       usageWindows: plan.usageWindows ?? null,
       deals: getActiveDealsSummaryForPlan(plan.id, dealsConfig),
     };
   });
 
   return Response.json(
-    { plans, dealsUpdatedAt: dealsConfig.updatedAt },
+    {
+      plans,
+      dealsUpdatedAt: dealsConfig.updatedAt,
+      overflowRates: {
+        standardCentsPerHour: sandboxPolicyConfig.standardOverflowCentsPerHour,
+        heavyCentsPerHour: sandboxPolicyConfig.heavyOverflowCentsPerHour,
+      },
+    },
     {
       headers: {
         ...rl.headers,

@@ -69,6 +69,7 @@ import { collectAutoApprovableIds } from "@/lib/chat/permission-approval";
 import { extractTriagePromptsFromMessages } from "@/lib/triage/deck";
 import { useUntilLoop } from "./hooks/use-until-loop";
 import { useUpgradeLimitModal } from "./hooks/use-upgrade-limit-modal";
+import { FreePromptNudgeChip } from "@/components/billing/free-prompt-nudge-chip";
 import { UpgradeLimitModal } from "@/components/billing/upgrade-limit-modal";
 import { OpenFileProvider } from "@/components/tool-call/open-file-context";
 import { Button } from "@/components/ui/button";
@@ -3894,6 +3895,13 @@ export function SessionChatContent({
                       </button>
                     </div>
                   )}
+                  <FreePromptNudgeChip
+                    isFreePlan={userPlan?.id === "free"}
+                    turnCountSignal={sentPrompts.length}
+                    onOpenUpgrade={() =>
+                      upgradeLimitModal.openModal("free_daily_limit")
+                    }
+                  />
                   <ChatComposer
                     ref={composerRef}
                     chatId={chatInfo.id}
@@ -4113,6 +4121,14 @@ export function SessionChatContent({
           upgradeLimitModal.closeModal();
           router.push(`/settings/billing?topup=${amountCents}`);
         }}
+        onSwitchToFreeModel={
+          unlockedFreeModelId
+            ? () => {
+                upgradeLimitModal.closeModal();
+                void handleModelChange(unlockedFreeModelId);
+              }
+            : undefined
+        }
       />
     </>
   );

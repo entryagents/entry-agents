@@ -53,6 +53,7 @@ export interface AdminGlobalLedgerRow {
     | "subscription_grant"
     | "topup"
     | "usage_debit"
+    | "sandbox_overflow"
     | "grant_expiry"
     | "refund"
     | "admin_adjustment";
