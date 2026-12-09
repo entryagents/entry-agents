@@ -1,9 +1,15 @@
 import "server-only";
 
-import { and, eq, gte, sql } from "drizzle-orm";
+import { and, eq, gte, isNotNull, sql } from "drizzle-orm";
 import { generateId } from "ai";
 import { db } from "@/lib/db/client";
-import { creditTransactions, sessions, users } from "@/lib/db/schema";
+import {
+  creditTransactions,
+  projects,
+  sessions,
+  users,
+  workflowRuns,
+} from "@/lib/db/schema";
 import { getUserCreditBreakdown } from "./credit-ledger";
 import { spendFromLots } from "./credit-lots";
 import { getPlanDefinition } from "./plans";
@@ -29,8 +35,9 @@ export interface UserSandboxUsageSummary {
 
 /**
  * Computes a user's current-cycle weighted (1-vCPU-equivalent) sandbox usage
- * and billing mode (`included` | `overflow` | `blocked`) from persisted
- * sandbox lifecycle/session records and `sandbox_overflow` ledger debits.
+ * and billing mode (`included` | `overflow` | `blocked`) from actual
+ * `workflow_runs` execution durations on sandboxed sessions and
+ * `sandbox_overflow` ledger debits.
  */
 export async function getUserSandboxUsageSummary(params: {
   userId: string;
@@ -51,7 +58,7 @@ export async function getUserSandboxUsageSummary(params: {
     ? new Date(params.billingCycleAnchor)
     : new Date(Date.now() - cycleDays * 24 * 60 * 60 * 1000);
 
-  const [overflowAgg, sessionRows, breakdown] = await Promise.all([
+  const [overflowAgg, runDurationAgg, breakdown] = await Promise.all([
     db
       .select({
         totalCents: sql<number>`coalesce(sum(abs(${creditTransactions.amountCents})), 0)::int`,
@@ -66,32 +73,28 @@ export async function getUserSandboxUsageSummary(params: {
       ),
     db
       .select({
-        createdAt: sessions.createdAt,
-        lastActivityAt: sessions.lastActivityAt,
-        sandboxState: sessions.sandboxState,
+        weightedSeconds: sql<number>`coalesce(round(sum(
+          greatest(0, least(${workflowRuns.totalDurationMs}, 86400000)) *
+          (case when ${projects.sandboxTier} = 'heavy' then 2 else 1 end)
+        ) / 1000.0), 0)::int`,
       })
-      .from(sessions)
+      .from(workflowRuns)
+      .innerJoin(sessions, eq(workflowRuns.sessionId, sessions.id))
+      .leftJoin(projects, eq(sessions.projectId, projects.id))
       .where(
         and(
-          eq(sessions.userId, params.userId),
-          gte(sessions.updatedAt, cycleStart),
+          eq(workflowRuns.userId, params.userId),
+          gte(workflowRuns.createdAt, cycleStart),
+          isNotNull(sessions.sandboxState),
         ),
       ),
     getUserCreditBreakdown(params.userId, { isAdmin: Boolean(params.isAdmin) }),
   ]);
 
-  // Estimate weighted active seconds across sessions in the current cycle
-  let usedWeightedSeconds = 0;
-  for (const row of sessionRows) {
-    if (!row.sandboxState) continue;
-    const startMs = row.createdAt ? row.createdAt.getTime() : 0;
-    const endMs = row.lastActivityAt ? row.lastActivityAt.getTime() : startMs;
-    const spanSeconds = Math.max(
-      0,
-      Math.min(24 * 3600, (endMs - startMs) / 1000),
-    );
-    usedWeightedSeconds += Math.round(spanSeconds);
-  }
+  let usedWeightedSeconds = Math.max(
+    0,
+    Number(runDurationAgg[0]?.weightedSeconds ?? 0),
+  );
 
   const overflowCentsThisCycle = Number(overflowAgg[0]?.totalCents ?? 0);
   // If overflow charges already occurred, usedWeightedSeconds is at least includedSeconds + billed overflow

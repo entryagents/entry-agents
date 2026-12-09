@@ -13,6 +13,7 @@ import {
 import { deriveAuthUsername } from "@/lib/auth/username";
 import { db } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
+import { getGitHubOAuthClientConfig } from "@/lib/github/oauth-config";
 
 function mapVercelProfileToUser(profile: VercelProfile): { username: string } {
   return {
@@ -254,15 +255,20 @@ export const auth = betterAuth({
       overrideUserInfoOnSignIn: true,
       mapProfileToUser: mapVercelProfileToUser,
     },
-    github: {
-      clientId: process.env.NEXT_PUBLIC_GITHUB_CLIENT_ID ?? "",
-      clientSecret: process.env.GITHUB_CLIENT_SECRET ?? "",
-      // user:email lets Better Auth fetch /user/emails and pick the user's
-      // primary verified email (including a real email when the user has one
-      // visible there, not just the noreply address).
-      scope: ["read:user", "user:email"],
-      mapProfileToUser: mapGitHubProfileToUser,
-    },
+    github: (() => {
+      const githubOAuth = getGitHubOAuthClientConfig();
+      return {
+        clientId: githubOAuth.clientId,
+        clientSecret: githubOAuth.clientSecret,
+        // user:email lets Better Auth fetch /user/emails and pick the user's
+        // primary verified email. When a standalone GitHub OAuth App is
+        // configured (GITHUB_OAUTH_CLIENT_ID / GITHUB_OAUTH_CLIENT_SECRET),
+        // also requests repo + read:org so agents can fork, push, and open PRs
+        // on external repositories without users pasting a PAT.
+        scope: githubOAuth.scopes,
+        mapProfileToUser: mapGitHubProfileToUser,
+      };
+    })(),
     google: {
       clientId: process.env.GOOGLE_CLIENT_ID ?? "",
       clientSecret: process.env.GOOGLE_CLIENT_SECRET ?? "",

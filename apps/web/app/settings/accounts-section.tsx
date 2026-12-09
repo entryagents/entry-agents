@@ -407,7 +407,9 @@ function ConnectionStatusButton({
   const isConnected = status === "connected";
   const dotColor = isConnected ? "bg-green-500" : "bg-amber-500";
   const label = isConnected ? "Connected" : "Reconnect";
-  const clientId = process.env.NEXT_PUBLIC_GITHUB_CLIENT_ID;
+  const clientId =
+    process.env.NEXT_PUBLIC_GITHUB_OAUTH_CLIENT_ID ||
+    process.env.NEXT_PUBLIC_GITHUB_CLIENT_ID;
   const manageUrl = clientId
     ? `https://github.com/settings/connections/applications/${clientId}`
     : null;

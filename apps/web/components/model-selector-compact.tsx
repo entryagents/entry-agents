@@ -18,10 +18,7 @@ import {
   type ModelSelectorContextInfo,
 } from "@/components/model-selector-context-view";
 import { ModelSelectorUsageView } from "@/components/model-selector-usage-view";
-import {
-  getProviderDisplayName,
-  ProviderIcon,
-} from "@/components/provider-icons";
+import { ProviderIcon } from "@/components/provider-icons";
 import { Button } from "@/components/ui/button";
 import {
   Command,
@@ -334,8 +331,8 @@ export function ModelSelectorCompact({
       <>
         <Command>
           <CommandList className="max-h-[45vh] sm:max-h-72">
-            <CommandEmpty>No models found.</CommandEmpty>
-            <CommandGroup heading="Model">
+            <CommandEmpty>No models found</CommandEmpty>
+            <CommandGroup>
               <CommandItem
                 value="auto smart route planner flash"
                 onSelect={() => handleSelect(AUTO_MODEL_ID)}
@@ -358,13 +355,8 @@ export function ModelSelectorCompact({
                   )}
                 />
               </CommandItem>
-            </CommandGroup>
-            {groups.map((group) => (
-              <CommandGroup
-                key={group.provider}
-                heading={getProviderDisplayName(group.provider)}
-              >
-                {group.options.map((option) => {
+              {groups.flatMap((group) =>
+                group.options.map((option) => {
                   const isLocked =
                     isFreeTierLocked && !unlockedModelIds.has(option.id);
                   const isSelected = optimisticModelId === option.id;
@@ -404,7 +396,7 @@ export function ModelSelectorCompact({
                         className="mr-0.5 size-4 shrink-0 opacity-75 sm:size-3.5"
                       />
                       <span className="min-w-0 truncate text-sm sm:text-xs">
-                        {option.shortLabel}
+                        {option.label}
                       </span>
                       {optionEffortLabel && !isLocked && (
                         <span className="shrink-0 text-xs text-muted-foreground/80 sm:text-[11px]">
@@ -439,19 +431,12 @@ export function ModelSelectorCompact({
                       )}
                     </CommandItem>
                   );
-                })}
-              </CommandGroup>
-            ))}
+                }),
+              )}
+            </CommandGroup>
           </CommandList>
         </Command>
-        {appliesToNextPrompt ? (
-          <div className="border-t border-border/60 bg-muted/30 px-3 py-1.5">
-            <p className="text-[11px] leading-snug text-muted-foreground">
-              Applies to your next prompt without interrupting the current run.
-            </p>
-          </div>
-        ) : null}
-        {contextInfo && contextInfo.maxTokens > 0 ? (
+        {isMobile && contextInfo && contextInfo.maxTokens > 0 ? (
           <button
             type="button"
             onClick={() => setView({ kind: "context" })}

@@ -208,12 +208,122 @@ async function fetchUserInstallations(userToken: string) {
   return installations;
 }
 
+async function fetchAppInstallationByUrl(
+  url: string,
+  appJwt: string,
+): Promise<z.infer<typeof userInstallationSchema> | null> {
+  const response = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${appJwt}`,
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+    },
+  });
+
+  if (response.status === 404) {
+    return null;
+  }
+
+  if (!response.ok) {
+    const responseText = await response.text();
+    throw new GitHubInstallationsSyncError(
+      `Failed to fetch GitHub App installation at ${url}: ${response.status} ${responseText}`,
+      {
+        status: response.status,
+        responseText,
+      },
+    );
+  }
+
+  const json: unknown = await response.json();
+  const parsed = userInstallationSchema.safeParse(json);
+  return parsed.success ? parsed.data : null;
+}
+
+const githubOrgListSchema = z.array(
+  z.object({
+    login: z.string(),
+  }),
+);
+
+/**
+ * Resolves GitHub App installations for users authenticated with a standalone
+ * GitHub OAuth App (`gho_`) token, since GitHub's `/user/installations`
+ * endpoint only accepts GitHub App user-to-server (`ghu_`) tokens.
+ */
+async function fetchUserInstallationsViaAppJwt(
+  userToken: string,
+  personalAccountLogin: string,
+): Promise<z.infer<typeof userInstallationSchema>[]> {
+  const { getAppJwt, isGitHubAppConfigured } = await import("./app");
+  if (!isGitHubAppConfigured()) {
+    return [];
+  }
+
+  const appJwt = await getAppJwt();
+  const found = new Map<number, z.infer<typeof userInstallationSchema>>();
+
+  const personal = await fetchAppInstallationByUrl(
+    `https://api.github.com/users/${encodeURIComponent(personalAccountLogin.trim())}/installation`,
+    appJwt,
+  );
+  if (personal) {
+    found.set(personal.id, personal);
+  }
+
+  const orgsResponse = await fetch(
+    "https://api.github.com/user/orgs?per_page=100",
+    {
+      headers: {
+        Authorization: `Bearer ${userToken}`,
+        Accept: "application/vnd.github.v3+json",
+      },
+    },
+  );
+
+  if (orgsResponse.status === 401 || orgsResponse.status === 403) {
+    const responseText = await orgsResponse.text();
+    throw new GitHubInstallationsSyncError(
+      `Failed to fetch GitHub user organizations: ${orgsResponse.status} ${responseText}`,
+      {
+        status: orgsResponse.status,
+        responseText,
+      },
+    );
+  }
+
+  if (orgsResponse.ok) {
+    const orgsJson: unknown = await orgsResponse.json();
+    const parsedOrgs = githubOrgListSchema.safeParse(orgsJson);
+    if (parsedOrgs.success) {
+      const orgInstallations = await Promise.all(
+        parsedOrgs.data.map((org) =>
+          fetchAppInstallationByUrl(
+            `https://api.github.com/orgs/${encodeURIComponent(org.login)}/installation`,
+            appJwt,
+          ).catch(() => null),
+        ),
+      );
+      for (const inst of orgInstallations) {
+        if (inst) {
+          found.set(inst.id, inst);
+        }
+      }
+    }
+  }
+
+  return Array.from(found.values());
+}
+
 export async function syncUserInstallations(
   userId: string,
   userToken: string,
   personalAccountLogin: string,
 ): Promise<number> {
-  const installations = await fetchUserInstallations(userToken);
+  const { isGitHubOAuthAppToken } = await import("./oauth-config");
+  const installations = isGitHubOAuthAppToken(userToken)
+    ? await fetchUserInstallationsViaAppJwt(userToken, personalAccountLogin)
+    : await fetchUserInstallations(userToken);
   const syncableInstallations = installations.filter((installation) =>
     isSyncableInstallation(installation, personalAccountLogin),
   );

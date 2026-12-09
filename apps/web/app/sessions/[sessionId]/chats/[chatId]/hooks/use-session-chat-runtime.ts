@@ -409,6 +409,21 @@ export function useSessionChatRuntime({
   const chatRef = useRef(chat);
   chatRef.current = chat;
 
+  const stopLocalChatStream = useCallback(async () => {
+    // Abort the underlying SSE transport FIRST so a stalled reader (e.g. from
+    // `reconnectToStream`, which uses its own `readController`) unblocks
+    // immediately instead of hanging `await chatInstance.stop()` indefinitely.
+    abortChatInstanceTransport(chatId);
+    try {
+      await Promise.race([
+        chatInstance.stop(),
+        new Promise<void>((resolve) => setTimeout(resolve, 500)),
+      ]);
+    } catch {
+      // Ignore local stop failures when reconciling/replacing a stream.
+    }
+  }, [chatId, chatInstance]);
+
   const serializedSendMessage = useCallback<
     UseChatHelpers<WebAgentUIMessage>["sendMessage"]
   >(
@@ -416,14 +431,11 @@ export function useSessionChatRuntime({
       await streamControllerRef.current.runExclusive({
         kind: "send",
         forceReplace: true,
-        abortPrevious: async () => {
-          await chatInstance.stop().catch(() => {});
-          abortChatInstanceTransport(chatId);
-        },
+        abortPrevious: stopLocalChatStream,
         execute: () => chatRef.current.sendMessage(message, options),
       });
     },
-    [chatId, chatInstance],
+    [stopLocalChatStream],
   );
 
   const serializedRegenerate = useCallback<
@@ -433,14 +445,11 @@ export function useSessionChatRuntime({
       await streamControllerRef.current.runExclusive({
         kind: "send",
         forceReplace: true,
-        abortPrevious: async () => {
-          await chatInstance.stop().catch(() => {});
-          abortChatInstanceTransport(chatId);
-        },
+        abortPrevious: stopLocalChatStream,
         execute: () => chatRef.current.regenerate(options),
       });
     },
-    [chatId, chatInstance],
+    [stopLocalChatStream],
   );
 
   const serializedResumeStream = useCallback<
@@ -606,20 +615,24 @@ export function useSessionChatRuntime({
           }
 
           if (serverKnownStreaming === false && serverSnapshotData) {
-            if (strategy === "soft" && chatInstance.status === "submitted") {
+            const isTerminalServerStatus =
+              serverSnapshotData.status === "completed" ||
+              serverSnapshotData.status === "failed" ||
+              serverSnapshotData.status === "cancelled";
+            if (
+              strategy === "soft" &&
+              chatInstance.status === "submitted" &&
+              !isTerminalServerStatus
+            ) {
               return;
             }
             if (
               chatInstance.status === "streaming" ||
               chatInstance.status === "submitted"
             ) {
-              try {
-                await chatInstance.stop();
-              } catch {
-                // Ignore stop failure
-              }
-              abortChatInstanceTransport(chatId);
+              await stopLocalChatStream();
             }
+            markReconnecting(false);
 
             const mergedMessages = serverSnapshotData.messages
               ? mergePreservingLocalWork(
@@ -708,14 +721,7 @@ export function useSessionChatRuntime({
             // previous `makeRequest()` finally block to finish completely so it
             // can never clobber the new stream's status or activeResponse.
             await streamControllerRef.current.abortAndWaitForSettle(
-              async () => {
-                try {
-                  await chatInstance.stop();
-                } catch {
-                  // Ignore stale local stop failures and still attempt reconnect.
-                }
-                abortChatInstanceTransport(chatId);
-              },
+              stopLocalChatStream,
             );
           }
 
@@ -743,10 +749,7 @@ export function useSessionChatRuntime({
           const resumeOutcome = await streamControllerRef.current.runExclusive({
             kind: "resume",
             forceReplace: strategy === "hard" || strategy === "reconnect",
-            abortPrevious: async () => {
-              await chatInstance.stop().catch(() => {});
-              abortChatInstanceTransport(chatId);
-            },
+            abortPrevious: stopLocalChatStream,
             execute: () => chatRef.current.resumeStream(),
           });
           if (!resumeOutcome.ran) {
@@ -788,13 +791,9 @@ export function useSessionChatRuntime({
                   chatInstance.status === "streaming" ||
                   chatInstance.status === "submitted"
                 ) {
-                  try {
-                    await chatInstance.stop();
-                  } catch {
-                    // Ignore stop failure
-                  }
-                  abortChatInstanceTransport(chatId);
+                  await stopLocalChatStream();
                 }
+                markReconnecting(false);
                 const mergedMessages = data?.messages
                   ? mergePreservingLocalWork(
                       data.messages,
@@ -865,10 +864,7 @@ export function useSessionChatRuntime({
                 await streamControllerRef.current.runExclusive({
                   kind: "resume",
                   forceReplace: true,
-                  abortPrevious: async () => {
-                    await chatInstance.stop().catch(() => {});
-                    abortChatInstanceTransport(chatId);
-                  },
+                  abortPrevious: stopLocalChatStream,
                   execute: () => chatRef.current.resumeStream(),
                 });
                 return;
@@ -911,7 +907,7 @@ export function useSessionChatRuntime({
         }
       })();
     },
-    [chatId, chatInstance, markReconnecting, sessionId],
+    [chatId, chatInstance, markReconnecting, sessionId, stopLocalChatStream],
   );
 
   // Clear workspace status when status transitions. Note: userStoppedRef is

@@ -127,7 +127,7 @@ export async function GET() {
       topUpBalanceCents: breakdown.purchasedCreditCents,
       freeExpiresAt: breakdown.freeExpiresAt,
       giftedExpiresAt: breakdown.giftedExpiresAt,
-      topUpExpiresAt: breakdown.purchasedExpiresAt,
+      topUpExpiresAt: null,
       billingCycleAnchor: anchorDate?.toISOString() ?? null,
       expiresAt,
       usageWindows,
