@@ -34,6 +34,7 @@ export const assistantFileLinkPrompt = [
   "When you mention a workspace file path in assistant text, render it as a markdown link using this exact format:",
   `- \`[path/to/file.ts](${buildWorkspaceFileHref("path/to/file.ts")})\``,
   "- Use the repo-relative file path as both the visible link text and the path inside the link.",
+  "- Place file links directly inline (e.g. `in [path/to/file.ts](#workspace-file=path/to/file.ts)`) rather than wrapping them in parentheses like `([path/to/file.ts](#workspace-file=path/to/file.ts))`.",
   "- Whole-file links only for now. Do not include line numbers or ranges.",
   "- Do not use this format for URLs or anything that is not a real workspace file path.",
   "- If you are not sure of the exact file path, do not invent one.",

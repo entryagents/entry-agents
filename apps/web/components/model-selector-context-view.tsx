@@ -142,14 +142,6 @@ export function ContextRingIcon({
   );
 }
 
-const SEGMENT_OPACITIES = [
-  "bg-foreground/85",
-  "bg-foreground/60",
-  "bg-foreground/42",
-  "bg-foreground/28",
-  "bg-foreground/18",
-];
-
 export function ModelSelectorContextView({
   info,
   onBack,
@@ -162,8 +154,7 @@ export function ModelSelectorContextView({
   const pctDisplay = formatPercentDisplay(info.pct);
   const clampedPct = Math.max(0, Math.min(100, info.pct));
   const isCritical = clampedPct >= 90;
-  const totalCacheTokens =
-    info.sessionTotals.cacheReadTokens + info.sessionTotals.cacheWriteTokens;
+  const cacheReadTokens = info.sessionTotals.cacheReadTokens;
   const totalOutputTokens =
     info.sessionTotals.outputTokens + info.sessionTotals.reasoningTokens;
 
@@ -196,66 +187,21 @@ export function ModelSelectorContextView({
           </div>
 
           <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-foreground/[0.08]">
-            {info.detailed && info.segments.length > 0 ? (
-              info.segments.map((seg, idx) => {
-                const segPct =
-                  info.maxTokens > 0
-                    ? Math.max(0, (seg.tokens / info.maxTokens) * 100)
-                    : 0;
-                if (segPct <= 0) return null;
-                return (
-                  <div
-                    key={seg.name}
-                    className={cn(
-                      "h-full transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
-                      SEGMENT_OPACITIES[idx % SEGMENT_OPACITIES.length],
-                    )}
-                    style={{ width: `${segPct}%` }}
-                    title={`${seg.name}: ${formatTokens(seg.tokens)}`}
-                  />
-                );
-              })
-            ) : (
-              <div
-                className={cn(
-                  "h-full rounded-full transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
-                  isCritical
-                    ? "bg-red-500"
-                    : info.warn
-                      ? "bg-amber-500"
-                      : "bg-foreground/75",
-                )}
-                style={{ width: `${clampedPct}%` }}
-              />
-            )}
+            <div
+              className={cn(
+                "h-full rounded-full transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                isCritical
+                  ? "bg-red-500"
+                  : info.warn
+                    ? "bg-amber-500"
+                    : "bg-foreground/75",
+              )}
+              style={{ width: `${clampedPct}%` }}
+            />
           </div>
         </div>
 
         <div className="space-y-1 text-[11.5px]">
-          {info.detailed && info.segments.length > 0
-            ? info.segments.map((seg, idx) => (
-                <div
-                  key={seg.name}
-                  className="flex items-center justify-between gap-2 text-muted-foreground"
-                >
-                  <span className="flex min-w-0 items-center gap-1.5 truncate">
-                    <span
-                      className={cn(
-                        "size-1.5 shrink-0 rounded-full",
-                        SEGMENT_OPACITIES[idx % SEGMENT_OPACITIES.length],
-                      )}
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">{seg.name}</span>
-                  </span>
-                  <span className="shrink-0 font-mono text-foreground/90 tabular-nums">
-                    {formatTokens(seg.tokens)} (
-                    {formatShare(seg.tokens, info.maxTokens)})
-                  </span>
-                </div>
-              ))
-            : null}
-
           <div className="flex items-center justify-between gap-2 text-muted-foreground">
             <span>Free space</span>
             <span className="font-mono text-foreground/90 tabular-nums">
@@ -282,9 +228,9 @@ export function ModelSelectorContextView({
             </span>
           </div>
           <div className="flex items-center justify-between gap-1">
-            <span className="text-muted-foreground">Total cache</span>
+            <span className="text-muted-foreground">Cache read</span>
             <span className="font-mono text-foreground tabular-nums">
-              {formatTokens(totalCacheTokens)}
+              {formatTokens(cacheReadTokens)}
             </span>
           </div>
           <div className="flex items-center justify-between gap-1">

@@ -327,7 +327,9 @@ export const openAgent = new ToolLoopAgent({
       teamId?: string;
       pluginRunner?: PluginRunner;
       pluginCompactionHints?: string[];
+      onModelCallStart?: () => void;
     };
+    context.onModelCallStart?.();
     let readFileState: ReadFileState | undefined =
       context.readFileState instanceof Map ? context.readFileState : undefined;
     if (!readFileState) {

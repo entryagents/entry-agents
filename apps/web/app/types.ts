@@ -30,8 +30,14 @@ export type WebAgentStepCostBreakdown = {
   cost?: number;
   /** Names of tools invoked during this step, if any (e.g. ["bash", "write"]). */
   toolCallNames?: string[];
-  /** Output tokens per second measured during this step's active generation. */
-  tps?: number;
+  /** Output tokens per second measured during this step's pure post-TTFT decode window. */
+  tps?: number | null;
+  /** Time to first model output token in milliseconds. */
+  ttftMs?: number | null;
+  /** Pure LLM decode window duration in milliseconds (excludes TTFT and tool execution). */
+  decodeMs?: number | null;
+  /** Reliable post-first-chunk output tokens counted toward weighted turn decode throughput. */
+  decodeTokens?: number;
 };
 
 export type WebAgentMessageMetadata = {
@@ -48,8 +54,16 @@ export type WebAgentMessageMetadata = {
   stepFinishReasons?: WebAgentStepFinishMetadata[];
   /** Full per-step cost/usage breakdown for the "what made up this cost" dropdown. */
   stepBreakdown?: WebAgentStepCostBreakdown[];
-  /** Live or final output generation speed in tokens per second. */
-  tps?: number;
+  /** Weighted pure LLM decode speed in tokens per second (excludes TTFT & tool execution). */
+  tps?: number | null;
+  /** Step 1 user-perceived Time To First Token in milliseconds. */
+  ttftMs?: number | null;
+  /** Mean Time To First Token across all steps in this turn, in milliseconds. */
+  avgTtftMs?: number | null;
+  /** Cumulative Time To First Token / prefill wait across all steps in this turn, in milliseconds. */
+  totalTtftMs?: number | null;
+  /** Cumulative reliable pure decode duration across all steps in this turn, in milliseconds. */
+  totalDecodeMs?: number | null;
   /**
    * True when the upstream model provider reported its own quota/capacity
    * as exhausted (e.g. a monthly token cap on the provider's side) but
