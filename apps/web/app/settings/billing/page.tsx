@@ -302,18 +302,22 @@ export default function SettingsBillingPage() {
                       </div>
                       <div className="mt-0.5 font-medium text-foreground">
                         {billing.sandboxUsage.runway.inOverflow
-                          ? `${Math.max(0, billing.sandboxUsage.usedHours - billing.sandboxUsage.includedHours).toFixed(1)}h ($${(billing.sandboxUsage.overflowCentsThisCycle / 100).toFixed(2)} from balance)`
+                          ? `${Math.max(0, billing.sandboxUsage.usedHours - billing.sandboxUsage.includedHours).toFixed(1)}h (${billing.isAdmin ? "Admin exempt · $0.00" : `$${(billing.sandboxUsage.overflowCentsThisCycle / 100).toFixed(2)} from balance`})`
                           : `${billing.sandboxUsage.runway.bySize["1x4"].includedLabel} left at 1 vCPU · 4 GB`}
                       </div>
                     </div>
                     <div className="rounded-lg border border-border/70 bg-muted/25 px-3 py-2.5">
                       <div className="text-muted-foreground">
-                        Balance runway (1 vCPU · $0.12/hr)
+                        {billing.isAdmin
+                          ? "Balance runway"
+                          : "Balance runway (1 vCPU · $0.12/hr)"}
                       </div>
                       <div className="mt-0.5 font-medium text-foreground">
-                        {billing.plan !== "free"
-                          ? `${billing.sandboxUsage.runway.bySize["1x4"].overflowLabel} available`
-                          : "Upgrade to Sprint for balance overflow"}
+                        {billing.isAdmin
+                          ? "Unlimited (Admin)"
+                          : billing.plan !== "free"
+                            ? `${billing.sandboxUsage.runway.bySize["1x4"].overflowLabel} available`
+                            : "Upgrade to Sprint for balance overflow"}
                       </div>
                     </div>
                   </>

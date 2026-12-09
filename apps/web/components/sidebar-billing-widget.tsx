@@ -16,6 +16,7 @@ export interface UsageWindowMetric {
 
 export interface BillingMeResponse {
   plan: string;
+  isAdmin?: boolean;
   planName: string;
   creditBalanceCents: number;
   creditGrantCents: number;
