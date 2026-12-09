@@ -55,6 +55,7 @@ async function getInitialPlans(): Promise<PlanRow[]> {
       dailyPromptLimit: plan.dailyPromptLimit ?? null,
       backgroundRunLabel: plan.backgroundRunLabel,
       maxConcurrentVms: plan.maxConcurrentVms,
+      maxConcurrentVcpus: plan.maxConcurrentVcpus,
       sandboxHoursCap: includedHours,
       snapshotRetentionDays: plan.snapshotRetentionDays,
       heavyVmAllowed: sandboxPolicy.heavyVmAllowed,

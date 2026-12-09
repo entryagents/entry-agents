@@ -38,6 +38,8 @@ export interface ConnectOptions {
   timeout?: number;
   /** Number of vCPUs for new sandboxes */
   vcpus?: number;
+  /** Explicit Boxd machine size class ("1x4" | "2x8" | "4x16") enforced & verified at boot */
+  boxdSize?: "1x4" | "2x8" | "4x16";
   /** Optional working directory override inside the sandbox (e.g. per-session isolation) */
   workingDirectory?: string;
   /** Aggressive lifecycle timeouts (seconds) enforced per subscription tier */

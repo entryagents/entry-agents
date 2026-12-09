@@ -35,7 +35,9 @@ export interface BillingMeResponse {
     monthly: UsageWindowMetric;
   } | null;
   maxConcurrentVms?: number;
+  maxConcurrentVcpus?: number;
   heavyVmAllowed?: boolean;
+  autoStepDownOnOverflow?: boolean;
   sandboxUsage?: {
     includedHours: number;
     includedSeconds: number;
@@ -45,6 +47,19 @@ export interface BillingMeResponse {
     billingMode: "included" | "overflow" | "blocked";
     standardOverflowCentsPerHour: number;
     heavyOverflowCentsPerHour: number;
+    ultraOverflowCentsPerHour?: number;
+    runway?: {
+      usedPercent: number;
+      inOverflow: boolean;
+      bySize: Record<
+        "1x4" | "2x8" | "4x16",
+        {
+          includedLabel: string;
+          overflowLabel: string;
+          totalLabel: string;
+        }
+      >;
+    } | null;
   } | null;
 }
 

@@ -149,10 +149,36 @@ export async function POST(req: Request) {
           data.id ??
           `evt_${event.id ?? "unknown"}`;
 
+        const subscriptionObj = data as {
+          subscription?: {
+            id?: string | null;
+            current_period_start?: string | null;
+            current_period_end?: string | null;
+            previously_billed_at?: string | null;
+            next_billed_at?: string | null;
+            status?: string | null;
+            cancel_at_period_end?: boolean | null;
+          } | null;
+          current_period_start?: string | null;
+          current_period_end?: string | null;
+          period_start?: string | null;
+          period_end?: string | null;
+        };
+
         const subscriptionId =
-          data.subscription_id ??
-          (data as { subscription?: { id?: string | null } }).subscription
-            ?.id ??
+          data.subscription_id ?? subscriptionObj.subscription?.id ?? null;
+
+        const currentPeriodStart =
+          subscriptionObj.current_period_start ??
+          subscriptionObj.period_start ??
+          subscriptionObj.subscription?.current_period_start ??
+          subscriptionObj.subscription?.previously_billed_at ??
+          null;
+        const currentPeriodEnd =
+          subscriptionObj.current_period_end ??
+          subscriptionObj.period_end ??
+          subscriptionObj.subscription?.current_period_end ??
+          subscriptionObj.subscription?.next_billed_at ??
           null;
 
         await processChargeSuccess({
@@ -166,12 +192,24 @@ export async function POST(req: Request) {
           metadataWindowMode,
           productId,
           fallbackAmountCents: usdDecimalToCents(data.amount, data.currency),
+          currentPeriodStart,
+          currentPeriodEnd,
+          subscriptionStatus: subscriptionObj.subscription?.status ?? "active",
+          cancelAtPeriodEnd: Boolean(
+            subscriptionObj.subscription?.cancel_at_period_end,
+          ),
         });
         break;
       }
 
       case "customer.subscription.created": {
-        const data = event.data as unknown as BachsSubscriptionEventData;
+        const data = event.data as unknown as BachsSubscriptionEventData & {
+          current_period_start?: string | null;
+          current_period_end?: string | null;
+          previously_billed_at?: string | null;
+          next_billed_at?: string | null;
+          cancel_at_period_end?: boolean | null;
+        };
         const subscriptionId = data.subscription_id ?? data.id;
         if (!subscriptionId) break;
 
@@ -185,6 +223,27 @@ export async function POST(req: Request) {
           const userId = await findUserIdByBillingCustomerCode(customerId);
           if (userId) {
             await setBillingSubscriptionCode(userId, subscriptionId);
+            const periodStartRaw =
+              data.current_period_start ?? data.previously_billed_at ?? null;
+            const periodEndRaw =
+              data.current_period_end ?? data.next_billed_at ?? null;
+            const periodStart = periodStartRaw
+              ? new Date(periodStartRaw)
+              : null;
+            const periodEnd = periodEndRaw ? new Date(periodEndRaw) : null;
+            await db
+              .update(users)
+              .set({
+                ...(periodStart && !Number.isNaN(periodStart.getTime())
+                  ? { currentPeriodStart: periodStart }
+                  : {}),
+                ...(periodEnd && !Number.isNaN(periodEnd.getTime())
+                  ? { currentPeriodEnd: periodEnd }
+                  : {}),
+                subscriptionStatus: data.status ?? "active",
+                cancelAtPeriodEnd: Boolean(data.cancel_at_period_end),
+              })
+              .where(eq(users.id, userId));
           }
         }
         break;
@@ -206,6 +265,14 @@ export async function POST(req: Request) {
           subscriptionId,
         );
         if (result.downgraded && result.userId) {
+          await db
+            .update(users)
+            .set({
+              subscriptionStatus: "canceled",
+              cancelAtPeriodEnd: false,
+            })
+            .where(eq(users.id, result.userId))
+            .catch(() => {});
           void import("@/lib/email/client")
             .then(({ sendSubscriptionCancelledEmail }) =>
               sendSubscriptionCancelledEmail({
@@ -232,6 +299,11 @@ export async function POST(req: Request) {
           product?: { id?: string } | null;
           customer?: { customer_id?: string | null; id?: string | null } | null;
           status?: string;
+          cancel_at_period_end?: boolean | null;
+          current_period_start?: string | null;
+          current_period_end?: string | null;
+          previously_billed_at?: string | null;
+          next_billed_at?: string | null;
         };
 
         const subscriptionId = data.subscription_id ?? data.id;
@@ -239,20 +311,26 @@ export async function POST(req: Request) {
 
         const eventKey = event.id
           ? `${type}:${event.id}`
-          : `${type}:${subscriptionId}:${data.status ?? "unknown"}`;
+          : `${type}:${subscriptionId}:${data.status ?? "unknown"}:${data.current_period_end ?? ""}`;
 
         const planId = resolvePlanForProductId(
           data.product_id ?? data.product?.id ?? null,
         );
         const customerId =
           data.customer?.id ?? data.customer?.customer_id ?? "";
-        const isTerminal =
-          data.status === "canceled" ||
-          data.status === "cancelled" ||
-          data.status === "paused" ||
-          data.status === "unpaid";
 
-        if (!isTerminal && (!planId || !customerId)) {
+        // Terminal statuses downgrade immediately. Note: `cancel_at_period_end: true`
+        // with `status === "active"` MUST keep paid plan and credits active until
+        // `customer.subscription.deleted` (or `now > periodEnd`).
+        const normalizedStatus = (data.status ?? "").toLowerCase();
+        const isTerminal =
+          normalizedStatus === "canceled" ||
+          normalizedStatus === "cancelled" ||
+          normalizedStatus === "paused";
+        const isPastDueOrUnpaid =
+          normalizedStatus === "past_due" || normalizedStatus === "unpaid";
+
+        if (!isTerminal && !isPastDueOrUnpaid && (!planId || !customerId)) {
           await claimEventOnce(eventKey, type, event.data);
           break;
         }
@@ -264,6 +342,13 @@ export async function POST(req: Request) {
           }
           break;
         }
+
+        const periodStartRaw =
+          data.current_period_start ?? data.previously_billed_at ?? null;
+        const periodEndRaw =
+          data.current_period_end ?? data.next_billed_at ?? null;
+        const periodStart = periodStartRaw ? new Date(periodStartRaw) : null;
+        const periodEnd = periodEndRaw ? new Date(periodEndRaw) : null;
 
         let updatedUserId: string | null = null;
         await db.transaction(async (tx) => {
@@ -282,10 +367,22 @@ export async function POST(req: Request) {
             .from(users)
             .where(eq(users.billingCustomerCode, customerId!));
 
-          if (user && planId) {
+          if (user) {
+            // Never mint next cycle's lot while past_due/unpaid; only sync status & Bachs boundaries.
             await tx
               .update(users)
-              .set({ plan: planId, billingSubscriptionCode: subscriptionId })
+              .set({
+                ...(planId && !isPastDueOrUnpaid ? { plan: planId } : {}),
+                billingSubscriptionCode: subscriptionId,
+                subscriptionStatus: normalizedStatus || "active",
+                cancelAtPeriodEnd: Boolean(data.cancel_at_period_end),
+                ...(periodStart && !Number.isNaN(periodStart.getTime())
+                  ? { currentPeriodStart: periodStart }
+                  : {}),
+                ...(periodEnd && !Number.isNaN(periodEnd.getTime())
+                  ? { currentPeriodEnd: periodEnd }
+                  : {}),
+              })
               .where(eq(users.id, user.id));
             updatedUserId = user.id;
           }
@@ -298,7 +395,12 @@ export async function POST(req: Request) {
           });
         });
 
-        if (updatedUserId && planId && planId !== "free") {
+        if (
+          updatedUserId &&
+          !isPastDueOrUnpaid &&
+          planId &&
+          planId !== "free"
+        ) {
           const { reconcileUserSandboxesOnPlanUpgrade } =
             await import("@/lib/sandbox/upgrade-reconcile");
           await reconcileUserSandboxesOnPlanUpgrade(updatedUserId).catch(

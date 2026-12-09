@@ -49,9 +49,23 @@ export async function getSandboxPolicyConfig(): Promise<SandboxPolicyConfig> {
           parsed.heavyOverflowCentsPerHour >= 0
             ? parsed.heavyOverflowCentsPerHour
             : defaults.heavyOverflowCentsPerHour,
+        ultraOverflowCentsPerHour:
+          typeof parsed.ultraOverflowCentsPerHour === "number" &&
+          Number.isFinite(parsed.ultraOverflowCentsPerHour) &&
+          parsed.ultraOverflowCentsPerHour >= 0
+            ? parsed.ultraOverflowCentsPerHour
+            : defaults.ultraOverflowCentsPerHour,
         includedHoursByPlan: {
           ...defaults.includedHoursByPlan,
           ...parsed.includedHoursByPlan,
+        },
+        maxConcurrentVmsByTier: {
+          ...defaults.maxConcurrentVmsByTier!,
+          ...parsed.maxConcurrentVmsByTier,
+        },
+        maxConcurrentVcpusByTier: {
+          ...defaults.maxConcurrentVcpusByTier!,
+          ...parsed.maxConcurrentVcpusByTier,
         },
         idleDestroySeconds: {
           ...defaults.idleDestroySeconds,

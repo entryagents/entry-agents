@@ -12,6 +12,95 @@ import { BoxdSandbox } from "./sandbox.ts";
 import { provisionBoxdMachineWithEviction } from "./eviction.ts";
 import { buildToolchainBootstrapScript } from "../toolchain.ts";
 
+export class BoxdSizeVerificationError extends Error {
+  constructor(
+    public readonly machineId: string,
+    public readonly requestedSize: string,
+    public readonly actualVcpu: number | undefined,
+    public readonly actualRamGib: number | undefined,
+  ) {
+    super(
+      `Boxd machine ${machineId} booted with ${actualVcpu ?? "?"} vCPU / ${actualRamGib ?? "?"} GiB instead of requested ${requestedSize}`,
+    );
+    this.name = "BoxdSizeVerificationError";
+  }
+}
+
+const BYTES_PER_GIB = 1024 * 1024 * 1024;
+
+function machineMatchesSize(
+  machine:
+    | { resources?: { vcpu?: number; memoryBytes?: number } }
+    | null
+    | undefined,
+  expected: ReturnType<typeof resolveBoxdMachineSize>,
+): boolean {
+  const actualVcpu = machine?.resources?.vcpu;
+  const actualMemoryBytes = machine?.resources?.memoryBytes;
+  if (typeof actualVcpu !== "number" || typeof actualMemoryBytes !== "number") {
+    return false;
+  }
+  const actualRamGib = Math.round(actualMemoryBytes / BYTES_PER_GIB);
+  return actualVcpu === expected.vcpu && actualRamGib === expected.ramGib;
+}
+
+/**
+ * Always verifies that the booted/connected Boxd VM actually has the exact
+ * requested size class (`1x4`, `2x8`, or `4x16`). Per Boxd docs:
+ * - Restoring from a snapshot inherits the source snapshot's size and refuses
+ *   size overrides at create time.
+ * - Existing machines keep their previous size when a project changes size.
+ * - Org defaults (often `2x8`) can differ from the plan's requested `1x4`.
+ *
+ * When a mismatch is detected on a running VM, resizes in place (`machines.resize`),
+ * waits for readiness, re-fetches `machines.get()`, and verifies the live spec.
+ */
+async function verifyAndEnforceBoxdMachineSize(
+  client: Boxd,
+  machine: Awaited<ReturnType<Boxd["machines"]["get"]>>,
+  options?: ConnectOptions,
+): Promise<Awaited<ReturnType<Boxd["machines"]["get"]>>> {
+  if (!options?.boxdSize && options?.vcpus === undefined) {
+    return machine;
+  }
+  const expected = resolveBoxdMachineSize(options.boxdSize ?? options.vcpus);
+
+  if (machineMatchesSize(machine, expected)) {
+    return machine;
+  }
+
+  // Re-fetch authoritative machine info first (create() responses can lag on resources)
+  const fresh = await client.machines.get(machine.id).catch(() => machine);
+  if (machineMatchesSize(fresh, expected)) {
+    return fresh;
+  }
+
+  if (typeof client.machines.resize === "function") {
+    console.warn(
+      `[boxd] Machine ${machine.id} (${machine.name}) size mismatch (actual=${fresh.resources?.vcpu ?? "?"}x${fresh.resources?.memoryBytes ? Math.round(fresh.resources.memoryBytes / BYTES_PER_GIB) : "?"}, requested=${expected.id}). Resizing to ${expected.vcpu} vCPU / ${expected.memory}.`,
+    );
+    await client.machines.resize(machine.id, {
+      vcpu: expected.vcpu,
+      memory: expected.memory,
+    });
+    await client.machines.waitUntilReady(machine.id, { timeout: 60_000 });
+    const verified = await client.machines.get(machine.id);
+    if (machineMatchesSize(verified, expected)) {
+      return verified;
+    }
+    throw new BoxdSizeVerificationError(
+      machine.id,
+      expected.id,
+      verified.resources?.vcpu,
+      verified.resources?.memoryBytes
+        ? Math.round(verified.resources.memoryBytes / BYTES_PER_GIB)
+        : undefined,
+    );
+  }
+
+  return fresh;
+}
+
 async function createBoxdMachine(
   client: Boxd,
   name: string,
@@ -37,7 +126,7 @@ async function createBoxdMachine(
     }
   }
 
-  const size = resolveBoxdMachineSize(options?.vcpus);
+  const size = resolveBoxdMachineSize(options?.boxdSize ?? options?.vcpus);
   return client.machines.create({
     name,
     // Omit `image` by default so Boxd boots its full Linux VM with systemd
@@ -410,6 +499,10 @@ export async function connectBoxd(
       isLegacyContainerImage,
     );
   }
+
+  // Always verify that the booted/reconnected Boxd VM matches the exact requested
+  // size class (1x4 / 2x8 / 4x16); auto-resize and re-verify if mismatched.
+  machine = await verifyAndEnforceBoxdMachineSize(client, machine, options);
 
   await client.machines
     .setBotProtection(machine.id, false)

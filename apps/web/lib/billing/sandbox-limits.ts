@@ -1,10 +1,18 @@
-import type { SandboxState } from "@entry-agents/sandbox";
+import {
+  BOXD_SIZE_SPECS,
+  normalizeBoxdSizeId,
+  type BoxdSizeId,
+  type SandboxState,
+} from "@entry-agents/sandbox";
 import { getPlanDefinition } from "./plans";
+
+export { BOXD_SIZE_SPECS, normalizeBoxdSizeId, type BoxdSizeId };
 
 export const FREE_USER_MAX_SANDBOXES = 1;
 export const FREE_USER_SANDBOX_INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000;
 export const STARTER_SANDBOX_VCPUS = 1;
 export const HIGH_SUBSCRIBER_SANDBOX_VCPUS = 2;
+export const ULTRA_SUBSCRIBER_SANDBOX_VCPUS = 4;
 export const BUILDER_SNAPSHOT_RETENTION_DAYS = 14;
 export const BUILDER_SNAPSHOT_RETENTION_MS =
   BUILDER_SNAPSHOT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
@@ -26,23 +34,28 @@ export function isSnapshotRestorable(
 }
 
 export type SandboxComputeTier = "standard" | "heavy";
+export type SandboxSizeMode = "session_boost" | "pinned";
 
 export interface SandboxPlanPolicy {
   sharedVm: boolean;
-  /** Default vCPU count (1 vCPU / 2 GiB standard across all plans; Scale may opt into 2 vCPU / 4 GiB per project). */
+  /** Default vCPU count (1 vCPU / 4 GiB standard across all plans; Scale may opt into 2x8 or 4x16 per project). */
   vcpus: number;
   maxConcurrentActiveVms: number;
+  /** Max total active vCPUs across concurrent VMs (Free/Sprint: 1, Builder: 3, Scale: 8). */
+  maxConcurrentVcpus: number;
+  /** Allowed Boxd machine size classes for this plan. */
+  allowedSizes: readonly BoxdSizeId[];
   autoSuspendSeconds: number;
   autoHibernateSeconds: number;
   /** Primary (most recently active) VM idle-destroy threshold in seconds. */
   autoDestroySeconds: number;
   /** Secondary / extra active VMs (slots #2..N) aggressive idle-destroy threshold in seconds. */
   secondaryAutoDestroySeconds: number;
-  /** Included $0-drain 1-vCPU-equivalent sandbox hours per billing cycle. */
+  /** Included $0-drain vCPU-hours per billing cycle. */
   monthlyActiveHoursLimit: number;
-  /** Whether paid balance overflow ($0.12/hr 1 vCPU, $0.24/hr 2 vCPU) is enabled once included hours run out. */
+  /** Whether paid balance overflow ($0.12 / $0.24 / $0.48 per hr) is enabled once included hours run out. */
   overflowAllowed: boolean;
-  /** Whether this plan may opt into 2 vCPU / 4 GiB Heavy VMs per project. */
+  /** Whether this plan may opt into 2x8 / 4x16 Heavy VMs per project. */
   heavyVmAllowed: boolean;
   maxSavedSnapshots: number;
   snapshotRetentionDays: number;
@@ -58,11 +71,13 @@ export function getSandboxPlanPolicy(
       sharedVm: true,
       vcpus: STARTER_SANDBOX_VCPUS,
       maxConcurrentActiveVms: 1,
+      maxConcurrentVcpus: 1,
+      allowedSizes: ["1x4"],
       autoSuspendSeconds: 120,
       autoHibernateSeconds: 120,
       autoDestroySeconds: 120,
       secondaryAutoDestroySeconds: 120,
-      monthlyActiveHoursLimit: plan.sandboxHoursCap, // 2h hard cap
+      monthlyActiveHoursLimit: plan.sandboxHoursCap, // 2 vCPU-hrs hard cap
       overflowAllowed: false,
       heavyVmAllowed: false,
       maxSavedSnapshots: 3,
@@ -75,11 +90,13 @@ export function getSandboxPlanPolicy(
       sharedVm: true,
       vcpus: STARTER_SANDBOX_VCPUS,
       maxConcurrentActiveVms: plan.maxConcurrentVms, // 1 concurrent VM
+      maxConcurrentVcpus: plan.maxConcurrentVcpus, // 1 vCPU
+      allowedSizes: ["1x4"],
       autoSuspendSeconds: 180,
       autoHibernateSeconds: 180,
       autoDestroySeconds: 180,
       secondaryAutoDestroySeconds: 180,
-      monthlyActiveHoursLimit: plan.sandboxHoursCap, // 6h wk / 12h mo
+      monthlyActiveHoursLimit: plan.sandboxHoursCap, // 6 wk / 12 mo vCPU-hrs
       overflowAllowed: true,
       heavyVmAllowed: false,
       maxSavedSnapshots: 10,
@@ -90,13 +107,15 @@ export function getSandboxPlanPolicy(
   if (plan.tier === "scale") {
     return {
       sharedVm: false,
-      vcpus: STARTER_SANDBOX_VCPUS, // 1 vCPU default; opt-in 2 vCPU Heavy VM toggle per project
+      vcpus: STARTER_SANDBOX_VCPUS, // 1x4 default; opt-in 2x8 or 4x16 per project
       maxConcurrentActiveVms: plan.maxConcurrentVms, // 6 concurrent VMs
+      maxConcurrentVcpus: plan.maxConcurrentVcpus, // 8 active vCPUs max
+      allowedSizes: ["1x4", "2x8", "4x16"],
       autoSuspendSeconds: 300,
       autoHibernateSeconds: 300,
       autoDestroySeconds: 300, // Primary VM: 5 min
       secondaryAutoDestroySeconds: 90, // Secondary VMs (#2-#6): 90s
-      monthlyActiveHoursLimit: plan.sandboxHoursCap, // 20h wk / 50h mo
+      monthlyActiveHoursLimit: plan.sandboxHoursCap, // 20 wk / 60 mo vCPU-hrs
       overflowAllowed: true,
       heavyVmAllowed: true,
       maxSavedSnapshots: 30,
@@ -104,16 +123,18 @@ export function getSandboxPlanPolicy(
     };
   }
 
-  // Builder (weekly / monthly): 3 concurrent VMs (1 vCPU / 2 GiB), tiered 180s / 60s destroy
+  // Builder (weekly / monthly): 3 concurrent VMs (1x4), tiered 180s / 60s destroy
   return {
     sharedVm: false,
     vcpus: STARTER_SANDBOX_VCPUS,
     maxConcurrentActiveVms: plan.maxConcurrentVms, // 3 concurrent VMs
+    maxConcurrentVcpus: plan.maxConcurrentVcpus, // 3 active vCPUs
+    allowedSizes: ["1x4"],
     autoSuspendSeconds: 180,
     autoHibernateSeconds: 180,
     autoDestroySeconds: 180, // Primary VM: 3 min
     secondaryAutoDestroySeconds: 60, // Secondary VMs (#2-#3): 60s
-    monthlyActiveHoursLimit: plan.sandboxHoursCap, // 10h wk / 20h mo
+    monthlyActiveHoursLimit: plan.sandboxHoursCap, // 10 wk / 20 mo vCPU-hrs
     overflowAllowed: true,
     heavyVmAllowed: false,
     maxSavedSnapshots: 25,
@@ -175,29 +196,51 @@ export function getWorkflowRunPlanLimits(
 }
 
 /**
+ * Resolves the authoritative Boxd machine size strictly from the verified user
+ * plan + project `sandboxSize` (with backwards-compatible fallback to legacy
+ * `sandboxTier`). Never trusts raw vCPU/RAM values from clients.
+ */
+export function resolveSandboxSizeForPlan(input: {
+  planId: string | null | undefined;
+  isAdmin?: boolean;
+  sandboxSize?: BoxdSizeId | string | null;
+  sandboxTier?: SandboxComputeTier | string | null;
+  providerType?: string | null;
+  isHobbyProfile?: boolean;
+}): BoxdSizeId {
+  if (input.providerType === "vercel" && input.isHobbyProfile) {
+    return "1x4";
+  }
+  const policy = getSandboxPlanPolicy(input.planId, Boolean(input.isAdmin));
+  const candidate: BoxdSizeId = input.sandboxSize
+    ? normalizeBoxdSizeId(input.sandboxSize)
+    : input.sandboxTier === "heavy"
+      ? "2x8"
+      : "1x4";
+
+  if (policy.allowedSizes.includes(candidate)) {
+    return candidate;
+  }
+  return "1x4";
+}
+
+/**
  * Resolves sandbox vCPU allocation strictly from verified plan + project
- * `sandboxTier` (never trusting raw client vCPU numbers):
- * - Standard (`"standard"` or unset): 1 vCPU / 2 GiB on all plans.
- * - Heavy (`"heavy"`): 2 vCPU / 4 GiB ONLY when plan is Scale (`scale_weekly` /
- *   `scale_monthly` / legacy `max`) or admin. Non-Scale tiers are always clamped
- *   back to 1 vCPU.
+ * `sandboxSize` / legacy `sandboxTier`:
+ * - `"1x4"` (default on all plans): 1 vCPU / 4 GiB.
+ * - `"2x8"` (Scale only): 2 vCPU / 8 GiB.
+ * - `"4x16"` (Scale only): 4 vCPU / 16 GiB.
  */
 export function resolveSandboxVcpusForPlan(input: {
   planId: string | null | undefined;
   isAdmin?: boolean;
+  sandboxSize?: BoxdSizeId | string | null;
   sandboxTier?: SandboxComputeTier | string | null;
   providerType?: string | null;
   isHobbyProfile?: boolean;
 }): number {
-  if (input.providerType === "vercel" && input.isHobbyProfile) {
-    return STARTER_SANDBOX_VCPUS;
-  }
-
-  const policy = getSandboxPlanPolicy(input.planId, Boolean(input.isAdmin));
-  if (input.sandboxTier === "heavy" && policy.heavyVmAllowed) {
-    return HIGH_SUBSCRIBER_SANDBOX_VCPUS;
-  }
-  return STARTER_SANDBOX_VCPUS;
+  const resolvedSize = resolveSandboxSizeForPlan(input);
+  return BOXD_SIZE_SPECS[resolvedSize].vcpu;
 }
 
 export interface SessionSandboxCandidate {
@@ -209,6 +252,8 @@ export interface SessionSandboxCandidate {
   repoName?: string | null;
   lastActivityAt?: Date | null;
   updatedAt?: Date | null;
+  /** Effective vCPU weight of this session's VM (defaults to 1 when omitted). */
+  vcpus?: number | null;
 }
 
 /**
@@ -419,25 +464,36 @@ export interface IdleSandboxEvictionCandidate {
   state: SandboxState;
   sessionIds: string[];
   lastActivityMs: number;
+  vcpus: number;
 }
 
 /**
  * Selects the least-recently-used IDLE sandboxes to reclaim when a dedicated-VM
- * user (e.g. Builder with 3 sandboxes) is about to provision a new sandbox while
- * already holding `>= maxConcurrentActiveVms` distinct VMs across completed/idle
- * sessions. Never evicts a sandbox that currently has an actively running turn.
+ * user (e.g. Builder 3 VMs / 3 vCPUs, Scale 6 VMs / 8 vCPUs) is about to boot
+ * a new VM that would exceed `maxConcurrentActiveVms` OR `maxConcurrentVcpus`.
+ * Never evicts a sandbox that currently has an actively running turn.
  */
 export function selectIdleSandboxesToEvict(input: {
   currentSessionId: string;
   currentSandboxState?: SandboxState | null;
   requestedProviderType: string;
   maxConcurrentActiveVms: number;
+  maxConcurrentVcpus?: number;
+  requestedVcpus?: number;
   userSessions: SessionSandboxCandidate[];
   busySessionIds: ReadonlySet<string>;
 }): IdleSandboxEvictionCandidate[] {
   if (input.maxConcurrentActiveVms <= 0) {
     return [];
   }
+
+  const requestedVcpus = Math.max(1, Math.floor(input.requestedVcpus ?? 1));
+  const maxVcpus =
+    typeof input.maxConcurrentVcpus === "number" &&
+    Number.isFinite(input.maxConcurrentVcpus) &&
+    input.maxConcurrentVcpus > 0
+      ? Math.floor(input.maxConcurrentVcpus)
+      : Number.POSITIVE_INFINITY;
 
   const currentHandle = getSandboxRuntimeHandle(input.currentSandboxState);
   const byHandle = new Map<
@@ -447,6 +503,7 @@ export function selectIdleSandboxesToEvict(input: {
       sessionIds: string[];
       lastActivityMs: number;
       hasBusySession: boolean;
+      vcpus: number;
     }
   >();
 
@@ -459,6 +516,10 @@ export function selectIdleSandboxesToEvict(input: {
     const activityMs = (s.lastActivityAt ?? s.updatedAt)?.getTime() ?? 0;
     const isBusy =
       s.id === input.currentSessionId || input.busySessionIds.has(s.id);
+    const sessionVcpus =
+      typeof s.vcpus === "number" && Number.isFinite(s.vcpus) && s.vcpus > 0
+        ? Math.floor(s.vcpus)
+        : 1;
     const existing = byHandle.get(handle);
     if (existing) {
       existing.sessionIds.push(s.id);
@@ -468,22 +529,32 @@ export function selectIdleSandboxesToEvict(input: {
       if (isBusy) {
         existing.hasBusySession = true;
       }
+      if (sessionVcpus > existing.vcpus) {
+        existing.vcpus = sessionVcpus;
+      }
     } else {
       byHandle.set(handle, {
         state: s.sandboxState,
         sessionIds: [s.id],
         lastActivityMs: activityMs,
         hasBusySession: isBusy,
+        vcpus: sessionVcpus,
       });
     }
   }
 
-  const distinctCount = byHandle.size;
-  if (distinctCount < input.maxConcurrentActiveVms) {
+  let activeVmCount = byHandle.size;
+  let activeVcpuCount = 0;
+  for (const entry of byHandle.values()) {
+    activeVcpuCount += entry.vcpus;
+  }
+
+  const fitsVmCount = activeVmCount + 1 <= input.maxConcurrentActiveVms;
+  const fitsVcpuCount = activeVcpuCount + requestedVcpus <= maxVcpus;
+  if (fitsVmCount && fitsVcpuCount) {
     return [];
   }
 
-  const slotsToReclaim = distinctCount - input.maxConcurrentActiveVms + 1;
   const idleCandidates: IdleSandboxEvictionCandidate[] = [];
   for (const [handle, entry] of byHandle.entries()) {
     if (entry.hasBusySession) continue;
@@ -492,9 +563,24 @@ export function selectIdleSandboxesToEvict(input: {
       state: entry.state,
       sessionIds: entry.sessionIds,
       lastActivityMs: entry.lastActivityMs,
+      vcpus: entry.vcpus,
     });
   }
 
   idleCandidates.sort((a, b) => a.lastActivityMs - b.lastActivityMs);
-  return idleCandidates.slice(0, slotsToReclaim);
+
+  const selected: IdleSandboxEvictionCandidate[] = [];
+  for (const candidate of idleCandidates) {
+    if (
+      activeVmCount + 1 <= input.maxConcurrentActiveVms &&
+      activeVcpuCount + requestedVcpus <= maxVcpus
+    ) {
+      break;
+    }
+    selected.push(candidate);
+    activeVmCount -= 1;
+    activeVcpuCount -= candidate.vcpus;
+  }
+
+  return selected;
 }

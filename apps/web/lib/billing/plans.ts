@@ -303,7 +303,11 @@ export function shouldAutoRevertToFree(
   if (Number.isNaN(anchorDate.getTime())) {
     return false;
   }
-  const expiresAtMs = addOneCalendarMonth(anchorDate).getTime();
+  const plan = getPlanDefinition(planId);
+  const expiresAtMs =
+    plan.cadence === "weekly"
+      ? anchorDate.getTime() + 7 * 24 * 60 * 60 * 1000
+      : addOneCalendarMonth(anchorDate).getTime();
   return nowMs > expiresAtMs;
 }
 
@@ -343,7 +347,9 @@ export interface PlanDefinition {
   name: string;
   tier: PlanTierGroup;
   cadence: PlanCadence;
-  /** Cycle length in days: 7 for weekly, 28 for monthly, null for free. */
+  /** Bachs billing cycle specification: { interval: "week" | "month", frequency: 1 } or null for Free. */
+  bachsBillingCycle: { interval: "week" | "month"; frequency: 1 } | null;
+  /** Fixed cycle length in days for weekly plans (7), or null for calendar-month / free plans. */
   cycleDays: number | null;
   /** Subscription price, in USD cents. 0 for the free plan. */
   priceUsdCents: number;
@@ -357,7 +363,9 @@ export interface PlanDefinition {
   backgroundRunLabel: string;
   /** Max concurrent Boxd VMs allowed. */
   maxConcurrentVms: number;
-  /** Active Boxd sandbox hours per cycle. */
+  /** Max total active vCPUs across all concurrent VMs. */
+  maxConcurrentVcpus: number;
+  /** Included Boxd sandbox vCPU-hours per cycle (1x4 = 1x, 2x8 = 2x, 4x16 = 4x). */
   sandboxHoursCap: number;
   /** R2 workspace snapshot retention days. */
   snapshotRetentionDays: number;
@@ -373,6 +381,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     name: "Free",
     tier: "free",
     cadence: "free",
+    bachsBillingCycle: null,
     cycleDays: null,
     priceUsdCents: 0,
     creditGrantCents: 50, // $0.50 starter credit
@@ -380,7 +389,8 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     dailyPromptLimit: 5,
     backgroundRunLabel: "30 min / chat",
     maxConcurrentVms: 1,
-    sandboxHoursCap: 2,
+    maxConcurrentVcpus: 1,
+    sandboxHoursCap: 2, // 2 vCPU-hrs hard cap
     snapshotRetentionDays: 7,
     bachsProductId: null,
   },
@@ -389,6 +399,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     name: "Sprint",
     tier: "sprint",
     cadence: "weekly",
+    bachsBillingCycle: { interval: "week", frequency: 1 },
     cycleDays: 7,
     priceUsdCents: 150, // $1.50 / 7d
     creditGrantCents: 150, // 100% base credit
@@ -396,7 +407,8 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     dailyPromptLimit: null,
     backgroundRunLabel: "4 hrs / chat",
     maxConcurrentVms: 1,
-    sandboxHoursCap: 6,
+    maxConcurrentVcpus: 1,
+    sandboxHoursCap: 6, // 6 vCPU-hrs
     snapshotRetentionDays: 7,
     usageWindows: {
       fiveHourLimitCents: 60, // 40% burst
@@ -413,18 +425,20 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     name: "Sprint",
     tier: "sprint",
     cadence: "monthly",
-    cycleDays: 28,
-    priceUsdCents: 400, // $4.00 / 28d
+    bachsBillingCycle: { interval: "month", frequency: 1 },
+    cycleDays: null,
+    priceUsdCents: 400, // $4.00 / month
     creditGrantCents: 400, // 100% base credit
     modelAccess: "all",
     dailyPromptLimit: null,
     backgroundRunLabel: "4 hrs / chat",
     maxConcurrentVms: 1,
-    sandboxHoursCap: 12,
+    maxConcurrentVcpus: 1,
+    sandboxHoursCap: 12, // 12 vCPU-hrs
     snapshotRetentionDays: 14,
     usageWindows: {
       fiveHourLimitCents: 100, // 25% burst
-      weeklyLimitCents: 150, // weekly pacing
+      weeklyLimitCents: 150, // continuous 7-day weekly pacing
       monthlyLimitCents: 400,
     },
     bachsProductId:
@@ -437,6 +451,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     name: "Builder",
     tier: "builder",
     cadence: "weekly",
+    bachsBillingCycle: { interval: "week", frequency: 1 },
     cycleDays: 7,
     priceUsdCents: 350, // $3.50 / 7d
     creditGrantCents: 350, // 100% base credit
@@ -444,7 +459,8 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     dailyPromptLimit: null,
     backgroundRunLabel: "16 hrs / chat",
     maxConcurrentVms: 3,
-    sandboxHoursCap: 10,
+    maxConcurrentVcpus: 3,
+    sandboxHoursCap: 10, // 10 vCPU-hrs
     snapshotRetentionDays: 14,
     usageWindows: {
       fiveHourLimitCents: 105, // 30% burst
@@ -461,18 +477,20 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     name: "Builder",
     tier: "builder",
     cadence: "monthly",
-    cycleDays: 28,
-    priceUsdCents: 1000, // $10.00 / 28d
+    bachsBillingCycle: { interval: "month", frequency: 1 },
+    cycleDays: null,
+    priceUsdCents: 1000, // $10.00 / month
     creditGrantCents: 1000, // 100% base credit
     modelAccess: "all",
     dailyPromptLimit: null,
     backgroundRunLabel: "16 hrs / chat",
     maxConcurrentVms: 3,
-    sandboxHoursCap: 20,
+    maxConcurrentVcpus: 3,
+    sandboxHoursCap: 20, // 20 vCPU-hrs
     snapshotRetentionDays: 14,
     usageWindows: {
       fiveHourLimitCents: 200, // 20% 5-hour burst cap
-      weeklyLimitCents: 250, // 25% weekly pacing on 28d cycle
+      weeklyLimitCents: 250, // 25% continuous 7-day weekly pacing
       monthlyLimitCents: 1000,
     },
     bachsProductId:
@@ -485,6 +503,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     name: "Scale",
     tier: "scale",
     cadence: "weekly",
+    bachsBillingCycle: { interval: "week", frequency: 1 },
     cycleDays: 7,
     priceUsdCents: 800, // $8.00 / 7d
     creditGrantCents: 800, // 100% base credit
@@ -492,7 +511,8 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     dailyPromptLimit: null,
     backgroundRunLabel: "24 hrs / chat",
     maxConcurrentVms: 6,
-    sandboxHoursCap: 20,
+    maxConcurrentVcpus: 8,
+    sandboxHoursCap: 20, // 20 vCPU-hrs (20h@1x4 / 10h@2x8 / 5h@4x16)
     snapshotRetentionDays: 30,
     usageWindows: {
       fiveHourLimitCents: 280, // 35% 5-hour burst cap
@@ -508,14 +528,16 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     name: "Scale",
     tier: "scale",
     cadence: "monthly",
-    cycleDays: 28,
-    priceUsdCents: 2500, // $25.00 / 28d
+    bachsBillingCycle: { interval: "month", frequency: 1 },
+    cycleDays: null,
+    priceUsdCents: 2500, // $25.00 / month
     creditGrantCents: 2500, // 100% base credit
     modelAccess: "all",
     dailyPromptLimit: null,
     backgroundRunLabel: "24 hrs / chat",
     maxConcurrentVms: 6,
-    sandboxHoursCap: 50,
+    maxConcurrentVcpus: 8,
+    sandboxHoursCap: 60, // 60 vCPU-hrs (60h@1x4 / 30h@2x8 / 15h@4x16)
     snapshotRetentionDays: 30,
     usageWindows: {
       fiveHourLimitCents: 875, // 35% 5-hour burst cap
@@ -532,13 +554,15 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     name: "Sprint",
     tier: "sprint",
     cadence: "monthly",
-    cycleDays: 28,
+    bachsBillingCycle: { interval: "month", frequency: 1 },
+    cycleDays: null,
     priceUsdCents: 400,
     creditGrantCents: 400,
     modelAccess: "all",
     dailyPromptLimit: null,
     backgroundRunLabel: "4 hrs / chat",
     maxConcurrentVms: 1,
+    maxConcurrentVcpus: 1,
     sandboxHoursCap: 12,
     snapshotRetentionDays: 14,
     usageWindows: {
@@ -554,13 +578,15 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     name: "Builder",
     tier: "builder",
     cadence: "monthly",
-    cycleDays: 28,
+    bachsBillingCycle: { interval: "month", frequency: 1 },
+    cycleDays: null,
     priceUsdCents: 1000,
     creditGrantCents: 1000,
     modelAccess: "all",
     dailyPromptLimit: null,
     backgroundRunLabel: "16 hrs / chat",
     maxConcurrentVms: 3,
+    maxConcurrentVcpus: 3,
     sandboxHoursCap: 20,
     snapshotRetentionDays: 14,
     usageWindows: {
@@ -577,13 +603,15 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     name: "Builder",
     tier: "builder",
     cadence: "monthly",
-    cycleDays: 28,
+    bachsBillingCycle: { interval: "month", frequency: 1 },
+    cycleDays: null,
     priceUsdCents: 2000,
     creditGrantCents: 2000,
     modelAccess: "all",
     dailyPromptLimit: null,
     backgroundRunLabel: "16 hrs / chat",
     maxConcurrentVms: 3,
+    maxConcurrentVcpus: 3,
     sandboxHoursCap: 20,
     snapshotRetentionDays: 30,
     bachsProductId: "prod_7db0c6044eb54e9497e3",
@@ -593,14 +621,16 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     name: "Scale",
     tier: "scale",
     cadence: "monthly",
-    cycleDays: 28,
+    bachsBillingCycle: { interval: "month", frequency: 1 },
+    cycleDays: null,
     priceUsdCents: 2500,
     creditGrantCents: 2500,
     modelAccess: "all",
     dailyPromptLimit: null,
     backgroundRunLabel: "24 hrs / chat",
     maxConcurrentVms: 6,
-    sandboxHoursCap: 50,
+    maxConcurrentVcpus: 8,
+    sandboxHoursCap: 60,
     snapshotRetentionDays: 30,
     bachsProductId: "prod_7436be95761d4ab5a071",
   },

@@ -7,7 +7,7 @@ import type {
 } from "@/components/billing/upgrade-limit-modal";
 
 const LIMIT_ERROR_PATTERN =
-  /\b(FREE_DAILY_LIMIT_REACHED|PLAN_WINDOW_LIMIT_REACHED|PLAN_BALANCE_EXHAUSTED|SANDBOX_CAP_REACHED|SCALE_REQUIRED_FOR_HEAVY_VM|daily\s+prompt|5-hour|7-day|usage\s+limit|credit|out\s+of\s+credit|concurrent|sandbox\s+hour|vm\s+limit|extra\s+credits|heavy\s+vm)\b/i;
+  /\b(FREE_DAILY_LIMIT_REACHED|PLAN_WINDOW_LIMIT_REACHED|PLAN_BALANCE_EXHAUSTED|SANDBOX_CAP_REACHED|SANDBOX_CONCURRENCY_LIMIT_REACHED|SCALE_REQUIRED_FOR_HEAVY_VM|daily\s+prompt|5-hour|7-day|usage\s+limit|credit|out\s+of\s+credit|concurrent|sandbox\s+hour|vm\s+limit|extra\s+credits|heavy\s+vm)\b/i;
 
 export const OPEN_UPGRADE_MODAL_EVENT = "entry:open-upgrade-limit-modal";
 
@@ -64,6 +64,7 @@ export function resolveUpgradeModalFromError(input: {
     code === "PLAN_WINDOW_LIMIT_REACHED" ||
     code === "PLAN_BALANCE_EXHAUSTED" ||
     code === "SANDBOX_CAP_REACHED" ||
+    code === "SANDBOX_CONCURRENCY_LIMIT_REACHED" ||
     LIMIT_ERROR_PATTERN.test(msg)
   ) {
     return resolveUpgradeReasonForPlan(input.planId);
