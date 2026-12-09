@@ -106,7 +106,7 @@ export async function GET(_req: Request, context: RouteContext) {
   }
 
   try {
-    const sandbox = await connectSandbox(sandboxState);
+    const sandbox = await connectSandbox(sandboxState, { lightweight: true });
     const cwd = sandbox.workingDirectory;
 
     // Single git ls-files invocation returns both tracked and untracked files

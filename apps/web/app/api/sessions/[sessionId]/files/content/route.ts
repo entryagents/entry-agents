@@ -158,7 +158,7 @@ export async function GET(req: Request, context: RouteContext) {
   }
 
   try {
-    const sandbox = await connectSandbox(sandboxState);
+    const sandbox = await connectSandbox(sandboxState, { lightweight: true });
     const fullPath = posix.join(sandbox.workingDirectory, filePath);
     const stats = await sandbox.stat(fullPath);
 
@@ -328,7 +328,9 @@ export async function PUT(req: Request, context: RouteContext) {
   }
 
   try {
-    const sandbox = await connectSandbox(sessionRecord.sandboxState);
+    const sandbox = await connectSandbox(sessionRecord.sandboxState, {
+      lightweight: true,
+    });
     const fullPath = posix.join(sandbox.workingDirectory, filePath);
     await sandbox.writeFile(fullPath, record.content, "utf-8");
 

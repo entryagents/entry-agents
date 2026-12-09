@@ -49,7 +49,7 @@ export async function GET(_req: NextRequest, context: RouteContext) {
   }
 
   try {
-    const sandbox = await connectSandbox(sandboxState);
+    const sandbox = await connectSandbox(sandboxState, { lightweight: true });
     // Build the file from live git state so committed, staged, unstaged, and
     // readable untracked changes all match the full Changes view.
     const diff = await createDownloadDiff(sandbox);

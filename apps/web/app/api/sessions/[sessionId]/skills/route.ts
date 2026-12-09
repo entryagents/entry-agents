@@ -94,7 +94,7 @@ export async function GET(req: Request, context: RouteContext) {
   }
 
   try {
-    const sandbox = await connectSandbox(sandboxState);
+    const sandbox = await connectSandbox(sandboxState, { lightweight: true });
     const skillDirs = await getSandboxSkillDirectories(sandbox);
 
     const skills = await discoverSkills(sandbox, skillDirs);

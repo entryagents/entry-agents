@@ -74,6 +74,12 @@ export interface ConnectOptions {
    * snapshot).
    */
   skipGitWorkspaceBootstrap?: boolean;
+  /**
+   * Fast non-destructive attach for UI read/inspect routes (`/files`, `/diff`,
+   * `/dev-server` polling): skips redundant readiness exec probes, proxy sync,
+   * workspace bootstrap scripts, and never deletes a live busy VM.
+   */
+  lightweight?: boolean;
 }
 
 /**

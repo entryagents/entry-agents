@@ -1,0 +1,152 @@
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+
+const calls: Array<{ method: string; args: unknown[] }> = [];
+let machineStatus: string = "running";
+let waitUntilReadyError: Error | null = null;
+let originalBoxdApiKey: string | undefined;
+
+const fakeClient = {
+  machines: {
+    get: async (idOrName: string) => {
+      calls.push({ method: "machines.get", args: [idOrName] });
+      return {
+        id: "vm_1",
+        name: "entry-test",
+        status: machineStatus,
+        resources: {
+          vcpu: 1,
+          memoryBytes: 2 * 1024 ** 3,
+          diskBytes: 20 * 1024 ** 3,
+        },
+      };
+    },
+    list: async () => {
+      calls.push({ method: "machines.list", args: [] });
+      return [];
+    },
+    create: async (params: unknown) => {
+      calls.push({ method: "machines.create", args: [params] });
+      return { id: "vm_2", name: "entry-test", status: "running" };
+    },
+    delete: async (id: string) => {
+      calls.push({ method: "machines.delete", args: [id] });
+    },
+    start: async (id: string) => {
+      calls.push({ method: "machines.start", args: [id] });
+    },
+    wake: async (id: string) => {
+      calls.push({ method: "machines.wake", args: [id] });
+    },
+    resume: async (id: string) => {
+      calls.push({ method: "machines.resume", args: [id] });
+    },
+    setAutoSuspendTimeout: async (id: string, seconds: number) => {
+      calls.push({
+        method: "machines.setAutoSuspendTimeout",
+        args: [id, seconds],
+      });
+    },
+    setAutoHibernateTimeout: async (id: string, seconds: number) => {
+      calls.push({
+        method: "machines.setAutoHibernateTimeout",
+        args: [id, seconds],
+      });
+    },
+    setBotProtection: async (id: string, enabled: boolean) => {
+      calls.push({ method: "machines.setBotProtection", args: [id, enabled] });
+    },
+    waitUntilReady: async (id: string, opts?: unknown) => {
+      calls.push({ method: "machines.waitUntilReady", args: [id, opts] });
+      if (waitUntilReadyError) {
+        throw waitUntilReadyError;
+      }
+      return { id, name: "entry-test", status: machineStatus };
+    },
+    proxies: {
+      list: async (id: string) => {
+        calls.push({ method: "proxies.list", args: [id] });
+        return [];
+      },
+      create: async (id: string, name: string, port: number) => {
+        calls.push({ method: "proxies.create", args: [id, name, port] });
+      },
+      setPort: async (id: string, port: number, params?: unknown) => {
+        calls.push({ method: "proxies.setPort", args: [id, port, params] });
+      },
+    },
+    exec: async (id: string, params: unknown) => {
+      calls.push({ method: "machines.exec", args: [id, params] });
+      return { stdout: "", stderr: "", exitCode: 0, success: true };
+    },
+  },
+};
+
+mock.module("@boxd-sh/sdk", () => ({
+  Boxd: class MockBoxd {
+    machines = fakeClient.machines;
+  },
+}));
+
+const { connectBoxd } = await import("./connect.ts");
+
+describe("connectBoxd stability", () => {
+  beforeEach(() => {
+    calls.length = 0;
+    machineStatus = "running";
+    waitUntilReadyError = null;
+    originalBoxdApiKey = process.env.BOXD_API_KEY;
+    process.env.BOXD_API_KEY = "test-boxd-key";
+  });
+
+  afterEach(() => {
+    if (originalBoxdApiKey === undefined) {
+      delete process.env.BOXD_API_KEY;
+    } else {
+      process.env.BOXD_API_KEY = originalBoxdApiKey;
+    }
+  });
+
+  test("lightweight connect on a running VM skips waitUntilReady, timeout updates, proxies, and bootstrap", async () => {
+    const sandbox = await connectBoxd(
+      { machineId: "vm_1", machineName: "entry-test" },
+      { lightweight: true, ports: [3000] },
+    );
+
+    expect(sandbox.type).toBe("cloud");
+    const methods = calls.map((c) => c.method);
+    expect(methods).toContain("machines.get");
+    expect(methods).not.toContain("machines.waitUntilReady");
+    expect(methods).not.toContain("machines.setAutoSuspendTimeout");
+    expect(methods).not.toContain("machines.setAutoHibernateTimeout");
+    expect(methods).not.toContain("machines.setBotProtection");
+    expect(methods).not.toContain("proxies.list");
+    expect(methods).not.toContain("machines.exec");
+  });
+
+  test("does not delete a running VM when waitUntilReady exec probe times out under load", async () => {
+    let getCount = 0;
+    const origGet = fakeClient.machines.get;
+    fakeClient.machines.get = async (idOrName: string) => {
+      getCount += 1;
+      machineStatus = getCount === 1 ? "suspended" : "running";
+      return origGet(idOrName);
+    };
+    waitUntilReadyError = new Error(
+      "machine vm_1 reached 'running' but exec did not succeed within 90000ms",
+    );
+
+    try {
+      await expect(
+        connectBoxd({ machineId: "vm_1", machineName: "entry-test" }, {}),
+      ).rejects.toThrow(/exec did not succeed/);
+
+      const methods = calls.map((c) => c.method);
+      expect(methods).toContain("machines.resume");
+      expect(methods).toContain("machines.waitUntilReady");
+      expect(methods).not.toContain("machines.delete");
+      expect(methods).not.toContain("machines.create");
+    } finally {
+      fakeClient.machines.get = origGet;
+    }
+  });
+});

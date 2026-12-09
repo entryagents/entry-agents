@@ -897,7 +897,9 @@ async function resolveDevServerTarget(
 async function connectDevServerSandboxForSession(
   sessionId: string,
   userId: string,
+  options?: { autoStart?: boolean },
 ) {
+  const autoStart = options?.autoStart !== false;
   // Owner request 2026-09-22: "when i click the start dev server if no
   // sandbox it should automatically create new sandbox". This used to
   // guard on isSandboxActive and 409 the user with "Resume the sandbox
@@ -913,6 +915,18 @@ async function connectDevServerSandboxForSession(
 
   const sandboxState = sessionContext.sessionRecord.sandboxState;
   if (!isSandboxActive(sandboxState)) {
+    if (!autoStart) {
+      return {
+        ok: false as const,
+        response: Response.json({
+          running: false,
+          packagePath: null,
+          port: null,
+          url: null,
+        } satisfies DevServerStatusResponse),
+      };
+    }
+
     const kick = await kickSandboxProvisioningWorkflow(sessionId);
     if (kick.runId) {
       await waitForSandboxProvisioningRun(kick.runId);
@@ -959,17 +973,19 @@ async function connectDevServerSandboxForSession(
   }
 
   try {
-    sandbox = await connectSandbox(activeSandboxState, {
-      ports: DEFAULT_SANDBOX_PORTS,
-      // Found 2026-08-30 in production: a session whose saved sandbox
-      // snapshot expired/cleaned-up comes back as 400 "Cannot resume
-      // sandbox: no snapshot available" from the implicit resume that
-      // connectSandbox triggers for a named sandbox. createIfMissing lets
-      // the connect fall back to a fresh sandbox instead of wedging the
-      // dev-server launch inside a bare 500.
-      resume: true,
-      createIfMissing: true,
-    });
+    sandbox = await connectSandbox(
+      activeSandboxState,
+      autoStart
+        ? {
+            ports: DEFAULT_SANDBOX_PORTS,
+            resume: true,
+            createIfMissing: true,
+          }
+        : {
+            ports: DEFAULT_SANDBOX_PORTS,
+            lightweight: true,
+          },
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (!isSandboxUnavailableError(message)) {
@@ -1123,6 +1139,7 @@ export async function GET(req: Request, context: RouteContext) {
     const sandboxResult = await connectDevServerSandboxForSession(
       sessionId,
       authResult.userId,
+      { autoStart },
     );
     if (!sandboxResult.ok) {
       return sandboxResult.response;

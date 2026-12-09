@@ -107,6 +107,8 @@ export interface ExecResult {
    * command's caller is expected to retry it once the migration finishes.
    */
   killedExternally?: boolean;
+  /** True when the command exceeded its execution timeout and was stopped. */
+  timedOut?: boolean;
 }
 
 /**
@@ -178,7 +180,15 @@ export interface Sandbox {
     command: string,
     cwd: string,
     timeoutMs: number,
-    options?: { signal?: AbortSignal; env?: Record<string, string> },
+    options?: {
+      signal?: AbortSignal;
+      env?: Record<string, string>;
+      onOutput?: (update: {
+        stdout: string;
+        stderr: string;
+        elapsedMs: number;
+      }) => void;
+    },
   ): Promise<ExecResult>;
 
   /**

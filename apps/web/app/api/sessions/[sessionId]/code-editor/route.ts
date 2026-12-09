@@ -65,6 +65,7 @@ async function connectCodeEditorSandbox(sessionId: string, userId: string) {
     const sandbox = await connectSandbox(sandboxState, {
       ports: DEFAULT_SANDBOX_PORTS,
       skipGitWorkspaceBootstrap: true,
+      lightweight: true,
     });
 
     return {

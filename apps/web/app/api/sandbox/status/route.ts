@@ -2,7 +2,7 @@ import {
   requireAuthenticatedUser,
   requireOwnedSession,
 } from "@/app/api/sessions/_lib/session-context";
-import { updateSession } from "@/lib/db/sessions";
+import { getChatsBySessionId, updateSession } from "@/lib/db/sessions";
 import { SANDBOX_EXPIRES_BUFFER_MS } from "@/lib/sandbox/config";
 import {
   getLifecycleDueAtMs,
@@ -82,15 +82,24 @@ export async function GET(req: Request): Promise<Response> {
   }
 
   // Safety net: if the sandbox has stale runtime state (expired or overdue for
-  // hibernation), kick the lifecycle to clean up DB state in the background.
+  // hibernation), kick the lifecycle to clean up DB state in the background —
+  // unless an active chat stream is currently running in this session.
   if (hasRuntimeState && effectiveSessionRecord.lifecycleState === "active") {
     const now = Date.now();
     const dueAtMs = getLifecycleDueAtMs(effectiveSessionRecord);
     if (isExpired || now >= dueAtMs) {
-      kickSandboxLifecycleWorkflow({
-        sessionId: effectiveSessionRecord.id,
-        reason: "status-check-overdue",
-      });
+      const sessionChats = isExpired
+        ? []
+        : await getChatsBySessionId(effectiveSessionRecord.id).catch(() => []);
+      const hasActiveChat = sessionChats.some(
+        (chat) => chat.activeStreamId !== null,
+      );
+      if (isExpired || !hasActiveChat) {
+        kickSandboxLifecycleWorkflow({
+          sessionId: effectiveSessionRecord.id,
+          reason: "status-check-overdue",
+        });
+      }
     }
   }
 
