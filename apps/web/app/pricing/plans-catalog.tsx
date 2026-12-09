@@ -1,6 +1,15 @@
 "use client";
 
-import { ArrowRight, Check, Clock, Percent } from "lucide-react";
+import {
+  ArrowRight,
+  Check,
+  Clock,
+  Cpu,
+  Layers,
+  Percent,
+  Plus,
+  Wallet,
+} from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { LandingFooter } from "@/components/landing/footer";
@@ -10,6 +19,7 @@ import {
   buildPricingLoginRedirectUrl,
   parsePricingSubscribeIntent,
 } from "./pricing-auth-redirect";
+import { PricingMatrix } from "./pricing-matrix";
 
 export interface PlanDealBadge {
   modelId: string;
@@ -46,10 +56,10 @@ interface BillingMeResponse {
 }
 
 const TIER_SUBTITLE: Record<PlanRow["tier"], string> = {
-  free: "Try Entry with starter credit, 2h Linux VM, and :free models",
-  sprint: "All models, 6h–12h included VM hours, and 4-hour background runs",
-  builder: "3 concurrent VMs, 10h–20h included VM hours, and 16-hour runs",
-  scale: "6 concurrent VMs, opt-in 2 vCPU / 4 GiB Heavy VMs, and 24-hour runs",
+  free: "Explore Entry with starter credit, 2h Linux VM, and :free models",
+  sprint: "Ship fast with all frontier models, Flash stretch, and 4h runs",
+  builder: "Parallel work across 3 Linux VMs with 16h background runs",
+  scale: "6 concurrent VMs, opt-in 2 vCPU / 4 GiB Heavy VMs, and 24h runs",
 };
 
 function getFlashStretchLabel(plan: PlanRow): string {
@@ -63,7 +73,7 @@ function getFlashStretchLabel(plan: PlanRow): string {
   const anyStretch = (plan.deals ?? []).filter((d) => d.stretchMultiplier > 1);
   if (anyStretch.length > 0) {
     const maxStretch = Math.max(...anyStretch.map((d) => d.stretchMultiplier));
-    return `Up to ${maxStretch}x model stretch`;
+    return `Up to ${maxStretch}x stretch`;
   }
   return "Standard rate (1x)";
 }
@@ -116,7 +126,7 @@ function getLiveDealsStripSummary(plans: PlanRow[]): {
       : `${globalMin}x–${globalMax}x stretch`;
 
   return {
-    stretchedLabel: `${nameText}: ${rangeText}`,
+    stretchedLabel: `${nameText} (${rangeText})`,
     hasFreeModels,
   };
 }
@@ -124,35 +134,40 @@ function getLiveDealsStripSummary(plans: PlanRow[]): {
 function getPlanBullets(plan: PlanRow): string[] {
   const baseCredit = formatUsdCents(plan.creditGrantCents);
   const hasFree = (plan.deals ?? []).some((d) => d.stretchMultiplier === 0);
-  const vmLine =
-    plan.tier === "scale"
-      ? `${plan.maxConcurrentVms} concurrent VMs · 2 vCPU / 4 GiB Heavy toggle`
-      : plan.maxConcurrentVms === 1
-        ? "1 active Linux VM (1 vCPU / 2 GiB)"
-        : `${plan.maxConcurrentVms} concurrent Linux VMs (1 vCPU / 2 GiB)`;
-  const sandboxHoursLine =
-    plan.tier === "free"
-      ? `${plan.sandboxHoursCap}h included VM hours (hard cap)`
-      : `${plan.sandboxHoursCap}h included VM hours + $0.12/hr balance overflow`;
 
   const bullets = [
     plan.tier === "free"
-      ? `${baseCredit} starter credit · ${plan.dailyPromptLimit ?? 5} daily prompts`
-      : `${baseCredit} base credit (100% of plan price)`,
+      ? `${baseCredit} starter credit · ${plan.dailyPromptLimit ?? 5} prompts/day`
+      : `${baseCredit} model credit (100% pass-through)`,
     hasFree
-      ? `${getFlashStretchLabel(plan)} · :free models at $0`
+      ? `${getFlashStretchLabel(plan)} · :free at $0`
       : getFlashStretchLabel(plan),
-    vmLine,
-    sandboxHoursLine,
-    `Background runs up to ${plan.backgroundRunLabel}`,
+    plan.tier === "scale"
+      ? "Opt-in 2 vCPU / 4 GiB Heavy VM toggle"
+      : "1 vCPU / 2 GiB isolated Linux VM",
+    plan.tier === "free"
+      ? `${plan.sandboxHoursCap}h included VM cap · virtual_bash $0`
+      : `${plan.sandboxHoursCap}h included VM + $0.12/hr balance overflow`,
     `${plan.snapshotRetentionDays}-day R2 workspace snapshots`,
   ];
+
   if (plan.id === "builder_monthly") {
-    bullets.push("25% weekly pacing · 20% 5-hour burst cap");
+    bullets.push("25% weekly pacing · 20% 5h burst");
   } else if (plan.tier === "scale") {
-    bullets.push("No weekly lock · 35% 5-hour burst cap");
+    bullets.push("No weekly lock · 35% 5h burst");
   }
+
   return bullets;
+}
+
+function GridCrosshair({ className }: { className: string }) {
+  return (
+    <Plus
+      className={`pointer-events-none absolute h-3.5 w-3.5 text-muted-foreground/45 ${className}`}
+      strokeWidth={1.5}
+      aria-hidden="true"
+    />
+  );
 }
 
 export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
@@ -222,320 +237,375 @@ export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
     (p) => p.cadence === "free" || p.cadence === cadence,
   );
   const liveDealsSummary = getLiveDealsStripSummary(plans);
-
   const cycleSuffix = cadence === "weekly" ? "/ 7d" : "/ 28d";
 
   return (
     <div className="min-h-screen bg-background text-foreground">
       <LandingNav />
 
-      <main className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:py-16">
-        {/* Header + Cadence Toggle */}
-        <div className="flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">
-          <div className="max-w-xl space-y-2">
-            <h1 className="text-3xl font-medium tracking-tight text-foreground sm:text-4xl">
-              Pricing
+      <main className="mx-auto max-w-6xl px-4 py-12 sm:px-6 lg:py-20">
+        {/* Architectural Header + Cadence Switcher */}
+        <header className="flex flex-col gap-8 pb-10 lg:flex-row lg:items-end lg:justify-between">
+          <div className="max-w-2xl space-y-3">
+            <h1 className="text-3xl font-medium tracking-tight text-foreground sm:text-5xl">
+              Predictable pricing for cloud coding agents
             </h1>
             <p className="text-sm leading-relaxed text-muted-foreground sm:text-base">
-              Every paid plan includes 100% of its price as base credit, plus
-              active model stretch deals and never-expiring Extra Credits.
+              100% of every paid plan goes straight into your model credit
+              balance. Isolated Linux VMs are included, with automatic balance
+              overflow and zero separate VM bills.
             </p>
           </div>
 
-          <div
-            className="inline-flex w-fit items-center rounded-lg border border-border bg-muted/40 p-1"
-            role="tablist"
-            aria-label="Billing cadence"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={cadence === "weekly"}
-              onClick={() => setCadence("weekly")}
-              className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
-                cadence === "weekly"
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
+          <div className="flex flex-col items-start gap-2 lg:items-end">
+            <div
+              className="inline-flex items-center rounded-lg border border-border/80 bg-muted/40 p-1"
+              role="tablist"
+              aria-label="Billing cadence"
             >
-              Weekly (7 days)
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={cadence === "monthly"}
-              onClick={() => setCadence("monthly")}
-              className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
-                cadence === "monthly"
-                  ? "bg-background text-foreground shadow-xs"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              Monthly (28 days)
-            </button>
-          </div>
-        </div>
-
-        {/* Active Model Deals Strip (100% live from admin deals config) */}
-        <div className="mt-6 flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-border/80 bg-muted/20 px-4 py-3 text-xs text-muted-foreground tabular-nums">
-          <div className="inline-flex items-center gap-1.5 font-medium text-foreground">
-            <Percent className="h-3.5 w-3.5 text-muted-foreground" />
-            <span>Active model deals</span>
-          </div>
-          {liveDealsSummary.stretchedLabel && (
-            <span>{liveDealsSummary.stretchedLabel}</span>
-          )}
-          {liveDealsSummary.hasFreeModels && (
-            <span>:free models billed at $0.00</span>
-          )}
-          <span>Extra Credits never expire and bypass pacing limits</span>
-        </div>
-
-        {errorMessage && (
-          <div className="mt-4 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-2.5 text-xs text-destructive">
-            {errorMessage}
-          </div>
-        )}
-
-        {/* 4 Plan Cards */}
-        <div className="mt-8 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
-          {visiblePlans.map((plan) => {
-            const isBuilder = plan.tier === "builder";
-            const isCurrent = me?.plan === plan.id;
-            const bullets = getPlanBullets(plan);
-
-            return (
-              <div
-                key={plan.id}
-                className={`flex flex-col justify-between rounded-2xl border p-6 ${
-                  isBuilder
-                    ? "border-foreground/30 bg-card shadow-xs"
-                    : "border-border/80 bg-card"
+              <button
+                type="button"
+                role="tab"
+                aria-selected={cadence === "weekly"}
+                onClick={() => setCadence("weekly")}
+                className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors duration-150 ${
+                  cadence === "weekly"
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <h2 className="text-base font-medium text-foreground">
-                      {plan.name}
-                    </h2>
-                    {isBuilder && (
-                      <span className="text-xs font-medium text-muted-foreground">
-                        Popular
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="mt-3 flex items-baseline gap-1 tabular-nums">
-                    <span className="text-3xl font-medium tracking-tight text-foreground">
-                      {formatUsdCents(plan.priceUsdCents)}
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      {plan.cadence === "free" ? "forever" : cycleSuffix}
-                    </span>
-                  </div>
-
-                  <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
-                    {TIER_SUBTITLE[plan.tier]}
-                  </p>
-
-                  <div className="mt-4 flex items-center gap-1.5 rounded-lg border border-border/60 bg-muted/30 px-2.5 py-1.5 text-xs text-foreground tabular-nums">
-                    <Clock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                    <span>Background runs: {plan.backgroundRunLabel}</span>
-                  </div>
-
-                  <ul className="mt-5 space-y-2.5 text-xs text-muted-foreground">
-                    {bullets.map((line) => (
-                      <li key={line} className="flex items-start gap-2">
-                        <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-foreground" />
-                        <span>{line}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-
-                <div className="mt-6">
-                  {plan.tier === "free" ? (
-                    <Link
-                      href={me ? "/chats" : "/login"}
-                      className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted"
-                    >
-                      <span>{me ? "Open workspace" : "Start free"}</span>
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </Link>
-                  ) : isCurrent ? (
-                    <Link
-                      href="/settings/billing"
-                      className="flex h-9 w-full items-center justify-center rounded-lg border border-border bg-muted/40 px-3 text-xs font-medium text-muted-foreground"
-                    >
-                      Current plan
-                    </Link>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={pendingPlan !== null}
-                      onClick={() => void startCheckout(plan.id)}
-                      className={`flex h-9 w-full items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-opacity disabled:opacity-50 ${
-                        isBuilder
-                          ? "bg-foreground text-background hover:opacity-90"
-                          : "border border-border bg-background text-foreground hover:bg-muted"
-                      }`}
-                    >
-                      <span>
-                        {pendingPlan === plan.id
-                          ? "Redirecting..."
-                          : `Choose ${plan.name}`}
-                      </span>
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-
-        {/* Comparison Table */}
-        <section className="mt-12 rounded-2xl border border-border/80 bg-card">
-          <div className="border-b border-border/80 px-6 py-4">
-            <h2 className="text-sm font-medium text-foreground">
-              Compare plans ({cadence === "weekly" ? "7-day" : "28-day"} cycle)
-            </h2>
+                Weekly · 7d
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={cadence === "monthly"}
+                onClick={() => setCadence("monthly")}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors duration-150 ${
+                  cadence === "monthly"
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <span>Monthly · 28d</span>
+                <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
+                  -33%
+                </span>
+              </button>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              Switch cadence or cancel anytime
+            </p>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="border-b border-border/60 text-muted-foreground">
-                  <th className="px-6 py-3 font-medium">Feature</th>
-                  {visiblePlans.map((p) => (
-                    <th key={p.id} className="px-4 py-3 font-medium">
-                      {p.name}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border/50 tabular-nums">
-                <tr>
-                  <td className="px-6 py-3 text-muted-foreground">Price</td>
-                  {visiblePlans.map((p) => (
-                    <td
-                      key={p.id}
-                      className="px-4 py-3 font-medium text-foreground"
-                    >
-                      {formatUsdCents(p.priceUsdCents)}
-                      {p.cadence === "free" ? "" : ` ${cycleSuffix}`}
-                    </td>
-                  ))}
-                </tr>
-                <tr>
-                  <td className="px-6 py-3 text-muted-foreground">
-                    Base credit balance
-                  </td>
-                  {visiblePlans.map((p) => (
-                    <td key={p.id} className="px-4 py-3 text-foreground">
-                      {formatUsdCents(p.creditGrantCents)}
-                    </td>
-                  ))}
-                </tr>
-                <tr>
-                  <td className="px-6 py-3 text-muted-foreground">
-                    Flash stretch
-                  </td>
-                  {visiblePlans.map((p) => (
-                    <td key={p.id} className="px-4 py-3 text-foreground">
-                      {getFlashStretchLabel(p)}
-                    </td>
-                  ))}
-                </tr>
-                <tr>
-                  <td className="px-6 py-3 text-muted-foreground">
-                    Background chat run limit
-                  </td>
-                  {visiblePlans.map((p) => (
-                    <td key={p.id} className="px-4 py-3 text-foreground">
-                      {p.backgroundRunLabel}
-                    </td>
-                  ))}
-                </tr>
-                <tr>
-                  <td className="px-6 py-3 text-muted-foreground">
-                    Concurrent active VMs
-                  </td>
-                  {visiblePlans.map((p) => (
-                    <td key={p.id} className="px-4 py-3 text-foreground">
-                      {p.maxConcurrentVms}
-                    </td>
-                  ))}
-                </tr>
-                <tr>
-                  <td className="px-6 py-3 text-muted-foreground">
-                    VM compute spec
-                  </td>
-                  {visiblePlans.map((p) => (
-                    <td key={p.id} className="px-4 py-3 text-foreground">
-                      {p.tier === "scale"
-                        ? "1 vCPU / 2 GiB (opt-in 2 vCPU / 4 GiB)"
-                        : "1 vCPU / 2 GiB"}
-                    </td>
-                  ))}
-                </tr>
-                <tr>
-                  <td className="px-6 py-3 text-muted-foreground">
-                    Included sandbox hours ($0)
-                  </td>
-                  {visiblePlans.map((p) => (
-                    <td key={p.id} className="px-4 py-3 text-foreground">
-                      {p.sandboxHoursCap} hrs
-                    </td>
-                  ))}
-                </tr>
-                <tr>
-                  <td className="px-6 py-3 text-muted-foreground">
-                    Sandbox overflow (no separate bill)
-                  </td>
-                  {visiblePlans.map((p) => (
-                    <td key={p.id} className="px-4 py-3 text-foreground">
-                      {p.tier === "free"
-                        ? "Hard cap (virtual_bash stays free)"
-                        : p.tier === "scale"
-                          ? "$0.12/hr (1 vCPU) · $0.24/hr (2 vCPU) from balance"
-                          : "$0.12/hr from existing balance"}
-                    </td>
-                  ))}
-                </tr>
-                <tr>
-                  <td className="px-6 py-3 text-muted-foreground">
-                    R2 workspace snapshots
-                  </td>
-                  {visiblePlans.map((p) => (
-                    <td key={p.id} className="px-4 py-3 text-foreground">
-                      {p.snapshotRetentionDays} days
-                    </td>
-                  ))}
-                </tr>
-              </tbody>
-            </table>
+        </header>
+
+        {errorMessage ? (
+          <div className="mb-6 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-xs text-destructive">
+            {errorMessage}
+          </div>
+        ) : null}
+
+        {/* Unified Vercel/Cloudflare-style 4-Column Architectural Hairline Grid */}
+        <section
+          aria-label="Plans"
+          className="relative border border-border/80 bg-background"
+        >
+          <GridCrosshair className="-left-[7px] -top-[7px]" />
+          <GridCrosshair className="-right-[7px] -top-[7px]" />
+          <GridCrosshair className="-bottom-[7px] -left-[7px]" />
+          <GridCrosshair className="-bottom-[7px] -right-[7px]" />
+
+          {/* Top Live Deals & Billing Telemetry Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b border-border/80 bg-muted/25 px-4 py-3 text-xs text-muted-foreground sm:px-6 tabular-nums">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
+              <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                <Percent
+                  className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400"
+                  strokeWidth={1.75}
+                />
+                <span>Live model deals</span>
+              </span>
+              {liveDealsSummary.stretchedLabel ? (
+                <span>{liveDealsSummary.stretchedLabel}</span>
+              ) : null}
+              {liveDealsSummary.hasFreeModels ? (
+                <span>:free models at $0.00</span>
+              ) : null}
+            </div>
+            <span className="text-muted-foreground">
+              No separate sandbox bill · $0.12/hr overflow from balance
+            </span>
+          </div>
+
+          {/* 4 Plan Columns */}
+          <div className="grid grid-cols-1 divide-y divide-border/80 md:grid-cols-2 md:divide-y-0 lg:grid-cols-4 lg:divide-x">
+            {visiblePlans.map((plan, index) => {
+              const isBuilder = plan.tier === "builder";
+              const isCurrent = me?.plan === plan.id;
+              const bullets = getPlanBullets(plan);
+              // On 2-column tablet (md), add crisp inner borders cleanly
+              const mdBorderClass =
+                index === 1
+                  ? "md:border-l md:border-border/80 lg:border-l-0"
+                  : index === 2
+                    ? "md:border-t md:border-border/80 lg:border-t-0"
+                    : index === 3
+                      ? "md:border-l md:border-t md:border-border/80 lg:border-l-0 lg:border-t-0"
+                      : "";
+
+              return (
+                <div
+                  key={plan.id}
+                  className={`relative flex flex-col justify-between p-6 ${
+                    isBuilder ? "bg-muted/25" : "bg-background"
+                  } ${mdBorderClass}`}
+                >
+                  {/* Crisp 2px top accent bar only on recommended Builder tier */}
+                  {isBuilder ? (
+                    <div
+                      className="absolute inset-x-0 top-0 h-0.5 bg-emerald-500"
+                      aria-hidden="true"
+                    />
+                  ) : null}
+
+                  <div>
+                    {/* Tier Header */}
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-base font-medium text-foreground">
+                        {plan.name}
+                      </h2>
+                      {isBuilder ? (
+                        <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+                          Recommended
+                        </span>
+                      ) : plan.tier === "scale" ? (
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          2 vCPU opt-in
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <p className="mt-2 min-h-[36px] text-xs leading-relaxed text-muted-foreground">
+                      {TIER_SUBTITLE[plan.tier]}
+                    </p>
+
+                    {/* Price */}
+                    <div className="mt-5 flex items-baseline gap-1.5 tabular-nums">
+                      <span className="text-4xl font-medium tracking-tight text-foreground">
+                        {formatUsdCents(plan.priceUsdCents)}
+                      </span>
+                      <span className="text-xs text-muted-foreground">
+                        {plan.cadence === "free" ? "forever" : cycleSuffix}
+                      </span>
+                    </div>
+
+                    {/* Primary CTA right below price (Vercel / Cloudflare pattern) */}
+                    <div className="mt-5">
+                      {plan.tier === "free" ? (
+                        <Link
+                          href={me ? "/chats" : "/login"}
+                          className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-muted"
+                        >
+                          <span>{me ? "Open workspace" : "Start free"}</span>
+                          <ArrowRight
+                            className="h-3.5 w-3.5"
+                            strokeWidth={1.75}
+                          />
+                        </Link>
+                      ) : isCurrent ? (
+                        <Link
+                          href="/settings/billing"
+                          className="flex h-9 w-full items-center justify-center rounded-lg border border-border bg-muted/50 px-3 text-xs font-medium text-muted-foreground"
+                        >
+                          Current plan
+                        </Link>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={pendingPlan !== null}
+                          onClick={() => void startCheckout(plan.id)}
+                          className={`flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-opacity duration-150 disabled:opacity-50 ${
+                            isBuilder
+                              ? "bg-foreground text-background hover:opacity-90"
+                              : "border border-border bg-background text-foreground hover:bg-muted"
+                          }`}
+                        >
+                          <span>
+                            {pendingPlan === plan.id
+                              ? "Redirecting…"
+                              : `Choose ${plan.name}`}
+                          </span>
+                          <ArrowRight
+                            className="h-3.5 w-3.5"
+                            strokeWidth={1.75}
+                          />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Compact 2x2 Key Specs Readout */}
+                    <div className="mt-6 grid grid-cols-2 gap-px border border-border/70 bg-border/70 text-xs tabular-nums">
+                      <div className="bg-background px-2.5 py-2">
+                        <div className="text-[11px] text-muted-foreground">
+                          Credit
+                        </div>
+                        <div className="mt-0.5 font-medium text-foreground">
+                          {formatUsdCents(plan.creditGrantCents)}
+                        </div>
+                      </div>
+                      <div className="bg-background px-2.5 py-2">
+                        <div className="text-[11px] text-muted-foreground">
+                          Active VMs
+                        </div>
+                        <div className="mt-0.5 font-medium text-foreground">
+                          {plan.maxConcurrentVms}{" "}
+                          {plan.maxConcurrentVms === 1 ? "VM" : "VMs"}
+                        </div>
+                      </div>
+                      <div className="bg-background px-2.5 py-2">
+                        <div className="text-[11px] text-muted-foreground">
+                          Included VM
+                        </div>
+                        <div className="mt-0.5 font-medium text-foreground">
+                          {plan.sandboxHoursCap} hrs
+                        </div>
+                      </div>
+                      <div className="bg-background px-2.5 py-2">
+                        <div className="text-[11px] text-muted-foreground">
+                          Max run
+                        </div>
+                        <div className="mt-0.5 font-medium text-foreground">
+                          {plan.backgroundRunLabel}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Scannable Feature Bullets */}
+                    <ul className="mt-6 space-y-2.5 text-xs text-muted-foreground">
+                      {bullets.map((line) => (
+                        <li key={line} className="flex items-start gap-2">
+                          <Check
+                            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-foreground"
+                            strokeWidth={1.75}
+                          />
+                          <span>{line}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Bottom 3-Column Infrastructure Guarantee Strip */}
+          <div className="grid grid-cols-1 divide-y divide-border/80 border-t border-border/80 md:grid-cols-3 md:divide-x md:divide-y-0">
+            <div className="flex items-start gap-3 p-5">
+              <Wallet
+                className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground"
+                strokeWidth={1.5}
+              />
+              <div className="space-y-1">
+                <div className="text-xs font-medium text-foreground">
+                  No separate sandbox bill
+                </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  Included VM hours drain $0. Past that, overflow draws from
+                  your existing balance at $0.12/hr (1 vCPU) or $0.24/hr (2
+                  vCPU).
+                </p>
+              </div>
+            </div>
+            <div className="flex items-start gap-3 p-5">
+              <Cpu
+                className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground"
+                strokeWidth={1.5}
+              />
+              <div className="space-y-1">
+                <div className="text-xs font-medium text-foreground">
+                  Instant virtual_bash + Linux VMs
+                </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  Lightweight shell steps run in-memory at 0 sandbox seconds.
+                  Full Boxd Linux VMs boot on demand and snapshot to R2.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-start gap-3 p-5">
+              <Clock
+                className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground"
+                strokeWidth={1.5}
+              />
+              <div className="space-y-1">
+                <div className="text-xs font-medium text-foreground">
+                  Extra Credits never expire
+                </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  Top up anytime with $5 or $20 Extra Credits. They carry over
+                  indefinitely and bypass weekly and 5-hour pacing windows.
+                </p>
+              </div>
+            </div>
           </div>
         </section>
 
-        {/* Link to standalone /compare page */}
-        <div className="mt-8 flex flex-col items-start justify-between gap-4 rounded-2xl border border-border/80 bg-muted/20 px-6 py-5 sm:flex-row sm:items-center">
-          <div className="space-y-1">
-            <p className="text-sm font-medium text-foreground">
-              Comparing cloud coding agents
-            </p>
-            <p className="text-xs text-muted-foreground">
-              See how Entry Agents compares against Tembo, RepoBird, Kilo Code,
-              and AWS Kiro on pricing, VM billing, and background run duration.
-            </p>
+        {/* Categorized Full Comparison Matrix */}
+        <PricingMatrix
+          visiblePlans={visiblePlans}
+          cadence={cadence}
+          getFlashStretchLabel={getFlashStretchLabel}
+        />
+
+        {/* Bottom Split Band: Extra Credits + Standalone /compare Link */}
+        <section className="mt-12 grid grid-cols-1 divide-y divide-border/80 border border-border/80 bg-background md:grid-cols-2 md:divide-x md:divide-y-0">
+          <div className="flex flex-col justify-between gap-4 p-6">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2 text-sm font-medium text-foreground">
+                <Layers
+                  className="h-4 w-4 text-muted-foreground"
+                  strokeWidth={1.5}
+                />
+                <span>Need burst capacity without upgrading</span>
+              </div>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                Add $5 Extra Credits from Billing settings anytime. Zero
+                processing fees, never expire, and usable for both frontier
+                models and overflow sandbox compute.
+              </p>
+            </div>
+            <div>
+              <Link
+                href={me ? "/settings/billing" : "/login"}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3.5 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-muted"
+              >
+                <span>{me ? "Manage Extra Credits" : "Sign in to top up"}</span>
+                <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+              </Link>
+            </div>
           </div>
-          <Link
-            href="/compare"
-            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-border bg-background px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
-          >
-            <span>Compare Entry Agents vs. other cloud coding agents</span>
-            <ArrowRight className="h-3.5 w-3.5" />
-          </Link>
-        </div>
+
+          <div className="flex flex-col justify-between gap-4 bg-muted/20 p-6">
+            <div className="space-y-1.5">
+              <div className="text-sm font-medium text-foreground">
+                Comparing cloud coding agents
+              </div>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                See how Entry Agents compares against Tembo, RepoBird, Kilo
+                Code, and AWS Kiro on pricing, VM billing, concurrency, and
+                background runs.
+              </p>
+            </div>
+            <div>
+              <Link
+                href="/compare"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-foreground px-3.5 text-xs font-medium text-background transition-opacity duration-150 hover:opacity-90"
+              >
+                <span>Compare Entry Agents vs. other cloud coding agents</span>
+                <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+              </Link>
+            </div>
+          </div>
+        </section>
       </main>
 
       <LandingFooter />
