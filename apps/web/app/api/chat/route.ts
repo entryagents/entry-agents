@@ -175,15 +175,6 @@ export async function POST(req: Request) {
         })()
       : undefined;
 
-  // Eagerly kick sandbox provisioning at T=0ms in parallel with the chat
-  // workflow so users with quota get a warm Boxd VM linked to the chat with
-  // near-zero delay instead of waiting for the workflow to cold-start first.
-  void import("@/lib/sandbox/provisioning-kick")
-    .then(({ kickSandboxProvisioningIfEligible }) =>
-      kickSandboxProvisioningIfEligible(sessionId, userId),
-    )
-    .catch(() => {});
-
   // Start the durable workflow
   let run: Awaited<ReturnType<typeof start>>;
   try {

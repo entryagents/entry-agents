@@ -33,10 +33,7 @@ import {
   parseGitHubHttpsUrl,
 } from "@/lib/github/urls";
 import { checkRateLimit, rateLimitKey } from "@/lib/rate-limit";
-import {
-  kickSandboxProvisioningIfEligible,
-  kickSandboxProvisioningWorkflow,
-} from "@/lib/sandbox/provisioning-kick";
+import { kickSandboxProvisioningWorkflow } from "@/lib/sandbox/provisioning-kick";
 import { getDefaultSessionTitle } from "@/lib/random-city";
 import { getServerSession } from "@/lib/session/get-server-session";
 import {
@@ -567,20 +564,17 @@ export async function POST(req: Request) {
     };
 
     scheduleBackgroundWork(async () => {
-      const tasks: Array<Promise<unknown>> = [
-        (hasRepo
-          ? kickSandboxProvisioningWorkflow(result.session.id)
-          : kickSandboxProvisioningIfEligible(
-              result.session.id,
-              result.session.userId,
-            )
-        ).catch((error) => {
-          console.error(
-            `Failed to kick sandbox provisioning for session ${result.session.id}:`,
-            error,
-          );
-        }),
-      ];
+      const tasks: Array<Promise<unknown>> = [];
+      if (hasRepo) {
+        tasks.push(
+          kickSandboxProvisioningWorkflow(result.session.id).catch((error) => {
+            console.error(
+              `Failed to kick sandbox provisioning for session ${result.session.id}:`,
+              error,
+            );
+          }),
+        );
+      }
 
       if (initialUserMessage) {
         const messageToRun = initialUserMessage;
