@@ -36,19 +36,83 @@ const FILE_EXT_BADGES: Record<string, { label: string; colorClass: string }> = {
   ts: { label: "TS", colorClass: "text-blue-600 dark:text-blue-400" },
   tsx: { label: "TSX", colorClass: "text-blue-600 dark:text-blue-400" },
   mts: { label: "TS", colorClass: "text-blue-600 dark:text-blue-400" },
+  cts: { label: "TS", colorClass: "text-blue-600 dark:text-blue-400" },
   js: { label: "JS", colorClass: "text-amber-600 dark:text-amber-400" },
   jsx: { label: "JSX", colorClass: "text-amber-600 dark:text-amber-400" },
   mjs: { label: "JS", colorClass: "text-amber-600 dark:text-amber-400" },
+  cjs: { label: "JS", colorClass: "text-amber-600 dark:text-amber-400" },
   py: { label: "PY", colorClass: "text-sky-600 dark:text-sky-400" },
+  pyi: { label: "PY", colorClass: "text-sky-600 dark:text-sky-400" },
   go: { label: "GO", colorClass: "text-cyan-600 dark:text-cyan-400" },
   rs: { label: "RS", colorClass: "text-orange-600 dark:text-orange-400" },
+  java: { label: "JAVA", colorClass: "text-red-600 dark:text-red-400" },
+  kt: { label: "KT", colorClass: "text-violet-600 dark:text-violet-400" },
+  kts: { label: "KT", colorClass: "text-violet-600 dark:text-violet-400" },
+  swift: { label: "SWIFT", colorClass: "text-orange-600 dark:text-orange-400" },
+  dart: { label: "DART", colorClass: "text-sky-600 dark:text-sky-400" },
+  c: { label: "C", colorClass: "text-blue-600 dark:text-blue-400" },
+  h: { label: "H", colorClass: "text-blue-600 dark:text-blue-400" },
+  cpp: { label: "C++", colorClass: "text-blue-600 dark:text-blue-400" },
+  cc: { label: "C++", colorClass: "text-blue-600 dark:text-blue-400" },
+  hpp: { label: "C++", colorClass: "text-blue-600 dark:text-blue-400" },
+  cs: { label: "C#", colorClass: "text-emerald-600 dark:text-emerald-400" },
+  rb: { label: "RB", colorClass: "text-rose-600 dark:text-rose-400" },
+  php: { label: "PHP", colorClass: "text-indigo-600 dark:text-indigo-400" },
+  zig: { label: "ZIG", colorClass: "text-amber-600 dark:text-amber-400" },
+  sol: { label: "SOL", colorClass: "text-indigo-600 dark:text-indigo-400" },
+  cairo: { label: "CAIRO", colorClass: "text-orange-600 dark:text-orange-400" },
+  move: { label: "MOVE", colorClass: "text-cyan-600 dark:text-cyan-400" },
+  ex: { label: "EX", colorClass: "text-purple-600 dark:text-purple-400" },
+  exs: { label: "EXS", colorClass: "text-purple-600 dark:text-purple-400" },
+  lua: { label: "LUA", colorClass: "text-blue-600 dark:text-blue-400" },
+  scala: { label: "SCALA", colorClass: "text-red-600 dark:text-red-400" },
+  r: { label: "R", colorClass: "text-sky-600 dark:text-sky-400" },
+  hs: { label: "HS", colorClass: "text-violet-600 dark:text-violet-400" },
+  clj: { label: "CLJ", colorClass: "text-emerald-600 dark:text-emerald-400" },
+  ml: { label: "ML", colorClass: "text-orange-600 dark:text-orange-400" },
+  jl: { label: "JL", colorClass: "text-purple-600 dark:text-purple-400" },
+  vue: { label: "VUE", colorClass: "text-emerald-600 dark:text-emerald-400" },
+  svelte: {
+    label: "SVELTE",
+    colorClass: "text-orange-600 dark:text-orange-400",
+  },
+  astro: { label: "ASTRO", colorClass: "text-violet-600 dark:text-violet-400" },
+  prisma: { label: "PRISMA", colorClass: "text-teal-600 dark:text-teal-400" },
+  graphql: { label: "GQL", colorClass: "text-pink-600 dark:text-pink-400" },
+  gql: { label: "GQL", colorClass: "text-pink-600 dark:text-pink-400" },
+  proto: { label: "PROTO", colorClass: "text-teal-600 dark:text-teal-400" },
   sql: { label: "SQL", colorClass: "text-violet-600 dark:text-violet-400" },
   css: { label: "CSS", colorClass: "text-indigo-600 dark:text-indigo-400" },
+  scss: { label: "SCSS", colorClass: "text-pink-600 dark:text-pink-400" },
   html: { label: "HTML", colorClass: "text-orange-600 dark:text-orange-400" },
+  xml: { label: "XML", colorClass: "text-orange-600 dark:text-orange-400" },
+  svg: { label: "SVG", colorClass: "text-amber-600 dark:text-amber-400" },
+  json: { label: "JSON", colorClass: "text-amber-600 dark:text-amber-400" },
+  jsonc: { label: "JSON", colorClass: "text-amber-600 dark:text-amber-400" },
+  md: { label: "MD", colorClass: "text-muted-foreground" },
+  mdx: { label: "MDX", colorClass: "text-amber-600 dark:text-amber-400" },
+  sh: { label: "SH", colorClass: "text-emerald-600 dark:text-emerald-400" },
+  bash: { label: "SH", colorClass: "text-emerald-600 dark:text-emerald-400" },
+  zsh: { label: "SH", colorClass: "text-emerald-600 dark:text-emerald-400" },
+  ps1: { label: "PS1", colorClass: "text-blue-600 dark:text-blue-400" },
+  tf: { label: "TF", colorClass: "text-violet-600 dark:text-violet-400" },
+  nix: { label: "NIX", colorClass: "text-sky-600 dark:text-sky-400" },
   yml: { label: "YML", colorClass: "text-emerald-600 dark:text-emerald-400" },
   yaml: { label: "YML", colorClass: "text-emerald-600 dark:text-emerald-400" },
   toml: { label: "TOML", colorClass: "text-muted-foreground" },
   env: { label: "ENV", colorClass: "text-amber-600 dark:text-amber-400" },
+  pdf: { label: "PDF", colorClass: "text-red-600 dark:text-red-400" },
+  csv: { label: "CSV", colorClass: "text-emerald-600 dark:text-emerald-400" },
+};
+
+const FILENAME_BADGES: Record<string, { label: string; colorClass: string }> = {
+  dockerfile: { label: "DOCKER", colorClass: "text-sky-600 dark:text-sky-400" },
+  makefile: { label: "MAKE", colorClass: "text-amber-600 dark:text-amber-400" },
+  "go.mod": { label: "GO", colorClass: "text-cyan-600 dark:text-cyan-400" },
+  "cargo.toml": {
+    label: "RS",
+    colorClass: "text-orange-600 dark:text-orange-400",
+  },
 };
 
 export const SVG_PR_OPEN =
@@ -69,6 +133,10 @@ const SVG_FILE_CODE =
 function renderFileBadgeHtml(filePath: string): string {
   const cleanPath = filePath.split(/[?#]/)[0] ?? filePath;
   const baseName = cleanPath.split("/").pop()?.toLowerCase() ?? "";
+  const byName = FILENAME_BADGES[baseName];
+  if (byName) {
+    return `<span aria-hidden="true" class="shrink-0 font-sans text-[10px] font-semibold leading-none tracking-tight ${byName.colorClass}">${byName.label}</span>`;
+  }
   const ext = baseName.includes(".") ? (baseName.split(".").pop() ?? "") : "";
   const badge = FILE_EXT_BADGES[ext];
   if (badge) {

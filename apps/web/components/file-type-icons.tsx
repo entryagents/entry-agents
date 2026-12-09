@@ -10,7 +10,6 @@
 
 import type { SVGProps } from "react";
 import {
-  Box,
   Code,
   Coffee,
   Database,
@@ -21,14 +20,12 @@ import {
   FileText,
   Folder,
   FolderOpen,
-  Gem,
   Globe,
   Image,
   Lock,
   Settings,
   Shield,
   Terminal,
-  Triangle,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -380,39 +377,489 @@ function TerraformIcon(props: IconProps) {
   );
 }
 
+/** HTML5 — official shield logo */
+function HtmlIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <path d="M3 2l1.6 18L12 22l7.4-2L21 2H3Z" fill="#E44D26" />
+      <path d="M12 3.5v17l5.9-1.6L19.2 3.5H12Z" fill="#F16529" />
+      <path
+        d="M7.2 6.5h9.6l-.3 2.3H9.7l.2 2.2h6.4l-.6 6.2L12 18.2l-3.7-1-.2-2.8h2.2l.1 1.3 1.6.4 1.6-.4.2-2.4H7.8l-.6-6.8Z"
+        fill="#FFF"
+      />
+    </svg>
+  );
+}
+
+/** Go — cyan GO monogram */
+function GoIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <rect x="1.5" y="4.5" width="21" height="15" rx="3.5" fill="#00ADD8" />
+      <path
+        d="M11.1 11.4H8.4v1.7h1.2c-.2.7-.8 1.2-1.7 1.2-1.1 0-1.9-.9-1.9-2.2s.8-2.2 1.9-2.2c.6 0 1.1.3 1.4.7l1.4-1c-.6-.9-1.6-1.5-2.8-1.5-2.2 0-3.8 1.6-3.8 4s1.6 4 3.8 4c2.1 0 3.4-1.4 3.4-3.7 0-.4 0-.7-.2-1Zm4.9-3.2c-2.2 0-3.8 1.6-3.8 4s1.6 4 3.8 4 3.8-1.6 3.8-4-1.6-4-3.8-4Zm0 6.2c-1.1 0-1.9-.9-1.9-2.2s.8-2.2 1.9-2.2 1.9.9 1.9 2.2-.8 2.2-1.9 2.2Z"
+        fill="#FFF"
+      />
+    </svg>
+  );
+}
+
+/** Vue — official double chevron logo */
+function VueIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <path d="M2 4h4l6 10.4L18 4h4L12 21.2 2 4Z" fill="#41B883" />
+      <path d="M6 4h3.6L12 8.2 14.4 4H18l-6 10.4L6 4Z" fill="#35495E" />
+    </svg>
+  );
+}
+
+/** Svelte — official orange S logo */
+function SvelteIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <path
+        d="M19.3 5.2c-1.6-2.3-4.8-3-7.2-1.5L7.6 6.6C5.6 7.8 4.8 10.3 5.7 12.5c.3.7.7 1.3 1.3 1.8-.4.9-.5 1.9-.2 2.9.6 2.5 3.1 4.1 5.7 3.6.7-.1 1.4-.4 2-.8l4.5-2.9c2-1.2 2.8-3.7 1.9-5.9-.3-.7-.7-1.3-1.3-1.8.4-.9.5-1.9.2-2.9-.1-.5-.3-.9-.5-1.3Z"
+        fill="#FF3E00"
+      />
+      <path
+        d="M11.6 18.2c-1.4.3-2.7-.5-3-1.8-.1-.5-.1-1 .1-1.5l.3-.7.6.4c.9.7 2 1.1 3.2 1.2l.3.1-.1.3c-.1.4.1.9.5 1.1.3.2.7.2 1 0l4.5-2.9c.5-.3.7-.9.5-1.5-.1-.4-.4-.7-.8-.8l-1.9-.5c-1.2-.3-2.2-1-2.8-2.1-.9-1.5-.5-3.4.9-4.4l.1-.1 4.5-2.9c.1 0 .2-.1.3-.1l-4.5 2.9c-.5.3-.7.9-.5 1.5.1.4.4.7.8.8l1.9.5c1.2.3 2.2 1 2.8 2.1.9 1.6.4 3.6-1.1 4.6l-4.5 2.9c-.4.2-.8.4-1.2.5Z"
+        fill="#FFF"
+      />
+    </svg>
+  );
+}
+
+/** Astro — official violet/orange A mark */
+function AstroIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <path
+        d="M9.2 3.2h5.6l5.2 14.3h-4.1l-1.2-3.5H9.3l-1.2 3.5H4L9.2 3.2Zm1.1 7.6h3.4L12 5.9l-1.7 4.9Z"
+        fill="#BC52EE"
+      />
+      <path
+        d="M9.6 17.5c.6 1.6 1.7 2.8 2.4 3.5.7-.7 1.8-1.9 2.4-3.5-.8.4-1.6.6-2.4.6s-1.6-.2-2.4-.6Z"
+        fill="#FF5D01"
+      />
+    </svg>
+  );
+}
+
+/** Kotlin — official geometric K logo */
+function KotlinIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <path d="M3 3h18l-9 9 9 9H3V3Z" fill="#7F52FF" />
+      <path d="M3 3h9L3 12V3Z" fill="#C711E1" />
+      <path d="M12 12l9 9H3l9-9Z" fill="#E44857" />
+    </svg>
+  );
+}
+
+/** Swift — orange swift silhouette */
+function SwiftIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <rect x="2" y="2" width="20" height="20" rx="5" fill="#F05138" />
+      <path
+        d="M17.8 16.4c.9-1.7.7-4-.6-6.2-.8-1.4-2-2.5-3.4-3.3 1.4 1.8 1.9 4 1.1 5.9-1.9-1.4-4-3.2-5.6-5.2.9 1.9 2.2 3.8 3.8 5.2-1.8-.8-3.6-2-5.1-3.6 1 2 2.7 3.8 4.8 4.9-1.7.6-3.7.4-5.6-.6 1.5 2 3.8 3.2 6.4 3.2 1.5 0 2.9-.4 4-1.1.7.4 1.2.9 1.6 1.6.1-1-.3-1.8-1.4-.8Z"
+        fill="#FFF"
+      />
+    </svg>
+  );
+}
+
+/** Dart — official geometric prism logo */
+function DartIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <path d="M6.5 6.5L15 3l6 6-3.5 8.5L12 21l-5.5-5.5V6.5Z" fill="#0175C2" />
+      <path d="M6.5 6.5L15 3l3.5 3.5-8.5 8.5-3.5-3.5V6.5Z" fill="#13B9FD" />
+      <path d="M6.5 15.5L12 21h6.5v-3.5l-8.5-2h-3.5Z" fill="#02569B" />
+    </svg>
+  );
+}
+
+/** Zig — official amber Z mark */
+function ZigIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <path
+        d="M3 7h4v3H5.5v4H7v3H3V7Zm14 0h4v10h-4v-3h1.5v-4H17V7ZM8 7h8.5l-5.2 7H16v3H7.5l5.2-7H8V7Z"
+        fill="#F7A41D"
+      />
+    </svg>
+  );
+}
+
+/** Solidity — official diamond prism */
+function SolidityIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <path
+        d="M12 2L6.5 11.2h5.5L17.5 2H12Z"
+        fill="#6366F1"
+        fillOpacity="0.8"
+      />
+      <path d="M12 2l5.5 9.2H12V2Z" fill="#4F46E5" />
+      <path d="M12 22l5.5-9.2H12L6.5 22H12Z" fill="#6366F1" fillOpacity="0.8" />
+      <path d="M12 22l-5.5-9.2H12V22Z" fill="#4338CA" />
+    </svg>
+  );
+}
+
+/** Elixir — official faceted purple droplet */
+function ElixirIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <path
+        d="M12.3 2.5C9 6.6 6 10.6 6 14.7 6 18.4 8.7 21.5 12 21.5s6-3.1 6-6.8c0-4.1-2.5-8.1-5.7-12.2Z"
+        fill="#7C3AED"
+      />
+      <path
+        d="M12.3 2.5C10.8 7.5 10.4 12.2 12 21.5c3.3 0 6-3.1 6-6.8 0-4.1-2.5-8.1-5.7-12.2Z"
+        fill="#5B21B6"
+        fillOpacity="0.55"
+      />
+    </svg>
+  );
+}
+
+/** Lua — official moon & planet logo */
+function LuaIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <circle cx="11.5" cy="12.5" r="7.5" fill="#2563EB" />
+      <circle cx="14.2" cy="9.8" r="2.1" fill="#FFF" />
+      <circle cx="18.5" cy="5.5" r="2.2" fill="#2563EB" />
+    </svg>
+  );
+}
+
+/** Scala — official triple stacked red bars */
+function ScalaIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <path d="M5 6.8L19 4v3.4L5 10.2V6.8Z" fill="#DC322F" />
+      <path d="M5 11.8L19 9v3.4L5 15.2v-3.4Z" fill="#DC322F" />
+      <path d="M5 16.8L19 14v3.4L5 20.2v-3.4Z" fill="#DC322F" />
+    </svg>
+  );
+}
+
+/** GraphQL — official pink hexagon & triangle */
+function GraphqlIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <path
+        d="M12 3.2L19.6 7.6v8.8L12 20.8 4.4 16.4V7.6L12 3.2Z"
+        stroke="#E535AB"
+        strokeWidth="1.5"
+      />
+      <path
+        d="M12 3.2l7.6 13.2H4.4L12 3.2Z"
+        stroke="#E535AB"
+        strokeWidth="1.4"
+      />
+      <circle cx="12" cy="3.2" r="1.7" fill="#E535AB" />
+      <circle cx="19.6" cy="7.6" r="1.7" fill="#E535AB" />
+      <circle cx="19.6" cy="16.4" r="1.7" fill="#E535AB" />
+      <circle cx="12" cy="20.8" r="1.7" fill="#E535AB" />
+      <circle cx="4.4" cy="16.4" r="1.7" fill="#E535AB" />
+      <circle cx="4.4" cy="7.6" r="1.7" fill="#E535AB" />
+    </svg>
+  );
+}
+
+/** Docker — blue container ship mark */
+function DockerIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <path
+        d="M5 9.5h2.4v2.2H5V9.5Zm3.1 0h2.4v2.2H8.1V9.5Zm3.1 0h2.4v2.2h-2.4V9.5Zm3.1 0h2.4v2.2h-2.4V9.5Zm-6.2-2.9h2.4v2.2H8.1V6.6Zm3.1 0h2.4v2.2h-2.4V6.6Zm0-2.9h2.4v2.2h-2.4V3.7Zm8.9 7.8c-.6-.4-1.5-.6-2.3-.4-.1-.9-.7-1.6-1.4-2.1l-.5-.3-.3.5c-.4.7-.5 1.8-.1 2.7-.5.3-1.3.5-2.1.5H3c-.2 2 .3 4.3 1.7 5.7 1.3 1.3 3.2 1.9 5.6 1.9 4.7 0 8.2-2.2 9.8-6.3.7 0 2.1 0 2.8-1.4l.2-.4-.5-.4h-2.5Z"
+        fill="#2496ED"
+      />
+    </svg>
+  );
+}
+
+/** C# — purple hexagon badge */
+function CSharpIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <path d="M12 2L20.7 7v10L12 22 3.3 17V7L12 2Z" fill="#68217A" />
+      <path
+        d="M11.6 15.6c-2.2 0-3.8-1.5-3.8-3.6s1.6-3.6 3.8-3.6c1.3 0 2.4.6 3 1.6l-1.5.9c-.3-.5-.9-.9-1.5-.9-1.2 0-2 .8-2 2s.8 2 2 2c.7 0 1.3-.4 1.6-.9l1.5.9c-.7 1-1.8 1.6-3.1 1.6Zm4.1-4.8h.8v-.9h.7v.9h.8v-.9h.7v.9h.6v.6h-.6v1h.6v.6h-.6v.9h-.7V13h-.8v.9h-.7V13h-.8v-.6h.8v-1h-.8v-.6Zm1.5 1.6h.8v-1h-.8v1Z"
+        fill="#FFF"
+      />
+    </svg>
+  );
+}
+
+/** PHP — indigo oval logo */
+function PhpIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <ellipse cx="12" cy="12" rx="10.5" ry="6.5" fill="#777BB4" />
+      <path
+        d="M5.4 14.5l1-5h2.2c1.1 0 1.7.6 1.5 1.7-.2 1.2-1 1.8-2.2 1.8h-.9l-.3 1.5H5.4Zm1.8-2.5h.6c.5 0 .9-.2 1-.7.1-.4-.1-.7-.6-.7h-.7l-.3 1.4Zm3.2 2.5l1-5h1.2l-.3 1.4h.9c.9 0 1.4.4 1.2 1.4l-.4 2.2h-1.2l.4-2c.1-.4-.1-.6-.5-.6h-.7l-.4 2.6h-1.2Zm4.6 0l1-5h2.2c1.1 0 1.7.6 1.5 1.7-.2 1.2-1 1.8-2.2 1.8h-.9l-.3 1.5H15Zm1.8-2.5h.6c.5 0 .9-.2 1-.7.1-.4-.1-.7-.6-.7h-.7l-.3 1.4Z"
+        fill="#FFF"
+      />
+    </svg>
+  );
+}
+
+/** Ruby — faceted crimson gem */
+function RubyIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <path d="M6.5 4h11L21 9.5 12 20.5 3 9.5 6.5 4Z" fill="#CC342D" />
+      <path d="M6.5 4h11L15 9.5H9L6.5 4Z" fill="#EF4444" />
+      <path d="M9 9.5h6L12 20.5 9 9.5Z" fill="#991B1B" fillOpacity="0.55" />
+    </svg>
+  );
+}
+
+/** Prisma — geometric 3D prism */
+function PrismaIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <path
+        d="M11.6 2.7L4.4 16.9c-.3.6 0 1.3.6 1.6l5.4 2.6c.4.2.9.2 1.3.1l7.1-2.2c.7-.2 1.1-1 .8-1.7L13.1 2.7c-.3-.7-1.2-.7-1.5 0Z"
+        fill="#0D9488"
+      />
+      <path
+        d="M12.3 5.3l4.9 11.7-5.6 1.7V5.3h.7Z"
+        fill="#FFF"
+        fillOpacity="0.85"
+      />
+    </svg>
+  );
+}
+
+/** Haskell — official chevron >>= logo */
+function HaskellIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <path
+        d="M2.5 18.5L7.3 12 2.5 5.5h3.2L10.5 12l-4.8 6.5H2.5Z"
+        fill="#5E5086"
+      />
+      <path
+        d="M7.3 18.5L12.1 12 7.3 5.5h3.2l8.5 13h-3.2l-2.6-4-2.7 4H7.3Z"
+        fill="#8F4E8B"
+      />
+      <path
+        d="M16.5 11.2h5v-2h-6.4l1.4 2Zm2 3h3v-2h-4.4l1.4 2Z"
+        fill="#5E5086"
+      />
+    </svg>
+  );
+}
+
+/** Nix — snowflake hex mark */
+function NixIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <path
+        d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9"
+        stroke="#5277C3"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+      />
+      <circle cx="12" cy="12" r="2.3" fill="#7EBAE4" />
+    </svg>
+  );
+}
+
+/** WebAssembly — notched violet WA square */
+function WasmIcon(props: IconProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox="0 0 24 24"
+      width={16}
+      height={16}
+      fill="none"
+      {...props}
+    >
+      <path d="M3 3h6.3a2.7 2.7 0 0 0 5.4 0H21v18H3V3Z" fill="#654FF0" />
+      <path
+        d="M6 12.2h1.4l.7 3.7.9-3.7h1.2l.9 3.7.7-3.7h1.3L12 18h-1.3l-.9-3.5L8.9 18H7.6L6 12.2Zm9.7 0h1.6L19.1 18h-1.4l-.3-1.1h-1.8l-.3 1.1H14l1.7-5.8Zm.2 3.5h1.2l-.6-2.1-.6 2.1Z"
+        fill="#FFF"
+      />
+    </svg>
+  );
+}
+
 /* ------------------------------------------------------------------ */
-/* Lucide-based icons for everything else                              */
+/* Lucide-based icons for supporting formats                           */
 /* ------------------------------------------------------------------ */
 
-const HtmlIcon = lucide(Code, "text-[#E44D26]");
 const YamlIcon = lucide(FileText, "text-[#CB171E]");
-const GoIcon = lucide(FileCode, "text-[#00ADD8]");
 const ShellIcon = lucide(Terminal, "text-[#4EC9B0]");
 const SqlIcon = lucide(Database, "text-[#336791]");
 const SvgFileIcon = lucide(Image, "text-[#E88024]");
 const ImageFileIcon = lucide(Image, "text-[#16a34a]");
 const EnvIcon = lucide(Shield, "text-[#4B6C2F]");
-const DockerIcon = lucide(Box, "text-[#2496ED]");
 const LockIcon = lucide(Lock, "text-muted-foreground");
 const TomlIcon = lucide(Settings, "text-[#607D8B]");
-const GraphqlIcon = lucide(FileCode, "text-[#E535AB]");
-const PrismaIcon = lucide(Triangle, "text-[#0C344B]");
 const ScssIcon = lucide(FileCode, "text-[#CD6799]");
-const CSharpIcon = lucide(FileCode, "text-[#68217A]");
 const JavaIcon = lucide(Coffee, "text-[#B07219]");
-const RubyIcon = lucide(Gem, "text-[#CC342D]");
-const PhpIcon = lucide(FileCode, "text-[#777BB4]");
-const SwiftIcon = lucide(FileCode, "text-[#F05138]");
-const KotlinIcon = lucide(FileCode, "text-[#7F52FF]");
 const CsvIcon = lucide(FileSpreadsheet, "text-emerald-500");
 const PdfIcon = lucide(FileText, "text-rose-500");
 const LogIcon = lucide(FileText, "text-muted-foreground");
 const TxtIcon = lucide(FileText, "text-muted-foreground");
 const ArchiveIcon = lucide(FileArchive, "text-amber-500");
 const UrlIcon = lucide(Globe, "text-blue-500");
-const VueIcon = lucide(FileCode, "text-[#42B883]");
-const SvelteIcon = lucide(FileCode, "text-[#FF3E00]");
-const AstroIcon = lucide(FileCode, "text-[#BC52EE]");
 const GenericFileIcon = lucide(File, "text-muted-foreground");
 
 /* ------------------------------------------------------------------ */
@@ -550,6 +997,46 @@ const extensionMap: Record<string, (props: IconProps) => React.JSX.Element> = {
   tf: TerraformIcon,
   tfvars: TerraformIcon,
   hcl: TerraformIcon,
+
+  // Mobile, Systems, Web3, Functional & Scripting
+  dart: DartIcon,
+  zig: ZigIcon,
+  sol: SolidityIcon,
+  cairo: lucide(Code, "text-orange-500"),
+  move: lucide(Code, "text-cyan-500"),
+  ex: ElixirIcon,
+  exs: ElixirIcon,
+  erl: lucide(Code, "text-rose-500"),
+  lua: LuaIcon,
+  scala: ScalaIcon,
+  sc: ScalaIcon,
+  r: lucide(Code, "text-sky-600"),
+  pl: lucide(Code, "text-indigo-400"),
+  pm: lucide(Code, "text-indigo-400"),
+  proto: lucide(FileCode, "text-teal-500"),
+  nix: NixIcon,
+  hs: HaskellIcon,
+  clj: lucide(Code, "text-emerald-500"),
+  cljs: lucide(Code, "text-emerald-500"),
+  ml: lucide(Code, "text-orange-500"),
+  mli: lucide(Code, "text-orange-500"),
+  jl: lucide(Code, "text-purple-500"),
+  groovy: lucide(Coffee, "text-cyan-500"),
+  gradle: lucide(Settings, "text-emerald-600"),
+  ps1: lucide(Terminal, "text-blue-500"),
+  bat: lucide(Terminal, "text-muted-foreground"),
+  cmd: lucide(Terminal, "text-muted-foreground"),
+  xml: lucide(FileCode, "text-orange-500"),
+  ini: lucide(Settings, "text-muted-foreground"),
+  conf: lucide(Settings, "text-muted-foreground"),
+  cfg: lucide(Settings, "text-muted-foreground"),
+  wasm: WasmIcon,
+  cmake: lucide(Settings, "text-sky-500"),
+  mk: lucide(Terminal, "text-amber-500"),
+  docx: lucide(FileText, "text-blue-600"),
+  doc: lucide(FileText, "text-blue-600"),
+  xlsx: lucide(FileSpreadsheet, "text-emerald-600"),
+  xls: lucide(FileSpreadsheet, "text-emerald-600"),
 };
 
 /** Well-known filenames that get a specific icon regardless of extension. */
@@ -557,6 +1044,13 @@ const filenameMap: Record<string, (props: IconProps) => React.JSX.Element> = {
   dockerfile: DockerIcon,
   "docker-compose.yml": DockerIcon,
   "docker-compose.yaml": DockerIcon,
+  makefile: lucide(Terminal, "text-amber-500"),
+  "cmakelists.txt": lucide(Settings, "text-sky-500"),
+  "go.mod": GoIcon,
+  "go.sum": LockIcon,
+  "flake.nix": NixIcon,
+  "flake.lock": LockIcon,
+  gemfile: RubyIcon,
   ".gitignore": GitIcon,
   ".gitattributes": GitIcon,
   ".gitmodules": GitIcon,

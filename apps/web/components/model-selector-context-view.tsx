@@ -233,20 +233,6 @@ export function ModelSelectorContextView({
             </div>
           </div>
           <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
-            <div className="text-muted-foreground">New input</div>
-            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
-              {formatTokens(info.sessionTotals.inputTokens)}
-            </div>
-          </div>
-          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
-            <div className="text-muted-foreground">Cache hit</div>
-            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
-              {info.sessionTotals.cacheHitRate !== null
-                ? `${info.sessionTotals.cacheHitRate}%`
-                : "—"}
-            </div>
-          </div>
-          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
             <div className="text-muted-foreground">Output</div>
             <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
               {formatTokens(info.sessionTotals.outputTokens)}
@@ -259,16 +245,24 @@ export function ModelSelectorContextView({
             </div>
           </div>
           <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+            <div className="text-muted-foreground">Cache hit</div>
+            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
+              {info.sessionTotals.cacheHitRate !== null
+                ? `${info.sessionTotals.cacheHitRate}%`
+                : "—"}
+            </div>
+          </div>
+          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
             <div className="text-muted-foreground">Compactions</div>
             <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
               {info.compactionCount}
             </div>
           </div>
-          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
-            <div className="text-muted-foreground">Cost</div>
-            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
+          <div className="col-span-2 flex items-center justify-between rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+            <span className="text-muted-foreground">Cost</span>
+            <span className="font-mono font-medium text-foreground tabular-nums">
               {formatCostUsd(info.sessionTotals.costUsd)}
-            </div>
+            </span>
           </div>
         </div>
 
