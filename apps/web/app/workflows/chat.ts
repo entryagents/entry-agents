@@ -25,6 +25,10 @@ import type {
   VercelCliToolResult,
 } from "@entry-agents/agent";
 import {
+  aggregateTurnSpeedFromSteps,
+  TurnSpeedTracker,
+} from "@entry-agents/agent/telemetry/speed-tracker";
+import {
   generateWorkflowMessageId,
   isApiCallErrorLike,
   isToolUIPart,
@@ -4845,7 +4849,9 @@ const runAgentStep = async (
     stepFinishReasons = existingStepFinishReasons;
     totalMessageUsage = existingTotalMessageUsage;
     totalMessageCost = existingTotalMessageCost;
-    let liveTps: number | undefined;
+    let liveTurnSpeed = aggregateTurnSpeedFromSteps(existingStepBreakdown);
+    let liveTps: number | null | undefined =
+      liveTurnSpeed.decodeTokPerSec ?? undefined;
     let liveStepBreakdown: WebAgentStepCostBreakdown[] = [
       ...existingStepBreakdown,
     ];
@@ -5823,13 +5829,9 @@ const runAgentStep = async (
             ) ?? 0)
           : 0;
         let liveStreamedChars = 0;
-        let liveDecodeChars = 0;
         let midStreamDebited = false;
         let midStreamDebitedUsd = 0;
-        let stepFirstTokenMs: number | null = null;
-        let stepLastTokenMs: number | null = null;
-        let totalDecodeMs = 0;
-        let totalDecodeOutputTokens = 0;
+        const speedTracker = new TurnSpeedTracker();
         let lastTpsEmitAt = 0;
         const liveStepToolCalls: string[] = [];
 
@@ -5850,6 +5852,7 @@ const runAgentStep = async (
 
         while (true) {
           try {
+            speedTracker.markModelCallStart();
             stream = await webAgent.stream({
               messages: currentMessages,
               options: currentStreamOptions,
@@ -6139,6 +6142,8 @@ const runAgentStep = async (
               : friendly;
           },
           messageMetadata: ({ part: streamPart }) => {
+            speedTracker.onStreamChunk(streamPart);
+
             if (
               streamPart.type === "text-delta" ||
               streamPart.type === "reasoning-delta" ||
@@ -6146,10 +6151,6 @@ const runAgentStep = async (
               streamPart.type === "tool-call"
             ) {
               const nowMs = Date.now();
-              if (stepFirstTokenMs === null) {
-                stepFirstTokenMs = nowMs;
-              }
-              stepLastTokenMs = nowMs;
               const partRecord = streamPart as Record<string, unknown>;
               if (
                 streamPart.type === "tool-call" &&
@@ -6170,34 +6171,12 @@ const runAgentStep = async (
                           )
                         : "";
               liveStreamedChars += chunkText.length;
-              // TPS counts only what the model DECODED as language — text and
-              // reasoning deltas. Tool-call argument JSON is real billable
-              // output (it stays in liveStreamedChars for the cost estimate),
-              // but counting serialized JSON chars in the speed display made
-              // tok/s spike and dive with argument size, which is why it felt
-              // wrong.
-              if (
-                streamPart.type === "text-delta" ||
-                streamPart.type === "reasoning-delta"
-              ) {
-                liveDecodeChars += chunkText.length;
-              }
               const liveOutputTokens = Math.ceil(liveStreamedChars / 3.8);
-              const liveDecodeTokens = Math.ceil(liveDecodeChars / 3.8);
 
-              const currentStepDecodeMs = Math.max(
-                0,
-                stepLastTokenMs - stepFirstTokenMs,
-              );
-              const activeDecodeMs = totalDecodeMs + currentStepDecodeMs;
-              if (activeDecodeMs >= 300 && liveDecodeTokens >= 4) {
-                liveTps = Number(
-                  (
-                    (totalDecodeOutputTokens +
-                      Math.max(0, liveDecodeTokens - 1)) /
-                    (activeDecodeMs / 1000)
-                  ).toFixed(1),
-                );
+              const stepLiveTps =
+                speedTracker.getLiveDecodeTokPerSec(liveOutputTokens);
+              if (stepLiveTps !== null) {
+                liveTps = stepLiveTps;
               }
 
               if (!midStreamDebited && stepModelCost) {
@@ -6258,7 +6237,19 @@ const runAgentStep = async (
                     modelId,
                     lastStepCost,
                     totalMessageCost,
-                    ...(liveTps !== undefined ? { liveTps } : {}),
+                    ...(liveTps !== undefined ? { tps: liveTps } : {}),
+                    ...(liveTurnSpeed.firstStepTtftMs !== null
+                      ? { ttftMs: liveTurnSpeed.firstStepTtftMs }
+                      : {}),
+                    ...(liveTurnSpeed.avgTtftMs !== null
+                      ? { avgTtftMs: liveTurnSpeed.avgTtftMs }
+                      : {}),
+                    ...(liveTurnSpeed.totalTtftMs !== null
+                      ? { totalTtftMs: liveTurnSpeed.totalTtftMs }
+                      : {}),
+                    ...(liveTurnSpeed.totalDecodeMs !== null
+                      ? { totalDecodeMs: liveTurnSpeed.totalDecodeMs }
+                      : {}),
                     ...(liveStepBreakdown.length > 0
                       ? { stepBreakdown: liveStepBreakdown }
                       : {}),
@@ -6269,12 +6260,27 @@ const runAgentStep = async (
                 }
               }
 
-              if (liveTps !== undefined && nowMs - lastTpsEmitAt >= 2500) {
+              if (
+                typeof liveTps === "number" &&
+                nowMs - lastTpsEmitAt >= 2500
+              ) {
                 lastTpsEmitAt = nowMs;
                 return {
                   selectedModelId,
                   modelId,
                   tps: liveTps,
+                  ...(liveTurnSpeed.firstStepTtftMs !== null
+                    ? { ttftMs: liveTurnSpeed.firstStepTtftMs }
+                    : {}),
+                  ...(liveTurnSpeed.avgTtftMs !== null
+                    ? { avgTtftMs: liveTurnSpeed.avgTtftMs }
+                    : {}),
+                  ...(liveTurnSpeed.totalTtftMs !== null
+                    ? { totalTtftMs: liveTurnSpeed.totalTtftMs }
+                    : {}),
+                  ...(liveTurnSpeed.totalDecodeMs !== null
+                    ? { totalDecodeMs: liveTurnSpeed.totalDecodeMs }
+                    : {}),
                   ...(totalMessageUsage ? { totalMessageUsage } : {}),
                   ...(lastStepUsage ? { lastStepUsage } : {}),
                   ...(totalMessageCost !== undefined
@@ -6289,19 +6295,6 @@ const runAgentStep = async (
 
             if (streamPart.type === "finish-step") {
               stepFinishedThisInvocation = true;
-              const stepFinishNowMs = Date.now();
-              const stepDecodeMs =
-                stepFirstTokenMs !== null
-                  ? Math.max(
-                      0,
-                      Math.max(
-                        stepLastTokenMs ?? stepFinishNowMs,
-                        stepFinishNowMs,
-                      ) - stepFirstTokenMs,
-                    )
-                  : 0;
-              stepFirstTokenMs = null;
-              stepLastTokenMs = null;
 
               const enrichedStepUsage = enrichUsageWithProviderCache(
                 streamPart.usage,
@@ -6313,28 +6306,22 @@ const runAgentStep = async (
                   ? addLanguageModelUsage(totalMessageUsage, enrichedStepUsage)
                   : enrichedStepUsage;
               }
+              // AI SDK v6 `outputTokens` already includes reasoning & tool-call tokens;
+              // do not double-count `reasoningTokens`.
               const stepOutputTokens =
                 enrichedStepUsage?.outputTokens ??
                 Math.ceil(liveStreamedChars / 3.8);
               liveStreamedChars = 0;
 
-              const stepTps =
-                stepDecodeMs >= 500 && stepOutputTokens >= 10
-                  ? Number(
-                      ((stepOutputTokens - 1) / (stepDecodeMs / 1000)).toFixed(
-                        1,
-                      ),
-                    )
-                  : undefined;
-              if (stepDecodeMs >= 500 && stepOutputTokens >= 10) {
-                totalDecodeMs += stepDecodeMs;
-                totalDecodeOutputTokens += stepOutputTokens - 1;
-              }
-              if (totalDecodeMs >= 500 && totalDecodeOutputTokens >= 10) {
-                liveTps = Number(
-                  (totalDecodeOutputTokens / (totalDecodeMs / 1000)).toFixed(1),
-                );
-              }
+              const sdkTtftMs = (
+                streamPart as {
+                  performance?: { timeToFirstOutputMs?: number };
+                }
+              ).performance?.timeToFirstOutputMs;
+              const stepTiming = speedTracker.finalizeStep({
+                outputTokens: stepOutputTokens,
+                sdkTtftMs,
+              });
 
               const stepCost = estimateStepCost(
                 streamPart.providerMetadata,
@@ -6411,10 +6398,22 @@ const runAgentStep = async (
                     liveStepToolCalls.length > 0
                       ? [...liveStepToolCalls]
                       : undefined,
-                  ...(stepTps !== undefined ? { tps: stepTps } : {}),
+                  tps: stepTiming.decodeTokPerSec,
+                  ...(stepTiming.ttftMs !== null
+                    ? { ttftMs: stepTiming.ttftMs }
+                    : {}),
+                  ...(stepTiming.decodeMs !== null
+                    ? { decodeMs: stepTiming.decodeMs }
+                    : {}),
+                  ...(stepTiming.decodeTokens > 0
+                    ? { decodeTokens: stepTiming.decodeTokens }
+                    : {}),
                 },
               ];
               liveStepToolCalls.length = 0;
+
+              liveTurnSpeed = aggregateTurnSpeedFromSteps(liveStepBreakdown);
+              liveTps = liveTurnSpeed.decodeTokPerSec;
 
               stepFinishReasons = [
                 ...stepFinishReasons,
@@ -6431,7 +6430,19 @@ const runAgentStep = async (
                 lastStepCost,
                 totalMessageCost,
                 stepBreakdown: liveStepBreakdown,
-                ...(liveTps !== undefined ? { tps: liveTps } : {}),
+                tps: liveTurnSpeed.decodeTokPerSec,
+                ...(liveTurnSpeed.firstStepTtftMs !== null
+                  ? { ttftMs: liveTurnSpeed.firstStepTtftMs }
+                  : {}),
+                ...(liveTurnSpeed.avgTtftMs !== null
+                  ? { avgTtftMs: liveTurnSpeed.avgTtftMs }
+                  : {}),
+                ...(liveTurnSpeed.totalTtftMs !== null
+                  ? { totalTtftMs: liveTurnSpeed.totalTtftMs }
+                  : {}),
+                ...(liveTurnSpeed.totalDecodeMs !== null
+                  ? { totalDecodeMs: liveTurnSpeed.totalDecodeMs }
+                  : {}),
                 lastStepFinishReason: streamPart.finishReason,
                 lastStepRawFinishReason: streamPart.rawFinishReason,
                 stepFinishReasons,
@@ -6885,15 +6896,41 @@ const runAgentStep = async (
         ),
         toolCallNames: step.toolCalls.map((toolCall) => toolCall.toolName),
         ...(liveStep?.tps !== undefined ? { tps: liveStep.tps } : {}),
+        ...(liveStep?.ttftMs !== undefined ? { ttftMs: liveStep.ttftMs } : {}),
+        ...(liveStep?.decodeMs !== undefined
+          ? { decodeMs: liveStep.decodeMs }
+          : {}),
+        ...(liveStep?.decodeTokens !== undefined
+          ? { decodeTokens: liveStep.decodeTokens }
+          : {}),
       };
     });
     const stepBreakdown = [...existingStepBreakdown, ...newStepBreakdown];
+    const finalTurnSpeed = aggregateTurnSpeedFromSteps(stepBreakdown);
     responseMessage = {
       ...responseMessage,
       metadata: {
         ...responseMessage.metadata,
         stepBreakdown,
-        ...(liveTps !== undefined ? { tps: liveTps } : {}),
+        ...(finalTurnSpeed.decodeTokPerSec !== null
+          ? { tps: finalTurnSpeed.decodeTokPerSec }
+          : finalTurnSpeed.firstStepTtftMs !== null
+            ? { tps: null }
+            : liveTps !== undefined
+              ? { tps: liveTps }
+              : {}),
+        ...(finalTurnSpeed.firstStepTtftMs !== null
+          ? { ttftMs: finalTurnSpeed.firstStepTtftMs }
+          : {}),
+        ...(finalTurnSpeed.avgTtftMs !== null
+          ? { avgTtftMs: finalTurnSpeed.avgTtftMs }
+          : {}),
+        ...(finalTurnSpeed.totalTtftMs !== null
+          ? { totalTtftMs: finalTurnSpeed.totalTtftMs }
+          : {}),
+        ...(finalTurnSpeed.totalDecodeMs !== null
+          ? { totalDecodeMs: finalTurnSpeed.totalDecodeMs }
+          : {}),
       },
     };
 

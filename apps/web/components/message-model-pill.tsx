@@ -1,6 +1,10 @@
 "use client";
 
 import { useState } from "react";
+import {
+  aggregateTurnSpeedFromSteps,
+  formatTtft,
+} from "@entry-agents/agent/telemetry/speed-tracker";
 import type {
   WebAgentMessageMetadata,
   WebAgentStepCostBreakdown,
@@ -17,6 +21,11 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 
 interface MessageModelPillProps {
   metadata?: WebAgentMessageMetadata;
@@ -59,9 +68,16 @@ function formatTokenCount(n: number | undefined): string {
   return n.toLocaleString("en-US");
 }
 
+function formatDecodeSpeed(tps: number | null | undefined): string | null {
+  if (typeof tps !== "number" || !Number.isFinite(tps) || tps <= 0) {
+    return null;
+  }
+  return tps >= 10 ? `${Math.round(tps)} tok/s` : `${tps.toFixed(1)} tok/s`;
+}
+
 /**
  * One row in the usage breakdown dropdown: a single model step, its tokens,
- * which tools it called, and its estimated cost.
+ * TTFT, pure decode speed, which tools it called, and its estimated cost.
  */
 function StepBreakdownRow({
   step,
@@ -81,6 +97,11 @@ function StepBreakdownRow({
 
   const cachedTokens = step.usage?.inputTokenDetails?.cacheReadTokens;
   const reasoningTokens = step.usage?.outputTokenDetails?.reasoningTokens;
+  const hasTtft =
+    typeof step.ttftMs === "number" &&
+    Number.isFinite(step.ttftMs) &&
+    step.ttftMs >= 0;
+  const stepSpeedLabel = formatDecodeSpeed(step.tps);
 
   return (
     <div className="flex flex-col gap-1 border-b border-border/50 py-2 last:border-b-0 last:pb-0">
@@ -97,7 +118,7 @@ function StepBreakdownRow({
           </span>
         )}
       </div>
-      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
         <span>in {formatTokenCount(step.usage?.inputTokens)}</span>
         <span>out {formatTokenCount(step.usage?.outputTokens)}</span>
         {Boolean(reasoningTokens) && (
@@ -106,15 +127,15 @@ function StepBreakdownRow({
         {Boolean(cachedTokens) && (
           <span>cached {formatTokenCount(cachedTokens)}</span>
         )}
-        {typeof step.tps === "number" &&
-          Number.isFinite(step.tps) &&
-          step.tps > 0 && (
-            <span className="tabular-nums">
-              {step.tps >= 10
-                ? `${Math.round(step.tps)} tok/s`
-                : `${step.tps.toFixed(1)} tok/s`}
-            </span>
-          )}
+        {hasTtft && stepSpeedLabel ? (
+          <span>
+            ttft {formatTtft(step.ttftMs)} · {stepSpeedLabel}
+          </span>
+        ) : hasTtft ? (
+          <span>ttft {formatTtft(step.ttftMs)}</span>
+        ) : stepSpeedLabel ? (
+          <span>{stepSpeedLabel}</span>
+        ) : null}
       </div>
       {step.toolCallNames && step.toolCallNames.length > 0 && (
         <div className="text-[11px] text-muted-foreground/80">
@@ -143,14 +164,41 @@ export function MessageModelPill({
     lastStepUsage,
     stepBreakdown,
     tps,
+    ttftMs,
+    avgTtftMs,
+    totalTtftMs,
   } = metadata ?? {};
 
-  const formattedTps =
-    typeof tps === "number" && Number.isFinite(tps) && tps > 0
-      ? tps >= 10
-        ? `${Math.round(tps)} tok/s`
-        : `${tps.toFixed(1)} tok/s`
+  const stepSpeedSummary =
+    stepBreakdown && stepBreakdown.length > 0
+      ? aggregateTurnSpeedFromSteps(stepBreakdown)
       : null;
+
+  const turnTtftMs =
+    typeof ttftMs === "number" && Number.isFinite(ttftMs) && ttftMs >= 0
+      ? ttftMs
+      : (stepSpeedSummary?.firstStepTtftMs ?? null);
+  const turnAvgTtftMs =
+    typeof avgTtftMs === "number" &&
+    Number.isFinite(avgTtftMs) &&
+    avgTtftMs >= 0
+      ? avgTtftMs
+      : (stepSpeedSummary?.avgTtftMs ?? null);
+  const turnTotalTtftMs =
+    typeof totalTtftMs === "number" &&
+    Number.isFinite(totalTtftMs) &&
+    totalTtftMs >= 0
+      ? totalTtftMs
+      : (stepSpeedSummary?.totalTtftMs ?? null);
+
+  const effectiveTps =
+    stepSpeedSummary?.decodeTokPerSec ??
+    (typeof tps === "number" && Number.isFinite(tps) && tps > 0 ? tps : null);
+  const formattedTps = formatDecodeSpeed(effectiveTps);
+  const showSpeedRow = Boolean(formattedTps) || turnTtftMs !== null;
+  const hasMultiStepTtft =
+    Boolean(stepBreakdown && stepBreakdown.length > 1) &&
+    turnAvgTtftMs !== null;
 
   const stepAggregatedUsage =
     stepBreakdown && stepBreakdown.length > 0
@@ -382,7 +430,7 @@ export function MessageModelPill({
             </span>
           )}
         </div>
-        <div className="mb-2 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+        <div className="mb-2 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
           <span>in {formatTokenCount(effectiveInputTokens)}</span>
           <span>uncached {formatTokenCount(effectiveUncachedInputTokens)}</span>
           <span>out {formatTokenCount(effectiveOutputTokens)}</span>
@@ -397,7 +445,37 @@ export function MessageModelPill({
               cache write {formatTokenCount(effectiveCacheWriteTokens)}
             </span>
           )}
-          {formattedTps && <span>speed {formattedTps}</span>}
+          {turnTtftMs !== null &&
+            (hasMultiStepTtft ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="cursor-help underline decoration-dotted decoration-muted-foreground/50 underline-offset-2">
+                    ttft {formatTtft(turnTtftMs)}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="top" className="text-[11px] tabular-nums">
+                  First token: {formatTtft(turnTtftMs)} · Avg per step:{" "}
+                  {formatTtft(turnAvgTtftMs)}
+                  {turnTotalTtftMs !== null
+                    ? ` · Total prefill wait: ${formatTtft(turnTotalTtftMs)}`
+                    : ""}
+                </TooltipContent>
+              </Tooltip>
+            ) : (
+              <span>ttft {formatTtft(turnTtftMs)}</span>
+            ))}
+          {showSpeedRow && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="cursor-help underline decoration-dotted decoration-muted-foreground/50 underline-offset-2">
+                  speed {formattedTps ?? "—"}
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="top" className="text-[11px]">
+                Pure LLM decode speed (excludes TTFT &amp; tool execution)
+              </TooltipContent>
+            </Tooltip>
+          )}
         </div>
         {stepBreakdown && stepBreakdown.length > 0 && (
           <div className="max-h-64 overflow-y-auto">

@@ -6,7 +6,8 @@
   "main": "./index.ts",
   "exports": {
     ".": "./index.ts",
-    "./plugins/schema": "./plugins/types.ts"
+    "./plugins/schema": "./plugins/types.ts",
+    "./telemetry/speed-tracker": "./telemetry/speed-tracker.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

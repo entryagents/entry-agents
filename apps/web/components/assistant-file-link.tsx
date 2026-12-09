@@ -22,9 +22,6 @@ export type AssistantFileLinkProps = StreamdownAnchorProps & {
   onOpenFile?: (filePath: string) => void;
 };
 
-const fileChipClassName =
-  "inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-muted/60 px-1.5 py-0.5 font-mono text-[0.9em] leading-none text-foreground no-underline";
-
 const githubInlineLinkClassName =
   "inline-flex max-w-full items-center gap-1 rounded-md px-1 py-0.5 font-medium text-foreground no-underline transition-colors hover:bg-muted/80 hover:underline";
 
@@ -189,10 +186,8 @@ export function AssistantFileLink({
   const content = children ?? workspaceFilePath;
   const fileIcon = renderFileTypeIcon(workspaceFilePath);
 
-  // Truncate from the left so the filename is always visible:
-  // "…components/assistant-file-link.tsx" instead of "apps/web/compone…"
   const chipContent = (
-    <span dir="rtl" className="min-w-0 truncate">
+    <span className="min-w-0 truncate rounded bg-muted/60 px-1 py-0.5 font-mono text-[0.88em] leading-none">
       <bdi>{content}</bdi>
     </span>
   );
@@ -200,7 +195,10 @@ export function AssistantFileLink({
   if (!onOpenFile) {
     return (
       <span
-        className={cn(fileChipClassName, "cursor-default", className)}
+        className={cn(
+          "inline-flex max-w-full items-center gap-1 align-baseline text-foreground no-underline cursor-default",
+          className,
+        )}
         title={workspaceFilePath}
       >
         {fileIcon}
@@ -213,8 +211,7 @@ export function AssistantFileLink({
     <button
       type="button"
       className={cn(
-        fileChipClassName,
-        "cursor-pointer transition-colors hover:border-foreground/20 hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+        "inline-flex max-w-full items-center gap-1 align-baseline text-foreground no-underline cursor-pointer transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
         className,
       )}
       onClick={() => onOpenFile(workspaceFilePath)}

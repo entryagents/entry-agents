@@ -143,11 +143,11 @@ export function transformWordsAnchorHtml(
   const escapedPath = escapeHtmlAttribute(workspaceFilePath);
   const titleAttr = interactive ? `Open ${escapedPath}` : escapedPath;
   const interactiveClasses = interactive
-    ? "cursor-pointer transition-colors hover:border-foreground/20 hover:bg-muted"
+    ? "cursor-pointer transition-colors hover:underline"
     : "cursor-default";
   const fileBadge = renderFileBadgeHtml(workspaceFilePath);
 
-  return `<a href="${escapeHtmlAttribute(rawHref)}" data-workspace-file="${escapedPath}" title="${titleAttr}" class="inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-muted/60 px-1.5 py-0.5 font-mono text-[0.9em] leading-none text-foreground no-underline ${interactiveClasses}">${fileBadge}<span dir="rtl" class="min-w-0 truncate"><bdi>${innerHtml}</bdi></span></a>`;
+  return `<a href="${escapeHtmlAttribute(rawHref)}" data-workspace-file="${escapedPath}" title="${titleAttr}" class="inline-flex max-w-full items-center gap-1 align-baseline text-foreground no-underline ${interactiveClasses}">${fileBadge}<span class="min-w-0 truncate rounded bg-muted/60 px-1 py-0.5 font-mono text-[0.88em] leading-none"><bdi>${innerHtml}</bdi></span></a>`;
 }
 
 export function createWordsComponents(interactiveLinks: boolean): Components {

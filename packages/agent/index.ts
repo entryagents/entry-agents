@@ -106,6 +106,16 @@ export {
   sumLanguageModelUsage,
 } from "./usage";
 export {
+  TurnSpeedTracker,
+  aggregateTurnSpeedFromSteps,
+  extractModelDeltaText,
+  formatTtft,
+  type StepSpeedInput,
+  type StepTimingResult,
+  type TurnSpeedSummary,
+  type TurnSpeedTrackerOptions,
+} from "./telemetry/speed-tracker";
+export {
   runWithCompactionSink,
   emitCompactionEvent,
 } from "./context-management/compaction-telemetry";

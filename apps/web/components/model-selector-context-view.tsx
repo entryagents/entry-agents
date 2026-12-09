@@ -142,14 +142,6 @@ export function ContextRingIcon({
   );
 }
 
-const SEGMENT_OPACITIES = [
-  "bg-foreground/85",
-  "bg-foreground/60",
-  "bg-foreground/42",
-  "bg-foreground/28",
-  "bg-foreground/18",
-];
-
 export function ModelSelectorContextView({
   info,
   onBack,
@@ -162,14 +154,10 @@ export function ModelSelectorContextView({
   const pctDisplay = formatPercentDisplay(info.pct);
   const clampedPct = Math.max(0, Math.min(100, info.pct));
   const isCritical = clampedPct >= 90;
-  const totalCacheTokens =
-    info.sessionTotals.cacheReadTokens + info.sessionTotals.cacheWriteTokens;
-  const totalOutputTokens =
-    info.sessionTotals.outputTokens + info.sessionTotals.reasoningTokens;
 
   return (
-    <div className="p-2">
-      <div className="flex items-center justify-between gap-2 px-1">
+    <div className="p-2.5">
+      <div className="flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={onBack}
@@ -181,142 +169,111 @@ export function ModelSelectorContextView({
           />
           <span>Context</span>
         </button>
-        <span className="truncate font-mono text-[11px] text-muted-foreground tabular-nums">
-          {pctDisplay}% · {formatTokens(info.usedTokens)} /{" "}
-          {formatTokens(info.maxTokens)}
+        <span className="truncate text-[11px] font-medium text-muted-foreground">
+          {info.modelName || "Context window"}
         </span>
       </div>
 
-      <div className="mt-2 space-y-2.5 px-2 pb-1 text-xs">
+      <div className="mt-2 space-y-3 px-1 pb-0.5 text-xs">
         <div className="space-y-1.5">
-          <div className="flex items-baseline justify-between gap-2">
-            <span className="truncate font-medium text-foreground">
-              {info.modelName || "Context window"}
+          <div className="flex items-baseline justify-between gap-2 tabular-nums">
+            <span className="text-sm font-semibold text-foreground">
+              {pctDisplay}%
+            </span>
+            <span className="font-mono text-[11px] text-muted-foreground">
+              {formatTokens(info.usedTokens)} / {formatTokens(info.maxTokens)}
             </span>
           </div>
 
           <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-foreground/[0.08]">
-            {info.detailed && info.segments.length > 0 ? (
-              info.segments.map((seg, idx) => {
-                const segPct =
-                  info.maxTokens > 0
-                    ? Math.max(0, (seg.tokens / info.maxTokens) * 100)
-                    : 0;
-                if (segPct <= 0) return null;
-                return (
-                  <div
-                    key={seg.name}
-                    className={cn(
-                      "h-full transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
-                      SEGMENT_OPACITIES[idx % SEGMENT_OPACITIES.length],
-                    )}
-                    style={{ width: `${segPct}%` }}
-                    title={`${seg.name}: ${formatTokens(seg.tokens)}`}
-                  />
-                );
-              })
-            ) : (
-              <div
-                className={cn(
-                  "h-full rounded-full transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
-                  isCritical
-                    ? "bg-red-500"
-                    : info.warn
-                      ? "bg-amber-500"
-                      : "bg-foreground/75",
-                )}
-                style={{ width: `${clampedPct}%` }}
-              />
-            )}
+            <div
+              className={cn(
+                "h-full rounded-full transition-[width] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]",
+                isCritical
+                  ? "bg-red-500"
+                  : info.warn
+                    ? "bg-amber-500"
+                    : "bg-foreground/75",
+              )}
+              style={{ width: `${clampedPct}%` }}
+            />
           </div>
-        </div>
 
-        <div className="space-y-1 text-[11.5px]">
-          {info.detailed && info.segments.length > 0
-            ? info.segments.map((seg, idx) => (
-                <div
-                  key={seg.name}
-                  className="flex items-center justify-between gap-2 text-muted-foreground"
-                >
-                  <span className="flex min-w-0 items-center gap-1.5 truncate">
-                    <span
-                      className={cn(
-                        "size-1.5 shrink-0 rounded-full",
-                        SEGMENT_OPACITIES[idx % SEGMENT_OPACITIES.length],
-                      )}
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">{seg.name}</span>
-                  </span>
-                  <span className="shrink-0 font-mono text-foreground/90 tabular-nums">
-                    {formatTokens(seg.tokens)} (
-                    {formatShare(seg.tokens, info.maxTokens)})
-                  </span>
-                </div>
-              ))
-            : null}
-
-          <div className="flex items-center justify-between gap-2 text-muted-foreground">
-            <span>Free space</span>
-            <span className="font-mono text-foreground/90 tabular-nums">
-              {formatTokens(info.freeTokens)} (
-              {formatShare(info.freeTokens, info.maxTokens)})
-            </span>
-          </div>
-          {info.bufferTokens > 0 ? (
+          <div className="space-y-1 pt-1 text-[11px]">
             <div className="flex items-center justify-between gap-2 text-muted-foreground">
-              <span>Autocompact buffer</span>
+              <span>Free space</span>
               <span className="font-mono text-foreground/90 tabular-nums">
-                {formatTokens(info.bufferTokens)} (
-                {formatShare(info.bufferTokens, info.maxTokens)})
+                {formatTokens(info.freeTokens)} (
+                {formatShare(info.freeTokens, info.maxTokens)})
               </span>
             </div>
-          ) : null}
+            {info.bufferTokens > 0 ? (
+              <div className="flex items-center justify-between gap-2 text-muted-foreground">
+                <span>Autocompact buffer</span>
+                <span className="font-mono text-foreground/90 tabular-nums">
+                  {formatTokens(info.bufferTokens)} (
+                  {formatShare(info.bufferTokens, info.maxTokens)})
+                </span>
+              </div>
+            ) : null}
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 border-t border-border/60 pt-2 text-[11px]">
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-muted-foreground">Total input</span>
-            <span className="font-mono text-foreground tabular-nums">
+        <div className="grid grid-cols-2 gap-1.5 border-t border-border/60 pt-2.5 text-[11px]">
+          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+            <div className="text-muted-foreground">Total input</div>
+            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
               {formatTokens(info.sessionTotals.totalInputTokens)}
-            </span>
+            </div>
           </div>
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-muted-foreground">Total cache</span>
-            <span className="font-mono text-foreground tabular-nums">
-              {formatTokens(totalCacheTokens)}
-            </span>
+          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+            <div className="text-muted-foreground">Cache read</div>
+            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
+              {formatTokens(info.sessionTotals.cacheReadTokens)}
+            </div>
           </div>
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-muted-foreground">Output</span>
-            <span className="font-mono text-foreground tabular-nums">
-              {formatTokens(totalOutputTokens)}
-            </span>
+          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+            <div className="text-muted-foreground">New input</div>
+            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
+              {formatTokens(info.sessionTotals.inputTokens)}
+            </div>
           </div>
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-muted-foreground">Cache hit</span>
-            <span className="font-mono text-foreground tabular-nums">
+          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+            <div className="text-muted-foreground">Cache hit</div>
+            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
               {info.sessionTotals.cacheHitRate !== null
                 ? `${info.sessionTotals.cacheHitRate}%`
                 : "—"}
-            </span>
+            </div>
           </div>
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-muted-foreground">Compactions</span>
-            <span className="font-mono text-foreground tabular-nums">
+          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+            <div className="text-muted-foreground">Output</div>
+            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
+              {formatTokens(info.sessionTotals.outputTokens)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+            <div className="text-muted-foreground">Reasoning</div>
+            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
+              {formatTokens(info.sessionTotals.reasoningTokens)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+            <div className="text-muted-foreground">Compactions</div>
+            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
               {info.compactionCount}
-            </span>
+            </div>
           </div>
-          <div className="flex items-center justify-between gap-1">
-            <span className="text-muted-foreground">Cost</span>
-            <span className="font-mono text-foreground tabular-nums">
+          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+            <div className="text-muted-foreground">Cost</div>
+            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
               {formatCostUsd(info.sessionTotals.costUsd)}
-            </span>
+            </div>
           </div>
         </div>
 
         {info.onCompact ? (
-          <div className="border-t border-border/50 pt-2">
+          <div className="pt-0.5">
             <button
               type="button"
               disabled={
