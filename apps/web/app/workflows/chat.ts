@@ -5237,6 +5237,27 @@ const runAgentStep = async (
             const gateState =
               repairedSandboxState ?? agentOptions.sandbox?.state;
             if (!gateState || !hasResumableSandboxState(gateState)) {
+              // Fast path: when no background provisioning workflow is already
+              // running (e.g. non-repo chats or hibernated sandboxes), boot the
+              // sandbox directly in-process so the tool call connects ASAP with
+              // zero Workflow DevKit queue/cold-start hops or 1s polling delay.
+              if (!current.sandboxProvisioningRunId && !kickedProvisioning) {
+                kickedProvisioning = true;
+                const { provisionSessionSandbox } =
+                  await import("@/lib/sandbox/provisioning");
+                const provisioned = await provisionSessionSandbox({
+                  sessionId,
+                });
+                const readyState = provisioned.session.sandboxState;
+                if (readyState && hasResumableSandboxState(readyState)) {
+                  return {
+                    sandboxState: readyState,
+                    ...(waitedForMigration ? { waitedForMigration: true } : {}),
+                    ...(migrationRunId ? { migrationRunId } : {}),
+                  };
+                }
+              }
+
               if (Date.now() < provisioningDeadline) {
                 const { kickSandboxProvisioningWorkflow } =
                   await import("@/lib/sandbox/provisioning-kick");
@@ -5246,7 +5267,7 @@ const runAgentStep = async (
                     () => {},
                   );
                 }
-                await delayAbortable(1000, abortController.signal);
+                await delayAbortable(400, abortController.signal);
                 continue;
               }
 
