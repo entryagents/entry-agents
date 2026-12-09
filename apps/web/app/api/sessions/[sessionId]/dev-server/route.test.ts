@@ -569,6 +569,49 @@ describe("/api/sessions/[sessionId]/dev-server", () => {
     expect(body.error).toContain("no longer available");
   });
 
+  test("GET with autoStart=false skips provisioning when inactive and passes lightweight=true when active", async () => {
+    const { GET } = await routeModulePromise;
+    const originalSandboxState = currentSessionRecord.sandboxState;
+
+    try {
+      // Inactive sandbox: autoStart=false returns running=false without provisioning or connecting
+      (currentSessionRecord as { sandboxState: unknown }).sandboxState = null;
+      const inactiveResponse = await GET(
+        new Request(
+          "http://localhost/api/sessions/session-1/dev-server?autoStart=false",
+        ),
+        createRouteContext(),
+      );
+      expect(inactiveResponse.status).toBe(200);
+      expect(await inactiveResponse.json()).toMatchObject({ running: false });
+      expect(kickSandboxProvisioningWorkflowMock).toHaveBeenCalledTimes(0);
+      expect(connectSandboxMock).toHaveBeenCalledTimes(0);
+
+      // Active sandbox: autoStart=false connects with { lightweight: true }
+      (currentSessionRecord as { sandboxState: unknown }).sandboxState = {
+        type: "boxd",
+        machineId: "vm-1",
+        machineName: "entry-test",
+        expiresAt: Date.now() + 60_000,
+      };
+      const activeResponse = await GET(
+        new Request(
+          "http://localhost/api/sessions/session-1/dev-server?autoStart=false",
+        ),
+        createRouteContext(),
+      );
+      expect(activeResponse.status).toBe(200);
+      expect(connectSandboxMock).toHaveBeenCalledTimes(1);
+      const calls = connectSandboxMock.mock.calls as unknown[][];
+      expect(calls[0]?.[1]).toMatchObject({
+        lightweight: true,
+      });
+    } finally {
+      (currentSessionRecord as { sandboxState: unknown }).sandboxState =
+        originalSandboxState;
+    }
+  });
+
   test("provisions a sandbox when the session has none instead of 409-ing", async () => {
     // Owner request 2026-09-22: "when i click the start dev server if no
     // sandbox it should automatically create new sandbox". This used to

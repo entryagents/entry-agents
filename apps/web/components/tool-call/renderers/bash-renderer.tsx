@@ -112,12 +112,17 @@ export function BashRenderer({
   const isDetached = input?.detached === true;
 
   const output = part.state === "output-available" ? part.output : undefined;
+  const isPreliminary =
+    part.state === "output-available" &&
+    (part as { preliminary?: boolean }).preliminary === true;
   const exitCode = output?.exitCode;
   const stdout = output?.stdout;
   const stderr = output?.stderr;
   const toolFailed = output?.success === false;
   const isError =
-    toolFailed || (typeof exitCode === "number" && exitCode !== 0);
+    !state.running &&
+    !isPreliminary &&
+    (toolFailed || (typeof exitCode === "number" && exitCode !== 0));
 
   const hasExpandableContent =
     part.state === "output-available" || Boolean(cwd) || isDetached;
@@ -130,7 +135,9 @@ export function BashRenderer({
   const meta = isDetached ? "detached" : undefined;
 
   const errorMetaContent =
-    isError && exitCode !== undefined ? `exit ${exitCode}` : undefined;
+    isError && exitCode !== undefined && exitCode !== null
+      ? `exit ${exitCode}`
+      : undefined;
 
   const expandedContent = hasExpandableContent ? (
     <TerminalOutputCard
@@ -138,7 +145,7 @@ export function BashRenderer({
       cwd={cwd}
       stdout={stdout}
       stderr={stderr}
-      exitCode={exitCode}
+      exitCode={isPreliminary ? undefined : exitCode}
     />
   ) : undefined;
 

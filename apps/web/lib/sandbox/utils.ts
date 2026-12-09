@@ -196,12 +196,11 @@ export function isSandboxUnavailableError(message: string): boolean {
     normalized.includes("sandbox_timed_out") ||
     normalized.includes("has already finished") ||
     normalized.includes("sandbox has been terminated") ||
-    normalized.includes("exec did not succeed") ||
     normalized.includes("terminal state") ||
     normalized.includes("did not reach 'running'") ||
-    normalized.includes("boxderror") ||
-    normalized.includes("machine reached 'running'") ||
-    normalized.includes("machine not found")
+    normalized.includes("vm not found") ||
+    normalized.includes("machine not found") ||
+    normalized.includes("sandbox machine is not running")
   );
 }
 

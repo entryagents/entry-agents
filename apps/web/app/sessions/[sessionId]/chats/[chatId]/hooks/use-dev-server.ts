@@ -90,16 +90,22 @@ export function useDevServer({
     }
 
     let cancelled = false;
+    let pollInFlight = false;
 
     async function syncAndKeepAlive() {
-      if (cancelled || stoppedManuallyRef.current) {
+      if (cancelled || stoppedManuallyRef.current || pollInFlight) {
         return;
       }
 
+      pollInFlight = true;
       try {
-        const response = await fetch(`/api/sessions/${sessionId}/dev-server`, {
-          cache: "no-store",
-        });
+        const response = await fetch(
+          `/api/sessions/${sessionId}/dev-server?autoStart=false`,
+          {
+            cache: "no-store",
+            signal: AbortSignal.timeout(15_000),
+          },
+        );
         if (!response.ok || cancelled || stoppedManuallyRef.current) {
           return;
         }
@@ -126,6 +132,8 @@ export function useDevServer({
         }
       } catch {
         // Silent background check; explicit user clicks still surface errors.
+      } finally {
+        pollInFlight = false;
       }
     }
 

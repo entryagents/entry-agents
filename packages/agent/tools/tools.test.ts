@@ -375,6 +375,29 @@ describe("tools execute behavior", () => {
     });
   });
 
+  async function collectBashOutputs(
+    input: Parameters<NonNullable<ReturnType<typeof bashTool>["execute"]>>[0],
+    options: Parameters<NonNullable<ReturnType<typeof bashTool>["execute"]>>[1],
+  ) {
+    const result = bashTool().execute?.(input, options);
+    if (!result) {
+      throw new Error("bashTool.execute returned undefined");
+    }
+    const items: unknown[] = [];
+    if (
+      typeof result === "object" &&
+      result !== null &&
+      Symbol.asyncIterator in result
+    ) {
+      for await (const chunk of result as AsyncIterable<unknown>) {
+        items.push(chunk);
+      }
+      return { items, final: items[items.length - 1] };
+    }
+    const single = await result;
+    return { items: [single], final: single };
+  }
+
   test("bashTool handles detached and non-detached execution", async () => {
     const noDetachSandbox = {
       workingDirectory: "/repo",
@@ -387,7 +410,7 @@ describe("tools execute behavior", () => {
       }),
     };
 
-    const detachedUnsupported = await bashTool().execute?.(
+    const { final: detachedUnsupported } = await collectBashOutputs(
       { command: "npm run dev", detached: true },
       executionOptions(createContext(noDetachSandbox)),
     );
@@ -405,7 +428,7 @@ describe("tools execute behavior", () => {
       execDetached: async () => ({ commandId: "cmd-1" }),
     };
 
-    const detachedResult = await bashTool().execute?.(
+    const { final: detachedResult } = await collectBashOutputs(
       { command: "npm run dev", detached: true },
       executionOptions(createContext(detachedSandbox)),
     );
@@ -418,7 +441,7 @@ describe("tools execute behavior", () => {
       stderr: "",
     });
 
-    const normalResult = await bashTool().execute?.(
+    const { final: normalResult } = await collectBashOutputs(
       { command: "ls" },
       executionOptions(createContext(noDetachSandbox)),
     );
@@ -430,6 +453,88 @@ describe("tools execute behavior", () => {
       stderr: "",
       truncated: true,
       hint: "Tip: use the `dir_list` tool instead of bash `ls`.",
+    });
+  });
+
+  test("bashTool clamps timeout_ms to 210,000ms and preserves partial output on timeout", async () => {
+    let seenTimeoutMs = 0;
+    const timeoutSandbox = {
+      workingDirectory: "/repo",
+      exec: async (
+        _cmd: string,
+        _cwd: string,
+        timeoutMs: number,
+        _opts?: unknown,
+      ) => {
+        seenTimeoutMs = timeoutMs;
+        return {
+          success: false,
+          exitCode: null,
+          stdout: "installing packages...",
+          stderr: "Command timed out after 210s.",
+          truncated: false,
+          timedOut: true,
+        };
+      },
+    };
+
+    const { final } = await collectBashOutputs(
+      { command: "bun install", timeout_ms: 900_000 },
+      executionOptions(createContext(timeoutSandbox)),
+    );
+
+    expect(seenTimeoutMs).toBe(210_000);
+    expect(final).toMatchObject({
+      success: false,
+      exitCode: null,
+      stdout: "installing packages...",
+      stderr: "Command timed out after 210s.",
+      timedOut: true,
+    });
+  });
+
+  test("bashTool streams preliminary stdout/stderr updates before returning final output", async () => {
+    const streamingSandbox = {
+      workingDirectory: "/repo",
+      exec: async (
+        _cmd: string,
+        _cwd: string,
+        _timeoutMs: number,
+        opts?: {
+          onOutput?: (update: {
+            stdout: string;
+            stderr: string;
+            elapsedMs: number;
+          }) => void;
+        },
+      ) => {
+        opts?.onOutput?.({ stdout: "chunk-1\n", stderr: "", elapsedMs: 50 });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        return {
+          success: true,
+          exitCode: 0,
+          stdout: "chunk-1\nchunk-2\n",
+          stderr: "",
+          truncated: false,
+        };
+      },
+    };
+
+    const { items, final } = await collectBashOutputs(
+      { command: "bun run build" },
+      executionOptions(createContext(streamingSandbox)),
+    );
+
+    expect(items.length).toBeGreaterThanOrEqual(2);
+    expect(items[0]).toMatchObject({
+      success: true,
+      exitCode: null,
+      stdout: "chunk-1\n",
+    });
+    expect(final).toMatchObject({
+      success: true,
+      exitCode: 0,
+      stdout: "chunk-1\nchunk-2\n",
     });
   });
 
@@ -899,7 +1004,7 @@ describe("tools execute behavior", () => {
     expect(taskTool.description).toContain(
       "`executor` - Use for well-scoped implementation work, including edits, scaffolding, refactors, and other file changes",
     );
-    expect(taskTool.description).toContain("up to 100 tool steps");
+    expect(taskTool.description).toContain("role-calibrated step budgets");
   });
 
   test("buildSystemPrompt lists subagents from the shared registry", () => {

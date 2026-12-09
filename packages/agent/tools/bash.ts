@@ -199,7 +199,7 @@ const bashInputSchema = z.object({
     .positive()
     .optional()
     .describe(
-      "Optional execution timeout in milliseconds for long-running build, test, or deploy tasks (up to 600,000ms / 10 min). Defaults to 120,000ms (2 min).",
+      "Optional execution timeout in milliseconds (defaults to 120,000ms / 2 min, capped at 210,000ms / 3.5 min so steps never hit serverless timeouts). For longer installs or builds, use detached: true and poll the log file.",
     ),
 });
 
@@ -321,7 +321,8 @@ export const bashTool = (options?: ToolOptions) =>
 
       return false;
     },
-    description: `Execute a bash command in the user's Linux sandbox (non-interactive; boots a VM if not already running).
+    description:
+      `Execute a bash command in the user's Linux sandbox (non-interactive; boots a VM if not already running).
 For pure in-memory/stateless shell pipelines (jq, awk, sed, grep, diff, sort, CSV/JSON transforms) that do NOT need repo files, OS packages, daemons, or builds/tests, use \`virtual_bash\` instead (instant, zero VM boot).
 
 WHEN TO USE:
@@ -340,7 +341,9 @@ USAGE:
 - Commands automatically run in the working directory by default — do NOT prepend "cd /path &&" to commands
 - NEVER prefix commands with "cd <working-directory> &&" or any path — this is the most common mistake and is always wrong
 - Use the cwd parameter ONLY with a workspace-relative subdirectory when you need to run in a different directory
-- Commands automatically timeout after ~2 minutes
+- Commands default to 2 min timeout (max 3.5 min / 210,000ms). For heavy installs/builds that may exceed 2–3 minutes, start them with \`detached: true\` writing to a log file and monitor with brief \`tail\`/` +
+      "`process_status`" +
+      ` checks so execution never stalls
 - Combined stdout/stderr output is sanitized (ANSI stripped) and truncated above ~12,000 characters
 
 DO NOT USE FOR:
@@ -363,7 +366,7 @@ EXAMPLES:
 - List files in src: command: "ls -la", cwd: "src"
 - Start a dev server: command: "npm run dev", detached: true`,
     inputSchema: bashInputSchema,
-    execute: async (input, { experimental_context, abortSignal }) => {
+    execute: async function* (input, { experimental_context, abortSignal }) {
       const { command, cwd, detached } = input;
       const secretCtx = getSecretContext(experimental_context);
       const redactor =
@@ -376,7 +379,7 @@ EXAMPLES:
       try {
         sandboxResult = await getSandboxForCommand(experimental_context);
       } catch (error) {
-        return {
+        yield {
           success: false,
           exitCode: 1,
           stdout: "",
@@ -384,6 +387,7 @@ EXAMPLES:
             `Sandbox is unavailable (${error instanceof Error ? error.message : String(error)}). Cannot execute bash command.`,
           ),
         };
+        return;
       }
       const { sandbox, commandGate } = sandboxResult;
       const workingDirectory = sandbox.workingDirectory;
@@ -398,13 +402,14 @@ EXAMPLES:
       const workingDir = resolveBashWorkingDirectory(cwd, workingDirectory);
 
       if (!workingDir) {
-        return {
+        yield {
           success: false,
           exitCode: null,
           stdout: "",
           stderr:
             "Invalid cwd: the bash working directory must be a workspace-relative path inside the sandbox workspace.",
         };
+        return;
       }
 
       const blockedReason = detectSecretExfiltrationAttempt(
@@ -412,12 +417,13 @@ EXAMPLES:
         secretCtx.secrets,
       );
       if (blockedReason) {
-        return {
+        yield {
           success: false,
           exitCode: 1,
           stdout: "",
           stderr: blockedReason,
         };
+        return;
       }
 
       const referencedSecrets = detectReferencedSecretNames(
@@ -435,26 +441,28 @@ EXAMPLES:
       // Detached mode: start the command in the background and return immediately
       if (detached) {
         if (!sandbox.execDetached) {
-          return {
+          yield {
             success: false,
             exitCode: null,
             stdout: "",
             stderr:
               "Detached mode is not supported in this sandbox environment. Only cloud sandboxes support background processes.",
           };
+          return;
         }
 
         try {
           const { commandId } = await sandbox.execDetached(command, workingDir);
-          return {
+          yield {
             success: true,
             exitCode: null,
             stdout: `Process started in background (command ID: ${commandId}). The server is now running.`,
             stderr: "",
             ...(migrationNotice ? { migration: migrationNotice } : {}),
           };
+          return;
         } catch (error) {
-          return {
+          yield {
             success: false,
             exitCode: null,
             stdout: "",
@@ -463,14 +471,16 @@ EXAMPLES:
             ),
             ...(migrationNotice ? { migration: migrationNotice } : {}),
           };
+          return;
         }
       }
 
-      // Configurable per-tool timeout (upstream #798):
-      // Supports per-call timeout_ms (up to 10 min) for build/deploy tasks.
+      // Clamp blocking execution to 210s (3.5 min) so a slow install/build
+      // never hits Vercel's 300s serverless function limit and gets silently
+      // retried in a 30+ minute Workflow backoff loop.
       const defaultTimeout = getToolTimeoutMs("bash", DEFAULT_TIMEOUT_MS);
       const requestedTimeout = input.timeout_ms;
-      const MAX_TIMEOUT_MS = 600_000;
+      const MAX_TIMEOUT_MS = 210_000;
       const timeoutMs =
         typeof requestedTimeout === "number" && requestedTimeout > 0
           ? Math.min(requestedTimeout, MAX_TIMEOUT_MS)
@@ -505,63 +515,193 @@ EXAMPLES:
         return base.replaceAll(ephemeralGitToken, "[REDACTED]");
       };
 
-      const result = await sandbox.exec(
-        effectiveCommand,
-        workingDir,
-        timeoutMs,
+      const runWithLiveProgress = async function* (
+        targetSandbox: typeof sandbox,
+        isMigrationRetry = false,
+      ): AsyncGenerator<
         {
-          signal: abortSignal,
-          ...(execEnv ? { env: execEnv } : {}),
+          success: boolean;
+          exitCode: number | null;
+          stdout: string;
+          stderr: string;
+          truncated?: boolean;
+          timedOut?: boolean;
+          migration?: {
+            sandboxMigrated: boolean;
+            migrationRunId?: string;
+            notice: string;
+          };
+          hint?: string;
         },
-      );
+        void,
+        unknown
+      > {
+        let latestStdout = "";
+        let latestStderr = "";
+        let lastEmittedStdout = "";
+        let lastEmittedStderr = "";
+        let lastEmittedAt = 0;
+        let hasLiveUpdate = false;
+        let notifyWaiter: (() => void) | null = null;
+        let finished = false;
 
-      // The sandbox-migration safety net force-kills whatever command is
-      // running right before it moves the workspace to a fresh sandbox
-      // (see lib/sandbox/migration.ts in apps/web). That's not a real
-      // command failure -- retry it exactly once against the sandbox's
-      // now-current state so the model (and the user) never even see
-      // the interruption. If the host hasn't wired up reconnection
-      // (reconnectSandboxAfterMigration returns undefined), fall
-      // through and report the killed result as-is.
-      if (result.killedExternally) {
-        const freshSandbox =
-          await reconnectSandboxAfterMigration(experimental_context);
-        if (freshSandbox) {
-          const retryResult = await freshSandbox.exec(
-            effectiveCommand,
-            workingDir,
-            timeoutMs,
-            {
-              signal: abortSignal,
-              ...(execEnv ? { env: execEnv } : {}),
+        const wakeLoop = () => {
+          if (notifyWaiter) {
+            const wake = notifyWaiter;
+            notifyWaiter = null;
+            wake();
+          }
+        };
+
+        const execPromise = targetSandbox.exec(
+          effectiveCommand,
+          workingDir,
+          timeoutMs,
+          {
+            signal: abortSignal,
+            ...(execEnv ? { env: execEnv } : {}),
+            onOutput: (update) => {
+              latestStdout = update.stdout;
+              latestStderr = update.stderr;
+              hasLiveUpdate = true;
+              wakeLoop();
             },
-          );
-          return {
-            success: retryResult.success,
-            exitCode: retryResult.exitCode,
-            stdout: redactAll(sanitizeCommandOutput(retryResult.stdout)),
-            stderr: redactAll(sanitizeCommandOutput(retryResult.stderr)),
-            ...(retryResult.truncated && { truncated: true }),
-            migration: {
+          },
+        );
+        // Prevent unhandled rejection while streaming loop runs; await execPromise below for result/error.
+        void execPromise.then(
+          () => {
+            finished = true;
+            wakeLoop();
+          },
+          () => {
+            finished = true;
+            wakeLoop();
+          },
+        );
+
+        const LIVE_YIELD_MIN_INTERVAL_MS = 1_500;
+        const HEARTBEAT_INTERVAL_MS = 5_000;
+        const cmdStartAt = Date.now();
+
+        const waitForTick = async (waitMs: number): Promise<void> => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            new Promise<void>((resolve) => {
+              timer = setTimeout(resolve, waitMs);
+            }),
+            new Promise<void>((resolve) => {
+              notifyWaiter = resolve;
+            }),
+          ]);
+          if (timer !== undefined) clearTimeout(timer);
+          notifyWaiter = null;
+        };
+
+        while (!finished) {
+          const waitMs = hasLiveUpdate
+            ? Math.max(
+                0,
+                LIVE_YIELD_MIN_INTERVAL_MS - (Date.now() - lastEmittedAt),
+              )
+            : HEARTBEAT_INTERVAL_MS;
+
+          await waitForTick(waitMs);
+
+          if (finished) break;
+
+          const now = Date.now();
+          const changed =
+            latestStdout !== lastEmittedStdout ||
+            latestStderr !== lastEmittedStderr;
+          const elapsedSec = Math.floor((now - cmdStartAt) / 1000);
+          if (changed && now - lastEmittedAt >= LIVE_YIELD_MIN_INTERVAL_MS) {
+            hasLiveUpdate = false;
+            lastEmittedAt = now;
+            lastEmittedStdout = latestStdout;
+            lastEmittedStderr = latestStderr;
+            yield {
+              success: true,
+              exitCode: null,
+              stdout: redactAll(sanitizeCommandOutput(latestStdout)),
+              stderr: redactAll(sanitizeCommandOutput(latestStderr)),
+            };
+          } else if (
+            !changed &&
+            !latestStdout &&
+            !latestStderr &&
+            elapsedSec >= 5 &&
+            now - lastEmittedAt >= HEARTBEAT_INTERVAL_MS
+          ) {
+            lastEmittedAt = now;
+            yield {
+              success: true,
+              exitCode: null,
+              stdout: "",
+              stderr: `Still running (${elapsedSec}s elapsed, waiting for output)...`,
+            };
+          }
+        }
+
+        let execResult: Awaited<ReturnType<typeof targetSandbox.exec>>;
+        try {
+          execResult = await execPromise;
+        } catch (execError) {
+          if (execError instanceof Error && execError.name === "AbortError") {
+            throw execError;
+          }
+          yield {
+            success: false,
+            exitCode: null,
+            stdout: redactAll(sanitizeCommandOutput(latestStdout)),
+            stderr: redactAll(
+              sanitizeCommandOutput(
+                latestStderr
+                  ? `${latestStderr}\n\n${execError instanceof Error ? execError.message : String(execError)}`
+                  : execError instanceof Error
+                    ? execError.message
+                    : String(execError),
+              ),
+            ),
+            ...(migrationNotice ? { migration: migrationNotice } : {}),
+          };
+          return;
+        }
+
+        if (execResult.killedExternally && !isMigrationRetry) {
+          const freshSandbox =
+            await reconnectSandboxAfterMigration(experimental_context);
+          if (freshSandbox) {
+            yield* runWithLiveProgress(freshSandbox, true);
+            return;
+          }
+        }
+
+        const effectiveNotice = isMigrationRetry
+          ? {
               sandboxMigrated: true,
               notice:
                 "The sandbox migrated while this command was running. The interrupted command was reconnected and retried against the fresh sandbox.",
-            },
-          };
-        }
-      }
+            }
+          : migrationNotice;
 
-      const toolHint = detectSpecializedToolHint(command);
+        const toolHint = execResult.timedOut
+          ? "Command exceeded the blocking step timeout. If installing dependencies or running a long build, launch it with `detached: true` redirecting output to a log file (e.g. `bun install > /tmp/install.log 2>&1`) and poll `/tmp/install.log`."
+          : detectSpecializedToolHint(command);
 
-      return {
-        success: result.success,
-        exitCode: result.exitCode,
-        stdout: redactAll(sanitizeCommandOutput(result.stdout)),
-        stderr: redactAll(sanitizeCommandOutput(result.stderr)),
-        ...(result.truncated && { truncated: true }),
-        ...(migrationNotice ? { migration: migrationNotice } : {}),
-        ...(toolHint ? { hint: toolHint } : {}),
+        yield {
+          success: execResult.success,
+          exitCode: execResult.exitCode,
+          stdout: redactAll(sanitizeCommandOutput(execResult.stdout)),
+          stderr: redactAll(sanitizeCommandOutput(execResult.stderr)),
+          ...(execResult.truncated && { truncated: true }),
+          ...(execResult.timedOut && { timedOut: true }),
+          ...(effectiveNotice ? { migration: effectiveNotice } : {}),
+          ...(toolHint ? { hint: toolHint } : {}),
+        };
       };
+
+      yield* runWithLiveProgress(sandbox);
     },
   });
 

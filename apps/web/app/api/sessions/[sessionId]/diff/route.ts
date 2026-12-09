@@ -47,7 +47,7 @@ export async function GET(_req: NextRequest, context: RouteContext) {
   }
 
   try {
-    const sandbox = await connectSandbox(sandboxState);
+    const sandbox = await connectSandbox(sandboxState, { lightweight: true });
     const response = await computeAndCacheDiff({ sandbox, sessionId });
     return Response.json(response);
   } catch (error) {

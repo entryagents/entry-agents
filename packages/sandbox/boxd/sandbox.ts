@@ -192,7 +192,15 @@ export class BoxdSandbox implements Sandbox {
     command: string,
     cwd: string,
     timeoutMs: number,
-    options?: { signal?: AbortSignal; env?: Record<string, string> },
+    options?: {
+      signal?: AbortSignal;
+      env?: Record<string, string>;
+      onOutput?: (update: {
+        stdout: string;
+        stderr: string;
+        elapsedMs: number;
+      }) => void;
+    },
   ): Promise<ExecResult> {
     this.assertRunning();
     if (options?.signal?.aborted) {
@@ -205,13 +213,14 @@ export class BoxdSandbox implements Sandbox {
     const pidFile = `/tmp/.entry_pid_${cmdId}`;
     const wrappedCommand = `echo $$ > ${pidFile}; trap 'rm -f ${pidFile}' EXIT; ${command}`;
 
+    const startedAt = Date.now();
     if (this.hooks?.onCommandStart) {
       try {
         await this.hooks.onCommandStart({
           cmdId,
           command,
           cwd,
-          startedAt: Date.now(),
+          startedAt,
         });
       } catch (error) {
         console.warn("[BoxdSandbox] onCommandStart hook failed:", error);
@@ -221,36 +230,215 @@ export class BoxdSandbox implements Sandbox {
     const baseEnv = this.commandEnv();
     const mergedEnv = options?.env ? { ...baseEnv, ...options.env } : baseEnv;
 
-    let abortListener: (() => void) | undefined;
-    const abortPromise = options?.signal
-      ? new Promise<never>((_resolve, reject) => {
-          abortListener = () => {
-            const err = new Error("Command aborted");
-            err.name = "AbortError";
-            reject(err);
+    const decoderOut = new TextDecoder("utf-8", { fatal: false });
+    const decoderErr = new TextDecoder("utf-8", { fatal: false });
+
+    const runExecOnce = async (): Promise<ExecResult> => {
+      const canUseStreamExec =
+        typeof this.client.machines.streamExec === "function";
+
+      if (canUseStreamExec) {
+        try {
+          const stream = this.client.machines.streamExec(this.machineId, {
+            command: ["bash", "-c", wrappedCommand],
+            cwd,
+            env: mergedEnv,
+            closeStdin: true,
+          });
+
+          let stdoutAcc = "";
+          let stderrAcc = "";
+          let timedOut = false;
+          let aborted = false;
+          let settled = false;
+
+          const emitProgress = () => {
+            if (!options?.onOutput || settled) return;
+            try {
+              options.onOutput({
+                stdout: stdoutAcc,
+                stderr: stderrAcc,
+                elapsedMs: Date.now() - startedAt,
+              });
+            } catch {
+              // Non-fatal UI callback
+            }
           };
-          if (options.signal!.aborted) {
-            abortListener();
-          } else {
-            options.signal!.addEventListener("abort", abortListener, {
-              once: true,
-            });
+
+          let abortListener: (() => void) | undefined;
+          let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+
+          const drainQueue = async (
+            queue: AsyncIterable<Uint8Array>,
+            isErr: boolean,
+          ) => {
+            const decoder = isErr ? decoderErr : decoderOut;
+            try {
+              for await (const chunk of queue) {
+                const text = decoder.decode(chunk, { stream: true });
+                if (!text) continue;
+                if (isErr) {
+                  if (stderrAcc.length < MAX_BOXD_OUTPUT_CHARS) {
+                    stderrAcc += text;
+                  }
+                } else if (stdoutAcc.length < MAX_BOXD_OUTPUT_CHARS) {
+                  stdoutAcc += text;
+                }
+                emitProgress();
+              }
+              const tail = decoder.decode();
+              if (tail) {
+                if (isErr) {
+                  if (stderrAcc.length < MAX_BOXD_OUTPUT_CHARS) {
+                    stderrAcc += tail;
+                  }
+                } else if (stdoutAcc.length < MAX_BOXD_OUTPUT_CHARS) {
+                  stdoutAcc += tail;
+                }
+              }
+            } catch {
+              // Ignore queue teardown errors when stream is cancelled/timed out
+            }
+          };
+
+          const controlPromise = new Promise<never>((_resolve, reject) => {
+            if (options?.signal) {
+              abortListener = () => {
+                aborted = true;
+                stream.close();
+                const err = new Error("Command aborted");
+                err.name = "AbortError";
+                reject(err);
+              };
+              if (options.signal.aborted) {
+                abortListener();
+                return;
+              }
+              options.signal.addEventListener("abort", abortListener, {
+                once: true,
+              });
+            }
+            if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
+              timeoutTimer = setTimeout(() => {
+                timedOut = true;
+                stream.close();
+                reject(new Error("__ENTRY_EXEC_TIMEOUT__"));
+              }, timeoutMs);
+            }
+          });
+
+          try {
+            const outDone = drainQueue(stream.stdout, false);
+            const errDone = drainQueue(stream.stderr, true);
+            const exitCode = await Promise.race([
+              Promise.all([stream.wait(), outDone, errDone]).then(
+                ([code]) => code,
+              ),
+              controlPromise,
+            ]);
+            settled = true;
+            const outRes = truncateBoxdOutput(stdoutAcc);
+            const errRes = truncateBoxdOutput(stderrAcc);
+            return {
+              success: exitCode === 0,
+              exitCode: typeof exitCode === "number" ? exitCode : null,
+              stdout: outRes.text,
+              stderr: errRes.text,
+              truncated: outRes.truncated || errRes.truncated,
+            };
+          } catch (streamErr) {
+            settled = true;
+            if (aborted) {
+              throw streamErr;
+            }
+            if (timedOut) {
+              await this.killCommand(cmdId).catch(() => {});
+              const outRes = truncateBoxdOutput(stdoutAcc);
+              const timeoutNote = `Command timed out after ${Math.round(timeoutMs / 1000)}s.`;
+              const combinedErr = stderrAcc.trim()
+                ? `${stderrAcc.replace(/\n+$/, "")}\n\n${timeoutNote}`
+                : timeoutNote;
+              const errRes = truncateBoxdOutput(combinedErr);
+              return {
+                success: false,
+                exitCode: null,
+                stdout: outRes.text,
+                stderr: errRes.text,
+                truncated: outRes.truncated || errRes.truncated,
+                timedOut: true,
+              };
+            }
+            throw streamErr;
+          } finally {
+            if (timeoutTimer) {
+              clearTimeout(timeoutTimer);
+            }
+            if (abortListener && options?.signal) {
+              options.signal.removeEventListener("abort", abortListener);
+            }
           }
-        })
-      : null;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const isUnsupportedStream =
+            msg.includes("supportsInteractiveExec") ||
+            msg.includes("interactive full-duplex");
+          if (!isUnsupportedStream) {
+            throw err;
+          }
+          // Fall through to non-streaming machines.exec() when using web transport
+        }
+      }
 
-    const runExecOnce = async () => {
-      const execPromise = this.client.machines.exec(this.machineId, {
-        command: ["bash", "-c", wrappedCommand],
-        cwd,
-        timeout: timeoutMs,
-        env: mergedEnv,
-      });
+      let abortListener: (() => void) | undefined;
+      const abortPromise = options?.signal
+        ? new Promise<never>((_resolve, reject) => {
+            abortListener = () => {
+              const err = new Error("Command aborted");
+              err.name = "AbortError";
+              reject(err);
+            };
+            if (options.signal!.aborted) {
+              abortListener();
+            } else {
+              options.signal!.addEventListener("abort", abortListener, {
+                once: true,
+              });
+            }
+          })
+        : null;
 
-      const result = abortPromise
-        ? await Promise.race([execPromise, abortPromise])
-        : await execPromise;
-      return mapExec(result);
+      try {
+        const execPromise = this.client.machines.exec(this.machineId, {
+          command: ["bash", "-c", wrappedCommand],
+          cwd,
+          timeout: timeoutMs,
+          env: mergedEnv,
+        });
+
+        const result = abortPromise
+          ? await Promise.race([execPromise, abortPromise])
+          : await execPromise;
+        return mapExec(result);
+      } catch (execErr) {
+        const msg =
+          execErr instanceof Error ? execErr.message : String(execErr);
+        if (msg.toLowerCase().includes("exec timed out")) {
+          await this.killCommand(cmdId).catch(() => {});
+          return {
+            success: false,
+            exitCode: null,
+            stdout: "",
+            stderr: `Command timed out after ${Math.round(timeoutMs / 1000)}s.`,
+            truncated: false,
+            timedOut: true,
+          };
+        }
+        throw execErr;
+      } finally {
+        if (abortListener && options?.signal) {
+          options.signal.removeEventListener("abort", abortListener);
+        }
+      }
     };
 
     try {
@@ -295,9 +483,6 @@ export class BoxdSandbox implements Sandbox {
       }
       throw error;
     } finally {
-      if (abortListener && options?.signal) {
-        options.signal.removeEventListener("abort", abortListener);
-      }
       if (this.hooks?.onCommandEnd) {
         try {
           await this.hooks.onCommandEnd(cmdId);

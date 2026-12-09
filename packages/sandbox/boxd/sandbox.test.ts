@@ -16,6 +16,9 @@ function createFakeBoxdClient() {
         calls.push({ method: "snapshots.get", args: [name] });
         return { id: "snap_1", name, status: "ready" };
       },
+      delete: async (name: string) => {
+        calls.push({ method: "snapshots.delete", args: [name] });
+      },
     },
     machines: {
       get: async (machineId: string) => {
@@ -325,5 +328,107 @@ describe("BoxdSandbox capabilities", () => {
     await expect(
       legacySandbox.execDetached("npm run dev", "/tmp"),
     ).rejects.toThrow(/legacy container image/i);
+  });
+
+  test("exec streams live stdout/stderr via streamExec and preserves partial output on timeout", async () => {
+    const encoder = new TextEncoder();
+    const calls: Array<{ method: string; args: unknown[] }> = [];
+
+    const streamClient = {
+      machines: {
+        streamExec: (machineId: string, params: unknown) => {
+          calls.push({
+            method: "machines.streamExec",
+            args: [machineId, params],
+          });
+          const stdoutChunks = [
+            encoder.encode("step 1\n"),
+            encoder.encode("step 2\n"),
+          ];
+          const stderrChunks = [encoder.encode("warn 1\n")];
+          return {
+            stdout: (async function* () {
+              for (const chunk of stdoutChunks) {
+                yield chunk;
+                await new Promise((resolve) => setTimeout(resolve, 15));
+              }
+            })(),
+            stderr: (async function* () {
+              for (const chunk of stderrChunks) {
+                yield chunk;
+              }
+            })(),
+            wait: async () => {
+              await new Promise((resolve) => setTimeout(resolve, 40));
+              return 0;
+            },
+            close: () => {
+              calls.push({ method: "stream.close", args: [] });
+            },
+            [Symbol.asyncIterator]() {
+              return this.stdout[Symbol.asyncIterator]();
+            },
+          };
+        },
+        exec: async (machineId: string, params: unknown) => {
+          calls.push({ method: "machines.exec", args: [machineId, params] });
+          return { stdout: "", stderr: "", exitCode: 0, success: true };
+        },
+      },
+    } as unknown as Boxd;
+
+    const sandbox = new BoxdSandbox(streamClient, "vm_1", "entry-test");
+    const updates: Array<{ stdout: string; stderr: string }> = [];
+    const okResult = await sandbox.exec("echo hi", "/tmp", 2_000, {
+      onOutput: (u) => updates.push({ stdout: u.stdout, stderr: u.stderr }),
+    });
+
+    expect(okResult.success).toBe(true);
+    expect(okResult.stdout).toBe("step 1\nstep 2\n");
+    expect(okResult.stderr).toBe("warn 1\n");
+    expect(updates.length).toBeGreaterThan(0);
+
+    // Timeout case: preserves partial stdout already streamed before deadline
+    const hangingClient = {
+      machines: {
+        streamExec: (machineId: string, params: unknown) => {
+          calls.push({
+            method: "machines.streamExec",
+            args: [machineId, params],
+          });
+          return {
+            stdout: (async function* () {
+              yield encoder.encode("installing deps...\n");
+              await new Promise((resolve) => setTimeout(resolve, 500));
+            })(),
+            stderr: (async function* () {
+              await new Promise((resolve) => setTimeout(resolve, 500));
+              yield new Uint8Array(0);
+            })(),
+            wait: async () => {
+              await new Promise((resolve) => setTimeout(resolve, 500));
+              return 0;
+            },
+            close: () => {
+              calls.push({ method: "stream.close.timeout", args: [] });
+            },
+          };
+        },
+        exec: async (machineId: string, params: unknown) => {
+          calls.push({
+            method: "machines.exec.kill",
+            args: [machineId, params],
+          });
+          return { stdout: "", stderr: "", exitCode: 0, success: true };
+        },
+      },
+    } as unknown as Boxd;
+
+    const timeoutSandbox = new BoxdSandbox(hangingClient, "vm_1", "entry-test");
+    const timedOutResult = await timeoutSandbox.exec("bun i", "/tmp", 60);
+    expect(timedOutResult.success).toBe(false);
+    expect(timedOutResult.timedOut).toBe(true);
+    expect(timedOutResult.stdout).toContain("installing deps...");
+    expect(timedOutResult.stderr).toContain("Command timed out");
   });
 });

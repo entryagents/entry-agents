@@ -62,7 +62,9 @@ export async function POST(req: Request, context: RouteContext) {
   }
 
   try {
-    const sandbox = await connectSandbox(sessionRecord.sandboxState);
+    const sandbox = await connectSandbox(sessionRecord.sandboxState, {
+      lightweight: true,
+    });
     const rawCwd = (body as Record<string, unknown>)?.cwd;
     const targetCwd =
       typeof rawCwd === "string" && rawCwd.trim().length > 0

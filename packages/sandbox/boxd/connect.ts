@@ -298,7 +298,12 @@ export async function connectBoxd(
     );
   }
 
+  const isLightweight = Boolean(options?.lightweight);
+
   if (!machine) {
+    if (isLightweight) {
+      throw new Error("Sandbox machine is not running");
+    }
     try {
       machine = await provisionBoxdMachineWithEviction({
         targetMachineName: name,
@@ -324,39 +329,88 @@ export async function connectBoxd(
     await client.machines.resume(machine.id);
   }
 
+  // Fast path for already-running VMs on lightweight UI routes (/files, /diff,
+  // /dev-server polling): return a sandbox handle immediately without running
+  // blocking `exec(["true"])` readiness probes, proxy syncs, or spawning a
+  // background apt-get/toolchain bootstrap on every poll.
+  if (isLightweight && machine.status === "running") {
+    const baseDomain = machine.access?.domain || "boxd.sh";
+    const isLegacyContainerImage =
+      typeof machine.imageRef === "string" &&
+      /^ubuntu:/i.test(machine.imageRef);
+    return new BoxdSandbox(
+      client,
+      machine.id,
+      machine.name,
+      options,
+      baseDomain,
+      new Set<number>(),
+      isLegacyContainerImage,
+    );
+  }
+
   const suspendSeconds = options?.autoSuspendSeconds ?? 180;
   const hibernateSeconds = options?.autoHibernateSeconds ?? 600;
 
-  // Ensure every Boxd machine automatically suspends and hibernates on the plan's aggressive schedule.
-  await Promise.allSettled([
-    client.machines.setAutoSuspendTimeout(machine.id, suspendSeconds),
-    client.machines.setAutoHibernateTimeout(machine.id, hibernateSeconds),
-  ]);
+  if (!isLightweight) {
+    // Ensure every Boxd machine automatically suspends and hibernates on the plan's aggressive schedule.
+    await Promise.allSettled([
+      client.machines.setAutoSuspendTimeout(machine.id, suspendSeconds),
+      client.machines.setAutoHibernateTimeout(machine.id, hibernateSeconds),
+    ]);
+  }
 
-  try {
-    await client.machines.waitUntilReady(machine.id);
-  } catch (readyError) {
-    const errorMsg =
-      readyError instanceof Error ? readyError.message : String(readyError);
-    if (
-      errorMsg.includes("exec did not succeed") ||
-      errorMsg.includes("terminal state") ||
-      errorMsg.includes("did not reach 'running'")
-    ) {
-      console.warn(
-        `[boxd] Machine ${machine.id} (${machine.name}) is hung/unhealthy: ${errorMsg}. Evicting and provisioning fresh VM.`,
-      );
-      await client.machines.delete(machine.id).catch(() => {});
-      machine = await createBoxdMachine(client, name, options);
-      await Promise.allSettled([
-        client.machines.setAutoSuspendTimeout(machine.id, suspendSeconds),
-        client.machines.setAutoHibernateTimeout(machine.id, hibernateSeconds),
-      ]);
-      await client.machines.waitUntilReady(machine.id);
-    } else {
-      throw readyError;
+  const wasAlreadyRunning = machine.status === "running";
+  if (!wasAlreadyRunning) {
+    try {
+      await client.machines.waitUntilReady(machine.id, {
+        timeout: isLightweight ? 25_000 : 60_000,
+      });
+    } catch (readyError) {
+      const errorMsg =
+        readyError instanceof Error ? readyError.message : String(readyError);
+      // Only evict a VM if it genuinely died (`terminal state`) or never
+      // booted (`did not reach 'running'`). Never delete a `running` VM on a
+      // slow `exec` probe during heavy `bun install` / build load — that wiped
+      // active agent workspaces mid-command.
+      const shouldEvictDeadVm =
+        !isLightweight &&
+        (errorMsg.includes("terminal state") ||
+          errorMsg.includes("did not reach 'running'"));
+
+      if (shouldEvictDeadVm) {
+        console.warn(
+          `[boxd] Machine ${machine.id} (${machine.name}) failed startup: ${errorMsg}. Evicting and provisioning fresh VM.`,
+        );
+        await client.machines.delete(machine.id).catch(() => {});
+        machine = await createBoxdMachine(client, name, options);
+        await Promise.allSettled([
+          client.machines.setAutoSuspendTimeout(machine.id, suspendSeconds),
+          client.machines.setAutoHibernateTimeout(machine.id, hibernateSeconds),
+        ]);
+        await client.machines.waitUntilReady(machine.id);
+      } else {
+        throw readyError;
+      }
     }
   }
+
+  if (isLightweight) {
+    const baseDomain = machine.access?.domain || "boxd.sh";
+    const isLegacyContainerImage =
+      typeof machine.imageRef === "string" &&
+      /^ubuntu:/i.test(machine.imageRef);
+    return new BoxdSandbox(
+      client,
+      machine.id,
+      machine.name,
+      options,
+      baseDomain,
+      new Set<number>(),
+      isLegacyContainerImage,
+    );
+  }
+
   await client.machines
     .setBotProtection(machine.id, false)
     .catch(() => undefined);
