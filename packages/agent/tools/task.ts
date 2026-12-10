@@ -5,6 +5,7 @@ import {
   type UIToolInvocation,
 } from "ai";
 import { z } from "zod";
+import { PLAN_MODE_ALLOWED_SUBAGENTS } from "./plan-mode";
 import {
   buildSubagentSummaryLines,
   SUBAGENT_REGISTRY,
@@ -179,6 +180,25 @@ IMPORTANT:
         {
           role: "assistant",
           content: `Task not started: maximum subagent delegation depth reached (${MAX_SUBAGENT_DEPTH}). Subagents cannot spawn child subagents. Please execute this work directly.`,
+        },
+      ];
+      yield {
+        final: refused,
+        toolCallCount: 0,
+        startedAt: Date.now(),
+        depth: currentDepth,
+      };
+      return;
+    }
+
+    const isPlanMode = Boolean(
+      (experimental_context as AgentContext | undefined)?.planMode,
+    );
+    if (isPlanMode && !PLAN_MODE_ALLOWED_SUBAGENTS.has(subagentType)) {
+      const refused: ModelMessage[] = [
+        {
+          role: "assistant",
+          content: `Task not started: Plan Mode is active (strictly read-only). Subagent "${subagentType}" has write/execution capabilities and cannot run in Plan Mode. Use "explorer", "architect", or "reviewer" instead.`,
         },
       ];
       yield {

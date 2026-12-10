@@ -437,6 +437,8 @@ export interface AgentContext {
   /** Compaction threshold override (0.1 to 0.95). */
   compactionThreshold?: number;
   permissionMode?: "ask" | "autoAccept" | "fullAccess";
+  /** When true, the turn is strictly read-only (Plan Mode). */
+  planMode?: boolean;
   /** Host-backed image generation service (tools/generate-image.ts). */
   generateImage?: GenerateImageToolContext;
 }

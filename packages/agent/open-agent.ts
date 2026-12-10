@@ -48,11 +48,8 @@ import type {
   SandboxLifecycleHooksContext,
   VercelToolContext,
 } from "./types";
-import {
-  buildSystemPrompt,
-  buildSystemPromptParts,
-  PLAN_MODE_MUTATING_TOOL_NAMES,
-} from "./system-prompt";
+import { buildSystemPrompt, buildSystemPromptParts } from "./system-prompt";
+import { filterToolsForPlanMode } from "./tools/plan-mode";
 import { browserTool } from "./tools/browser";
 import { renderPdfTool } from "./tools/render-pdf";
 import {
@@ -562,9 +559,7 @@ export const openAgent = new ToolLoopAgent({
     const resolvedTools = (() => {
       let current: Record<string, unknown> = { ...baseMergedTools };
       if (options.planMode) {
-        for (const mutatingName of PLAN_MODE_MUTATING_TOOL_NAMES) {
-          delete current[mutatingName];
-        }
+        current = filterToolsForPlanMode(current);
       }
       if (options.toolset) {
         const picked: Record<string, unknown> = {};
@@ -642,6 +637,7 @@ export const openAgent = new ToolLoopAgent({
           ? { lastKnownInputTokens: options.lastKnownInputTokens }
           : {}),
         permissionMode: options.permissionMode ?? "ask",
+        planMode: Boolean(options.planMode),
         github: options.github,
         vercel: options.vercel,
         sandboxLifecycleHooks: options.sandboxLifecycleHooks,
