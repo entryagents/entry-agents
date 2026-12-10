@@ -1701,6 +1701,225 @@ async function performAgentCommitAndPush(params: {
   });
 }
 
+async function performAgentCreatePullRequest(params: {
+  sandboxState: NonNullable<OpenAgentCallOptions["sandbox"]>["state"];
+  userId: string;
+  sessionId: string;
+  sessionTitle: string;
+  repoOwner: string;
+  repoName: string;
+  title?: string;
+  body?: string;
+  baseBranch?: string;
+  draft?: boolean;
+  autoSummarize?: boolean;
+}): Promise<{
+  success: boolean;
+  prNumber?: number;
+  prUrl?: string;
+  title?: string;
+  body?: string;
+  baseBranch?: string;
+  headBranch?: string;
+  draft?: boolean;
+  autoSummarized?: boolean;
+  error?: string;
+}> {
+  "use step";
+
+  const [
+    { connectSandbox },
+    { performAutoCommit },
+    { generatePullRequestContentFromSandbox },
+    { withScopedInstallationOctokit },
+    { verifyRepoAccess },
+    { getUserGitHubToken },
+    { getOctokit },
+    { openPullRequest },
+    { updateSession },
+  ] = await Promise.all([
+    import("@entry-agents/sandbox"),
+    import("@/lib/chat/auto-commit-direct"),
+    import("@/lib/github/pr-content"),
+    import("@/lib/github/app"),
+    import("@/lib/github/access"),
+    import("@/lib/github/token"),
+    import("@/lib/github/client"),
+    import("@/lib/github/pulls"),
+    import("@/lib/db/sessions"),
+  ]);
+
+  const sandbox = await connectSandbox(params.sandboxState);
+  const cwd = sandbox.workingDirectory;
+
+  // Commit & push any pending uncommitted changes first so the remote branch
+  // always matches the working tree before generating the PR summary.
+  const statusCheck = await sandbox.exec("git status --porcelain", cwd, 10_000);
+  if (statusCheck.stdout.trim()) {
+    const commitRes = await performAutoCommit({
+      sandbox,
+      userId: params.userId,
+      sessionId: params.sessionId,
+      sessionTitle: params.sessionTitle,
+      repoOwner: params.repoOwner,
+      repoName: params.repoName,
+    });
+    if (!commitRes.pushed && commitRes.error) {
+      return withoutUndefined({
+        success: false,
+        error: `Failed to push uncommitted changes before opening PR: ${commitRes.error}`,
+      });
+    }
+  }
+
+  const branchRes = await sandbox.exec(
+    "git rev-parse --abbrev-ref HEAD",
+    cwd,
+    5_000,
+  );
+  const headBranch = branchRes.stdout.trim();
+  if (!headBranch || headBranch === "HEAD") {
+    return withoutUndefined({
+      success: false,
+      error:
+        "Cannot create a pull request from detached HEAD. Checkout a feature branch first.",
+    });
+  }
+
+  // Resolve default base branch from GitHub if not explicitly specified.
+  let baseBranch = params.baseBranch?.trim() || "";
+  const userToken = await getUserGitHubToken(params.userId).catch(() => null);
+  const access = await verifyRepoAccess({
+    userId: params.userId,
+    owner: params.repoOwner,
+    repo: params.repoName,
+    requiredUserPermission: "write",
+  }).catch(() => null);
+
+  if (!baseBranch && access?.ok && access.defaultBranch) {
+    baseBranch = access.defaultBranch;
+  }
+
+  const runWithOctokit = async <T>(
+    fn: (
+      octokit: NonNullable<Awaited<ReturnType<typeof getOctokit>>["octokit"]>,
+    ) => Promise<T>,
+  ): Promise<T> => {
+    if (access?.ok) {
+      return await withScopedInstallationOctokit({
+        installationId: access.installationId,
+        repositoryId: access.repositoryId,
+        permissions: {
+          contents: "read",
+          pull_requests: "write",
+          metadata: "read",
+        },
+        operation: fn,
+      });
+    }
+    if (!userToken) {
+      throw new Error(
+        "GitHub authentication unavailable. Connect GitHub in Settings.",
+      );
+    }
+    const resolved = await getOctokit(userToken);
+    if (!resolved.octokit) {
+      throw new Error("GitHub client could not be initialized.");
+    }
+    return fn(resolved.octokit);
+  };
+
+  if (!baseBranch) {
+    baseBranch = await runWithOctokit(async (octokit) => {
+      const { data } = await octokit.rest.repos.get({
+        owner: params.repoOwner,
+        repo: params.repoName,
+      });
+      return data.default_branch || "main";
+    }).catch(() => "main");
+  }
+
+  if (headBranch === baseBranch) {
+    return withoutUndefined({
+      success: false,
+      error: `Current branch '${headBranch}' is the same as base branch '${baseBranch}'. Create a feature branch before opening a PR.`,
+    });
+  }
+
+  let title = params.title?.trim() ?? "";
+  let body = params.body?.trim() ?? "";
+  let autoSummarized = false;
+  const shouldAutoSummarize = params.autoSummarize === true || !title || !body;
+
+  if (shouldAutoSummarize) {
+    const generated = await generatePullRequestContentFromSandbox({
+      sandbox,
+      sessionId: params.sessionId,
+      sessionTitle: params.sessionTitle,
+      baseBranch,
+      branchName: headBranch,
+    });
+    if (generated.success) {
+      if (!title || params.autoSummarize === true) {
+        title = generated.title;
+      }
+      if (!body || params.autoSummarize === true) {
+        body = generated.body;
+      }
+      autoSummarized = true;
+    } else if (!title) {
+      title = params.sessionTitle || `Changes from ${headBranch}`;
+    }
+  }
+
+  try {
+    const opened = await runWithOctokit((octokit) =>
+      openPullRequest({
+        octokit,
+        repoUrl: `https://github.com/${params.repoOwner}/${params.repoName}`,
+        branchName: headBranch,
+        title,
+        body,
+        baseBranch,
+        isDraft: Boolean(params.draft),
+      }),
+    );
+
+    if (!opened.success || !opened.prNumber || !opened.prUrl) {
+      return withoutUndefined({
+        success: false,
+        error: opened.error ?? "Failed to open pull request on GitHub.",
+      });
+    }
+
+    await updateSession(params.sessionId, {
+      prNumber: opened.prNumber,
+      prStatus: "open",
+      branch: headBranch,
+    }).catch(() => undefined);
+
+    return withoutUndefined({
+      success: true,
+      prNumber: opened.prNumber,
+      prUrl: opened.prUrl,
+      title,
+      body,
+      baseBranch,
+      headBranch,
+      draft: Boolean(params.draft),
+      autoSummarized,
+    });
+  } catch (error) {
+    return withoutUndefined({
+      success: false,
+      error:
+        error instanceof Error
+          ? error.message
+          : "Failed to create pull request",
+    });
+  }
+}
+
 /**
  * Cheap Vercel-account-linked check for the agent's `vercel_cli` tool,
  * run as its own step -- same reasoning as performAgentCommitAndPush
@@ -4950,6 +5169,38 @@ const runAgentStep = async (
                 repoOwner: githubContext.repoOwner,
                 repoName: githubContext.repoName,
                 ...(commitMessage ? { commitMessage } : {}),
+              });
+            },
+            createPullRequest: async (input) => {
+              if (
+                !githubContext.hasRepo ||
+                !githubContext.repoOwner ||
+                !githubContext.repoName
+              ) {
+                return {
+                  success: false,
+                  error:
+                    "No GitHub repository is connected to this session yet.",
+                };
+              }
+              const sandbox = await resolveCurrentSandboxContext(
+                agentOptions,
+                sessionId,
+              );
+              return performAgentCreatePullRequest({
+                sandboxState: sandbox.state,
+                userId,
+                sessionId,
+                sessionTitle,
+                repoOwner: githubContext.repoOwner,
+                repoName: githubContext.repoName,
+                ...(input.title ? { title: input.title } : {}),
+                ...(input.body ? { body: input.body } : {}),
+                ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
+                ...(input.draft !== undefined ? { draft: input.draft } : {}),
+                ...(input.autoSummarize !== undefined
+                  ? { autoSummarize: input.autoSummarize }
+                  : {}),
               });
             },
             request: async (input) => {
