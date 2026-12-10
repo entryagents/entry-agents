@@ -10,6 +10,7 @@ import {
 import type { BoxdState } from "./state.ts";
 import { BoxdSandbox } from "./sandbox.ts";
 import { provisionBoxdMachineWithEviction } from "./eviction.ts";
+import { ensureBoxdMachineAgentReady } from "./recovery.ts";
 import { buildToolchainBootstrapScript } from "../toolchain.ts";
 
 export class BoxdSizeVerificationError extends Error {
@@ -500,6 +501,57 @@ export async function connectBoxd(
     );
   }
 
+  const targetWorkDir = options?.workingDirectory ?? BOXD_WORKING_DIRECTORY;
+
+  // Verify the VM guest agent actually answers RPCs before continuing.
+  // A zombie Boxd VM can report status === "running" while its guest agent is
+  // unreachable; recover via reboot -> stop+start -> delete+reprovision.
+  const recovery = await ensureBoxdMachineAgentReady(machine, {
+    execProbe: async (machineId) => {
+      await client.machines.exec(machineId, {
+        command: ["mkdir", "-p", targetWorkDir],
+        timeout: 12_000,
+      });
+    },
+    reboot: async (machineId) => {
+      await client.machines.reboot(machineId);
+    },
+    stop: async (machineId) => {
+      await client.machines.stop(machineId);
+    },
+    start: async (machineId) => {
+      await client.machines.start(machineId);
+    },
+    waitUntilReady: async (machineId, timeoutMs) => {
+      await client.machines.waitUntilReady(machineId, { timeout: timeoutMs });
+    },
+    deleteMachine: async (machineId) => {
+      await client.machines.delete(machineId);
+    },
+    createReplacement: async ({ deleteSucceeded }) => {
+      const replacementName = deleteSucceeded
+        ? name
+        : `${name.replace(/-r[a-z0-9]+$/, "").slice(0, 54)}-r${Date.now().toString(36).slice(-5)}`;
+      const replacement = await provisionBoxdMachineWithEviction({
+        targetMachineName: replacementName,
+        createMachine: () =>
+          createBoxdMachine(client, replacementName, options),
+        listMachines: () => client.machines.list(),
+        deleteMachine: (machineId) => client.machines.delete(machineId),
+      });
+      await Promise.allSettled([
+        client.machines.setAutoSuspendTimeout(replacement.id, suspendSeconds),
+        client.machines.setAutoHibernateTimeout(
+          replacement.id,
+          hibernateSeconds,
+        ),
+      ]);
+      return replacement;
+    },
+    onWarn: (msg) => console.warn(msg),
+  });
+  machine = recovery.machine;
+
   // Always verify that the booted/reconnected Boxd VM matches the exact requested
   // size class (1x4 / 2x8 / 4x16); auto-resize and re-verify if mismatched.
   machine = await verifyAndEnforceBoxdMachineSize(client, machine, options);
@@ -544,10 +596,6 @@ export async function connectBoxd(
     // Named proxies are best-effort; BoxdSandbox.domain falls back to the machine's default HTTPS route.
   }
 
-  const targetWorkDir = options?.workingDirectory ?? BOXD_WORKING_DIRECTORY;
-  await client.machines.exec(machine.id, {
-    command: ["mkdir", "-p", targetWorkDir],
-  });
   const baseDomain = machine.access?.domain || "boxd.sh";
   const isLegacyContainerImage =
     typeof machine.imageRef === "string" && /^ubuntu:/i.test(machine.imageRef);

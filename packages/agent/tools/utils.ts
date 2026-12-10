@@ -142,11 +142,33 @@ async function resolveSandboxForOperation(
     throw new Error(workspacePendingError(toolName));
   }
 
+  const sandbox = await connectSandbox(
+    commandGate.sandboxState,
+    hooks ? { hooks } : undefined,
+  );
+
+  const prevId =
+    "machineId" in commandGate.sandboxState
+      ? commandGate.sandboxState.machineId
+      : undefined;
+  const liveState = sandbox.getState?.();
+  const nextId =
+    liveState && typeof liveState === "object" && "machineId" in liveState
+      ? (liveState as { machineId?: string }).machineId
+      : undefined;
+  if (
+    prevId &&
+    nextId &&
+    prevId !== nextId &&
+    context?.sandboxLifecycleHooks?.onSandboxRecovered
+  ) {
+    await context.sandboxLifecycleHooks
+      .onSandboxRecovered(sandbox, commandGate.sandboxState)
+      .catch(() => undefined);
+  }
+
   return {
-    sandbox: await connectSandbox(
-      commandGate.sandboxState,
-      hooks ? { hooks } : undefined,
-    ),
+    sandbox,
     commandGate,
   };
 }

@@ -79,6 +79,15 @@ export interface SandboxLifecycleHooksContext {
    * the snapshot state rather than assume a value.
    */
   refreshSandboxState: () => Promise<SandboxState | null>;
+  /**
+   * Called when `connectSandbox` self-healed a dead/zombie VM by reprovisioning
+   * a fresh machine with a different state/machineId. Lets the host persist the
+   * new sandboxState to Postgres and hydrate any saved R2 workspace snapshot.
+   */
+  onSandboxRecovered?: (
+    sandbox: Sandbox,
+    previousState: SandboxState,
+  ) => Promise<void>;
 }
 
 /**
