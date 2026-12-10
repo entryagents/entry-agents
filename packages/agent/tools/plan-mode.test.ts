@@ -95,4 +95,21 @@ describe("Plan Mode allowlist enforcement", () => {
     expect(hasPlanModeTrigger("/planner something")).toBe(false);
     expect(hasPlanModeTrigger("please plan this")).toBe(false);
   });
+
+  test("disables needsApproval on every allowed tool in Plan Mode", () => {
+    const filtered = filterToolsForPlanMode({
+      read: { needsApproval: async () => true },
+      web_fetch: { needsApproval: async () => true },
+      x_lookup: { needsApproval: true },
+    });
+    expect((filtered.read as { needsApproval?: unknown }).needsApproval).toBe(
+      false,
+    );
+    expect(
+      (filtered.web_fetch as { needsApproval?: unknown }).needsApproval,
+    ).toBe(false);
+    expect(
+      (filtered.x_lookup as { needsApproval?: unknown }).needsApproval,
+    ).toBe(false);
+  });
 });

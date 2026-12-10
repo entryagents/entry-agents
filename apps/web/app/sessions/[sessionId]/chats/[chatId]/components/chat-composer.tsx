@@ -743,6 +743,74 @@ export const ChatComposer = memo(
             </div>
           )}
           {topPanelsSlot}
+          {planMode &&
+            !isBusy &&
+            !isArchived &&
+            !composerGate &&
+            !showInlineQuestion && (
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/[0.06] px-3 py-1.5 text-xs">
+                <span className="font-medium text-emerald-700 dark:text-emerald-300">
+                  Plan mode · read-only
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 rounded-lg px-2 text-xs text-muted-foreground hover:text-foreground"
+                    onClick={() => {
+                      const promptText =
+                        "/plan Use ask_user_question to clarify any open decisions or trade-offs before finalizing the plan.";
+                      void onSubmitMessage({
+                        payload: { text: promptText },
+                        displayText: promptText,
+                      });
+                    }}
+                  >
+                    Clarify
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 rounded-lg px-2.5 text-xs"
+                    onClick={() => {
+                      setInput((prev) =>
+                        prev.trim() ? prev : "Revise the plan: ",
+                      );
+                      window.requestAnimationFrame(() => {
+                        const el = inputRef.current;
+                        if (el) {
+                          el.focus();
+                          el.setSelectionRange(
+                            el.value.length,
+                            el.value.length,
+                          );
+                        }
+                      });
+                    }}
+                  >
+                    Revise
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="h-7 rounded-lg bg-emerald-600 px-2.5 text-xs font-medium text-white hover:bg-emerald-500"
+                    onClick={() => {
+                      setPlanMode(false);
+                      const approveText =
+                        "Plan approved. Execute it step-by-step now.";
+                      void onSubmitMessage({
+                        payload: { text: approveText },
+                        displayText: approveText,
+                      });
+                    }}
+                  >
+                    Approve & Build
+                  </Button>
+                </div>
+              </div>
+            )}
           <div
             className={`sable-cmp-card relative overflow-hidden ${isDragging ? "ring-2 ring-foreground/30" : ""}`}
           >
@@ -922,9 +990,16 @@ export const ChatComposer = memo(
                       ) {
                         e.preventDefault();
                         if (!isTogglingPermissionMode) {
-                          onPermissionModeChange(
-                            nextPermissionMode(permissionMode),
-                          );
+                          if (planMode) {
+                            setPlanMode(false);
+                            onPermissionModeChange("ask");
+                          } else if (permissionMode === "fullAccess") {
+                            setPlanMode(true);
+                          } else {
+                            onPermissionModeChange(
+                              nextPermissionMode(permissionMode),
+                            );
+                          }
                         }
                         return;
                       }
