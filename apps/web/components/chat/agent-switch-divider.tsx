@@ -1,6 +1,5 @@
 "use client";
 
-import { Cpu } from "lucide-react";
 import { memo, useState } from "react";
 import type { ModelOption } from "@/lib/model-options";
 
@@ -58,8 +57,7 @@ export const AgentSwitchDivider = memo(function AgentSwitchDivider({
       aria-label={`Switched to ${toName}`}
     >
       <span className="h-px flex-1 bg-border/60" />
-      <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-        <Cpu className="h-3.5 w-3.5 shrink-0 text-muted-foreground/75" />
+      <span className="inline-flex min-w-0 items-center text-xs text-muted-foreground">
         <span className="truncate">Switched to {toName}</span>
       </span>
       {isLatest && onSwitchBack && (
