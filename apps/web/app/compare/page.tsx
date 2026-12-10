@@ -1,4 +1,5 @@
 import { ArrowRight, Check } from "lucide-react";
+import { CloudBackdrop } from "@/components/cloud-backdrop";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { LandingFooter } from "@/components/landing/footer";
@@ -117,10 +118,11 @@ const HIGHLIGHTS = [
 
 export default function ComparePage() {
   return (
-    <div className="landing min-h-screen bg-(--l-bg) text-(--l-fg)">
+    <div className="landing relative min-h-screen overflow-x-clip bg-(--l-bg) text-(--l-fg)">
+      <CloudBackdrop />
       <LandingNav />
 
-      <main className="mx-auto max-w-[1200px] px-4 pb-20 pt-24 sm:px-6 sm:pb-28 sm:pt-32 lg:px-8">
+      <main className="relative z-10 mx-auto max-w-[1200px] px-4 pb-20 pt-24 sm:px-6 sm:pb-28 sm:pt-32 lg:px-8">
         {/* Editorial Header */}
         <header className="max-w-2xl">
           <h1 className="font-display text-balance text-3xl font-semibold leading-[1.06] tracking-[-0.03em] text-(--l-fg) sm:text-5xl">
