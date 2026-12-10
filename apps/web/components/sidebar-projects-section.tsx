@@ -5,12 +5,14 @@ import {
   Cloud,
   FolderGit2,
   FolderPlus,
+  GitPullRequest,
   Loader2,
   MoreHorizontal,
   Pencil,
   Plus,
   Trash2,
 } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { CreateProjectDialog } from "@/components/create-project-dialog";
 import {
@@ -19,6 +21,8 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { useSidebar } from "@/components/ui/sidebar";
+import { useIsMobile } from "@/hooks/use-mobile";
 import type { SessionWithUnread } from "@/hooks/use-sessions";
 import type { SidebarProjectGroup } from "@/lib/sessions/group-projects";
 
@@ -56,6 +60,8 @@ export function SidebarProjectsSection({
   onCreateSessionForRepo,
   renderSessionRow,
 }: SidebarProjectsSectionProps) {
+  const isMobile = useIsMobile();
+  const { setOpenMobile } = useSidebar();
   const [sectionOpen, setSectionOpen] = useState(true);
   const [showAllProjects, setShowAllProjects] = useState(false);
   // Every project starts COLLAPSED by default until the user clicks it
@@ -335,6 +341,23 @@ export function SidebarProjectsSection({
                               ) : null}
                             </DropdownMenuContent>
                           </DropdownMenu>
+                        ) : null}
+                        {project.kind === "github" ? (
+                          <Link
+                            href={`/github/${encodeURIComponent(project.repoOwner)}/${encodeURIComponent(project.repoName)}`}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              if (isMobile) setOpenMobile(false);
+                            }}
+                            className="grid size-6 place-items-center rounded-md text-muted-foreground transition-[background-color,color] duration-120 hover:bg-foreground/[0.08] hover:text-foreground"
+                            aria-label={`Open GitHub hub for ${projectLabel}`}
+                            title={`Open GitHub hub for ${projectLabel}`}
+                          >
+                            <GitPullRequest
+                              className="size-3.5"
+                              strokeWidth={1.6}
+                            />
+                          </Link>
                         ) : null}
                         <button
                           type="button"

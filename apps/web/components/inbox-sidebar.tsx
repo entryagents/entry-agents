@@ -7,6 +7,7 @@ import {
   FolderGit2,
   FolderInput,
   GitBranch,
+  GitPullRequest,
   Loader2,
   LogOut,
   Monitor,
@@ -31,7 +32,7 @@ import {
   useBillingMe,
   formatExpirationDate,
 } from "@/components/sidebar-billing-widget";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import type { CSSProperties } from "react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BranchPickerDialog } from "@/components/branch-picker-dialog";
@@ -602,6 +603,7 @@ export function InboxSidebar({
   initialUser,
 }: InboxSidebarProps) {
   const router = useRouter();
+  const pathname = usePathname();
   const { session } = useSession();
   const { isMobile, setOpenMobile } = useSidebar();
   const [showArchived, setShowArchived] = useState(false);
@@ -928,6 +930,35 @@ export function InboxSidebar({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
+        </div>
+
+        {/* Dedicated GitHub Hub navigation */}
+        <div className="mt-0.5 px-1.5">
+          <button
+            type="button"
+            onMouseEnter={() => router.prefetch("/github")}
+            onFocus={() => router.prefetch("/github")}
+            onClick={() => {
+              if (isMobile) setOpenMobile(false);
+              router.push("/github");
+            }}
+            className={`group flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] font-medium transition-colors duration-120 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer ${
+              pathname?.startsWith("/github")
+                ? "bg-foreground/[0.07] text-foreground"
+                : "text-foreground/80 hover:bg-foreground/[0.06] hover:text-foreground active:bg-foreground/[0.09]"
+            }`}
+          >
+            <span
+              className={`grid size-4 shrink-0 place-items-center transition-colors duration-120 ${
+                pathname?.startsWith("/github")
+                  ? "text-foreground"
+                  : "text-muted-foreground group-hover:text-foreground"
+              }`}
+            >
+              <GitPullRequest className="size-4" strokeWidth={1.6} />
+            </span>
+            <span className="truncate">GitHub</span>
+          </button>
         </div>
 
         {/* Search */}
