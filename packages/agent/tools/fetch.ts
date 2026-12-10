@@ -378,12 +378,20 @@ function stripCrossOriginAuthHeaders(
 }
 
 export const webFetchTool = tool({
-  needsApproval: async (_args, { experimental_context }) => {
-    const mode = (
-      experimental_context as
-        | { permissionMode?: "ask" | "autoAccept" | "fullAccess" }
-        | undefined
-    )?.permissionMode;
+  needsApproval: async (args, { experimental_context }) => {
+    const ctx = experimental_context as
+      | {
+          permissionMode?: "ask" | "autoAccept" | "fullAccess";
+          planMode?: boolean;
+        }
+      | undefined;
+    const method = (args?.method ?? "GET").toUpperCase();
+    // In Plan Mode, read-only GET/HEAD fetches do not interrupt planning;
+    // mutating HTTP methods are refused in execute().
+    if (ctx?.planMode && (method === "GET" || method === "HEAD")) {
+      return false;
+    }
+    const mode = ctx?.permissionMode;
     // Unlike bash/read/write (which only gate genuinely dangerous
     // actions), every web_fetch needs approval in "ask" mode -- it's the
     // one truly blanket gate. "autoAccept" exists specifically to lift
@@ -410,6 +418,24 @@ EXAMPLES:
     { url, method = "GET", headers, body },
     { experimental_context, abortSignal },
   ) => {
+    const isPlanMode = Boolean(
+      (experimental_context as { planMode?: boolean } | undefined)?.planMode,
+    );
+    const normalizedMethod = method.toUpperCase();
+    if (
+      isPlanMode &&
+      normalizedMethod !== "GET" &&
+      normalizedMethod !== "HEAD"
+    ) {
+      return {
+        url,
+        status: 403,
+        statusText: "Forbidden in Plan Mode",
+        headers: {},
+        body: `Plan Mode is strictly read-only: HTTP ${normalizedMethod} requests are blocked. Only GET and HEAD are allowed while planning.`,
+        truncated: false,
+      };
+    }
     const secretCtx = (
       experimental_context && typeof experimental_context === "object"
         ? experimental_context

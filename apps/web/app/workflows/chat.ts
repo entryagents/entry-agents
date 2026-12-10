@@ -3222,8 +3222,11 @@ export async function runAgentWorkflow(options: Options) {
     const guidedFrontendWorkflow =
       modelRuntime.guidedFrontendWorkflowEnabled ||
       hasGuidedFrontendWorkflowTrigger(latestMessage);
+    const latestUserMessage =
+      [...options.messages].toReversed().find((m) => m.role === "user") ??
+      latestMessage;
     const latestUserText =
-      latestMessage?.parts
+      latestUserMessage?.parts
         ?.filter(
           (p): p is { type: "text"; text: string } =>
             p.type === "text" && typeof p.text === "string",
