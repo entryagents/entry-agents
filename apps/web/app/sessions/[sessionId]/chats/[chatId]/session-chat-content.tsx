@@ -1822,6 +1822,10 @@ export function SessionChatContent({
       lastSendTimestampRef.current = Date.now();
       hasSeenAssistantRenderableContentRef.current = false;
       void setChatStreaming(chatInfo.id, true);
+      scrollToBottom();
+      requestAnimationFrame(() => {
+        scrollToBottom();
+      });
 
       try {
         await sendMessage(message);
@@ -1858,7 +1862,7 @@ export function SessionChatContent({
         throw error;
       }
     },
-    [chatInfo.id, sendMessage, setChatStreaming, setMessages],
+    [chatInfo.id, scrollToBottom, sendMessage, setChatStreaming, setMessages],
   );
 
   const consumedPendingPromptChatIdRef = useRef<string | null>(null);
