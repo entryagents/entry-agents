@@ -288,6 +288,16 @@ export async function generatePullRequestContentFromSandbox(
     };
   }
 
+  const diffRef = mergeBase ?? finalBaseRef;
+  const diffPatchResult = await sandbox
+    .exec(
+      `git diff ${diffRef}..HEAD -- ':!*lock*' ':!*.lock' ':!*.min.*' | head -c 10000`,
+      cwd,
+      15000,
+    )
+    .catch(() => null);
+  const diffPatch = diffPatchResult?.stdout?.trim() ?? "";
+
   const [conversationContext, pullRequestContextSection] = await Promise.all([
     getConversationContext(sessionId),
     resolvePullRequestContextSection({
@@ -296,7 +306,10 @@ export async function generatePullRequestContentFromSandbox(
     }),
   ]);
   const conversationSection = conversationContext
-    ? `\nConversation context:\n${conversationContext.slice(0, 8000)}\n`
+    ? `\nConversation context:\n${conversationContext.slice(0, 6000)}\n`
+    : "";
+  const diffPatchSection = diffPatch
+    ? `\nCode diff preview (truncated to 10KB, lockfiles excluded):\n\`\`\`diff\n${diffPatch}\n\`\`\`\n`
     : "";
 
   let prContent: z.infer<typeof prContentSchema>;
@@ -311,7 +324,7 @@ export async function generatePullRequestContentFromSandbox(
       output: Output.object({
         schema: prContentSchema,
       }),
-      prompt: `Generate a pull request title and body for these changes.
+      prompt: `Generate a clear, accurate pull request title and markdown body grounded strictly in the actual diff and commits below.
 
 CRITICAL FORMATTING RULE: The body field must contain real newlines (actual line breaks), NOT literal backslash-n sequences. Never write \\n in the output — use actual new lines instead.
 
@@ -319,30 +332,26 @@ The body MUST follow this exact format:
 
 ## Summary
 
-<One or two sentences describing the overall purpose of the PR.>
+<One or two sentences explaining what changed and why.>
 
 ## Changes
 
 **<Group label> (\`<file path>\`)**
 
-- <Change description>
-- <Change description>
+- <Specific change grounded in the diff>
+- <Specific change grounded in the diff>
 
-**<Group label> (\`<file path>\`)**
-
-- <Change description>
-- <Change description>
-
-Group related changes by area (e.g. API, UI, Config, Tests) and include the file path in backticks after the group label. Each change should be a concise bullet point. If a group has sub-details, use nested bullets.
+Group related changes by area (e.g. API, UI, Sandbox, Tests) and include the file path in backticks after the group label. Do not invent behavior or test results not shown below.
 
 Session: ${sessionTitle}
 Branch: ${branchName} -> ${baseBranch}
 ${conversationSection}
-Changes summary:
+Diff stat:
 ${diffStats}
 
 Commits:
-${commitLog}`,
+${commitLog}
+${diffPatchSection}`,
     });
 
     if (!output) {

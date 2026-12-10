@@ -202,12 +202,37 @@ export interface GithubToolContext {
    */
   cli: (input: { args: string }) => Promise<GithubRawCliResult>;
   /**
+   * Commits any pending changes, auto-summarizes the real git diff into a
+   * structured PR title + body (when title/body omitted or autoSummarize is
+   * true), opens the PR on GitHub, and records it on the session.
+   */
+  createPullRequest?: (input: {
+    title?: string;
+    body?: string;
+    baseBranch?: string;
+    draft?: boolean;
+    autoSummarize?: boolean;
+  }) => Promise<GithubCreatePrToolResult>;
+  /**
    * Returns a fresh GitHub token (repo-scoped App token or user OAuth token)
    * for ephemeral mode-0700 GIT_ASKPASS injection during bash git network
    * commands (`git push/pull/fetch/clone/ls-remote/submodule`). Never persisted
    * to disk or `.git/config`.
    */
   getGitToken?: () => Promise<string | null>;
+}
+
+export interface GithubCreatePrToolResult {
+  success: boolean;
+  prNumber?: number;
+  prUrl?: string;
+  title?: string;
+  body?: string;
+  baseBranch?: string;
+  headBranch?: string;
+  draft?: boolean;
+  autoSummarized?: boolean;
+  error?: string;
 }
 
 export interface GithubRawCliResult {
@@ -228,17 +253,25 @@ export interface GithubCommitToolResult {
 
 /**
  * Normalized result for the unified github_cli tool (see
- * tools/github.ts githubCliTool) -- a single shape covering both
+ * tools/github.ts githubCliTool) -- a single shape covering all
  * actions so the model gets one consistent result format regardless of
  * which action it called, mirroring VercelCliToolResult below.
  */
 export interface GithubCliToolResult {
   success: boolean;
-  action: "commit_and_push" | "api" | "cli";
+  action: "commit_and_push" | "create_pr" | "api" | "cli";
   committed?: boolean;
   pushed?: boolean;
   commitSha?: string;
   commitUrl?: string;
+  prNumber?: number;
+  prUrl?: string;
+  title?: string;
+  body?: string;
+  baseBranch?: string;
+  headBranch?: string;
+  draft?: boolean;
+  autoSummarized?: boolean;
   status?: number;
   data?: unknown;
   exitCode?: number | null;

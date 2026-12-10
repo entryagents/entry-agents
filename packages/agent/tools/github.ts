@@ -6,9 +6,9 @@ import type { GithubCliToolResult } from "../types";
 
 const githubCliInputSchema = z.object({
   action: z
-    .enum(["commit_and_push", "api", "cli"])
+    .enum(["commit_and_push", "create_pr", "api", "cli"])
     .describe(
-      "'commit_and_push': commit and push all current uncommitted sandbox changes to the connected repo on the current branch. 'api': call any GitHub REST API endpoint for this repo (or beyond) -- list/create/update/close/merge pull requests and issues, read or post comments and reviews, manage labels, branches, releases, etc. 'cli': run an arbitrary gh <args> command for anything a single REST call can't cover cleanly (gh pr create/checks/review, gh run watch/rerun, gh release create with assets, gh workflow run with inputs, gh issue develop, etc.).",
+      "'commit_and_push': commit and push all current uncommitted sandbox changes to the connected repo on the current branch. 'create_pr': commit/push any pending changes, automatically summarize the real git diff into a structured PR title + description (Summary + grouped Changes by file), open the PR on GitHub, and link it to this session. 'api': call any GitHub REST API endpoint for this repo (or beyond). 'cli': run an arbitrary gh <args> command.",
     ),
   commitTitle: z
     .string()
@@ -22,6 +22,35 @@ const githubCliInputSchema = z.object({
     .optional()
     .describe(
       "Only used with action 'commit_and_push'. Optional longer commit body/description.",
+    ),
+  title: z
+    .string()
+    .max(120)
+    .optional()
+    .describe(
+      "Only used with action 'create_pr'. Optional PR title; leave omitted to auto-generate a concise conventional title from the diff.",
+    ),
+  body: z
+    .string()
+    .optional()
+    .describe(
+      "Only used with action 'create_pr'. Optional PR description; leave omitted to auto-generate a structured markdown summary from the real git diff.",
+    ),
+  baseBranch: z
+    .string()
+    .optional()
+    .describe(
+      "Only used with action 'create_pr'. Target base branch (defaults to the repo's default branch, e.g. 'main').",
+    ),
+  draft: z
+    .boolean()
+    .optional()
+    .describe("Only used with action 'create_pr'. Create as a draft PR."),
+  autoSummarize: z
+    .boolean()
+    .optional()
+    .describe(
+      "Only used with action 'create_pr'. Defaults to true when title or body is omitted — analyzes the real git diff to write the PR title and structured summary.",
     ),
   method: z
     .enum(["GET", "POST", "PATCH", "PUT", "DELETE"])
@@ -45,36 +74,12 @@ const githubCliInputSchema = z.object({
     .string()
     .optional()
     .describe(
-      "Only used with action 'cli'. Everything that goes after gh on the command line, e.g. 'pr create --title \"fix\" --body \"...\" --base main', 'pr checks 12', 'run list --limit 5', 'release create v1.0.0 ./dist/app.zip'. Do not include the word 'gh' itself, and never pass a token yourself -- authentication and repo scoping are injected automatically for this session's connected repo.",
+      "Only used with action 'cli'. Everything that goes after gh on the command line, e.g. 'pr checks 12', 'run list --limit 5', 'release create v1.0.0 ./dist/app.zip'. Do not include the word 'gh' itself, and never pass a token yourself -- authentication and repo scoping are injected automatically for this session's connected repo.",
     ),
 });
 
 export type GithubCliToolInput = z.infer<typeof githubCliInputSchema>;
 
-/**
- * Single entry point for every GitHub action the agent can take on its
- * own initiative, mirroring the vercelCliTool pattern: one action-based
- * tool instead of a tool-per-action, with a generic REST passthrough
- * (action 'api') so the agent can do essentially anything the GitHub API
- * supports -- not just the couple of actions we thought to hardcode.
- * Both actions route through closures injected by the web app in
- * AgentContext.github (see apps/web/app/workflows/chat.ts) rather than
- * touching git credentials or the GitHub API directly:
- *
- * - commit_and_push -> github.commitAndPush(): the SAME verified-commit
- *   path as the UI's "Commit & Push" button (stage-all -> build commit
- *   intent -> signed GitHub API commit). Kept as its own action because
- *   it depends on the sandbox's actual working-tree diff, which isn't
- *   expressible as a plain REST call.
- * - api -> github.request(): a generic Octokit request, same
- *   authenticated GitHub App client as commitAndPush -- see
- *   apps/web/lib/github/client.ts getOctokit().
- *
- * This tool can't exist without that injected context (packages/agent
- * has no DB or GitHub App access of its own), so each action degrades to
- * a clear error instead of failing silently when nothing is injected, or
- * when no repo is connected yet.
- */
 const GITHUB_BOILERPLATE_KEYS = new Set([
   "node_id",
   "gravatar_id",
@@ -160,7 +165,7 @@ export function boundGitHubApiData(data: unknown): unknown {
 export function githubCliTool() {
   return tool({
     description:
-      "Take GitHub actions for this user: commit_and_push (commit and push all current uncommitted sandbox changes, using the exact same verified path as the UI's 'Commit & Push' button), api (call any GitHub REST API endpoint -- PRs, issues, comments, reviews, labels, merges, branches, releases, anything), or cli (run an arbitrary authenticated `gh <args>` command for anything the api action can't express as one REST call).\n\nThe 'api' action works even when NO repository is connected to this chat -- it acts on the user's GitHub account. Paths are resolved as follows: a path starting with '/' is an absolute API path resolved as-is ('/user', '/repos/{owner}/{repo}/pulls'), while a repo-relative path is expanded against the connected repository. If no repo is connected, use absolute paths.\n\nUse 'api' for simple one-shot REST reads/writes (fetching PR comments, adding a label). Use 'cli' for multi-step or file-upload gh workflows (gh pr create with a body from a file, gh release create with asset uploads, gh run watch, gh workflow run with typed -f inputs). commit_and_push and cli require a connected repository and return a clear error otherwise -- relay that to the user (repo icon next to the chat), don't try to work around it with raw git commands.",
+      "Take GitHub actions for this user: commit_and_push (commit and push all current uncommitted sandbox changes), create_pr (commit/push any pending changes, auto-summarize the real git diff into a clean structured PR title & body, open the PR, and attach it to this session), api (call any GitHub REST API endpoint), or cli (run an arbitrary authenticated `gh <args>` command).\n\nPrefer `create_pr` whenever opening a pull request for the connected repo — leave `title` and `body` omitted (or set `autoSummarize: true`) to automatically generate an accurate diff-grounded summary and immediately sync the PR badge into the session UI.",
     inputSchema: githubCliInputSchema,
     execute: async (
       input,
@@ -179,13 +184,10 @@ export function githubCliTool() {
 
       const { github } = experimental_context;
 
-      // Per-action gating: both `api` (with absolute paths like "/user") and
-      // `cli` (e.g. "repo list", "pr view 12 -R owner/repo", "api /user") work
-      // account-wide even when no repository is connected to this chat.
-      // Only `commit_and_push` and repo-relative `api` paths require a linked repo.
       const requestPath = input.path ?? "";
       const needsRepo =
         input.action === "commit_and_push" ||
+        input.action === "create_pr" ||
         (input.action === "api" && !requestPath.startsWith("/"));
       if (needsRepo && !github.hasRepo) {
         return {
@@ -196,6 +198,45 @@ export function githubCliTool() {
               ? "No repository is connected to this session, and this path is repo-relative. Use an absolute path (e.g. '/user', '/repos/{owner}/{repo}/pulls') to act on the user's GitHub account directly, or connect a repository via the repo icon next to the chat."
               : "No GitHub repository is connected to this session yet. Ask the user to connect one via the repo icon next to the chat, then try again.",
         };
+      }
+
+      if (input.action === "create_pr") {
+        if (!github.createPullRequest) {
+          return {
+            success: false,
+            action: input.action,
+            error: "Auto-summarized PR creation is not available in this host.",
+          };
+        }
+        try {
+          const result = await github.createPullRequest({
+            title: input.title,
+            body: input.body,
+            baseBranch: input.baseBranch,
+            draft: input.draft,
+            autoSummarize: input.autoSummarize,
+          });
+          return {
+            success: result.success,
+            action: input.action,
+            prNumber: result.prNumber,
+            prUrl: result.prUrl,
+            title: result.title,
+            body: result.body,
+            baseBranch: result.baseBranch,
+            headBranch: result.headBranch,
+            draft: result.draft,
+            autoSummarized: result.autoSummarized,
+            error: result.error,
+          };
+        } catch (error) {
+          return {
+            success: false,
+            action: input.action,
+            error:
+              error instanceof Error ? error.message : "Failed to create PR",
+          };
+        }
       }
 
       if (input.action === "commit_and_push") {

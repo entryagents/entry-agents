@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { getServerSession } from "@/lib/session/get-server-session";
+import { verifyRepoAccess } from "@/lib/github/access";
+import { withScopedInstallationOctokit } from "@/lib/github/app";
 import { getUserGitHubToken } from "@/lib/github/token";
 
 const linkItemSchema = z.object({
@@ -13,7 +15,31 @@ const requestSchema = z.object({
   links: z.array(linkItemSchema).max(25),
 });
 
-export type GitHubLinkState = "open" | "merged" | "closed";
+export type GitHubLinkState = "open" | "draft" | "merged" | "closed";
+
+function classifyGitHubItemState(
+  kind: "pull" | "issues",
+  data: {
+    state?: string;
+    draft?: boolean;
+    merged?: boolean;
+    merged_at?: string | null;
+  },
+): GitHubLinkState | null {
+  if (kind === "pull" && (data.merged || data.merged_at)) {
+    return "merged";
+  }
+  if (data.state === "closed") {
+    return "closed";
+  }
+  if (kind === "pull" && data.draft) {
+    return "draft";
+  }
+  if (data.state === "open") {
+    return "open";
+  }
+  return null;
+}
 
 export async function POST(req: Request) {
   const session = await getServerSession();
@@ -49,20 +75,61 @@ export async function POST(req: Request) {
         const res = await fetch(endpoint, {
           headers,
           signal: AbortSignal.timeout(4000),
-          next: { revalidate: 60 },
+          cache: "no-store",
         });
-        if (!res.ok) return;
-        const data = (await res.json()) as {
-          state?: string;
-          merged?: boolean;
-          merged_at?: string | null;
-        };
-        if (link.kind === "pull" && (data.merged || data.merged_at)) {
-          states[key] = "merged";
-        } else if (data.state === "closed") {
-          states[key] = "closed";
-        } else if (data.state === "open") {
-          states[key] = "open";
+
+        if (res.ok) {
+          const data = (await res.json()) as {
+            state?: string;
+            draft?: boolean;
+            merged?: boolean;
+            merged_at?: string | null;
+          };
+          const classified = classifyGitHubItemState(link.kind, data);
+          if (classified) {
+            states[key] = classified;
+            return;
+          }
+        }
+
+        // Fallback to GitHub App installation token for private repos where
+        // the user's OAuth token lacks repo scope.
+        const access = await verifyRepoAccess({
+          userId: session.user.id,
+          owner: link.owner,
+          repo: link.repo,
+          requiredUserPermission: "read",
+        }).catch(() => null);
+        if (!access?.ok) {
+          return;
+        }
+        const appResult = await withScopedInstallationOctokit({
+          installationId: access.installationId,
+          repositoryId: access.repositoryId,
+          permissions:
+            link.kind === "pull"
+              ? { pull_requests: "read", metadata: "read" }
+              : { issues: "read", metadata: "read" },
+          operation: async (octokit) => {
+            if (link.kind === "pull") {
+              const { data } = await octokit.rest.pulls.get({
+                owner: link.owner,
+                repo: link.repo,
+                pull_number: link.number,
+              });
+              return classifyGitHubItemState("pull", data);
+            }
+            const { data } = await octokit.rest.issues.get({
+              owner: link.owner,
+              repo: link.repo,
+              issue_number: link.number,
+            });
+            return classifyGitHubItemState("issues", data);
+          },
+        }).catch(() => null);
+
+        if (appResult) {
+          states[key] = appResult;
         }
       } catch {
         // Best-effort status hydration
@@ -72,6 +139,6 @@ export async function POST(req: Request) {
 
   return Response.json(
     { states },
-    { headers: { "Cache-Control": "private, max-age=60" } },
+    { headers: { "Cache-Control": "no-store" } },
   );
 }
