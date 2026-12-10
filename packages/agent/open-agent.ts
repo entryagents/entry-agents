@@ -40,6 +40,7 @@ import {
 } from "./plugins";
 import { rebuildTeamBoardFromMessages } from "./team";
 import type {
+  GenerateImageToolContext,
   SubagentBudgetGuard,
   GithubToolContext,
   InboxToolContext,
@@ -88,6 +89,7 @@ import {
   vercelApiTool,
   vercelCliTool,
   visualizeTool,
+  generateImageTool,
   webFetchTool,
   webSearchTool,
   writeFileTool,
@@ -172,6 +174,7 @@ const callOptionsSchema = z.object({
   // through the server's own code paths. Optional: non-web hosts and tests
   // simply don't offer the tool.
   sandboxControl: z.custom<SandboxControlContext>().optional(),
+  generateImage: z.custom<GenerateImageToolContext>().optional(),
   // Extra tools merged on top of the built-in set for this call only
   // (e.g. tools/mcp.ts's createMcpToolSet() output). The caller owns
   // the full lifecycle -- resolving which servers to connect to,
@@ -301,6 +304,7 @@ const tools = {
   kill_process: killProcessTool,
   inbox: inboxTool,
   visualize: visualizeTool,
+  generate_image: generateImageTool,
   browser: browserTool(),
   render_pdf: renderPdfTool(),
   pgx: createPgxTool(),
@@ -642,6 +646,7 @@ export const openAgent = new ToolLoopAgent({
         vercel: options.vercel,
         sandboxLifecycleHooks: options.sandboxLifecycleHooks,
         sandboxControl: options.sandboxControl,
+        generateImage: options.generateImage,
         inboxHooks: options.inboxHooks,
         billingGuard: options.billingGuard,
         secretCatalog,

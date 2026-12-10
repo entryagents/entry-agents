@@ -96,3 +96,8 @@ export {
 } from "./archive";
 export { dataTransformTool, type DataTransformInput } from "./data-transform";
 export { virtualBashTool, type VirtualBashInput } from "./virtual-bash";
+export {
+  generateImageTool,
+  type GenerateImageToolInput,
+  type GenerateImageToolOutput,
+} from "./generate-image";
