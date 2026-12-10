@@ -437,6 +437,27 @@ export interface AgentContext {
   /** Compaction threshold override (0.1 to 0.95). */
   compactionThreshold?: number;
   permissionMode?: "ask" | "autoAccept" | "fullAccess";
+  /** Host-backed image generation service (tools/generate-image.ts). */
+  generateImage?: GenerateImageToolContext;
+}
+
+export type GenerateImageAspectRatio = "1:1" | "16:9" | "9:16" | "4:3" | "3:4";
+
+export interface GenerateImageToolResult {
+  url: string;
+  mimeType: string;
+  revisedPrompt?: string | null;
+  model?: string | null;
+  /** Optional base64-encoded image bytes for saving to the sandbox workspace. */
+  base64?: string | null;
+}
+
+export interface GenerateImageToolContext {
+  generate: (params: {
+    prompt: string;
+    aspectRatio: GenerateImageAspectRatio;
+    filename?: string;
+  }) => Promise<GenerateImageToolResult>;
 }
 
 export interface SandboxExecutionContext {

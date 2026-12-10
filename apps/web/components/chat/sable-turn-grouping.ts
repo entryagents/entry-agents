@@ -382,7 +382,12 @@ export function groupWorkRunItems(
 
 function isAlwaysVisibleShowTool(part: WebAgentUIToolPart): boolean {
   const toolName = getToolPartName(part);
-  if (part.type === "tool-visualize" || toolName === "visualize") {
+  if (
+    part.type === "tool-visualize" ||
+    toolName === "visualize" ||
+    part.type === "tool-generate_image" ||
+    toolName === "generate_image"
+  ) {
     return true;
   }
   if (toolName === "show_widget") {

@@ -83,6 +83,9 @@ export type {
 } from "./tools/task";
 export type {
   AgentContext,
+  GenerateImageAspectRatio,
+  GenerateImageToolContext,
+  GenerateImageToolResult,
   GithubApiRequestInput,
   GithubApiResult,
   GithubCliToolResult,
@@ -96,6 +99,11 @@ export type {
   VercelCliToolResult,
   VercelToolContext,
 } from "./types";
+export {
+  generateImageTool,
+  type GenerateImageToolInput,
+  type GenerateImageToolOutput,
+} from "./tools/generate-image";
 export {
   addLanguageModelUsage,
   collectTaskToolUsage,

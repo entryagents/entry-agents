@@ -43,6 +43,7 @@ import {
 } from "@/lib/chat/recoverable-step-error";
 
 import { getRun } from "workflow/api";
+import { generateImageAsset } from "@/lib/media/generate-image";
 import { assistantFileLinkPrompt } from "@/lib/assistant-file-links";
 import { addLanguageModelUsage } from "./usage-utils";
 import { enrichUsageWithProviderCache } from "@/lib/chat/usage-extract";
@@ -5415,6 +5416,9 @@ const runAgentStep = async (
               }),
           }
         : undefined,
+      generateImage: {
+        generate: generateImageAsset,
+      },
       // Rebuilt here for the same reason as commitAndPush above --
       // functions can't cross the workflow-step boundary. Lets the
       // sandbox-lifecycle workflow (a different process, running near

@@ -30,6 +30,7 @@ import { ProcessRenderer } from "./renderers/process-renderer";
 import { InboxRenderer } from "./renderers/inbox-renderer";
 import { isMcpOrBridgeTool, McpRenderer } from "./renderers/mcp-renderer";
 import { VisualizeToolRenderer } from "./renderers/visualize-tool-renderer";
+import { GenerateImageToolRenderer } from "./renderers/generate-image-tool-renderer";
 import { TeamBoardRenderer } from "./renderers/team-board-renderer";
 import {
   ComposioToolRenderer,
@@ -139,6 +140,8 @@ function ToolCallBody({
       return (
         <VisualizeToolRenderer part={part} state={state} {...approvalProps} />
       );
+    case "tool-generate_image":
+      return <GenerateImageToolRenderer part={part} state={state} />;
     case "tool-team_board":
       return <TeamBoardRenderer part={part} state={state} {...approvalProps} />;
     default: {
