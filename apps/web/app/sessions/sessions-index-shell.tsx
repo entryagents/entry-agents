@@ -519,8 +519,8 @@ export function SessionsIndexShell() {
             </h1>
           </div>
 
-          {/* Clean project / shared-session picker sitting right above the composer */}
-          <div className="flex items-center justify-between px-1">
+          {/* Clean project / repo picker on left, branch picker on right above composer */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <NewChatProjectPicker
               target={selectedTarget}
               projectGroups={projectGroups}
@@ -529,6 +529,18 @@ export function SessionsIndexShell() {
               onCreateFolder={createProject}
               onCreateRepoProject={createRepoProject}
             />
+            {selectedTarget.kind === "github" && (
+              <NewChatBranchPicker
+                owner={selectedTarget.repoOwner}
+                repo={selectedTarget.repoName}
+                selectedBranch={selectedBranch}
+                isNewBranch={isNewBranch}
+                onChange={({ branch, isNewBranch: nextNew }) => {
+                  setSelectedBranch(branch);
+                  setIsNewBranch(nextNew);
+                }}
+              />
+            )}
           </div>
 
           <ChatComposer
@@ -597,22 +609,6 @@ export function SessionsIndexShell() {
               ) : null
             }
           />
-
-          {/* Clean branch selector below composer when a GitHub repo project is active */}
-          {selectedTarget.kind === "github" && (
-            <div className="flex items-center px-1">
-              <NewChatBranchPicker
-                owner={selectedTarget.repoOwner}
-                repo={selectedTarget.repoName}
-                selectedBranch={selectedBranch}
-                isNewBranch={isNewBranch}
-                onChange={({ branch, isNewBranch: nextNew }) => {
-                  setSelectedBranch(branch);
-                  setIsNewBranch(nextNew);
-                }}
-              />
-            </div>
-          )}
         </div>
       </div>
 

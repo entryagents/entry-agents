@@ -1088,14 +1088,14 @@ export const ChatComposer = memo(
                         contextInfo={contextInfo}
                       />
                     )}
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1">
                     <PermissionModeSelector
                       value={permissionMode}
                       onChange={onPermissionModeChange}
                       disabled={isArchived || isTogglingPermissionMode}
                     />
-                  </div>
-
-                  <div className="flex shrink-0 items-center gap-1">
                     <Button
                       type="button"
                       variant="ghost"
