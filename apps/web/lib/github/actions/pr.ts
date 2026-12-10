@@ -1,6 +1,6 @@
 "use server";
 
-import { connectSandbox } from "@entry-agents/sandbox";
+import { connectSandbox, withTemporaryGitHubAuth } from "@entry-agents/sandbox";
 import {
   openPullRequest as openPullRequestOnGitHub,
   enableAutoMerge,
@@ -15,7 +15,11 @@ import {
   verifyRepoAccess,
   getRepoAccessErrorMessage,
 } from "@/lib/github/access";
-import { withScopedInstallationOctokit } from "@/lib/github/app";
+import {
+  mintInstallationToken,
+  revokeInstallationToken,
+  withScopedInstallationOctokit,
+} from "@/lib/github/app";
 import { getGitHubAppUserToken, getUserGitHubToken } from "@/lib/github/token";
 import { generatePullRequestContentFromSandbox } from "@/lib/github/pr-content";
 import { getSessionById, updateSession } from "@/lib/db/sessions";
@@ -169,12 +173,38 @@ export async function generatePrContent(params: {
     resolvedBranch = liveBranch;
   }
 
-  // fetch from origin
-  await sandbox.exec(
-    `git fetch origin ${baseBranch}:refs/remotes/origin/${baseBranch}`,
-    cwd,
-    30000,
-  );
+  // fetch from origin with short-lived read token so private repos succeed
+  const fetchCommand = `GIT_TERMINAL_PROMPT=0 git fetch origin ${baseBranch}:refs/remotes/origin/${baseBranch}`;
+  if (sessionRecord.repoOwner && sessionRecord.repoName) {
+    const access = await verifyRepoAccess({
+      userId: session.user.id,
+      owner: sessionRecord.repoOwner,
+      repo: sessionRecord.repoName,
+      requiredUserPermission: "read",
+    }).catch(() => null);
+    if (access?.ok) {
+      const readToken = await mintInstallationToken({
+        installationId: access.installationId,
+        repositoryIds: [access.repositoryId],
+        permissions: { contents: "read" },
+      }).catch(() => null);
+      if (readToken) {
+        try {
+          await withTemporaryGitHubAuth(sandbox, readToken.token, () =>
+            sandbox.exec(fetchCommand, cwd, 30000),
+          );
+        } finally {
+          await revokeInstallationToken(readToken.token);
+        }
+      } else {
+        await sandbox.exec(fetchCommand, cwd, 30000).catch(() => {});
+      }
+    } else {
+      await sandbox.exec(fetchCommand, cwd, 30000).catch(() => {});
+    }
+  } else {
+    await sandbox.exec(fetchCommand, cwd, 30000).catch(() => {});
+  }
 
   // check for uncommitted changes
   const statusResult = await sandbox.exec("git status --porcelain", cwd, 10000);
