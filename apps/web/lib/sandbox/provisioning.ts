@@ -40,7 +40,6 @@ import {
 import {
   mintInstallationToken,
   revokeInstallationToken,
-  type ScopedInstallationToken,
 } from "@/lib/github/app";
 import { getGitHubUserProfile } from "@/lib/github/users";
 import {
@@ -178,7 +177,7 @@ async function getGitUser(user: UserRecord) {
 async function getSetupToken(params: {
   userId: string;
   session: SessionRecord;
-}): Promise<ScopedInstallationToken | undefined> {
+}): Promise<{ token: string; isInstallationToken: boolean } | undefined> {
   if (!params.session.cloneUrl) {
     return undefined;
   }
@@ -192,14 +191,31 @@ async function getSetupToken(params: {
     repo: params.session.repoName,
   });
   if (!access.ok) {
+    // verifyRepoAccess already confirmed the user's OAuth token can read this
+    // repo before returning no_installation / app_no_access. Fall back to the
+    // user's GitHub OAuth token so forks and org repos without the App still
+    // clone and boot cleanly.
+    if (
+      access.reason === "no_installation" ||
+      access.reason === "app_no_access"
+    ) {
+      const { getUserGitHubToken } = await import("@/lib/github/token");
+      const userToken = await getUserGitHubToken(params.userId).catch(
+        () => null,
+      );
+      if (userToken) {
+        return { token: userToken, isInstallationToken: false };
+      }
+    }
     throw new Error(getRepoAccessErrorMessage(access.reason));
   }
 
-  return mintInstallationToken({
+  const minted = await mintInstallationToken({
     installationId: access.installationId,
     repositoryIds: [access.repositoryId],
     permissions: { contents: "read" },
   });
+  return { token: minted.token, isInstallationToken: true };
 }
 
 async function installSessionGlobalSkills(params: {
@@ -643,7 +659,7 @@ export async function provisionSessionSandbox(params: {
       sandbox = await connectWithOptions(undefined, true);
     }
   } finally {
-    if (setupToken) {
+    if (setupToken?.isInstallationToken) {
       await revokeInstallationToken(setupToken.token);
     }
   }
