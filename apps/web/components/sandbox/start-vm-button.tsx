@@ -44,6 +44,7 @@ export function StartVmButton({
       });
       const data = (await response.json().catch(() => ({}))) as {
         error?: string;
+        code?: string;
         sandboxState?: unknown;
       };
 
@@ -52,6 +53,17 @@ export function StartVmButton({
           data.error || `Failed to start VM (HTTP ${response.status})`;
         setErrorMessage(msg);
         toast.error(msg);
+        if (
+          data.code === "SANDBOX_CAP_REACHED" ||
+          data.code === "SANDBOX_CONCURRENCY_LIMIT_REACHED"
+        ) {
+          const { dispatchOpenUpgradeModal } =
+            await import("@/app/sessions/[sessionId]/chats/[chatId]/hooks/use-upgrade-limit-modal");
+          dispatchOpenUpgradeModal({
+            errorCode: data.code,
+            detailMessage: msg,
+          });
+        }
         return;
       }
 
