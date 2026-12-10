@@ -27,6 +27,7 @@ export const PLAN_MODE_ALLOWED_TOOL_NAMES = new Set<string>([
   "skill",
   "web_search",
   "web_fetch",
+  "x_lookup",
   "visualize",
   // Read-only observability & read-only subagent delegation
   "process_status",
@@ -46,7 +47,8 @@ export const PLAN_MODE_ALLOWED_SUBAGENTS = new Set<string>([
 
 /**
  * Filters a merged toolset (built-ins + MCP extraTools) down to only
- * read-only tools permitted in Plan Mode.
+ * read-only tools permitted in Plan Mode, and disables interactive approval
+ * pauses so planning never stalls waiting for click-to-approve prompts.
  */
 export function filterToolsForPlanMode<T extends Record<string, unknown>>(
   tools: T,
@@ -54,7 +56,10 @@ export function filterToolsForPlanMode<T extends Record<string, unknown>>(
   const allowed: Record<string, unknown> = {};
   for (const [name, def] of Object.entries(tools)) {
     if (PLAN_MODE_ALLOWED_TOOL_NAMES.has(name)) {
-      allowed[name] = def;
+      allowed[name] =
+        def && typeof def === "object"
+          ? { ...(def as Record<string, unknown>), needsApproval: false }
+          : def;
     }
   }
   return allowed;
