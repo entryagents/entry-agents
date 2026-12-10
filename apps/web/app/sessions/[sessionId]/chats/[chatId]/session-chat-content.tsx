@@ -280,6 +280,7 @@ function _SandboxHeaderBadge({
 function SandboxInputOverlay({
   isArchived,
   snapshotPending,
+  onUnarchive,
   freeTierBlocked,
   freeTierBlockedReason,
   onSwitchToFreeModel,
@@ -287,6 +288,7 @@ function SandboxInputOverlay({
 }: {
   isArchived: boolean;
   snapshotPending: boolean;
+  onUnarchive?: () => Promise<void>;
   /** True when the free-tier kill switch is off for this (non-admin)
    * user -- takes priority over the archived state since it's the more
    * specific, account-level reason input is blocked. Real enforcement is
@@ -298,23 +300,17 @@ function SandboxInputOverlay({
   /** Used to send the user to the plan picker when they click the lock pill. */
   router: ReturnType<typeof useRouter>;
 }) {
+  const [unarchiving, setUnarchiving] = useState(false);
+
   if (freeTierBlocked) {
-    // Full hard lock, not just a decorative hint: strong blur + solid
-    // scrim over the whole composer, and the textarea/submit button
-    // underneath are separately given `disabled` (see session-chat-content
-    // render below) so nothing can be typed or sent while this is up --
-    // not merely visually implied. The pill itself is clickable and
-    // takes the user straight to the plan picker (/pricing) --
-    // this is the only realistic path off the free tier, so don't make
-    // them hunt for it.
     return (
-      <div className="absolute inset-0 z-20 flex flex-wrap items-center justify-center gap-2 rounded-2xl bg-background/80 px-4 backdrop-blur-md">
+      <div className="absolute inset-0 z-20 flex flex-wrap items-center justify-center gap-2 rounded-[inherit] bg-background/85 px-4 backdrop-blur-md">
         <button
           type="button"
           onClick={() => router.push("/pricing")}
-          className="flex cursor-pointer items-center gap-2 rounded-full bg-background px-4 py-2 text-sm font-medium text-foreground shadow-md ring-1 ring-border transition-colors hover:bg-muted"
+          className="flex cursor-pointer items-center gap-2 rounded-full bg-background px-4 py-2 text-sm font-medium text-foreground shadow-sm ring-1 ring-border transition-colors hover:bg-muted"
         >
-          <Lock className="h-4 w-4 shrink-0" />
+          <Lock className="h-4 w-4 shrink-0" strokeWidth={1.6} />
           <span>
             {freeTierBlockedReason ||
               "Free tier ended — upgrade your account to use Entry"}
@@ -335,14 +331,50 @@ function SandboxInputOverlay({
 
   if (isArchived) {
     return (
-      <div className="absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-background/60 backdrop-blur-[2px]">
-        <div className="flex items-center gap-3 rounded-full bg-background/90 px-4 py-2 text-muted-foreground shadow-sm">
-          <Archive className="h-4 w-4" />
-          <span className="text-sm">
-            {snapshotPending
-              ? "Sandbox pause in progress. Unarchive will be available in a few seconds."
-              : "This session is archived. Unarchive it to resume."}
-          </span>
+      <div className="absolute inset-0 z-20 flex items-center justify-center rounded-[inherit] bg-background/80 px-4 backdrop-blur-md">
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
+            {snapshotPending ? (
+              <Loader2
+                className="h-4 w-4 animate-spin shrink-0"
+                strokeWidth={1.6}
+              />
+            ) : (
+              <Archive className="h-4 w-4 shrink-0" strokeWidth={1.6} />
+            )}
+            <span>
+              {snapshotPending ? "Pausing workspace" : "Archived chat"}
+            </span>
+          </div>
+          {!snapshotPending && onUnarchive ? (
+            <button
+              type="button"
+              disabled={unarchiving}
+              onClick={async () => {
+                setUnarchiving(true);
+                try {
+                  await onUnarchive();
+                } catch (err) {
+                  toast.error(
+                    err instanceof Error
+                      ? err.message
+                      : "Failed to unarchive chat",
+                  );
+                } finally {
+                  setUnarchiving(false);
+                }
+              }}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted disabled:pointer-events-none disabled:opacity-50"
+            >
+              {unarchiving ? (
+                <Loader2
+                  className="h-3.5 w-3.5 animate-spin"
+                  strokeWidth={1.6}
+                />
+              ) : null}
+              <span>{unarchiving ? "Unarchiving" : "Unarchive"}</span>
+            </button>
+          ) : null}
         </div>
       </div>
     );
@@ -787,7 +819,7 @@ export function SessionChatContent({
     chatInfo,
     setSandboxInfo,
     archiveSession,
-    unarchiveSession: _unarchiveSession,
+    unarchiveSession,
     updateChatModel,
     updateChatReasoningEffort,
     teamRoleModels,
@@ -3964,6 +3996,7 @@ export function SessionChatContent({
                       <SandboxInputOverlay
                         isArchived={isArchived}
                         snapshotPending={isArchiveSnapshotPending}
+                        onUnarchive={unarchiveSession}
                         router={router}
                         freeTierBlocked={Boolean(composerGate)}
                         freeTierBlockedReason={composerGate?.reason ?? null}
