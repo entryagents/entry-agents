@@ -101,3 +101,4 @@ export {
   type GenerateImageToolInput,
   type GenerateImageToolOutput,
 } from "./generate-image";
+export { xLookupTool, type XLookupInput, type XLookupResult } from "./x-lookup";
