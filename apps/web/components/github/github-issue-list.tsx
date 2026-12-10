@@ -76,12 +76,6 @@ export function GitHubIssueList({
     { id: "all", label: "All", count: counts.all },
   ];
 
-  const chatHref = buildChatLinkForRepo({
-    owner,
-    repo,
-    branch: defaultBranch,
-  });
-
   return (
     <div className="space-y-3">
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
@@ -205,7 +199,12 @@ export function GitHubIssueList({
 
               <div className="flex shrink-0 items-center gap-1.5 pl-6 sm:pl-0">
                 <Link
-                  href={chatHref}
+                  href={buildChatLinkForRepo({
+                    owner,
+                    repo,
+                    branch: defaultBranch,
+                    prompt: `Fix issue #${issue.number}: ${issue.title}\n${issue.htmlUrl}`,
+                  })}
                   className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border/80 bg-background px-2.5 text-[11.5px] font-medium text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted/70"
                 >
                   <MessageSquarePlus className="size-3" strokeWidth={1.6} />

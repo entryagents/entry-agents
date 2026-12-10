@@ -1,6 +1,9 @@
 import type { Octokit } from "@octokit/rest";
+import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { db } from "@/lib/db/client";
+import { chats, sessions } from "@/lib/db/schema";
 import { verifyRepoAccess } from "@/lib/github/access";
 import { withScopedInstallationOctokit } from "@/lib/github/app";
 import { getUserOctokit } from "@/lib/github/client";
@@ -22,13 +25,71 @@ import { getServerSession } from "@/lib/session/get-server-session";
 const repoSlugSchema = z.string().regex(/^[a-zA-Z0-9_.-]{1,100}$/);
 const branchNameSchema = z.string().min(1).max(200);
 
-const MAX_CHECK_RUN_PRS = 8;
+const MAX_CHECK_RUN_PRS = 25;
+const MAX_LIST_PAGES = 5;
+const MAX_COMMIT_PAGES = 2;
+
+async function paginateGitHubList<T>(
+  fetchPage: (page: number) => Promise<T[]>,
+  maxPages: number,
+): Promise<T[]> {
+  const all: T[] = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const items = await fetchPage(page).catch(() => []);
+    all.push(...items);
+    if (items.length < 100) {
+      break;
+    }
+  }
+  return all;
+}
+
+async function resolveLinkedChatsByPrNumber(params: {
+  userId: string;
+  owner: string;
+  repo: string;
+}): Promise<Map<number, string>> {
+  const result = new Map<number, string>();
+  try {
+    const rows = await db
+      .select({
+        sessionId: sessions.id,
+        prNumber: sessions.prNumber,
+        chatId: chats.id,
+      })
+      .from(sessions)
+      .leftJoin(chats, eq(chats.sessionId, sessions.id))
+      .where(
+        and(
+          eq(sessions.userId, params.userId),
+          sql`lower(${sessions.repoOwner}) = ${params.owner.toLowerCase()}`,
+          sql`lower(${sessions.repoName}) = ${params.repo.toLowerCase()}`,
+          isNotNull(sessions.prNumber),
+        ),
+      )
+      .orderBy(desc(sessions.updatedAt), desc(chats.createdAt))
+      .limit(200);
+
+    for (const row of rows) {
+      if (typeof row.prNumber === "number" && !result.has(row.prNumber)) {
+        const href = row.chatId
+          ? `/chats/${encodeURIComponent(row.chatId)}`
+          : `/sessions/${encodeURIComponent(row.sessionId)}`;
+        result.set(row.prNumber, href);
+      }
+    }
+  } catch {
+    // Best-effort PR-to-chat linking
+  }
+  return result;
+}
 
 async function fetchRepoOverviewWithOctokit(params: {
   octokit: Octokit;
   owner: string;
   repo: string;
   requestedBranch?: string | null;
+  linkedChatByPrNumber?: Map<number, string>;
 }): Promise<{
   repo: RepoOverviewSummary;
   activeBranch: string;
@@ -37,51 +98,71 @@ async function fetchRepoOverviewWithOctokit(params: {
   branches: RepoOverviewBranch[];
   commits: RepoOverviewCommit[];
 }> {
-  const { octokit, owner, repo, requestedBranch } = params;
+  const { octokit, owner, repo, requestedBranch, linkedChatByPrNumber } =
+    params;
 
   const { data: repoData } = await octokit.rest.repos.get({ owner, repo });
   const defaultBranch = repoData.default_branch || "main";
   const activeBranch = requestedBranch?.trim() || defaultBranch;
 
-  const [pullsRes, issuesRes, branchesRes, commitsRes] = await Promise.all([
-    octokit.rest.pulls
-      .list({
-        owner,
-        repo,
-        state: "all",
-        sort: "updated",
-        direction: "desc",
-        per_page: 30,
-      })
-      .catch(() => ({ data: [] })),
-    octokit.rest.issues
-      .listForRepo({
-        owner,
-        repo,
-        state: "all",
-        sort: "updated",
-        direction: "desc",
-        per_page: 40,
-      })
-      .catch(() => ({ data: [] })),
-    octokit.rest.repos
-      .listBranches({
-        owner,
-        repo,
-        per_page: 40,
-      })
-      .catch(() => ({ data: [] })),
-    octokit.rest.repos
-      .listCommits({
-        owner,
-        repo,
-        sha: activeBranch,
-        per_page: 25,
-      })
-      .catch(() => ({ data: [] })),
+  const [rawPulls, rawIssues, rawBranches, rawCommits] = await Promise.all([
+    paginateGitHubList(
+      (page) =>
+        octokit.rest.pulls
+          .list({
+            owner,
+            repo,
+            state: "all",
+            sort: "updated",
+            direction: "desc",
+            per_page: 100,
+            page,
+          })
+          .then((r) => r.data),
+      MAX_LIST_PAGES,
+    ),
+    paginateGitHubList(
+      (page) =>
+        octokit.rest.issues
+          .listForRepo({
+            owner,
+            repo,
+            state: "all",
+            sort: "updated",
+            direction: "desc",
+            per_page: 100,
+            page,
+          })
+          .then((r) => r.data),
+      MAX_LIST_PAGES,
+    ),
+    paginateGitHubList(
+      (page) =>
+        octokit.rest.repos
+          .listBranches({
+            owner,
+            repo,
+            per_page: 100,
+            page,
+          })
+          .then((r) => r.data),
+      MAX_LIST_PAGES,
+    ),
+    paginateGitHubList(
+      (page) =>
+        octokit.rest.repos
+          .listCommits({
+            owner,
+            repo,
+            sha: activeBranch,
+            per_page: 100,
+            page,
+          })
+          .then((r) => r.data),
+      MAX_COMMIT_PAGES,
+    ),
   ]);
 
-  const rawPulls = pullsRes.data;
   const openPrsForChecks = rawPulls
     .filter((pr) => pr.state === "open" && pr.head?.sha)
     .slice(0, MAX_CHECK_RUN_PRS);
@@ -95,7 +176,7 @@ async function fetchRepoOverviewWithOctokit(params: {
           owner,
           repo,
           ref: sha,
-          per_page: 20,
+          per_page: 30,
         });
         checkStateBySha.set(sha, aggregateCheckRunsState(data.check_runs));
       } catch {
@@ -132,11 +213,11 @@ async function fetchRepoOverviewWithOctokit(params: {
     checkState: pr.head?.sha
       ? (checkStateBySha.get(pr.head.sha) ?? null)
       : null,
+    linkedChatUrl: linkedChatByPrNumber?.get(pr.number) ?? null,
   }));
 
-  const issues: RepoOverviewIssue[] = issuesRes.data
+  const issues: RepoOverviewIssue[] = rawIssues
     .filter((item) => !item.pull_request)
-    .slice(0, 30)
     .map((issue) => ({
       number: issue.number,
       title: issue.title,
@@ -159,7 +240,7 @@ async function fetchRepoOverviewWithOctokit(params: {
       updatedAt: issue.updated_at,
     }));
 
-  const branches: RepoOverviewBranch[] = branchesRes.data.map((branch) => ({
+  const branches: RepoOverviewBranch[] = rawBranches.map((branch) => ({
     name: branch.name,
     sha: branch.commit.sha,
     shortSha: branch.commit.sha.slice(0, 7),
@@ -167,7 +248,7 @@ async function fetchRepoOverviewWithOctokit(params: {
     isDefault: branch.name === defaultBranch,
   }));
 
-  const commits: RepoOverviewCommit[] = commitsRes.data.map((commit) => ({
+  const commits: RepoOverviewCommit[] = rawCommits.map((commit) => ({
     sha: commit.sha,
     shortSha: commit.sha.slice(0, 7),
     message: commit.commit.message,
@@ -250,12 +331,19 @@ export async function GET(request: Request) {
   const repo = parsedRepo.data;
 
   try {
-    const access = await verifyRepoAccess({
-      userId: session.user.id,
-      owner,
-      repo,
-      requiredUserPermission: "read",
-    }).catch(() => null);
+    const [access, linkedChatByPrNumber] = await Promise.all([
+      verifyRepoAccess({
+        userId: session.user.id,
+        owner,
+        repo,
+        requiredUserPermission: "read",
+      }).catch(() => null),
+      resolveLinkedChatsByPrNumber({
+        userId: session.user.id,
+        owner,
+        repo,
+      }),
+    ]);
 
     let overview: Awaited<
       ReturnType<typeof fetchRepoOverviewWithOctokit>
@@ -278,6 +366,7 @@ export async function GET(request: Request) {
             owner,
             repo,
             requestedBranch,
+            linkedChatByPrNumber,
           }),
       });
     } else {
@@ -304,6 +393,7 @@ export async function GET(request: Request) {
         owner,
         repo,
         requestedBranch,
+        linkedChatByPrNumber,
       });
     }
 

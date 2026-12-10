@@ -50,6 +50,7 @@ export function SessionsIndexShell() {
   const paramRepoOwner = searchParams.get("repoOwner");
   const paramRepoName = searchParams.get("repoName");
   const paramBranch = searchParams.get("branch");
+  const paramPrompt = searchParams.get("prompt");
 
   const { mutate: globalMutate } = useSWRConfig();
   const { createSession } = useSessionsShell();
@@ -565,6 +566,7 @@ export function SessionsIndexShell() {
             onEnqueueMessage={() => {}}
             onSendInboxMessage={async () => false}
             onStopStream={() => {}}
+            initialDraftText={paramPrompt}
             overlaySlot={
               composerGate ? (
                 <div className="absolute inset-0 z-20 flex flex-wrap items-center justify-center gap-2 rounded-2xl bg-background/80 px-4 backdrop-blur-md">

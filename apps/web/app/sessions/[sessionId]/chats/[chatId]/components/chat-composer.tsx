@@ -144,6 +144,7 @@ interface ChatComposerProps {
   contextInfo?: ModelSelectorContextInfo | null;
   topPanelsSlot?: ReactNode;
   overlaySlot?: ReactNode;
+  initialDraftText?: string | null;
 }
 
 export const ChatComposer = memo(
@@ -188,10 +189,13 @@ export const ChatComposer = memo(
       contextInfo,
       topPanelsSlot,
       overlaySlot,
+      initialDraftText,
     },
     ref,
   ) {
-    const [input, setInput] = useState(() => readChatDraft(chatId));
+    const [input, setInput] = useState(
+      () => initialDraftText?.trim() || readChatDraft(chatId),
+    );
     const [cursorPosition, setCursorPosition] = useState(0);
     const [isDragging, setIsDragging] = useState(false);
     const [isOnline, setIsOnline] = useState(() =>
