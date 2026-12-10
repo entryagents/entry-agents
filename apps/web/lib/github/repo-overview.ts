@@ -40,6 +40,7 @@ export interface RepoOverviewPullRequest {
   mergedAt: string | null;
   closedAt: string | null;
   checkState: GitHubCheckRollup | null;
+  linkedChatUrl?: string | null;
 }
 
 export interface RepoOverviewIssue {
@@ -283,6 +284,7 @@ export function buildChatLinkForRepo(params: {
   owner: string;
   repo: string;
   branch?: string | null;
+  prompt?: string | null;
 }): string {
   const query = new URLSearchParams({
     repoOwner: params.owner,
@@ -291,6 +293,10 @@ export function buildChatLinkForRepo(params: {
   const branch = params.branch?.trim();
   if (branch) {
     query.set("branch", branch);
+  }
+  const prompt = params.prompt?.trim();
+  if (prompt) {
+    query.set("prompt", prompt);
   }
   return `/chats?${query.toString()}`;
 }

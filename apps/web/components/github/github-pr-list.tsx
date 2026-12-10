@@ -245,14 +245,17 @@ export function GitHubPrList({ owner, repo, pullRequests }: GitHubPrListProps) {
       ) : (
         <div className="overflow-hidden rounded-xl border border-border/80 bg-card/30 divide-y divide-border/60">
           {filtered.map((pr) => {
-            const chatHref = buildChatLinkForRepo({
-              owner,
-              repo,
-              branch:
-                pr.state === "open" || pr.state === "draft"
-                  ? pr.headBranch
-                  : pr.baseBranch,
-            });
+            const chatHref =
+              pr.linkedChatUrl ||
+              buildChatLinkForRepo({
+                owner,
+                repo,
+                branch:
+                  pr.state === "open" || pr.state === "draft"
+                    ? pr.headBranch
+                    : pr.baseBranch,
+                prompt: `Work on PR #${pr.number}: ${pr.title}\n${pr.htmlUrl}`,
+              });
             return (
               <div
                 key={pr.number}
