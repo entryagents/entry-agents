@@ -495,7 +495,11 @@ export async function evaluateSandboxLifecycle(
       );
     }
 
-    await sandbox.stop();
+    if (typeof sandbox.destroy === "function") {
+      await sandbox.destroy();
+    } else {
+      await sandbox.stop();
+    }
 
     if (
       overflowReconcileContext &&
