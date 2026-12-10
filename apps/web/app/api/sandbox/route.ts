@@ -1,8 +1,4 @@
-import {
-  connectSandbox,
-  requireSandboxProvider,
-  type SandboxState,
-} from "@entry-agents/sandbox";
+import { connectSandbox } from "@entry-agents/sandbox";
 import {
   DEFAULT_SANDBOX_PROVIDER,
   isKnownSandboxType,
@@ -12,44 +8,18 @@ import {
 import {
   requireAuthenticatedUser,
   requireOwnedSession,
-  type SessionRecord,
 } from "@/app/api/sessions/_lib/session-context";
 import { checkBotProtection } from "@/lib/botid";
-import { getGitHubUserProfile } from "@/lib/github/users";
 import { updateSession } from "@/lib/db/sessions";
-import { parseGitHubHttpsUrl } from "@/lib/github/urls";
-import {
-  verifyRepoAccess,
-  getRepoAccessErrorMessage,
-} from "@/lib/github/access";
-import {
-  mintInstallationToken,
-  revokeInstallationToken,
-  type ScopedInstallationToken,
-} from "@/lib/github/app";
-import {
-  DEFAULT_SANDBOX_BASE_SNAPSHOT_ID,
-  DEFAULT_SANDBOX_PORTS,
-  DEFAULT_SANDBOX_TIMEOUT_MS,
-  DEFAULT_SANDBOX_VCPUS,
-} from "@/lib/sandbox/config";
-import {
-  buildActiveLifecycleUpdate,
-  getNextLifecycleVersion,
-} from "@/lib/sandbox/lifecycle";
-import { kickSandboxLifecycleWorkflow } from "@/lib/sandbox/lifecycle-kick";
-import { installGlobalSkills } from "@/lib/skills/global-skill-installer";
+import { checkRateLimit, rateLimitKey } from "@/lib/rate-limit";
+import { DEFAULT_SANDBOX_TIMEOUT_MS } from "@/lib/sandbox/config";
+import { provisionSessionSandbox } from "@/lib/sandbox/provisioning";
 import {
   canOperateOnSandbox,
   clearSandboxState,
-  getSessionSandboxName,
   hasResumableSandboxState,
-  isSandboxState,
 } from "@/lib/sandbox/utils";
 import { getServerSession } from "@/lib/session/get-server-session";
-import { checkRateLimit, rateLimitKey } from "@/lib/rate-limit";
-// import { buildDevelopmentDotenvFromVercelProject } from "@/lib/vercel/projects";
-// import { getUserVercelToken } from "@/lib/vercel/token";
 
 interface CreateSandboxRequest {
   repoUrl?: string;
@@ -59,49 +29,16 @@ interface CreateSandboxRequest {
   sandboxType?: SandboxProviderId;
 }
 
-// async function syncVercelProjectEnvVarsToSandbox(params: {
-//   userId: string;
-//   sessionRecord: SessionRecord;
-//   sandbox: Awaited<ReturnType<typeof connectSandbox>>;
-// }): Promise<void> {
-//   if (!params.sessionRecord.vercelProjectId) {
-//     return;
-//   }
-//
-//   const token = await getUserVercelToken(params.userId);
-//   if (!token) {
-//     return;
-//   }
-//
-//   const dotenvContent = await buildDevelopmentDotenvFromVercelProject({
-//     token,
-//     projectIdOrName: params.sessionRecord.vercelProjectId,
-//     teamId: params.sessionRecord.vercelTeamId,
-//   });
-//   if (!dotenvContent) {
-//     return;
-//   }
-//
-//   await params.sandbox.writeFile(
-//     `${params.sandbox.workingDirectory}/.env.local`,
-//     dotenvContent,
-//     "utf-8",
-//   );
-// }
-
-async function installSessionGlobalSkills(params: {
-  sessionRecord: SessionRecord;
-  sandbox: Awaited<ReturnType<typeof connectSandbox>>;
-}): Promise<void> {
-  const globalSkillRefs = params.sessionRecord.globalSkillRefs ?? [];
-  if (globalSkillRefs.length === 0) {
-    return;
+function extractErrorCode(error: unknown): string | null {
+  if (
+    error &&
+    typeof error === "object" &&
+    "code" in error &&
+    typeof error.code === "string"
+  ) {
+    return error.code;
   }
-
-  await installGlobalSkills({
-    sandbox: params.sandbox,
-    globalSkillRefs,
-  });
+  return null;
 }
 
 export async function POST(req: Request) {
@@ -119,13 +56,12 @@ export async function POST(req: Request) {
     return Response.json({ error: "Invalid sandbox type" }, { status: 400 });
   }
 
-  const { repoUrl, branch = "main", isNewBranch = false, sessionId } = body;
+  const { repoUrl, branch = "main", sessionId } = body;
 
   if (!sessionId) {
     return Response.json({ error: "Missing sessionId" }, { status: 400 });
   }
 
-  // Get session for auth
   const session = await getServerSession();
   if (!session?.user) {
     return Response.json({ error: "Not authenticated" }, { status: 401 });
@@ -145,8 +81,6 @@ export async function POST(req: Request) {
     return limited;
   }
 
-  // Validate session ownership before minting any short-lived setup tokens.
-  let sessionRecord: SessionRecord | undefined;
   const sessionContext = await requireOwnedSession({
     userId: session.user.id,
     sessionId,
@@ -155,166 +89,44 @@ export async function POST(req: Request) {
     return sessionContext.response;
   }
 
-  sessionRecord = sessionContext.sessionRecord;
-
-  const sandboxName = getSessionSandboxName(sessionId);
-
-  const source = repoUrl
-    ? {
-        repo: repoUrl,
-        branch: isNewBranch ? undefined : branch,
-        newBranch: isNewBranch ? branch : undefined,
-      }
-    : undefined;
-
-  // verify repo access (user permissions ∩ installation scope) and get
-  // a repo-scoped read token for clone/setup when a repo is provided
-  let setupToken: ScopedInstallationToken | undefined;
-
-  if (repoUrl) {
-    const parsedRepo = parseGitHubHttpsUrl(repoUrl);
-    if (!parsedRepo) {
-      return Response.json(
-        { error: "Invalid GitHub repository URL" },
-        { status: 400 },
-      );
-    }
-
-    const access = await verifyRepoAccess({
-      userId: session.user.id,
-      owner: parsedRepo.owner,
-      repo: parsedRepo.repo,
-    });
-
-    if (!access.ok) {
-      return Response.json(
-        { error: getRepoAccessErrorMessage(access.reason) },
-        { status: 403 },
-      );
-    }
-
-    setupToken = await mintInstallationToken({
-      installationId: access.installationId,
-      repositoryIds: [access.repositoryId],
-      permissions: { contents: "read" },
-    });
-  }
-
-  // ============================================
-  // CREATE OR RESUME: Create a named persistent sandbox for this session.
-  // ============================================
+  const { sessionRecord } = sessionContext;
   const startTime = Date.now();
-
-  let sandbox: Awaited<ReturnType<typeof connectSandbox>>;
   const activeProviderId =
-    (sessionRecord?.sandboxState &&
+    (sessionRecord.sandboxState &&
     isKnownSandboxType(sessionRecord.sandboxState.type)
       ? sessionRecord.sandboxState.type
       : body.sandboxType) ?? DEFAULT_SANDBOX_PROVIDER;
+
   try {
-    const ghProfile = await getGitHubUserProfile(session.user.id);
-    const githubNoreplyEmail =
-      ghProfile?.externalUserId && ghProfile.username
-        ? `${ghProfile.externalUserId}+${ghProfile.username}@users.noreply.github.com`
-        : undefined;
-
-    const gitUser = {
-      name: session.user.name ?? ghProfile?.username ?? session.user.username,
-      email:
-        githubNoreplyEmail ??
-        session.user.email ??
-        `${session.user.username}@users.noreply.github.com`,
-    };
-
-    // Provider comes from the session's persisted choice (falling back to
-    // the request's validated value, then the registry default) -- never
-    // hardcoded, so an on-demand create runs on the sandbox the user
-    // actually selected.
-    const provider = requireSandboxProvider(activeProviderId);
-
-    const existingState = isSandboxState(sessionRecord?.sandboxState)
-      ? sessionRecord.sandboxState
-      : undefined;
-
-    sandbox = await connectSandbox({
-      state: await provider.buildProvisionState({
-        sessionId,
-        source,
-        existing: existingState,
-      }),
-      options: {
-        githubToken: setupToken?.token,
-        gitUser,
-        timeout: DEFAULT_SANDBOX_TIMEOUT_MS,
-        vcpus: DEFAULT_SANDBOX_VCPUS,
-        ports: DEFAULT_SANDBOX_PORTS,
-        baseSnapshotId: DEFAULT_SANDBOX_BASE_SNAPSHOT_ID,
-        persistent: !!sandboxName,
-        resume: !!sandboxName,
-        createIfMissing: !!sandboxName,
-      },
-    });
-  } finally {
-    if (setupToken) {
-      await revokeInstallationToken(setupToken.token);
-    }
-  }
-
-  if (sessionId && sandbox.getState) {
-    const nextState = sandbox.getState() as SandboxState;
-    await updateSession(sessionId, {
-      sandboxState: nextState,
-      snapshotUrl: null,
-      snapshotCreatedAt: null,
-      lifecycleVersion: getNextLifecycleVersion(
-        sessionRecord?.lifecycleVersion,
-      ),
-      ...buildActiveLifecycleUpdate(nextState),
-    });
-
-    if (sessionRecord) {
-      // TODO: Re-enable this once we have a solid exfiltration defense strategy.
-      // try {
-      //   await syncVercelProjectEnvVarsToSandbox({
-      //     userId: session.user.id,
-      //     sessionRecord,
-      //     sandbox,
-      //   });
-      // } catch (error) {
-      //   console.error(
-      //     `Failed to sync Vercel env vars for session ${sessionRecord.id}:`,
-      //     error,
-      //   );
-      // }
-
-      try {
-        await installSessionGlobalSkills({
-          sessionRecord,
-          sandbox,
-        });
-      } catch (error) {
-        console.error(
-          `Failed to install global skills for session ${sessionRecord.id}:`,
-          error,
-        );
-      }
-    }
-
-    kickSandboxLifecycleWorkflow({
+    const provisioned = await provisionSessionSandbox({
       sessionId,
-      reason: "sandbox-created",
+      userId: session.user.id,
     });
+
+    const readyMs = Date.now() - startTime;
+
+    return Response.json({
+      createdAt: Date.now(),
+      timeout: DEFAULT_SANDBOX_TIMEOUT_MS,
+      currentBranch: repoUrl ? branch : undefined,
+      mode: activeProviderId === "boxd" ? "workspace" : activeProviderId,
+      sandboxState: provisioned.sandboxState,
+      timing: { readyMs },
+    });
+  } catch (error: unknown) {
+    const code = extractErrorCode(error);
+    const message =
+      error instanceof Error ? error.message : "Failed to start sandbox VM";
+    if (
+      code === "SANDBOX_CONCURRENCY_LIMIT_REACHED" ||
+      code === "SANDBOX_CAP_REACHED" ||
+      code === "PLAN_BALANCE_EXHAUSTED"
+    ) {
+      const status = code === "SANDBOX_CONCURRENCY_LIMIT_REACHED" ? 429 : 402;
+      return Response.json({ error: message, code }, { status });
+    }
+    return Response.json({ error: message }, { status: 500 });
   }
-
-  const readyMs = Date.now() - startTime;
-
-  return Response.json({
-    createdAt: Date.now(),
-    timeout: DEFAULT_SANDBOX_TIMEOUT_MS,
-    currentBranch: repoUrl ? branch : undefined,
-    mode: activeProviderId === "boxd" ? "workspace" : activeProviderId,
-    timing: { readyMs },
-  });
 }
 
 export async function DELETE(req: Request) {
@@ -365,12 +177,10 @@ export async function DELETE(req: Request) {
 
   const { sessionRecord } = sessionContext;
 
-  // If there's no sandbox to stop, return success (idempotent)
   if (!canOperateOnSandbox(sessionRecord.sandboxState)) {
     return Response.json({ success: true, alreadyStopped: true });
   }
 
-  // Connect and stop using unified API
   const sandbox = await connectSandbox(sessionRecord.sandboxState);
   await sandbox.stop();
 
