@@ -1,14 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import * as realLibGeneratePrHelpers from "@/app/api/generate-pr/_lib/generate-pr-helpers";
-import * as realDbSessions from "@/lib/db/sessions";
-import * as realDbClient from "@/lib/db/client";
 
 mock.module("server-only", () => ({}));
-
-let sessionRecord: { userId: string } | null = null;
-let chats: Array<{ id: string }> = [];
-let userRecord: { name: string | null; username: string | null } | null = null;
-let githubProfile: { username: string; externalUserId: string } | null = null;
 
 const originalVercelUrl = process.env.VERCEL_URL;
 const originalVercelEnv = process.env.VERCEL_ENV;
@@ -41,35 +34,10 @@ mock.module("@/app/api/generate-pr/_lib/generate-pr-helpers", () => ({
   getConversationContext: async () => "",
 }));
 
-mock.module("@/lib/db/sessions", () => ({
-  ...realDbSessions,
-  getSessionById: async () => sessionRecord,
-  getChatsBySessionId: async () => chats,
-}));
-
-mock.module("@/lib/github/users", () => ({
-  getGitHubUserProfile: async () => githubProfile,
-}));
-
-mock.module("@/lib/db/client", () => ({
-  ...realDbClient,
-  db: {
-    query: {
-      users: {
-        findFirst: async () => userRecord,
-      },
-    },
-  },
-}));
-
 const prContentModulePromise = import("./pr-content");
 
 describe("pr-content", () => {
   beforeEach(() => {
-    sessionRecord = null;
-    chats = [];
-    userRecord = null;
-    githubProfile = null;
     restoreEnv();
   });
 
@@ -77,35 +45,19 @@ describe("pr-content", () => {
     restoreEnv();
   });
 
-  test("resolvePullRequestContextSection returns a single-line footer with chat link and attribution", async () => {
-    const { resolvePullRequestContextSection } = await prContentModulePromise;
-
-    sessionRecord = { userId: "user-1" };
-    chats = [{ id: "chat-2" }, { id: "chat-1" }];
-    userRecord = { name: "Nico Albanese", username: "nico" };
-    githubProfile = { username: "nicoalbanese10", externalUserId: "12345" };
+  test("resolvePullRequestContextSection returns the clean entry-agents.dev footer", async () => {
+    const { ENTRY_AGENTS_PR_FOOTER, resolvePullRequestContextSection } =
+      await prContentModulePromise;
 
     const section = await resolvePullRequestContextSection({
       sessionId: "session-1",
-      appBaseUrl: "https://openharness.dev",
+      appBaseUrl: "https://entry-agents.dev",
     });
 
+    expect(section).toBe(ENTRY_AGENTS_PR_FOOTER);
     expect(section).toBe(
-      "[Chat](https://openharness.dev/sessions/session-1/chats/chat-2) - Built with guidance from [Nico Albanese](https://github.com/nicoalbanese10)",
+      '<sub>Built by <a href="https://entry-agents.dev">entry-agents.dev</a> - an autonomous coding agent. Curious how it works? <a href="https://entry-agents.dev">Take a look</a>.</sub>',
     );
-  });
-
-  test("resolvePullRequestContextSection falls back to plain-text attribution when no GitHub account exists", async () => {
-    const { resolvePullRequestContextSection } = await prContentModulePromise;
-
-    sessionRecord = { userId: "user-1" };
-    userRecord = { name: null, username: "nico" };
-
-    const section = await resolvePullRequestContextSection({
-      sessionId: "session-1",
-    });
-
-    expect(section).toBe("Built with guidance from nico");
   });
 
   test("resolvePullRequestAppBaseUrl prefers the active deployment url", async () => {
@@ -125,20 +77,24 @@ describe("pr-content", () => {
     expect(resolvePullRequestAppBaseUrl()).toBe("https://openharness.dev");
   });
 
-  test("appendPullRequestContextSection appends the footer after a horizontal rule", async () => {
-    const { appendPullRequestContextSection } = await prContentModulePromise;
+  test("appendPullRequestContextSection appends the footer once after a horizontal rule", async () => {
+    const { ENTRY_AGENTS_PR_FOOTER, appendPullRequestContextSection } =
+      await prContentModulePromise;
 
-    expect(
-      appendPullRequestContextSection(
-        "## Summary\n\nInitial body\n",
-        "[Chat](https://example.com) - Built with guidance from Nico",
-      ),
-    ).toBe(`## Summary
+    const once = appendPullRequestContextSection(
+      "## Summary\n\nInitial body\n",
+      ENTRY_AGENTS_PR_FOOTER,
+    );
+    expect(once).toBe(`## Summary
 
 Initial body
 
 ---
 
-[Chat](https://example.com) - Built with guidance from Nico`);
+${ENTRY_AGENTS_PR_FOOTER}`);
+
+    expect(appendPullRequestContextSection(once, ENTRY_AGENTS_PR_FOOTER)).toBe(
+      once,
+    );
   });
 });

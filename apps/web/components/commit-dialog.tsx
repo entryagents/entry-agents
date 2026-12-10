@@ -281,6 +281,12 @@ export function CommitDialog({
         throw new Error(result.error);
       }
 
+      if (!result.committed && !result.pushed) {
+        throw new Error(
+          "No changes were committed or pushed. Make sure there are modified files or unpushed commits, then try again.",
+        );
+      }
+
       setGitActions({
         committed: result.committed,
         pushed: result.pushed,

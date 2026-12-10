@@ -2,13 +2,8 @@ import type { Sandbox } from "@entry-agents/sandbox";
 import { gateway } from "@entry-agents/agent";
 import { resolveLatestGatewayModelId } from "@/lib/models-with-context";
 import { generateText, NoObjectGeneratedError, Output } from "ai";
-import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { getConversationContext } from "@/app/api/generate-pr/_lib/generate-pr-helpers";
-import { getGitHubUserProfile } from "@/lib/github/users";
-import { db } from "@/lib/db/client";
-import { getChatsBySessionId, getSessionById } from "@/lib/db/sessions";
-import { users } from "@/lib/db/schema";
 import { SAFE_BRANCH_PATTERN } from "@/lib/git/helpers";
 
 const prContentSchema = z.object({
@@ -44,13 +39,6 @@ function normalizePullRequestAppBaseUrl(
   }
 }
 
-function escapeMarkdownText(value: string): string {
-  return value
-    .replaceAll("\\", "\\\\")
-    .replaceAll("[", "\\[")
-    .replaceAll("]", "\\]");
-}
-
 export function resolvePullRequestAppBaseUrl(
   appBaseUrl?: string,
 ): string | null {
@@ -72,53 +60,14 @@ export function resolvePullRequestAppBaseUrl(
   return null;
 }
 
-export async function resolvePullRequestContextSection(params: {
-  sessionId: string;
+export const ENTRY_AGENTS_PR_FOOTER =
+  '<sub>Built by <a href="https://entry-agents.dev">entry-agents.dev</a> - an autonomous coding agent. Curious how it works? <a href="https://entry-agents.dev">Take a look</a>.</sub>';
+
+export async function resolvePullRequestContextSection(_params?: {
+  sessionId?: string;
   appBaseUrl?: string;
 }): Promise<string> {
-  const { sessionId, appBaseUrl } = params;
-  const [sessionRecord, chats] = await Promise.all([
-    getSessionById(sessionId),
-    getChatsBySessionId(sessionId),
-  ]);
-  const parts: string[] = [];
-  const latestChatId = chats[0]?.id;
-  const resolvedAppBaseUrl = resolvePullRequestAppBaseUrl(appBaseUrl);
-
-  if (latestChatId && resolvedAppBaseUrl) {
-    parts.push(
-      `[Chat](${resolvedAppBaseUrl}/sessions/${encodeURIComponent(sessionId)}/chats/${encodeURIComponent(latestChatId)})`,
-    );
-  }
-
-  if (sessionRecord) {
-    const [userRecord, ghProfile] = await Promise.all([
-      db.query.users.findFirst({
-        where: eq(users.id, sessionRecord.userId),
-        columns: {
-          name: true,
-          username: true,
-        },
-      }),
-      getGitHubUserProfile(sessionRecord.userId),
-    ]);
-    const githubUsername = ghProfile?.username?.trim() || null;
-    const displayName =
-      userRecord?.name?.trim() ||
-      githubUsername ||
-      userRecord?.username?.trim() ||
-      null;
-
-    if (displayName) {
-      const escapedDisplayName = escapeMarkdownText(displayName);
-      const originator = githubUsername
-        ? `[${escapedDisplayName}](https://github.com/${githubUsername})`
-        : escapedDisplayName;
-      parts.push(`Built with guidance from ${originator}`);
-    }
-  }
-
-  return parts.join(" - ");
+  return ENTRY_AGENTS_PR_FOOTER;
 }
 
 export function appendPullRequestContextSection(
@@ -133,6 +82,10 @@ export function appendPullRequestContextSection(
 
   if (!trimmedBody) {
     return trimmedContextSection;
+  }
+
+  if (trimmedBody.includes(trimmedContextSection)) {
+    return trimmedBody;
   }
 
   return `${trimmedBody}\n\n---\n\n${trimmedContextSection}`;

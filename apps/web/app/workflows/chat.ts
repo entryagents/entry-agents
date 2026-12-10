@@ -1730,7 +1730,11 @@ async function performAgentCreatePullRequest(params: {
   const [
     { connectSandbox },
     { performAutoCommit },
-    { generatePullRequestContentFromSandbox },
+    {
+      ENTRY_AGENTS_PR_FOOTER,
+      appendPullRequestContextSection,
+      generatePullRequestContentFromSandbox,
+    },
     { withScopedInstallationOctokit },
     { verifyRepoAccess },
     { getUserGitHubToken },
@@ -1871,6 +1875,8 @@ async function performAgentCreatePullRequest(params: {
       title = params.sessionTitle || `Changes from ${headBranch}`;
     }
   }
+
+  body = appendPullRequestContextSection(body, ENTRY_AGENTS_PR_FOOTER);
 
   try {
     const opened = await runWithOctokit((octokit) =>
