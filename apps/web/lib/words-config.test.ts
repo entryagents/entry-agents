@@ -22,4 +22,25 @@ describe("transformWordsAnchorHtml", () => {
     expect(result).toContain("cursor-default");
     expect(result).toContain('title="README.md"');
   });
+
+  test("renders language badges for expanded extensions and well-known filenames", () => {
+    const cases: Array<[string, string]> = [
+      ["src/main.zig", "ZIG"],
+      ["contracts/Vault.sol", "SOL"],
+      ["lib/app.dart", "DART"],
+      ["components/Card.vue", "VUE"],
+      ["Dockerfile", "DOCKER"],
+      ["Makefile", "MAKE"],
+      ["go.mod", "GO"],
+      ["Cargo.toml", "RS"],
+    ];
+
+    for (const [filePath, expectedBadge] of cases) {
+      const encoded = encodeURIComponent(filePath);
+      const name = filePath.split("/").pop() ?? filePath;
+      const html = `<a href="#workspace-file=${encoded}">${name}</a>`;
+      const result = transformWordsAnchorHtml(html, true);
+      expect(result).toContain(`>${expectedBadge}</span>`);
+    }
+  });
 });

@@ -1,9 +1,10 @@
 "use client";
 
-import { ChevronRight, FileText } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { memo, useState } from "react";
 import { toRelativePath } from "@entry-agents/shared";
 import { useOptionalGitPanel } from "@/app/sessions/[sessionId]/chats/[chatId]/git-panel-context";
+import { FileTypeIcon } from "@/components/file-type-icons";
 import { SableCollapse } from "@/components/sable-chat/collapse";
 import { DEFAULT_WORKING_DIRECTORY } from "@/lib/sandbox/config";
 import { cn } from "@/lib/utils";
@@ -125,11 +126,10 @@ export const ConversationFileSummaryPanel = memo(
                         canReview ? "cursor-pointer" : "cursor-default",
                       )}
                     >
-                      <FileText
-                        size={14}
-                        strokeWidth={1.5}
+                      <FileTypeIcon
+                        path={relativePath}
                         aria-hidden="true"
-                        className="shrink-0 text-muted-foreground/75"
+                        className="size-3.5 shrink-0"
                       />
                       <div className="flex min-w-0 items-baseline gap-1.5">
                         <span className="truncate text-[13px] font-medium text-foreground">

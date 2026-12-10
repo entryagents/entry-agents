@@ -346,8 +346,12 @@ export function WorkspaceContextTab({
                 value={formatTokens(view.sessionTotals.cacheReadTokens)}
               />
               <Stat
-                label="New input"
-                value={formatTokens(view.sessionTotals.inputTokens)}
+                label="Output"
+                value={formatTokens(view.sessionTotals.outputTokens)}
+              />
+              <Stat
+                label="Reasoning"
+                value={formatTokens(view.sessionTotals.reasoningTokens)}
               />
               <Stat
                 label="Cache hit"
@@ -357,20 +361,11 @@ export function WorkspaceContextTab({
                     : "—"
                 }
               />
-              <Stat
-                label="Output"
-                value={formatTokens(view.sessionTotals.outputTokens)}
-              />
-              <Stat
-                label="Reasoning"
-                value={formatTokens(view.sessionTotals.reasoningTokens)}
-              />
-              <Stat label="Turns" value={String(view.sessionTotals.turns)} />
               <Stat label="Compactions" value={String(compactionCount)} />
+              <Stat label="Turns" value={String(view.sessionTotals.turns)} />
               <Stat
                 label="Cost"
                 value={formatCostUsd(view.sessionTotals.costUsd)}
-                wide
               />
             </div>
           </section>
