@@ -191,7 +191,7 @@ const bashInputSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      "Use this whenever you want to run a persistent server in the background (e.g., npm run dev, next dev). The command starts and returns immediately without waiting for it to finish.",
+      "Run a command in the background and return immediately without blocking — use for dev servers AND long-running installs, builds, or test suites (e.g. `pnpm install`, `pnpm build`, `cargo build`). You can immediately continue editing/reading other files; once the task finishes you will automatically receive a [Background task completed] reminder with its exit code and output tail.",
     ),
   timeout_ms: z
     .number()
@@ -199,7 +199,7 @@ const bashInputSchema = z.object({
     .positive()
     .optional()
     .describe(
-      "Optional execution timeout in milliseconds (defaults to 120,000ms / 2 min, capped at 210,000ms / 3.5 min so steps never hit serverless timeouts). For longer installs or builds, use detached: true and poll the log file.",
+      "Optional execution timeout in milliseconds (defaults to 120,000ms / 2 min, capped at 210,000ms / 3.5 min so steps never hit serverless timeouts). For longer installs, builds, or test runs, use detached: true and continue working — you will be auto-reminded when it finishes.",
     ),
 });
 
@@ -438,7 +438,10 @@ EXAMPLES:
         }
       }
 
-      // Detached mode: start the command in the background and return immediately
+      // Detached mode: start the command in the background and return immediately.
+      // The model can continue other work and will automatically receive a
+      // [Background task completed] reminder with exit code + output tail as
+      // soon as the command finishes.
       if (detached) {
         if (!sandbox.execDetached) {
           yield {
@@ -451,12 +454,31 @@ EXAMPLES:
           return;
         }
 
+        const detachedCommand = `if [ -f "$HOME/.entry_session_env" ]; then set -a; . "$HOME/.entry_session_env"; set +a; fi; ${command}`;
+
         try {
-          const { commandId } = await sandbox.execDetached(command, workingDir);
+          const { commandId } = await sandbox.execDetached(
+            detachedCommand,
+            workingDir,
+          );
+          if (
+            experimental_context &&
+            typeof experimental_context === "object"
+          ) {
+            const ctx = experimental_context as {
+              backgroundTaskIds?: Set<string>;
+            };
+            if (ctx.backgroundTaskIds instanceof Set) {
+              ctx.backgroundTaskIds.add(commandId);
+            }
+          }
+          const logPath = `/tmp/entry_pids/${commandId.replace(/[^a-zA-Z0-9_.-]/g, "_")}.log`;
           yield {
             success: true,
             exitCode: null,
-            stdout: `Process started in background (command ID: ${commandId}). The server is now running.`,
+            backgroundTaskId: commandId,
+            logPath,
+            stdout: `Background task started (command ID: ${commandId}, log: ${logPath}). Continue with other work — you will be automatically reminded with the exit code and output tail as soon as it finishes, or inspect live output anytime via process_status.`,
             stderr: "",
             ...(migrationNotice ? { migration: migrationNotice } : {}),
           };

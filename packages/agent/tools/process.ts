@@ -28,6 +28,8 @@ export interface SandboxProcessEntry {
   id: string;
   pid: number | null;
   alive: boolean;
+  exitCode?: number | null;
+  finishedAt?: number | null;
   command: string;
   cwd: string;
   startedAt: number | null;
@@ -51,6 +53,8 @@ export function parseProcessStatusOutput(stdout: string): {
     let id = "";
     let pid: number | null = null;
     let alive = false;
+    let exitCode: number | null | undefined;
+    let finishedAt: number | null | undefined;
     let psInfo: string | undefined;
     let command = "";
     let cwd = "";
@@ -83,6 +87,28 @@ export function parseProcessStatusOutput(stdout: string): {
       } else if (line.startsWith("PS:")) {
         const val = line.slice(3).trim();
         if (val) psInfo = val;
+      } else if (line.startsWith("DONE:")) {
+        try {
+          const done = JSON.parse(line.slice(5)) as {
+            exitCode?: unknown;
+            finishedAt?: unknown;
+          };
+          if (
+            typeof done.exitCode === "number" &&
+            Number.isFinite(done.exitCode)
+          ) {
+            exitCode = done.exitCode;
+          }
+          if (
+            typeof done.finishedAt === "number" &&
+            Number.isFinite(done.finishedAt) &&
+            done.finishedAt > 0
+          ) {
+            finishedAt = done.finishedAt;
+          }
+        } catch {
+          // Ignore malformed done payload
+        }
       } else if (line.startsWith("META:")) {
         try {
           const meta = JSON.parse(line.slice(5)) as {
@@ -107,6 +133,8 @@ export function parseProcessStatusOutput(stdout: string): {
         id,
         pid,
         alive,
+        ...(exitCode !== undefined ? { exitCode } : {}),
+        ...(finishedAt !== undefined ? { finishedAt } : {}),
         command,
         cwd,
         startedAt,

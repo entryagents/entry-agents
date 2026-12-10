@@ -166,8 +166,11 @@ export {
   ENTRY_PIDS_DIR,
   ENTRY_PIDS_REGISTRY,
   buildDetachedSpawnScript,
+  buildCompletedTasksPollScript,
+  parseCompletedTasksOutput,
   buildProcessStatusScript,
   buildKillProcessScript,
+  type CompletedBackgroundTask,
   type RegisteredSandboxProcess,
 } from "./process-registry.ts";
 export { buildToolchainBootstrapScript } from "./toolchain.ts";

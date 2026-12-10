@@ -1,12 +1,18 @@
-import type { SandboxState } from "@entry-agents/sandbox";
+import type { Sandbox, SandboxState } from "@entry-agents/sandbox";
 import { stepCountIs, ToolLoopAgent, type ToolSet } from "ai";
 import { z } from "zod";
+import {
+  extractPendingBackgroundTaskIds,
+  formatBackgroundTaskReminders,
+  pollCompletedBackgroundTasks,
+} from "./background-tasks";
 import { addCacheControl, maybeCompactMessages } from "./context-management";
 import {
   createReadFileState,
   rebuildReadFileState,
   type ReadFileState,
 } from "./tools/read-state";
+import { getSandbox } from "./tools/utils";
 import {
   type SharedProviderModelId,
   type GatewayConfig,
@@ -310,7 +316,12 @@ export const openAgent = new ToolLoopAgent({
   tools,
   stopWhen: stepCountIs(1),
   callOptionsSchema,
-  prepareStep: ({ messages, model, steps: _steps, experimental_context }) => {
+  prepareStep: async ({
+    messages,
+    model,
+    steps: _steps,
+    experimental_context,
+  }) => {
     // Read-before-edit gate state (tools/read-state.ts): re-derived
     // from the message history on EVERY model step so it survives
     // refresh, resume, and workflow suspend/resume with no separate
@@ -320,6 +331,9 @@ export const openAgent = new ToolLoopAgent({
     // persist alongside the replay.
     const context = (experimental_context ?? {}) as {
       readFileState?: unknown;
+      backgroundTaskIds?: unknown;
+      reportedBackgroundTaskIds?: unknown;
+      sandbox?: Sandbox;
       contextWindow?: number;
       compactionThreshold?: number;
       systemAndToolsTokens?: number;
@@ -335,14 +349,57 @@ export const openAgent = new ToolLoopAgent({
     if (!readFileState) {
       readFileState = createReadFileState();
     }
+    const backgroundTaskIds: Set<string> =
+      context.backgroundTaskIds instanceof Set
+        ? (context.backgroundTaskIds as Set<string>)
+        : new Set<string>();
+    const reportedBackgroundTaskIds: Set<string> =
+      context.reportedBackgroundTaskIds instanceof Set
+        ? (context.reportedBackgroundTaskIds as Set<string>)
+        : new Set<string>();
+
     rebuildReadFileState(messages, readFileState);
     rebuildTeamBoardFromMessages(messages, context.teamId ?? "default-team");
     const currentTodos = extractLatestTodos(messages);
 
+    // Check if any detached background commands started earlier in the turn
+    // (e.g., pnpm install, pnpm build, cargo build) have finished since the
+    // previous step. If so, automatically inject a concise completion reminder
+    // with exit code + output tail so the model never has to poll blindly.
+    let stepMessages = messages;
+    const pendingTaskIds = extractPendingBackgroundTaskIds(
+      messages,
+      backgroundTaskIds,
+      reportedBackgroundTaskIds,
+    );
+    if (pendingTaskIds.length > 0) {
+      const liveSandbox =
+        context.sandbox ??
+        (await getSandbox(experimental_context, "background_tasks").catch(
+          () => null,
+        ));
+      if (liveSandbox) {
+        const completedTasks = await pollCompletedBackgroundTasks({
+          sandbox: liveSandbox,
+          taskIds: pendingTaskIds,
+          reportedIds: reportedBackgroundTaskIds,
+        });
+        if (completedTasks.length > 0) {
+          stepMessages = [
+            ...messages,
+            {
+              role: "user" as const,
+              content: formatBackgroundTaskReminders(completedTasks),
+            },
+          ];
+        }
+      }
+    }
+
     return {
       messages: addCacheControl({
         messages: maybeCompactMessages({
-          messages,
+          messages: stepMessages,
           model,
           contextWindowOverride: context.contextWindow,
           compactionThresholdOverride: context.compactionThreshold,
@@ -354,6 +411,8 @@ export const openAgent = new ToolLoopAgent({
       experimental_context: {
         ...context,
         readFileState,
+        backgroundTaskIds,
+        reportedBackgroundTaskIds,
         currentTodos,
       },
     };
