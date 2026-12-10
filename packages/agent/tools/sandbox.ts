@@ -7,6 +7,7 @@ import type { SandboxControlToolResult } from "../types";
 const sandboxActionSchema = z.enum([
   "status",
   "info",
+  "reconnect",
   "serve",
   "stop_serve",
   "ps",
@@ -25,7 +26,7 @@ const sandboxActionSchema = z.enum([
 
 const sandboxControlInputSchema = z.object({
   action: sandboxActionSchema.describe(
-    "Workspace operation: 'status', 'info', 'serve', 'stop_serve', 'ports', 'expose_port', 'unexpose_port', 'ps', 'kill_process', 'env_get', 'env_set', 'checkpoint_create', 'checkpoint_list', 'checkpoint_restore', 'checkpoint_delete', 'logs'.",
+    "Workspace operation: 'status', 'info', 'reconnect', 'serve', 'stop_serve', 'ports', 'expose_port', 'unexpose_port', 'ps', 'kill_process', 'env_get', 'env_set', 'checkpoint_create', 'checkpoint_list', 'checkpoint_restore', 'checkpoint_delete', 'logs'.",
   ),
   port: z
     .number()
@@ -92,6 +93,7 @@ export function sandboxControlTool() {
 
 ACTIONS:
 - status / info: read-only. Returns running/paused/missing state, lifecycle state, VM details, and public URL. NEVER poll status/info in a loop waiting for startup — bash/read/write automatically wait for the workspace to boot.
+- reconnect: reconnect or self-heal an unreachable/wedged workspace VM (preserves disk when possible or restores from snapshot).
 - serve / stop_serve: start/inspect or stop a persistent dev server and return its public HTTPS (or localhost) URL + port.
 - ports / expose_port / unexpose_port: list active HTTPS proxy routes and exposed ports, or expose/unexpose a specific port publicly.
 - ps / kill_process: list running processes or kill a process/group by port or PID/name.
@@ -124,6 +126,10 @@ ACTIONS:
 
       try {
         switch (input.action) {
+          case "reconnect": {
+            const res = await control.reconnect();
+            return hostResult(res, input.action);
+          }
           case "status":
           case "info": {
             if (input.action === "info" && control.info) {

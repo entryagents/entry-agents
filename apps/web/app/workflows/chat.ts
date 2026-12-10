@@ -5335,6 +5335,38 @@ const runAgentStep = async (
           // instead of throwing here and losing the tool result.
           return current?.sandboxState ?? agentOptions.sandbox?.state ?? null;
         },
+        onSandboxRecovered: async (recoveredSandbox) => {
+          const [{ getSessionById, updateSession }, { isSandboxState }] =
+            await Promise.all([
+              import("@/lib/db/sessions"),
+              import("@/lib/sandbox/utils"),
+            ]);
+          const current = await getSessionById(sessionId);
+          const nextState = recoveredSandbox.getState?.();
+          if (isSandboxState(nextState)) {
+            await updateSession(sessionId, {
+              sandboxState: nextState,
+              lifecycleState: "active",
+              lifecycleError: null,
+            });
+          }
+          if (current?.snapshotUrl) {
+            const { isR2SnapshotUrl, restoreSandboxWorkspaceFromR2 } =
+              await import("@/lib/sandbox/r2-sandbox-io");
+            if (isR2SnapshotUrl(current.snapshotUrl)) {
+              await restoreSandboxWorkspaceFromR2({
+                sandbox: recoveredSandbox,
+                snapshotUrl: current.snapshotUrl,
+                expectedUserId: current.userId,
+              }).catch((err) => {
+                console.warn(
+                  `[sandbox-recovery] R2 snapshot restore failed for session ${sessionId}:`,
+                  err,
+                );
+              });
+            }
+          }
+        },
       },
       inboxHooks: {
         checkInbox: async ({ markAsRead = true } = {}) => {
