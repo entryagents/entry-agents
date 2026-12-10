@@ -724,9 +724,16 @@ export const ChatComposer = memo(
           )}
           {topPanelsSlot}
           <div
-            className={`sable-cmp-card ${isDragging ? "ring-2 ring-foreground/30" : ""}`}
+            className={`sable-cmp-card relative overflow-hidden ${isDragging ? "ring-2 ring-foreground/30" : ""}`}
           >
+            {overlaySlot}
             <form
+              className={
+                isArchived || Boolean(composerGate)
+                  ? "pointer-events-none select-none opacity-25 blur-[4px] transition-[opacity,filter] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                  : undefined
+              }
+              aria-hidden={isArchived || Boolean(composerGate) || undefined}
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (showInlineQuestion) return;
@@ -807,7 +814,6 @@ export const ChatComposer = memo(
                 }
               }}
             >
-              {overlaySlot}
               {(images.length > 0 ||
                 textAttachments.length > 0 ||
                 selectedSkills.length > 0) && (
