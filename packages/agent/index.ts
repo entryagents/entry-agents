@@ -105,6 +105,12 @@ export {
   type GenerateImageToolOutput,
 } from "./tools/generate-image";
 export {
+  filterToolsForPlanMode,
+  hasPlanModeTrigger,
+  PLAN_MODE_ALLOWED_SUBAGENTS,
+  PLAN_MODE_ALLOWED_TOOL_NAMES,
+} from "./tools/plan-mode";
+export {
   addLanguageModelUsage,
   collectTaskToolUsage,
   collectTaskToolUsageEvents,

@@ -3230,7 +3230,9 @@ export async function runAgentWorkflow(options: Options) {
         )
         .map((p) => p.text)
         .join("\n") ?? "";
-    const planMode = /^\/plan(?:\s|$)/i.test(latestUserText.trimStart());
+    const planMode = /^\/plan(?:-mode)?(?:\s|$)/i.test(
+      latestUserText.trimStart(),
+    );
     const mergedTeamRoleModels = {
       ...modelRuntime.agentOptions.teamRoleModels,
       ...options.agentOptions?.teamRoleModels,

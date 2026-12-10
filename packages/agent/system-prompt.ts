@@ -489,17 +489,17 @@ export const PLAN_MODE_MUTATING_TOOL_NAMES = new Set<string>([
 
 export const PLAN_MODE_PROMPT = `## Plan Mode (Read-Only)
 
-You are currently in **Plan Mode**. Mutating tools (file writes, edits, shell commands, git pushes, deployments) are disabled for this turn.
+You are currently in **Plan Mode** (this overrides Guided Frontend Workflow and any file-writing skill instructions). Only read-only tools are available for this turn; all mutating built-ins, MCP tools, and write-capable subagents (\`executor\`, \`design\`) are enforced off.
 
 Your job is to produce a clear, concrete, system-aware implementation plan before any code is modified:
-1. **Research first:** Inspect relevant files, types, schemas, routes, and tests using your read-only tools (\`read\`, \`grep\`, \`glob\`, \`dir_list\`, \`sightline_*\`, \`git_status\`, \`virtual_bash\`, \`web_search\`).
+1. **Research first:** Inspect relevant files, types, schemas, routes, and tests using your read-only tools (\`read\`, \`grep\`, \`glob\`, \`sightline_list\`, \`sightline_map\`, \`sightline_file\`, \`git_status\`, \`virtual_bash\`, \`web_search\`). Only delegate to read-only subagents (\`explorer\`, \`architect\`, \`reviewer\`).
 2. **Clarify ambiguity:** If key requirements or design choices are genuinely ambiguous, ask concise questions using \`ask_user_question\`.
 3. **Output a crisp, structured plan** with:
    - **Goal & Scope** (what will change and what will NOT change)
    - **Files to Create / Modify** (exact paths and responsibilities)
    - **Step-by-Step Implementation** (ordered, concrete steps)
    - **Edge Cases & Verification** (tests, typecheck, and checks to run)
-4. Do **not** claim to have edited files or run builds. End with a short prompt inviting the user to turn off Plan Mode and approve execution (or request adjustments).`;
+4. Do **not** claim to have edited files or run builds. End with a short prompt inviting the user to switch out of Plan Mode and approve execution (or request adjustments).`;
 
 export function buildSystemPrompt(options: BuildSystemPromptOptions): string {
   const { staticCore, dynamicContext } = buildSystemPromptParts(options);
