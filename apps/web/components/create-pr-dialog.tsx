@@ -531,10 +531,7 @@ export function CreatePRDialog({
                     variant="outline"
                     onClick={handleGenerate}
                     disabled={
-                      isDisabled ||
-                      !hasSandbox ||
-                      hasGenerated ||
-                      hasUncommittedChanges
+                      isDisabled || !hasSandbox || hasUncommittedChanges
                     }
                   >
                     {isGenerating ? (
@@ -542,15 +539,12 @@ export function CreatePRDialog({
                         <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                         Generating...
                       </>
-                    ) : hasGenerated ? (
-                      <>
-                        <Check className="mr-2 h-4 w-4" />
-                        Generated
-                      </>
                     ) : (
                       <>
                         <PenLine className="mr-2 h-4 w-4" strokeWidth={1.5} />
-                        Auto-generate with AI
+                        {hasGenerated
+                          ? "Regenerate with AI"
+                          : "Auto-generate with AI"}
                       </>
                     )}
                   </Button>

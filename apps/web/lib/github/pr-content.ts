@@ -316,14 +316,16 @@ ${diffPatchSection}`,
       prContent = output;
     }
   } catch (error) {
-    if (NoObjectGeneratedError.isInstance(error)) {
-      prContent = {
-        title: sessionTitle,
-        body: `## Changes\n\n${diffStats}\n\n## Commits\n\n${commitLog}`,
-      };
-    } else {
-      throw error;
+    if (!NoObjectGeneratedError.isInstance(error)) {
+      console.warn(
+        "[pr-content] Falling back to diff/commit summary after AI generation error:",
+        error,
+      );
     }
+    prContent = {
+      title: sessionTitle,
+      body: `## Changes\n\n${diffStats}\n\n## Commits\n\n${commitLog}`,
+    };
   }
 
   return {
