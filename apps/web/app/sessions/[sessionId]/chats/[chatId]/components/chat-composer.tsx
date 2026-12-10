@@ -2,7 +2,10 @@
 
 import "./sable-composer.css";
 
-import type { AskUserQuestionInput } from "@entry-agents/agent";
+import {
+  type AskUserQuestionInput,
+  hasPlanModeTrigger,
+} from "@entry-agents/agent";
 import {
   forwardRef,
   memo,
@@ -566,7 +569,7 @@ export const ChatComposer = memo(
           ? `${skillPrefix} ${input}`
           : skillPrefix
         : input;
-      const alreadyPlanPrefixed = /^\/plan(?:\s|$)/i.test(baseText.trimStart());
+      const alreadyPlanPrefixed = hasPlanModeTrigger(baseText);
       const messageText =
         planMode && !alreadyPlanPrefixed
           ? `/plan ${baseText.trimStart()}`.trim()
