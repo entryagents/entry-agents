@@ -47,7 +47,11 @@ import type {
   SandboxLifecycleHooksContext,
   VercelToolContext,
 } from "./types";
-import { buildSystemPrompt, buildSystemPromptParts } from "./system-prompt";
+import {
+  buildSystemPrompt,
+  buildSystemPromptParts,
+  PLAN_MODE_MUTATING_TOOL_NAMES,
+} from "./system-prompt";
 import { browserTool } from "./tools/browser";
 import { renderPdfTool } from "./tools/render-pdf";
 import {
@@ -181,6 +185,7 @@ const callOptionsSchema = z.object({
   // that injects the Guided Frontend Workflow section into the system
   // prompt. See system-prompt.ts's GUIDED_FRONTEND_WORKFLOW_PROMPT.
   guidedFrontendWorkflow: z.boolean().optional(),
+  planMode: z.boolean().optional(),
   // Host-injected real-time budget enforcement for subagents
   // (apps/web, 2026-09-15 -- see SubagentBudgetGuard in ./types).
   // Undefined in hosts without billing (tests, local dev) -- the task
@@ -547,10 +552,16 @@ export const openAgent = new ToolLoopAgent({
       mcpSummary,
       modelId: mainSelection.id,
       guidedFrontendWorkflow: options.guidedFrontendWorkflow,
+      planMode: options.planMode,
     });
 
     const resolvedTools = (() => {
       let current: Record<string, unknown> = { ...baseMergedTools };
+      if (options.planMode) {
+        for (const mutatingName of PLAN_MODE_MUTATING_TOOL_NAMES) {
+          delete current[mutatingName];
+        }
+      }
       if (options.toolset) {
         const picked: Record<string, unknown> = {};
         for (const name of options.toolset) {
