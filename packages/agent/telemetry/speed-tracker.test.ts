@@ -69,14 +69,14 @@ describe("TurnSpeedTracker", () => {
     // 2,200ms prompt prefill / TTFT
     clock += 2200;
 
-    // 20 chunks streaming across exactly 650ms (first chunk at t=3200, last at t=3850)
-    const stepGap = 650 / 19;
-    for (let i = 0; i < 20; i++) {
+    // Step 1: 20 chunks streaming across 650ms (583 tokens -> ~29 tok/chunk would exceed MAX_TOKENS_PER_CHUNK=12; use 60 chunks for realistic ~9.7 tok/chunk)
+    const stepGap = 650 / 59;
+    for (let i = 0; i < 60; i++) {
       tracker.onStreamChunk({
         type: "text-delta",
-        text: i === 0 ? "Sure" : " token chunk ",
+        text: i === 0 ? "Sure" : " token ",
       });
-      if (i < 19) {
+      if (i < 59) {
         clock += stepGap;
       }
     }
@@ -113,15 +113,15 @@ describe("TurnSpeedTracker", () => {
       const stepTtft = 2100 + s * 40;
       clock += stepTtft;
 
-      // Stream post-first tokens at 500 tok/s across 12 chunks
+      // Stream post-first tokens at 500 tok/s across 30 chunks (~9.6 tok/chunk)
       const outTokens = stepOutputs[s]!;
       const postFirstTokens = outTokens - 1;
       const targetDecodeMs = (postFirstTokens / 500) * 1000;
-      const chunkGap = targetDecodeMs / 11;
+      const chunkGap = targetDecodeMs / 29;
 
-      for (let c = 0; c < 12; c++) {
+      for (let c = 0; c < 30; c++) {
         tracker.onStreamChunk({ type: "text-delta", text: "abc" });
-        if (c < 11) {
+        if (c < 29) {
           clock += chunkGap;
         }
       }
@@ -157,27 +157,27 @@ describe("TurnSpeedTracker", () => {
     let clock = 500;
     const tracker = new TurnSpeedTracker({ now: () => clock });
 
-    // Step 1: reasoning-delta only
+    // Step 1: reasoning-delta only (10 chunks across 200ms)
     tracker.markModelCallStart();
     clock += 900;
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 10; i++) {
       tracker.onStreamChunk({ type: "reasoning-delta", text: "step " });
-      if (i < 5) clock += 40;
+      if (i < 9) clock += 200 / 9;
     }
     const r1 = tracker.finalizeStep({ outputTokens: 101 });
     expect(r1.ttftMs).toBe(900);
     expect(r1.decodeMs).toBe(200);
     expect(r1.decodeTokPerSec).toBe(500);
 
-    // Step 2: tool-input-delta only
+    // Step 2: tool-input-delta only (10 chunks across 200ms)
     tracker.markModelCallStart();
     clock += 1200;
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 10; i++) {
       tracker.onStreamChunk({
         type: "tool-input-delta",
         inputTextDelta: '"ab"',
       });
-      if (i < 4) clock += 50;
+      if (i < 9) clock += 200 / 9;
     }
     clock += 4000; // slow tool exec
     const r2 = tracker.finalizeStep({ outputTokens: 81 });
@@ -198,11 +198,10 @@ describe("TurnSpeedTracker", () => {
     tracker.onStreamChunk({ type: "text-delta", delta: "" });
 
     clock += 1450; // real first token arrives at 1500ms after markModelCallStart
-    tracker.onStreamChunk({ type: "text-delta", text: "Hi" });
-    clock += 100;
-    tracker.onStreamChunk({ type: "text-delta", text: " there" });
-    clock += 100;
-    tracker.onStreamChunk({ type: "text-delta", text: "!" });
+    for (let i = 0; i < 6; i++) {
+      tracker.onStreamChunk({ type: "text-delta", text: "Hi" });
+      if (i < 5) clock += 40;
+    }
 
     const res = tracker.finalizeStep({ outputTokens: 21 });
     expect(res.ttftMs).toBe(1500);
@@ -210,7 +209,7 @@ describe("TurnSpeedTracker", () => {
     expect(res.decodeTokPerSec).toBe(100);
   });
 
-  test("short/burst guard returns decodeTokPerSec: null on 1-2 chunk or <50ms burst while keeping accurate TTFT", () => {
+  test("short/burst guard returns decodeTokPerSec: null on 1-2 chunk or <100ms burst while keeping accurate TTFT", () => {
     let clock = 0;
     const tracker = new TurnSpeedTracker({ now: () => clock });
 
@@ -241,11 +240,10 @@ describe("TurnSpeedTracker", () => {
     // Retry resets all step cursors cleanly
     tracker.markModelCallStart();
     clock += 600;
-    tracker.onStreamChunk({ type: "text-delta", text: "A" });
-    clock += 100;
-    tracker.onStreamChunk({ type: "text-delta", text: "B" });
-    clock += 100;
-    tracker.onStreamChunk({ type: "text-delta", text: "C" });
+    for (let i = 0; i < 6; i++) {
+      tracker.onStreamChunk({ type: "text-delta", text: "A" });
+      if (i < 5) clock += 40;
+    }
 
     const res = tracker.finalizeStep({ outputTokens: 41 });
     expect(res.ttftMs).toBe(600);
@@ -255,16 +253,169 @@ describe("TurnSpeedTracker", () => {
     // SDK v7 performance.timeToFirstOutputMs override
     tracker.markModelCallStart();
     clock += 500;
-    tracker.onStreamChunk({ type: "text-delta", text: "X" });
-    clock += 50;
-    tracker.onStreamChunk({ type: "text-delta", text: "Y" });
-    clock += 50;
-    tracker.onStreamChunk({ type: "text-delta", text: "Z" });
+    for (let i = 0; i < 6; i++) {
+      tracker.onStreamChunk({ type: "text-delta", text: "X" });
+      if (i < 5) clock += 25;
+    }
     const withSdk = tracker.finalizeStep({
       outputTokens: 31,
       sdkTtftMs: 412.6,
     });
     expect(withSdk.ttftMs).toBe(413);
+  });
+
+  test("Muse Ember 1.1 5-step hidden-reasoning trace reports ~218 tok/s instead of 843–1914 tok/s", () => {
+    let clock = 0;
+    const tracker = new TurnSpeedTracker({ now: () => clock });
+
+    // Step 1: 143 out, 54 hidden reasoning, 89 visible in 4 chunks / 74ms (buffered tool-call dump)
+    tracker.markModelCallStart();
+    clock += 2100;
+    for (let i = 0; i < 4; i++) {
+      tracker.onStreamChunk({
+        type: "tool-input-delta",
+        inputTextDelta: '{"query":"sightline"}',
+      });
+      if (i < 3) clock += 74 / 3;
+    }
+    const s1 = tracker.finalizeStep({ outputTokens: 143, reasoningTokens: 54 });
+    expect(s1.includesHiddenReasoning).toBe(true);
+    expect(s1.decodeTokPerSec).toBeNull(); // NOT 1914
+
+    // Step 2: 191 out, 101 hidden reasoning, 90 visible in 3 chunks / 40ms -> null
+    tracker.markModelCallStart();
+    clock += 1900;
+    for (let i = 0; i < 3; i++) {
+      tracker.onStreamChunk({
+        type: "tool-input-delta",
+        inputTextDelta: "abc",
+      });
+      if (i < 2) clock += 20;
+    }
+    const s2 = tracker.finalizeStep({
+      outputTokens: 191,
+      reasoningTokens: 101,
+    });
+    expect(s2.includesHiddenReasoning).toBe(true);
+    expect(s2.decodeTokPerSec).toBeNull();
+
+    // Step 3: 184 out, 133 hidden reasoning, 51 visible in 3 chunks / 35ms -> null
+    tracker.markModelCallStart();
+    clock += 1800;
+    for (let i = 0; i < 3; i++) {
+      tracker.onStreamChunk({
+        type: "tool-input-delta",
+        inputTextDelta: "xyz",
+      });
+      if (i < 2) clock += 17.5;
+    }
+    const s3 = tracker.finalizeStep({
+      outputTokens: 184,
+      reasoningTokens: 133,
+    });
+    expect(s3.includesHiddenReasoning).toBe(true);
+    expect(s3.decodeTokPerSec).toBeNull();
+
+    // Step 4: 532 out, 372 hidden reasoning, 160 visible in 45 chunks / 805ms -> ~196 tok/s (NOT 659)
+    tracker.markModelCallStart();
+    clock += 2600;
+    for (let i = 0; i < 45; i++) {
+      tracker.onStreamChunk({
+        type: "text-delta",
+        text: i === 0 ? "Here" : " word",
+      });
+      if (i < 44) clock += 805 / 44;
+    }
+    const s4 = tracker.finalizeStep({
+      outputTokens: 532,
+      reasoningTokens: 372,
+    });
+    expect(s4.includesHiddenReasoning).toBe(true);
+    expect(s4.decodeMs).toBe(805);
+    expect(s4.decodeTokPerSec).toBeGreaterThanOrEqual(190);
+    expect(s4.decodeTokPerSec).toBeLessThanOrEqual(205);
+
+    // Step 5: 159 out, 115 hidden reasoning, 44 visible in 18 chunks / 114ms -> ~368 tok/s (NOT 1377)
+    tracker.markModelCallStart();
+    clock += 2200;
+    for (let i = 0; i < 18; i++) {
+      tracker.onStreamChunk({
+        type: "text-delta",
+        text: i === 0 ? "Done" : " ok",
+      });
+      if (i < 17) clock += 114 / 17;
+    }
+    const s5 = tracker.finalizeStep({
+      outputTokens: 159,
+      reasoningTokens: 115,
+    });
+    expect(s5.includesHiddenReasoning).toBe(true);
+    expect(s5.decodeMs).toBe(114);
+    expect(s5.decodeTokPerSec).toBeGreaterThanOrEqual(360);
+    expect(s5.decodeTokPerSec).toBeLessThanOrEqual(385);
+
+    // Turn summary across the 5 steps -> ~218 tok/s (NOT 843)
+    const summary = tracker.getTurnSummary();
+    expect(summary.decodeTokPerSec).toBeGreaterThanOrEqual(210);
+    expect(summary.decodeTokPerSec).toBeLessThanOrEqual(228);
+  });
+
+  test("streamed reasoning (DeepSeek/GLM) uses full outputTokens when reasoning-delta streams verbatim", () => {
+    let clock = 0;
+    const tracker = new TurnSpeedTracker({ now: () => clock });
+    tracker.markModelCallStart();
+    clock += 1200;
+
+    // 30 reasoning chunks totaling 240 chars (>= 100 * 1.2 = 120) over 300ms
+    for (let i = 0; i < 30; i++) {
+      tracker.onStreamChunk({ type: "reasoning-delta", text: "thinking" });
+      clock += 10;
+    }
+    // 10 visible text chunks over 100ms
+    for (let i = 0; i < 10; i++) {
+      tracker.onStreamChunk({ type: "text-delta", text: "answer" });
+      if (i < 9) clock += 100 / 9;
+    }
+
+    const res = tracker.finalizeStep({
+      outputTokens: 160,
+      reasoningTokens: 100,
+    });
+    expect(res.includesHiddenReasoning).toBe(false);
+    expect(res.decodeMs).toBe(400);
+    // Uses full ~158 post-first tokens / 0.4s ≈ 395 tok/s
+    expect(res.decodeTokPerSec).toBeGreaterThanOrEqual(385);
+    expect(res.decodeTokPerSec).toBeLessThanOrEqual(405);
+  });
+
+  test("summarized reasoning (25 chars for 300 billed reasoning tokens) treats reasoning as hidden", () => {
+    let clock = 0;
+    const tracker = new TurnSpeedTracker({ now: () => clock });
+    tracker.markModelCallStart();
+    clock += 1800;
+
+    // Tiny reasoning summary (25 chars << 300 * 1.2 = 360)
+    tracker.onStreamChunk({
+      type: "reasoning-delta",
+      text: "Analyzed the codebase....",
+    });
+    clock += 50;
+
+    // 20 visible chunks for 80 visible tokens over 400ms
+    for (let i = 0; i < 20; i++) {
+      tracker.onStreamChunk({ type: "text-delta", text: "text" });
+      if (i < 19) clock += 400 / 19;
+    }
+
+    const res = tracker.finalizeStep({
+      outputTokens: 380,
+      reasoningTokens: 300,
+    });
+    expect(res.includesHiddenReasoning).toBe(true);
+    expect(res.decodeMs).toBe(400);
+    // Uses only 80 visible tokens (~79 post-first / 0.4s ≈ 198 tok/s), NOT 380/0.4s = 950 tok/s
+    expect(res.decodeTokPerSec).toBeGreaterThanOrEqual(190);
+    expect(res.decodeTokPerSec).toBeLessThanOrEqual(205);
   });
 });
 

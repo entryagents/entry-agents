@@ -38,6 +38,8 @@ export type WebAgentStepCostBreakdown = {
   decodeMs?: number | null;
   /** Reliable post-first-chunk output tokens counted toward weighted turn decode throughput. */
   decodeTokens?: number;
+  /** True when billed reasoningTokens were generated server-side without verbatim streaming. */
+  includesHiddenReasoning?: boolean;
 };
 
 export type WebAgentMessageMetadata = {

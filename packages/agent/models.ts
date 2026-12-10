@@ -234,6 +234,15 @@ export function getProviderOptionsForModel(
       store: false,
       ...(promptCacheKey ? { promptCacheKey } : {}),
     } satisfies OpenAIResponsesProviderOptions);
+  } else if (promptCacheKey) {
+    // Pass a deterministic per-chat sticky-routing key for OpenAI-compatible
+    // gateway models (e.g., meta/muse-ember-1.1, DeepSeek, Qwen, Kimi) so
+    // consecutive tool-loop steps route to the same KV-cache replica instead
+    // of round-robining into 0%-cache-hit cold replicas.
+    defaultProviderOptions.openai = toProviderOptionsRecord({
+      promptCacheKey,
+      user: promptCacheKey,
+    });
   }
 
   // Apply OpenAI defaults for all GPT-5 variants to expose encrypted reasoning content.
