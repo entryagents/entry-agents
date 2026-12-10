@@ -1,4 +1,5 @@
 import { ArrowRight, Check } from "lucide-react";
+import { CloudBackdrop } from "@/components/cloud-backdrop";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { LandingFooter } from "@/components/landing/footer";
@@ -48,15 +49,15 @@ const COMPARISON_ROWS: MatrixRow[] = [
   },
   {
     feature: "Workspace billing",
-    entry: "Included vCPU-hrs · extra from credit balance",
+    entry: "Included vCPU-hrs \u00b7 extra from credit balance",
     tembo: "Billed from minute 1 ($0.0378/vCPU-hr + RAM)",
     repobird: "PR-runner container",
-    kilo: "Separate compute bill ($0.60–$1.20/hr)",
+    kilo: "Separate compute bill ($0.60\u2013$1.20/hr)",
     kiro: "Local IDE only",
   },
   {
     feature: "Concurrent cloud VMs",
-    entry: "Up to 3 (Builder) · 6 VMs / 8 vCPUs (Scale)",
+    entry: "Up to 3 (Builder) \u00b7 6 VMs / 8 vCPUs (Scale)",
     tembo: "Queued tasks",
     repobird: "Async PR runs",
     kilo: "Cloud container per task",
@@ -64,7 +65,7 @@ const COMPARISON_ROWS: MatrixRow[] = [
   },
   {
     feature: "Heavy compute option",
-    entry: "1 / 2 / 4 vCPU up to 16 GB · Session Boost auto-revert",
+    entry: "1 / 2 / 4 vCPU up to 16 GB \u00b7 Session Boost auto-revert",
     tembo: "Fixed profile",
     repobird: "Fixed profile",
     kilo: "Separate hourly tier",
@@ -72,7 +73,7 @@ const COMPARISON_ROWS: MatrixRow[] = [
   },
   {
     feature: "Background runs",
-    entry: "4h · 16h · 24h",
+    entry: "4h \u00b7 16h \u00b7 24h",
     tembo: "Async PR tasks",
     repobird: "Per-PR runs",
     kilo: "Session scoped",
@@ -80,7 +81,7 @@ const COMPARISON_ROWS: MatrixRow[] = [
   },
   {
     feature: "Models & stretch",
-    entry: "All frontier + 2x–3x Flash stretch + :free",
+    entry: "All frontier + 2x\u20133x Flash stretch + :free",
     tembo: "Selected models",
     repobird: "Multi-model",
     kilo: "BYO / list rates (5% top-up fee)",
@@ -88,7 +89,7 @@ const COMPARISON_ROWS: MatrixRow[] = [
   },
   {
     feature: "Extra credits",
-    entry: "Never expire · 0% processing fee",
+    entry: "Never expire \u00b7 0% processing fee",
     tembo: "Monthly reset",
     repobird: "Monthly reset",
     kilo: "5% processing fee",
@@ -98,7 +99,7 @@ const COMPARISON_ROWS: MatrixRow[] = [
 
 const HIGHLIGHTS = [
   {
-    title: "$4–$25 plans plus weekly pay-as-you-ship",
+    title: "$4\u2013$25 plans plus weekly pay-as-you-ship",
     body: "Start at $1.50/week or $4/month with 100% price-to-credit pass-through. Scale up for a sprint or stay on calendar-month billing.",
   },
   {
@@ -107,28 +108,29 @@ const HIGHLIGHTS = [
   },
   {
     title: "Instant virtual_bash + ~1.7s Boxd Linux VMs",
-    body: "Read-only commands run instantly at zero VM cost. When real Linux compute is needed, boot 1–4 vCPU (up to 16 GB RAM) with Session Boost auto-revert.",
+    body: "Read-only commands run instantly at zero VM cost. When real Linux compute is needed, boot 1\u20134 vCPU (up to 16 GB RAM) with Session Boost auto-revert.",
   },
   {
-    title: "Model Deals (2x–3x stretch) + Smart Auto-Route",
+    title: "Model Deals (2x\u20133x stretch) + Smart Auto-Route",
     body: "Stretch your wallet up to 3x on Flash models, route automatically by task, and fall back to $0 :free models without losing your workspace.",
   },
 ];
 
 export default function ComparePage() {
   return (
-    <div className="landing min-h-screen bg-(--l-bg) text-(--l-fg)">
+    <div className="landing relative min-h-screen overflow-x-clip bg-(--l-bg) text-(--l-fg)">
+      <CloudBackdrop />
       <LandingNav />
 
-      <main className="mx-auto max-w-[1200px] px-4 pb-20 pt-24 sm:px-6 sm:pb-28 sm:pt-32 lg:px-8">
+      <main className="relative z-10 mx-auto max-w-[1200px] px-4 pb-20 pt-24 sm:px-6 sm:pb-28 sm:pt-32 lg:px-8">
         {/* Editorial Header */}
         <header className="max-w-2xl">
           <h1 className="font-display text-balance text-3xl font-semibold leading-[1.06] tracking-[-0.03em] text-(--l-fg) sm:text-5xl">
-            Cloud coding agents without the $20–$60 tax—or a separate VM bill
+            Cloud coding agents without the $20\u2013$60 tax\u2014or a separate VM bill
           </h1>
           <p className="mt-4 text-sm leading-relaxed text-(--l-fg-2) sm:text-base">
             Start at $1.50/week or $4/month. Instant zero-boot virtual_bash,
-            on-demand 1–4 vCPU Boxd Linux sandboxes, and 2x–3x Model Deals in
+            on-demand 1\u20134 vCPU Boxd Linux sandboxes, and 2x\u20133x Model Deals in
             one transparent wallet.
           </p>
           <div className="mt-7 flex flex-wrap items-center gap-3">
