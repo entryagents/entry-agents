@@ -4,16 +4,13 @@ import {
   Check,
   ChevronDown,
   Copy,
-  CornerDownLeft,
   Eraser,
-  ExternalLink,
-  Folder,
   Loader2,
   Play,
   RotateCw,
   Square,
+  Terminal as TerminalIcon,
 } from "lucide-react";
-import { useRouter } from "next/navigation";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
@@ -90,6 +87,31 @@ function formatDuration(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
+function formatPromptPath(
+  cwd: string | undefined,
+  repoName?: string | null,
+): string {
+  if (!cwd || cwd === "~") {
+    return repoName ? `~/${repoName}` : "~/workspace";
+  }
+  const normalized = cwd.replace(/\/+$/, "");
+  if (
+    normalized === "/var/tmp/entry/workspace" ||
+    normalized === "/workspace"
+  ) {
+    return repoName ? `~/${repoName}` : "~/workspace";
+  }
+  const rel = normalized
+    .replace(/^\/var\/tmp\/entry\/workspace\/?/, "")
+    .replace(/^\/workspace\/?/, "");
+  if (rel && rel !== normalized) {
+    return repoName ? `~/${repoName}/${rel}` : `~/workspace/${rel}`;
+  }
+  const parts = normalized.split("/").filter(Boolean);
+  if (parts.length <= 2) return normalized || "/";
+  return `…/${parts.slice(-2).join("/")}`;
+}
+
 export function WorkspaceTerminalTab({
   sessionId,
   canRun = true,
@@ -103,7 +125,6 @@ export function WorkspaceTerminalTab({
   files?: FileSuggestion[] | null;
   onOpenPreview?: (url: string) => void;
 }) {
-  const router = useRouter();
   const [logs, setLogs] = useState<TerminalLogEntry[]>(() => {
     if (typeof window === "undefined" || !sessionId) return [];
     try {
@@ -404,15 +425,52 @@ export function WorkspaceTerminalTab({
       return;
     }
 
+    if (e.ctrlKey && e.key.toLowerCase() === "u") {
+      e.preventDefault();
+      setInputCommand("");
+      setHistoryIndex(-1);
+      return;
+    }
+
     if (
       e.ctrlKey &&
       e.key.toLowerCase() === "c" &&
-      e.currentTarget.selectionStart === e.currentTarget.selectionEnd &&
-      isRunning
+      e.currentTarget.selectionStart === e.currentTarget.selectionEnd
     ) {
       e.preventDefault();
-      handleStopRunning();
+      if (isRunning) {
+        handleStopRunning();
+      } else if (inputCommand) {
+        setLogs((prev) => [
+          ...prev,
+          {
+            id: `${Date.now()}-sigint`,
+            command: `${inputCommand}^C`,
+            cwd: currentCwd ?? "~",
+            timestamp: new Date(),
+            stopped: true,
+          },
+        ]);
+        setInputCommand("");
+        setHistoryIndex(-1);
+      }
       return;
+    }
+
+    if (e.key === "Tab" && files && files.length > 0) {
+      const parts = inputCommand.split(/\s+/);
+      const lastToken = parts[parts.length - 1] ?? "";
+      if (lastToken.length > 0) {
+        const match = files.find((f) =>
+          f.value.toLowerCase().startsWith(lastToken.toLowerCase()),
+        );
+        if (match) {
+          e.preventDefault();
+          parts[parts.length - 1] = match.value;
+          setInputCommand(parts.join(" "));
+          return;
+        }
+      }
     }
 
     if (e.key === "Enter") {
@@ -468,20 +526,22 @@ export function WorkspaceTerminalTab({
     }
   }, []);
 
-  const barTitle = currentCwd
-    ? currentCwd.replace(/\/+$/, "").split("/").at(-1) || currentCwd
-    : repoName || "Workspace";
+  const promptPath = formatPromptPath(currentCwd, repoName);
 
   return (
-    <div className="rail-col tm">
-      {/* 1:1 Sable .rail-bar */}
-      <div className="rail-bar">
+    <div className="rail-col tm tm-native">
+      <div className="rail-bar tm-chrome-bar">
         <span
-          className="rail-bar-title truncate"
-          title={currentCwd ?? barTitle}
+          className="rail-bar-title truncate font-mono text-[12px]"
+          title={currentCwd ?? promptPath}
         >
-          <Folder size={13.5} strokeWidth={1.6} aria-hidden="true" />
-          <span className="truncate">{barTitle}</span>
+          <TerminalIcon
+            size={13}
+            strokeWidth={1.6}
+            aria-hidden="true"
+            className="text-emerald-400"
+          />
+          <span className="truncate">bash — {promptPath}</span>
         </span>
 
         <span className="rail-bar-actions">
@@ -530,7 +590,7 @@ export function WorkspaceTerminalTab({
           {isRunning ? (
             <button
               type="button"
-              className="rail-btn text-rose-500"
+              className="rail-btn text-rose-400"
               onClick={handleStopRunning}
               aria-label="Stop running command"
               title="Stop command (Ctrl+C)"
@@ -552,7 +612,7 @@ export function WorkspaceTerminalTab({
                   <Check
                     size={13}
                     strokeWidth={1.8}
-                    className="text-emerald-500"
+                    className="text-emerald-400"
                   />
                 ) : (
                   <Copy size={13} strokeWidth={1.6} />
@@ -569,76 +629,67 @@ export function WorkspaceTerminalTab({
               </button>
             </>
           ) : null}
-
-          <button
-            type="button"
-            className="rail-btn"
-            onClick={() => router.push(`/codespace/${sessionId}`)}
-            aria-label="Open full shell editor"
-            title="Full shell"
-          >
-            <ExternalLink size={13} strokeWidth={1.6} />
-          </button>
         </span>
       </div>
 
-      {/* Transcript */}
+      {/* Native continuous terminal surface */}
       <div
         ref={scrollerRef}
-        className="rail-scroll tm-scroll"
+        className="rail-scroll tm-screen"
         role="log"
-        aria-label="Command output"
+        aria-label="Terminal output"
         onMouseUp={handleOutputMouseUp}
       >
         {logs.length === 0 ? (
-          <div className="rail-empty">
-            <p className="rail-empty-title">
-              {canRun ? "No commands run yet." : "Sandbox offline"}
-            </p>
-            <p>
-              {canRun
-                ? "Run a script above or type any shell command below."
-                : "Start or resume a workspace sandbox to run shell commands."}
-            </p>
+          <div className="tm-banner">
+            {canRun ? (
+              <>
+                <span className="tm-banner-muted">
+                  Ubuntu Linux · Boxd sandbox shell (type any command, Tab to
+                  complete, Ctrl+L to clear)
+                </span>
+              </>
+            ) : (
+              <span className="tm-banner-muted">
+                Sandbox offline — start or resume this workspace to run shell
+                commands
+              </span>
+            )}
           </div>
-        ) : (
-          <div className="tm-runs">
-            {logs.map((log) => {
-              const exitCode = log.result?.exitCode;
-              const tone = log.running
-                ? "live"
-                : log.stopped
-                  ? "quiet"
-                  : log.error ||
-                      (exitCode !== undefined &&
-                        exitCode !== null &&
-                        exitCode !== 0)
-                    ? "fail"
-                    : "ok";
-              const devUrls = extractDevUrls(
-                `${log.result?.stdout ?? ""}\n${log.result?.stderr ?? ""}`,
-              ).slice(0, 2);
+        ) : null}
 
-              return (
-                <div
-                  key={log.id}
-                  className="tm-run"
-                  data-tone={tone}
-                  data-run={log.id}
-                >
-                  <div className="tm-cmd">
-                    <span className="tm-mark" aria-hidden="true">
-                      ❯
-                    </span>
-                    {log.scriptName ? (
-                      <span className="tm-title">
-                        <span className="tm-name">{log.scriptName}</span>
-                        <code className="tm-cmd-sub">{log.command}</code>
-                      </span>
-                    ) : (
-                      <code className="tm-cmd-text">{log.command}</code>
-                    )}
+        <div className="tm-stream">
+          {logs.map((log) => {
+            const exitCode = log.result?.exitCode;
+            const isFail =
+              !log.running &&
+              !log.stopped &&
+              Boolean(
+                log.error ||
+                (exitCode !== undefined && exitCode !== null && exitCode !== 0),
+              );
+            const devUrls = extractDevUrls(
+              `${log.result?.stdout ?? ""}\n${log.result?.stderr ?? ""}`,
+            ).slice(0, 2);
+            const entryPath = formatPromptPath(log.cwd, repoName);
 
+            return (
+              <div
+                key={log.id}
+                className="tm-entry"
+                data-tone={log.running ? "live" : isFail ? "fail" : "ok"}
+                data-run={log.id}
+              >
+                <div className="tm-prompt-line group">
+                  <span className="tm-ps1" aria-hidden="true">
+                    <span className="tm-ps1-host">entry@boxd</span>
+                    <span className="tm-ps1-sep">:</span>
+                    <span className="tm-ps1-path">{entryPath}</span>
+                    <span className="tm-ps1-sigil">$</span>
+                  </span>
+                  <code className="tm-cmd-raw">{log.command}</code>
+
+                  <span className="tm-line-meta">
                     {devUrls.map((devUrl) => (
                       <DevUrlChip
                         key={devUrl.url}
@@ -648,125 +699,102 @@ export function WorkspaceTerminalTab({
                         className="tm-url"
                       />
                     ))}
-
-                    <button
-                      type="button"
-                      className="tm-act"
-                      aria-label="Copy output"
-                      title="Copy output"
-                      onClick={() => handleCopySingle(log)}
-                    >
-                      {copiedRunId === log.id ? (
-                        <Check size={11.5} className="text-emerald-500" />
-                      ) : (
-                        <Copy size={11.5} strokeWidth={1.6} />
-                      )}
-                    </button>
-
                     {log.running ? (
-                      <button
-                        type="button"
-                        className="tm-act tm-stop"
-                        aria-label="Stop command"
-                        title="Stop command"
-                        onClick={handleStopRunning}
-                      >
-                        <Square size={10} className="fill-current" />
-                      </button>
-                    ) : canRun ? (
-                      <button
-                        type="button"
-                        className="tm-act"
-                        aria-label="Run again"
-                        title="Run again"
-                        disabled={isRunning}
-                        onClick={() =>
-                          void executeCommand(log.command, log.scriptName)
-                        }
-                      >
-                        <RotateCw size={11.5} strokeWidth={1.6} />
-                      </button>
+                      <Loader2
+                        size={11}
+                        className="animate-spin text-emerald-400"
+                      />
+                    ) : isFail ? (
+                      <span className="tm-exit-bad tabular-nums">
+                        exit {exitCode ?? 1}
+                      </span>
+                    ) : log.durationMs !== undefined &&
+                      log.durationMs >= 1000 ? (
+                      <span className="tm-dur tabular-nums">
+                        {formatDuration(log.durationMs)}
+                      </span>
                     ) : null}
-                  </div>
 
-                  {log.result?.stdout ? (
-                    <AnsiOutput text={log.result.stdout} />
-                  ) : null}
-
-                  {log.result?.stderr ? (
-                    <AnsiOutput text={log.result.stderr} className="tm-err" />
-                  ) : null}
-
-                  {log.error ? (
-                    <div className="tm-error">{log.error}</div>
-                  ) : null}
-
-                  <div className="tm-foot num">
-                    {log.running ? (
-                      <>
-                        <Loader2 size={11} className="animate-spin" />
-                        <span>Running</span>
-                      </>
-                    ) : (
-                      <>
-                        <span className="tm-exit">
-                          {log.stopped
-                            ? "Stopped"
-                            : log.error
-                              ? "Failed"
-                              : exitCode !== undefined && exitCode !== null
-                                ? `Exit ${exitCode}`
-                                : "Done"}
-                        </span>
-                        {log.durationMs !== undefined ? (
-                          <>
-                            <span className="tm-sep" />
-                            <span>{formatDuration(log.durationMs)}</span>
-                          </>
-                        ) : null}
-                      </>
-                    )}
-                  </div>
+                    <span className="tm-line-actions">
+                      <button
+                        type="button"
+                        className="tm-mini-btn"
+                        aria-label="Copy output"
+                        title="Copy output"
+                        onClick={() => handleCopySingle(log)}
+                      >
+                        {copiedRunId === log.id ? (
+                          <Check size={11} className="text-emerald-400" />
+                        ) : (
+                          <Copy size={11} strokeWidth={1.6} />
+                        )}
+                      </button>
+                      {log.running ? (
+                        <button
+                          type="button"
+                          className="tm-mini-btn tm-stop"
+                          aria-label="Stop command"
+                          title="Stop (Ctrl+C)"
+                          onClick={handleStopRunning}
+                        >
+                          <Square size={9.5} className="fill-current" />
+                        </button>
+                      ) : canRun ? (
+                        <button
+                          type="button"
+                          className="tm-mini-btn"
+                          aria-label="Run again"
+                          title="Run again"
+                          disabled={isRunning}
+                          onClick={() =>
+                            void executeCommand(log.command, log.scriptName)
+                          }
+                        >
+                          <RotateCw size={11} strokeWidth={1.6} />
+                        </button>
+                      ) : null}
+                    </span>
+                  </span>
                 </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
 
-      {/* Pinned command prompt */}
-      <div className="tm-input-wrap">
-        <label className="tm-input">
-          <span className="tm-mark" aria-hidden="true">
-            ❯
-          </span>
-          <input
-            ref={inputRef}
-            type="text"
-            value={inputCommand}
-            onChange={(e) => setInputCommand(e.target.value)}
-            onKeyDown={handleKeyDown}
-            disabled={isRunning || !canRun}
-            placeholder={canRun ? "Run a command" : "Sandbox offline"}
-            aria-label="Run a command"
-            spellCheck={false}
-            autoComplete="off"
-            autoCapitalize="off"
-          />
-          <button
-            type="button"
-            className="rail-btn"
-            onClick={() => void executeCommand(inputCommand)}
-            disabled={isRunning || !canRun || !inputCommand.trim()}
-            aria-label="Execute command"
-          >
-            {isRunning ? (
-              <Loader2 size={13} className="animate-spin text-amber-500" />
-            ) : (
-              <CornerDownLeft size={13} strokeWidth={1.7} />
-            )}
-          </button>
-        </label>
+                {log.result?.stdout ? (
+                  <AnsiOutput text={log.result.stdout} />
+                ) : null}
+
+                {log.result?.stderr ? (
+                  <AnsiOutput text={log.result.stderr} className="tm-err" />
+                ) : null}
+
+                {log.error ? <div className="tm-error">{log.error}</div> : null}
+              </div>
+            );
+          })}
+
+          {/* Live inline interactive shell prompt directly inside the terminal stream */}
+          <label className="tm-live-prompt">
+            <span className="tm-ps1" aria-hidden="true">
+              <span className="tm-ps1-host">entry@boxd</span>
+              <span className="tm-ps1-sep">:</span>
+              <span className="tm-ps1-path">{promptPath}</span>
+              <span className="tm-ps1-sigil">$</span>
+            </span>
+            <input
+              ref={inputRef}
+              type="text"
+              value={inputCommand}
+              onChange={(e) => setInputCommand(e.target.value)}
+              onKeyDown={handleKeyDown}
+              disabled={isRunning || !canRun}
+              placeholder={isRunning ? "" : canRun ? "" : "sandbox offline"}
+              aria-label="Terminal command input"
+              spellCheck={false}
+              autoComplete="off"
+              autoCapitalize="off"
+              autoCorrect="off"
+              className="tm-live-input"
+            />
+          </label>
+        </div>
       </div>
     </div>
   );
