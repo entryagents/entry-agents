@@ -3221,6 +3221,15 @@ export async function runAgentWorkflow(options: Options) {
     const guidedFrontendWorkflow =
       modelRuntime.guidedFrontendWorkflowEnabled ||
       hasGuidedFrontendWorkflowTrigger(latestMessage);
+    const latestUserText =
+      latestMessage?.parts
+        ?.filter(
+          (p): p is { type: "text"; text: string } =>
+            p.type === "text" && typeof p.text === "string",
+        )
+        .map((p) => p.text)
+        .join("\n") ?? "";
+    const planMode = /^\/plan(?:\s|$)/i.test(latestUserText.trimStart());
     const mergedTeamRoleModels = {
       ...modelRuntime.agentOptions.teamRoleModels,
       ...options.agentOptions?.teamRoleModels,
@@ -3284,6 +3293,7 @@ export async function runAgentWorkflow(options: Options) {
         ? { skills: runtime.skills }
         : {}),
       ...(guidedFrontendWorkflow ? { guidedFrontendWorkflow: true } : {}),
+      ...(planMode ? { planMode: true } : {}),
       // Only surface the GitHub toolset when the user's account is
       // actually connected. `hasRepo` inside it stays false for a chat
       // with no linked repository -- the tool then gates per action

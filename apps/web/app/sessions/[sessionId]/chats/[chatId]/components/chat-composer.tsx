@@ -18,6 +18,7 @@ import {
   ArrowUp,
   Check,
   Inbox,
+  ListChecks,
   Mic,
   Paperclip,
   Square,
@@ -198,6 +199,7 @@ export const ChatComposer = memo(
     );
     const [cursorPosition, setCursorPosition] = useState(0);
     const [isDragging, setIsDragging] = useState(false);
+    const [planMode, setPlanMode] = useState(false);
     const [isOnline, setIsOnline] = useState(() =>
       typeof navigator === "undefined" ? true : navigator.onLine !== false,
     );
@@ -560,11 +562,16 @@ export const ChatComposer = memo(
       }
 
       const skillPrefix = selectedSkills.map((s) => `/${s.name}`).join(" ");
-      const messageText = skillPrefix
+      const baseText = skillPrefix
         ? input.trim()
           ? `${skillPrefix} ${input}`
           : skillPrefix
         : input;
+      const alreadyPlanPrefixed = /^\/plan(?:\s|$)/i.test(baseText.trimStart());
+      const messageText =
+        planMode && !alreadyPlanPrefixed
+          ? `/plan ${baseText.trimStart()}`.trim()
+          : baseText;
       const fileParts = getFileParts();
       const hasSnippets = textAttachments.length > 0;
       let payload: ComposerMessagePayload;
@@ -595,7 +602,14 @@ export const ChatComposer = memo(
       }
 
       return { payload, displayText: messageText };
-    }, [getFileParts, images.length, input, selectedSkills, textAttachments]);
+    }, [
+      getFileParts,
+      images.length,
+      input,
+      planMode,
+      selectedSkills,
+      textAttachments,
+    ]);
 
     const handleMicClick = async () => {
       clearRecordingError();
@@ -1091,6 +1105,34 @@ export const ChatComposer = memo(
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1">
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setPlanMode((prev) => !prev)}
+                          disabled={isArchived}
+                          aria-pressed={planMode}
+                          aria-label={
+                            planMode ? "Disable plan mode" : "Enable plan mode"
+                          }
+                          className={`h-8 gap-1.5 rounded-full px-2.5 text-xs font-medium transition-colors ${
+                            planMode
+                              ? "border border-emerald-500/30 bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/15 dark:text-emerald-400"
+                              : "text-muted-foreground hover:text-foreground"
+                          }`}
+                        >
+                          <ListChecks className="size-3.5" strokeWidth={1.75} />
+                          <span className="hidden sm:inline">Plan</span>
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent side="top">
+                        {planMode
+                          ? "Plan mode on · read-only planning"
+                          : "Plan mode · read-only planning before editing"}
+                      </TooltipContent>
+                    </Tooltip>
                     <PermissionModeSelector
                       value={permissionMode}
                       onChange={onPermissionModeChange}
