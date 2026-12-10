@@ -436,44 +436,46 @@ export function ModelSelectorCompact({
             </CommandGroup>
           </CommandList>
         </Command>
-        {isMobile && contextInfo && contextInfo.maxTokens > 0 ? (
+        <div className="border-t border-border/60">
+          {isMobile && contextInfo && contextInfo.maxTokens > 0 ? (
+            <button
+              type="button"
+              onClick={() => setView({ kind: "context" })}
+              className="flex w-full items-center gap-2.5 px-4 py-3 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/50 cursor-pointer sm:px-3 sm:py-2 sm:text-xs"
+            >
+              <ContextRingIcon
+                pct={contextInfo.pct}
+                warn={contextInfo.warn}
+                className="size-4 sm:size-3.5"
+              />
+              <span className="flex-1">Context</span>
+              <span className="font-mono text-xs font-normal text-muted-foreground tabular-nums sm:text-[11px]">
+                {formatTokens(contextInfo.usedTokens)} /{" "}
+                {formatTokens(contextInfo.maxTokens)} ·{" "}
+                {formatPercentDisplay(contextInfo.pct)}%
+              </span>
+              <ChevronRight
+                className="size-4 shrink-0 text-muted-foreground sm:size-3.5"
+                strokeWidth={1.6}
+              />
+            </button>
+          ) : null}
           <button
             type="button"
-            onClick={() => setView({ kind: "context" })}
-            className="flex w-full items-center gap-2 border-t border-border/70 px-3.5 py-2.5 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/50 cursor-pointer sm:px-3 sm:py-2 sm:text-xs"
+            onClick={() => setView({ kind: "usage" })}
+            className="flex w-full items-center gap-2.5 px-4 py-3 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/50 cursor-pointer sm:px-3 sm:py-2 sm:text-xs"
           >
-            <ContextRingIcon
-              pct={contextInfo.pct}
-              warn={contextInfo.warn}
-              className="size-4 sm:size-3.5"
+            <Gauge
+              className="size-4 shrink-0 text-muted-foreground sm:size-3.5"
+              strokeWidth={1.5}
             />
-            <span className="flex-1">Context</span>
-            <span className="font-mono text-xs font-normal text-muted-foreground tabular-nums sm:text-[11px]">
-              {formatTokens(contextInfo.usedTokens)} /{" "}
-              {formatTokens(contextInfo.maxTokens)} ·{" "}
-              {formatPercentDisplay(contextInfo.pct)}%
-            </span>
+            <span className="flex-1">View usage</span>
             <ChevronRight
               className="size-4 shrink-0 text-muted-foreground sm:size-3.5"
               strokeWidth={1.6}
             />
           </button>
-        ) : null}
-        <button
-          type="button"
-          onClick={() => setView({ kind: "usage" })}
-          className="flex w-full items-center gap-2 border-t border-border/70 px-3.5 py-2.5 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/50 cursor-pointer sm:px-3 sm:py-2 sm:text-xs"
-        >
-          <Gauge
-            className="size-4 shrink-0 text-muted-foreground sm:size-3.5"
-            strokeWidth={1.5}
-          />
-          <span className="flex-1">View usage</span>
-          <ChevronRight
-            className="size-4 shrink-0 text-muted-foreground sm:size-3.5"
-            strokeWidth={1.6}
-          />
-        </button>
+        </div>
       </>
     );
 
@@ -483,9 +485,13 @@ export function ModelSelectorCompact({
         <>
           {triggerButton}
           <Drawer open={open} onOpenChange={handleOpenChange}>
-            <DrawerContent className="max-h-[62vh] rounded-t-2xl pb-safe">
+            <DrawerContent className="max-h-[70vh] rounded-t-2xl pb-safe">
               <DrawerTitle className="sr-only">Model and usage</DrawerTitle>
-              <div className="mx-auto mt-2 mb-1 h-1 w-9 shrink-0 rounded-full bg-muted-foreground/25" />
+              {view.kind === "models" ? (
+                <div className="px-4 pt-2 pb-1 text-xs font-medium text-muted-foreground">
+                  Model
+                </div>
+              ) : null}
               <div className="overflow-y-auto">{panelBody}</div>
             </DrawerContent>
           </Drawer>
