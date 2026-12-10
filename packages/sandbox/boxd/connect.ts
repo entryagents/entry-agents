@@ -3,6 +3,7 @@ import type { ConnectOptions } from "../factory.ts";
 import type { Sandbox } from "../interface.ts";
 import {
   BOXD_DISK,
+  BOXD_DISK_ROOT,
   BOXD_WORKING_DIRECTORY,
   isBoxdConfigured,
   resolveBoxdMachineSize,
@@ -255,7 +256,7 @@ async function bootstrapWorkspace(
     // directory first, then issue one simple command per branch.
     const hasRepository = await sandbox.exec(
       `test -d ${shellEscape(`${BOXD_WORKING_DIRECTORY}/.git`)}`,
-      BOXD_WORKING_DIRECTORY,
+      "/tmp",
       30_000,
     );
     const branch = source.branch
@@ -280,15 +281,13 @@ async function bootstrapWorkspace(
         }
       }
     } else {
+      const prepCmd = `mkdir -p ${shellEscape(BOXD_DISK_ROOT)} && rm -rf ${shellEscape(BOXD_WORKING_DIRECTORY)}`;
+      await sandbox.exec(prepCmd, "/tmp", 15_000);
       const cloneCmd = `${git} clone${branch} ${shellEscape(source.repo)} ${shellEscape(BOXD_WORKING_DIRECTORY)}`;
       const command = options?.githubToken
         ? wrapWithGitAskPass(cloneCmd, options.githubToken)
         : cloneCmd;
-      const result = await sandbox.exec(
-        command,
-        BOXD_WORKING_DIRECTORY,
-        180_000,
-      );
+      const result = await sandbox.exec(command, "/tmp", 180_000);
       if (!result.success) {
         throw new Error(`Failed to prepare workspace: ${result.stderr.trim()}`);
       }
