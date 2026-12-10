@@ -6318,8 +6318,13 @@ const runAgentStep = async (
                   performance?: { timeToFirstOutputMs?: number };
                 }
               ).performance?.timeToFirstOutputMs;
+              const stepReasoningTokens =
+                enrichedStepUsage?.outputTokenDetails?.reasoningTokens ??
+                enrichedStepUsage?.reasoningTokens ??
+                0;
               const stepTiming = speedTracker.finalizeStep({
                 outputTokens: stepOutputTokens,
+                reasoningTokens: stepReasoningTokens,
                 sdkTtftMs,
               });
 
@@ -6407,6 +6412,9 @@ const runAgentStep = async (
                     : {}),
                   ...(stepTiming.decodeTokens > 0
                     ? { decodeTokens: stepTiming.decodeTokens }
+                    : {}),
+                  ...(stepTiming.includesHiddenReasoning
+                    ? { includesHiddenReasoning: true }
                     : {}),
                 },
               ];
@@ -6902,6 +6910,9 @@ const runAgentStep = async (
           : {}),
         ...(liveStep?.decodeTokens !== undefined
           ? { decodeTokens: liveStep.decodeTokens }
+          : {}),
+        ...(liveStep?.includesHiddenReasoning
+          ? { includesHiddenReasoning: true }
           : {}),
       };
     });

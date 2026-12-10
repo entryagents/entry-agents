@@ -11,6 +11,7 @@ import {
   LogOut,
   Monitor,
   Moon,
+  MoreHorizontal,
   Pencil,
   Plus,
   PlusCircle,
@@ -360,7 +361,82 @@ const SessionRow = memo(function SessionRow({
     </>
   ) : null;
 
-  const actionButtonsContainer = actionButtons ? (
+  const mobileActionMenu = isMobile ? (
+    <span className="absolute top-1/2 right-0.5 flex shrink-0 -translate-y-1/2 items-center">
+      <DropdownMenu open={moveMenuOpen} onOpenChange={setMoveMenuOpen}>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            className="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground/80 transition-colors active:bg-foreground/[0.08] hover:text-foreground"
+            aria-label={`Actions for ${session.title}`}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <MoreHorizontal className="h-4 w-4" strokeWidth={1.6} />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" sideOffset={4} className="w-48">
+          {onRenameSession ? (
+            <DropdownMenuItem
+              onSelect={() => {
+                setRenameValue(session.title);
+                setIsRenaming(true);
+              }}
+            >
+              <Pencil className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>Rename chat</span>
+            </DropdownMenuItem>
+          ) : null}
+          {folders && folders.length > 0 && onMoveSessionToFolder
+            ? folders.map((folder) => {
+                const isCurrent = session.projectId === folder.id;
+                return (
+                  <DropdownMenuItem
+                    key={folder.id}
+                    disabled={isCurrent}
+                    onSelect={() => {
+                      void onMoveSessionToFolder(session.id, folder.id);
+                    }}
+                  >
+                    <Folder className="h-3.5 w-3.5" strokeWidth={1.5} />
+                    <span className="truncate">Move to {folder.name}</span>
+                  </DropdownMenuItem>
+                );
+              })
+            : null}
+          {session.projectId && onMoveSessionToFolder ? (
+            <DropdownMenuItem
+              onSelect={() => {
+                void onMoveSessionToFolder(session.id, null);
+              }}
+            >
+              <X className="h-3.5 w-3.5" strokeWidth={1.5} />
+              <span>Remove from folder</span>
+            </DropdownMenuItem>
+          ) : null}
+          <DropdownMenuItem
+            onSelect={() => {
+              if (session.status === "archived") {
+                onUnarchiveSession(session);
+                return;
+              }
+              onArchiveSession(session);
+            }}
+          >
+            <Archive className="h-3.5 w-3.5" strokeWidth={1.5} />
+            <span>
+              {session.status === "archived"
+                ? "Unarchive chat"
+                : "Archive chat"}
+            </span>
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </span>
+  ) : null;
+
+  const actionButtonsContainer = isMobile ? (
+    mobileActionMenu
+  ) : actionButtons ? (
     <span
       className={`absolute top-1/2 right-1 flex shrink-0 -translate-y-1/2 items-center justify-end gap-0.5 rounded-md pl-5 pr-0.5 ${
         isActive
@@ -383,6 +459,8 @@ const SessionRow = memo(function SessionRow({
         .filter(Boolean)
         .join(" · ")}
       className={`group relative flex h-8 w-full items-center gap-2 rounded-xl border px-2.5 text-left outline-none transition-[background-color,border-color,opacity] duration-120 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer focus-visible:ring-1 focus-visible:ring-ring ${
+        isMobile ? "h-9 pr-9" : ""
+      } ${
         isActive
           ? "border-border/80 bg-foreground/[0.06] text-foreground"
           : "border-transparent hover:bg-foreground/[0.045]"

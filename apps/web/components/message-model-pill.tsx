@@ -127,12 +127,25 @@ function StepBreakdownRow({
         {Boolean(cachedTokens) && (
           <span>cached {formatTokenCount(cachedTokens)}</span>
         )}
-        {hasTtft && stepSpeedLabel ? (
-          <span>
-            ttft {formatTtft(step.ttftMs)} · {stepSpeedLabel}
-          </span>
-        ) : hasTtft ? (
-          <span>ttft {formatTtft(step.ttftMs)}</span>
+        {hasTtft ? (
+          step.includesHiddenReasoning ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="cursor-help underline decoration-dotted decoration-muted-foreground/50 underline-offset-2">
+                  ttft {formatTtft(step.ttftMs)}
+                  {stepSpeedLabel ? ` · ${stepSpeedLabel}` : ""}
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="top" className="text-[11px]">
+                Time to first visible token (includes hidden reasoning)
+              </TooltipContent>
+            </Tooltip>
+          ) : (
+            <span>
+              ttft {formatTtft(step.ttftMs)}
+              {stepSpeedLabel ? ` · ${stepSpeedLabel}` : ""}
+            </span>
+          )
         ) : stepSpeedLabel ? (
           <span>{stepSpeedLabel}</span>
         ) : null}
@@ -446,24 +459,42 @@ export function MessageModelPill({
             </span>
           )}
           {turnTtftMs !== null &&
-            (hasMultiStepTtft ? (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span className="cursor-help underline decoration-dotted decoration-muted-foreground/50 underline-offset-2">
-                    ttft {formatTtft(turnTtftMs)}
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent side="top" className="text-[11px] tabular-nums">
-                  First token: {formatTtft(turnTtftMs)} · Avg per step:{" "}
-                  {formatTtft(turnAvgTtftMs)}
-                  {turnTotalTtftMs !== null
-                    ? ` · Total prefill wait: ${formatTtft(turnTotalTtftMs)}`
-                    : ""}
-                </TooltipContent>
-              </Tooltip>
-            ) : (
-              <span>ttft {formatTtft(turnTtftMs)}</span>
-            ))}
+            (() => {
+              const turnHasHiddenReasoning = Boolean(
+                stepBreakdown?.some((s) => s.includesHiddenReasoning),
+              );
+              if (!hasMultiStepTtft && !turnHasHiddenReasoning) {
+                return <span>ttft {formatTtft(turnTtftMs)}</span>;
+              }
+              return (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="cursor-help underline decoration-dotted decoration-muted-foreground/50 underline-offset-2">
+                      ttft {formatTtft(turnTtftMs)}
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent
+                    side="top"
+                    className="text-[11px] tabular-nums"
+                  >
+                    {hasMultiStepTtft ? (
+                      <>
+                        First token: {formatTtft(turnTtftMs)} · Avg per step:{" "}
+                        {formatTtft(turnAvgTtftMs)}
+                        {turnTotalTtftMs !== null
+                          ? ` · Total prefill wait: ${formatTtft(turnTotalTtftMs)}`
+                          : ""}
+                        {turnHasHiddenReasoning
+                          ? " · Time to first visible token (includes hidden reasoning)"
+                          : ""}
+                      </>
+                    ) : (
+                      "Time to first visible token (includes hidden reasoning)"
+                    )}
+                  </TooltipContent>
+                </Tooltip>
+              );
+            })()}
           {showSpeedRow && (
             <Tooltip>
               <TooltipTrigger asChild>

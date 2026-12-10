@@ -95,11 +95,20 @@ export async function PATCH(
   const shouldUnarchive =
     body.status === "running" && existingSession.status === "archived";
 
-  if (
+  const ARCHIVE_STOP_GRACE_MS = 30_000;
+  const hasPendingArchiveSandbox =
     shouldUnarchive &&
     !existingSession.snapshotUrl &&
-    hasRuntimeSandboxState(existingSession.sandboxState)
-  ) {
+    hasRuntimeSandboxState(existingSession.sandboxState);
+  const archiveUpdatedMs = existingSession.updatedAt
+    ? new Date(existingSession.updatedAt).getTime()
+    : 0;
+  const isFreshArchiveStop =
+    hasPendingArchiveSandbox &&
+    Number.isFinite(archiveUpdatedMs) &&
+    Date.now() - archiveUpdatedMs < ARCHIVE_STOP_GRACE_MS;
+
+  if (isFreshArchiveStop) {
     return Response.json(
       {
         error:
@@ -136,15 +145,20 @@ export async function PATCH(
     Partial<{
       lifecycleState: "archived" | null;
       lifecycleError: null;
+      sandboxState: null;
       sandboxExpiresAt: null;
       hibernateAfter: null;
     }> = { ...body };
 
   if (shouldUnarchive) {
     // Reset lifecycle state so the session can be resumed normally.
-    // If there is saved sandbox state, the client will surface Resume again.
+    // If an older archive-stop job never cleared sandboxState, clear the stale
+    // runtime handle here instead of permanently deadlocking unarchive with 409.
     updatePayload.lifecycleState = null;
     updatePayload.lifecycleError = null;
+    if (hasPendingArchiveSandbox) {
+      updatePayload.sandboxState = null;
+    }
   }
 
   const updatedSession = shouldStopSandboxAfterArchive

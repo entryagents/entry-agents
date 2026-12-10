@@ -6,11 +6,15 @@
  * throughput (`tok/s`) and exact Time To First Token (`ttftMs`).
  */
 
-const MODEL_OUTPUT_DELTA_TYPES = new Set([
+const VISIBLE_OUTPUT_DELTA_TYPES = new Set([
   "text-delta",
-  "reasoning-delta",
   "tool-input-delta",
   "tool-call-delta",
+]);
+
+const MODEL_OUTPUT_DELTA_TYPES = new Set([
+  ...VISIBLE_OUTPUT_DELTA_TYPES,
+  "reasoning-delta",
 ]);
 
 const DELTA_TEXT_KEYS = [
@@ -22,8 +26,10 @@ const DELTA_TEXT_KEYS = [
 ] as const;
 
 const CHARS_PER_TOKEN_ESTIMATE = 3.5;
-const MIN_RELIABLE_CHUNKS = 3;
-const MIN_RELIABLE_DECODE_MS = 50;
+const MIN_RELIABLE_CHUNKS = 6;
+const MIN_RELIABLE_DECODE_MS = 100;
+const MIN_POST_FIRST_TOKENS = 20;
+const MAX_TOKENS_PER_CHUNK = 12;
 
 export interface StepTimingResult {
   ttftMs: number | null;
@@ -31,6 +37,8 @@ export interface StepTimingResult {
   decodeTokPerSec: number | null;
   /** Post-first-chunk tokens counted toward reliable decode throughput (0 when burst-guarded). */
   decodeTokens: number;
+  /** True when billed reasoningTokens were generated server-side without verbatim streaming. */
+  includesHiddenReasoning: boolean;
 }
 
 export interface TurnSpeedSummary {
@@ -46,18 +54,12 @@ export interface StepSpeedInput {
   decodeMs?: number | null;
   tps?: number | null;
   decodeTokens?: number | null;
+  includesHiddenReasoning?: boolean;
 }
 
-/**
- * Extracts non-empty model output delta text from an AI SDK stream chunk.
- *
- * Captures `text-delta`, `reasoning-delta`, `tool-input-delta`, and
- * `tool-call-delta`, while strictly ignoring empty keepalives, handshake
- * frames (`content: ""`), `start`, `start-step`, `text-start`,
- * `reasoning-start`, and tool execution results so TTFT is never triggered
- * prematurely and `stepLastChunkAt` freezes the moment LLM output ends.
- */
-export function extractModelDeltaText(chunk: unknown): string | null {
+function extractModelDelta(
+  chunk: unknown,
+): { kind: "reasoning" | "visible"; text: string } | null {
   if (!chunk || typeof chunk !== "object") {
     return null;
   }
@@ -71,11 +73,27 @@ export function extractModelDeltaText(chunk: unknown): string | null {
   for (const key of DELTA_TEXT_KEYS) {
     const value = record[key];
     if (typeof value === "string" && value.length > 0) {
-      return value;
+      return {
+        kind: type === "reasoning-delta" ? "reasoning" : "visible",
+        text: value,
+      };
     }
   }
 
   return null;
+}
+
+/**
+ * Extracts non-empty model output delta text from an AI SDK stream chunk.
+ *
+ * Captures `text-delta`, `reasoning-delta`, `tool-input-delta`, and
+ * `tool-call-delta`, while strictly ignoring empty keepalives, handshake
+ * frames (`content: ""`), `start`, `start-step`, `text-start`,
+ * `reasoning-start`, and tool execution results so TTFT is never triggered
+ * prematurely and `stepLastChunkAt` freezes the moment LLM output ends.
+ */
+export function extractModelDeltaText(chunk: unknown): string | null {
+  return extractModelDelta(chunk)?.text ?? null;
 }
 
 /**
@@ -111,7 +129,15 @@ export class TurnSpeedTracker {
   private stepFirstChunkAt: number | null = null;
   private stepLastChunkAt: number | null = null;
   private stepFirstChunkChars = 0;
-  private stepChunkCount = 0;
+  private stepTotalChunks = 0;
+
+  private stepFirstVisibleAt: number | null = null;
+  private stepLastVisibleAt: number | null = null;
+  private stepFirstVisibleChars = 0;
+  private stepVisibleChunks = 0;
+
+  private stepReasoningChunks = 0;
+  private stepReasoningChars = 0;
 
   private firstStepTtftMs: number | null = null;
   private totalTtftMs = 0;
@@ -123,26 +149,38 @@ export class TurnSpeedTracker {
     this.now = options?.now ?? (() => performance.now());
   }
 
+  private resetStepCursors(): void {
+    this.stepReqAt = null;
+    this.stepFirstChunkAt = null;
+    this.stepLastChunkAt = null;
+    this.stepFirstChunkChars = 0;
+    this.stepTotalChunks = 0;
+    this.stepFirstVisibleAt = null;
+    this.stepLastVisibleAt = null;
+    this.stepFirstVisibleChars = 0;
+    this.stepVisibleChunks = 0;
+    this.stepReasoningChunks = 0;
+    this.stepReasoningChars = 0;
+  }
+
   /**
    * Call immediately before each LLM request (`prepareStep`, retry loop, or
    * `onLanguageModelCallStart`). Resets all per-step cursors so retries never
    * carry stale timestamps from failed attempts.
    */
   markModelCallStart(): void {
+    this.resetStepCursors();
     this.stepReqAt = this.now();
-    this.stepFirstChunkAt = null;
-    this.stepLastChunkAt = null;
-    this.stepFirstChunkChars = 0;
-    this.stepChunkCount = 0;
   }
 
   /**
    * Feed every raw stream chunk from `streamText` / `ToolLoopAgent.stream`.
-   * Only non-empty model output deltas advance `stepFirstChunkAt` and
-   * `stepLastChunkAt`, making decode timing 100% immune to tool execution time.
+   * Tracks overall cursors and visible-only (`text-delta`, `tool-input-delta`,
+   * `tool-call-delta`) cursors separately so hidden-reasoning models do not
+   * inflate decode speed, and tool execution never extends the decode window.
    */
   onStreamChunk(chunk: unknown): void {
-    const delta = extractModelDeltaText(chunk);
+    const delta = extractModelDelta(chunk);
     if (!delta) {
       return;
     }
@@ -150,10 +188,22 @@ export class TurnSpeedTracker {
     const ts = this.now();
     if (this.stepFirstChunkAt === null) {
       this.stepFirstChunkAt = ts;
-      this.stepFirstChunkChars = delta.length;
+      this.stepFirstChunkChars = delta.text.length;
     }
     this.stepLastChunkAt = ts;
-    this.stepChunkCount += 1;
+    this.stepTotalChunks += 1;
+
+    if (delta.kind === "reasoning") {
+      this.stepReasoningChunks += 1;
+      this.stepReasoningChars += delta.text.length;
+    } else {
+      if (this.stepFirstVisibleAt === null) {
+        this.stepFirstVisibleAt = ts;
+        this.stepFirstVisibleChars = delta.text.length;
+      }
+      this.stepLastVisibleAt = ts;
+      this.stepVisibleChunks += 1;
+    }
   }
 
   /**
@@ -184,9 +234,10 @@ export class TurnSpeedTracker {
     const stepPostFirstTokens =
       outTokens > 1 ? Math.max(0, outTokens - firstChunkTokens) : 0;
     const includeCurrentStep =
-      this.stepChunkCount >= MIN_RELIABLE_CHUNKS &&
+      this.stepTotalChunks >= MIN_RELIABLE_CHUNKS &&
       stepDecodeMs >= MIN_RELIABLE_DECODE_MS &&
-      stepPostFirstTokens > 0;
+      stepPostFirstTokens >= MIN_POST_FIRST_TOKENS &&
+      outTokens / this.stepTotalChunks <= MAX_TOKENS_PER_CHUNK;
 
     const combinedDecodeMs =
       this.totalDecodeMs + (includeCurrentStep ? stepDecodeMs : 0);
@@ -204,9 +255,47 @@ export class TurnSpeedTracker {
    */
   finalizeStep(params: {
     outputTokens: number;
+    reasoningTokens?: number | null;
     sdkTtftMs?: number | null;
   }): StepTimingResult {
-    const { outputTokens, sdkTtftMs } = params;
+    const { outputTokens, reasoningTokens, sdkTtftMs } = params;
+
+    const outTokens =
+      typeof outputTokens === "number" &&
+      Number.isFinite(outputTokens) &&
+      outputTokens > 0
+        ? outputTokens
+        : 0;
+
+    const reasTokens =
+      typeof reasoningTokens === "number" &&
+      Number.isFinite(reasoningTokens) &&
+      reasoningTokens > 0
+        ? reasoningTokens
+        : 0;
+
+    const reasoningActuallyStreamed =
+      reasTokens > 0 &&
+      this.stepReasoningChunks >= 2 &&
+      this.stepReasoningChars >= reasTokens * 1.2;
+    const hiddenReasoning = reasTokens > 0 && !reasoningActuallyStreamed;
+
+    const streamedTokens = hiddenReasoning
+      ? Math.max(0, outTokens - reasTokens)
+      : outTokens;
+
+    const winFirstAt = hiddenReasoning
+      ? this.stepFirstVisibleAt
+      : this.stepFirstChunkAt;
+    const winLastAt = hiddenReasoning
+      ? this.stepLastVisibleAt
+      : this.stepLastChunkAt;
+    const winChunks = hiddenReasoning
+      ? this.stepVisibleChunks
+      : this.stepTotalChunks;
+    const winFirstChars = hiddenReasoning
+      ? this.stepFirstVisibleChars
+      : this.stepFirstChunkChars;
 
     const ttftMs =
       typeof sdkTtftMs === "number" &&
@@ -218,35 +307,28 @@ export class TurnSpeedTracker {
           : null;
 
     const decodeMs =
-      this.stepFirstChunkAt !== null && this.stepLastChunkAt !== null
-        ? Math.max(0, Math.round(this.stepLastChunkAt - this.stepFirstChunkAt))
+      winFirstAt !== null && winLastAt !== null
+        ? Math.max(0, Math.round(winLastAt - winFirstAt))
         : null;
 
-    const outTokens =
-      typeof outputTokens === "number" &&
-      Number.isFinite(outputTokens) &&
-      outputTokens > 0
-        ? outputTokens
-        : 0;
-
-    const firstChunkTokens =
-      outTokens > 1
+    const estFirstChunkTokens =
+      streamedTokens > 1
         ? Math.min(
-            outTokens - 1,
-            Math.max(
-              1,
-              Math.round(this.stepFirstChunkChars / CHARS_PER_TOKEN_ESTIMATE),
-            ),
+            streamedTokens - 1,
+            Math.max(1, Math.round(winFirstChars / CHARS_PER_TOKEN_ESTIMATE)),
           )
         : 0;
     const postFirstTokens =
-      outTokens > 1 ? Math.max(0, outTokens - firstChunkTokens) : 0;
+      streamedTokens > 1
+        ? Math.max(0, streamedTokens - estFirstChunkTokens)
+        : 0;
 
     const isReliableDecode =
-      this.stepChunkCount >= MIN_RELIABLE_CHUNKS &&
+      winChunks >= MIN_RELIABLE_CHUNKS &&
       decodeMs !== null &&
       decodeMs >= MIN_RELIABLE_DECODE_MS &&
-      postFirstTokens > 0;
+      postFirstTokens >= MIN_POST_FIRST_TOKENS &&
+      streamedTokens / winChunks <= MAX_TOKENS_PER_CHUNK;
 
     const decodeTokPerSec =
       isReliableDecode && decodeMs !== null
@@ -267,17 +349,14 @@ export class TurnSpeedTracker {
     }
 
     // Clear per-step cursors so a future un-marked call cannot reuse stale data.
-    this.stepReqAt = null;
-    this.stepFirstChunkAt = null;
-    this.stepLastChunkAt = null;
-    this.stepFirstChunkChars = 0;
-    this.stepChunkCount = 0;
+    this.resetStepCursors();
 
     return {
       ttftMs,
       decodeMs,
       decodeTokPerSec,
       decodeTokens: isReliableDecode ? postFirstTokens : 0,
+      includesHiddenReasoning: hiddenReasoning,
     };
   }
 
