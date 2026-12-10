@@ -543,7 +543,17 @@ export class BoxdSandbox implements Sandbox {
   async stop(): Promise<void> {
     if (this.stopped) return;
     await this.hooks?.beforeStop?.(this);
-    await this.client.machines.hibernate(this.machineId);
+    // Workspaces are archived to Cloudflare R2 before stop; delete the Boxd
+    // machine cleanly instead of hibernating so orphaned VMs do not accumulate.
+    try {
+      await this.client.machines.delete(this.machineId);
+    } catch (err) {
+      console.warn(
+        `[boxd] machines.delete failed during stop for ${this.machineId}, falling back to stop:`,
+        err,
+      );
+      await this.client.machines.stop(this.machineId).catch(() => {});
+    }
     this.stopped = true;
   }
 

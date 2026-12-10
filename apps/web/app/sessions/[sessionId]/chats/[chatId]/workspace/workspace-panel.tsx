@@ -34,6 +34,7 @@ import {
   type RailTabId,
 } from "./rail-tabs";
 import { ComputeSpecToggle } from "@/components/billing/compute-spec-toggle";
+import { StartVmButton } from "@/components/sandbox/start-vm-button";
 import { WorkspaceContextTab } from "./workspace-context-tab";
 import { WorkspaceRailTabs } from "./workspace-rail-tabs";
 import { WorkspaceTasksTab } from "./workspace-tasks-tab";
@@ -278,6 +279,15 @@ export function WorkspacePanel({
           onPick={pickBuiltinTab}
         />
         <div className="flex shrink-0 items-center gap-1.5">
+          {!gitPanelProps.hasSandbox &&
+          gitPanelProps.session.status !== "archived" ? (
+            <StartVmButton
+              sessionId={gitPanelProps.session.id}
+              repoUrl={gitPanelProps.session.cloneUrl}
+              branch={gitPanelProps.session.branch}
+              onStarted={refreshFiles}
+            />
+          ) : null}
           {gitPanelProps.session.projectId ? (
             <ComputeSpecToggle
               projectId={gitPanelProps.session.projectId}
