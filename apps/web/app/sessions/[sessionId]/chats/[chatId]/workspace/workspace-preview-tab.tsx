@@ -10,6 +10,7 @@ import {
   Globe,
   Info,
   Laptop,
+  Bot,
   MousePointer2,
   Terminal,
   Loader2,
@@ -49,6 +50,7 @@ import {
   formatErrorForChat,
   formatPickedForChat,
 } from "@/lib/preview/bridge-messages";
+import { AgentBrowserView } from "./agent-browser-view";
 import { PreviewDevtools } from "./preview-devtools";
 import { usePreviewInspector } from "./use-preview-inspector";
 import type { DevServerControls } from "../hooks/use-dev-server";
@@ -285,6 +287,8 @@ export function WorkspacePreviewTab({
 
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const [inspect, setInspect] = useState(false);
+  const [liveMode, setLiveMode] = useState(false);
+  const [liveInitialUrl, setLiveInitialUrl] = useState<string | null>(null);
   const [probeReason, setProbeReason] = useState<string | null>(null);
   const canInspect =
     Boolean(currentUrl) && !isLocalPreviewUrl(currentUrl ?? "");
@@ -848,6 +852,19 @@ export function WorkspacePreviewTab({
               </>
             ) : null}
 
+            <DropdownMenuItem
+              onSelect={() => {
+                setLiveInitialUrl(null);
+                setLiveMode((v) => !v);
+              }}
+              className="flex items-center justify-between cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                <Bot size={13} strokeWidth={1.6} />
+                <span>Live agent browser</span>
+              </span>
+              {liveMode && <Check size={12} />}
+            </DropdownMenuItem>
             {canInspect ? (
               <>
                 <DropdownMenuItem
@@ -965,6 +982,16 @@ export function WorkspacePreviewTab({
           >
             Open in browser
           </a>
+          <button
+            type="button"
+            className="sable-btn-sm"
+            onClick={() => {
+              setLiveInitialUrl(currentUrl);
+              setLiveMode(true);
+            }}
+          >
+            Open in live browser
+          </button>
         </div>
       ) : null}
 
@@ -1000,7 +1027,9 @@ export function WorkspacePreviewTab({
           </div>
         ) : null}
 
-        {currentUrl ? (
+        {liveMode ? (
+          <AgentBrowserView sessionId={sessionId} initialUrl={liveInitialUrl} />
+        ) : currentUrl ? (
           <div className="bw-host" style={stageStyle}>
             {compareMode && devServerUrl && previewDeploymentTargetUrl ? (
               <CompareSlider

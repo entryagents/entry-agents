@@ -2203,3 +2203,58 @@
   padding: 16px 12px;
   color: var(--text-3);
 }
+
+/* Live workspace browser */
+.sable-rail .bw-live {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--fill-1);
+}
+.sable-rail .bw-live-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.sable-rail .bw-live-addr {
+  flex: 1;
+  min-width: 0;
+}
+.sable-rail .bw-live-addr input {
+  width: 100%;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  font-size: var(--t-small);
+  color: var(--text-1);
+}
+.sable-rail .bw-live-stage {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  outline: none;
+}
+.sable-rail .bw-live-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  cursor: default;
+}
+.sable-rail .bw-live-empty {
+  padding: 24px 16px;
+  font-size: var(--t-small);
+  color: var(--text-3);
+}
+.sable-rail .bw-live-hit {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: default;
+}
