@@ -249,6 +249,18 @@
   text-decoration-color: var(--foreground);
 }
 
+.sable-md a[href^="#workspace-file="] {
+  text-decoration: none;
+  padding: 0.08em 0.28em;
+  border-radius: 5px;
+  transition: background-color 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sable-md a[href^="#workspace-file="]:hover {
+  text-decoration: none;
+  background-color: var(--md-fill-2);
+}
+
 /* Lists: 5px dot on first line's middle, nested 6px x 1.5px dash */
 .sable-md ul {
   list-style: none;
