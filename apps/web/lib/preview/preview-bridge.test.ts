@@ -1,3 +1,8 @@
+import {
+  buildAgentBrowserCommand,
+  normalizeAgentBrowserUrl,
+  parseFrameOutput,
+} from "./agent-browser-commands";
 import { expect, test } from "bun:test";
 import { formatPickedForChat, parsePreviewMessage } from "./bridge-messages";
 import { classifyEmbedding, injectBridge } from "./inject-bridge";
@@ -63,4 +68,29 @@ test("formatPickedForChat includes selector and html", () => {
   );
   expect(text).toContain("Selector: #a");
   expect(text).toContain("<div id=a>");
+});
+
+test("normalizeAgentBrowserUrl accepts web urls only", () => {
+  expect(normalizeAgentBrowserUrl("example.com")).toBe("https://example.com/");
+  expect(normalizeAgentBrowserUrl("file:///x")).toBeNull();
+  expect(normalizeAgentBrowserUrl("a b")).toBeNull();
+});
+
+test("buildAgentBrowserCommand quotes input and rounds coordinates", () => {
+  expect(buildAgentBrowserCommand({ op: "type", text: "it's" })).toContain(
+    `'it'"'"'s'`,
+  );
+  expect(buildAgentBrowserCommand({ op: "click", x: 10.4, y: 5.6 })).toContain(
+    "mouse move 10 6",
+  );
+  expect(buildAgentBrowserCommand({ op: "open", url: "ftp://x" })).toBeNull();
+});
+
+test("parseFrameOutput splits image and url", () => {
+  const img = "A".repeat(120);
+  expect(parseFrameOutput(`${img}\nhttps://x.dev/\n`)).toEqual({
+    image: img,
+    url: "https://x.dev/",
+  });
+  expect(parseFrameOutput("error")).toBeNull();
 });
