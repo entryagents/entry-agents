@@ -1,11 +1,13 @@
 import { tool } from "ai";
 import { z } from "zod";
+import {
+  buildExtraBrowserCommand,
+  EXTRA_BROWSER_ACTIONS,
+  isExtraBrowserAction,
+} from "./browser-extra-actions";
+import { shellEscape } from "./browser-shell";
 import { resolveWorkspacePath } from "./path-security";
 import { getSandboxForCommand } from "./utils";
-
-function shellEscape(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`;
-}
 
 const BLOCKED_HOSTS = new Set([
   "169.254.169.254",
@@ -124,7 +126,16 @@ Actions:
 - screenshot: Save a PNG screenshot to the workspace (then inspect it with read).
 - console / errors / network: Read browser console output, page errors, or network requests.
 - eval: Evaluate a JavaScript expression in the active page.
-- close: Close the browser session.`,
+- close: Close the browser session.
+Advanced actions:
+- find: Semantic locator without refs. findBy (role|text|label|placeholder|alt|title|testid) + value (the text or role), findAction (click|fill|hover|text|check), findName (accessible name for role), target (text to type when findAction is fill). Prefer this over CSS selectors.
+- dblclick / check / uncheck / focus / highlight / drag (target to value) / upload (target input, value file path).
+- snapshot_delta: Only what changed since the last snapshot (cheaper after each action). snapshot_full: full accessibility tree.
+- screenshot_annotated: Screenshot with numbered element labels. pdf: Save the page as PDF.
+- read: Fetch agent-readable markdown/text for a URL (or the current page) without full rendering.
+- set_device (value e.g. "iPhone 14") and set_color_scheme (value dark|light) for responsive and theme testing.
+- dialog: dialogAction accept|dismiss|status for alert/confirm/prompt dialogs.
+- cookies / storage (storageArea local|session) / get_title / get_html / get_styles / get_box / is_visible for inspecting state.`,
     inputSchema: z.object({
       action: z.enum([
         "open",
@@ -152,7 +163,25 @@ Actions:
         "network",
         "eval",
         "close",
+        ...EXTRA_BROWSER_ACTIONS,
       ]),
+      findBy: z
+        .enum([
+          "role",
+          "text",
+          "label",
+          "placeholder",
+          "alt",
+          "title",
+          "testid",
+        ])
+        .optional(),
+      findAction: z
+        .enum(["click", "fill", "hover", "text", "check"])
+        .optional(),
+      findName: z.string().optional(),
+      dialogAction: z.enum(["accept", "dismiss", "status"]).optional(),
+      storageArea: z.enum(["local", "session"]).optional(),
       url: z
         .string()
         .optional()
@@ -387,6 +416,10 @@ Actions:
             };
           case "close":
             return { ok: true, cmd: "agent-browser close" };
+          default:
+            return isExtraBrowserAction(input.action)
+              ? buildExtraBrowserCommand(input)
+              : { ok: false, error: `Unknown browser action: ${input.action}` };
         }
       };
 
