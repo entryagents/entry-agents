@@ -287,7 +287,22 @@ async function bootstrapWorkspace(
       const command = options?.githubToken
         ? wrapWithGitAskPass(cloneCmd, options.githubToken)
         : cloneCmd;
-      const result = await sandbox.exec(command, "/tmp", 180_000);
+      let result = await sandbox.exec(command, "/tmp", 180_000);
+      if (
+        !result.success &&
+        source.branch &&
+        /remote branch .* not found/i.test(result.stderr)
+      ) {
+        // Imported public repos often use `master` or another default branch
+        // while the UI/session defaulted to `main`. Retry without `--branch`
+        // so git checks out the repository's actual HEAD.
+        await sandbox.exec(prepCmd, "/tmp", 15_000);
+        const fallbackCloneCmd = `${git} clone ${shellEscape(source.repo)} ${shellEscape(BOXD_WORKING_DIRECTORY)}`;
+        const fallbackCommand = options?.githubToken
+          ? wrapWithGitAskPass(fallbackCloneCmd, options.githubToken)
+          : fallbackCloneCmd;
+        result = await sandbox.exec(fallbackCommand, "/tmp", 180_000);
+      }
       if (!result.success) {
         throw new Error(`Failed to prepare workspace: ${result.stderr.trim()}`);
       }
