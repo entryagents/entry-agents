@@ -760,6 +760,19 @@ export function WorkspacePreviewTab({
                     <span>Mention this page in chat</span>
                   </DropdownMenuItem>
                 ) : null}
+                {onMentionInChat ? (
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      onMentionInChat(
+                        `Open ${currentUrl} in the browser, check the console errors and failed network requests, then fix what you find`,
+                      )
+                    }
+                    className="flex items-center gap-2 cursor-pointer"
+                  >
+                    <Info size={13} strokeWidth={1.6} />
+                    <span>Debug this page with agent</span>
+                  </DropdownMenuItem>
+                ) : null}
                 <DropdownMenuSeparator />
               </>
             ) : null}

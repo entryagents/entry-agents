@@ -14,14 +14,17 @@ export function FetchRenderer({
   const url = input?.url ?? "...";
   const method = input?.method ?? "GET";
 
-  const output = part.state === "output-available" ? part.output : undefined;
-  const status = output?.success === true ? output.status : undefined;
+  const rawOutput = part.state === "output-available" ? part.output : undefined;
+  const output = rawOutput as
+    | { success?: boolean; status?: number; body?: unknown; error?: string }
+    | undefined;
+  const failed = output?.success === false;
+  const status = output && !failed ? output.status : undefined;
   const body =
-    output?.success === true && typeof output.body === "string"
+    output && !failed && typeof output.body === "string"
       ? output.body
       : undefined;
-  const outputError =
-    output?.success === false ? (output.error ?? "Fetch failed") : undefined;
+  const outputError = failed ? (output?.error ?? "Fetch failed") : undefined;
 
   const mergedState = outputError
     ? { ...state, error: state.error ?? outputError }
