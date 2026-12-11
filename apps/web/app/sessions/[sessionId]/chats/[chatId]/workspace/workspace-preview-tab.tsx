@@ -10,6 +10,8 @@ import {
   Globe,
   Info,
   Laptop,
+  MousePointer2,
+  Terminal,
   Loader2,
   Lock,
   Monitor,
@@ -43,6 +45,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  formatErrorForChat,
+  formatPickedForChat,
+} from "@/lib/preview/bridge-messages";
+import { PreviewDevtools } from "./preview-devtools";
+import { usePreviewInspector } from "./use-preview-inspector";
 import type { DevServerControls } from "../hooks/use-dev-server";
 import {
   type BrowserTabItem,
@@ -274,6 +282,51 @@ export function WorkspacePreviewTab({
     Boolean(currentUrl) &&
     !isKnownSandboxOrDeploy &&
     !isLocalPreviewUrl(currentUrl ?? "");
+
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const [inspect, setInspect] = useState(false);
+  const [probeReason, setProbeReason] = useState<string | null>(null);
+  const canInspect =
+    Boolean(currentUrl) && !isLocalPreviewUrl(currentUrl ?? "");
+  const inspectActive = inspect && canInspect;
+  const frameSrc =
+    inspectActive && currentUrl
+      ? `/api/preview-proxy?url=${encodeURIComponent(currentUrl)}`
+      : currentUrl;
+  const inspector = usePreviewInspector({
+    frameRef,
+    enabled: inspectActive,
+    onNavigate: (url) => {
+      pushUrl(url);
+    },
+    onPicked: (el) => {
+      onMentionInChat?.(formatPickedForChat(el, currentUrl ?? ""));
+    },
+  });
+  const resetInspector = inspector.reset;
+
+  useEffect(() => {
+    resetInspector();
+  }, [currentUrl, nonce, inspectActive, resetInspector]);
+
+  // Explain why an external page is blank instead of a generic note.
+  useEffect(() => {
+    setProbeReason(null);
+    if (!showExternalNote || !currentUrl) return;
+    const controller = new AbortController();
+    void fetch(
+      `/api/preview-proxy?url=${encodeURIComponent(currentUrl)}&probe=1`,
+      {
+        signal: controller.signal,
+      },
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { reason?: string | null } | null) => {
+        if (data?.reason) setProbeReason(data.reason);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [showExternalNote, currentUrl]);
 
   const handleBack = () => {
     if (!canBack) return;
@@ -698,6 +751,24 @@ export function WorkspacePreviewTab({
           </button>
         ) : null}
 
+        {inspectActive ? (
+          <button
+            type="button"
+            className="rail-btn"
+            data-active={inspector.picking || undefined}
+            aria-label={
+              inspector.picking ? "Cancel element picker" : "Select element"
+            }
+            title={
+              inspector.picking ? "Cancel element picker" : "Select element"
+            }
+            disabled={!inspector.ready}
+            onClick={inspector.handleTogglePicker}
+          >
+            <MousePointer2 size={13.5} strokeWidth={1.6} aria-hidden="true" />
+          </button>
+        ) : null}
+
         {/* Compare toggle */}
         {canCompare ? (
           <button
@@ -777,6 +848,21 @@ export function WorkspacePreviewTab({
               </>
             ) : null}
 
+            {canInspect ? (
+              <>
+                <DropdownMenuItem
+                  onSelect={() => setInspect((v) => !v)}
+                  className="flex items-center justify-between cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Terminal size={13} strokeWidth={1.6} />
+                    <span>Inspect page</span>
+                  </span>
+                  {inspect && <Check size={12} />}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+              </>
+            ) : null}
             <DropdownMenuLabel className="text-[11px] font-normal text-muted-foreground">
               Device size
             </DropdownMenuLabel>
@@ -868,7 +954,9 @@ export function WorkspacePreviewTab({
       {showExternalNote && currentUrl ? (
         <div className="bw-note">
           <Info size={14} strokeWidth={1.6} aria-hidden="true" />
-          <span className="bw-note-text">This site may not load here.</span>
+          <span className="bw-note-text">
+            {probeReason ?? "This site may not load here."}
+          </span>
           <a
             href={currentUrl}
             target="_blank"
@@ -925,8 +1013,9 @@ export function WorkspacePreviewTab({
             ) : (
               /* oxlint-disable react/iframe-missing-sandbox -- cross-origin sandbox/Vercel preview requires allow-same-origin alongside allow-scripts for SPA storage */
               <iframe
-                key={`${historyIndex}:${nonce}:${currentUrl}`}
-                src={currentUrl}
+                ref={frameRef}
+                key={`${historyIndex}:${nonce}:${currentUrl}:${inspectActive}`}
+                src={frameSrc ?? undefined}
                 title="Application preview"
                 className="bw-frame"
                 sandbox="allow-forms allow-modals allow-popups allow-presentation allow-same-origin allow-scripts"
@@ -934,6 +1023,15 @@ export function WorkspacePreviewTab({
               />
               /* oxlint-enable react/iframe-missing-sandbox */
             )}
+            {inspectActive ? (
+              <PreviewDevtools
+                events={inspector.events}
+                onClear={inspector.handleClear}
+                onFix={(text) =>
+                  onMentionInChat?.(formatErrorForChat(text, currentUrl))
+                }
+              />
+            ) : null}
           </div>
         ) : isDevServerStarting ? (
           <div className="bw-start flex flex-col items-center justify-center text-center">
