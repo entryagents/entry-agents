@@ -800,6 +800,37 @@ export async function refreshDiffCache(
     const { computeAndCacheDiff } = await import("@/lib/diff/compute-diff");
     const sandbox: Sandbox = await connectSandbox(sandboxState);
     await computeAndCacheDiff({ sandbox, sessionId });
+
+    // Best-effort post-turn R2 backup so workspace files survive unexpected VM
+    // restarts or evictions even before idle hibernation runs.
+    try {
+      const [{ getSessionById, updateSession }, { saveSandboxWorkspaceToR2 }] =
+        await Promise.all([
+          import("@/lib/db/sessions"),
+          import("@/lib/sandbox/r2-sandbox-io"),
+        ]);
+      const session = await getSessionById(sessionId);
+      if (session) {
+        const archived = await saveSandboxWorkspaceToR2({
+          sandbox,
+          userId: session.userId,
+          sessionId,
+          projectId: session.projectId,
+        });
+        if (archived?.snapshotUrl) {
+          await updateSession(sessionId, {
+            snapshotUrl: archived.snapshotUrl,
+            snapshotCreatedAt: new Date(),
+            snapshotSizeBytes: archived.bytes,
+          });
+        }
+      }
+    } catch (backupErr) {
+      console.warn(
+        `[workflow] Post-turn R2 workspace backup failed for session ${sessionId}:`,
+        backupErr,
+      );
+    }
   } catch (error) {
     console.error("[workflow] Failed to refresh diff cache:", error);
   }

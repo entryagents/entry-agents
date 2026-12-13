@@ -664,17 +664,33 @@ export async function provisionSessionSandbox(params: {
     }
   }
 
-  if (restorableR2SnapshotUrl) {
-    await restoreSandboxWorkspaceFromR2({
+  let effectiveR2SnapshotUrl = restorableR2SnapshotUrl;
+  if (!effectiveR2SnapshotUrl) {
+    const { buildWorkspaceArchiveKey, isR2WorkspaceConfigured } =
+      await import("./r2-workspace");
+    if (isR2WorkspaceConfigured()) {
+      effectiveR2SnapshotUrl = `r2:${buildWorkspaceArchiveKey({
+        userId: session.userId,
+        sessionId: session.id,
+        projectId: session.projectId,
+      })}`;
+    }
+  }
+
+  let restoredFromR2 = false;
+  if (effectiveR2SnapshotUrl) {
+    const restoreResult = await restoreSandboxWorkspaceFromR2({
       sandbox,
-      snapshotUrl: restorableR2SnapshotUrl,
+      snapshotUrl: effectiveR2SnapshotUrl,
       expectedUserId: session.userId,
     }).catch((restoreErr) => {
       console.warn(
-        `[sandbox] Failed to restore R2 workspace ${restorableR2SnapshotUrl} for session ${session.id}:`,
+        `[sandbox] Failed to restore R2 workspace ${effectiveR2SnapshotUrl} for session ${session.id}:`,
         restoreErr instanceof Error ? restoreErr.message : restoreErr,
       );
+      return { restored: false, bytes: 0 };
     });
+    restoredFromR2 = restoreResult.restored;
   }
 
   const rawSandboxState = sandbox.getState?.();
@@ -682,10 +698,21 @@ export async function provisionSessionSandbox(params: {
     ? rawSandboxState
     : await buildSandboxState(session, stateOverrideForFallback);
 
+  // Preserve R2 snapshot pointers across wakeups because R2 archives are
+  // reusable and overwritten in-place; only clear legacy native snapshot IDs.
+  const preservedSnapshotUrl = isR2SnapshotUrl(session.snapshotUrl)
+    ? session.snapshotUrl
+    : restoredFromR2 && effectiveR2SnapshotUrl
+      ? effectiveR2SnapshotUrl
+      : null;
+  const preservedSnapshotCreatedAt = preservedSnapshotUrl
+    ? (session.snapshotCreatedAt ?? new Date())
+    : null;
+
   const updatedSession = await updateSessionIfNotArchived(params.sessionId, {
     sandboxState,
-    snapshotUrl: null,
-    snapshotCreatedAt: null,
+    snapshotUrl: preservedSnapshotUrl,
+    snapshotCreatedAt: preservedSnapshotCreatedAt,
     lifecycleVersion: getNextLifecycleVersion(session.lifecycleVersion),
     lifecycleError: null,
     ...buildActiveLifecycleUpdate(sandboxState, {

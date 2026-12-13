@@ -5634,13 +5634,28 @@ const runAgentStep = async (
               lifecycleError: null,
             });
           }
-          if (current?.snapshotUrl) {
-            const { isR2SnapshotUrl, restoreSandboxWorkspaceFromR2 } =
-              await import("@/lib/sandbox/r2-sandbox-io");
-            if (isR2SnapshotUrl(current.snapshotUrl)) {
+          if (current) {
+            const [
+              { isR2SnapshotUrl, restoreSandboxWorkspaceFromR2 },
+              { buildWorkspaceArchiveKey, isR2WorkspaceConfigured },
+            ] = await Promise.all([
+              import("@/lib/sandbox/r2-sandbox-io"),
+              import("@/lib/sandbox/r2-workspace"),
+            ]);
+            const candidateSnapshotUrl =
+              current.snapshotUrl && isR2SnapshotUrl(current.snapshotUrl)
+                ? current.snapshotUrl
+                : isR2WorkspaceConfigured()
+                  ? `r2:${buildWorkspaceArchiveKey({
+                      userId: current.userId,
+                      sessionId,
+                      projectId: current.projectId,
+                    })}`
+                  : null;
+            if (candidateSnapshotUrl) {
               await restoreSandboxWorkspaceFromR2({
                 sandbox: recoveredSandbox,
-                snapshotUrl: current.snapshotUrl,
+                snapshotUrl: candidateSnapshotUrl,
                 expectedUserId: current.userId,
               }).catch((err) => {
                 console.warn(
