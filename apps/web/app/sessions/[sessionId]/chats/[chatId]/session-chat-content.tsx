@@ -1789,6 +1789,16 @@ export function SessionChatContent({
       }
     }
 
+    const onConnectCompleted = (event: Event) => {
+      const detail = (event as CustomEvent<{ toolkit?: string }>).detail;
+      const connectedToolkit = detail?.toolkit?.trim();
+      if (!connectedToolkit || isChatInFlight) return;
+      toast.success(`Connected ${connectedToolkit}`);
+      void sendMessage({
+        text: `I have connected ${connectedToolkit}. Please continue.`,
+      });
+    };
+
     const onConnectDenied = (event: Event) => {
       const detail = (event as CustomEvent<{ toolkit?: string }>).detail;
       const deniedToolkit = detail?.toolkit?.trim();
@@ -1797,8 +1807,16 @@ export function SessionChatContent({
         text: `I declined connecting ${deniedToolkit}. Please continue without it or suggest an alternative.`,
       });
     };
+    window.addEventListener(
+      "entry:composio-connect-completed",
+      onConnectCompleted,
+    );
     window.addEventListener("entry:composio-connect-denied", onConnectDenied);
     return () => {
+      window.removeEventListener(
+        "entry:composio-connect-completed",
+        onConnectCompleted,
+      );
       window.removeEventListener(
         "entry:composio-connect-denied",
         onConnectDenied,

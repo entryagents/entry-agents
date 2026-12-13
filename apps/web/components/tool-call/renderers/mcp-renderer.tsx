@@ -81,7 +81,22 @@ function stringifyForPre(value: unknown): string | null {
 const SERVER_DISPLAY_NAMES: Record<string, string> = {
   gmail: "Gmail",
   github: "GitHub",
+  gitlab: "GitLab",
   vercel: "Vercel",
+  rimbra: "Rimbra",
+  cloudflare: "Cloudflare",
+  neon: "Neon",
+  supabase: "Supabase",
+  context7: "Context7",
+  deepwiki: "DeepWiki",
+  firecrawl: "Firecrawl",
+  exa: "Exa",
+  playwright: "Playwright",
+  sentry: "Sentry",
+  resend: "Resend",
+  whatsapp: "WhatsApp",
+  intercom: "Intercom",
+  mailchimp: "Mailchimp",
   slack: "Slack",
   linear: "Linear",
   notion: "Notion",
@@ -100,8 +115,6 @@ const SERVER_DISPLAY_NAMES: Record<string, string> = {
   hubspot: "HubSpot",
   airtable: "Airtable",
   salesforce: "Salesforce",
-  twitter: "X",
-  x: "X",
 };
 
 const SLUG_ALIASES: Record<string, string> = {

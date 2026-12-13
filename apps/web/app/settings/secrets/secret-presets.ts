@@ -78,6 +78,16 @@ export const SECRET_QUICK_PRESETS: SecretQuickPreset[] = [
     description: "Serverless Postgres branching and SQL API",
   },
   {
+    id: "rimbra",
+    label: "Rimbra",
+    category: "Cloud",
+    envName: "RIMBRA_API_KEY",
+    placeholder: "rmb_...",
+    hostHint: "https://app.rimbra.app",
+    description:
+      "App hosting, managed databases, domains, email & WhatsApp API",
+  },
+  {
     id: "cloudflare",
     label: "Cloudflare",
     category: "Cloud",
