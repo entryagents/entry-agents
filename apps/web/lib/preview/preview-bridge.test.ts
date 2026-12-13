@@ -1,9 +1,10 @@
+import { expect, test } from "bun:test";
 import {
   buildAgentBrowserCommand,
   normalizeAgentBrowserUrl,
   parseFrameOutput,
+  parseTabsOutput,
 } from "./agent-browser-commands";
-import { expect, test } from "bun:test";
 import { formatPickedForChat, parsePreviewMessage } from "./bridge-messages";
 import { classifyEmbedding, injectBridge } from "./inject-bridge";
 
@@ -76,7 +77,7 @@ test("normalizeAgentBrowserUrl accepts web urls only", () => {
   expect(normalizeAgentBrowserUrl("a b")).toBeNull();
 });
 
-test("buildAgentBrowserCommand quotes input and rounds coordinates", () => {
+test("buildAgentBrowserCommand builds core and advanced agent-browser ops", () => {
   expect(buildAgentBrowserCommand({ op: "type", text: "it's" })).toContain(
     `'it'"'"'s'`,
   );
@@ -84,13 +85,50 @@ test("buildAgentBrowserCommand quotes input and rounds coordinates", () => {
     "mouse move 10 6",
   );
   expect(buildAgentBrowserCommand({ op: "open", url: "ftp://x" })).toBeNull();
+  expect(buildAgentBrowserCommand({ op: "snapshot", mode: "delta" })).toBe(
+    "agent-browser snapshot -i --delta",
+  );
+  expect(buildAgentBrowserCommand({ op: "click_ref", ref: "e12" })).toBe(
+    "agent-browser click '@e12'",
+  );
+  expect(buildAgentBrowserCommand({ op: "set_device", preset: "phone" })).toBe(
+    "agent-browser set viewport 390 844",
+  );
+  expect(
+    buildAgentBrowserCommand({ op: "set_color_scheme", scheme: "dark" }),
+  ).toBe("agent-browser set media dark");
+  expect(buildAgentBrowserCommand({ op: "storage", area: "session" })).toBe(
+    "agent-browser storage session",
+  );
 });
 
-test("parseFrameOutput splits image and url", () => {
+test("parseFrameOutput splits image, url, and optional title", () => {
   const img = "A".repeat(120);
   expect(parseFrameOutput(`${img}\nhttps://x.dev/\n`)).toEqual({
     image: img,
     url: "https://x.dev/",
   });
+  expect(
+    parseFrameOutput(`${img}\n___ENTRY_FRAME_META___\nhttps://x.dev/\nHome\n`),
+  ).toEqual({
+    image: img,
+    url: "https://x.dev/",
+    title: "Home",
+  });
   expect(parseFrameOutput("error")).toBeNull();
+});
+
+test("parseTabsOutput parses agent-browser tab list lines", () => {
+  const tabs = parseTabsOutput(
+    "[0] * Example — https://example.com\n[1] Docs - https://agent-browser.dev\n",
+  );
+  expect(tabs).toEqual([
+    { index: 0, active: true, title: "Example", url: "https://example.com" },
+    {
+      index: 1,
+      active: false,
+      title: "Docs",
+      url: "https://agent-browser.dev",
+    },
+  ]);
 });
