@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { auth } from "@/lib/auth/config";
 import { db } from "@/lib/db/client";
 import { accounts as accountsTable } from "@/lib/db/schema";
@@ -294,4 +294,158 @@ export async function GET(request: Request) {
       { status: 500 },
     );
   }
+}
+
+const VERCEL_REVOKE_ENDPOINT =
+  "https://api.vercel.com/login/oauth/token/revoke";
+const GOOGLE_REVOKE_ENDPOINT = "https://oauth2.googleapis.com/revoke";
+const DISCONNECTABLE_PROVIDERS = new Set(["vercel", "google"]);
+
+async function revokeRemoteOAuthToken(
+  providerId: "vercel" | "google",
+  token: string,
+): Promise<boolean> {
+  try {
+    if (providerId === "vercel") {
+      const clientId = process.env.NEXT_PUBLIC_VERCEL_APP_CLIENT_ID ?? "";
+      const clientSecret = process.env.VERCEL_APP_CLIENT_SECRET ?? "";
+      const body = new URLSearchParams({
+        token,
+        ...(clientId ? { client_id: clientId } : {}),
+        ...(clientSecret ? { client_secret: clientSecret } : {}),
+      });
+      const res = await fetch(VERCEL_REVOKE_ENDPOINT, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          Accept: "application/json",
+        },
+        body,
+        cache: "no-store",
+        signal: AbortSignal.timeout(8_000),
+      });
+      return res.ok;
+    }
+
+    const body = new URLSearchParams({ token });
+    const res = await fetch(GOOGLE_REVOKE_ENDPOINT, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body,
+      cache: "no-store",
+      signal: AbortSignal.timeout(8_000),
+    });
+    return res.ok;
+  } catch (err) {
+    console.warn(`[auth] Failed to revoke ${providerId} token remotely:`, err);
+    return false;
+  }
+}
+
+/**
+ * Disconnects a linked OAuth provider (Vercel or Google):
+ * 1. Ensures the user keeps at least one sign-in method.
+ * 2. Revokes the OAuth token remotely at Vercel (`/login/oauth/token/revoke`)
+ *    or Google (`oauth2.googleapis.com/revoke`).
+ * 3. Permanently deletes the account row from Better Auth's `account` table.
+ */
+export async function DELETE(req: Request) {
+  const session = await getServerSession();
+  if (!session?.user?.id) {
+    return Response.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const url = new URL(req.url);
+  let providerId = url.searchParams.get("providerId")?.trim().toLowerCase();
+  if (!providerId) {
+    try {
+      const body = (await req.json()) as { providerId?: string };
+      providerId = body.providerId?.trim().toLowerCase();
+    } catch {
+      // ignore empty body
+    }
+  }
+
+  if (!providerId || !DISCONNECTABLE_PROVIDERS.has(providerId)) {
+    return Response.json(
+      { error: "Invalid or unsupported providerId" },
+      { status: 400 },
+    );
+  }
+
+  const userId = session.user.id;
+  const userAccounts = await db
+    .select({
+      id: accountsTable.id,
+      providerId: accountsTable.providerId,
+      accountId: accountsTable.accountId,
+    })
+    .from(accountsTable)
+    .where(eq(accountsTable.userId, userId));
+
+  const targetAccounts = userAccounts.filter(
+    (a) => a.providerId === providerId,
+  );
+  if (targetAccounts.length === 0) {
+    return Response.json({ ok: true, revoked: false, deletedCount: 0 });
+  }
+
+  const remainingProviders = new Set(
+    userAccounts
+      .filter((a) => a.providerId !== providerId)
+      .map((a) => a.providerId),
+  );
+  if (remainingProviders.size === 0) {
+    return Response.json(
+      {
+        error:
+          "Link another sign-in provider before disconnecting your only sign-in method.",
+      },
+      { status: 400 },
+    );
+  }
+
+  // Best-effort remote OAuth token revocation before deleting the DB row.
+  let revoked = false;
+  try {
+    const primaryTarget = targetAccounts[0];
+    const tokenResult = primaryTarget
+      ? await auth.api
+          .getAccessToken({
+            headers: req.headers,
+            body: { accountId: primaryTarget.id, userId },
+          })
+          .catch(() => null)
+      : null;
+    const accessToken =
+      tokenResult?.accessToken ??
+      (providerId === "vercel" ? await getUserVercelToken(userId) : null);
+
+    if (accessToken) {
+      revoked = await revokeRemoteOAuthToken(
+        providerId as "vercel" | "google",
+        accessToken,
+      );
+    }
+  } catch {
+    // Non-fatal: still delete the local account row below.
+  }
+
+  const deletedRows = await db
+    .delete(accountsTable)
+    .where(
+      and(
+        eq(accountsTable.userId, userId),
+        eq(accountsTable.providerId, providerId),
+      ),
+    )
+    .returning({ id: accountsTable.id });
+
+  return Response.json({
+    ok: true,
+    revoked,
+    deletedCount: deletedRows.length,
+  });
 }
