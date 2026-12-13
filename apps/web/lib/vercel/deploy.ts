@@ -10,6 +10,7 @@ import {
   type VercelDeployFile,
   type VercelDeploymentSummary,
   type VercelReadyState,
+  type VercelTeamSummary,
 } from "./deploy-utils";
 import {
   getUserVercelToken,
@@ -26,6 +27,7 @@ export {
   type VercelDeployFile,
   type VercelDeploymentSummary,
   type VercelReadyState,
+  type VercelTeamSummary,
 };
 
 const VERCEL_API_BASE = "https://api.vercel.com";
@@ -175,15 +177,51 @@ function parseDeploymentSummary(
   };
 }
 
-/** Triggers a 1-click deployment to the user's Vercel account. */
-export async function createVercelDeployment(params: {
+/** Lists Vercel teams accessible to the user's connected Vercel OAuth token. */
+export async function listVercelTeams(
+  userId: string,
+): Promise<VercelTeamSummary[]> {
+  const authFetch = await fetchWithVercelAuth({
+    userId,
+    url: `${VERCEL_API_BASE}/v2/teams?limit=20`,
+  });
+  if ("error" in authFetch || !authFetch.response.ok) {
+    return [];
+  }
+
+  const data = (await authFetch.response.json().catch(() => null)) as {
+    teams?: Array<{ id?: string; slug?: string; name?: string }>;
+  } | null;
+  if (!Array.isArray(data?.teams)) {
+    return [];
+  }
+
+  return data.teams
+    .filter((t): t is { id: string; slug?: string; name?: string } =>
+      Boolean(typeof t.id === "string" && t.id),
+    )
+    .map((t) => ({
+      id: t.id,
+      slug: typeof t.slug === "string" && t.slug ? t.slug : t.id,
+      name:
+        typeof t.name === "string" && t.name
+          ? t.name
+          : typeof t.slug === "string" && t.slug
+            ? t.slug
+            : t.id,
+    }));
+}
+
+async function postVercelDeploymentAttempt(params: {
   userId: string;
-  projectName: string;
+  name: string;
   teamId?: string | null;
   target: "production" | "preview";
   files: VercelDeployFile[];
-}): Promise<VercelDeploymentSummary> {
-  const name = sanitizeVercelProjectName(params.projectName);
+}): Promise<
+  | { ok: true; deployment: VercelDeploymentSummary }
+  | { ok: false; status: number; message: string }
+> {
   const query = new URLSearchParams({
     skipAutoDetectionConfirmation: "1",
     forceNew: "1",
@@ -198,7 +236,7 @@ export async function createVercelDeployment(params: {
     init: {
       method: "POST",
       body: JSON.stringify({
-        name,
+        name: params.name,
         files: params.files,
         ...(params.target === "production" ? { target: "production" } : {}),
       }),
@@ -206,7 +244,7 @@ export async function createVercelDeployment(params: {
   });
 
   if ("error" in authFetch) {
-    throw new Error(authFetch.error);
+    return { ok: false, status: authFetch.status, message: authFetch.error };
   }
 
   const rawText = await authFetch.response.text();
@@ -226,10 +264,59 @@ export async function createVercelDeployment(params: {
       (typeof errObj?.message === "string" && errObj.message) ||
       rawText.slice(0, 240) ||
       `Vercel API returned HTTP ${authFetch.response.status}`;
-    throw new Error(msg);
+    return { ok: false, status: authFetch.response.status, message: msg };
   }
 
-  return parseDeploymentSummary(json, name, params.target);
+  return {
+    ok: true,
+    deployment: parseDeploymentSummary(json, params.name, params.target),
+  };
+}
+
+/** Triggers a 1-click deployment to the user's Vercel account. */
+export async function createVercelDeployment(params: {
+  userId: string;
+  projectName: string;
+  teamId?: string | null;
+  target: "production" | "preview";
+  files: VercelDeployFile[];
+}): Promise<VercelDeploymentSummary> {
+  const name = sanitizeVercelProjectName(params.projectName);
+  const firstAttempt = await postVercelDeploymentAttempt({
+    userId: params.userId,
+    name,
+    teamId: params.teamId,
+    target: params.target,
+    files: params.files,
+  });
+
+  if (firstAttempt.ok) {
+    return firstAttempt.deployment;
+  }
+
+  // If the default personal scope was not authorized on the Vercel OAuth
+  // consent screen, automatically try the user's authorized Vercel team(s).
+  const isScopeAuthError =
+    firstAttempt.status === 403 &&
+    /scope|re-authenticate|not authorized/i.test(firstAttempt.message);
+
+  if (isScopeAuthError && !params.teamId) {
+    const teams = await listVercelTeams(params.userId);
+    for (const team of teams) {
+      const retry = await postVercelDeploymentAttempt({
+        userId: params.userId,
+        name,
+        teamId: team.id,
+        target: params.target,
+        files: params.files,
+      });
+      if (retry.ok) {
+        return retry.deployment;
+      }
+    }
+  }
+
+  throw new Error(firstAttempt.message);
 }
 
 /** Fetches live deployment status + recent build events from Vercel. */

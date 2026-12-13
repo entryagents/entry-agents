@@ -304,27 +304,27 @@ export function WorkspaceDeployStage({
 
   // 4. Clean pre-deploy target preview stage
   return (
-    <div className="flex aspect-[16/9] w-full flex-col overflow-hidden rounded-xl border border-border/70 bg-muted/20">
-      <div className="flex items-center gap-2 border-b border-border/60 bg-background/60 px-3 py-2">
-        <div className="flex items-center gap-1" aria-hidden="true">
+    <div className="flex aspect-[16/9] w-full max-w-full min-w-0 flex-col overflow-hidden rounded-xl border border-border/70 bg-muted/20">
+      <div className="flex min-w-0 items-center gap-2 border-b border-border/60 bg-background/60 px-3 py-2">
+        <div className="flex shrink-0 items-center gap-1" aria-hidden="true">
           <span className="size-2 rounded-full bg-border" />
           <span className="size-2 rounded-full bg-border" />
           <span className="size-2 rounded-full bg-border" />
         </div>
-        <div className="min-w-0 flex-1 truncate rounded-md bg-muted/60 px-2.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+        <div className="min-w-0 flex-1 truncate rounded-md bg-muted/60 px-2 py-0.5 font-mono text-[11px] text-muted-foreground">
           https://{displayHost}
         </div>
       </div>
-      <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
-        <div className="flex size-9 items-center justify-center rounded-full border border-border/70 bg-background text-foreground">
-          <VercelTriangle className="size-3.5" />
+      <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1.5 px-4 py-3 text-center">
+        <div className="flex size-8 items-center justify-center rounded-full border border-border/70 bg-background text-foreground">
+          <VercelTriangle className="size-3" />
         </div>
         <p className="text-xs font-medium text-foreground">
           Ready to publish to Vercel
         </p>
-        <p className="max-w-xs text-xs text-muted-foreground">
-          Uploads workspace source files and builds directly on your connected
-          Vercel account
+        <p className="max-w-[260px] text-[11px] leading-snug text-muted-foreground">
+          Uploads workspace source files and builds on your connected Vercel
+          account
         </p>
       </div>
     </div>

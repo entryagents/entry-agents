@@ -13,9 +13,11 @@ import {
   createVercelDeployment,
   getVercelDeploymentStatus,
   listRecentVercelDeployments,
+  listVercelTeams,
   sanitizeVercelProjectName,
   type VercelBuildLogLine,
   type VercelDeploymentSummary,
+  type VercelTeamSummary,
 } from "@/lib/vercel/deploy";
 import { hasVercelAccountLinked } from "@/lib/vercel/token";
 
@@ -33,6 +35,7 @@ export interface VercelDeployGetResponse {
   connected: boolean;
   suggestedProjectName: string;
   linkedTeamId: string | null;
+  teams?: VercelTeamSummary[];
   deployment?: VercelDeploymentSummary;
   recentDeployments?: VercelDeploymentSummary[];
   logs?: VercelBuildLogLine[];
@@ -80,22 +83,28 @@ export async function GET(req: Request, context: RouteContext) {
 
   const searchParams = new URL(req.url).searchParams;
   const deploymentId = searchParams.get("deploymentId")?.trim();
+  const requestedTeamId = searchParams.get("teamId")?.trim() || linkedTeamId;
   const includeLogs = searchParams.get("logs") === "1";
   const capturePreview = searchParams.get("capturePreview") === "1";
 
   if (!deploymentId || !connected) {
+    const teams = connected
+      ? await listVercelTeams(authResult.userId).catch(() => [])
+      : [];
+    const defaultTeamId = linkedTeamId ?? teams[0]?.id ?? null;
     const recentDeployments = connected
       ? await listRecentVercelDeployments({
           userId: authResult.userId,
           projectName: suggestedProjectName,
-          teamId: linkedTeamId,
+          teamId: defaultTeamId,
           limit: 4,
         }).catch(() => [])
       : [];
     return Response.json({
       connected,
       suggestedProjectName,
-      linkedTeamId,
+      linkedTeamId: defaultTeamId,
+      teams,
       recentDeployments,
     } satisfies VercelDeployGetResponse);
   }
@@ -104,7 +113,7 @@ export async function GET(req: Request, context: RouteContext) {
     const { deployment, logs } = await getVercelDeploymentStatus({
       userId: authResult.userId,
       deploymentId,
-      teamId: linkedTeamId,
+      teamId: requestedTeamId,
       includeLogs,
     });
 

@@ -40,14 +40,20 @@ const VALID_READY_STATES = new Set<VercelReadyState>([
   "CANCELED",
 ]);
 
+export interface VercelTeamSummary {
+  id: string;
+  slug: string;
+  name: string;
+}
+
 /** Sanitizes an arbitrary repo/session title into a valid Vercel project slug. */
 export function sanitizeVercelProjectName(input: string): string {
   const slug = input
     .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/[^a-z0-9-]+/g, "-")
     .replace(/-{2,}/g, "-")
-    .replace(/^[-._]+|[-._]+$/g, "")
-    .slice(0, 80);
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 63);
   return slug || "entry-app";
 }
 

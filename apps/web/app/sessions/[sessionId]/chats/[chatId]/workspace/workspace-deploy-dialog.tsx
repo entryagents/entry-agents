@@ -27,11 +27,13 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { authClient } from "@/lib/auth/client";
 import {
   sanitizeVercelProjectName,
   type VercelBuildLogLine,
   type VercelDeploymentSummary,
   type VercelReadyState,
+  type VercelTeamSummary,
 } from "@/lib/vercel/deploy-utils";
 import { WorkspaceDeployStage } from "./workspace-deploy-stage";
 
@@ -116,6 +118,8 @@ export function WorkspaceDeployDialog({
   const [connected, setConnected] = useState<boolean | null>(null);
   const [projectName, setProjectName] = useState("");
   const [linkedTeamId, setLinkedTeamId] = useState<string | null>(null);
+  const [teams, setTeams] = useState<VercelTeamSummary[]>([]);
+  const [reconnecting, setReconnecting] = useState(false);
   const [target, setTarget] = useState<"production" | "preview">("production");
 
   const [deploying, setDeploying] = useState(false);
@@ -193,6 +197,7 @@ export function WorkspaceDeployDialog({
       const data = (await res.json()) as VercelDeployGetResponse;
       setConnected(Boolean(data.connected));
       setLinkedTeamId(data.linkedTeamId ?? null);
+      setTeams(data.teams ?? []);
       setProjectName(
         (prev) => prev || data.suggestedProjectName || "entry-app",
       );
@@ -227,6 +232,7 @@ export function WorkspaceDeployDialog({
         const qs = new URLSearchParams({
           deploymentId,
           logs: "1",
+          ...(linkedTeamId ? { teamId: linkedTeamId } : {}),
           ...(capturePreview ? { capturePreview: "1" } : {}),
         });
         const res = await fetch(
@@ -256,7 +262,7 @@ export function WorkspaceDeployDialog({
         if (capturePreview) setCapturingPreview(false);
       }
     },
-    [sessionId],
+    [linkedTeamId, sessionId],
   );
 
   useEffect(() => {
@@ -281,6 +287,30 @@ export function WorkspaceDeployDialog({
     capturedForIdRef.current = deployment.id;
     void pollStatus(deployment.id, true);
   }, [open, deployment, pollStatus]);
+
+  const handleReconnectVercel = async () => {
+    setReconnecting(true);
+    try {
+      const callbackURL =
+        typeof window !== "undefined"
+          ? window.location.pathname + window.location.search
+          : "/settings/accounts";
+      const result = await authClient.linkSocial({
+        provider: "vercel",
+        callbackURL,
+        errorCallbackURL: callbackURL,
+      });
+      if (result?.error) {
+        toast.error(result.error.message || "Could not reconnect Vercel");
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Could not reconnect Vercel",
+      );
+    } finally {
+      setReconnecting(false);
+    }
+  };
 
   const handleDeploy = async () => {
     const slug = sanitizeVercelProjectName(projectName);
@@ -361,6 +391,10 @@ export function WorkspaceDeployDialog({
     nowMs,
   );
 
+  const isAuthOrScopeError =
+    error !== null &&
+    /scope|re-authenticate|not authorized|expired|reconnect/i.test(error);
+
   return (
     <>
       <Tooltip>
@@ -388,67 +422,36 @@ export function WorkspaceDeployDialog({
       </Tooltip>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="w-[calc(100vw-24px)] max-h-[90dvh] overflow-y-auto rounded-2xl border border-border/80 bg-background p-5 shadow-xl sm:max-w-[540px]">
-          {/* Header row: title + Production/Preview segmented control */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pr-7">
-            <div className="min-w-0 space-y-0.5">
-              <DialogTitle className="text-sm font-medium text-foreground">
-                Deploy to Vercel
-              </DialogTitle>
-              {deployment ? (
-                <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <span className={statusBadgeTone(deployment.readyState)}>
-                    {statusLabel(deployment.readyState)}
-                  </span>
-                  <span aria-hidden="true">·</span>
-                  <span className="tabular-nums">
-                    {formatRelativeTime(deployment.createdAt, nowMs)}
-                  </span>
-                  {deployment.inspectorUrl ? (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <a
-                        href={deployment.inspectorUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-0.5 text-muted-foreground transition-colors hover:text-foreground"
-                      >
-                        <span>Inspect</span>
-                        <ExternalLink className="size-3" strokeWidth={1.6} />
-                      </a>
-                    </>
-                  ) : null}
-                </p>
-              ) : null}
-            </div>
-
-            {connected ? (
-              <div
-                className="inline-flex rounded-lg border border-border/70 bg-muted/40 p-0.5 text-xs"
-                role="radiogroup"
-                aria-label="Deployment environment"
-              >
-                {(["production", "preview"] as const).map((env) => {
-                  const active = target === env;
-                  return (
-                    <button
-                      key={env}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      disabled={isPublishing}
-                      onClick={() => setTarget(env)}
-                      className={`h-7 rounded-md px-2.5 text-xs font-medium transition-colors ${
-                        active
-                          ? "bg-background text-foreground shadow-2xs"
-                          : "text-muted-foreground hover:text-foreground"
-                      }`}
+        <DialogContent className="w-[calc(100vw-24px)] max-w-[calc(100vw-24px)] max-h-[88dvh] min-w-0 overflow-x-hidden overflow-y-auto rounded-2xl border border-border/80 bg-background p-4 shadow-xl sm:max-w-[540px] sm:p-5">
+          {/* Clean header with unobstructed close button */}
+          <div className="min-w-0 space-y-0.5 pr-8">
+            <DialogTitle className="text-sm font-medium text-foreground">
+              Deploy to Vercel
+            </DialogTitle>
+            {deployment ? (
+              <p className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                <span className={statusBadgeTone(deployment.readyState)}>
+                  {statusLabel(deployment.readyState)}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums">
+                  {formatRelativeTime(deployment.createdAt, nowMs)}
+                </span>
+                {deployment.inspectorUrl ? (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <a
+                      href={deployment.inspectorUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-0.5 text-muted-foreground transition-colors hover:text-foreground"
                     >
-                      {env === "production" ? "Production" : "Preview"}
-                    </button>
-                  );
-                })}
-              </div>
+                      <span>Inspect</span>
+                      <ExternalLink className="size-3" strokeWidth={1.6} />
+                    </a>
+                  </>
+                ) : null}
+              </p>
             ) : null}
           </div>
 
@@ -458,7 +461,7 @@ export function WorkspaceDeployDialog({
               <span>Checking Vercel connection…</span>
             </div>
           ) : connected === false ? (
-            <div className="space-y-4 pt-2">
+            <div className="min-w-0 space-y-4 pt-2">
               <p className="text-xs leading-relaxed text-muted-foreground">
                 Connect your Vercel account in Settings to deploy this workspace
                 directly to your own live URL.
@@ -472,7 +475,7 @@ export function WorkspaceDeployDialog({
               </Link>
             </div>
           ) : (
-            <div className="space-y-4">
+            <div className="min-w-0 space-y-4">
               {/* Full-width 16:9 live preview / build console stage */}
               <WorkspaceDeployStage
                 deployment={deployment}
@@ -501,20 +504,100 @@ export function WorkspaceDeployDialog({
               />
 
               {error ? (
-                <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                  {error}
+                <div className="min-w-0 space-y-2.5 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-xs text-destructive">
+                  <p className="break-words leading-relaxed">{error}</p>
+                  {isAuthOrScopeError ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={reconnecting}
+                        onClick={() => void handleReconnectVercel()}
+                        className="inline-flex h-7 items-center gap-1.5 rounded-md bg-destructive px-2.5 text-xs font-medium text-destructive-foreground transition-opacity hover:opacity-90 disabled:opacity-60"
+                      >
+                        {reconnecting ? (
+                          <Loader2 className="size-3 animate-spin" />
+                        ) : null}
+                        <span>Reconnect Vercel and grant team access</span>
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
 
+              {/* Environment & optional Team selector */}
+              <div
+                className={`grid min-w-0 gap-3 ${
+                  teams.length > 0
+                    ? "grid-cols-1 sm:grid-cols-2"
+                    : "grid-cols-1"
+                }`}
+              >
+                <div className="min-w-0 space-y-1.5">
+                  <span className="block text-xs text-muted-foreground">
+                    Environment
+                  </span>
+                  <div
+                    className="grid grid-cols-2 rounded-lg border border-border/70 bg-muted/40 p-0.5 text-xs"
+                    role="radiogroup"
+                    aria-label="Deployment environment"
+                  >
+                    {(["production", "preview"] as const).map((env) => {
+                      const active = target === env;
+                      return (
+                        <button
+                          key={env}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          disabled={isPublishing}
+                          onClick={() => setTarget(env)}
+                          className={`h-7 rounded-md px-2 text-xs font-medium transition-colors ${
+                            active
+                              ? "bg-background text-foreground shadow-2xs"
+                              : "text-muted-foreground hover:text-foreground"
+                          }`}
+                        >
+                          {env === "production" ? "Production" : "Preview"}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {teams.length > 0 ? (
+                  <div className="min-w-0 space-y-1.5">
+                    <label
+                      htmlFor="vercel-team-select"
+                      className="block text-xs text-muted-foreground"
+                    >
+                      Vercel team
+                    </label>
+                    <select
+                      id="vercel-team-select"
+                      value={linkedTeamId ?? ""}
+                      disabled={isPublishing}
+                      onChange={(e) => setLinkedTeamId(e.target.value || null)}
+                      className="h-8 w-full min-w-0 rounded-lg border border-border/80 bg-muted/20 px-2.5 text-xs text-foreground focus:border-foreground/40 focus:outline-none"
+                    >
+                      {teams.map((team) => (
+                        <option key={team.id} value={team.id}>
+                          {team.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : null}
+              </div>
+
               {/* Inline editable project URL */}
-              <div className="space-y-1.5">
+              <div className="min-w-0 space-y-1.5">
                 <label
                   htmlFor="vercel-project-slug"
                   className="block text-xs text-muted-foreground"
                 >
                   Project domain
                 </label>
-                <div className="flex items-center gap-1.5 rounded-lg border border-border/80 bg-muted/20 px-3 py-2 focus-within:border-foreground/40">
+                <div className="flex min-w-0 items-center gap-1 rounded-lg border border-border/80 bg-muted/20 px-2.5 py-1.5 focus-within:border-foreground/40">
                   <input
                     id="vercel-project-slug"
                     type="text"
@@ -528,9 +611,9 @@ export function WorkspaceDeployDialog({
                       }
                     }}
                     placeholder="entry-app"
-                    className="min-w-0 flex-1 bg-transparent font-mono text-base text-foreground focus:outline-none sm:text-xs"
+                    className="min-w-0 flex-1 bg-transparent font-mono text-sm text-foreground focus:outline-none sm:text-xs"
                   />
-                  <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                  <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
                     .vercel.app
                   </span>
                   <button
