@@ -442,7 +442,7 @@ export function ComposioToolkitDrawer({
                       <span className="text-xs font-medium text-foreground">
                         {tool.name}
                       </span>
-                      <code className="rounded bg-blue-500/10 px-1.5 py-0.5 font-mono text-[10px] text-blue-700 dark:bg-sky-400/12 dark:text-sky-300">
+                      <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                         {tool.slug}
                       </code>
                     </div>

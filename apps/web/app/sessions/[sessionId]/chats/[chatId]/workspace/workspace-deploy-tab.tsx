@@ -10,6 +10,7 @@ import {
   Globe,
   Loader2,
   Lock,
+  SlidersHorizontal,
   Wrench,
 } from "lucide-react";
 import Image from "next/image";
@@ -216,6 +217,7 @@ export function WorkspaceDeployTab({
   const [capturingPreview, setCapturingPreview] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [showConfig, setShowConfig] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const capturedKeyRef = useRef<Set<string>>(new Set());
@@ -702,8 +704,8 @@ export function WorkspaceDeployTab({
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto px-3.5 py-3">
       <div className="flex flex-col gap-3">
-        {/* Compact 32px header: provider + status on left, Prod/Preview on right */}
-        <div className="flex items-center justify-between gap-2">
+        {/* Compact header: provider + status + timestamp on left, Prod/Preview + config on right */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             {availableProviders.length > 1 ? (
               <select
@@ -726,36 +728,99 @@ export function WorkspaceDeployTab({
               </span>
             )}
             {verifiedStatus ? <StatusPill status={verifiedStatus} /> : null}
+            {currentDeployment ? (
+              <span
+                className="text-[11px] tabular-nums text-muted-foreground"
+                title={formatExactTimestamp(currentDeployment.createdAt)}
+              >
+                · {formatShortAgo(currentDeployment.createdAt, nowMs)}
+              </span>
+            ) : null}
           </div>
 
-          {capabilities.supportsPreviewDeploys ? (
-            <div
-              className="inline-flex items-center rounded-md border border-border/70 bg-muted/30 p-0.5"
-              role="tablist"
-              aria-label="Environment"
-            >
-              {(["production", "preview"] as const).map((env) => {
-                const selected = target === env;
-                return (
-                  <button
-                    key={env}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => setTarget(env)}
-                    className={`h-6 rounded px-2 text-[11px] font-medium transition-colors duration-150 ${
-                      selected
-                        ? "bg-background text-foreground shadow-xs"
-                        : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {env === "production" ? "Prod" : "Preview"}
-                  </button>
-                );
-              })}
-            </div>
-          ) : null}
+          <div className="flex items-center gap-1.5">
+            {capabilities.supportsPreviewDeploys ? (
+              <div
+                className="inline-flex items-center rounded-md border border-border/70 bg-muted/30 p-0.5"
+                role="tablist"
+                aria-label="Environment"
+              >
+                {(["production", "preview"] as const).map((env) => {
+                  const selected = target === env;
+                  return (
+                    <button
+                      key={env}
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      onClick={() => setTarget(env)}
+                      className={`h-6 rounded px-2 text-[11px] font-medium transition-colors duration-150 ${
+                        selected
+                          ? "bg-background text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {env === "production" ? "Prod" : "Preview"}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            {currentDeployment ? (
+              <button
+                type="button"
+                onClick={() => setShowConfig((v) => !v)}
+                aria-label="Project settings"
+                title="Project settings"
+                className={`inline-flex size-7 items-center justify-center rounded-md border transition-colors ${
+                  showConfig
+                    ? "border-border bg-muted text-foreground"
+                    : "border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                }`}
+              >
+                <SlidersHorizontal size={13} strokeWidth={1.5} />
+              </button>
+            ) : null}
+          </div>
         </div>
+
+        {/* Collapsible Project / Team configuration */}
+        {showConfig && currentDeployment ? (
+          <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-border/70 bg-card/50 p-3 sm:grid-cols-2">
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-muted-foreground">
+                Project name
+              </span>
+              <input
+                type="text"
+                value={projectName}
+                onChange={(e) => setProjectName(e.target.value)}
+                placeholder="project-name"
+                className="h-8 w-full rounded-md border border-border/70 bg-background px-2.5 font-mono text-xs text-foreground focus:border-foreground/40 focus:outline-none"
+              />
+            </label>
+            {teams.length > 0 ? (
+              <label className="space-y-1">
+                <span className="text-[11px] font-medium text-muted-foreground">
+                  Team scope
+                </span>
+                <select
+                  value={linkedTeamId ?? ""}
+                  onChange={(e) => setLinkedTeamId(e.target.value || null)}
+                  className="h-8 w-full rounded-md border border-border/70 bg-background px-2 text-xs text-foreground focus:border-foreground/40 focus:outline-none"
+                >
+                  <option value="">Personal account</option>
+                  {teams.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+          </div>
+        ) : null}
 
         {/* Integrated Browser-Chrome Preview Stage */}
         <div className="overflow-hidden rounded-xl border border-border/70 bg-[#0E0F11]">
@@ -967,26 +1032,41 @@ export function WorkspaceDeployTab({
         {error ? (
           <div
             role="alert"
-            className="flex items-start gap-2 rounded-lg border border-[#F85149]/30 bg-[#2D1416]/60 px-2.5 py-2 text-[11px] text-[#F85149]"
+            className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/15 px-3 py-2 text-xs font-medium text-destructive"
           >
             <AlertTriangle
-              size={13}
-              strokeWidth={1.5}
+              size={14}
+              strokeWidth={1.6}
               className="mt-0.5 shrink-0"
             />
             <span className="min-w-0 flex-1 break-words">{error}</span>
           </div>
         ) : null}
 
-        {/* Single compact control bar: Redeploy + timestamp on left, Visibility on right */}
+        {/* Single compact control bar: Visit site + Redeploy on left, Visibility on right */}
         {currentDeployment ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              {canVisitSite && currentDeployment.url ? (
+                <a
+                  href={currentDeployment.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-8 items-center gap-1 rounded-lg bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90"
+                >
+                  <span>Visit site</span>
+                  <ArrowUpRight size={13} strokeWidth={1.5} />
+                </a>
+              ) : null}
               <button
                 type="button"
                 onClick={handleDeploy}
                 disabled={isPublishing || !hasSandbox}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50"
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-colors disabled:opacity-50 ${
+                  canVisitSite
+                    ? "border border-border/70 bg-card text-foreground hover:bg-muted"
+                    : "bg-foreground text-background hover:opacity-90"
+                }`}
               >
                 {isPublishing ? (
                   <Loader2 size={12} className="animate-spin" />
@@ -995,12 +1075,6 @@ export function WorkspaceDeployTab({
                 )}
                 <span>{isPublishing ? "Deploying" : "Redeploy"}</span>
               </button>
-              <span
-                className="text-[11px] tabular-nums text-muted-foreground"
-                title={formatExactTimestamp(currentDeployment.createdAt)}
-              >
-                {formatShortAgo(currentDeployment.createdAt, nowMs)}
-              </span>
             </div>
 
             {capabilities.supportsVisibilityToggle ? (
@@ -1035,7 +1109,7 @@ export function WorkspaceDeployTab({
         ) : null}
 
         {publicWarningVisible ? (
-          <p className="rounded-lg border border-[#E3B341]/30 bg-[#292112]/60 px-2.5 py-1.5 text-[11px] text-[#E3B341]">
+          <p className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-[11px] font-medium text-amber-700 dark:text-amber-300">
             Turning protection off makes all existing deployments public.
           </p>
         ) : null}

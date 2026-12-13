@@ -290,7 +290,7 @@ export function McpServersSection() {
                                   return next;
                                 })
                               }
-                              className="inline-flex items-center gap-1 rounded bg-blue-500/10 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-blue-700 hover:bg-blue-500/20 dark:bg-sky-400/12 dark:text-sky-300"
+                              className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-foreground hover:bg-muted/80"
                             >
                               <Wrench className="size-2.5" strokeWidth={1.5} />
                               <span>{toolCount} tools</span>

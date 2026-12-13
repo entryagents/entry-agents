@@ -365,7 +365,7 @@ export function SecretsSection() {
       {/* Concise usage note */}
       <p className="text-[11px] leading-relaxed text-muted-foreground">
         Host-locked keys are sent server-side via{" "}
-        <code className="rounded bg-blue-500/10 px-1 py-0.5 font-mono text-blue-700 dark:bg-sky-400/12 dark:text-sky-300">
+        <code className="rounded bg-muted px-1 py-0.5 font-mono text-foreground">
           {"{{SECRET:NAME}}"}
         </code>{" "}
         in MCP headers or <code className="font-mono">web_fetch</code> without

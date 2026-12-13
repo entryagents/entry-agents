@@ -598,7 +598,7 @@ export function McpServerModal({
                     key={s.id}
                     type="button"
                     onClick={() => insertSecretRef(s.name)}
-                    className="rounded bg-blue-500/10 px-1.5 py-0.5 font-mono text-[10px] text-blue-700 transition-colors hover:bg-blue-500/20 dark:bg-sky-400/12 dark:text-sky-300"
+                    className="rounded border border-border/70 bg-muted/50 px-1.5 py-0.5 font-mono text-[10px] text-foreground transition-colors hover:bg-muted"
                   >
                     {s.name}
                   </button>

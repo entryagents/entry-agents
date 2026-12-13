@@ -258,7 +258,7 @@ export function transformWordsAnchorHtml(
     : "cursor-default";
   const fileIcon = renderFileIconHtml(workspaceFilePath);
 
-  return `<a href="${escapeHtmlAttribute(rawHref)}" data-workspace-file="${escapedPath}" title="${titleAttr}" class="inline-flex max-w-full items-center gap-1 align-baseline no-underline ${interactiveClasses}">${fileIcon}<span class="min-w-0 truncate rounded-md bg-blue-500/10 px-1.5 py-0.5 font-mono text-[0.86em] leading-none text-blue-700 dark:bg-sky-400/12 dark:text-sky-300"><bdi>${innerHtml}</bdi></span></a>`;
+  return `<a href="${escapeHtmlAttribute(rawHref)}" data-workspace-file="${escapedPath}" title="${titleAttr}" class="inline-flex max-w-full items-center gap-1 align-baseline no-underline ${interactiveClasses}">${fileIcon}<span class="min-w-0 truncate rounded-md bg-[#EDF2FA] px-1.5 py-0.5 font-mono text-[0.86em] leading-none text-[#2C4A78] dark:bg-[#202735] dark:text-[#9DB8E0]"><bdi>${innerHtml}</bdi></span></a>`;
 }
 
 export function createWordsComponents(interactiveLinks: boolean): Components {
