@@ -31,7 +31,7 @@ export const agentBrowserOpSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("console") }),
   z.object({
     op: z.literal("set_device"),
-    preset: z.enum(["desktop", "mobile"]),
+    preset: z.enum(["desktop", "tablet", "mobile"]),
   }),
 ]);
 
@@ -73,8 +73,12 @@ const CAPTURE_FRAME_CMD = [
   `agent-browser get url 2>/dev/null || true`,
 ].join(" && ");
 
-const DEVICE_VIEWPORTS: Record<"desktop" | "mobile", [number, number]> = {
+const DEVICE_VIEWPORTS: Record<
+  "desktop" | "tablet" | "mobile",
+  [number, number]
+> = {
   desktop: [1280, 800],
+  tablet: [768, 1024],
   mobile: [390, 844],
 };
 

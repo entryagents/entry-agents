@@ -17,7 +17,7 @@ const IDLE_POLL_INTERVAL_MS = 2500;
 export interface AgentBrowserHandle {
   openUrl: (url: string) => void;
   nav: (dir: "back" | "forward" | "reload") => void;
-  setDevice: (preset: "desktop" | "mobile") => void;
+  setDevice: (preset: "desktop" | "tablet" | "mobile") => void;
 }
 
 type Props = {
@@ -164,7 +164,7 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
         nav: (dir: "back" | "forward" | "reload") => {
           void runAction({ op: "nav", dir });
         },
-        setDevice: (preset: "desktop" | "mobile") => {
+        setDevice: (preset: "desktop" | "tablet" | "mobile") => {
           void runAction({ op: "set_device", preset });
         },
       }),
