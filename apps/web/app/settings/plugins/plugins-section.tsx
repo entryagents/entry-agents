@@ -232,7 +232,7 @@ export function PluginsSection() {
         <span>
           Toggle an extension on to apply its rules automatically in every chat,
           and type its{" "}
-          <code className="rounded bg-blue-500/10 px-1.5 py-0.5 font-mono text-blue-700 dark:bg-sky-400/12 dark:text-sky-300">
+          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-foreground">
             /command
           </code>{" "}
           in the chat box to trigger it on demand.
@@ -357,7 +357,7 @@ export function PluginsSection() {
                           type="button"
                           onClick={() => handleCopyCommand(cmd.name)}
                           title={`Copy /${cmd.name} to use in chat`}
-                          className="inline-flex items-center gap-1 rounded-md bg-blue-500/10 px-2 py-0.5 font-mono text-[11px] text-blue-700 transition-colors hover:bg-blue-500/20 dark:bg-sky-400/12 dark:text-sky-300"
+                          className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/50 px-2 py-0.5 font-mono text-[11px] text-foreground transition-colors hover:bg-muted"
                         >
                           <span>/{cmd.name}</span>
                           {copiedCmd === cmd.name ? (
@@ -438,7 +438,7 @@ export function PluginsSection() {
                           className="flex items-start justify-between gap-3 px-3 py-2.5"
                         >
                           <div className="space-y-0.5">
-                            <code className="rounded bg-blue-500/10 px-1.5 py-0.5 font-mono text-[11px] text-blue-700 dark:bg-sky-400/12 dark:text-sky-300">
+                            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground">
                               /{cmd.name}
                             </code>
                             <p className="text-[11px] text-muted-foreground">

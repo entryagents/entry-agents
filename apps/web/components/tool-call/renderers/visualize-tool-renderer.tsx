@@ -1,18 +1,9 @@
 "use client";
 
+import { Download, Loader2, Maximize2, Minimize2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import {
-  Code2,
-  Download,
-  Eye,
-  LayoutGrid,
-  Loader2,
-  Maximize2,
-  Minimize2,
-  RotateCw,
-} from "lucide-react";
-import type { WebAgentUIToolPart } from "@/app/types";
 import type { ToolRenderState } from "@/app/lib/render-tool";
+import type { WebAgentUIToolPart } from "@/app/types";
 import { cn } from "@/lib/utils";
 
 interface VisualizeToolRendererProps {
@@ -30,14 +21,6 @@ interface VisualizePayload {
   height?: number;
   filePath?: string | null;
 }
-
-const KIND_LABELS: Record<NonNullable<VisualizePayload["kind"]>, string> = {
-  diagram: "Diagram",
-  chart: "Chart",
-  dashboard: "Dashboard",
-  simulation: "Simulation",
-  ui: "Interactive UI",
-};
 
 function buildThemedSrcDoc(rawHtml: string, isDark: boolean): string {
   const trimmed = rawHtml.trim();
@@ -94,19 +77,14 @@ export function VisualizeToolRenderer({
   const input = (part.input ?? {}) as VisualizePayload;
   const output = (part.output ?? {}) as VisualizePayload;
 
-  const title = output.title || input.title || "Interactive Visualization";
-  const description = output.description ?? input.description ?? null;
-  const kind = output.kind || input.kind || "diagram";
+  const title = output.title || input.title || "Visualization";
   const html = output.html || input.html || "";
   const height = Math.min(
     760,
     Math.max(220, Number(output.height ?? input.height ?? 460)),
   );
-  const filePath = output.filePath ?? null;
 
-  const [viewMode, setViewMode] = useState<"preview" | "code">("preview");
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [reloadKey, setReloadKey] = useState(0);
   const [isDark, setIsDark] = useState(false);
 
   useEffect(() => {
@@ -156,90 +134,24 @@ export function VisualizeToolRenderer({
   const cardBody = (
     <div
       className={cn(
-        "overflow-hidden rounded-xl border border-border bg-card shadow-xs",
+        "overflow-hidden rounded-xl border border-border/70 bg-card",
         isFullscreen && "flex h-full w-full flex-col rounded-none border-0",
       )}
     >
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/35 px-3 py-2">
-        <div className="flex min-w-0 items-center gap-2">
-          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border/80 bg-background text-muted-foreground">
-            <LayoutGrid className="h-3.5 w-3.5" strokeWidth={1.5} />
-          </span>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="truncate text-xs font-medium text-foreground">
-                {title}
-              </span>
-              <span className="shrink-0 rounded-full border border-border bg-background px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                {KIND_LABELS[kind]}
-              </span>
-            </div>
-            {description ? (
-              <p className="truncate text-[11px] text-muted-foreground">
-                {description}
-              </p>
-            ) : null}
-          </div>
-        </div>
+      {/* Calm minimal header: title on left, Download + Fullscreen on right */}
+      <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3.5 py-2">
+        <span className="truncate text-xs font-medium text-foreground">
+          {title}
+        </span>
 
-        <div className="flex items-center gap-1">
-          {filePath ? (
-            <span
-              className="hidden max-w-[160px] truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground sm:inline-block"
-              title={filePath}
-            >
-              {filePath}
-            </span>
-          ) : null}
-
-          <div className="flex items-center rounded-md border border-border bg-background p-0.5">
-            <button
-              type="button"
-              onClick={() => setViewMode("preview")}
-              className={cn(
-                "flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
-                viewMode === "preview"
-                  ? "bg-muted text-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-              title="Interactive preview"
-            >
-              <Eye className="h-3 w-3" strokeWidth={1.5} />
-              Preview
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("code")}
-              className={cn(
-                "flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
-                viewMode === "code"
-                  ? "bg-muted text-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-              title="Inspect HTML source"
-            >
-              <Code2 className="h-3 w-3" strokeWidth={1.5} />
-              Code
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setReloadKey((k) => k + 1)}
-            disabled={!srcDoc}
-            className="rounded-md p-1.5 text-muted-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted hover:text-foreground disabled:opacity-40"
-            title="Reload visualization"
-          >
-            <RotateCw className="h-3.5 w-3.5" strokeWidth={1.5} />
-          </button>
-
+        <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             onClick={handleDownload}
             disabled={!srcDoc}
-            className="rounded-md p-1.5 text-muted-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted hover:text-foreground disabled:opacity-40"
-            title="Download standalone HTML"
+            aria-label="Download HTML"
+            title="Download HTML"
+            className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground disabled:opacity-40"
           >
             <Download className="h-3.5 w-3.5" strokeWidth={1.5} />
           </button>
@@ -248,8 +160,9 @@ export function VisualizeToolRenderer({
             type="button"
             onClick={() => setIsFullscreen((prev) => !prev)}
             disabled={!srcDoc}
-            className="rounded-md p-1.5 text-muted-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted hover:text-foreground disabled:opacity-40"
+            aria-label={isFullscreen ? "Exit fullscreen" : "Expand fullscreen"}
             title={isFullscreen ? "Exit fullscreen" : "Expand fullscreen"}
+            className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground disabled:opacity-40"
           >
             {isFullscreen ? (
               <Minimize2 className="h-3.5 w-3.5" strokeWidth={1.5} />
@@ -260,40 +173,28 @@ export function VisualizeToolRenderer({
         </div>
       </div>
 
-      {/* Body */}
+      {/* Preview body */}
       {isStreamingInput && !html ? (
         <div
           className="flex flex-col items-center justify-center gap-2 bg-muted/15 px-4 text-center"
-          style={{ height: `${Math.min(height, 260)}px` }}
+          style={{ height: `${Math.min(height, 240)}px` }}
         >
           <Loader2
             className="h-4 w-4 animate-spin text-muted-foreground"
             strokeWidth={1.5}
           />
-          <p className="text-xs font-medium text-foreground">
-            Building interactive visualization...
-          </p>
-          <p className="text-[11px] text-muted-foreground">
-            Rendering self-contained HTML/SVG/JS canvas
+          <p className="text-xs text-muted-foreground">
+            Rendering visualization…
           </p>
         </div>
-      ) : viewMode === "code" ? (
-        <pre
-          className={cn(
-            "overflow-auto bg-muted/20 p-3 font-mono text-xs leading-relaxed text-foreground",
-            isFullscreen ? "flex-1" : "max-h-[480px]",
-          )}
-        >
-          <code>{html}</code>
-        </pre>
       ) : (
         <iframe
-          key={`${reloadKey}-${isDark ? "dark" : "light"}`}
+          key={isDark ? "dark" : "light"}
           title={title}
-          sandbox="allow-scripts"
           srcDoc={srcDoc}
+          sandbox="allow-scripts"
           className={cn(
-            "w-full border-0 bg-background",
+            "block w-full border-0 bg-background",
             isFullscreen && "flex-1",
           )}
           style={isFullscreen ? undefined : { height: `${height}px` }}
@@ -304,11 +205,13 @@ export function VisualizeToolRenderer({
 
   if (isFullscreen) {
     return (
-      <div className="fixed inset-0 z-50 flex flex-col bg-background/95 backdrop-blur-xs">
-        {cardBody}
+      <div className="fixed inset-0 z-50 bg-background/95 p-3 backdrop-blur-xs sm:p-5">
+        <div className="h-full w-full overflow-hidden rounded-xl border border-border shadow-2xl">
+          {cardBody}
+        </div>
       </div>
     );
   }
 
-  return cardBody;
+  return <div className="my-2 w-full">{cardBody}</div>;
 }
