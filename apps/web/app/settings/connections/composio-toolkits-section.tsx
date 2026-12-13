@@ -3,26 +3,21 @@
 import {
   AlertCircle,
   CheckCircle2,
-  ExternalLink,
-  KeyRound,
+  ChevronRight,
   Lock,
-  Plus,
-  RefreshCw,
   Search,
-  Share2,
-  Star,
-  Trash2,
   Users,
 } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
 import useSWR from "swr";
+import { ToolkitBrandIcon } from "@/components/toolkit-icons";
 import type {
   ComposioConnectedAccountSummary,
   ComposioToolkitCatalogItem,
 } from "@/lib/composio/client";
-import { ToolkitBrandIcon } from "@/components/toolkit-icons";
+import { ComposioToolkitDrawer } from "./composio-toolkit-drawer";
 
 interface ComposioToolkitsResponse {
   configured: boolean;
@@ -38,9 +33,9 @@ interface ComposioToolkitsResponse {
 const CATEGORIES = [
   "All",
   "Connected",
+  "Engineering",
   "Communication",
   "Productivity",
-  "Engineering",
   "Design",
   "CRM",
   "Analytics",
@@ -49,48 +44,14 @@ const CATEGORIES = [
 const fetcher = (url: string) =>
   fetch(url).then((r) => r.json() as Promise<ComposioToolkitsResponse>);
 
-function StatusBadge({ status }: { status: string }) {
-  const normalized = status.toUpperCase();
-  if (normalized === "ACTIVE") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded border border-emerald-500/20 bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-        Active
-      </span>
-    );
-  }
-  if (normalized === "EXPIRED" || normalized === "FAILED") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded border border-amber-500/20 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
-        {normalized === "EXPIRED" ? "Expired" : "Failed"}
-      </span>
-    );
-  }
-  if (normalized === "INITIATED" || normalized === "INITIALIZING") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded border border-border bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
-        Pending
-      </span>
-    );
-  }
-  if (normalized === "INACTIVE") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded border border-border bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
-        Inactive
-      </span>
-    );
-  }
-  return null;
-}
-
 export function ComposioToolkitsSectionSkeleton() {
   return (
-    <div className="space-y-4 rounded-xl border border-border bg-card p-5 sm:p-6">
-      <div className="h-5 w-48 rounded bg-muted/60" />
-      <div className="h-4 w-80 rounded bg-muted/40" />
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <div className="h-32 rounded-lg border border-border/60 bg-background/60" />
-        <div className="h-32 rounded-lg border border-border/60 bg-background/60" />
-        <div className="h-32 rounded-lg border border-border/60 bg-background/60" />
+    <div className="space-y-4">
+      <div className="h-9 w-full max-w-sm rounded-lg bg-muted/40" />
+      <div className="grid grid-cols-1 gap-px overflow-hidden rounded-xl border border-border/70 bg-border/60 md:grid-cols-2">
+        {Array.from({ length: 6 }).map((_, i) => (
+          <div key={i} className="h-[72px] bg-background" />
+        ))}
       </div>
     </div>
   );
@@ -100,15 +61,9 @@ export function ComposioToolkitsSection() {
   const searchParams = useSearchParams();
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState<string>("All");
+  const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
   const [busySlug, setBusySlug] = useState<string | null>(null);
   const [busyAccountId, setBusyAccountId] = useState<string | null>(null);
-  const [addingAccountFor, setAddingAccountFor] = useState<string | null>(null);
-  const [newAlias, setNewAlias] = useState("");
-  const [newAccountType, setNewAccountType] = useState<"PRIVATE" | "SHARED">(
-    "PRIVATE",
-  );
-  const [sharingAccountId, setSharingAccountId] = useState<string | null>(null);
-  const [granteeUserId, setGranteeUserId] = useState("");
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     message: string;
@@ -121,13 +76,13 @@ export function ComposioToolkitsSection() {
     if (status === "connected") {
       return {
         type: "success" as const,
-        message: `${toolkit ? toolkit.charAt(0).toUpperCase() + toolkit.slice(1) : "Integration"} connected and verified for your Entry account.`,
+        message: `${toolkit ? toolkit.charAt(0).toUpperCase() + toolkit.slice(1) : "Integration"} connected and ready`,
       };
     }
     if (status === "error") {
       return {
         type: "error" as const,
-        message: reason || "OAuth connection did not complete.",
+        message: reason || "OAuth connection did not complete",
       };
     }
     return null;
@@ -143,6 +98,16 @@ export function ComposioToolkitsSection() {
   const { data, mutate } = useSWR<ComposioToolkitsResponse>(queryUrl, fetcher, {
     keepPreviousData: true,
   });
+
+  const toolkits = useMemo(() => data?.toolkits ?? [], [data?.toolkits]);
+  const sharedAccounts = useMemo(
+    () => data?.sharedAccounts ?? [],
+    [data?.sharedAccounts],
+  );
+  const selectedToolkit = useMemo(
+    () => toolkits.find((t) => t.slug === selectedSlug) ?? null,
+    [toolkits, selectedSlug],
+  );
 
   async function handleConnect(
     slug: string,
@@ -169,17 +134,15 @@ export function ComposioToolkitsSection() {
       if (!res.ok || !payload.redirectUrl) {
         setFeedback({
           type: "error",
-          message: payload.error || `Failed to initiate ${slug} OAuth flow`,
+          message: payload.error || `Failed to connect ${slug}`,
         });
         return;
       }
-      setAddingAccountFor(null);
-      setNewAlias("");
       window.location.assign(payload.redirectUrl);
     } catch {
       setFeedback({
         type: "error",
-        message: "Network error while initiating connection",
+        message: "Network error while starting OAuth connection",
       });
     } finally {
       setBusySlug(null);
@@ -215,7 +178,7 @@ export function ComposioToolkitsSection() {
       }
       setFeedback({
         type: "success",
-        message: "Account credentials refreshed.",
+        message: "Credentials refreshed",
       });
       await mutate();
     } finally {
@@ -238,7 +201,7 @@ export function ComposioToolkitsSection() {
       if (res.ok) {
         setFeedback({
           type: "success",
-          message: "Updated default account for this toolkit.",
+          message: "Default account updated",
         });
         await mutate();
       }
@@ -258,14 +221,14 @@ export function ComposioToolkitsSection() {
       if (res.ok) {
         setFeedback({
           type: "success",
-          message: "Connected account disconnected and revoked.",
+          message: "Integration disconnected and revoked",
         });
         await mutate();
       } else {
         const err = (await res.json()) as { error?: string };
         setFeedback({
           type: "error",
-          message: err.error || "Failed to disconnect account",
+          message: err.error || "Could not disconnect integration",
         });
       }
     } finally {
@@ -273,8 +236,10 @@ export function ComposioToolkitsSection() {
     }
   }
 
-  async function handleGrantSharedAccess(connectedAccountId: string) {
-    if (!granteeUserId.trim()) return;
+  async function handleGrantSharedAccess(
+    connectedAccountId: string,
+    granteeUserId: string,
+  ): Promise<boolean> {
     setBusyAccountId(connectedAccountId);
     setFeedback(null);
     try {
@@ -282,144 +247,94 @@ export function ComposioToolkitsSection() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          connectedAccountId,
           action: "grant",
-          targetUserId: granteeUserId.trim(),
+          connectedAccountId,
+          targetUserId: granteeUserId,
         }),
       });
-      const payload = (await res.json()) as { error?: string };
-      if (!res.ok) {
+      if (res.ok) {
         setFeedback({
-          type: "error",
-          message: payload.error || "Failed to grant shared connection access",
+          type: "success",
+          message: "Shared access granted",
         });
-        return;
+        await mutate();
+        return true;
       }
+      const err = (await res.json()) as { error?: string };
       setFeedback({
-        type: "success",
-        message: `Granted shared connection access to user ${granteeUserId.trim()}.`,
+        type: "error",
+        message: err.error || "Failed to grant shared access",
       });
-      setGranteeUserId("");
-      setSharingAccountId(null);
-      await mutate();
+      return false;
     } finally {
       setBusyAccountId(null);
     }
   }
 
   const activeBanner = feedback ?? callbackBanner;
-  const toolkits = data?.toolkits ?? [];
-  const sharedAccounts = data?.sharedAccounts ?? [];
 
   return (
-    <section className="space-y-4 rounded-xl border border-border bg-card p-5 sm:p-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-start gap-2.5">
-          <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-background">
-            <KeyRound
-              className="size-4 text-muted-foreground"
-              strokeWidth={1.5}
-            />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h2 className="text-base font-medium text-foreground">
-                App integrations
-              </h2>
-              <span className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
-                {data?.connectedCount ?? 0} active
-              </span>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Connect personal, work, or shared accounts with OAuth. Agents
-              discover and run tools dynamically inside your session.
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {data && !data.configured ? (
-        <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3.5 py-2.5 text-xs text-foreground">
-          <AlertCircle
-            className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
-            strokeWidth={1.5}
-          />
-          <div>
-            <span className="font-medium">COMPOSIO_API_KEY not configured</span>
-            <p className="mt-0.5 text-muted-foreground">
-              Add COMPOSIO_API_KEY to your server environment variables to
-              enable live OAuth Connect Links and tool execution.
-            </p>
-          </div>
+    <section className="space-y-4">
+      {activeBanner ? (
+        <div
+          role="status"
+          className={`flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-xs ${
+            activeBanner.type === "success"
+              ? "border-emerald-500/30 bg-emerald-500/8 text-emerald-700 dark:text-emerald-300"
+              : "border-destructive/30 bg-destructive/8 text-destructive"
+          }`}
+        >
+          {activeBanner.type === "success" ? (
+            <CheckCircle2 className="size-3.5 shrink-0" strokeWidth={1.5} />
+          ) : (
+            <AlertCircle className="size-3.5 shrink-0" strokeWidth={1.5} />
+          )}
+          <span className="min-w-0 flex-1">{activeBanner.message}</span>
         </div>
       ) : null}
 
       {data?.planRestricted ? (
-        <div className="flex flex-col gap-2.5 rounded-lg border border-border bg-muted/30 px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-2">
-            <Lock
-              className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
-              strokeWidth={1.5}
-            />
-            <div>
-              <span className="font-medium text-foreground">
-                External integrations require a paid plan
-              </span>
-              <p className="mt-0.5 text-muted-foreground">
-                {data.upgradeReason ||
-                  "Upgrade to Plus or higher to connect apps and use external integrations."}
-              </p>
-            </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-card/50 px-4 py-3 text-xs">
+          <div className="flex items-center gap-2 text-muted-foreground">
+            <Lock className="size-3.5 shrink-0" strokeWidth={1.5} />
+            <span>
+              {data.upgradeReason ||
+                "External app integrations require a paid plan."}
+            </span>
           </div>
           <Link
             href="/pricing"
-            className="inline-flex h-7 shrink-0 items-center justify-center rounded-md bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90"
+            className="inline-flex h-7 items-center rounded-md bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90"
           >
-            Upgrade plan
+            View plans
           </Link>
         </div>
       ) : null}
 
-      {activeBanner ? (
-        <div
-          className={`flex items-start gap-2 rounded-lg border px-3.5 py-2.5 text-xs ${
-            activeBanner.type === "success"
-              ? "border-emerald-500/30 bg-emerald-500/5 text-foreground"
-              : "border-amber-500/30 bg-amber-500/5 text-foreground"
-          }`}
-        >
-          {activeBanner.type === "success" ? (
-            <CheckCircle2
-              className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+      {/* Search + Category filter bar */}
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="relative w-full sm:max-w-xs">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
               strokeWidth={1.5}
             />
-          ) : (
-            <AlertCircle
-              className="mt-0.5 size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
-              strokeWidth={1.5}
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search integrations…"
+              className="h-9 w-full rounded-lg border border-border/70 bg-background pl-9 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/40 focus:outline-none"
             />
-          )}
-          <span>{activeBanner.message}</span>
-        </div>
-      ) : null}
-
-      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
-        <div className="relative flex-1 sm:max-w-xs">
-          <Search
-            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground"
-            strokeWidth={1.5}
-          />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search Gmail, Slack, Linear..."
-            aria-label="Search integrations"
-            className="h-8 w-full rounded-md border border-border bg-background pr-3 pl-8 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/40 focus:outline-none"
-          />
+          </div>
+          {typeof data?.connectedCount === "number" ? (
+            <span className="font-mono text-xs tabular-nums text-muted-foreground">
+              {data.connectedCount} connected
+            </span>
+          ) : null}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
           {CATEGORIES.map((cat) => {
             const active = category === cat;
             const count = data?.categoryCounts?.[cat];
@@ -428,17 +343,17 @@ export function ComposioToolkitsSection() {
                 key={cat}
                 type="button"
                 onClick={() => setCategory(cat)}
-                className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors ${
+                className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors duration-150 ${
                   active
                     ? "bg-foreground text-background"
-                    : "border border-border bg-background text-muted-foreground hover:text-foreground"
+                    : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
                 }`}
               >
                 <span>{cat}</span>
                 {typeof count === "number" ? (
                   <span
                     className={`font-mono text-[11px] tabular-nums ${
-                      active ? "opacity-80" : "text-muted-foreground"
+                      active ? "opacity-75" : "text-muted-foreground/70"
                     }`}
                   >
                     {count}
@@ -450,315 +365,146 @@ export function ComposioToolkitsSection() {
         </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {toolkits.map((tk) => {
-          const isAdding = addingAccountFor === tk.slug;
-          const isBusy = busySlug === tk.slug;
+      {/* Crisp 2-column hairline directory */}
+      {toolkits.length === 0 ? (
+        <div className="rounded-xl border border-border/70 py-12 text-center text-xs text-muted-foreground">
+          No integrations match your filter
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-px overflow-hidden rounded-xl border border-border/70 bg-border/60 md:grid-cols-2">
+          {toolkits.map((tk) => {
+            const isConnected = tk.accounts.length > 0;
+            const isActive = tk.status.toUpperCase() === "ACTIVE";
+            const isBusy = busySlug === tk.slug;
 
-          return (
-            <div
-              key={tk.slug}
-              className="flex flex-col justify-between rounded-lg border border-border bg-background p-3.5"
-            >
-              <div className="space-y-2.5">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex min-w-0 items-start gap-2.5">
-                    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md border border-border bg-card">
-                      <ToolkitBrandIcon
-                        slug={tk.slug}
-                        logo={tk.logo}
-                        className="size-4"
+            return (
+              <div
+                key={tk.slug}
+                className="group flex items-center justify-between gap-2 bg-background px-4 py-3.5 transition-colors duration-150 hover:bg-muted/25"
+              >
+                <button
+                  type="button"
+                  onClick={() => setSelectedSlug(tk.slug)}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left focus-visible:outline-none"
+                >
+                  <span className="relative flex size-9 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-card">
+                    <ToolkitBrandIcon
+                      slug={tk.slug}
+                      logo={tk.logo}
+                      className="size-4"
+                    />
+                    {isConnected ? (
+                      <span
+                        className={`absolute -right-0.5 -top-0.5 size-2 rounded-full ring-2 ring-background ${
+                          isActive ? "bg-emerald-500" : "bg-amber-500"
+                        }`}
+                        aria-hidden="true"
                       />
-                    </span>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <h3 className="truncate text-sm font-medium text-foreground">
-                          {tk.name}
-                        </h3>
-                        <StatusBadge status={tk.status} />
-                      </div>
-                      <span className="text-[11px] text-muted-foreground">
-                        {tk.category}
+                    ) : null}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-2">
+                      <span className="truncate text-sm font-medium text-foreground">
+                        {tk.name}
                       </span>
-                    </div>
-                  </div>
+                      {isConnected ? (
+                        <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                          {tk.accounts.length > 1
+                            ? `${tk.accounts.length} accts`
+                            : isActive
+                              ? "Connected"
+                              : tk.status.toLowerCase()}
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                      {tk.description}
+                    </span>
+                  </span>
+                </button>
 
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {!isConnected && !data?.planRestricted ? (
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleConnect(tk.slug)}
+                      className="inline-flex h-7 items-center rounded-md border border-border/70 bg-card px-2.5 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-muted disabled:opacity-50"
+                    >
+                      {isBusy ? "Connecting" : "Connect"}
+                    </button>
+                  ) : null}
                   <button
                     type="button"
-                    disabled={isBusy || Boolean(data?.planRestricted)}
-                    onClick={() => {
-                      if (data?.planRestricted) return;
-                      if (tk.accounts.length > 0) {
-                        setAddingAccountFor(isAdding ? null : tk.slug);
-                        setNewAlias("");
-                        setNewAccountType("PRIVATE");
-                      } else {
-                        handleConnect(tk.slug);
-                      }
-                    }}
-                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border bg-card px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50"
+                    aria-label={`Inspect ${tk.name} tools`}
+                    onClick={() => setSelectedSlug(tk.slug)}
+                    className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:bg-muted hover:text-foreground"
                   >
-                    {data?.planRestricted ? (
-                      <>
-                        <Lock className="size-3" strokeWidth={1.5} />
-                        <span>Paid plan</span>
-                      </>
-                    ) : tk.accounts.length > 0 ? (
-                      <>
-                        <Plus className="size-3" strokeWidth={1.5} />
-                        <span>Add account</span>
-                      </>
-                    ) : (
-                      <>
-                        <span>Connect</span>
-                        <ExternalLink className="size-3" strokeWidth={1.5} />
-                      </>
-                    )}
+                    <ChevronRight
+                      className="size-4 transition-transform duration-150 group-hover:translate-x-0.5"
+                      strokeWidth={1.5}
+                      aria-hidden="true"
+                    />
                   </button>
                 </div>
-
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  {tk.description}
-                </p>
-
-                {isAdding ? (
-                  <div className="space-y-2 rounded-md border border-border bg-card p-2.5">
-                    <div className="space-y-1">
-                      <label
-                        htmlFor={`alias-${tk.slug}`}
-                        className="block text-[11px] font-medium text-foreground"
-                      >
-                        Account label (for multiple accounts)
-                      </label>
-                      <input
-                        id={`alias-${tk.slug}`}
-                        type="text"
-                        value={newAlias}
-                        onChange={(e) => setNewAlias(e.target.value)}
-                        placeholder={`e.g. Work ${tk.name} or Personal`}
-                        className="h-7 w-full rounded border border-border bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
-                      />
-                    </div>
-                    <div className="flex items-center justify-between gap-2">
-                      <select
-                        value={newAccountType}
-                        onChange={(e) =>
-                          setNewAccountType(
-                            e.target.value === "SHARED" ? "SHARED" : "PRIVATE",
-                          )
-                        }
-                        aria-label="Account visibility"
-                        className="h-7 rounded border border-border bg-background px-2 text-[11px] text-foreground"
-                      >
-                        <option value="PRIVATE">Private (only you)</option>
-                        <option value="SHARED">Shared (authorized team)</option>
-                      </select>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setAddingAccountFor(null)}
-                          className="h-7 rounded px-2 text-[11px] text-muted-foreground hover:text-foreground"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() =>
-                            handleConnect(tk.slug, {
-                              alias: newAlias,
-                              accountType: newAccountType,
-                            })
-                          }
-                          className="h-7 rounded bg-foreground px-2.5 text-[11px] font-medium text-background hover:opacity-90 disabled:opacity-50"
-                        >
-                          Continue
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                ) : null}
-
-                {tk.accounts.length > 0 ? (
-                  <div className="space-y-1.5 border-t border-border/60 pt-2">
-                    <div className="text-[11px] font-medium text-muted-foreground">
-                      Your connected accounts ({tk.accounts.length})
-                    </div>
-                    {tk.accounts.map((acc) => {
-                      const accBusy = busyAccountId === acc.connectedAccountId;
-                      const isSharing =
-                        sharingAccountId === acc.connectedAccountId;
-
-                      return (
-                        <div
-                          key={acc.connectedAccountId}
-                          className="space-y-1.5 rounded border border-border/70 bg-card/60 p-2 text-xs"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              <span className="truncate font-medium text-foreground">
-                                {acc.alias ||
-                                  acc.connectedAccountId.slice(0, 12)}
-                              </span>
-                              {acc.isDefault ? (
-                                <span className="rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">
-                                  Default
-                                </span>
-                              ) : null}
-                              {acc.accountType === "SHARED" ? (
-                                <span className="inline-flex items-center gap-0.5 rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground">
-                                  <Users
-                                    className="size-2.5"
-                                    strokeWidth={1.5}
-                                  />
-                                  Shared
-                                </span>
-                              ) : null}
-                            </div>
-                            <StatusBadge status={acc.status} />
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                            {!acc.isDefault && acc.status === "ACTIVE" ? (
-                              <button
-                                type="button"
-                                disabled={accBusy}
-                                onClick={() =>
-                                  handleSetDefault(acc.connectedAccountId)
-                                }
-                                className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
-                              >
-                                <Star className="size-2.5" strokeWidth={1.5} />
-                                <span>Set default</span>
-                              </button>
-                            ) : null}
-
-                            {acc.status === "EXPIRED" ||
-                            acc.status === "FAILED" ||
-                            acc.status === "INACTIVE" ? (
-                              <button
-                                type="button"
-                                disabled={accBusy}
-                                onClick={() =>
-                                  handleReconnect(acc.connectedAccountId)
-                                }
-                                className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] font-medium text-foreground hover:bg-muted"
-                              >
-                                <RefreshCw
-                                  className="size-2.5"
-                                  strokeWidth={1.5}
-                                />
-                                <span>Reconnect</span>
-                              </button>
-                            ) : null}
-
-                            {acc.accountType === "SHARED" ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setSharingAccountId(
-                                    isSharing ? null : acc.connectedAccountId,
-                                  )
-                                }
-                                className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-foreground"
-                              >
-                                <Share2
-                                  className="size-2.5"
-                                  strokeWidth={1.5}
-                                />
-                                <span>Share</span>
-                              </button>
-                            ) : null}
-
-                            <button
-                              type="button"
-                              disabled={accBusy}
-                              onClick={() =>
-                                handleDisconnect(acc.connectedAccountId)
-                              }
-                              className="ml-auto inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground hover:text-destructive"
-                            >
-                              <Trash2 className="size-2.5" strokeWidth={1.5} />
-                              <span>Disconnect</span>
-                            </button>
-                          </div>
-
-                          {isSharing ? (
-                            <div className="flex items-center gap-1.5 pt-1">
-                              <input
-                                type="text"
-                                value={granteeUserId}
-                                onChange={(e) =>
-                                  setGranteeUserId(e.target.value)
-                                }
-                                placeholder="Authorize Entry user ID"
-                                className="h-6 flex-1 rounded border border-border bg-background px-2 text-[11px] text-foreground"
-                              />
-                              <button
-                                type="button"
-                                disabled={accBusy || !granteeUserId.trim()}
-                                onClick={() =>
-                                  handleGrantSharedAccess(
-                                    acc.connectedAccountId,
-                                  )
-                                }
-                                className="h-6 rounded bg-foreground px-2 text-[11px] font-medium text-background disabled:opacity-50"
-                              >
-                                Grant
-                              </button>
-                            </div>
-                          ) : null}
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : null}
               </div>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
 
-      {/* Strictly separated Shared Connections section */}
+      {/* Shared connections */}
       {sharedAccounts.length > 0 ? (
-        <div className="space-y-2.5 border-t border-border pt-4">
+        <div className="space-y-2.5 border-t border-border/60 pt-4">
           <div className="flex items-center gap-2">
-            <Users className="size-4 text-muted-foreground" strokeWidth={1.5} />
-            <h3 className="text-sm font-medium text-foreground">
-              Shared connections authorized for you
+            <Users
+              className="size-3.5 text-muted-foreground"
+              strokeWidth={1.5}
+            />
+            <h3 className="text-xs font-medium text-foreground">
+              Shared with you
             </h3>
           </div>
-          <p className="text-xs text-muted-foreground">
-            Team connections shared with your Entry account. These are kept
-            separate from your private credentials.
-          </p>
-          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="divide-y divide-border/60 rounded-xl border border-border/70">
             {sharedAccounts.map((shared) => (
               <div
                 key={shared.connectedAccountId}
-                className="flex items-center justify-between rounded-lg border border-border bg-background p-3 text-xs"
+                className="flex items-center justify-between gap-2 px-4 py-2.5 text-xs"
               >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-medium capitalize text-foreground">
-                      {shared.toolkitSlug}
+                <div className="min-w-0">
+                  <span className="font-medium capitalize text-foreground">
+                    {shared.toolkitSlug}
+                  </span>
+                  {shared.alias ? (
+                    <span className="ml-2 text-muted-foreground">
+                      {shared.alias}
                     </span>
-                    {shared.alias ? (
-                      <span className="truncate rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
-                        {shared.alias}
-                      </span>
-                    ) : null}
-                  </div>
-                  <p className="truncate text-[11px] text-muted-foreground">
-                    Shared by {shared.ownerUserId}
-                  </p>
+                  ) : null}
                 </div>
-                <StatusBadge status={shared.status} />
+                <span className="font-mono text-[11px] text-muted-foreground">
+                  {shared.status.toLowerCase()}
+                </span>
               </div>
             ))}
           </div>
         </div>
       ) : null}
+
+      <ComposioToolkitDrawer
+        toolkit={selectedToolkit}
+        open={Boolean(selectedToolkit)}
+        onOpenChange={(open) => {
+          if (!open) setSelectedSlug(null);
+        }}
+        planRestricted={Boolean(data?.planRestricted)}
+        busySlug={busySlug}
+        busyAccountId={busyAccountId}
+        onConnect={handleConnect}
+        onReconnect={handleReconnect}
+        onSetDefault={handleSetDefault}
+        onDisconnect={handleDisconnect}
+        onGrantSharedAccess={handleGrantSharedAccess}
+      />
     </section>
   );
 }

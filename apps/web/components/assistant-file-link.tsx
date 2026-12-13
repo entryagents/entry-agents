@@ -132,7 +132,7 @@ export function AssistantFileLink({
   const fileIcon = renderFileTypeIcon(workspaceFilePath);
 
   const chipContent = (
-    <span className="min-w-0 truncate rounded bg-muted/60 px-1 py-0.5 font-mono text-[0.88em] leading-none">
+    <span className="min-w-0 truncate rounded-md bg-blue-500/10 px-1.5 py-0.5 font-mono text-[0.86em] leading-none text-blue-700 dark:bg-sky-400/12 dark:text-sky-300">
       <bdi>{content}</bdi>
     </span>
   );
