@@ -1,6 +1,6 @@
 "use client";
 
-import { Globe, Loader2, Plus, X } from "lucide-react";
+import { Globe, Loader2, RefreshCw } from "lucide-react";
 import {
   forwardRef,
   useCallback,
@@ -9,40 +9,30 @@ import {
   useRef,
   useState,
 } from "react";
-import { toast } from "sonner";
 import type { AgentBrowserFrameResponse } from "@/app/api/sessions/[sessionId]/agent-browser/route";
-import type {
-  AgentBrowserOp,
-  AgentBrowserTabInfo,
-} from "@/lib/preview/agent-browser-commands";
-import { AgentBrowserDevtools } from "./agent-browser-devtools";
+import type { AgentBrowserOp } from "@/lib/preview/agent-browser-commands";
 
-const FRAME_INTERVAL_MS = 1200;
+const IDLE_POLL_INTERVAL_MS = 2500;
 
 export interface AgentBrowserHandle {
   openUrl: (url: string) => void;
   nav: (dir: "back" | "forward" | "reload") => void;
-  setDevice: (preset: "desktop" | "tablet" | "phone") => void;
-  setColorScheme: (scheme: "dark" | "light") => void;
-  captureAnnotated: () => void;
-  savePdf: () => void;
+  setDevice: (preset: "desktop" | "mobile") => void;
 }
 
 type Props = {
   sessionId: string;
   initialUrl?: string | null;
   devServerUrl?: string | null;
-  showDevtools: boolean;
-  onUrlChange?: (url: string | null, title?: string | null) => void;
+  showConsole: boolean;
+  onUrlChange?: (url: string | null) => void;
   onBusyChange?: (busy: boolean) => void;
-  onSendToChat?: (text: string) => void;
 };
 
 /**
- * Rebuilt live workspace browser powered by `agent-browser` (real headless
- * Chrome in the sandbox). Supports multi-tab browsing, direct click/dblclick/
- * scroll/keyboard control, annotated element screenshots, PDF export, and
- * integrated DevTools (@refs, console/eval, network, cookies/storage).
+ * Pure `agent-browser` live viewport. Every user action returns the updated
+ * frame in a single round-trip, and passive background polling pauses while
+ * actions are in flight so navigation stays fast and responsive.
  */
 export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
   function AgentBrowserView(
@@ -50,27 +40,36 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
       sessionId,
       initialUrl,
       devServerUrl,
-      showDevtools,
+      showConsole,
       onUrlChange,
       onBusyChange,
-      onSendToChat,
     },
     ref,
   ) {
     const [image, setImage] = useState<string | null>(null);
-    const [annotatedImage, setAnnotatedImage] = useState<string | null>(null);
+    const [mimeType, setMimeType] = useState<"image/jpeg" | "image/png">(
+      "image/jpeg",
+    );
     const [url, setUrl] = useState<string | null>(null);
-    const [tabs, setTabs] = useState<AgentBrowserTabInfo[]>([]);
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
 
+    const [consoleOutput, setConsoleOutput] = useState<string>("");
+    const [consoleLoading, setConsoleLoading] = useState(false);
+
     const imgRef = useRef<HTMLImageElement | null>(null);
     const inFlightRef = useRef(false);
+    const busyRef = useRef(false);
     const openedInitialRef = useRef(false);
 
-    useEffect(() => {
-      onBusyChange?.(busy);
-    }, [busy, onBusyChange]);
+    const setBusyState = useCallback(
+      (next: boolean) => {
+        busyRef.current = next;
+        setBusy(next);
+        onBusyChange?.(next);
+      },
+      [onBusyChange],
+    );
 
     const sendCommand = useCallback(
       async (op: AgentBrowserOp): Promise<AgentBrowserFrameResponse | null> => {
@@ -88,106 +87,94 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
       [sessionId],
     );
 
-    const refreshTabs = useCallback(async () => {
-      const res = await sendCommand({ op: "tabs_list" });
-      if (res?.ok && Array.isArray(res.tabs)) {
-        setTabs(res.tabs);
-      }
-    }, [sendCommand]);
+    const applyFrameResponse = useCallback(
+      (data: AgentBrowserFrameResponse | null) => {
+        if (!data) {
+          setError("Could not reach the workspace browser");
+          return;
+        }
+        if (data.ok && data.image) {
+          setImage(data.image);
+          setMimeType(data.mimeType ?? "image/jpeg");
+          setUrl(data.url ?? null);
+          setError(null);
+          onUrlChange?.(data.url ?? null);
+        } else if (data.error) {
+          setError(data.error);
+        }
+      },
+      [onUrlChange],
+    );
 
     const pullFrame = useCallback(async () => {
-      if (inFlightRef.current || document.hidden) return;
+      if (inFlightRef.current || busyRef.current || document.hidden) return;
       inFlightRef.current = true;
       const data = await sendCommand({ op: "frame" });
       inFlightRef.current = false;
-      if (!data) return;
-      if (data.ok && data.image) {
-        setImage(data.image);
-        setUrl(data.url ?? null);
-        setError(null);
-        onUrlChange?.(data.url ?? null, data.title ?? null);
-      } else if (data.error) {
+      if (data?.ok && data.image) {
+        applyFrameResponse(data);
+      } else if (!image && data?.error) {
         setError(data.error);
       }
-    }, [sendCommand, onUrlChange]);
+    }, [sendCommand, applyFrameResponse, image]);
 
     useEffect(() => {
       void pullFrame();
-      void refreshTabs();
-      const id = window.setInterval(() => void pullFrame(), FRAME_INTERVAL_MS);
+      const id = window.setInterval(
+        () => void pullFrame(),
+        IDLE_POLL_INTERVAL_MS,
+      );
       return () => window.clearInterval(id);
-    }, [pullFrame, refreshTabs]);
+    }, [pullFrame]);
 
     const runAction = useCallback(
-      async (op: AgentBrowserOp, shouldRefreshTabs = false) => {
-        setBusy(true);
+      async (op: AgentBrowserOp) => {
+        setBusyState(true);
+        setError(null);
         const data = await sendCommand(op);
-        if (data && !data.ok && data.error) {
-          setError(data.error);
-        }
-        setBusy(false);
-        await pullFrame();
-        if (shouldRefreshTabs) {
-          await refreshTabs();
-        }
-        return data;
+        applyFrameResponse(data);
+        setBusyState(false);
       },
-      [sendCommand, pullFrame, refreshTabs],
+      [sendCommand, applyFrameResponse, setBusyState],
     );
 
-    const handleCaptureAnnotated = useCallback(async () => {
-      setBusy(true);
-      const res = await sendCommand({ op: "screenshot_annotated" });
-      setBusy(false);
-      if (res?.ok && res.image) {
-        setAnnotatedImage(res.image);
+    const loadConsole = useCallback(async () => {
+      setConsoleLoading(true);
+      const res = await sendCommand({ op: "console" });
+      setConsoleLoading(false);
+      if (res?.ok) {
+        setConsoleOutput(res.output ?? "");
       } else {
-        toast.error(res?.error ?? "Could not capture annotated screenshot");
+        setConsoleOutput(res?.error ?? "Could not read console");
       }
     }, [sendCommand]);
 
-    const handleSavePdf = useCallback(async () => {
-      setBusy(true);
-      const res = await sendCommand({ op: "pdf" });
-      setBusy(false);
-      if (res?.ok) {
-        toast.success(
-          `Saved PDF to ${res.output?.trim() || ".entry-screenshots/page.pdf"}`,
-        );
-      } else {
-        toast.error(res?.error ?? "Could not export PDF");
+    useEffect(() => {
+      if (showConsole) {
+        void loadConsole();
       }
-    }, [sendCommand]);
+    }, [showConsole, loadConsole]);
 
     useImperativeHandle(
       ref,
       () => ({
         openUrl: (nextUrl: string) => {
-          void runAction({ op: "open", url: nextUrl }, true);
+          void runAction({ op: "open", url: nextUrl });
         },
         nav: (dir: "back" | "forward" | "reload") => {
           void runAction({ op: "nav", dir });
         },
-        setDevice: (preset: "desktop" | "tablet" | "phone") => {
+        setDevice: (preset: "desktop" | "mobile") => {
           void runAction({ op: "set_device", preset });
         },
-        setColorScheme: (scheme: "dark" | "light") => {
-          void runAction({ op: "set_color_scheme", scheme });
-        },
-        captureAnnotated: () => {
-          void handleCaptureAnnotated();
-        },
-        savePdf: () => {
-          void handleSavePdf();
-        },
       }),
-      [runAction, handleCaptureAnnotated, handleSavePdf],
+      [runAction],
     );
 
     useEffect(() => {
       if (openedInitialRef.current || !initialUrl) return;
       openedInitialRef.current = true;
-      void runAction({ op: "open", url: initialUrl }, true);
+      void runAction({ op: "open", url: initialUrl });
     }, [initialUrl, runAction]);
 
     const toViewportPoint = (clientX: number, clientY: number) => {
@@ -239,88 +226,23 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
 
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-background">
-        {/* Multi-tab strip synced with agent-browser */}
-        {tabs.length > 0 ? (
-          <div className="flex items-center gap-1 overflow-x-auto border-b border-border bg-muted/20 px-2 py-1">
-            {tabs.map((t) => (
-              <div
-                key={t.index}
-                className={`group inline-flex h-7 max-w-[180px] shrink-0 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors ${
-                  t.active
-                    ? "border-border bg-background font-medium text-foreground"
-                    : "border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-                }`}
-              >
-                <button
-                  type="button"
-                  onClick={() =>
-                    void runAction({ op: "tabs_focus", index: t.index }, true)
-                  }
-                  className="min-w-0 flex-1 truncate text-left"
-                  title={t.url || t.title}
-                >
-                  {t.title || `Tab ${t.index + 1}`}
-                </button>
-                {tabs.length > 1 ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void runAction({ op: "tabs_close", index: t.index }, true)
-                    }
-                    className="rounded p-0.5 text-muted-foreground opacity-60 hover:bg-muted hover:text-foreground hover:opacity-100"
-                    aria-label={`Close ${t.title}`}
-                  >
-                    <X className="size-3" strokeWidth={1.6} />
-                  </button>
-                ) : null}
-              </div>
-            ))}
-            <button
-              type="button"
-              onClick={() => void runAction({ op: "tabs_open" }, true)}
-              className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
-              aria-label="New browser tab"
-              title="New tab"
-            >
-              <Plus className="size-3.5" strokeWidth={1.6} />
-            </button>
+        {/* Error bar when a page is already visible but a new action fails */}
+        {error && image ? (
+          <div className="border-b border-border bg-destructive/10 px-3 py-1.5 text-xs text-destructive">
+            {error}
           </div>
         ) : null}
 
-        {/* Annotated screenshot preview bar */}
-        {annotatedImage ? (
-          <div className="flex items-center justify-between gap-2 border-b border-border bg-muted/30 px-3 py-1.5 text-xs">
-            <span className="font-medium text-foreground">
-              Annotated element map (@refs)
-            </span>
-            <button
-              type="button"
-              onClick={() => setAnnotatedImage(null)}
-              className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-xs text-foreground hover:bg-muted"
-            >
-              <X className="size-3" strokeWidth={1.6} />
-              Back to live view
-            </button>
-          </div>
-        ) : null}
-
-        {/* Main interactive viewport */}
+        {/* Interactive browser viewport */}
         <div
           className="relative min-h-0 flex-1 overflow-auto bg-muted/15"
           onWheel={handleWheel}
         >
-          {annotatedImage ? (
-            /* oxlint-disable @next/next/no-img-element */
-            <img
-              src={`data:image/png;base64,${annotatedImage}`}
-              alt="Annotated workspace browser screenshot"
-              className="mx-auto block h-auto max-w-full"
-            />
-          ) : image ? (
+          {image ? (
             <button
               type="button"
               className="block w-full border-0 bg-transparent p-0 text-left focus:outline-none"
-              aria-label="Workspace browser viewport — click to interact"
+              aria-label="Browser viewport"
               onClick={handleClick}
               onDoubleClick={handleDoubleClick}
               onKeyDown={handleKeyDown}
@@ -328,8 +250,8 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
               {/* oxlint-disable @next/next/no-img-element */}
               <img
                 ref={imgRef}
-                src={`data:image/jpeg;base64,${image}`}
-                alt={url ? `Live view of ${url}` : "Live workspace browser"}
+                src={`data:${mimeType};base64,${image}`}
+                alt={url ? `Page at ${url}` : "Workspace browser"}
                 className="mx-auto block h-auto max-w-full select-none"
                 draggable={false}
               />
@@ -345,18 +267,18 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
               </div>
               <div className="space-y-1">
                 <p className="text-sm font-medium text-foreground">
-                  {busy ? "Loading page…" : "Agent browser ready"}
+                  {busy ? "Loading page…" : "Browser ready"}
                 </p>
                 <p className="max-w-xs text-xs text-muted-foreground">
                   {error ??
-                    "Enter any local or external address above to browse alongside the agent."}
+                    "Enter any URL in the address bar above to open it."}
                 </p>
               </div>
               {devServerUrl ? (
                 <button
                   type="button"
                   onClick={() =>
-                    void runAction({ op: "open", url: devServerUrl }, true)
+                    void runAction({ op: "open", url: devServerUrl })
                   }
                   className="rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
                 >
@@ -367,15 +289,39 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
           )}
         </div>
 
-        {/* Collapsible Agent Browser DevTools */}
-        {showDevtools ? (
-          <AgentBrowserDevtools
-            onCommand={sendCommand}
-            onSendToChat={onSendToChat}
-            onAnnotate={() => void handleCaptureAnnotated()}
-            onSavePdf={() => void handleSavePdf()}
-            currentUrl={url}
-          />
+        {/* Simple Console drawer (only when toggled) */}
+        {showConsole ? (
+          <div className="flex h-44 shrink-0 flex-col border-t border-border bg-background">
+            <div className="flex items-center justify-between border-b border-border px-3 py-1.5">
+              <span className="text-xs font-medium text-foreground">
+                Console
+              </span>
+              <button
+                type="button"
+                onClick={() => void loadConsole()}
+                disabled={consoleLoading}
+                aria-label="Refresh console"
+                className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground disabled:opacity-50"
+              >
+                {consoleLoading ? (
+                  <Loader2 className="size-3 animate-spin" />
+                ) : (
+                  <RefreshCw className="size-3" strokeWidth={1.6} />
+                )}
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs text-foreground/90">
+              {consoleOutput.trim() ? (
+                <pre className="whitespace-pre-wrap break-words">
+                  {consoleOutput}
+                </pre>
+              ) : (
+                <p className="font-sans text-xs text-muted-foreground">
+                  No console output yet
+                </p>
+              )}
+            </div>
+          </div>
         ) : null}
       </div>
     );
