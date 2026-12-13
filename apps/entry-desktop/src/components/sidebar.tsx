@@ -1,0 +1,132 @@
+import {
+  FolderOpen,
+  Laptop,
+  MessageSquare,
+  Plus,
+  Settings,
+  Trash2,
+} from "lucide-react";
+import type { Session } from "@/types";
+
+interface SidebarProps {
+  sessions: Session[];
+  activeSessionId: string | null;
+  onSelectSession: (id: string) => void;
+  onNewSession: () => void;
+  onDeleteSession: (id: string) => void;
+  onOpenFolder: () => void;
+  onOpenSettings: () => void;
+  activeWorkspace: string | null;
+}
+
+export function Sidebar({
+  sessions,
+  activeSessionId,
+  onSelectSession,
+  onNewSession,
+  onDeleteSession,
+  onOpenFolder,
+  onOpenSettings,
+  activeWorkspace,
+}: SidebarProps) {
+  const folderName = activeWorkspace
+    ? (activeWorkspace
+        .replace(/[/\\]+$/, "")
+        .split(/[/\\]/)
+        .pop() ?? activeWorkspace)
+    : null;
+
+  return (
+    <aside className="flex h-full w-60 shrink-0 flex-col border-r hairline bg-[var(--surface)]">
+      <div className="flex h-12 items-center justify-between border-b hairline px-4">
+        <div className="flex items-center gap-2">
+          <div className="flex h-6 w-6 items-center justify-center rounded-md bg-[var(--surface-2)] text-xs font-medium text-[var(--fg)]">
+            E
+          </div>
+          <span className="text-sm font-medium tracking-tight text-[var(--fg)]">
+            Entry
+          </span>
+          <span className="rounded px-1.5 py-0.5 text-[11px] text-[var(--fg-3)]">
+            Desktop
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={onNewSession}
+          title="New session"
+          className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--fg-2)] transition-colors duration-150 hover:bg-[var(--surface-2)] hover:text-[var(--fg)]"
+        >
+          <Plus size={16} strokeWidth={1.5} />
+        </button>
+      </div>
+
+      <div className="border-b hairline p-3">
+        <button
+          type="button"
+          onClick={onOpenFolder}
+          className="flex w-full items-center gap-2 rounded-lg border hairline bg-[var(--surface-2)] px-3 py-2 text-left text-xs text-[var(--fg-2)] transition-colors duration-150 hover:border-[var(--line-strong)] hover:text-[var(--fg)]"
+        >
+          <FolderOpen size={15} strokeWidth={1.5} className="shrink-0" />
+          <span className="truncate">{folderName ?? "Open local folder"}</span>
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-2">
+        <div className="mb-1 px-2 py-1 text-xs text-[var(--fg-3)]">
+          Sessions
+        </div>
+        <div className="flex flex-col gap-0.5">
+          {sessions.map((session) => {
+            const active = session.id === activeSessionId;
+            return (
+              <div
+                key={session.id}
+                className={`group flex h-8 items-center gap-2 rounded-lg px-2 text-xs transition-colors duration-150 ${
+                  active
+                    ? "bg-[var(--surface-2)] text-[var(--fg)]"
+                    : "text-[var(--fg-2)] hover:bg-[var(--surface-2)]/60 hover:text-[var(--fg)]"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectSession(session.id)}
+                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                >
+                  <MessageSquare
+                    size={14}
+                    strokeWidth={1.5}
+                    className="shrink-0 text-[var(--fg-3)]"
+                  />
+                  <span className="truncate">{session.title}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDeleteSession(session.id)}
+                  title="Delete session"
+                  className="hidden h-5 w-5 items-center justify-center rounded text-[var(--fg-3)] transition-colors duration-150 hover:text-[var(--danger)] group-hover:flex"
+                >
+                  <Trash2 size={12} strokeWidth={1.5} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="flex items-center justify-between border-t hairline px-3 py-2.5">
+        <div className="flex items-center gap-1.5 text-xs text-[var(--fg-3)]">
+          <Laptop size={14} strokeWidth={1.5} />
+          <span>Local runtime</span>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          title="Settings (Ctrl+,)"
+          className="flex h-7 w-7 items-center justify-center rounded-md text-[var(--fg-2)] transition-colors duration-150 hover:bg-[var(--surface-2)] hover:text-[var(--fg)]"
+        >
+          <Settings size={15} strokeWidth={1.5} />
+        </button>
+      </div>
+    </aside>
+  );
+}
