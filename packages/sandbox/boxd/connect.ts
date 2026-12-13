@@ -212,20 +212,25 @@ async function bootstrapWorkspace(
   // The bare ubuntu image does not guarantee git. Provisioning failed in
   // production with a raw "git: command not found" from the clone below,
   // surfacing as a fatal provisioning error that wedged the session.
+  // Ensure the workspace directory exists before any command uses it as cwd
+  // (prevents `/bin/sh: 1: cd: can't cd to /var/tmp/entry/workspace` on fresh
+  // or lazy-started VMs).
+  await sandbox.exec(`mkdir -p ${shellEscape(workDir)}`, "/tmp", 15_000);
+
   // Probe order: boxd machines run as ROOT with no sudo binary, so the
   // plain apt-get path is the one that works (verified against the live
   // boxd API); sudo -n stays as the fallback for non-root images.
-  const hasGit = await sandbox.exec("command -v git", workDir, 30_000);
+  const hasGit = await sandbox.exec("command -v git", "/tmp", 30_000);
   if (!hasGit.success) {
     const installPlain = await sandbox.exec(
       "apt-get update -qq && apt-get install -y -qq git",
-      workDir,
+      "/tmp",
       300_000,
     );
     if (!installPlain.success) {
       const installSudo = await sandbox.exec(
         "sudo -n apt-get update -qq && sudo -n apt-get install -y -qq git",
-        BOXD_WORKING_DIRECTORY,
+        "/tmp",
         300_000,
       );
       if (!installSudo.success) {
@@ -237,11 +242,7 @@ async function bootstrapWorkspace(
         );
       }
     }
-    const verify = await sandbox.exec(
-      "command -v git",
-      BOXD_WORKING_DIRECTORY,
-      30_000,
-    );
+    const verify = await sandbox.exec("command -v git", "/tmp", 30_000);
     if (!verify.success) {
       throw new Error(
         "Failed to initialize workspace: git still missing after install attempt",
