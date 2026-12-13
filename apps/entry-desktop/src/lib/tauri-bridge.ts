@@ -93,6 +93,13 @@ export async function loadPersistedStore(): Promise<PersistedStore | null> {
   }
 }
 
+export async function startEntryAuth(serverUrl: string): Promise<string> {
+  if (!isTauriRuntime()) {
+    throw new Error("Entry Desktop sign-in requires the desktop app");
+  }
+  return invoke<string>("start_entry_auth", { serverUrl });
+}
+
 export async function savePersistedStore(store: PersistedStore): Promise<void> {
   const data = JSON.stringify(store);
   try {

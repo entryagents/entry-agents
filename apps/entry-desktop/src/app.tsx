@@ -4,15 +4,19 @@ import { RightRail } from "@/components/right-rail";
 import { SettingsModal } from "@/components/settings-modal";
 import { Sidebar } from "@/components/sidebar";
 import { runLocalAgentTurn } from "@/lib/agent-runner";
+import { fetchEntryAccount, fetchEntryModels } from "@/lib/entry-cloud";
 import {
   loadPersistedStore,
   pickWorkspaceFolder,
   savePersistedStore,
+  startEntryAuth,
 } from "@/lib/tauri-bridge";
 import {
   type AppSettings,
   type ChatMessage,
   DEFAULT_SETTINGS,
+  type EntryModel,
+  type EntryUser,
   type PendingPermission,
   type PermissionMode,
   type RightTab,
@@ -38,6 +42,9 @@ export function App() {
   ]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [entryUser, setEntryUser] = useState<EntryUser | null>(null);
+  const [models, setModels] = useState<EntryModel[]>([]);
+  const [signingIn, setSigningIn] = useState(false);
   const [rightTab, setRightTab] = useState<RightTab>("browser");
   const [showSettings, setShowSettings] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
@@ -65,6 +72,29 @@ export function App() {
     if (!hydrated) return;
     void savePersistedStore({ sessions, activeSessionId, settings });
   }, [sessions, activeSessionId, settings, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated || !settings.entryToken) {
+      setEntryUser(null);
+      setModels([]);
+      return;
+    }
+    let cancelled = false;
+    void Promise.all([
+      fetchEntryAccount(settings.entryServerUrl, settings.entryToken),
+      fetchEntryModels(settings.entryServerUrl, settings.entryToken),
+    ]).then(([account, list]) => {
+      if (cancelled) return;
+      setEntryUser(account);
+      setModels(list);
+      if (list.length > 0 && !list.some((m) => m.id === settings.model)) {
+        setSettings((prev) => ({ ...prev, model: list[0].id }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [hydrated, settings.entryServerUrl, settings.entryToken, settings.model]);
 
   const activeSession =
     sessions.find((s) => s.id === activeSessionId) ?? sessions[0] ?? null;
@@ -105,6 +135,26 @@ export function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [activeSession, showSettings, updateActiveSession]);
+
+  const handleSignIn = async () => {
+    if (signingIn) return;
+    setSigningIn(true);
+    setError(null);
+    try {
+      const token = await startEntryAuth(settings.entryServerUrl);
+      setSettings((prev) => ({ ...prev, entryToken: token }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleSignOut = () => {
+    setSettings((prev) => ({ ...prev, entryToken: "" }));
+    setEntryUser(null);
+    setModels([]);
+  };
 
   const handleNewSession = () => {
     const next = createSession(activeSession?.workspacePath ?? null);
@@ -223,6 +273,8 @@ export function App() {
         sessions={sessions}
         activeSessionId={activeSession?.id ?? null}
         activeWorkspace={activeSession?.workspacePath ?? null}
+        entryUser={entryUser}
+        signingIn={signingIn}
         onSelectSession={(id) => {
           setActiveSessionId(id);
           setError(null);
@@ -231,18 +283,42 @@ export function App() {
         onDeleteSession={handleDeleteSession}
         onOpenFolder={() => void handleOpenFolder()}
         onOpenSettings={() => setShowSettings(true)}
+        onSignIn={() => void handleSignIn()}
+        onSignOut={handleSignOut}
       />
 
-      <ChatPane
-        messages={activeSession?.messages ?? []}
-        mode={activeSession?.mode ?? "ask"}
-        isRunning={isRunning}
-        error={error}
-        pendingPermission={pendingPermission}
-        onChangeMode={(mode) => updateActiveSession((s) => ({ ...s, mode }))}
-        onSend={(text, override) => void handleSend(text, override)}
-        onStop={handleStop}
-      />
+      <div className="flex min-w-0 flex-1 flex-col">
+        {models.length > 0 && (
+          <div className="flex h-12 items-center justify-between border-b hairline bg-[var(--bg)] px-6">
+            <span className="truncate text-xs text-[var(--fg-2)]">
+              {activeSession?.title ?? "Entry"}
+            </span>
+            <select
+              value={settings.model}
+              onChange={(e) =>
+                setSettings((prev) => ({ ...prev, model: e.target.value }))
+              }
+              className="rounded-md border hairline bg-[var(--surface)] px-2.5 py-1 text-xs text-[var(--fg)] focus:border-[var(--accent)] focus:outline-none"
+            >
+              {models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+        <ChatPane
+          messages={activeSession?.messages ?? []}
+          mode={activeSession?.mode ?? "ask"}
+          isRunning={isRunning}
+          error={error}
+          pendingPermission={pendingPermission}
+          onChangeMode={(mode) => updateActiveSession((s) => ({ ...s, mode }))}
+          onSend={(text, override) => void handleSend(text, override)}
+          onStop={handleStop}
+        />
+      </div>
 
       <RightRail
         workspacePath={activeSession?.workspacePath ?? null}

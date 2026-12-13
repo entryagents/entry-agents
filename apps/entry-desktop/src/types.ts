@@ -45,7 +45,23 @@ export interface Session {
   updatedAt: number;
 }
 
+export interface EntryUser {
+  id: string;
+  email: string;
+  name: string;
+  planName?: string;
+  balanceCents?: number;
+}
+
+export interface EntryModel {
+  id: string;
+  name: string;
+  contextWindow?: number;
+}
+
 export interface AppSettings {
+  entryServerUrl: string;
+  entryToken: string;
   apiBaseUrl: string;
   apiKey: string;
   model: string;
@@ -66,6 +82,8 @@ export interface PersistedStore {
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
+  entryServerUrl: "https://entry-agents.dev",
+  entryToken: "",
   apiBaseUrl: "https://openrouter.ai/api/v1",
   apiKey: "",
   model: "anthropic/claude-sonnet-4",
