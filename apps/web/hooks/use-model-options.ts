@@ -37,6 +37,7 @@ interface ModelsResponse {
   userPlan?: UserPlanInfo | null;
   freePlanModelId?: string | null;
   freeTierAllowedModelIds?: string[];
+  autoModeEnabled?: boolean;
 }
 
 interface UseModelOptionsConfig {
@@ -77,6 +78,7 @@ export function useModelOptions(config: UseModelOptionsConfig = {}) {
     freePlanModelId: modelsData?.freePlanModelId ?? null,
     freeTierAllowedModelIds:
       modelsData?.freeTierAllowedModelIds ?? EMPTY_FREE_ALLOWED_MODELS,
+    autoModeEnabled: modelsData?.autoModeEnabled ?? true,
     loading:
       initialModelOptions.length === 0 &&
       !hasCompleteFetchedData &&

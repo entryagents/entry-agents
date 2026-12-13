@@ -2,6 +2,7 @@ import { filterModelsForSession } from "@/lib/model-access";
 import { fetchAvailableLanguageModelsWithContext } from "@/lib/models-with-context";
 import { getServerSession } from "@/lib/session/get-server-session";
 import {
+  getAutoModeEnabled,
   getFreeTierGateStatus,
   getFreeTierModelId,
   parseAdminFreeTierModels,
@@ -40,10 +41,12 @@ export async function GET(req: Request) {
     const isAdminUser = session?.user?.id
       ? await isUserAdmin(session.user.id).catch(() => false)
       : false;
-    const [freeTierGate, configuredFreeModelId] = await Promise.all([
-      isAdminUser ? Promise.resolve(null) : getFreeTierGateStatus(),
-      getFreeTierModelId(),
-    ]);
+    const [freeTierGate, configuredFreeModelId, autoModeEnabled] =
+      await Promise.all([
+        isAdminUser ? Promise.resolve(null) : getFreeTierGateStatus(),
+        getFreeTierModelId(),
+        getAutoModeEnabled().catch(() => true),
+      ]);
     const freeModelConfig = parseAdminFreeTierModels(configuredFreeModelId);
 
     let creditGate: CreditGateStatus | null = null;
@@ -98,6 +101,7 @@ export async function GET(req: Request) {
         userPlan,
         freePlanModelId: freeModelConfig.primaryModelId,
         freeTierAllowedModelIds: freeModelConfig.allowedModelIds,
+        autoModeEnabled,
       },
       {
         headers: {

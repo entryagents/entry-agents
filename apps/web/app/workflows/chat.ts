@@ -1004,21 +1004,28 @@ async function resolveChatModelRuntime(params: {
         );
   }
   let effectiveRequestedModelId = selectedModelId;
+  let autoModeAllowed = true;
   if (selectedModelId === "auto") {
-    const [{ getModelDealsConfig }, { decideAutoRouteStep }] =
-      await Promise.all([
-        import("@/lib/billing/model-deals-store"),
-        import("@entry-agents/agent"),
-      ]);
-    const dealsConfig = await getModelDealsConfig();
-    const autoDecision = decideAutoRouteStep({
-      userPlan: isAdminUser ? "scale_monthly" : resolvedPlanId,
-      promptText: params.latestPromptText ?? "",
-      stepNumber: 0,
-      consecutiveToolErrors: 0,
-      config: dealsConfig.autoRoute,
-    });
-    effectiveRequestedModelId = autoDecision.modelId || null;
+    const { getAutoModeEnabled } = await import("@/lib/db/platform-settings");
+    autoModeAllowed = await getAutoModeEnabled().catch(() => true);
+    if (autoModeAllowed) {
+      const [{ getModelDealsConfig }, { decideAutoRouteStep }] =
+        await Promise.all([
+          import("@/lib/billing/model-deals-store"),
+          import("@entry-agents/agent"),
+        ]);
+      const dealsConfig = await getModelDealsConfig();
+      const autoDecision = decideAutoRouteStep({
+        userPlan: isAdminUser ? "scale_monthly" : resolvedPlanId,
+        promptText: params.latestPromptText ?? "",
+        stepNumber: 0,
+        consecutiveToolErrors: 0,
+        config: dealsConfig.autoRoute,
+      });
+      effectiveRequestedModelId = autoDecision.modelId || null;
+    } else {
+      effectiveRequestedModelId = null;
+    }
   }
 
   const [mainModelSelection, subagentModelSelection] = await Promise.all([
@@ -1078,10 +1085,10 @@ async function resolveChatModelRuntime(params: {
   // Auto-heal: if the model resolved to a different active gateway model
   // (e.g. chat was previously pinned to an unavailable free model),
   // persist the healed model to the chat row so it never fails again.
-  // Never overwrite an explicit "auto" selection.
+  // Never overwrite an explicit "auto" selection while Auto mode is enabled.
   if (
     !params.overrideModelId &&
-    selectedModelId !== "auto" &&
+    (selectedModelId !== "auto" || !autoModeAllowed) &&
     chat &&
     mainModelSelection.id !== chat.modelId
   ) {

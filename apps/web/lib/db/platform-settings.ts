@@ -203,6 +203,44 @@ export async function setFreeTierModelId(
     });
 }
 
+const AUTO_MODE_SETTINGS_ID = "auto_mode";
+
+/**
+ * Returns whether Auto mode (smart model routing) is enabled platform-wide.
+ * Defaults to true when no admin override row exists yet.
+ */
+export async function getAutoModeEnabled(): Promise<boolean> {
+  const [row] = await db
+    .select({ freeTierEnabled: platformSettings.freeTierEnabled })
+    .from(platformSettings)
+    .where(eq(platformSettings.id, AUTO_MODE_SETTINGS_ID))
+    .limit(1);
+
+  return row ? row.freeTierEnabled : true;
+}
+
+export async function setAutoModeEnabled(
+  enabled: boolean,
+  updatedBy: string,
+): Promise<void> {
+  await db
+    .insert(platformSettings)
+    .values({
+      id: AUTO_MODE_SETTINGS_ID,
+      freeTierEnabled: enabled,
+      updatedBy,
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: platformSettings.id,
+      set: {
+        freeTierEnabled: enabled,
+        updatedBy,
+        updatedAt: new Date(),
+      },
+    });
+}
+
 /** For the admin settings page -- includes audit fields the gate check itself doesn't need. */
 export async function getPlatformSettingsRow(): Promise<PlatformSettingsRow> {
   const [row] = await db

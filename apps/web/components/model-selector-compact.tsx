@@ -11,6 +11,7 @@ import {
   Route,
 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import useSWR from "swr";
 import { formatPercentDisplay } from "@/app/sessions/[sessionId]/chats/[chatId]/workspace/context-usage-model";
 import {
   ContextRingIcon,
@@ -44,6 +45,7 @@ import {
 import { useIsMobile } from "@/hooks/use-mobile";
 import { groupByProvider, type ModelOption } from "@/lib/model-options";
 import { selectLatestGatewayModelId } from "@/lib/models";
+import { fetcher } from "@/lib/swr";
 import { cn } from "@/lib/utils";
 
 const AUTO_MODEL_ID = "auto";
@@ -64,6 +66,7 @@ interface ModelSelectorCompactProps {
   onReasoningEffortChange?: (effort: string) => void;
   contextUsageSlot?: ReactNode;
   contextInfo?: ModelSelectorContextInfo | null;
+  autoModeEnabled?: boolean;
 }
 
 type SelectorView =
@@ -88,7 +91,14 @@ export function ModelSelectorCompact({
   onReasoningEffortChange,
   contextUsageSlot,
   contextInfo,
+  autoModeEnabled: autoModeEnabledProp,
 }: ModelSelectorCompactProps) {
+  const { data: modelsApiMeta } = useSWR<{ autoModeEnabled?: boolean }>(
+    "/api/models",
+    fetcher,
+  );
+  const autoModeEnabled =
+    autoModeEnabledProp ?? modelsApiMeta?.autoModeEnabled ?? true;
   const isMobile = useIsMobile();
   const unlockedModelIds = useMemo(
     () =>
@@ -153,7 +163,7 @@ export function ModelSelectorCompact({
     [modelOptions, latestModelId],
   );
 
-  const isAutoSelected = optimisticModelId === AUTO_MODEL_ID;
+  const isAutoSelected = autoModeEnabled && optimisticModelId === AUTO_MODEL_ID;
   const selectedOption = isAutoSelected
     ? undefined
     : modelOptions.find((option) => option.id === optimisticModelId);
@@ -333,28 +343,30 @@ export function ModelSelectorCompact({
           <CommandList className="max-h-[45vh] sm:max-h-72">
             <CommandEmpty>No models found</CommandEmpty>
             <CommandGroup>
-              <CommandItem
-                value="auto smart route planner flash"
-                onSelect={() => handleSelect(AUTO_MODEL_ID)}
-                className="flex items-center gap-2 py-2.5 sm:gap-1.5 sm:py-1.5"
-              >
-                <Route
-                  className="mr-0.5 size-4 shrink-0 opacity-75 sm:size-3.5"
-                  strokeWidth={1.5}
-                />
-                <span className="min-w-0 truncate text-sm sm:text-xs">
-                  Auto
-                </span>
-                <span className="ml-1 shrink-0 text-xs text-muted-foreground sm:text-[11px]">
-                  Smart route
-                </span>
-                <CheckIcon
-                  className={cn(
-                    "ml-auto size-4 shrink-0 text-primary transition-opacity",
-                    isAutoSelected ? "opacity-100" : "opacity-0",
-                  )}
-                />
-              </CommandItem>
+              {autoModeEnabled ? (
+                <CommandItem
+                  value="auto smart route planner flash"
+                  onSelect={() => handleSelect(AUTO_MODEL_ID)}
+                  className="flex items-center gap-2 py-2.5 sm:gap-1.5 sm:py-1.5"
+                >
+                  <Route
+                    className="mr-0.5 size-4 shrink-0 opacity-75 sm:size-3.5"
+                    strokeWidth={1.5}
+                  />
+                  <span className="min-w-0 truncate text-sm sm:text-xs">
+                    Auto
+                  </span>
+                  <span className="ml-1 shrink-0 text-xs text-muted-foreground sm:text-[11px]">
+                    Smart route
+                  </span>
+                  <CheckIcon
+                    className={cn(
+                      "ml-auto size-4 shrink-0 text-primary transition-opacity",
+                      isAutoSelected ? "opacity-100" : "opacity-0",
+                    )}
+                  />
+                </CommandItem>
+              ) : null}
               {groups.flatMap((group) =>
                 group.options.map((option) => {
                   const isLocked =
