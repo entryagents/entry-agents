@@ -149,6 +149,40 @@ export const COMPOSIO_POPULAR_TOOLKITS: Array<{
     category: "Engineering",
   },
   {
+    slug: "gitlab",
+    name: "GitLab",
+    description:
+      "Inspect repositories, merge requests, issues, and CI/CD pipelines.",
+    category: "Engineering",
+  },
+  {
+    slug: "resend",
+    name: "Resend",
+    description:
+      "Send transactional emails, inspect delivery logs, and manage domains.",
+    category: "Communication",
+  },
+  {
+    slug: "whatsapp",
+    name: "WhatsApp",
+    description:
+      "Send messages, templates, and customer notifications via WhatsApp Business.",
+    category: "Communication",
+  },
+  {
+    slug: "intercom",
+    name: "Intercom",
+    description:
+      "Search customer conversations, reply to support threads, and manage contacts.",
+    category: "CRM",
+  },
+  {
+    slug: "mailchimp",
+    name: "Mailchimp",
+    description: "Manage email audiences, campaigns, and subscriber segments.",
+    category: "CRM",
+  },
+  {
     slug: "pagerduty",
     name: "PagerDuty",
     description:

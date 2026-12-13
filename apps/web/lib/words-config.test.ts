@@ -23,24 +23,39 @@ describe("transformWordsAnchorHtml", () => {
     expect(result).toContain('title="README.md"');
   });
 
-  test("renders language badges for expanded extensions and well-known filenames", () => {
-    const cases: Array<[string, string]> = [
-      ["src/main.zig", "ZIG"],
-      ["contracts/Vault.sol", "SOL"],
-      ["lib/app.dart", "DART"],
-      ["components/Card.vue", "VUE"],
-      ["Dockerfile", "DOCKER"],
-      ["Makefile", "MAKE"],
-      ["go.mod", "GO"],
-      ["Cargo.toml", "RS"],
+  test("renders real @react-symbols/icons SVGs instead of text badges for common files", () => {
+    const files = [
+      "index.html",
+      "package.json",
+      "scripts/main.py",
+      "README.md",
+      "src/app.tsx",
+      "Dockerfile",
+      "go.mod",
+      "Cargo.toml",
     ];
 
-    for (const [filePath, expectedBadge] of cases) {
+    const svgs = new Map<string, string>();
+    for (const filePath of files) {
       const encoded = encodeURIComponent(filePath);
       const name = filePath.split("/").pop() ?? filePath;
       const html = `<a href="#workspace-file=${encoded}">${name}</a>`;
       const result = transformWordsAnchorHtml(html, true);
-      expect(result).toContain(`>${expectedBadge}</span>`);
+
+      // Must embed an actual SVG icon, never old uppercase text badges
+      expect(result).toContain("<svg ");
+      expect(result).not.toContain(">HTML</span>");
+      expect(result).not.toContain(">JSON</span>");
+      expect(result).not.toContain(">PY</span>");
+      expect(result).not.toContain(">MD</span>");
+
+      const svgMatch = result.match(/<svg[\s\S]*?<\/svg>/);
+      expect(svgMatch).toBeTruthy();
+      svgs.set(filePath, svgMatch?.[0] ?? "");
     }
+
+    // Distinct file types should resolve to distinct SVG logos
+    expect(svgs.get("index.html")).not.toBe(svgs.get("package.json"));
+    expect(svgs.get("scripts/main.py")).not.toBe(svgs.get("README.md"));
   });
 });

@@ -6,6 +6,10 @@ import type {
 } from "@pierre/words/react";
 import pierreDark from "@pierre/highlights/themes/pierre-dark";
 import pierreLight from "@pierre/highlights/themes/pierre-light";
+import {
+  DefaultFileIcon,
+  FileIcon as SymbolsFileIcon,
+} from "@react-symbols/icons/utils";
 import { parseWorkspaceFileHref } from "@/lib/assistant-file-links";
 
 export const wordsPlugins: PluginConfig = {
@@ -32,88 +36,98 @@ function escapeHtmlAttribute(value: string): string {
     .replace(/>/g, "&gt;");
 }
 
-const FILE_EXT_BADGES: Record<string, { label: string; colorClass: string }> = {
-  ts: { label: "TS", colorClass: "text-blue-600 dark:text-blue-400" },
-  tsx: { label: "TSX", colorClass: "text-blue-600 dark:text-blue-400" },
-  mts: { label: "TS", colorClass: "text-blue-600 dark:text-blue-400" },
-  cts: { label: "TS", colorClass: "text-blue-600 dark:text-blue-400" },
-  js: { label: "JS", colorClass: "text-amber-600 dark:text-amber-400" },
-  jsx: { label: "JSX", colorClass: "text-amber-600 dark:text-amber-400" },
-  mjs: { label: "JS", colorClass: "text-amber-600 dark:text-amber-400" },
-  cjs: { label: "JS", colorClass: "text-amber-600 dark:text-amber-400" },
-  py: { label: "PY", colorClass: "text-sky-600 dark:text-sky-400" },
-  pyi: { label: "PY", colorClass: "text-sky-600 dark:text-sky-400" },
-  go: { label: "GO", colorClass: "text-cyan-600 dark:text-cyan-400" },
-  rs: { label: "RS", colorClass: "text-orange-600 dark:text-orange-400" },
-  java: { label: "JAVA", colorClass: "text-red-600 dark:text-red-400" },
-  kt: { label: "KT", colorClass: "text-violet-600 dark:text-violet-400" },
-  kts: { label: "KT", colorClass: "text-violet-600 dark:text-violet-400" },
-  swift: { label: "SWIFT", colorClass: "text-orange-600 dark:text-orange-400" },
-  dart: { label: "DART", colorClass: "text-sky-600 dark:text-sky-400" },
-  c: { label: "C", colorClass: "text-blue-600 dark:text-blue-400" },
-  h: { label: "H", colorClass: "text-blue-600 dark:text-blue-400" },
-  cpp: { label: "C++", colorClass: "text-blue-600 dark:text-blue-400" },
-  cc: { label: "C++", colorClass: "text-blue-600 dark:text-blue-400" },
-  hpp: { label: "C++", colorClass: "text-blue-600 dark:text-blue-400" },
-  cs: { label: "C#", colorClass: "text-emerald-600 dark:text-emerald-400" },
-  rb: { label: "RB", colorClass: "text-rose-600 dark:text-rose-400" },
-  php: { label: "PHP", colorClass: "text-indigo-600 dark:text-indigo-400" },
-  zig: { label: "ZIG", colorClass: "text-amber-600 dark:text-amber-400" },
-  sol: { label: "SOL", colorClass: "text-indigo-600 dark:text-indigo-400" },
-  cairo: { label: "CAIRO", colorClass: "text-orange-600 dark:text-orange-400" },
-  move: { label: "MOVE", colorClass: "text-cyan-600 dark:text-cyan-400" },
-  ex: { label: "EX", colorClass: "text-purple-600 dark:text-purple-400" },
-  exs: { label: "EXS", colorClass: "text-purple-600 dark:text-purple-400" },
-  lua: { label: "LUA", colorClass: "text-blue-600 dark:text-blue-400" },
-  scala: { label: "SCALA", colorClass: "text-red-600 dark:text-red-400" },
-  r: { label: "R", colorClass: "text-sky-600 dark:text-sky-400" },
-  hs: { label: "HS", colorClass: "text-violet-600 dark:text-violet-400" },
-  clj: { label: "CLJ", colorClass: "text-emerald-600 dark:text-emerald-400" },
-  ml: { label: "ML", colorClass: "text-orange-600 dark:text-orange-400" },
-  jl: { label: "JL", colorClass: "text-purple-600 dark:text-purple-400" },
-  vue: { label: "VUE", colorClass: "text-emerald-600 dark:text-emerald-400" },
-  svelte: {
-    label: "SVELTE",
-    colorClass: "text-orange-600 dark:text-orange-400",
-  },
-  astro: { label: "ASTRO", colorClass: "text-violet-600 dark:text-violet-400" },
-  prisma: { label: "PRISMA", colorClass: "text-teal-600 dark:text-teal-400" },
-  graphql: { label: "GQL", colorClass: "text-pink-600 dark:text-pink-400" },
-  gql: { label: "GQL", colorClass: "text-pink-600 dark:text-pink-400" },
-  proto: { label: "PROTO", colorClass: "text-teal-600 dark:text-teal-400" },
-  sql: { label: "SQL", colorClass: "text-violet-600 dark:text-violet-400" },
-  css: { label: "CSS", colorClass: "text-indigo-600 dark:text-indigo-400" },
-  scss: { label: "SCSS", colorClass: "text-pink-600 dark:text-pink-400" },
-  html: { label: "HTML", colorClass: "text-orange-600 dark:text-orange-400" },
-  xml: { label: "XML", colorClass: "text-orange-600 dark:text-orange-400" },
-  svg: { label: "SVG", colorClass: "text-amber-600 dark:text-amber-400" },
-  json: { label: "JSON", colorClass: "text-amber-600 dark:text-amber-400" },
-  jsonc: { label: "JSON", colorClass: "text-amber-600 dark:text-amber-400" },
-  md: { label: "MD", colorClass: "text-muted-foreground" },
-  mdx: { label: "MDX", colorClass: "text-amber-600 dark:text-amber-400" },
-  sh: { label: "SH", colorClass: "text-emerald-600 dark:text-emerald-400" },
-  bash: { label: "SH", colorClass: "text-emerald-600 dark:text-emerald-400" },
-  zsh: { label: "SH", colorClass: "text-emerald-600 dark:text-emerald-400" },
-  ps1: { label: "PS1", colorClass: "text-blue-600 dark:text-blue-400" },
-  tf: { label: "TF", colorClass: "text-violet-600 dark:text-violet-400" },
-  nix: { label: "NIX", colorClass: "text-sky-600 dark:text-sky-400" },
-  yml: { label: "YML", colorClass: "text-emerald-600 dark:text-emerald-400" },
-  yaml: { label: "YML", colorClass: "text-emerald-600 dark:text-emerald-400" },
-  toml: { label: "TOML", colorClass: "text-muted-foreground" },
-  env: { label: "ENV", colorClass: "text-amber-600 dark:text-amber-400" },
-  pdf: { label: "PDF", colorClass: "text-red-600 dark:text-red-400" },
-  csv: { label: "CSV", colorClass: "text-emerald-600 dark:text-emerald-400" },
+const SVG_ATTR_MAP: Record<string, string> = {
+  className: "class",
+  clipPath: "clip-path",
+  clipRule: "clip-rule",
+  fillOpacity: "fill-opacity",
+  fillRule: "fill-rule",
+  gradientTransform: "gradientTransform",
+  gradientUnits: "gradientUnits",
+  maskUnits: "maskUnits",
+  preserveAspectRatio: "preserveAspectRatio",
+  stopColor: "stop-color",
+  stopOpacity: "stop-opacity",
+  strokeDasharray: "stroke-dasharray",
+  strokeDashoffset: "stroke-dashoffset",
+  strokeLinecap: "stroke-linecap",
+  strokeLinejoin: "stroke-linejoin",
+  strokeMiterlimit: "stroke-miterlimit",
+  strokeOpacity: "stroke-opacity",
+  strokeWidth: "stroke-width",
+  viewBox: "viewBox",
+  xlinkHref: "xlink:href",
 };
 
-const FILENAME_BADGES: Record<string, { label: string; colorClass: string }> = {
-  dockerfile: { label: "DOCKER", colorClass: "text-sky-600 dark:text-sky-400" },
-  makefile: { label: "MAKE", colorClass: "text-amber-600 dark:text-amber-400" },
-  "go.mod": { label: "GO", colorClass: "text-cyan-600 dark:text-cyan-400" },
-  "cargo.toml": {
-    label: "RS",
-    colorClass: "text-orange-600 dark:text-orange-400",
-  },
-};
+interface ReactElementLike {
+  type: unknown;
+  props?: Record<string, unknown>;
+}
+
+function isReactElementLike(value: unknown): value is ReactElementLike {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "type" in value &&
+    (typeof (value as ReactElementLike).type === "string" ||
+      typeof (value as ReactElementLike).type === "function")
+  );
+}
+
+/**
+ * Pure, client-safe serializer for `@react-symbols/icons` SVG elements so
+ * inline chat file links rendered via `@pierre/words` use the exact same
+ * VS Code Symbols file/language logos as File Summary and Workspace.
+ */
+function serializeSvgReactNode(node: unknown): string {
+  if (node === null || node === undefined || typeof node === "boolean") {
+    return "";
+  }
+  if (typeof node === "string" || typeof node === "number") {
+    return escapeHtmlAttribute(String(node));
+  }
+  if (Array.isArray(node)) {
+    return node.map((child) => serializeSvgReactNode(child)).join("");
+  }
+  if (!isReactElementLike(node)) {
+    return "";
+  }
+
+  if (typeof node.type === "function") {
+    const fn = node.type as (props: Record<string, unknown>) => unknown;
+    return serializeSvgReactNode(fn(node.props ?? {}));
+  }
+
+  const tag = node.type as string;
+  const props = node.props ?? {};
+  const attrs: string[] = [];
+
+  for (const [key, rawVal] of Object.entries(props)) {
+    if (
+      key === "children" ||
+      key === "key" ||
+      key === "ref" ||
+      rawVal === undefined ||
+      rawVal === null ||
+      rawVal === false
+    ) {
+      continue;
+    }
+    const attrName = SVG_ATTR_MAP[key] ?? key;
+    if (rawVal === true) {
+      attrs.push(attrName);
+    } else if (typeof rawVal === "string" || typeof rawVal === "number") {
+      attrs.push(`${attrName}="${escapeHtmlAttribute(String(rawVal))}"`);
+    }
+  }
+
+  const childrenHtml = serializeSvgReactNode(props.children);
+  const attrStr = attrs.length > 0 ? ` ${attrs.join(" ")}` : "";
+  if (!childrenHtml) {
+    return `<${tag}${attrStr} />`;
+  }
+  return `<${tag}${attrStr}>${childrenHtml}</${tag}>`;
+}
 
 export const SVG_PR_OPEN =
   '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="inline-block h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"><circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/></svg>';
@@ -129,22 +143,48 @@ export const SVG_ISSUE_CLOSED =
   '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="inline-block h-3.5 w-3.5 shrink-0 text-red-600 dark:text-red-400"><circle cx="12" cy="12" r="10"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>';
 const SVG_COMMIT =
   '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="inline-block h-3.5 w-3.5 shrink-0 text-muted-foreground"><circle cx="12" cy="12" r="3"/><line x1="3" y1="12" x2="9" y2="12"/><line x1="15" y1="12" x2="21" y2="12"/></svg>';
-const SVG_FILE_CODE =
+const SVG_FILE_FALLBACK =
   '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="inline-block h-3.5 w-3.5 shrink-0 text-muted-foreground"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>';
 
-function renderFileBadgeHtml(filePath: string): string {
+const fileIconHtmlCache = new Map<string, string>();
+
+function renderFileIconHtml(filePath: string): string {
   const cleanPath = filePath.split(/[?#]/)[0] ?? filePath;
-  const baseName = cleanPath.split("/").pop()?.toLowerCase() ?? "";
-  const byName = FILENAME_BADGES[baseName];
-  if (byName) {
-    return `<span aria-hidden="true" class="shrink-0 font-sans text-[10px] font-semibold leading-none tracking-tight ${byName.colorClass}">${byName.label}</span>`;
+  const baseName = cleanPath.split("/").pop()?.trim() ?? "";
+  const cacheKey = baseName.toLowerCase();
+
+  const cached = fileIconHtmlCache.get(cacheKey);
+  if (cached) {
+    return cached;
   }
-  const ext = baseName.includes(".") ? (baseName.split(".").pop() ?? "") : "";
-  const badge = FILE_EXT_BADGES[ext];
-  if (badge) {
-    return `<span aria-hidden="true" class="shrink-0 font-sans text-[10px] font-semibold leading-none tracking-tight ${badge.colorClass}">${badge.label}</span>`;
+
+  let html = "";
+  try {
+    const iconElement = baseName
+      ? SymbolsFileIcon({
+          fileName: baseName,
+          autoAssign: true,
+          width: 14,
+          height: 14,
+          className: "inline-block h-3.5 w-3.5 shrink-0",
+          "aria-hidden": true,
+        })
+      : DefaultFileIcon({
+          width: 14,
+          height: 14,
+          className: "inline-block h-3.5 w-3.5 shrink-0",
+          "aria-hidden": true,
+        });
+    html = serializeSvgReactNode(iconElement);
+  } catch {
+    html = "";
   }
-  return SVG_FILE_CODE;
+
+  const finalHtml = html.startsWith("<svg") ? html : SVG_FILE_FALLBACK;
+  if (fileIconHtmlCache.size < 500) {
+    fileIconHtmlCache.set(cacheKey, finalHtml);
+  }
+  return finalHtml;
 }
 
 function renderGitHubLinkHtml(
@@ -176,7 +216,7 @@ function renderGitHubLinkHtml(
     } else if (section === "commit" && /^[0-9a-f]{7,40}$/i.test(target ?? "")) {
       iconHtml = SVG_COMMIT;
     } else if (section === "blob" && parts.length >= 5) {
-      iconHtml = renderFileBadgeHtml(parts.slice(4).join("/"));
+      iconHtml = renderFileIconHtml(parts.slice(4).join("/"));
     }
 
     if (!iconHtml) return null;
@@ -189,8 +229,9 @@ function renderGitHubLinkHtml(
 
 /**
  * Transforms generated `<a>` HTML from `@pierre/words` so `#workspace-file=`
- * links render as clean file chips with language badges and `data-workspace-file`
- * for click delegation, and GitHub PR/Issue/Commit/Blob links render inline icons.
+ * links render as clean file chips with real `@react-symbols/icons` file logos
+ * and `data-workspace-file` for click delegation, and GitHub PR/Issue/Commit/Blob
+ * links render inline icons.
  */
 export function transformWordsAnchorHtml(
   html: string,
@@ -215,9 +256,9 @@ export function transformWordsAnchorHtml(
   const interactiveClasses = interactive
     ? "cursor-pointer transition-colors hover:underline"
     : "cursor-default";
-  const fileBadge = renderFileBadgeHtml(workspaceFilePath);
+  const fileIcon = renderFileIconHtml(workspaceFilePath);
 
-  return `<a href="${escapeHtmlAttribute(rawHref)}" data-workspace-file="${escapedPath}" title="${titleAttr}" class="inline-flex max-w-full items-center gap-1 align-baseline text-foreground no-underline ${interactiveClasses}">${fileBadge}<span class="min-w-0 truncate rounded bg-muted/60 px-1 py-0.5 font-mono text-[0.88em] leading-none"><bdi>${innerHtml}</bdi></span></a>`;
+  return `<a href="${escapeHtmlAttribute(rawHref)}" data-workspace-file="${escapedPath}" title="${titleAttr}" class="inline-flex max-w-full items-center gap-1 align-baseline text-foreground no-underline ${interactiveClasses}">${fileIcon}<span class="min-w-0 truncate rounded bg-muted/60 px-1 py-0.5 font-mono text-[0.88em] leading-none"><bdi>${innerHtml}</bdi></span></a>`;
 }
 
 export function createWordsComponents(interactiveLinks: boolean): Components {
