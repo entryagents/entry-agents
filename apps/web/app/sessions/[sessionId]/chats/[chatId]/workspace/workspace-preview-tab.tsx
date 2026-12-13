@@ -46,6 +46,7 @@ type WorkspacePreviewTabProps = {
   isDeploymentStale?: boolean;
   isDeploymentFailed?: boolean;
   canRun?: boolean;
+  hideAddressBarOnMobile?: boolean;
   onMentionInChat?: (mention: string) => void;
 };
 
@@ -59,6 +60,7 @@ export function WorkspacePreviewTab({
   messages = [],
   previewDeploymentTargetUrl,
   canRun = true,
+  hideAddressBarOnMobile = false,
 }: WorkspacePreviewTabProps) {
   const [currentUrl, setCurrentUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -170,7 +172,11 @@ export function WorkspacePreviewTab({
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
       {/* Minimal browser bar: nav + route/address + desktop-only resolution switcher + external link */}
-      <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 bg-background px-2">
+      <div
+        className={`h-10 shrink-0 items-center gap-1 border-b border-border/60 bg-background px-2 ${
+          hideAddressBarOnMobile ? "hidden sm:flex" : "flex"
+        }`}
+      >
         <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"

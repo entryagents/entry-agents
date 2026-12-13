@@ -72,6 +72,7 @@ export class BoxdSandbox implements Sandbox {
   private githubToken?: string;
   private vercelToken?: string;
   private stopped = false;
+  private readonly ensuredDirs = new Set<string>(["/", "/tmp"]);
 
   constructor(
     private readonly client: Boxd,
@@ -89,6 +90,27 @@ export class BoxdSandbox implements Sandbox {
 
   private assertRunning() {
     if (this.stopped) throw new Error("boxd sandbox is stopped");
+  }
+
+  /**
+   * Ensures a target `cwd` exists on the VM before executing a command there,
+   * preventing `can't cd to ...` / `chdir: no such file or directory` on fresh
+   * or newly migrated sandboxes.
+   */
+  private async ensureWorkingDir(dir: string): Promise<void> {
+    if (!dir || this.ensuredDirs.has(dir)) {
+      return;
+    }
+    try {
+      await this.client.machines.exec(this.machineId, {
+        command: ["mkdir", "-p", dir],
+        cwd: "/tmp",
+        timeout: 15_000,
+      });
+      this.ensuredDirs.add(dir);
+    } catch {
+      // Best-effort — let the main exec report any real transport error
+    }
   }
 
   private commandEnv(): Record<string, string> | undefined {
@@ -136,9 +158,10 @@ export class BoxdSandbox implements Sandbox {
   }
 
   async stat(path: string): Promise<SandboxStats> {
+    await this.ensureWorkingDir(this.workingDirectory);
     const result = await this.client.machines.exec(this.machineId, {
       command: ["stat", "-c", "%F|%s|%Y", path],
-      cwd: BOXD_WORKING_DIRECTORY,
+      cwd: this.workingDirectory,
       env: this.commandEnv(),
       timeout: 30_000,
     });
@@ -153,9 +176,10 @@ export class BoxdSandbox implements Sandbox {
   }
 
   async access(path: string): Promise<void> {
+    await this.ensureWorkingDir(this.workingDirectory);
     const result = await this.client.machines.exec(this.machineId, {
       command: ["test", "-e", path],
-      cwd: BOXD_WORKING_DIRECTORY,
+      cwd: this.workingDirectory,
       env: this.commandEnv(),
       timeout: 30_000,
     });
@@ -171,7 +195,7 @@ export class BoxdSandbox implements Sandbox {
     }
     await this.client.machines.exec(this.machineId, {
       command: ["mkdir", "-p", path],
-      cwd: BOXD_WORKING_DIRECTORY,
+      cwd: "/tmp",
       env: this.commandEnv(),
       timeout: 30_000,
     });
@@ -209,6 +233,11 @@ export class BoxdSandbox implements Sandbox {
       throw err;
     }
 
+    const effectiveCwd = cwd || this.workingDirectory;
+    if (effectiveCwd === this.workingDirectory) {
+      await this.ensureWorkingDir(effectiveCwd);
+    }
+
     const cmdId = `boxd_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const pidFile = `/tmp/.entry_pid_${cmdId}`;
     const wrappedCommand = `echo $$ > ${pidFile}; trap 'rm -f ${pidFile}' EXIT; ${command}`;
@@ -219,7 +248,7 @@ export class BoxdSandbox implements Sandbox {
         await this.hooks.onCommandStart({
           cmdId,
           command,
-          cwd,
+          cwd: effectiveCwd,
           startedAt,
         });
       } catch (error) {
@@ -241,7 +270,7 @@ export class BoxdSandbox implements Sandbox {
         try {
           const stream = this.client.machines.streamExec(this.machineId, {
             command: ["bash", "-c", wrappedCommand],
-            cwd,
+            cwd: effectiveCwd,
             env: mergedEnv,
             closeStdin: true,
           });
@@ -410,7 +439,7 @@ export class BoxdSandbox implements Sandbox {
       try {
         const execPromise = this.client.machines.exec(this.machineId, {
           command: ["bash", "-c", wrappedCommand],
-          cwd,
+          cwd: effectiveCwd,
           timeout: timeoutMs,
           env: mergedEnv,
         });
@@ -583,7 +612,7 @@ export class BoxdSandbox implements Sandbox {
             "-c",
             `if [ -f ${pidFile} ]; then PID=$(cat ${pidFile} 2>/dev/null); if [ -n "$PID" ]; then pkill -TERM -P "$PID" 2>/dev/null || true; kill -TERM -"$PID" "$PID" 2>/dev/null || true; sleep 0.5; pkill -KILL -P "$PID" 2>/dev/null || true; kill -KILL -"$PID" "$PID" 2>/dev/null || true; fi; rm -f ${pidFile}; fi`,
           ],
-          cwd: BOXD_WORKING_DIRECTORY,
+          cwd: "/tmp",
           timeout: 5_000,
         })
         .catch(() => undefined);
@@ -598,7 +627,7 @@ export class BoxdSandbox implements Sandbox {
     await this.client.machines
       .exec(this.machineId, {
         command: ["bash", "-c", buildKillProcessScript(trimmed)],
-        cwd: BOXD_WORKING_DIRECTORY,
+        cwd: "/tmp",
         timeout: 10_000,
       })
       .catch(() => undefined);

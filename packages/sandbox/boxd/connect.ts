@@ -6,6 +6,7 @@ import {
   BOXD_DISK_ROOT,
   BOXD_WORKING_DIRECTORY,
   isBoxdConfigured,
+  LEGACY_BOXD_WORKING_DIRECTORY,
   resolveBoxdMachineSize,
 } from "./config.ts";
 import type { BoxdState } from "./state.ts";
@@ -195,27 +196,36 @@ async function bootstrapWorkspace(
   state: BoxdState,
   options?: ConnectOptions,
 ): Promise<void> {
+  const workDir = sandbox.workingDirectory || BOXD_WORKING_DIRECTORY;
+  const parentDir =
+    workDir.slice(0, workDir.lastIndexOf("/")) || BOXD_DISK_ROOT;
+
+  // Ensure the target workspace directory exists before any command uses it as
+  // cwd (prevents `can't cd` on fresh, resumed, or lazy-started VMs).
+  await sandbox.exec(`mkdir -p ${shellEscape(workDir)}`, "/tmp", 15_000);
+
+  // Automatic one-time migration from legacy `/var/tmp/entry/workspace` into
+  // `/home/boxd/workspace` when an older VM wakes up after the move.
+  if (workDir !== LEGACY_BOXD_WORKING_DIRECTORY) {
+    const migrateCmd =
+      `if [ -d ${shellEscape(LEGACY_BOXD_WORKING_DIRECTORY)} ] && ` +
+      `[ -n "$(ls -A ${shellEscape(LEGACY_BOXD_WORKING_DIRECTORY)} 2>/dev/null)" ] && ` +
+      `[ -z "$(ls -A ${shellEscape(workDir)} 2>/dev/null)" ]; then ` +
+      `cp -a ${shellEscape(LEGACY_BOXD_WORKING_DIRECTORY)}/. ${shellEscape(workDir)}/ 2>/dev/null || true; ` +
+      `fi`;
+    await sandbox.exec(migrateCmd, "/tmp", 30_000).catch(() => undefined);
+  }
+
   if (options?.skipGitWorkspaceBootstrap) {
     // Launch CLI toolchain bootstrap detached in the background so the
     // sandbox becomes ready immediately instead of blocking 30-60s on apt-get.
     const bgCmd = `nohup sh -c ${shellQuote(buildToolchainBootstrapScript())} >/tmp/entry-toolchain-bootstrap.log 2>&1 </dev/null &`;
-    await sandbox
-      .exec(bgCmd, BOXD_WORKING_DIRECTORY, 5_000)
-      .catch(() => undefined);
+    await sandbox.exec(bgCmd, workDir, 5_000).catch(() => undefined);
     return;
   }
 
-  const workDir = sandbox.workingDirectory;
   const source = state.source;
   const git = "git";
-
-  // The bare ubuntu image does not guarantee git. Provisioning failed in
-  // production with a raw "git: command not found" from the clone below,
-  // surfacing as a fatal provisioning error that wedged the session.
-  // Ensure the workspace directory exists before any command uses it as cwd
-  // (prevents `/bin/sh: 1: cd: can't cd to /var/tmp/entry/workspace` on fresh
-  // or lazy-started VMs).
-  await sandbox.exec(`mkdir -p ${shellEscape(workDir)}`, "/tmp", 15_000);
 
   // Probe order: boxd machines run as ROOT with no sudo binary, so the
   // plain apt-get path is the one that works (verified against the live
@@ -256,7 +266,7 @@ async function bootstrapWorkspace(
     // producing `/bin/sh: then: unexpected` and wedging reconnects. Probe the
     // directory first, then issue one simple command per branch.
     const hasRepository = await sandbox.exec(
-      `test -d ${shellEscape(`${BOXD_WORKING_DIRECTORY}/.git`)}`,
+      `test -d ${shellEscape(`${workDir}/.git`)}`,
       "/tmp",
       30_000,
     );
@@ -265,16 +275,16 @@ async function bootstrapWorkspace(
       : "";
     if (hasRepository.success) {
       if (options?.githubToken) {
-        const cleanRemoteCmd = `${git} -C ${shellEscape(BOXD_WORKING_DIRECTORY)} remote set-url origin ${shellEscape(source.repo)}`;
-        await sandbox.exec(cleanRemoteCmd, BOXD_WORKING_DIRECTORY, 30_000);
+        const cleanRemoteCmd = `${git} -C ${shellEscape(workDir)} remote set-url origin ${shellEscape(source.repo)}`;
+        await sandbox.exec(cleanRemoteCmd, workDir, 30_000);
         const fetchCmd =
-          `${git} -C ${shellEscape(BOXD_WORKING_DIRECTORY)} fetch --all --prune` +
+          `${git} -C ${shellEscape(workDir)} fetch --all --prune` +
           (source.branch
-            ? ` && ${git} -C ${shellEscape(BOXD_WORKING_DIRECTORY)} checkout ${shellEscape(source.branch)}`
+            ? ` && ${git} -C ${shellEscape(workDir)} checkout ${shellEscape(source.branch)}`
             : "");
         const fetchRes = await sandbox.exec(
           wrapWithGitAskPass(fetchCmd, options.githubToken),
-          BOXD_WORKING_DIRECTORY,
+          workDir,
           60_000,
         );
         if (!fetchRes.success) {
@@ -282,9 +292,9 @@ async function bootstrapWorkspace(
         }
       }
     } else {
-      const prepCmd = `mkdir -p ${shellEscape(BOXD_DISK_ROOT)} && rm -rf ${shellEscape(BOXD_WORKING_DIRECTORY)}`;
+      const prepCmd = `mkdir -p ${shellEscape(parentDir)} && rm -rf ${shellEscape(workDir)}`;
       await sandbox.exec(prepCmd, "/tmp", 15_000);
-      const cloneCmd = `${git} clone${branch} ${shellEscape(source.repo)} ${shellEscape(BOXD_WORKING_DIRECTORY)}`;
+      const cloneCmd = `${git} clone${branch} ${shellEscape(source.repo)} ${shellEscape(workDir)}`;
       const command = options?.githubToken
         ? wrapWithGitAskPass(cloneCmd, options.githubToken)
         : cloneCmd;
@@ -298,7 +308,7 @@ async function bootstrapWorkspace(
         // while the UI/session defaulted to `main`. Retry without `--branch`
         // so git checks out the repository's actual HEAD.
         await sandbox.exec(prepCmd, "/tmp", 15_000);
-        const fallbackCloneCmd = `${git} clone ${shellEscape(source.repo)} ${shellEscape(BOXD_WORKING_DIRECTORY)}`;
+        const fallbackCloneCmd = `${git} clone ${shellEscape(source.repo)} ${shellEscape(workDir)}`;
         const fallbackCommand = options?.githubToken
           ? wrapWithGitAskPass(fallbackCloneCmd, options.githubToken)
           : fallbackCloneCmd;
@@ -312,7 +322,7 @@ async function bootstrapWorkspace(
     if (source.newBranch) {
       const checkout = await sandbox.exec(
         `git checkout -B ${shellEscape(source.newBranch)}`,
-        BOXD_WORKING_DIRECTORY,
+        workDir,
         30_000,
       );
       if (!checkout.success) {
@@ -321,7 +331,7 @@ async function bootstrapWorkspace(
     }
   } else {
     const result = await sandbox.exec(
-      `mkdir -p ${shellEscape(BOXD_WORKING_DIRECTORY)} && (test -d ${shellEscape(`${BOXD_WORKING_DIRECTORY}/.git`)} || git init ${shellEscape(BOXD_WORKING_DIRECTORY)})`,
+      `mkdir -p ${shellEscape(workDir)} && (test -d ${shellEscape(`${workDir}/.git`)} || git init ${shellEscape(workDir)})`,
       "/tmp",
       30_000,
     );
@@ -336,7 +346,7 @@ async function bootstrapWorkspace(
     const result = await sandbox.exec(
       `git config user.name ${shellEscape(options.gitUser.name)} && ` +
         `git config user.email ${shellEscape(options.gitUser.email)}`,
-      BOXD_WORKING_DIRECTORY,
+      workDir,
       30_000,
     );
     if (!result.success) {
@@ -349,9 +359,7 @@ async function bootstrapWorkspace(
   // Launch CLI toolchain bootstrap (jq, rg, tmux, curl, python3, gh, vercel)
   // detached in the background so sandbox startup is not blocked by apt-get.
   const bgCmd = `nohup sh -c ${shellQuote(buildToolchainBootstrapScript())} >/tmp/entry-toolchain-bootstrap.log 2>&1 </dev/null &`;
-  await sandbox
-    .exec(bgCmd, BOXD_WORKING_DIRECTORY, 5_000)
-    .catch(() => undefined);
+  await sandbox.exec(bgCmd, workDir, 5_000).catch(() => undefined);
 }
 
 let cachedBoxdClient: Boxd | null = null;
