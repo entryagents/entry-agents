@@ -255,10 +255,18 @@ describe("Battle Test Matrix — Bad, Good & Mixed Scenarios", () => {
   // ───────────────────────────────────────────────────────────────────────────
   describe("3. Smart Auto-Route across all 24 UTC hours & error recovery", () => {
     test("verifies all 24 UTC hours for standard peak (0-16) and wrap-around peak (22-06)", () => {
+      const standardConfig: AutoRouteConfig = {
+        respectDeepSeekPeakUtc: true,
+        peakStartUtcHour: 0,
+        peakEndUtcHour: 16,
+        offPeakFlashModelId: "deepseek-v4.1-flash",
+        peakFlashModelId: "glm-5.3-flash",
+        plannerModelId: "step-5-preview",
+      };
       for (let h = 0; h < 24; h++) {
         const expectedPeak = h >= 0 && h < 16;
-        expect(isDeepSeekPeakUtcHour(h)).toBe(expectedPeak);
-        expect(selectFlashExecutorModel(h)).toBe(
+        expect(isDeepSeekPeakUtcHour(h, standardConfig)).toBe(expectedPeak);
+        expect(selectFlashExecutorModel(h, standardConfig)).toBe(
           expectedPeak ? "glm-5.3-flash" : "deepseek-v4.1-flash",
         );
       }
@@ -285,6 +293,14 @@ describe("Battle Test Matrix — Bad, Good & Mixed Scenarios", () => {
     });
 
     test("Free tier NEVER escalates to expensive Planner even on massive multi-step coding prompts", () => {
+      const testConfig = {
+        respectDeepSeekPeakUtc: true,
+        peakStartUtcHour: 0,
+        peakEndUtcHour: 16,
+        offPeakFlashModelId: "deepseek-v4.1-flash",
+        peakFlashModelId: "glm-5.3-flash",
+        plannerModelId: "step-5-preview",
+      };
       const hugePrompt =
         "Architect and migrate the entire Postgres database schema, refactor all API endpoints, deploy to Vercel, and write 200 tests.\n```ts\nexport const x = 1;\n```";
       for (const step of [0, 1, 2, 5]) {
@@ -294,6 +310,7 @@ describe("Battle Test Matrix — Bad, Good & Mixed Scenarios", () => {
           stepNumber: step,
           consecutiveToolErrors: 3,
           nowUtcHour: 20,
+          config: testConfig,
         });
         expect(d.role).toBe("flash");
         expect(d.modelId).toBe("deepseek-v4.1-flash");

@@ -34,7 +34,6 @@ import {
   type RailTabId,
 } from "./rail-tabs";
 import { WorkspaceContextTab } from "./workspace-context-tab";
-import { WorkspaceDeployDialog } from "./workspace-deploy-dialog";
 import { WorkspaceRailTabs } from "./workspace-rail-tabs";
 import { WorkspaceTasksTab } from "./workspace-tasks-tab";
 
@@ -60,6 +59,8 @@ const loadWorkspacePreviewTab = () =>
   import("./workspace-preview-tab").then((m) => m.WorkspacePreviewTab);
 const loadWorkspaceTerminalTab = () =>
   import("./workspace-terminal-tab").then((m) => m.WorkspaceTerminalTab);
+const loadWorkspaceDeployTab = () =>
+  import("./workspace-deploy-tab").then((m) => m.WorkspaceDeployTab);
 const loadWorkspaceAgentsTab = () =>
   import("./workspace-agents-tab").then((m) => m.WorkspaceAgentsTab);
 
@@ -79,6 +80,7 @@ export function preloadWorkspaceTabChunks(): void {
     loadWorkspaceFilesTab(),
     loadWorkspacePreviewTab(),
     loadWorkspaceTerminalTab(),
+    loadWorkspaceDeployTab(),
     loadWorkspaceAgentsTab(),
   ]);
 }
@@ -96,6 +98,10 @@ const WorkspacePreviewTab = dynamic(loadWorkspacePreviewTab, {
   loading: RailPaneLoading,
 });
 const WorkspaceTerminalTab = dynamic(loadWorkspaceTerminalTab, {
+  ssr: false,
+  loading: RailPaneLoading,
+});
+const WorkspaceDeployTab = dynamic(loadWorkspaceDeployTab, {
   ssr: false,
   loading: RailPaneLoading,
 });
@@ -252,8 +258,6 @@ export function WorkspacePanel({
     [diffFiles.length, openTodos, liveAgents],
   );
 
-  const [deployDialogOpen, setDeployDialogOpen] = useState(false);
-
   const previewTargetUrl =
     gitPanelProps.prDeploymentUrl ??
     gitPanelProps.buildingDeploymentUrl ??
@@ -280,13 +284,6 @@ export function WorkspacePanel({
           onPick={pickBuiltinTab}
         />
         <div className="flex shrink-0 items-center gap-1">
-          <WorkspaceDeployDialog
-            sessionId={gitPanelProps.session.id}
-            hasSandbox={gitPanelProps.hasSandbox}
-            messages={messages}
-            onOpenChange={setDeployDialogOpen}
-            onAskAgentToFix={onMentionInChat}
-          />
           <Tooltip>
             <TooltipTrigger asChild>
               <button
@@ -362,7 +359,6 @@ export function WorkspacePanel({
                   isDeploymentStale={gitPanelProps.isDeploymentStale}
                   isDeploymentFailed={gitPanelProps.isDeploymentFailed}
                   canRun={gitPanelProps.hasSandbox}
-                  hideAddressBarOnMobile={deployDialogOpen}
                   onMentionInChat={onMentionInChat}
                 />
               )}
@@ -373,6 +369,15 @@ export function WorkspacePanel({
                   repoName={gitPanelProps.session.repoName}
                   files={files}
                   onOpenPreview={() => pickBuiltinTab("preview")}
+                />
+              )}
+              {def.id === "deploy" && (
+                <WorkspaceDeployTab
+                  sessionId={gitPanelProps.session.id}
+                  hasSandbox={gitPanelProps.hasSandbox}
+                  isActive={isActive}
+                  messages={messages}
+                  onAskAgentToFix={onMentionInChat}
                 />
               )}
               {def.id === "tasks" && <WorkspaceTasksTab messages={messages} />}

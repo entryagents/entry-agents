@@ -20,11 +20,28 @@ export {
   decideAutoRouteStep,
   isComplexCodingPrompt,
   isDeepSeekPeakUtcHour,
+  resolveDynamicAutoModels,
   selectFlashExecutorModel,
+  type AutoRouteCandidateModel,
   type AutoRouteConfig,
   type AutoRouteDecision,
   type AutoRouteDecisionInput,
 } from "./lib/auto-route";
+export {
+  SCALEDOWN_COMPRESS_MIN_CHARS,
+  classifyPromptComplexityWithScaleDown,
+  getScaleDownApiKey,
+  isScaleDownConfigured,
+  scaleDownClassify,
+  scaleDownCompress,
+  scaleDownSummarize,
+  type ScaleDownClassifyLabel,
+  type ScaleDownClassifyOptions,
+  type ScaleDownClassifyResult,
+  type ScaleDownCompressOptions,
+  type ScaleDownCompressResult,
+  type ScaleDownSummarizeOptions,
+} from "./lib/scaledown";
 // Skills exports
 export { discoverSkills, parseSkillFrontmatter } from "./skills/discovery";
 export {

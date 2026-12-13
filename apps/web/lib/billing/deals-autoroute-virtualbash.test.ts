@@ -194,12 +194,22 @@ describe("Plans, Model Deals, Auto-Route, Reservations & just-bash", () => {
       isComplexCodingPrompt("Implement a new billing API endpoint and tests"),
     ).toBe(true);
 
+    const testConfig = {
+      respectDeepSeekPeakUtc: true,
+      peakStartUtcHour: 0,
+      peakEndUtcHour: 16,
+      offPeakFlashModelId: "deepseek-v4.1-flash",
+      peakFlashModelId: "glm-5.3-flash",
+      plannerModelId: "step-5-preview",
+    };
+
     const freeDecision = decideAutoRouteStep({
       userPlan: "free",
       promptText: "Implement a full auth system",
       stepNumber: 0,
       consecutiveToolErrors: 0,
       nowUtcHour: 20,
+      config: testConfig,
     });
     expect(freeDecision.role).toBe("flash");
     expect(freeDecision.modelId).toBe("deepseek-v4.1-flash");
@@ -210,6 +220,7 @@ describe("Plans, Model Deals, Auto-Route, Reservations & just-bash", () => {
       stepNumber: 0,
       consecutiveToolErrors: 0,
       nowUtcHour: 10,
+      config: testConfig,
     });
     expect(peakFlash.modelId).toBe("glm-5.3-flash");
 
@@ -219,6 +230,7 @@ describe("Plans, Model Deals, Auto-Route, Reservations & just-bash", () => {
       stepNumber: 0,
       consecutiveToolErrors: 0,
       nowUtcHour: 20,
+      config: testConfig,
     });
     expect(step0.role).toBe("planner");
 
@@ -228,6 +240,7 @@ describe("Plans, Model Deals, Auto-Route, Reservations & just-bash", () => {
       stepNumber: 1,
       consecutiveToolErrors: 0,
       nowUtcHour: 20,
+      config: testConfig,
     });
     expect(step1.role).toBe("flash");
 
@@ -238,6 +251,7 @@ describe("Plans, Model Deals, Auto-Route, Reservations & just-bash", () => {
       consecutiveToolErrors: 2,
       recoveryAlreadyUsed: false,
       nowUtcHour: 20,
+      config: testConfig,
     });
     expect(recovery.role).toBe("planner-recovery");
     expect(recovery.triggersRecovery).toBe(true);
@@ -249,6 +263,7 @@ describe("Plans, Model Deals, Auto-Route, Reservations & just-bash", () => {
       consecutiveToolErrors: 2,
       recoveryAlreadyUsed: true,
       nowUtcHour: 20,
+      config: testConfig,
     });
     expect(afterRecovery.role).toBe("flash");
   });

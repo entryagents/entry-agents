@@ -3,6 +3,7 @@
 import {
   Bot,
   ChevronDown,
+  CloudUpload,
   Folder,
   GitCompare,
   Globe,
@@ -112,6 +113,8 @@ function TabIcon({ id, size = 16 }: { id: RailTabId; size?: number }) {
       return <Globe {...props} />;
     case "terminal":
       return <TerminalIcon {...props} />;
+    case "deploy":
+      return <CloudUpload {...props} />;
     case "tasks":
       return <ListChecks {...props} />;
     case "context":

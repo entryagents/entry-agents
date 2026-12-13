@@ -711,12 +711,36 @@ EXAMPLES:
           ? "Command exceeded the blocking step timeout. If installing dependencies or running a long build, launch it with `detached: true` redirecting output to a log file (e.g. `bun install > /tmp/install.log 2>&1`) and poll `/tmp/install.log`."
           : detectSpecializedToolHint(command);
 
+        const sanitizedStdout = redactAll(
+          sanitizeCommandOutput(execResult.stdout),
+        );
+        const sanitizedStderr = redactAll(
+          sanitizeCommandOutput(execResult.stderr),
+        );
+        let finalStdout = sanitizedStdout;
+        let compressedByScaleDown = false;
+        if (sanitizedStdout.length > 12_000) {
+          const { isScaleDownConfigured, scaleDownCompress } =
+            await import("../lib/scaledown");
+          if (isScaleDownConfigured()) {
+            const compressed = await scaleDownCompress({
+              context: sanitizedStdout,
+              prompt: `Preserve exact errors, stack traces, file paths, exit codes, test failures, and key command output for: ${command.slice(0, 200)}`,
+            });
+            if (compressed) {
+              finalStdout = compressed.compressedText;
+              compressedByScaleDown = true;
+            }
+          }
+        }
+
         yield {
           success: execResult.success,
           exitCode: execResult.exitCode,
-          stdout: redactAll(sanitizeCommandOutput(execResult.stdout)),
-          stderr: redactAll(sanitizeCommandOutput(execResult.stderr)),
+          stdout: finalStdout,
+          stderr: sanitizedStderr,
           ...(execResult.truncated && { truncated: true }),
+          ...(compressedByScaleDown && { compressed: true }),
           ...(execResult.timedOut && { timedOut: true }),
           ...(effectiveNotice ? { migration: effectiveNotice } : {}),
           ...(toolHint ? { hint: toolHint } : {}),

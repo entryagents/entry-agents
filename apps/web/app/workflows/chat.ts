@@ -1009,18 +1009,37 @@ async function resolveChatModelRuntime(params: {
     const { getAutoModeEnabled } = await import("@/lib/db/platform-settings");
     autoModeAllowed = await getAutoModeEnabled().catch(() => true);
     if (autoModeAllowed) {
-      const [{ getModelDealsConfig }, { decideAutoRouteStep }] =
+      const [
+        { getModelDealsConfig },
+        {
+          classifyPromptComplexityWithScaleDown,
+          decideAutoRouteStep,
+          isScaleDownConfigured,
+        },
+        { fetchAvailableLanguageModels },
+      ] = await Promise.all([
+        import("@/lib/billing/model-deals-store"),
+        import("@entry-agents/agent"),
+        import("@/lib/models-with-context"),
+      ]);
+      const [dealsConfig, liveAvailableModels, classifiedComplexity] =
         await Promise.all([
-          import("@/lib/billing/model-deals-store"),
-          import("@entry-agents/agent"),
+          getModelDealsConfig(),
+          fetchAvailableLanguageModels().catch(() => []),
+          isScaleDownConfigured() && params.latestPromptText
+            ? classifyPromptComplexityWithScaleDown(params.latestPromptText, {
+                timeoutMs: 2_000,
+              }).catch(() => null)
+            : Promise.resolve(null),
         ]);
-      const dealsConfig = await getModelDealsConfig();
       const autoDecision = decideAutoRouteStep({
         userPlan: isAdminUser ? "scale_monthly" : resolvedPlanId,
         promptText: params.latestPromptText ?? "",
         stepNumber: 0,
         consecutiveToolErrors: 0,
         config: dealsConfig.autoRoute,
+        availableModels: liveAvailableModels,
+        classifiedComplexity,
       });
       effectiveRequestedModelId = autoDecision.modelId || null;
     } else {

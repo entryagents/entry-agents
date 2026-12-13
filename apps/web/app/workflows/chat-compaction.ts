@@ -288,23 +288,50 @@ export const compactAndCheckpointStep = async (params: {
   }
 
   const digestText = buildOlderMessagesDigest(olderMessages);
+  const compactionSystemPrompt =
+    "You compress an ongoing software-engineering conversation into a concise, accurate handoff checkpoint. Preserve facts, file paths, commands, and errors verbatim; omit filler.";
+  const compactionPrompt = buildCompactionPrompt(
+    digestText,
+    params.focusInstructions,
+  );
   let summaryText = "";
 
   try {
-    const modelInstance = sharedProvider(params.modelId);
-    const { text } = await generateText({
-      model: modelInstance,
-      maxOutputTokens: 1200,
-      system:
-        "You compress an ongoing software-engineering conversation into a concise, accurate handoff checkpoint. Preserve facts, file paths, commands, and errors verbatim; omit filler.",
-      prompt: buildCompactionPrompt(digestText, params.focusInstructions),
-    });
-    summaryText = text.trim();
+    const { isScaleDownConfigured, scaleDownSummarize } =
+      await import("@entry-agents/agent");
+    if (isScaleDownConfigured()) {
+      const compressedSummary = await scaleDownSummarize({
+        text: compactionPrompt,
+        instructions: compactionSystemPrompt,
+        maxTokens: 1200,
+      });
+      if (compressedSummary) {
+        summaryText = compressedSummary.trim();
+      }
+    }
   } catch (err) {
     console.warn(
-      `[chat-workflow] Tier 2 summarizer failed for chat ${params.chatId}; using deterministic fallback:`,
+      `[chat-workflow] ScaleDown Tier 2 summarizer failed for chat ${params.chatId}; falling back to gateway LLM:`,
       err,
     );
+  }
+
+  if (!summaryText) {
+    try {
+      const modelInstance = sharedProvider(params.modelId);
+      const { text } = await generateText({
+        model: modelInstance,
+        maxOutputTokens: 1200,
+        system: compactionSystemPrompt,
+        prompt: compactionPrompt,
+      });
+      summaryText = text.trim();
+    } catch (err) {
+      console.warn(
+        `[chat-workflow] Tier 2 summarizer failed for chat ${params.chatId}; using deterministic fallback:`,
+        err,
+      );
+    }
   }
 
   if (!summaryText) {
