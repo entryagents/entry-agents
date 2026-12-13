@@ -12,6 +12,7 @@ import {
   collectWorkspaceFilesForDeploy,
   createVercelDeployment,
   getVercelDeploymentStatus,
+  listRecentVercelDeployments,
   sanitizeVercelProjectName,
   type VercelBuildLogLine,
   type VercelDeploymentSummary,
@@ -33,6 +34,7 @@ export interface VercelDeployGetResponse {
   suggestedProjectName: string;
   linkedTeamId: string | null;
   deployment?: VercelDeploymentSummary;
+  recentDeployments?: VercelDeploymentSummary[];
   logs?: VercelBuildLogLine[];
   previewImage?: string | null;
   previewMimeType?: "image/jpeg" | "image/png";
@@ -82,10 +84,19 @@ export async function GET(req: Request, context: RouteContext) {
   const capturePreview = searchParams.get("capturePreview") === "1";
 
   if (!deploymentId || !connected) {
+    const recentDeployments = connected
+      ? await listRecentVercelDeployments({
+          userId: authResult.userId,
+          projectName: suggestedProjectName,
+          teamId: linkedTeamId,
+          limit: 4,
+        }).catch(() => [])
+      : [];
     return Response.json({
       connected,
       suggestedProjectName,
       linkedTeamId,
+      recentDeployments,
     } satisfies VercelDeployGetResponse);
   }
 

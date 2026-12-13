@@ -5,14 +5,12 @@ import {
   ArrowUpRight,
   Check,
   ChevronDown,
-  ChevronRight,
   ChevronUp,
   CloudUpload,
   Copy,
-  Globe,
+  ExternalLink,
+  History,
   Loader2,
-  Pencil,
-  Scan,
   Terminal,
   Wrench,
 } from "lucide-react";
@@ -35,6 +33,7 @@ import {
   type VercelDeploymentSummary,
   type VercelReadyState,
 } from "@/lib/vercel/deploy-utils";
+import { WorkspaceDeployStage } from "./workspace-deploy-stage";
 
 type Props = {
   sessionId: string;
@@ -59,54 +58,51 @@ function statusLabel(state: VercelReadyState): string {
     case "BUILDING":
       return "Building";
     case "READY":
-      return "Ready";
+      return "Live";
     case "ERROR":
-      return "Build failed";
+      return "Failed";
     case "CANCELED":
       return "Canceled";
   }
 }
 
-function statusDotClass(state: VercelReadyState): string {
+function statusBadgeTone(state: VercelReadyState): string {
   switch (state) {
     case "READY":
-      return "bg-emerald-500";
+      return "text-foreground";
     case "ERROR":
-      return "bg-red-500";
+      return "text-destructive";
     case "CANCELED":
-      return "bg-muted-foreground/60";
+      return "text-muted-foreground";
     default:
-      return "bg-amber-500";
+      return "text-amber-600 dark:text-amber-400";
   }
 }
 
-function formatUpdatedAgo(createdAt: number, nowMs: number): string {
+function formatRelativeTime(createdAt: number, nowMs: number): string {
   const sec = Math.max(1, Math.floor((nowMs - createdAt) / 1000));
-  if (sec < 60) return `Updated ${sec}s ago`;
+  if (sec < 60) return `${sec}s ago`;
   const min = Math.floor(sec / 60);
-  if (min < 60) return `Updated ${min}m ago`;
-  return `Updated ${Math.floor(min / 60)}h ago`;
+  if (min < 60) return `${min}m ago`;
+  const hrs = Math.floor(min / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  return `${Math.floor(hrs / 24)}d ago`;
 }
 
-function VercelMark({ className }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 76 65"
-      fill="currentColor"
-      aria-hidden="true"
-      className={className}
-    >
-      <path d="M37.5274 0L75.0548 65H0L37.5274 0Z" />
-    </svg>
-  );
+function formatElapsed(startMs: number, nowMs: number): string {
+  const sec = Math.max(0, Math.floor((nowMs - startMs) / 1000));
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return min > 0 ? `${min}m ${String(rem).padStart(2, "0")}s` : `${rem}s`;
 }
 
 /**
- * Clean, compact Production Deployment card inspired by Vercel/v0:
- * - Compact thumbnail on the left (shows live build logs while building,
- *   snaps to live screenshot once Ready) + domain/copy/status on the right
- * - Quiet menu rows (Customize domain, Target, Open in browser, Build logs, Inspect on Vercel)
- * - Clean 2-button footer (Visit Site + Publish Changes)
+ * Architectural Vercel deployment panel for the workspace:
+ * - Full-width 16:9 release stage (target preview, live 4-step build console,
+ *   error console, or captured live screenshot)
+ * - Inline editable project URL + Production/Preview toggle
+ * - Hydrated deployment history across reloads + collapsible build logs
+ * - Clear action footer (Visit site / Fix build with agent + Deploy / Redeploy)
  */
 export function WorkspaceDeployDialog({
   sessionId,
@@ -119,20 +115,25 @@ export function WorkspaceDeployDialog({
   const [loadingConfig, setLoadingConfig] = useState(false);
   const [connected, setConnected] = useState<boolean | null>(null);
   const [projectName, setProjectName] = useState("");
-  const [editingDomain, setEditingDomain] = useState(false);
   const [linkedTeamId, setLinkedTeamId] = useState<string | null>(null);
   const [target, setTarget] = useState<"production" | "preview">("production");
 
   const [deploying, setDeploying] = useState(false);
+  const [deployStartedAt, setDeployStartedAt] = useState<number | null>(null);
   const [deployment, setDeployment] = useState<VercelDeploymentSummary | null>(
     null,
   );
+  const [recentDeployments, setRecentDeployments] = useState<
+    VercelDeploymentSummary[]
+  >([]);
   const [logs, setLogs] = useState<VercelBuildLogLine[]>([]);
   const [showLogs, setShowLogs] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
   const [previewImage, setPreviewImage] = useState<string | null>(null);
   const [previewMimeType, setPreviewMimeType] = useState<
     "image/jpeg" | "image/png"
   >("image/jpeg");
+  const [capturingPreview, setCapturingPreview] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -141,7 +142,7 @@ export function WorkspaceDeployDialog({
   const lastSyncedAgentDeployUrlRef = useRef<string | null>(null);
 
   // Sync deployments triggered by the agent (`vercel_cli` / `vercel_api`)
-  // straight into the Production Deployment UI in real time.
+  // straight into the deployment panel in real time.
   useEffect(() => {
     let latestUrl: string | null = null;
     for (const msg of messages) {
@@ -195,6 +196,10 @@ export function WorkspaceDeployDialog({
       setProjectName(
         (prev) => prev || data.suggestedProjectName || "entry-app",
       );
+      if (data.recentDeployments && data.recentDeployments.length > 0) {
+        setRecentDeployments(data.recentDeployments);
+        setDeployment((prev) => prev ?? data.recentDeployments?.[0] ?? null);
+      }
     } catch {
       setError("Could not load Vercel connection status");
     } finally {
@@ -209,13 +214,15 @@ export function WorkspaceDeployDialog({
   }, [open, connected, loadConfig]);
 
   useEffect(() => {
-    if (!deployment) return;
+    if (!deployment && !deploying) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, [deployment]);
+  }, [deployment, deploying]);
 
   const pollStatus = useCallback(
     async (deploymentId: string, capturePreview: boolean) => {
+      if (deploymentId.startsWith("agent-")) return;
+      if (capturePreview) setCapturingPreview(true);
       try {
         const qs = new URLSearchParams({
           deploymentId,
@@ -227,7 +234,16 @@ export function WorkspaceDeployDialog({
           { cache: "no-store" },
         );
         const data = (await res.json()) as VercelDeployGetResponse;
-        if (data.deployment) setDeployment(data.deployment);
+        if (data.deployment) {
+          setDeployment(data.deployment);
+          setRecentDeployments((prev) => {
+            const exists = prev.some((d) => d.id === data.deployment!.id);
+            if (!exists) return [data.deployment!, ...prev].slice(0, 4);
+            return prev.map((d) =>
+              d.id === data.deployment!.id ? data.deployment! : d,
+            );
+          });
+        }
         if (data.logs) setLogs(data.logs);
         if (data.previewImage) {
           setPreviewImage(data.previewImage);
@@ -236,6 +252,8 @@ export function WorkspaceDeployDialog({
         if (data.error) setError(data.error);
       } catch {
         // Keep polling on transient network hiccups
+      } finally {
+        if (capturePreview) setCapturingPreview(false);
       }
     },
     [sessionId],
@@ -251,22 +269,25 @@ export function WorkspaceDeployDialog({
 
   useEffect(() => {
     if (
+      !open ||
       !deployment ||
       deployment.readyState !== "READY" ||
       !deployment.url ||
+      deployment.id.startsWith("agent-") ||
       capturedForIdRef.current === deployment.id
     ) {
       return;
     }
     capturedForIdRef.current = deployment.id;
     void pollStatus(deployment.id, true);
-  }, [deployment, pollStatus]);
+  }, [open, deployment, pollStatus]);
 
   const handleDeploy = async () => {
     const slug = sanitizeVercelProjectName(projectName);
     setProjectName(slug);
-    setEditingDomain(false);
     setDeploying(true);
+    setDeployStartedAt(Date.now());
+    setNowMs(Date.now());
     setError(null);
     setPreviewImage(null);
     setLogs([]);
@@ -290,6 +311,12 @@ export function WorkspaceDeployDialog({
       }
       setNowMs(Date.now());
       setDeployment(data.deployment);
+      setRecentDeployments((prev) =>
+        [
+          data.deployment!,
+          ...prev.filter((d) => d.id !== data.deployment!.id),
+        ].slice(0, 4),
+      );
     } catch {
       setError("Could not reach deployment service");
       toast.error("Could not reach deployment service");
@@ -306,13 +333,14 @@ export function WorkspaceDeployDialog({
     const targetUrl = deployment?.url ?? `https://${displayHost}`;
     void navigator.clipboard?.writeText(targetUrl);
     setCopied(true);
+    toast.success("Deployment URL copied");
     window.setTimeout(() => setCopied(false), 1800);
   };
 
   const handleAskAgentToFix = () => {
     if (!onAskAgentToFix || !deployment) return;
     const tail = logs
-      .slice(-12)
+      .slice(-16)
       .map((l) => l.text)
       .join("\n");
     const summary = deployment.errorMessage
@@ -327,6 +355,11 @@ export function WorkspaceDeployDialog({
   const isPublishing =
     deploying ||
     (deployment !== null && !isTerminalState(deployment.readyState));
+
+  const elapsedLabel = formatElapsed(
+    deployStartedAt ?? deployment?.createdAt ?? nowMs,
+    nowMs,
+  );
 
   return (
     <>
@@ -343,9 +376,9 @@ export function WorkspaceDeployDialog({
             ) : (
               <CloudUpload size={15} strokeWidth={1.6} aria-hidden="true" />
             )}
-            {deployment && !isPublishing ? (
+            {deployment?.readyState === "ERROR" && !isPublishing ? (
               <span
-                className={`absolute top-1 right-1 size-1.5 rounded-full ${statusDotClass(deployment.readyState)}`}
+                className="absolute top-1 right-1 size-1.5 rounded-full bg-destructive"
                 aria-hidden="true"
               />
             ) : null}
@@ -355,23 +388,80 @@ export function WorkspaceDeployDialog({
       </Tooltip>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="w-[calc(100vw-24px)] max-h-[88dvh] overflow-y-auto rounded-2xl border border-border/80 bg-background p-4 shadow-xl sm:max-w-[390px]">
-          <DialogTitle className="pr-8 text-[13px] font-medium text-foreground">
-            {target === "production"
-              ? "Production Deployment"
-              : "Preview Deployment"}
-          </DialogTitle>
+        <DialogContent className="w-[calc(100vw-24px)] max-h-[90dvh] overflow-y-auto rounded-2xl border border-border/80 bg-background p-5 shadow-xl sm:max-w-[540px]">
+          {/* Header row: title + Production/Preview segmented control */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pr-7">
+            <div className="min-w-0 space-y-0.5">
+              <DialogTitle className="text-sm font-medium text-foreground">
+                Deploy to Vercel
+              </DialogTitle>
+              {deployment ? (
+                <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <span className={statusBadgeTone(deployment.readyState)}>
+                    {statusLabel(deployment.readyState)}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">
+                    {formatRelativeTime(deployment.createdAt, nowMs)}
+                  </span>
+                  {deployment.inspectorUrl ? (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <a
+                        href={deployment.inspectorUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-0.5 text-muted-foreground transition-colors hover:text-foreground"
+                      >
+                        <span>Inspect</span>
+                        <ExternalLink className="size-3" strokeWidth={1.6} />
+                      </a>
+                    </>
+                  ) : null}
+                </p>
+              ) : null}
+            </div>
+
+            {connected ? (
+              <div
+                className="inline-flex rounded-lg border border-border/70 bg-muted/40 p-0.5 text-xs"
+                role="radiogroup"
+                aria-label="Deployment environment"
+              >
+                {(["production", "preview"] as const).map((env) => {
+                  const active = target === env;
+                  return (
+                    <button
+                      key={env}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      disabled={isPublishing}
+                      onClick={() => setTarget(env)}
+                      className={`h-7 rounded-md px-2.5 text-xs font-medium transition-colors ${
+                        active
+                          ? "bg-background text-foreground shadow-2xs"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {env === "production" ? "Production" : "Preview"}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
 
           {loadingConfig && connected === null ? (
-            <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+            <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
               <Loader2 className="size-4 animate-spin" />
-              <span>Checking Vercel…</span>
+              <span>Checking Vercel connection…</span>
             </div>
           ) : connected === false ? (
-            <div className="space-y-3 pt-1">
-              <p className="text-xs text-muted-foreground">
-                Connect your Vercel account in Settings to publish this
-                workspace directly to your own live URL.
+            <div className="space-y-4 pt-2">
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                Connect your Vercel account in Settings to deploy this workspace
+                directly to your own live URL.
               </p>
               <Link
                 href="/settings/accounts"
@@ -382,94 +472,33 @@ export function WorkspaceDeployDialog({
               </Link>
             </div>
           ) : (
-            <div className="space-y-3.5">
-              {/* Compact v0-style thumbnail + metadata row */}
-              <div className="flex items-start gap-3">
-                <button
-                  type="button"
-                  disabled={!deployment?.url || !onOpenPreviewUrl}
-                  onClick={() => {
-                    if (deployment?.url && onOpenPreviewUrl) {
-                      onOpenPreviewUrl(deployment.url);
-                      setOpen(false);
-                    }
-                  }}
-                  className="relative h-[74px] w-[112px] shrink-0 overflow-hidden rounded-lg border border-border/80 bg-muted/30 text-left disabled:cursor-default"
-                  aria-label="Open deployment preview in browser"
-                >
-                  {deployment?.readyState === "READY" && previewImage ? (
-                    /* oxlint-disable @next/next/no-img-element */
-                    <img
-                      src={`data:${previewMimeType};base64,${previewImage}`}
-                      alt={`Preview of ${deployment.name}`}
-                      className="h-full w-full object-cover object-top"
-                    />
-                  ) : isPublishing ? (
-                    <div className="h-full w-full overflow-hidden p-1.5 font-mono text-[8px] leading-[1.35] text-muted-foreground">
-                      {logs.length > 0 ? (
-                        logs.slice(-5).map((line) => (
-                          <div key={line.id} className="truncate">
-                            {line.text}
-                          </div>
-                        ))
-                      ) : (
-                        <div>Uploading files…</div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center text-muted-foreground/60">
-                      <VercelMark className="size-4" />
-                    </div>
-                  )}
-                </button>
-
-                <div className="min-w-0 flex-1 space-y-1.5 pt-0.5">
-                  <div className="flex items-center gap-1">
-                    <span className="truncate text-[13px] font-medium text-foreground">
-                      {displayHost}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleCopyUrl}
-                      aria-label="Copy deployment URL"
-                      className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                    >
-                      {copied ? (
-                        <Check className="size-3.5 text-emerald-500" />
-                      ) : (
-                        <Copy className="size-3.5" strokeWidth={1.6} />
-                      )}
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <span className="inline-flex size-4 items-center justify-center rounded-full bg-foreground text-background">
-                      <VercelMark className="size-2" />
-                    </span>
-                    <span className="tabular-nums">
-                      {deployment
-                        ? formatUpdatedAgo(deployment.createdAt, nowMs)
-                        : "Not published yet"}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 text-xs text-foreground">
-                    <span
-                      className={`size-2 rounded-full ${
-                        deployment
-                          ? statusDotClass(deployment.readyState)
-                          : "bg-muted-foreground/40"
-                      }`}
-                      aria-hidden="true"
-                    />
-                    <span>
-                      {deployment
-                        ? statusLabel(deployment.readyState)
-                        : "Ready to deploy"}
-                    </span>
-                  </div>
-                </div>
-              </div>
+            <div className="space-y-4">
+              {/* Full-width 16:9 live preview / build console stage */}
+              <WorkspaceDeployStage
+                deployment={deployment}
+                deploying={deploying}
+                displayHost={displayHost}
+                logs={logs}
+                previewImage={previewImage}
+                previewMimeType={previewMimeType}
+                capturingPreview={capturingPreview}
+                copied={copied}
+                elapsedLabel={elapsedLabel}
+                onCopyUrl={handleCopyUrl}
+                onOpenPreviewUrl={
+                  onOpenPreviewUrl
+                    ? (url) => {
+                        onOpenPreviewUrl(url);
+                        setOpen(false);
+                      }
+                    : undefined
+                }
+                onRefreshPreview={() => {
+                  if (deployment && !deployment.id.startsWith("agent-")) {
+                    void pollStatus(deployment.id, true);
+                  }
+                }}
+              />
 
               {error ? (
                 <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
@@ -477,204 +506,252 @@ export function WorkspaceDeployDialog({
                 </div>
               ) : null}
 
-              {/* Clean menu rows */}
-              <div className="divide-y divide-border/50 border-t border-border/60 pt-1">
-                <div className="py-1">
+              {/* Inline editable project URL */}
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="vercel-project-slug"
+                  className="block text-xs text-muted-foreground"
+                >
+                  Project domain
+                </label>
+                <div className="flex items-center gap-1.5 rounded-lg border border-border/80 bg-muted/20 px-3 py-2 focus-within:border-foreground/40">
+                  <input
+                    id="vercel-project-slug"
+                    type="text"
+                    value={projectName}
+                    disabled={isPublishing}
+                    onChange={(e) => setProjectName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !isPublishing && hasSandbox) {
+                        e.preventDefault();
+                        void handleDeploy();
+                      }
+                    }}
+                    placeholder="entry-app"
+                    className="min-w-0 flex-1 bg-transparent font-mono text-base text-foreground focus:outline-none sm:text-xs"
+                  />
+                  <span className="shrink-0 font-mono text-xs text-muted-foreground">
+                    .vercel.app
+                  </span>
                   <button
                     type="button"
-                    onClick={() => setEditingDomain((v) => !v)}
-                    className="flex h-9 w-full items-center justify-between gap-2 rounded-lg px-2 text-xs text-foreground transition-colors hover:bg-muted/60"
+                    onClick={handleCopyUrl}
+                    aria-label="Copy target URL"
+                    className="ml-1 inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                   >
-                    <span className="inline-flex items-center gap-2.5">
-                      <Pencil
-                        className="size-3.5 text-muted-foreground"
-                        strokeWidth={1.6}
-                      />
-                      <span>Customize Domain</span>
-                    </span>
-                    <ChevronRight
-                      className={`size-3.5 text-muted-foreground transition-transform duration-150 ${
-                        editingDomain ? "rotate-90" : ""
-                      }`}
-                      strokeWidth={1.6}
-                    />
+                    {copied ? (
+                      <Check className="size-3.5 text-foreground" />
+                    ) : (
+                      <Copy className="size-3.5" strokeWidth={1.6} />
+                    )}
                   </button>
-                  {editingDomain ? (
-                    <div className="mt-1.5 flex items-center gap-1 rounded-lg border border-border bg-muted/25 px-2.5 py-1.5">
-                      <input
-                        type="text"
-                        value={projectName}
-                        onChange={(e) => setProjectName(e.target.value)}
-                        onKeyDown={(e) => {
+                </div>
+              </div>
+
+              {/* Quiet collapsible sections for Build logs & Recent deployments */}
+              {deployment || recentDeployments.length > 0 ? (
+                <div className="divide-y divide-border/60 rounded-xl border border-border/70 bg-card">
+                  {deployment && !isPublishing ? (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !showLogs;
+                          setShowLogs(next);
                           if (
-                            e.key === "Enter" &&
-                            !isPublishing &&
-                            hasSandbox
+                            next &&
+                            logs.length === 0 &&
+                            !deployment.id.startsWith("agent-")
                           ) {
-                            e.preventDefault();
-                            void handleDeploy();
+                            void pollStatus(deployment.id, false);
                           }
                         }}
-                        placeholder="my-app"
-                        aria-label="Project name"
-                        className="min-w-0 flex-1 bg-transparent font-mono text-base text-foreground focus:outline-none sm:text-xs"
-                      />
-                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                        .vercel.app
-                      </span>
+                        className="flex h-10 w-full items-center justify-between gap-2 px-3.5 text-xs text-foreground transition-colors hover:bg-muted/40"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <Terminal
+                            className="size-3.5 text-muted-foreground"
+                            strokeWidth={1.6}
+                          />
+                          <span>Build logs</span>
+                        </span>
+                        {showLogs ? (
+                          <ChevronUp
+                            className="size-3.5 text-muted-foreground"
+                            strokeWidth={1.6}
+                          />
+                        ) : (
+                          <ChevronDown
+                            className="size-3.5 text-muted-foreground"
+                            strokeWidth={1.6}
+                          />
+                        )}
+                      </button>
+                      {showLogs ? (
+                        <div className="max-h-40 overflow-y-auto border-t border-border/60 bg-muted/20 px-3.5 py-2.5 font-mono text-[11px] leading-relaxed text-foreground/90">
+                          {logs.length > 0 ? (
+                            logs.map((line) => (
+                              <div
+                                key={line.id}
+                                className="whitespace-pre-wrap break-words"
+                              >
+                                {line.text}
+                              </div>
+                            ))
+                          ) : (
+                            <span className="font-sans text-xs text-muted-foreground">
+                              No build log lines available
+                            </span>
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {recentDeployments.length > 0 ? (
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => setShowHistory((v) => !v)}
+                        className="flex h-10 w-full items-center justify-between gap-2 px-3.5 text-xs text-foreground transition-colors hover:bg-muted/40"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <History
+                            className="size-3.5 text-muted-foreground"
+                            strokeWidth={1.6}
+                          />
+                          <span>Recent deployments</span>
+                          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                            {recentDeployments.length}
+                          </span>
+                        </span>
+                        {showHistory ? (
+                          <ChevronUp
+                            className="size-3.5 text-muted-foreground"
+                            strokeWidth={1.6}
+                          />
+                        ) : (
+                          <ChevronDown
+                            className="size-3.5 text-muted-foreground"
+                            strokeWidth={1.6}
+                          />
+                        )}
+                      </button>
+                      {showHistory ? (
+                        <div className="divide-y divide-border/50 border-t border-border/60">
+                          {recentDeployments.map((item) => {
+                            const selected = item.id === deployment?.id;
+                            const host =
+                              item.url?.replace(/^https?:\/\//, "") ??
+                              item.name;
+                            return (
+                              <div
+                                key={item.id}
+                                className={`flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs ${
+                                  selected ? "bg-muted/30" : ""
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDeployment(item);
+                                    setPreviewImage(null);
+                                    capturedForIdRef.current = null;
+                                  }}
+                                  className="min-w-0 flex-1 text-left"
+                                >
+                                  <p className="truncate font-mono text-[11px] text-foreground">
+                                    {host}
+                                  </p>
+                                  <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                                    <span
+                                      className={statusBadgeTone(
+                                        item.readyState,
+                                      )}
+                                    >
+                                      {statusLabel(item.readyState)}
+                                    </span>
+                                    <span aria-hidden="true">·</span>
+                                    <span>
+                                      {item.target === "production"
+                                        ? "Production"
+                                        : "Preview"}
+                                    </span>
+                                    <span aria-hidden="true">·</span>
+                                    <span className="tabular-nums">
+                                      {formatRelativeTime(
+                                        item.createdAt,
+                                        nowMs,
+                                      )}
+                                    </span>
+                                  </p>
+                                </button>
+                                {item.url ? (
+                                  <a
+                                    href={item.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    aria-label={`Open ${host}`}
+                                    className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                                  >
+                                    <ArrowUpRight
+                                      className="size-3.5"
+                                      strokeWidth={1.6}
+                                    />
+                                  </a>
+                                ) : null}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : null}
                     </div>
                   ) : null}
                 </div>
+              ) : null}
 
-                <div className="py-1">
+              {/* Action footer */}
+              <div className="flex flex-col-reverse gap-2 pt-1 sm:flex-row sm:items-center sm:justify-end">
+                {deployment?.readyState === "ERROR" && onAskAgentToFix ? (
                   <button
                     type="button"
-                    onClick={() =>
-                      setTarget((t) =>
-                        t === "production" ? "preview" : "production",
-                      )
-                    }
-                    className="flex h-9 w-full items-center justify-between gap-2 rounded-lg px-2 text-xs text-foreground transition-colors hover:bg-muted/60"
+                    onClick={handleAskAgentToFix}
+                    className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 text-xs font-medium text-destructive transition-colors hover:bg-destructive/15"
                   >
-                    <span className="inline-flex items-center gap-2.5">
-                      <Globe
-                        className="size-3.5 text-muted-foreground"
-                        strokeWidth={1.6}
-                      />
-                      <span>Environment</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1 text-muted-foreground">
-                      <span>
-                        {target === "production" ? "Production" : "Preview"}
-                      </span>
-                      <ChevronRight className="size-3.5" strokeWidth={1.6} />
-                    </span>
+                    <Wrench className="size-3.5" strokeWidth={1.6} />
+                    <span>Fix build with agent</span>
                   </button>
-                </div>
-
-                {deployment?.inspectorUrl ? (
-                  <div className="py-1">
-                    <a
-                      href={deployment.inspectorUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex h-9 w-full items-center justify-between gap-2 rounded-lg px-2 text-xs text-foreground transition-colors hover:bg-muted/60"
-                    >
-                      <span className="inline-flex items-center gap-2.5">
-                        <Scan
-                          className="size-3.5 text-muted-foreground"
-                          strokeWidth={1.6}
-                        />
-                        <span>Inspect on Vercel</span>
-                      </span>
-                      <ChevronRight
-                        className="size-3.5 text-muted-foreground"
-                        strokeWidth={1.6}
-                      />
-                    </a>
-                  </div>
-                ) : null}
-
-                {deployment ? (
-                  <div className="py-1">
-                    <button
-                      type="button"
-                      onClick={() => setShowLogs((v) => !v)}
-                      className="flex h-9 w-full items-center justify-between gap-2 rounded-lg px-2 text-xs text-foreground transition-colors hover:bg-muted/60"
-                    >
-                      <span className="inline-flex items-center gap-2.5">
-                        <Terminal
-                          className="size-3.5 text-muted-foreground"
-                          strokeWidth={1.6}
-                        />
-                        <span>Build Logs</span>
-                      </span>
-                      {showLogs ? (
-                        <ChevronUp
-                          className="size-3.5 text-muted-foreground"
-                          strokeWidth={1.6}
-                        />
-                      ) : (
-                        <ChevronDown
-                          className="size-3.5 text-muted-foreground"
-                          strokeWidth={1.6}
-                        />
-                      )}
-                    </button>
-                    {showLogs ? (
-                      <div className="mt-1.5 max-h-36 overflow-auto rounded-lg border border-border/70 bg-muted/25 p-2.5 font-mono text-[11px] leading-relaxed text-foreground/90">
-                        {logs.length > 0 ? (
-                          logs.map((line) => (
-                            <div
-                              key={line.id}
-                              className="whitespace-pre-wrap break-words"
-                            >
-                              {line.text}
-                            </div>
-                          ))
-                        ) : (
-                          <span className="font-sans text-xs text-muted-foreground">
-                            Waiting for build output…
-                          </span>
-                        )}
-                      </div>
-                    ) : null}
-                  </div>
-                ) : null}
-
-                {deployment?.readyState === "ERROR" && onAskAgentToFix ? (
-                  <div className="py-1">
-                    <button
-                      type="button"
-                      onClick={handleAskAgentToFix}
-                      className="flex h-9 w-full items-center justify-between gap-2 rounded-lg px-2 text-xs font-medium text-destructive transition-colors hover:bg-destructive/10"
-                    >
-                      <span className="inline-flex items-center gap-2.5">
-                        <Wrench className="size-3.5" strokeWidth={1.6} />
-                        <span>Ask agent to fix build</span>
-                      </span>
-                      <ChevronRight className="size-3.5" strokeWidth={1.6} />
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-
-              {/* Clean 2-button footer */}
-              <div className="grid grid-cols-2 gap-2 border-t border-border/60 pt-3">
-                {deployment?.url ? (
+                ) : deployment?.url ? (
                   <a
                     href={deployment.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                    className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
                   >
-                    <span>Visit Site</span>
+                    <span>Visit site</span>
                     <ArrowUpRight className="size-3.5" strokeWidth={1.6} />
                   </a>
-                ) : (
-                  <button
-                    type="button"
-                    disabled
-                    className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-border/70 bg-muted/30 px-3 text-xs font-medium text-muted-foreground/60"
-                  >
-                    <span>Visit Site</span>
-                    <ArrowUpRight className="size-3.5" strokeWidth={1.6} />
-                  </button>
-                )}
+                ) : null}
 
                 <button
                   type="button"
                   onClick={() => void handleDeploy()}
                   disabled={isPublishing || !hasSandbox}
-                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-foreground px-3 text-xs font-medium text-background transition-opacity duration-150 hover:opacity-90 disabled:opacity-50"
+                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-foreground px-4 text-xs font-medium text-background transition-opacity duration-150 hover:opacity-90 disabled:opacity-50"
                 >
                   {isPublishing ? (
                     <>
                       <Loader2 className="size-3.5 animate-spin" />
-                      <span>Publishing</span>
+                      <span>Deploying</span>
                     </>
                   ) : (
-                    <span>{deployment ? "Publish Changes" : "Publish"}</span>
+                    <span>
+                      {deployment?.readyState === "ERROR"
+                        ? "Retry deploy"
+                        : deployment
+                          ? "Redeploy"
+                          : "Deploy"}
+                    </span>
                   )}
                 </button>
               </div>
