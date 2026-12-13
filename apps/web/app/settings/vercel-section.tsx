@@ -90,19 +90,21 @@ export function VercelSection() {
   }
 
   async function disconnectVercel() {
-    if (!canDisconnect || !vercelAccount?.id) return;
+    if (!canDisconnect) return;
     setUnlinking(true);
     try {
-      const result = await authClient.unlinkAccount({
-        accountId: vercelAccount.id,
+      const res = await fetch("/api/auth/accounts?providerId=vercel", {
+        method: "DELETE",
       });
-      if (result?.error) {
-        toast.error(
-          result.error.message || "Failed to disconnect Vercel account",
-        );
+      const payload = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+      };
+      if (!res.ok || !payload.ok) {
+        toast.error(payload.error || "Failed to disconnect Vercel account");
         return;
       }
-      toast.success("Vercel account disconnected");
+      toast.success("Vercel account disconnected and revoked");
       await mutate();
     } catch (error) {
       toast.error(
