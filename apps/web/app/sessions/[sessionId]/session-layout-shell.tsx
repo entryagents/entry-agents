@@ -198,7 +198,7 @@ function SessionLayoutInner({
           gitPanelOpen && isWorkspaceExpanded
             ? "hidden"
             : gitPanelOpen
-              ? "flex-1 lg:w-[var(--chat-width)] lg:flex-none shrink-0 border-r border-border"
+              ? "flex-1 lg:w-[var(--chat-width)] lg:flex-none shrink-0"
               : "flex-1",
         )}
       >
@@ -248,7 +248,7 @@ function SessionLayoutInner({
         >
           <div
             className={cn(
-              "w-[1px] h-full bg-border transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:bg-foreground/25 group-focus-visible:bg-foreground/35",
+              "w-[1px] h-full bg-border/70 transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:bg-foreground/25 group-focus-visible:bg-foreground/35",
               isDragging && "bg-foreground/45",
             )}
           />
@@ -271,18 +271,18 @@ function SessionLayoutInner({
         />
       )}
 
-      {/* Portal target for the third-column workspace — slideover on mobile, dedicated workspace panel on desktop */}
+      {/* Portal target for the third-column workspace — slideover on mobile, flex-1 workspace panel on desktop */}
       <div
         ref={panelPortalRef}
         className={cn(
-          "absolute right-0 top-0 z-30 flex h-full min-w-0 flex-col overflow-hidden border-l border-border bg-background shadow-xl lg:relative lg:right-auto lg:top-auto lg:z-0 lg:shadow-none",
+          "absolute right-0 top-0 z-30 flex h-full min-w-0 flex-col overflow-hidden border-l border-border bg-background shadow-xl lg:relative lg:right-auto lg:top-auto lg:z-0 lg:border-l-0 lg:shadow-none",
           !suppressPanelTransition &&
             !isDragging &&
             "transition-[transform,width] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
           gitPanelOpen
             ? isWorkspaceExpanded
               ? "w-full translate-x-0 pb-[env(safe-area-inset-bottom)] lg:pb-0"
-              : "w-full sm:w-[540px] lg:w-[var(--workspace-width)] lg:flex-none lg:shrink-0 translate-x-0 pb-[env(safe-area-inset-bottom)] lg:pb-0"
+              : "w-full sm:w-[540px] lg:w-auto lg:flex-1 lg:min-w-0 translate-x-0 pb-[env(safe-area-inset-bottom)] lg:pb-0"
             : "w-0 translate-x-full lg:translate-x-0 border-l-0 overflow-hidden pointer-events-none",
         )}
       />

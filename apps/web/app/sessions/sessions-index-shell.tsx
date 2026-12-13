@@ -1,13 +1,12 @@
 "use client";
 
-import { Lock, Search } from "lucide-react";
+import { Lock } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useSWRConfig } from "swr";
 import { EntryLoadingScreen } from "@/components/entry-loading-screen";
 import { DEFAULT_SANDBOX_TYPE } from "@/components/sandbox-selector-compact";
-import { Button } from "@/components/ui/button";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import {
   Tooltip,
@@ -471,7 +470,7 @@ export function SessionsIndexShell() {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <header className="border-b border-border bg-background px-3 py-1.5 select-none">
+      <header className="bg-background px-3 py-2 select-none">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             <Tooltip>
@@ -480,31 +479,6 @@ export function SessionsIndexShell() {
               </TooltipTrigger>
               <TooltipContent side="bottom">
                 Toggle left sidebar · ⌘B
-              </TooltipContent>
-            </Tooltip>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    window.dispatchEvent(
-                      new CustomEvent("entry:open-command-palette"),
-                    );
-                  }}
-                  className="hidden h-7 items-center gap-1.5 rounded-md border border-border/60 bg-muted/20 px-2 text-xs text-muted-foreground hover:text-foreground sm:inline-flex cursor-pointer"
-                  aria-label="Open command palette"
-                >
-                  <Search className="h-3 w-3" />
-                  <kbd className="font-mono text-[10px] tracking-tight">⌘K</kbd>
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">
-                Command palette · ⌘K / Ctrl+K
               </TooltipContent>
             </Tooltip>
           </div>
