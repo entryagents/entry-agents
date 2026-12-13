@@ -405,8 +405,7 @@ function ConnectionStatusButton({
   }
 
   const isConnected = status === "connected";
-  const dotColor = isConnected ? "bg-green-500" : "bg-amber-500";
-  const label = isConnected ? "Connected" : "Reconnect";
+  const label = isConnected ? "Manage" : "Reconnect";
   const clientId =
     process.env.NEXT_PUBLIC_GITHUB_OAUTH_CLIENT_ID ||
     process.env.NEXT_PUBLIC_GITHUB_CLIENT_ID;
@@ -417,8 +416,14 @@ function ConnectionStatusButton({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="sm" className="h-8 gap-2 text-xs">
-          <span className={`size-2 rounded-full ${dotColor}`} />
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-8 gap-1.5 rounded-lg text-xs"
+        >
+          {!isConnected ? (
+            <span className="size-1.5 rounded-full bg-amber-500" />
+          ) : null}
           {label}
           <ChevronDown className="size-3 text-muted-foreground" />
         </Button>
