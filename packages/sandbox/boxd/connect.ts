@@ -320,8 +320,8 @@ async function bootstrapWorkspace(
     }
   } else {
     const result = await sandbox.exec(
-      `test -d ${shellEscape(`${BOXD_WORKING_DIRECTORY}/.git`)} || git init ${shellEscape(BOXD_WORKING_DIRECTORY)}`,
-      BOXD_WORKING_DIRECTORY,
+      `mkdir -p ${shellEscape(BOXD_WORKING_DIRECTORY)} && (test -d ${shellEscape(`${BOXD_WORKING_DIRECTORY}/.git`)} || git init ${shellEscape(BOXD_WORKING_DIRECTORY)})`,
+      "/tmp",
       30_000,
     );
     if (!result.success) {
@@ -425,12 +425,20 @@ export async function connectBoxd(
       }
       if (!machine) throw error;
     }
-  } else if (machine.status === "stopped") {
-    await client.machines.start(machine.id);
-  } else if (machine.status === "hibernated") {
-    await client.machines.wake(machine.id);
-  } else if (machine.status === "suspended") {
-    await client.machines.resume(machine.id);
+  } else {
+    const ignoreAlreadyRunning = (err: unknown) => {
+      const m = err instanceof Error ? err.message.toLowerCase() : "";
+      if (!m.includes("is running") && !m.includes("already running")) {
+        throw err;
+      }
+    };
+    if (machine.status === "stopped") {
+      await client.machines.start(machine.id).catch(ignoreAlreadyRunning);
+    } else if (machine.status === "hibernated") {
+      await client.machines.wake(machine.id).catch(ignoreAlreadyRunning);
+    } else if (machine.status === "suspended") {
+      await client.machines.resume(machine.id).catch(ignoreAlreadyRunning);
+    }
   }
 
   // Fast path for already-running VMs on lightweight UI routes (/files, /diff,

@@ -460,18 +460,30 @@ export class BoxdSandbox implements Sandbox {
         const machine = await this.client.machines
           .get(this.machineId)
           .catch(() => null);
+        const ignoreAlreadyRunning = (err: unknown) => {
+          const m = err instanceof Error ? err.message.toLowerCase() : "";
+          if (!m.includes("is running") && !m.includes("already running")) {
+            throw err;
+          }
+        };
         if (machine?.status === "suspended") {
-          await this.client.machines.resume(this.machineId);
+          await this.client.machines
+            .resume(this.machineId)
+            .catch(ignoreAlreadyRunning);
           await this.client.machines.waitUntilReady(this.machineId);
           return await runExecOnce();
         }
         if (machine?.status === "hibernated") {
-          await this.client.machines.wake(this.machineId);
+          await this.client.machines
+            .wake(this.machineId)
+            .catch(ignoreAlreadyRunning);
           await this.client.machines.waitUntilReady(this.machineId);
           return await runExecOnce();
         }
         if (machine?.status === "stopped") {
-          await this.client.machines.start(this.machineId);
+          await this.client.machines
+            .start(this.machineId)
+            .catch(ignoreAlreadyRunning);
           await this.client.machines.waitUntilReady(this.machineId);
           return await runExecOnce();
         }

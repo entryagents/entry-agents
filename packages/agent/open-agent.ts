@@ -214,6 +214,7 @@ const callOptionsSchema = z.object({
   subagentMessageHistory: z.record(z.string(), z.array(z.unknown())).optional(),
   promptCacheKey: z.string().optional(),
   lastKnownInputTokens: z.number().int().nonnegative().optional(),
+  skipCompaction: z.boolean().optional(),
 });
 
 export type OpenAgentCallOptions = z.infer<typeof callOptionsSchema>;
@@ -346,6 +347,7 @@ export const openAgent = new ToolLoopAgent({
       compactionThreshold?: number;
       systemAndToolsTokens?: number;
       lastKnownInputTokens?: number;
+      skipCompaction?: boolean;
       teamId?: string;
       pluginRunner?: PluginRunner;
       pluginCompactionHints?: string[];
@@ -406,14 +408,16 @@ export const openAgent = new ToolLoopAgent({
 
     return {
       messages: addCacheControl({
-        messages: maybeCompactMessages({
-          messages: stepMessages,
-          model,
-          contextWindowOverride: context.contextWindow,
-          compactionThresholdOverride: context.compactionThreshold,
-          systemAndToolsTokensOverride: context.systemAndToolsTokens,
-          lastKnownInputTokens: context.lastKnownInputTokens,
-        }),
+        messages: context.skipCompaction
+          ? stepMessages
+          : maybeCompactMessages({
+              messages: stepMessages,
+              model,
+              contextWindowOverride: context.contextWindow,
+              compactionThresholdOverride: context.compactionThreshold,
+              systemAndToolsTokensOverride: context.systemAndToolsTokens,
+              lastKnownInputTokens: context.lastKnownInputTokens,
+            }),
         model,
       }),
       experimental_context: {
@@ -638,6 +642,7 @@ export const openAgent = new ToolLoopAgent({
         ...(options.lastKnownInputTokens !== undefined
           ? { lastKnownInputTokens: options.lastKnownInputTokens }
           : {}),
+        ...(options.skipCompaction ? { skipCompaction: true } : {}),
         permissionMode: options.permissionMode ?? "ask",
         planMode: Boolean(options.planMode),
         github: options.github,
