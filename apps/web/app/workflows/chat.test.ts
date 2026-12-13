@@ -138,6 +138,9 @@ const spies = {
     }
   }),
   recordWorkflowUsage: mock(() => Promise.resolve()),
+  backupSessionWorkspaceStep: mock(
+    (_sessionId?: unknown, _sandboxState?: unknown) => Promise.resolve(true),
+  ),
   refreshDiffCache: mock((_sessionId?: unknown, _sandboxState?: unknown) =>
     Promise.resolve(),
   ),

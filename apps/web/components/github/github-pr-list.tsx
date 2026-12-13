@@ -36,7 +36,7 @@ function PrStateIcon({ state }: { state: GitHubPrState }) {
     case "open":
       return (
         <GitPullRequest
-          className="mt-0.5 size-4 shrink-0 text-foreground"
+          className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400"
           strokeWidth={1.6}
           aria-label="Open pull request"
         />
@@ -52,7 +52,7 @@ function PrStateIcon({ state }: { state: GitHubPrState }) {
     case "merged":
       return (
         <GitMerge
-          className="mt-0.5 size-4 shrink-0 text-foreground/80"
+          className="mt-0.5 size-4 shrink-0 text-purple-600 dark:text-purple-400"
           strokeWidth={1.6}
           aria-label="Merged pull request"
         />
@@ -60,7 +60,7 @@ function PrStateIcon({ state }: { state: GitHubPrState }) {
     case "closed":
       return (
         <GitPullRequestClosed
-          className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+          className="mt-0.5 size-4 shrink-0 text-red-600 dark:text-red-400"
           strokeWidth={1.6}
           aria-label="Closed pull request"
         />
@@ -72,7 +72,7 @@ function PrStateBadge({ state }: { state: GitHubPrState }) {
   switch (state) {
     case "open":
       return (
-        <span className="inline-flex items-center rounded-md border border-border/80 bg-foreground/5 px-1.5 py-0.5 text-[11px] font-medium text-foreground">
+        <span className="inline-flex items-center rounded-md border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
           Open
         </span>
       );
@@ -84,13 +84,13 @@ function PrStateBadge({ state }: { state: GitHubPrState }) {
       );
     case "merged":
       return (
-        <span className="inline-flex items-center rounded-md border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[11px] font-medium text-foreground/85">
+        <span className="inline-flex items-center rounded-md border border-purple-500/25 bg-purple-500/10 px-1.5 py-0.5 text-[11px] font-medium text-purple-700 dark:text-purple-300">
           Merged
         </span>
       );
     case "closed":
       return (
-        <span className="inline-flex items-center rounded-md border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+        <span className="inline-flex items-center rounded-md border border-red-500/25 bg-red-500/10 px-1.5 py-0.5 text-[11px] font-medium text-red-700 dark:text-red-300">
           Closed
         </span>
       );
@@ -104,10 +104,10 @@ function CheckStatusBadge({ state }: { state: GitHubCheckRollup | null }) {
   if (state === "success") {
     return (
       <span
-        className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground"
+        className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400"
         title="All checks passed"
       >
-        <Check className="size-3.5 text-foreground" strokeWidth={1.8} />
+        <Check className="size-3.5" strokeWidth={1.8} />
         <span className="hidden sm:inline">Checks passing</span>
       </span>
     );

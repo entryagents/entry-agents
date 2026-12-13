@@ -527,11 +527,11 @@ export function buildWorkspaceTarCommand(
   // Find oversized files (> maxSingleFileMb) dynamically so accidental multi-GB
   // dumps are skipped without losing source files, videos, PDFs, or SQLite DBs.
   return [
+    `mkdir -p ${shellQuote(workDir)}`,
     `cd ${shellQuote(workDir)}`,
     `EXFILE="$(mktemp /tmp/.r2_exclude_XXXXXX)"`,
-    `trap 'rm -f "$EXFILE"' EXIT`,
     `find . -type f -size +${maxSingleFileMb}M -print | sed 's|^\\./||' > "$EXFILE" 2>/dev/null || true`,
-    `tar -czf ${shellQuote(outTarGzPath)} ${excludeFlags} --exclude-from="$EXFILE" .`,
+    `(tar -czf ${shellQuote(outTarGzPath)} ${excludeFlags} --exclude-from="$EXFILE" .; rc=$?; rm -f "$EXFILE"; exit $rc)`,
   ].join(" && ");
 }
 

@@ -836,7 +836,7 @@ export async function captureDeploymentPreviewImage(
   const jpg = "/tmp/entry-deploy-preview.jpg";
   const png = "/tmp/entry-deploy-preview.png";
   const sessionFlag = "--session deploy-preview";
-  const ab = `AGENT_BROWSER_ARGS='--no-sandbox,--disable-dev-shm-usage' agent-browser ${sessionFlag}`;
+  const ab = `AGENT_BROWSER_ARGS='--no-sandbox,--disable-dev-shm-usage,--hide-scrollbars' agent-browser ${sessionFlag}`;
 
   const cmd = [
     `${ab} set viewport 1280 720 >/dev/null 2>&1 || true`,
