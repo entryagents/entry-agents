@@ -40,6 +40,7 @@
     "@radix-ui/react-switch": "^1.2.6",
     "@radix-ui/react-tabs": "^1.1.13",
     "@radix-ui/react-tooltip": "^1.2.8",
+    "@react-symbols/icons": "^1.4.1",
     "@vercel/analytics": "^1.4.1",
     "@vercel/oidc": "^2.0.0",
     "@workflow/ai": "5.0.5",

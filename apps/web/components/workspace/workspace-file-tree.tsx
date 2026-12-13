@@ -7,7 +7,6 @@ import {
   Folder,
   FolderOpen,
   Loader2,
-  RefreshCw,
   Search,
   X,
 } from "lucide-react";
@@ -228,7 +227,7 @@ export function WorkspaceFileTree({
   activeFilePath,
   onOpenFile,
   onPrefetchFile,
-  onRefresh,
+  onRefresh: _onRefresh,
   onMentionInChat,
   className,
 }: {
@@ -485,30 +484,23 @@ export function WorkspaceFileTree({
           ) : null}
         </label>
 
-        <span className="rail-bar-actions">
-          <button
-            type="button"
-            className="rail-btn"
-            disabled={expandedPaths.size === 0}
-            onClick={() => setExpandedPaths(new Set())}
-            aria-label="Collapse folders"
-            title="Collapse folders"
-          >
-            <ChevronsDownUp size={13.5} strokeWidth={1.6} aria-hidden="true" />
-          </button>
-          {onRefresh && (
+        {expandedPaths.size > 0 ? (
+          <span className="rail-bar-actions">
             <button
               type="button"
               className="rail-btn"
-              onClick={onRefresh}
-              disabled={filesLoading}
-              aria-label="Refresh"
-              title="Refresh"
+              onClick={() => setExpandedPaths(new Set())}
+              aria-label="Collapse folders"
+              title="Collapse folders"
             >
-              <RefreshCw size={13.5} strokeWidth={1.6} aria-hidden="true" />
+              <ChevronsDownUp
+                size={13.5}
+                strokeWidth={1.6}
+                aria-hidden="true"
+              />
             </button>
-          )}
-        </span>
+          </span>
+        ) : null}
       </div>
 
       {/* Tree rows */}

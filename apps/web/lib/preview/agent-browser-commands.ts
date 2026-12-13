@@ -94,7 +94,7 @@ export function buildAgentBrowserCommand(op: AgentBrowserOp): string | null {
     case "open": {
       const url = normalizeAgentBrowserUrl(op.url);
       if (!url) return null;
-      return `agent-browser open ${shellQuote(url)} >/dev/null && ${CAPTURE_FRAME_CMD}`;
+      return `agent-browser open ${shellQuote(url)} >/dev/null && (timeout 6 agent-browser wait --load networkidle >/dev/null 2>&1 || sleep 0.8) && ${CAPTURE_FRAME_CMD}`;
     }
     case "click": {
       const x = Math.round(op.x);
@@ -113,7 +113,9 @@ export function buildAgentBrowserCommand(op: AgentBrowserOp): string | null {
     case "press":
       return `agent-browser press ${shellQuote(op.key)} && ${CAPTURE_FRAME_CMD}`;
     case "nav":
-      return `agent-browser ${op.dir} >/dev/null && ${CAPTURE_FRAME_CMD}`;
+      return op.dir === "reload"
+        ? `agent-browser reload >/dev/null && (timeout 6 agent-browser wait --load networkidle >/dev/null 2>&1 || sleep 0.8) && ${CAPTURE_FRAME_CMD}`
+        : `agent-browser ${op.dir} >/dev/null && ${CAPTURE_FRAME_CMD}`;
     case "set_device": {
       const [w, h] = DEVICE_VIEWPORTS[op.preset];
       return `agent-browser set viewport ${w} ${h} >/dev/null && ${CAPTURE_FRAME_CMD}`;

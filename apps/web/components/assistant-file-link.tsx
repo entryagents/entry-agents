@@ -2,15 +2,12 @@
 
 import {
   CircleDot,
-  FileCode2,
-  FileJson,
-  FileText,
   GitCommitHorizontal,
   GitMerge,
   GitPullRequest,
-  Terminal,
 } from "lucide-react";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
+import { FileTypeIcon } from "@/components/file-type-icons";
 import { parseWorkspaceFileHref } from "@/lib/assistant-file-links";
 import { cn } from "@/lib/utils";
 
@@ -25,60 +22,8 @@ export type AssistantFileLinkProps = StreamdownAnchorProps & {
 const githubInlineLinkClassName =
   "inline-flex max-w-full items-center gap-1 rounded-md px-1 py-0.5 font-medium text-foreground no-underline transition-colors hover:bg-muted/80 hover:underline";
 
-const FILE_EXT_BADGES: Record<string, { label: string; colorClass: string }> = {
-  ts: { label: "TS", colorClass: "text-blue-600 dark:text-blue-400" },
-  tsx: { label: "TSX", colorClass: "text-blue-600 dark:text-blue-400" },
-  mts: { label: "TS", colorClass: "text-blue-600 dark:text-blue-400" },
-  js: { label: "JS", colorClass: "text-amber-600 dark:text-amber-400" },
-  jsx: { label: "JSX", colorClass: "text-amber-600 dark:text-amber-400" },
-  mjs: { label: "JS", colorClass: "text-amber-600 dark:text-amber-400" },
-  py: { label: "PY", colorClass: "text-sky-600 dark:text-sky-400" },
-  go: { label: "GO", colorClass: "text-cyan-600 dark:text-cyan-400" },
-  rs: { label: "RS", colorClass: "text-orange-600 dark:text-orange-400" },
-  sql: { label: "SQL", colorClass: "text-violet-600 dark:text-violet-400" },
-  css: { label: "CSS", colorClass: "text-indigo-600 dark:text-indigo-400" },
-  html: { label: "HTML", colorClass: "text-orange-600 dark:text-orange-400" },
-  yml: { label: "YML", colorClass: "text-emerald-600 dark:text-emerald-400" },
-  yaml: { label: "YML", colorClass: "text-emerald-600 dark:text-emerald-400" },
-  toml: { label: "TOML", colorClass: "text-muted-foreground" },
-  env: { label: "ENV", colorClass: "text-amber-600 dark:text-amber-400" },
-};
-
 function renderFileTypeIcon(filePath: string) {
-  const cleanPath = filePath.split(/[?#]/)[0] ?? filePath;
-  const baseName = cleanPath.split("/").pop()?.toLowerCase() ?? "";
-  const ext = baseName.includes(".") ? (baseName.split(".").pop() ?? "") : "";
-
-  if (ext === "json" || ext === "jsonc") {
-    return (
-      <FileJson className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
-    );
-  }
-  if (ext === "sh" || ext === "bash" || ext === "zsh") {
-    return (
-      <Terminal className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-    );
-  }
-  if (ext === "md" || ext === "mdx" || ext === "txt") {
-    return <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
-  }
-
-  const badge = FILE_EXT_BADGES[ext];
-  if (badge) {
-    return (
-      <span
-        aria-hidden="true"
-        className={cn(
-          "shrink-0 font-sans text-[10px] font-semibold leading-none tracking-tight",
-          badge.colorClass,
-        )}
-      >
-        {badge.label}
-      </span>
-    );
-  }
-
-  return <FileCode2 className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />;
+  return <FileTypeIcon path={filePath} className="h-3.5 w-3.5 shrink-0" />;
 }
 
 function extractText(node: ReactNode): string {
