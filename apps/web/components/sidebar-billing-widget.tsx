@@ -416,7 +416,7 @@ export function DesktopCodexBillingStatus() {
 
       {data.expiresAt && new Date(data.expiresAt).getTime() > Date.now() ? (
         <div className="mt-2 flex items-center justify-between border-t border-border/50 pt-1.5 text-[11px] text-muted-foreground">
-          <span>Renews</span>
+          <span>Pass ends</span>
           <span className="font-mono tabular-nums text-foreground/80">
             {formatExpirationDate(data.expiresAt)}
           </span>

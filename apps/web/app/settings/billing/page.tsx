@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { useSession } from "@/hooks/use-session";
 import { formatUsdCents } from "@/lib/format-usd";
 
-const PLAN_MONTHLY_PRICE_CENTS: Record<string, number> = {
+const PLAN_PRICE_CENTS: Record<string, number> = {
   free: 0,
   sprint_weekly: 150,
   sprint_monthly: 400,
@@ -41,31 +41,7 @@ export default function SettingsBillingPage() {
   const { data: billing, isLoading: isBillingLoading } = useBillingMe();
   const { session } = useSession();
   const [isCheckingOut, setIsCheckingOut] = useState<number | null>(null);
-  const [isOpeningPortal, setIsOpeningPortal] = useState(false);
   const [showTopupPicker, setShowTopupPicker] = useState(false);
-
-  const handleOpenPortal = async () => {
-    setIsOpeningPortal(true);
-    try {
-      const res = await fetch("/api/billing/portal", { method: "POST" });
-      const data = (await res.json().catch(() => null)) as {
-        url?: string;
-        error?: string;
-      } | null;
-      if (res.ok && data?.url) {
-        window.location.href = data.url;
-        return;
-      }
-      toast.error(
-        data?.error ??
-          "Could not open billing portal right now. Please try again.",
-      );
-    } catch {
-      toast.error("Failed to connect to billing portal");
-    } finally {
-      setIsOpeningPortal(false);
-    }
-  };
 
   const isNgn = billing?.detectedCurrency === "NGN";
 
@@ -104,7 +80,8 @@ export default function SettingsBillingPage() {
 
   const isPaidPlan = billing.plan !== "free";
   const isWeeklyPass = billing.plan.endsWith("_weekly");
-  const priceCents = PLAN_MONTHLY_PRICE_CENTS[billing.plan] ?? 0;
+  const passCycleLabel = isWeeklyPass ? "7-day pass" : "30-day pass";
+  const priceCents = PLAN_PRICE_CENTS[billing.plan] ?? 0;
   const planNairaPrices: Record<string, number> = {
     free: 0,
     sprint_weekly: 2000,
@@ -121,11 +98,7 @@ export default function SettingsBillingPage() {
   const planPriceLabel = isNgn
     ? `₦${(planNairaPrices[billing.plan] ?? 0).toLocaleString("en-NG")}`
     : formatUsdCents(priceCents);
-  const passCycleSuffix = !isPaidPlan
-    ? "/ forever"
-    : isWeeklyPass
-      ? "/ 7-day pass"
-      : "/ 30-day pass";
+  const passCycleSuffix = !isPaidPlan ? "/ forever" : `/ ${passCycleLabel}`;
   const grantCents = billing.creditGrantCents ?? 0;
   const topUpBalanceCents = billing.topUpBalanceCents ?? 0;
   const giftedCreditCents = billing.giftedCreditCents ?? 0;
@@ -178,7 +151,7 @@ export default function SettingsBillingPage() {
 
             <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-muted-foreground">
               {isPaidPlan
-                ? `Includes ${formatUsdCents(grantCents)} in model credit for this pass. One-time payment — renew anytime.`
+                ? `Includes ${formatUsdCents(grantCents)} in model credit for this ${passCycleLabel}. One-time payment — renew anytime.`
                 : `Includes ${formatUsdCents(grantCents || 50)} in starter credit. Upgrade for full model access and cloud VM hours.`}
             </p>
           </div>
@@ -191,24 +164,11 @@ export default function SettingsBillingPage() {
               </Link>
             </Button>
 
-            {isPaidPlan ? (
-              <Button
-                type="button"
-                size="sm"
-                disabled={isOpeningPortal}
-                onClick={() => void handleOpenPortal()}
-                className="cursor-pointer rounded-lg"
-              >
-                {isOpeningPortal ? (
-                  <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-                ) : null}
-                {isOpeningPortal ? "Opening portal..." : "Manage subscription"}
-              </Button>
-            ) : (
-              <Button asChild size="sm" className="rounded-lg">
-                <Link href="/pricing">Upgrade</Link>
-              </Button>
-            )}
+            <Button asChild size="sm" className="rounded-lg">
+              <Link href="/pricing">
+                {isPaidPlan ? "Renew pass" : "Upgrade"}
+              </Link>
+            </Button>
           </div>
         </div>
       </section>
@@ -238,8 +198,8 @@ export default function SettingsBillingPage() {
               </div>
               <p className="max-w-xl text-sm leading-relaxed text-muted-foreground">
                 {isPaidPlan
-                  ? `Includes ${billing.sandboxUsage.includedHours} vCPU-hrs per cycle. Additional VM hours draw from your credit balance (${formatUsdCents(billing.sandboxUsage.standardOverflowCentsPerHour)}/hr${billing.heavyVmAllowed ? ` · ${formatUsdCents(billing.sandboxUsage.heavyOverflowCentsPerHour)}/hr on 2x8 · ${formatUsdCents(billing.sandboxUsage.ultraOverflowCentsPerHour ?? 48)}/hr on 4x16` : ""}).`
-                  : `Includes ${billing.sandboxUsage.includedHours} vCPU-hrs (1 vCPU · 4 GB · 100 GB). Upgrade to Sprint ($1.50/wk) for 6 vCPU-hrs included and balance-backed extra hours.`}
+                  ? `Includes ${billing.sandboxUsage.includedHours} vCPU-hrs per ${passCycleLabel}. Additional VM hours draw from your credit balance (${formatUsdCents(billing.sandboxUsage.standardOverflowCentsPerHour)}/hr${billing.heavyVmAllowed ? ` · ${formatUsdCents(billing.sandboxUsage.heavyOverflowCentsPerHour)}/hr on 2x8 · ${formatUsdCents(billing.sandboxUsage.ultraOverflowCentsPerHour ?? 48)}/hr on 4x16` : ""}).`
+                  : `Includes ${billing.sandboxUsage.includedHours} vCPU-hrs (1 vCPU · 4 GB · 100 GB). Upgrade to Sprint (${isNgn ? "₦2,000/wk" : "$1.50/wk"}) for 6 vCPU-hrs included and balance-backed extra hours.`}
               </p>
             </div>
             <div className="shrink-0 text-left sm:text-right tabular-nums">
@@ -541,7 +501,7 @@ export default function SettingsBillingPage() {
             {isPaidPlan ? (
               <div className="flex items-center justify-between rounded-lg px-3 py-2">
                 <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                  Monthly plan credit
+                  {isWeeklyPass ? "7-day pass credit" : "30-day pass credit"}
                   <Info
                     className="size-3.5 text-muted-foreground/70"
                     strokeWidth={1.5}
@@ -625,7 +585,7 @@ export default function SettingsBillingPage() {
               {isPaidPlan ? (
                 <tr>
                   <td className="py-3 md:py-2 font-medium text-foreground">
-                    Monthly plan
+                    {isWeeklyPass ? "7-day pass" : "30-day pass"}
                   </td>
                   <td className="py-3 md:py-2 font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
                     {planCreditCents > grantCents
