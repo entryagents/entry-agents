@@ -8,7 +8,10 @@ import {
   Globe,
   Loader2,
   Lock,
+  Monitor,
   RotateCw,
+  Smartphone,
+  Tablet,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -22,6 +25,18 @@ import {
   resolveBrowserUrlForPreview,
 } from "./browser-tabs-sync";
 import { normalizeBrowserAddress } from "./sable-rail-helpers";
+
+type DevicePreset = "desktop" | "tablet" | "mobile";
+
+const DEVICE_OPTIONS: {
+  id: DevicePreset;
+  label: string;
+  icon: typeof Monitor;
+}[] = [
+  { id: "desktop", label: "Desktop (1280×800)", icon: Monitor },
+  { id: "tablet", label: "Tablet (768×1024)", icon: Tablet },
+  { id: "mobile", label: "Mobile (390×844)", icon: Smartphone },
+];
 
 type WorkspacePreviewTabProps = {
   devServer: DevServerControls;
@@ -49,6 +64,7 @@ export function WorkspacePreviewTab({
   const [busy, setBusy] = useState(false);
   const [draftUrl, setDraftUrl] = useState("");
   const [editingAddress, setEditingAddress] = useState(false);
+  const [device, setDevice] = useState<DevicePreset>("desktop");
 
   const browserRef = useRef<AgentBrowserHandle | null>(null);
   const autoStartedRef = useRef(false);
@@ -98,9 +114,14 @@ export function WorkspacePreviewTab({
     browserRef.current?.openUrl(normalized);
   };
 
+  const handleSelectDevice = (preset: DevicePreset) => {
+    setDevice(preset);
+    browserRef.current?.setDevice(preset);
+  };
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      {/* Minimal browser bar: nav + address + external link */}
+      {/* Minimal browser bar: nav + address + device resolution + external link */}
       <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-background px-2">
         <div className="flex shrink-0 items-center gap-0.5">
           <button
@@ -151,7 +172,7 @@ export function WorkspacePreviewTab({
           <input
             type="text"
             value={editingAddress ? draftUrl : (activeUrl ?? "")}
-            placeholder="Enter URL (e.g. entry-agents.dev)"
+            placeholder="Enter URL"
             aria-label="Browser address"
             onFocus={() => {
               setDraftUrl(activeUrl ?? "");
@@ -162,6 +183,33 @@ export function WorkspacePreviewTab({
             className="min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
           />
         </form>
+
+        <div
+          className="flex shrink-0 items-center rounded-md border border-border bg-muted/25 p-0.5"
+          role="group"
+          aria-label="Device resolution"
+        >
+          {DEVICE_OPTIONS.map(({ id, label, icon: Icon }) => {
+            const active = device === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => handleSelectDevice(id)}
+                aria-label={label}
+                aria-pressed={active}
+                title={label}
+                className={`inline-flex size-6 items-center justify-center rounded-sm transition-colors duration-150 ${
+                  active
+                    ? "bg-background text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Icon className="size-3.5" strokeWidth={1.6} />
+              </button>
+            );
+          })}
+        </div>
 
         {activeUrl ? (
           <button
