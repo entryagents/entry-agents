@@ -293,6 +293,51 @@ export async function getVercelDeploymentStatus(params: {
 }
 
 /**
+ * Lists recent deployments for a Vercel project so the workspace deploy panel
+ * immediately hydrates live status and history across reloads.
+ */
+export async function listRecentVercelDeployments(params: {
+  userId: string;
+  projectName: string;
+  teamId?: string | null;
+  limit?: number;
+}): Promise<VercelDeploymentSummary[]> {
+  const qs = new URLSearchParams({
+    app: sanitizeVercelProjectName(params.projectName),
+    limit: String(Math.min(10, Math.max(1, params.limit ?? 4))),
+  });
+  if (params.teamId) {
+    qs.set("teamId", params.teamId);
+  }
+
+  const authFetch = await fetchWithVercelAuth({
+    userId: params.userId,
+    url: `${VERCEL_API_BASE}/v6/deployments?${qs.toString()}`,
+  });
+  if ("error" in authFetch || !authFetch.response.ok) {
+    return [];
+  }
+
+  const data = (await authFetch.response.json().catch(() => null)) as {
+    deployments?: Record<string, unknown>[];
+  } | null;
+  if (!Array.isArray(data?.deployments)) {
+    return [];
+  }
+
+  return data.deployments.map((item) => {
+    const normalized: Record<string, unknown> = {
+      ...item,
+      id: item.uid ?? item.id,
+      readyState: item.readyState ?? item.state,
+      createdAt: item.created ?? item.createdAt,
+    };
+    const target = item.target === "production" ? "production" : "preview";
+    return parseDeploymentSummary(normalized, params.projectName, target);
+  });
+}
+
+/**
  * Captures a crisp 16:9 JPEG thumbnail of a live Vercel deployment URL using
  * `agent-browser` inside the session sandbox. Returns null on best-effort failure.
  */
