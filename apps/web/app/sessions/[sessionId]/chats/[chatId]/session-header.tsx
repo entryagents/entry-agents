@@ -1,10 +1,23 @@
 "use client";
 
 import "./session-header.css";
-import { Folder, GitBranch, PanelLeft, PanelRight, Share2 } from "lucide-react";
+import {
+  Folder,
+  GitBranch,
+  MoreHorizontal,
+  PanelLeft,
+  PanelRight,
+  Share2,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useSessionLayout } from "@/app/sessions/[sessionId]/session-layout-context";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useSidebar } from "@/components/ui/sidebar";
 import {
   Tooltip,
@@ -221,19 +234,23 @@ export function SessionHeader() {
           className="topbar-actions-slot hidden md:inline-flex"
         />
 
-        <Tooltip>
-          <TooltipTrigger asChild>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
             <button
               type="button"
-              className="topbar-icon-btn"
-              onClick={() => setShareRequested(true)}
-              aria-label="Share chat"
+              className="topbar-icon-btn opacity-70 hover:opacity-100"
+              aria-label="More chat options"
             >
-              <Share2 size={15} strokeWidth={1.6} aria-hidden="true" />
+              <MoreHorizontal size={15} strokeWidth={1.6} aria-hidden="true" />
             </button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">Share chat</TooltipContent>
-        </Tooltip>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-44">
+            <DropdownMenuItem onClick={() => setShareRequested(true)}>
+              <Share2 className="mr-2 size-3.5" strokeWidth={1.5} />
+              Share chat
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
 
         <span
           className="topbar-panel"
@@ -244,16 +261,16 @@ export function SessionHeader() {
             <TooltipTrigger asChild>
               <button
                 type="button"
-                className="topbar-icon-btn"
+                className="topbar-icon-btn opacity-70 hover:opacity-100"
                 data-active={gitPanelOpen ? "true" : undefined}
                 onClick={handleGitPanelToggle}
-                aria-label={gitPanelOpen ? "Hide panel" : "Show panel"}
+                aria-label={gitPanelOpen ? "Hide workspace" : "Show workspace"}
               >
-                <PanelRight size={16} strokeWidth={1.6} aria-hidden="true" />
+                <PanelRight size={15} strokeWidth={1.6} aria-hidden="true" />
               </button>
             </TooltipTrigger>
             <TooltipContent side="bottom">
-              {gitPanelOpen ? "Hide panel" : "Show panel"}
+              {gitPanelOpen ? "Hide workspace" : "Show workspace"}
             </TooltipContent>
           </Tooltip>
         </span>

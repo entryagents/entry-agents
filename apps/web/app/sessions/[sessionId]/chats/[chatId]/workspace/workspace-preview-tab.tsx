@@ -8,10 +8,7 @@ import {
   Globe,
   Loader2,
   Lock,
-  Monitor,
   RotateCw,
-  Smartphone,
-  Terminal,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -38,9 +35,8 @@ type WorkspacePreviewTabProps = {
 };
 
 /**
- * Clean workspace browser powered purely by `agent-browser`.
- * Single-row toolbar with navigation, address bar, desktop/mobile viewport
- * toggle, console toggle, and open-external link.
+ * Calm, minimal workspace browser powered purely by `agent-browser` for
+ * previewing sites and watching the agent browse.
  */
 export function WorkspacePreviewTab({
   devServer,
@@ -49,8 +45,6 @@ export function WorkspacePreviewTab({
   previewDeploymentTargetUrl,
   canRun = true,
 }: WorkspacePreviewTabProps) {
-  const [device, setDevice] = useState<"desktop" | "mobile">("desktop");
-  const [showConsole, setShowConsole] = useState(false);
   const [currentUrl, setCurrentUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [draftUrl, setDraftUrl] = useState("");
@@ -104,15 +98,9 @@ export function WorkspacePreviewTab({
     browserRef.current?.openUrl(normalized);
   };
 
-  const handleToggleDevice = () => {
-    const next = device === "desktop" ? "mobile" : "desktop";
-    setDevice(next);
-    browserRef.current?.setDevice(next);
-  };
-
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      {/* Single clean browser bar (4px grid, zero clutter) */}
+      {/* Minimal browser bar: nav + address + external link */}
       <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-background px-2">
         <div className="flex shrink-0 items-center gap-0.5">
           <button
@@ -175,53 +163,19 @@ export function WorkspacePreviewTab({
           />
         </form>
 
-        <div className="flex shrink-0 items-center gap-0.5">
+        {activeUrl ? (
           <button
             type="button"
-            onClick={handleToggleDevice}
-            aria-label={
-              device === "desktop"
-                ? "Switch to mobile viewport"
-                : "Switch to desktop viewport"
+            onClick={() =>
+              window.open(activeUrl, "_blank", "noopener,noreferrer")
             }
-            title={device === "desktop" ? "Mobile view" : "Desktop view"}
-            className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-muted/60 hover:text-foreground"
+            aria-label="Open in new tab"
+            title="Open in new tab"
+            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-muted/60 hover:text-foreground"
           >
-            {device === "desktop" ? (
-              <Smartphone className="size-3.5" strokeWidth={1.6} />
-            ) : (
-              <Monitor className="size-3.5" strokeWidth={1.6} />
-            )}
+            <ExternalLink className="size-3.5" strokeWidth={1.6} />
           </button>
-
-          <button
-            type="button"
-            onClick={() => setShowConsole((v) => !v)}
-            aria-label="Toggle console"
-            title="Console"
-            className={`inline-flex size-7 items-center justify-center rounded-md transition-colors duration-150 ${
-              showConsole
-                ? "bg-muted text-foreground"
-                : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-            }`}
-          >
-            <Terminal className="size-3.5" strokeWidth={1.6} />
-          </button>
-
-          {activeUrl ? (
-            <button
-              type="button"
-              onClick={() =>
-                window.open(activeUrl, "_blank", "noopener,noreferrer")
-              }
-              aria-label="Open in new tab"
-              title="Open in new tab"
-              className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-muted/60 hover:text-foreground"
-            >
-              <ExternalLink className="size-3.5" strokeWidth={1.6} />
-            </button>
-          ) : null}
-        </div>
+        ) : null}
       </div>
 
       <AgentBrowserView
@@ -229,7 +183,7 @@ export function WorkspacePreviewTab({
         sessionId={sessionId}
         initialUrl={initialUrl}
         devServerUrl={devServerUrl}
-        showConsole={showConsole}
+        showConsole={false}
         onUrlChange={(nextUrl) => {
           if (nextUrl) setCurrentUrl(nextUrl);
         }}

@@ -11,6 +11,10 @@ import {
 } from "@/components/sidebar-billing-widget";
 import { Button } from "@/components/ui/button";
 import { useSession } from "@/hooks/use-session";
+import {
+  resolvePlanNairaPrice,
+  resolveTopupNairaPrice,
+} from "@/lib/billing/plans";
 import { formatUsdCents } from "@/lib/format-usd";
 
 const PLAN_PRICE_CENTS: Record<string, number> = {
@@ -82,21 +86,8 @@ export default function SettingsBillingPage() {
   const isWeeklyPass = billing.plan.endsWith("_weekly");
   const passCycleLabel = isWeeklyPass ? "7-day pass" : "30-day pass";
   const priceCents = PLAN_PRICE_CENTS[billing.plan] ?? 0;
-  const planNairaPrices: Record<string, number> = {
-    free: 0,
-    sprint_weekly: 2000,
-    sprint_monthly: 5500,
-    builder_weekly: 4800,
-    builder_monthly: 13500,
-    scale_weekly: 11000,
-    scale_monthly: 34000,
-    plus: 5500,
-    entry: 13500,
-    pro: 27000,
-    max: 34000,
-  };
   const planPriceLabel = isNgn
-    ? `₦${(planNairaPrices[billing.plan] ?? 0).toLocaleString("en-NG")}`
+    ? `₦${resolvePlanNairaPrice(billing.plan, priceCents).toLocaleString("en-NG")}`
     : formatUsdCents(priceCents);
   const passCycleSuffix = !isPaidPlan ? "/ forever" : `/ ${passCycleLabel}`;
   const grantCents = billing.creditGrantCents ?? 0;
@@ -419,8 +410,7 @@ export default function SettingsBillingPage() {
               Select top-up amount
             </span>
             {[500, 1000, 2500, 5000].map((amount) => {
-              const ngnApprox =
-                Math.round(((amount / 100) * 1328.78) / 100) * 100;
+              const ngnApprox = resolveTopupNairaPrice(amount);
               return (
                 <Button
                   key={amount}

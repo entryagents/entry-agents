@@ -1,7 +1,7 @@
 "use client";
 
 import { useParams, useRouter } from "next/navigation";
-import { useSWRConfig } from "swr";
+import useSWR, { useSWRConfig } from "swr";
 import type { ReactNode } from "react";
 import {
   useCallback,
@@ -16,6 +16,7 @@ import {
   useSessionChats,
 } from "@/hooks/use-session-chats";
 import type { Session } from "@/lib/db/schema";
+import { fetcher } from "@/lib/swr";
 import { cn } from "@/lib/utils";
 import {
   GitPanelProvider,
@@ -306,10 +307,27 @@ export function SessionLayoutShell({
 
   const sessionId = initialSession.id;
   const [liveTitle, setLiveTitle] = useState(initialSession.title);
+  const { data: sessionsCache } = useSWR<{ sessions?: Session[] }>(
+    "/api/sessions",
+    fetcher,
+  );
+  const cachedSessionTitle = sessionsCache?.sessions?.find(
+    (s) => s.id === sessionId,
+  )?.title;
 
   useEffect(() => {
     setLiveTitle(initialSession.title);
   }, [initialSession.id, initialSession.title]);
+
+  useEffect(() => {
+    if (
+      typeof cachedSessionTitle === "string" &&
+      cachedSessionTitle.trim().length > 0 &&
+      cachedSessionTitle !== liveTitle
+    ) {
+      setLiveTitle(cachedSessionTitle);
+    }
+  }, [cachedSessionTitle, liveTitle]);
 
   useEffect(() => {
     const onTitleUpdated = (event: Event) => {
