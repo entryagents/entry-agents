@@ -2017,10 +2017,12 @@ async function resolveCurrentSandboxContext(
       const rawWorkingDir =
         agentOptions.sandbox?.workingDirectory ??
         localRootDir ??
-        "/var/tmp/entry/workspace";
+        "/home/boxd/workspace";
       const workingDirectory =
-        current.sandboxState.type === "boxd" && rawWorkingDir === "/workspace"
-          ? "/var/tmp/entry/workspace"
+        current.sandboxState.type === "boxd" &&
+        (rawWorkingDir === "/workspace" ||
+          rawWorkingDir === "/var/tmp/entry/workspace")
+          ? "/home/boxd/workspace"
           : rawWorkingDir;
       return {
         ...agentOptions.sandbox,

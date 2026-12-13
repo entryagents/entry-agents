@@ -52,7 +52,7 @@ describe("per-plan R2 workspace upload limits", () => {
 
   test("passes per-plan single-file limit into tar command", () => {
     const cmd = buildWorkspaceTarCommand(
-      "/var/tmp/entry/workspace",
+      "/home/boxd/workspace",
       "/tmp/a.tar.gz",
       250,
     );

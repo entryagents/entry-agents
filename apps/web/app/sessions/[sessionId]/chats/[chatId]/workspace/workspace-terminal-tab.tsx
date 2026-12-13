@@ -96,12 +96,14 @@ function formatPromptPath(
   }
   const normalized = cwd.replace(/\/+$/, "");
   if (
+    normalized === "/home/boxd/workspace" ||
     normalized === "/var/tmp/entry/workspace" ||
     normalized === "/workspace"
   ) {
     return repoName ? `~/${repoName}` : "~/workspace";
   }
   const rel = normalized
+    .replace(/^\/home\/boxd\/workspace\/?/, "")
     .replace(/^\/var\/tmp\/entry\/workspace\/?/, "")
     .replace(/^\/workspace\/?/, "");
   if (rel && rel !== normalized) {

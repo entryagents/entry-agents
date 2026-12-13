@@ -252,10 +252,9 @@ export function WorkspacePanel({
     [diffFiles.length, openTodos, liveAgents],
   );
 
-  const [liveDeployedUrl, setLiveDeployedUrl] = useState<string | null>(null);
+  const [deployDialogOpen, setDeployDialogOpen] = useState(false);
 
   const previewTargetUrl =
-    liveDeployedUrl ??
     gitPanelProps.prDeploymentUrl ??
     gitPanelProps.buildingDeploymentUrl ??
     null;
@@ -285,10 +284,7 @@ export function WorkspacePanel({
             sessionId={gitPanelProps.session.id}
             hasSandbox={gitPanelProps.hasSandbox}
             messages={messages}
-            onOpenPreviewUrl={(url) => {
-              setLiveDeployedUrl(url);
-              pickBuiltinTab("preview");
-            }}
+            onOpenChange={setDeployDialogOpen}
             onAskAgentToFix={onMentionInChat}
           />
           <Tooltip>
@@ -366,6 +362,7 @@ export function WorkspacePanel({
                   isDeploymentStale={gitPanelProps.isDeploymentStale}
                   isDeploymentFailed={gitPanelProps.isDeploymentFailed}
                   canRun={gitPanelProps.hasSandbox}
+                  hideAddressBarOnMobile={deployDialogOpen}
                   onMentionInChat={onMentionInChat}
                 />
               )}

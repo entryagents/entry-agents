@@ -2,15 +2,24 @@ import "server-only";
 
 import type { Sandbox } from "@entry-agents/sandbox";
 import {
+  type AnonymousUrlProbeResult,
+  buildVercelSsoProtectionPayload,
+  deriveVerifiedDeploymentStatus,
+  isVercelLoginHtml,
+  isVercelLoginRedirect,
   normalizeVercelReadyState,
   normalizeVercelUrl,
   parseVercelBuildEvents,
+  parseVercelVisibilityFromProject,
+  resolveDeploymentPublicUrl,
   sanitizeVercelProjectName,
   type VercelBuildLogLine,
   type VercelDeployFile,
   type VercelDeploymentSummary,
+  type VercelDeploymentVisibility,
   type VercelReadyState,
   type VercelTeamSummary,
+  type VercelVerifiedStatus,
 } from "./deploy-utils";
 import {
   getUserVercelToken,
@@ -19,15 +28,22 @@ import {
 } from "./token";
 
 export {
+  buildVercelSsoProtectionPayload,
+  deriveVerifiedDeploymentStatus,
   normalizeVercelReadyState,
   normalizeVercelUrl,
   parseVercelBuildEvents,
+  parseVercelVisibilityFromProject,
+  resolveDeploymentPublicUrl,
   sanitizeVercelProjectName,
+  type AnonymousUrlProbeResult,
   type VercelBuildLogLine,
   type VercelDeployFile,
   type VercelDeploymentSummary,
+  type VercelDeploymentVisibility,
   type VercelReadyState,
   type VercelTeamSummary,
+  type VercelVerifiedStatus,
 };
 
 const VERCEL_API_BASE = "https://api.vercel.com";
@@ -148,10 +164,29 @@ process.stdout.write(JSON.stringify(files));
   return parsed as VercelDeployFile[];
 }
 
+function extractAliases(data: Record<string, unknown>): string[] {
+  const result: string[] = [];
+  if (Array.isArray(data.alias)) {
+    for (const item of data.alias) {
+      if (typeof item === "string" && item.trim()) result.push(item.trim());
+    }
+  }
+  if (Array.isArray(data.aliases)) {
+    for (const item of data.aliases) {
+      if (typeof item === "string" && item.trim()) result.push(item.trim());
+    }
+  }
+  if (typeof data.productionUrl === "string" && data.productionUrl.trim()) {
+    result.unshift(data.productionUrl.trim());
+  }
+  return Array.from(new Set(result));
+}
+
 function parseDeploymentSummary(
   data: Record<string, unknown>,
   fallbackName: string,
   fallbackTarget: "production" | "preview",
+  projectDomains?: string[],
 ): VercelDeploymentSummary {
   const errObj =
     data.error && typeof data.error === "object"
@@ -162,19 +197,284 @@ function parseDeploymentSummary(
     (typeof errObj?.message === "string" && errObj.message) ||
     null;
 
+  const name = typeof data.name === "string" ? data.name : fallbackName;
+  const readyState = normalizeVercelReadyState(data.readyState ?? data.status);
+  const target: "production" | "preview" =
+    data.target === "production" ? "production" : fallbackTarget;
+  const deploymentUrl = normalizeVercelUrl(data.url);
+  const aliases = [
+    ...extractAliases(data),
+    ...(target === "production" ? (projectDomains ?? []) : []),
+  ];
+  const publicUrl = resolveDeploymentPublicUrl({
+    target,
+    projectName: name,
+    deploymentUrl,
+    aliases,
+    readyState,
+  });
+
   return {
     id: typeof data.id === "string" ? data.id : "",
-    name: typeof data.name === "string" ? data.name : fallbackName,
-    url: normalizeVercelUrl(data.url),
+    name,
+    url: publicUrl,
+    deploymentUrl,
+    aliases,
     inspectorUrl:
       typeof data.inspectorUrl === "string" ? data.inspectorUrl : null,
-    readyState: normalizeVercelReadyState(data.readyState ?? data.status),
+    readyState,
     readySubstate:
       typeof data.readySubstate === "string" ? data.readySubstate : null,
-    target: data.target === "production" ? "production" : fallbackTarget,
+    target,
     createdAt: typeof data.createdAt === "number" ? data.createdAt : Date.now(),
     errorMessage,
   };
+}
+
+function extractAutomationBypassSecret(
+  protectionBypass: unknown,
+): string | null {
+  if (!protectionBypass || typeof protectionBypass !== "object") {
+    return null;
+  }
+  for (const [secret, meta] of Object.entries(
+    protectionBypass as Record<string, unknown>,
+  )) {
+    if (!secret || typeof meta !== "object" || meta === null) continue;
+    const scope = (meta as Record<string, unknown>).scope;
+    if (scope === "automation-bypass") {
+      return secret;
+    }
+  }
+  return null;
+}
+
+export interface VercelProjectProtectionInfo {
+  exists: boolean;
+  projectId: string | null;
+  visibility: VercelDeploymentVisibility;
+  /** Strictly server-side secret; NEVER serialize to API responses. */
+  protectionBypassSecret: string | null;
+  productionDomains: string[];
+}
+
+/**
+ * Fetches the authoritative Vercel project settings (SSO deployment protection,
+ * production alias domains, and any existing Protection Bypass for Automation
+ * secret).
+ */
+export async function getVercelProjectProtection(params: {
+  userId: string;
+  projectName: string;
+  teamId?: string | null;
+}): Promise<VercelProjectProtectionInfo> {
+  const slug = sanitizeVercelProjectName(params.projectName);
+  const qs = new URLSearchParams();
+  if (params.teamId) {
+    qs.set("teamId", params.teamId);
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+
+  const authFetch = await fetchWithVercelAuth({
+    userId: params.userId,
+    url: `${VERCEL_API_BASE}/v9/projects/${encodeURIComponent(slug)}${suffix}`,
+  });
+  if ("error" in authFetch || !authFetch.response.ok) {
+    return {
+      exists: false,
+      projectId: null,
+      visibility: "public",
+      protectionBypassSecret: null,
+      productionDomains: [],
+    };
+  }
+
+  const data = (await authFetch.response.json().catch(() => null)) as Record<
+    string,
+    unknown
+  > | null;
+  if (!data) {
+    return {
+      exists: false,
+      projectId: null,
+      visibility: "public",
+      protectionBypassSecret: null,
+      productionDomains: [],
+    };
+  }
+
+  const productionDomains: string[] = [];
+  const targets =
+    data.targets && typeof data.targets === "object"
+      ? (data.targets as Record<string, unknown>)
+      : null;
+  const prodTarget =
+    targets?.production && typeof targets.production === "object"
+      ? (targets.production as Record<string, unknown>)
+      : null;
+  if (Array.isArray(prodTarget?.alias)) {
+    for (const a of prodTarget.alias) {
+      if (typeof a === "string" && a.trim()) productionDomains.push(a.trim());
+    }
+  }
+
+  return {
+    exists: true,
+    projectId: typeof data.id === "string" ? data.id : null,
+    visibility: parseVercelVisibilityFromProject(data),
+    protectionBypassSecret: extractAutomationBypassSecret(
+      data.protectionBypass,
+    ),
+    productionDomains,
+  };
+}
+
+/**
+ * Updates Vercel Authentication (Deployment Protection) for a project via
+ * `PATCH /v9/projects/{idOrName}`.
+ * - `"public"`  → `{ ssoProtection: null }`
+ * - `"private"` → `{ ssoProtection: { deploymentType: "all" } }`
+ */
+export async function updateVercelProjectVisibility(params: {
+  userId: string;
+  projectName: string;
+  teamId?: string | null;
+  visibility: VercelDeploymentVisibility;
+}): Promise<{ visibility: VercelDeploymentVisibility }> {
+  const slug = sanitizeVercelProjectName(params.projectName);
+  const qs = new URLSearchParams();
+  if (params.teamId) {
+    qs.set("teamId", params.teamId);
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+
+  const authFetch = await fetchWithVercelAuth({
+    userId: params.userId,
+    url: `${VERCEL_API_BASE}/v9/projects/${encodeURIComponent(slug)}${suffix}`,
+    init: {
+      method: "PATCH",
+      body: JSON.stringify(buildVercelSsoProtectionPayload(params.visibility)),
+    },
+  });
+
+  if ("error" in authFetch) {
+    throw new Error(authFetch.error);
+  }
+
+  const rawText = await authFetch.response.text();
+  if (!authFetch.response.ok) {
+    let msg = `Could not update Vercel deployment protection (HTTP ${authFetch.response.status})`;
+    try {
+      const parsed = JSON.parse(rawText) as {
+        error?: { message?: string };
+      };
+      if (parsed?.error?.message) {
+        msg = parsed.error.message;
+      }
+    } catch {
+      if (rawText.trim()) msg = rawText.trim().slice(0, 220);
+    }
+    throw new Error(msg);
+  }
+
+  try {
+    const updated = JSON.parse(rawText) as Record<string, unknown>;
+    return { visibility: parseVercelVisibilityFromProject(updated) };
+  } catch {
+    return { visibility: params.visibility };
+  }
+}
+
+/**
+ * Retrieves an existing Protection Bypass for Automation secret for a private
+ * project or generates one via `PATCH /v1/projects/{idOrName}/protection-bypass`.
+ * Kept strictly server-side for thumbnail capture only.
+ */
+export async function ensureVercelProtectionBypassSecret(params: {
+  userId: string;
+  projectName: string;
+  teamId?: string | null;
+}): Promise<string | null> {
+  const existing = await getVercelProjectProtection(params);
+  if (existing.protectionBypassSecret) {
+    return existing.protectionBypassSecret;
+  }
+  if (!existing.exists) {
+    return null;
+  }
+
+  const slug = sanitizeVercelProjectName(params.projectName);
+  const qs = new URLSearchParams();
+  if (params.teamId) {
+    qs.set("teamId", params.teamId);
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+
+  const authFetch = await fetchWithVercelAuth({
+    userId: params.userId,
+    url: `${VERCEL_API_BASE}/v1/projects/${encodeURIComponent(slug)}/protection-bypass${suffix}`,
+    init: {
+      method: "PATCH",
+      body: JSON.stringify({
+        generate: {
+          note: "Entry server-side preview capture",
+        },
+      }),
+    },
+  });
+  if ("error" in authFetch || !authFetch.response.ok) {
+    return null;
+  }
+
+  const data = (await authFetch.response.json().catch(() => null)) as Record<
+    string,
+    unknown
+  > | null;
+  return extractAutomationBypassSecret(data?.protectionBypass);
+}
+
+/**
+ * Performs an anonymous server-side HTTP GET (no cookies, no auth headers,
+ * `redirect: "manual"`) to verify whether a deployment URL is publicly
+ * reachable (`live`) or gated behind Vercel Authentication (`private`).
+ */
+export async function probeDeploymentAnonymously(
+  url: string,
+): Promise<AnonymousUrlProbeResult> {
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      redirect: "manual",
+      cache: "no-store",
+      headers: {
+        "user-agent": "Entry-Deploy-Verify/1.0",
+        accept: "text/html,application/xhtml+xml,*/*;q=0.8",
+      },
+      signal: AbortSignal.timeout(8_000),
+    });
+
+    const location = res.headers.get("location");
+    let bodySnippet: string | null = null;
+    if (res.status === 200 || res.status === 401 || res.status === 403) {
+      const contentType = res.headers.get("content-type") ?? "";
+      if (contentType.includes("text/html") || contentType === "") {
+        const text = await res.text().catch(() => "");
+        bodySnippet = text.slice(0, 4096);
+      }
+    }
+
+    return {
+      status: res.status,
+      location,
+      bodySnippet,
+    };
+  } catch {
+    return {
+      status: null,
+      location: null,
+      networkError: true,
+    };
+  }
 }
 
 /** Lists Vercel teams accessible to the user's connected Vercel OAuth token. */
@@ -219,7 +519,11 @@ async function postVercelDeploymentAttempt(params: {
   target: "production" | "preview";
   files: VercelDeployFile[];
 }): Promise<
-  | { ok: true; deployment: VercelDeploymentSummary }
+  | {
+      ok: true;
+      deployment: VercelDeploymentSummary;
+      usedTeamId: string | null;
+    }
   | { ok: false; status: number; message: string }
 > {
   const query = new URLSearchParams({
@@ -270,18 +574,29 @@ async function postVercelDeploymentAttempt(params: {
   return {
     ok: true,
     deployment: parseDeploymentSummary(json, params.name, params.target),
+    usedTeamId: params.teamId ?? null,
   };
 }
 
-/** Triggers a 1-click deployment to the user's Vercel account. */
+/** Triggers a 1-click deployment to the user's Vercel account and applies project visibility. */
 export async function createVercelDeployment(params: {
   userId: string;
   projectName: string;
   teamId?: string | null;
   target: "production" | "preview";
+  visibility?: VercelDeploymentVisibility;
   files: VercelDeployFile[];
-}): Promise<VercelDeploymentSummary> {
+}): Promise<{
+  deployment: VercelDeploymentSummary;
+  usedTeamId: string | null;
+  visibilityError: string | null;
+}> {
   const name = sanitizeVercelProjectName(params.projectName);
+  let deployed: {
+    deployment: VercelDeploymentSummary;
+    usedTeamId: string | null;
+  } | null = null;
+
   const firstAttempt = await postVercelDeploymentAttempt({
     userId: params.userId,
     name,
@@ -291,32 +606,71 @@ export async function createVercelDeployment(params: {
   });
 
   if (firstAttempt.ok) {
-    return firstAttempt.deployment;
-  }
+    deployed = {
+      deployment: firstAttempt.deployment,
+      usedTeamId: firstAttempt.usedTeamId,
+    };
+  } else {
+    const isScopeAuthError =
+      firstAttempt.status === 403 &&
+      /scope|re-authenticate|not authorized/i.test(firstAttempt.message);
 
-  // If the default personal scope was not authorized on the Vercel OAuth
-  // consent screen, automatically try the user's authorized Vercel team(s).
-  const isScopeAuthError =
-    firstAttempt.status === 403 &&
-    /scope|re-authenticate|not authorized/i.test(firstAttempt.message);
-
-  if (isScopeAuthError && !params.teamId) {
-    const teams = await listVercelTeams(params.userId);
-    for (const team of teams) {
-      const retry = await postVercelDeploymentAttempt({
-        userId: params.userId,
-        name,
-        teamId: team.id,
-        target: params.target,
-        files: params.files,
-      });
-      if (retry.ok) {
-        return retry.deployment;
+    if (isScopeAuthError && !params.teamId) {
+      const teams = await listVercelTeams(params.userId);
+      for (const team of teams) {
+        const retry = await postVercelDeploymentAttempt({
+          userId: params.userId,
+          name,
+          teamId: team.id,
+          target: params.target,
+          files: params.files,
+        });
+        if (retry.ok) {
+          deployed = {
+            deployment: retry.deployment,
+            usedTeamId: retry.usedTeamId,
+          };
+          break;
+        }
       }
+    }
+
+    if (!deployed) {
+      throw new Error(firstAttempt.message);
     }
   }
 
-  throw new Error(firstAttempt.message);
+  // Apply the requested visibility (`public` => ssoProtection: null,
+  // `private` => ssoProtection: { deploymentType: "all" }) immediately so new
+  // projects don't stay gated behind Vercel Authentication when Public is chosen.
+  let visibilityError: string | null = null;
+  const desiredVisibility = params.visibility ?? "public";
+  try {
+    await updateVercelProjectVisibility({
+      userId: params.userId,
+      projectName: deployed.deployment.name || name,
+      teamId: deployed.usedTeamId,
+      visibility: desiredVisibility,
+    });
+  } catch (err) {
+    visibilityError =
+      err instanceof Error
+        ? err.message
+        : "Could not update Vercel deployment visibility";
+  }
+
+  return {
+    deployment: {
+      ...deployed.deployment,
+      verifiedStatus: deriveVerifiedDeploymentStatus({
+        readyState: deployed.deployment.readyState,
+        probe: null,
+        projectVisibility: desiredVisibility,
+      }),
+    },
+    usedTeamId: deployed.usedTeamId,
+    visibilityError,
+  };
 }
 
 /** Fetches live deployment status + recent build events from Vercel. */
@@ -325,6 +679,8 @@ export async function getVercelDeploymentStatus(params: {
   deploymentId: string;
   teamId?: string | null;
   includeLogs?: boolean;
+  projectDomains?: string[];
+  projectVisibility?: VercelDeploymentVisibility;
 }): Promise<{
   deployment: VercelDeploymentSummary;
   logs: VercelBuildLogLine[];
@@ -351,7 +707,23 @@ export async function getVercelDeploymentStatus(params: {
   }
 
   const data = (await authFetch.response.json()) as Record<string, unknown>;
-  const deployment = parseDeploymentSummary(data, "entry-app", "production");
+  const deployment = parseDeploymentSummary(
+    data,
+    "entry-app",
+    "production",
+    params.projectDomains,
+  );
+
+  // Verify live reachability anonymously whenever Vercel reports READY.
+  let probe: AnonymousUrlProbeResult | null = null;
+  if (deployment.readyState === "READY" && deployment.url) {
+    probe = await probeDeploymentAnonymously(deployment.url);
+  }
+  deployment.verifiedStatus = deriveVerifiedDeploymentStatus({
+    readyState: deployment.readyState,
+    probe,
+    projectVisibility: params.projectVisibility ?? null,
+  });
 
   let logs: VercelBuildLogLine[] = [];
   if (params.includeLogs) {
@@ -380,18 +752,19 @@ export async function getVercelDeploymentStatus(params: {
 }
 
 /**
- * Lists recent deployments for a Vercel project so the workspace deploy panel
- * immediately hydrates live status and history across reloads.
+ * Lists recent deployments for a Vercel project so both Production and Preview
+ * tabs immediately hydrate live status and up to 3 recent deployments each.
  */
 export async function listRecentVercelDeployments(params: {
   userId: string;
   projectName: string;
   teamId?: string | null;
   limit?: number;
+  projectDomains?: string[];
 }): Promise<VercelDeploymentSummary[]> {
   const qs = new URLSearchParams({
     app: sanitizeVercelProjectName(params.projectName),
-    limit: String(Math.min(10, Math.max(1, params.limit ?? 4))),
+    limit: String(Math.min(12, Math.max(1, params.limit ?? 10))),
   });
   if (params.teamId) {
     qs.set("teamId", params.teamId);
@@ -420,27 +793,58 @@ export async function listRecentVercelDeployments(params: {
       createdAt: item.created ?? item.createdAt,
     };
     const target = item.target === "production" ? "production" : "preview";
-    return parseDeploymentSummary(normalized, params.projectName, target);
+    return parseDeploymentSummary(
+      normalized,
+      params.projectName,
+      target,
+      params.projectDomains,
+    );
   });
 }
 
 /**
- * Captures a crisp 16:9 JPEG thumbnail of a live Vercel deployment URL using
- * `agent-browser` inside the session sandbox. Returns null on best-effort failure.
+ * Captures a crisp 16:9 static JPEG thumbnail of a deployment URL server-side
+ * using an isolated `agent-browser` session.
+ *
+ * - For Private deployments, passes the Protection Bypass for Automation secret
+ *   ONLY to the server-side capture request (never returned to the browser).
+ * - Inspects the final URL and title before returning: if Chrome landed on
+ *   Vercel's login wall, discards the image and returns `null` so no state
+ *   ever displays Vercel's login page as a preview.
  */
 export async function captureDeploymentPreviewImage(
   sandbox: Sandbox,
   url: string,
+  options?: { bypassSecret?: string | null },
 ): Promise<{ image: string; mimeType: "image/jpeg" | "image/png" } | null> {
-  const quotedUrl = `'${url.replaceAll("'", `'"'"'`)}'`;
+  let captureUrl = url;
+  if (options?.bypassSecret) {
+    try {
+      const parsed = new URL(url);
+      parsed.searchParams.set(
+        "x-vercel-protection-bypass",
+        options.bypassSecret,
+      );
+      parsed.searchParams.set("x-vercel-set-bypass-cookie", "true");
+      captureUrl = parsed.toString();
+    } catch {
+      return null;
+    }
+  }
+
+  const quotedUrl = `'${captureUrl.replaceAll("'", `'"'"'`)}'`;
   const jpg = "/tmp/entry-deploy-preview.jpg";
   const png = "/tmp/entry-deploy-preview.png";
-  const ab =
-    "AGENT_BROWSER_ARGS='--no-sandbox,--disable-dev-shm-usage' agent-browser";
+  const sessionFlag = "--session deploy-preview";
+  const ab = `AGENT_BROWSER_ARGS='--no-sandbox,--disable-dev-shm-usage' agent-browser ${sessionFlag}`;
+
   const cmd = [
     `${ab} set viewport 1280 720 >/dev/null 2>&1 || true`,
     `${ab} open ${quotedUrl} >/dev/null`,
     `(timeout 6 ${ab} wait --load networkidle >/dev/null 2>&1 || sleep 0.8)`,
+    `FINAL_URL=$(${ab} get url 2>/dev/null || true)`,
+    `FINAL_TITLE=$(${ab} get title 2>/dev/null || true)`,
+    `printf 'META_URL:%s\\nMETA_TITLE:%s\\n' "$FINAL_URL" "$FINAL_TITLE"`,
     `((${ab} screenshot --screenshot-format jpeg --screenshot-quality 82 ${jpg} >/dev/null 2>&1 && printf 'image/jpeg\\n' && base64 -w0 ${jpg}) || (${ab} screenshot ${png} >/dev/null && printf 'image/png\\n' && base64 -w0 ${png}))`,
   ].join(" && ");
 
@@ -453,11 +857,30 @@ export async function captureDeploymentPreviewImage(
     .split("\n")
     .map((l) => l.trim())
     .filter(Boolean);
+
+  let finalUrl = "";
+  let finalTitle = "";
+  const rest: string[] = [];
+  for (const line of lines) {
+    if (line.startsWith("META_URL:")) {
+      finalUrl = line.slice("META_URL:".length);
+    } else if (line.startsWith("META_TITLE:")) {
+      finalTitle = line.slice("META_TITLE:".length);
+    } else {
+      rest.push(line);
+    }
+  }
+
+  // Never return a screenshot of Vercel's authentication/login page.
+  if (isVercelLoginRedirect(finalUrl) || isVercelLoginHtml(finalTitle)) {
+    return null;
+  }
+
   const mimeType =
-    lines[0] === "image/jpeg" || lines[0] === "image/png"
-      ? lines[0]
+    rest[0] === "image/jpeg" || rest[0] === "image/png"
+      ? rest[0]
       : "image/jpeg";
-  const image = lines[0] === mimeType ? lines[1] : lines[0];
+  const image = rest[0] === mimeType ? rest[1] : rest[0];
   if (!image || image.length < 100 || !/^[A-Za-z0-9+/=]+$/.test(image)) {
     return null;
   }

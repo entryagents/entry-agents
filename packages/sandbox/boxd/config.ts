@@ -94,13 +94,13 @@ export function resolveBoxdMachineSize(
   return { id: "1x4", vcpu: BOXD_VCPU, ramGib: 4, memory: BOXD_MEMORY };
 }
 
-// Persistent 100 GB ext4 disk root (`/var/tmp` is world-writable across base
-// images and lives on the 100 GB `/` persistent filesystem, unlike `/tmp`
-// which is a 2 GB RAM-backed tmpfs).
-export const BOXD_DISK_ROOT = "/var/tmp/entry";
+// Persistent 100 GB ext4 disk root under `/home/boxd` (lives on the full
+// 100 GB `/` persistent filesystem, never RAM-backed `/tmp`).
+export const BOXD_DISK_ROOT = "/home/boxd";
 export const BOXD_WORKING_DIRECTORY = `${BOXD_DISK_ROOT}/workspace`;
-export const BOXD_TMP_DIR = `${BOXD_DISK_ROOT}/tmp`;
-export const BOXD_CACHE_DIR = `${BOXD_DISK_ROOT}/caches`;
+export const BOXD_TMP_DIR = `${BOXD_DISK_ROOT}/.entry-tmp`;
+export const BOXD_CACHE_DIR = `${BOXD_DISK_ROOT}/.entry-caches`;
+export const LEGACY_BOXD_WORKING_DIRECTORY = "/var/tmp/entry/workspace";
 
 export function isBoxdConfigured(): boolean {
   return Boolean(process.env.BOXD_API_KEY || process.env.BOXD_TOKEN);
