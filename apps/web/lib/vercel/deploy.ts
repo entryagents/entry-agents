@@ -37,10 +37,12 @@ async function fetchWithVercelAuth(params: {
 }): Promise<
   { response: Response; token: string } | { error: string; status: number }
 > {
-  let token = await getUserVercelToken(params.userId);
+  let token =
+    (await getUserVercelToken(params.userId)) ??
+    (await refreshUserVercelToken(params.userId));
   if (!token) {
     return {
-      error: "Connect your Vercel account in Settings first",
+      error: "Your Vercel session expired — reconnect in Settings → Accounts",
       status: 401,
     };
   }
@@ -301,10 +303,13 @@ export async function captureDeploymentPreviewImage(
   const quotedUrl = `'${url.replaceAll("'", `'"'"'`)}'`;
   const jpg = "/tmp/entry-deploy-preview.jpg";
   const png = "/tmp/entry-deploy-preview.png";
+  const ab =
+    "AGENT_BROWSER_ARGS='--no-sandbox,--disable-dev-shm-usage' agent-browser";
   const cmd = [
-    `agent-browser set viewport 1280 720 >/dev/null 2>&1 || true`,
-    `agent-browser open ${quotedUrl} >/dev/null`,
-    `((agent-browser screenshot --screenshot-format jpeg --screenshot-quality 72 ${jpg} >/dev/null 2>&1 && printf 'image/jpeg\\n' && base64 -w0 ${jpg}) || (agent-browser screenshot ${png} >/dev/null && printf 'image/png\\n' && base64 -w0 ${png}))`,
+    `${ab} set viewport 1280 720 >/dev/null 2>&1 || true`,
+    `${ab} open ${quotedUrl} >/dev/null`,
+    `(timeout 6 ${ab} wait --load networkidle >/dev/null 2>&1 || sleep 0.8)`,
+    `((${ab} screenshot --screenshot-format jpeg --screenshot-quality 82 ${jpg} >/dev/null 2>&1 && printf 'image/jpeg\\n' && base64 -w0 ${jpg}) || (${ab} screenshot ${png} >/dev/null && printf 'image/png\\n' && base64 -w0 ${png}))`,
   ].join(" && ");
 
   const res = await sandbox

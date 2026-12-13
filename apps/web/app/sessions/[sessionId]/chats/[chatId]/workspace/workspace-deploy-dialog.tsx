@@ -1,5 +1,6 @@
 "use client";
 
+import type { UIMessage } from "ai";
 import {
   ArrowUpRight,
   Check,
@@ -38,6 +39,7 @@ import {
 type Props = {
   sessionId: string;
   hasSandbox: boolean;
+  messages?: UIMessage[];
   onOpenPreviewUrl?: (url: string) => void;
   onAskAgentToFix?: (prompt: string) => void;
 };
@@ -109,6 +111,7 @@ function VercelMark({ className }: { className?: string }) {
 export function WorkspaceDeployDialog({
   sessionId,
   hasSandbox,
+  messages = [],
   onOpenPreviewUrl,
   onAskAgentToFix,
 }: Props) {
@@ -135,6 +138,49 @@ export function WorkspaceDeployDialog({
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const capturedForIdRef = useRef<string | null>(null);
+  const lastSyncedAgentDeployUrlRef = useRef<string | null>(null);
+
+  // Sync deployments triggered by the agent (`vercel_cli` / `vercel_api`)
+  // straight into the Production Deployment UI in real time.
+  useEffect(() => {
+    let latestUrl: string | null = null;
+    for (const msg of messages) {
+      if (msg.role !== "assistant" || !Array.isArray(msg.parts)) continue;
+      for (const part of msg.parts) {
+        const typeStr = String(part.type);
+        if (typeStr !== "tool-vercel_cli" && typeStr !== "tool-vercel_api") {
+          continue;
+        }
+        const serialized = JSON.stringify(part);
+        const matches = serialized.match(
+          /https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.vercel\.app/gi,
+        );
+        if (matches && matches.length > 0) {
+          latestUrl = matches[matches.length - 1] ?? null;
+        }
+      }
+    }
+    if (!latestUrl || latestUrl === lastSyncedAgentDeployUrlRef.current) {
+      return;
+    }
+    lastSyncedAgentDeployUrlRef.current = latestUrl;
+    const host = latestUrl.replace(/^https?:\/\//, "");
+    const derivedName = host.split(".")[0] || "entry-app";
+    setDeployment((prev) => {
+      if (prev?.url === latestUrl) return prev;
+      return {
+        id: `agent-${host}`,
+        name: derivedName,
+        url: latestUrl,
+        inspectorUrl: null,
+        readyState: "READY",
+        readySubstate: "PROMOTED",
+        target: "production",
+        createdAt: Date.now(),
+        errorMessage: null,
+      };
+    });
+  }, [messages]);
 
   const loadConfig = useCallback(async () => {
     setLoadingConfig(true);
@@ -328,7 +374,7 @@ export function WorkspaceDeployDialog({
                 workspace directly to your own live URL.
               </p>
               <Link
-                href="/settings"
+                href="/settings/accounts"
                 className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-foreground px-3 text-xs font-medium text-background transition-opacity duration-150 hover:opacity-90"
               >
                 <span>Connect Vercel in Settings</span>

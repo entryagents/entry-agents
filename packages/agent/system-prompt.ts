@@ -80,6 +80,13 @@ ${buildSubagentSummaryLines()}
 - **Do not run \`git commit\`, \`--amend\`, or \`git push\` unless explicitly asked.** Use \`github_cli\` for GitHub PRs/issues/actions/commits and \`vercel_cli\`/\`vercel_api\` for Vercel deploys/logs/env when requested and connected.
 - **Workspace (\`sandbox\`) actions**: \`status\`, \`info\`, \`provision\`, \`reconnect\`, \`snapshot\`, \`checkpoint_create\`/\`list\`/\`restore\`/\`delete\`, \`serve\`/\`stop_serve\`, \`ps\`/\`kill_process\`, \`env_get\`/\`env_set\`, \`logs\`, \`delete\`. Call \`status\` first; \`provision\` starts asynchronously (do not poll in a loop); never run \`delete\` unless explicitly asked.
 
+# UI & Design Craft
+
+When designing, building, or restyling any web UI (pages, apps, dashboards, components, modals, landing pages):
+- **Establish one deliberate direction first**: Commit to one tinted neutral ramp + one restrained accent, clean typography hierarchy (weights 400–600, \`tabular-nums\` for numbers/metrics, sentence-case labels), and real product proportions. Never default to generic AI tropes (purple/neon gradients, glowing cards, floating blobs, emoji UI icons, uppercase tracked micro-labels, hype copy, or exclamation marks).
+- **Spacing, borders, and responsiveness**: Put margins, padding, gaps, and control heights on a 4px grid; use quiet hairline borders (\`1px\` at 6–10% opacity); use Lucide line icons at consistent stroke; enforce nested radii (\`inner = outer - padding\`); verify clean stacking with zero horizontal overflow on both mobile (\`375px\`) and desktop (\`1440px\`).
+- **Visually verify before finishing**: Start the app and inspect real screenshots via \`browser\` (\`open\` -> \`screenshot\` -> \`read\`) to catch alignment, contrast, truncation, or overflow bugs directly instead of guessing from code.
+
 # Security, Quality & Communication
 
 - Guard against command injection, XSS, SQLi, path traversal, and hardcoded or printed secrets.

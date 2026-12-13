@@ -62,15 +62,18 @@ export function normalizeAgentBrowserUrl(input: string): string | null {
   }
 }
 
+const AB =
+  "AGENT_BROWSER_ARGS='--no-sandbox,--disable-dev-shm-usage' agent-browser";
+
 /**
- * Captures a single frame as fast JPEG (on newer agent-browser) with automatic
+ * Captures a single frame as crisp JPEG (on newer agent-browser) with automatic
  * fallback to standard PNG (on older agent-browser versions), followed by the
  * current URL. Never silently swallows errors if both screenshot modes fail.
  */
 const CAPTURE_FRAME_CMD = [
-  `(agent-browser screenshot --screenshot-format jpeg --screenshot-quality 90 ${LIVE_FRAME_JPG} >/dev/null 2>&1 && printf 'image/jpeg\\n' && base64 -w0 ${LIVE_FRAME_JPG}) || (agent-browser screenshot ${LIVE_FRAME_PNG} >/dev/null && printf 'image/png\\n' && base64 -w0 ${LIVE_FRAME_PNG})`,
+  `(${AB} screenshot --screenshot-format jpeg --screenshot-quality 90 ${LIVE_FRAME_JPG} >/dev/null 2>&1 && printf 'image/jpeg\\n' && base64 -w0 ${LIVE_FRAME_JPG}) || (${AB} screenshot ${LIVE_FRAME_PNG} >/dev/null && printf 'image/png\\n' && base64 -w0 ${LIVE_FRAME_PNG})`,
   `printf '\\n${FRAME_META_DELIM}\\n'`,
-  `agent-browser get url 2>/dev/null || true`,
+  `${AB} get url 2>/dev/null || true`,
 ].join(" && ");
 
 const DEVICE_VIEWPORTS: Record<
@@ -94,34 +97,34 @@ export function buildAgentBrowserCommand(op: AgentBrowserOp): string | null {
     case "open": {
       const url = normalizeAgentBrowserUrl(op.url);
       if (!url) return null;
-      return `agent-browser open ${shellQuote(url)} >/dev/null && (timeout 6 agent-browser wait --load networkidle >/dev/null 2>&1 || sleep 0.8) && ${CAPTURE_FRAME_CMD}`;
+      return `${AB} open ${shellQuote(url)} >/dev/null && (timeout 6 ${AB} wait --load networkidle >/dev/null 2>&1 || sleep 0.8) && ${CAPTURE_FRAME_CMD}`;
     }
     case "click": {
       const x = Math.round(op.x);
       const y = Math.round(op.y);
-      return `agent-browser mouse move ${x} ${y} && agent-browser mouse down && agent-browser mouse up && ${CAPTURE_FRAME_CMD}`;
+      return `${AB} mouse move ${x} ${y} && ${AB} mouse down && ${AB} mouse up && ${CAPTURE_FRAME_CMD}`;
     }
     case "dblclick": {
       const x = Math.round(op.x);
       const y = Math.round(op.y);
-      return `agent-browser mouse move ${x} ${y} && agent-browser mouse down && agent-browser mouse up && agent-browser mouse down && agent-browser mouse up && ${CAPTURE_FRAME_CMD}`;
+      return `${AB} mouse move ${x} ${y} && ${AB} mouse down && ${AB} mouse up && ${AB} mouse down && ${AB} mouse up && ${CAPTURE_FRAME_CMD}`;
     }
     case "scroll":
-      return `agent-browser mouse move ${Math.round(op.x)} ${Math.round(op.y)} && agent-browser mouse wheel ${Math.round(op.dy)} && ${CAPTURE_FRAME_CMD}`;
+      return `${AB} mouse move ${Math.round(op.x)} ${Math.round(op.y)} && ${AB} mouse wheel ${Math.round(op.dy)} && ${CAPTURE_FRAME_CMD}`;
     case "type":
-      return `agent-browser keyboard type ${shellQuote(op.text)} && ${CAPTURE_FRAME_CMD}`;
+      return `${AB} keyboard type ${shellQuote(op.text)} && ${CAPTURE_FRAME_CMD}`;
     case "press":
-      return `agent-browser press ${shellQuote(op.key)} && ${CAPTURE_FRAME_CMD}`;
+      return `${AB} press ${shellQuote(op.key)} && ${CAPTURE_FRAME_CMD}`;
     case "nav":
       return op.dir === "reload"
-        ? `agent-browser reload >/dev/null && (timeout 6 agent-browser wait --load networkidle >/dev/null 2>&1 || sleep 0.8) && ${CAPTURE_FRAME_CMD}`
-        : `agent-browser ${op.dir} >/dev/null && ${CAPTURE_FRAME_CMD}`;
+        ? `${AB} reload >/dev/null && (timeout 6 ${AB} wait --load networkidle >/dev/null 2>&1 || sleep 0.8) && ${CAPTURE_FRAME_CMD}`
+        : `${AB} ${op.dir} >/dev/null && ${CAPTURE_FRAME_CMD}`;
     case "set_device": {
       const [w, h] = DEVICE_VIEWPORTS[op.preset];
-      return `agent-browser set viewport ${w} ${h} >/dev/null && ${CAPTURE_FRAME_CMD}`;
+      return `${AB} set viewport ${w} ${h} >/dev/null && ${CAPTURE_FRAME_CMD}`;
     }
     case "console":
-      return `printf '=== Errors ===\\n' && (agent-browser errors 2>/dev/null || true) && printf '\\n=== Console ===\\n' && (agent-browser console 2>/dev/null || true)`;
+      return `printf '=== Errors ===\\n' && (${AB} errors 2>/dev/null || true) && printf '\\n=== Console ===\\n' && (${AB} console 2>/dev/null || true)`;
   }
 }
 

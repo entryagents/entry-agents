@@ -284,6 +284,7 @@ export function WorkspacePanel({
           <WorkspaceDeployDialog
             sessionId={gitPanelProps.session.id}
             hasSandbox={gitPanelProps.hasSandbox}
+            messages={messages}
             onOpenPreviewUrl={(url) => {
               setLiveDeployedUrl(url);
               pickBuiltinTab("preview");
