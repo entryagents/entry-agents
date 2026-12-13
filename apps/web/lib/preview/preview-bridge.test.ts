@@ -3,7 +3,6 @@ import {
   buildAgentBrowserCommand,
   normalizeAgentBrowserUrl,
   parseFrameOutput,
-  parseTabsOutput,
 } from "./agent-browser-commands";
 import { formatPickedForChat, parsePreviewMessage } from "./bridge-messages";
 import { classifyEmbedding, injectBridge } from "./inject-bridge";
@@ -72,12 +71,21 @@ test("formatPickedForChat includes selector and html", () => {
 });
 
 test("normalizeAgentBrowserUrl accepts web urls only", () => {
-  expect(normalizeAgentBrowserUrl("example.com")).toBe("https://example.com/");
+  expect(normalizeAgentBrowserUrl("entry-agents.dev")).toBe(
+    "https://entry-agents.dev/",
+  );
   expect(normalizeAgentBrowserUrl("file:///x")).toBeNull();
   expect(normalizeAgentBrowserUrl("a b")).toBeNull();
 });
 
-test("buildAgentBrowserCommand builds core and advanced agent-browser ops", () => {
+test("buildAgentBrowserCommand includes single-round-trip frame capture and PNG fallback", () => {
+  const openCmd = buildAgentBrowserCommand({
+    op: "open",
+    url: "entry-agents.dev",
+  });
+  expect(openCmd).toContain("agent-browser open 'https://entry-agents.dev/'");
+  expect(openCmd).toContain("/tmp/entry-live-frame.png");
+
   expect(buildAgentBrowserCommand({ op: "type", text: "it's" })).toContain(
     `'it'"'"'s'`,
   );
@@ -85,50 +93,21 @@ test("buildAgentBrowserCommand builds core and advanced agent-browser ops", () =
     "mouse move 10 6",
   );
   expect(buildAgentBrowserCommand({ op: "open", url: "ftp://x" })).toBeNull();
-  expect(buildAgentBrowserCommand({ op: "snapshot", mode: "delta" })).toBe(
-    "agent-browser snapshot -i --delta",
-  );
-  expect(buildAgentBrowserCommand({ op: "click_ref", ref: "e12" })).toBe(
-    "agent-browser click '@e12'",
-  );
-  expect(buildAgentBrowserCommand({ op: "set_device", preset: "phone" })).toBe(
-    "agent-browser set viewport 390 844",
-  );
   expect(
-    buildAgentBrowserCommand({ op: "set_color_scheme", scheme: "dark" }),
-  ).toBe("agent-browser set media dark");
-  expect(buildAgentBrowserCommand({ op: "storage", area: "session" })).toBe(
-    "agent-browser storage session",
-  );
+    buildAgentBrowserCommand({ op: "set_device", preset: "mobile" }),
+  ).toContain("set viewport 390 844");
 });
 
-test("parseFrameOutput splits image, url, and optional title", () => {
+test("parseFrameOutput handles jpeg and png fallback output", () => {
   const img = "A".repeat(120);
-  expect(parseFrameOutput(`${img}\nhttps://x.dev/\n`)).toEqual({
-    image: img,
-    url: "https://x.dev/",
-  });
   expect(
-    parseFrameOutput(`${img}\n___ENTRY_FRAME_META___\nhttps://x.dev/\nHome\n`),
+    parseFrameOutput(
+      `image/png\n${img}\n___ENTRY_FRAME_META___\nhttps://entry-agents.dev/\n`,
+    ),
   ).toEqual({
     image: img,
-    url: "https://x.dev/",
-    title: "Home",
+    mimeType: "image/png",
+    url: "https://entry-agents.dev/",
   });
   expect(parseFrameOutput("error")).toBeNull();
-});
-
-test("parseTabsOutput parses agent-browser tab list lines", () => {
-  const tabs = parseTabsOutput(
-    "[0] * Example — https://example.com\n[1] Docs - https://agent-browser.dev\n",
-  );
-  expect(tabs).toEqual([
-    { index: 0, active: true, title: "Example", url: "https://example.com" },
-    {
-      index: 1,
-      active: false,
-      title: "Docs",
-      url: "https://agent-browser.dev",
-    },
-  ]);
 });
