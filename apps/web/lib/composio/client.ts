@@ -1783,13 +1783,93 @@ export async function reconnectComposioAccount(input: {
   };
 }
 
+export interface ComposioToolkitToolSummary {
+  slug: string;
+  name: string;
+  description: string;
+  tags: string[];
+}
+
+const toolkitToolsCache = new Map<
+  string,
+  { fetchedAt: number; tools: ComposioToolkitToolSummary[] }
+>();
+
+/**
+ * Fetches the live list of tools exposed by a Composio toolkit so users can
+ * inspect exactly what actions an integration grants before or after connecting.
+ */
+export async function listComposioToolkitTools(
+  toolkitSlug: string,
+  limit = 40,
+): Promise<ComposioToolkitToolSummary[]> {
+  const normalized = toolkitSlug.trim().toLowerCase();
+  if (!normalized || DEPRECATED_COMPOSIO_TOOLKIT_SLUGS.has(normalized)) {
+    return [];
+  }
+
+  const cached = toolkitToolsCache.get(normalized);
+  if (cached && Date.now() - cached.fetchedAt < 10 * 60_000) {
+    return cached.tools;
+  }
+
+  const apiKey = process.env.COMPOSIO_API_KEY?.trim();
+  if (!apiKey) {
+    return [];
+  }
+
+  try {
+    const res = await fetch(
+      `https://backend.composio.dev/api/v3/tools?toolkit_slug=${encodeURIComponent(normalized)}&limit=${Math.min(Math.max(limit, 1), 100)}`,
+      {
+        headers: { "x-api-key": apiKey },
+        signal: AbortSignal.timeout(8_000),
+      },
+    );
+    if (!res.ok) {
+      return [];
+    }
+    const payload = (await res.json()) as {
+      items?: Array<{
+        slug?: string;
+        name?: string;
+        description?: string;
+        tags?: string[];
+      }>;
+    };
+    const tools: ComposioToolkitToolSummary[] = (payload.items ?? [])
+      .filter((t) => typeof t.slug === "string" && t.slug.trim().length > 0)
+      .map((t) => ({
+        slug: t.slug!.trim(),
+        name:
+          t.name?.trim() ||
+          t
+            .slug!.replace(new RegExp(`^${normalized}_`, "i"), "")
+            .replace(/_/g, " ")
+            .toLowerCase()
+            .replace(/\b\w/g, (c) => c.toUpperCase()),
+        description: t.description?.trim() || "",
+        tags: Array.isArray(t.tags)
+          ? t.tags.filter((tag): tag is string => typeof tag === "string")
+          : [],
+      }));
+
+    toolkitToolsCache.set(normalized, { fetchedAt: Date.now(), tools });
+    return tools;
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Disconnects and revokes a connected account in Composio and removes it locally.
+ * Verifies remote revocation (with direct v3 REST DELETE fallback) so that
+ * `syncUserComposioAccounts` can never resurrect a disconnected account.
  */
 export async function disconnectComposioAccount(input: {
   userId: string;
   connectedAccountId: string;
-}): Promise<{ deleted: boolean }> {
+}): Promise<{ deleted: boolean; remoteRevoked: boolean }> {
   const {
     getComposioConnectedAccountById,
     deleteUserComposioConnectedAccount,
@@ -1807,16 +1887,60 @@ export async function disconnectComposioAccount(input: {
     );
   }
 
+  let remoteRevoked = false;
   if (isComposioConfigured()) {
-    const client = await getComposioClient();
-    await client.connectedAccounts
-      .delete(input.connectedAccountId)
-      .catch((err) => {
-        console.warn(
-          `[composio] Remote delete warning for ${input.connectedAccountId}:`,
-          err instanceof Error ? scrubSecretsFromText(err.message) : err,
-        );
-      });
+    let sdkError: unknown = null;
+    try {
+      const client = await getComposioClient();
+      await client.connectedAccounts.delete(input.connectedAccountId);
+      remoteRevoked = true;
+    } catch (err) {
+      sdkError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/404|not found/i.test(msg)) {
+        remoteRevoked = true;
+      }
+    }
+
+    if (!remoteRevoked) {
+      const apiKey = process.env.COMPOSIO_API_KEY?.trim();
+      if (apiKey) {
+        try {
+          const restRes = await fetch(
+            `https://backend.composio.dev/api/v3/connected_accounts/${encodeURIComponent(input.connectedAccountId)}`,
+            {
+              method: "DELETE",
+              headers: { "x-api-key": apiKey },
+              signal: AbortSignal.timeout(8_000),
+            },
+          );
+          if (restRes.ok || restRes.status === 404) {
+            remoteRevoked = true;
+          }
+        } catch (restErr) {
+          console.warn(
+            `[composio] Remote REST delete failed for ${input.connectedAccountId}:`,
+            restErr instanceof Error
+              ? scrubSecretsFromText(restErr.message)
+              : restErr,
+          );
+        }
+      }
+    }
+
+    if (!remoteRevoked) {
+      console.warn(
+        `[composio] Failed to revoke ${input.connectedAccountId} remotely:`,
+        sdkError instanceof Error
+          ? scrubSecretsFromText(sdkError.message)
+          : sdkError,
+      );
+      throw new ComposioServiceError(
+        "Could not revoke this connection on Composio. Please try disconnecting again.",
+        502,
+        "REMOTE_REVOKE_FAILED",
+      );
+    }
   }
 
   const deleted = await deleteUserComposioConnectedAccount(
@@ -1825,7 +1949,7 @@ export async function disconnectComposioAccount(input: {
   );
   await deleteComposioSessionId(input.userId).catch(() => {});
 
-  return { deleted };
+  return { deleted, remoteRevoked };
 }
 
 /**
