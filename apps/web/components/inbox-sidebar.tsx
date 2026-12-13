@@ -28,10 +28,7 @@ import { EntryMark } from "@/components/entry-mark";
 import { GitHubImportDialog } from "@/components/github-import-dialog";
 import { SessionChildChats } from "@/components/sidebar/session-child-chats";
 import { SidebarProjectsSection } from "@/components/sidebar-projects-section";
-import {
-  useBillingMe,
-  formatExpirationDate,
-} from "@/components/sidebar-billing-widget";
+import { useBillingMe } from "@/components/sidebar-billing-widget";
 import { usePathname, useRouter } from "next/navigation";
 import type { CSSProperties } from "react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -1269,15 +1266,6 @@ export function InboxSidebar({
                   </div>
 
                   <div className="border-t border-border py-1">
-                    {billingData?.expiresAt ? (
-                      <div className="flex w-full items-center justify-between px-3.5 py-1.5 text-[12px] text-muted-foreground">
-                        <span>Expires</span>
-                        <span className="font-mono text-xs tabular-nums text-foreground/80">
-                          {formatExpirationDate(billingData.expiresAt)}
-                        </span>
-                      </div>
-                    ) : null}
-
                     <button
                       type="button"
                       onMouseEnter={() => router.prefetch("/settings/usage")}
