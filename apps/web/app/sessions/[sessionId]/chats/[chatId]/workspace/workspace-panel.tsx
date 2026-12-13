@@ -34,6 +34,7 @@ import {
   type RailTabId,
 } from "./rail-tabs";
 import { WorkspaceContextTab } from "./workspace-context-tab";
+import { WorkspaceDeployDialog } from "./workspace-deploy-dialog";
 import { WorkspaceRailTabs } from "./workspace-rail-tabs";
 import { WorkspaceTasksTab } from "./workspace-tasks-tab";
 
@@ -251,7 +252,10 @@ export function WorkspacePanel({
     [diffFiles.length, openTodos, liveAgents],
   );
 
+  const [liveDeployedUrl, setLiveDeployedUrl] = useState<string | null>(null);
+
   const previewTargetUrl =
+    liveDeployedUrl ??
     gitPanelProps.prDeploymentUrl ??
     gitPanelProps.buildingDeploymentUrl ??
     null;
@@ -277,6 +281,15 @@ export function WorkspacePanel({
           onPick={pickBuiltinTab}
         />
         <div className="flex shrink-0 items-center gap-1">
+          <WorkspaceDeployDialog
+            sessionId={gitPanelProps.session.id}
+            hasSandbox={gitPanelProps.hasSandbox}
+            onOpenPreviewUrl={(url) => {
+              setLiveDeployedUrl(url);
+              pickBuiltinTab("preview");
+            }}
+            onAskAgentToFix={onMentionInChat}
+          />
           <Tooltip>
             <TooltipTrigger asChild>
               <button
