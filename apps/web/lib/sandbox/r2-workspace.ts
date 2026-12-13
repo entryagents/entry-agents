@@ -1,8 +1,55 @@
 import { createHash, createHmac } from "node:crypto";
 
 export const DEFAULT_R2_BUCKET = "entry-workspaces";
-export const MAX_WORKSPACE_ARCHIVE_BYTES = 100 * 1024 * 1024; // 100 MB compressed cap
-export const MAX_SINGLE_FILE_SIZE_MB = 25; // Skip accidental >25MB binary blobs
+export const MAX_WORKSPACE_ARCHIVE_BYTES = 250 * 1024 * 1024; // 250 MB default (free tier)
+export const MAX_SINGLE_FILE_SIZE_MB = 50; // 50 MB default single-file cap (free tier)
+
+export interface R2WorkspaceUploadLimits {
+  maxArchiveBytes: number;
+  maxSingleFileMb: number;
+  timeoutMs: number;
+}
+
+const MB = 1024 * 1024;
+
+/**
+ * Generous per-session Cloudflare R2 workspace archive limits by billing plan:
+ * - Free:    250 MB archive /  50 MB single file / 120s timeout
+ * - Sprint:  500 MB archive / 100 MB single file / 180s timeout
+ * - Builder:   1 GB archive / 250 MB single file / 240s timeout
+ * - Scale:     2 GB archive / 500 MB single file / 300s timeout
+ */
+export function getR2WorkspaceUploadLimits(
+  planId?: string | null,
+): R2WorkspaceUploadLimits {
+  const normalized = (planId ?? "").trim().toLowerCase();
+  if (normalized.startsWith("scale")) {
+    return {
+      maxArchiveBytes: 2048 * MB,
+      maxSingleFileMb: 500,
+      timeoutMs: 300_000,
+    };
+  }
+  if (normalized.startsWith("builder") || normalized === "pro") {
+    return {
+      maxArchiveBytes: 1024 * MB,
+      maxSingleFileMb: 250,
+      timeoutMs: 240_000,
+    };
+  }
+  if (normalized.startsWith("sprint") || normalized === "starter") {
+    return {
+      maxArchiveBytes: 500 * MB,
+      maxSingleFileMb: 100,
+      timeoutMs: 180_000,
+    };
+  }
+  return {
+    maxArchiveBytes: MAX_WORKSPACE_ARCHIVE_BYTES,
+    maxSingleFileMb: MAX_SINGLE_FILE_SIZE_MB,
+    timeoutMs: 120_000,
+  };
+}
 
 /**
  * Reproducible dependency, build-cache, and OS noise patterns excluded when
@@ -321,10 +368,12 @@ export async function r2PutObject(
   key: string,
   body: Uint8Array,
   contentType = "application/gzip",
+  maxArchiveBytes = MAX_WORKSPACE_ARCHIVE_BYTES,
 ): Promise<{ key: string; bytes: number; etag: string | null }> {
-  if (body.byteLength > MAX_WORKSPACE_ARCHIVE_BYTES) {
+  if (body.byteLength > maxArchiveBytes) {
+    const limitMb = Math.round(maxArchiveBytes / (1024 * 1024));
     throw new Error(
-      `Workspace archive (${body.byteLength} bytes) exceeds 100 MB safety cap`,
+      `Workspace archive (${body.byteLength} bytes) exceeds ${limitMb} MB plan cap`,
     );
   }
   const signed = signR2Request({
@@ -470,17 +519,18 @@ function shellQuote(value: string): string {
 export function buildWorkspaceTarCommand(
   workDir: string,
   outTarGzPath: string,
+  maxSingleFileMb = MAX_SINGLE_FILE_SIZE_MB,
 ): string {
   const excludeFlags = WORKSPACE_EXCLUDE_PATTERNS.map(
     (p) => `--exclude=${shellQuote(p)}`,
   ).join(" ");
-  // Find oversized files (>25MB) dynamically so accidental ISO/video/model downloads
-  // are skipped without losing normal source files, PDFs, or SQLite DBs.
+  // Find oversized files (> maxSingleFileMb) dynamically so accidental multi-GB
+  // dumps are skipped without losing source files, videos, PDFs, or SQLite DBs.
   return [
     `cd ${shellQuote(workDir)}`,
     `EXFILE="$(mktemp /tmp/.r2_exclude_XXXXXX)"`,
     `trap 'rm -f "$EXFILE"' EXIT`,
-    `find . -type f -size +${MAX_SINGLE_FILE_SIZE_MB}M -print | sed 's|^\\./||' > "$EXFILE" 2>/dev/null || true`,
+    `find . -type f -size +${maxSingleFileMb}M -print | sed 's|^\\./||' > "$EXFILE" 2>/dev/null || true`,
     `tar -czf ${shellQuote(outTarGzPath)} ${excludeFlags} --exclude-from="$EXFILE" .`,
   ].join(" && ");
 }
