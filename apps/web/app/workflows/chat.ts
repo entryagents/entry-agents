@@ -3526,6 +3526,7 @@ export async function runAgentWorkflow(options: Options) {
           ? { subagentMessageHistory: stepSubagentHistory }
           : {}),
         ...(lastKnownInputTokens !== undefined ? { lastKnownInputTokens } : {}),
+        ...(justCompactedBeforeStep ? { skipCompaction: true } : {}),
         ...(options.agentOptions?.permissionMode
           ? { permissionModeOverride: agentOptions.permissionMode }
           : {}),

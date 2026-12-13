@@ -299,7 +299,7 @@ export async function r2EnsureBucket(config: R2Config): Promise<void> {
     method: "HEAD",
     headers: head.headers,
   });
-  if (headRes.ok) return;
+  if (headRes.ok || headRes.status === 403) return;
 
   const put = signR2Request({
     config,
@@ -310,7 +310,7 @@ export async function r2EnsureBucket(config: R2Config): Promise<void> {
     method: "PUT",
     headers: put.headers,
   });
-  if (!putRes.ok && putRes.status !== 409) {
+  if (!putRes.ok && putRes.status !== 409 && putRes.status !== 403) {
     throw new Error(
       `R2 create bucket '${config.bucket}' failed: HTTP ${putRes.status} ${await putRes.text()}`,
     );
