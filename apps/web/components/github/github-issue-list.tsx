@@ -13,7 +13,6 @@ import { useMemo, useState } from "react";
 import {
   buildChatLinkForRepo,
   formatRelativeTimeShort,
-  sanitizeHexColor,
   type RepoOverviewIssue,
 } from "@/lib/github/repo-overview";
 
@@ -142,14 +141,14 @@ export function GitHubIssueList({
               <div className="flex min-w-0 flex-1 items-start gap-2.5">
                 {issue.state === "open" ? (
                   <CircleDot
-                    className="mt-0.5 size-4 shrink-0 text-emerald-500"
-                    strokeWidth={1.7}
+                    className="mt-0.5 size-4 shrink-0 text-foreground"
+                    strokeWidth={1.6}
                     aria-label="Open issue"
                   />
                 ) : (
                   <CheckCircle2
-                    className="mt-0.5 size-4 shrink-0 text-violet-500"
-                    strokeWidth={1.7}
+                    className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                    strokeWidth={1.6}
                     aria-label="Closed issue"
                   />
                 )}
@@ -163,21 +162,14 @@ export function GitHubIssueList({
                     >
                       {issue.title}
                     </a>
-                    {issue.labels.slice(0, 4).map((label) => {
-                      const hex = sanitizeHexColor(label.color);
-                      return (
-                        <span
-                          key={label.name}
-                          className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[10.5px] font-medium text-foreground/85"
-                        >
-                          <span
-                            className="size-1.5 rounded-full"
-                            style={{ backgroundColor: hex }}
-                          />
-                          {label.name}
-                        </span>
-                      );
-                    })}
+                    {issue.labels.slice(0, 4).map((label) => (
+                      <span
+                        key={label.name}
+                        className="inline-flex items-center rounded-md border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground"
+                      >
+                        {label.name}
+                      </span>
+                    ))}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-muted-foreground">
                     <span className="font-mono tabular-nums text-foreground/80">

@@ -18,7 +18,6 @@ import { useMemo, useState } from "react";
 import {
   buildChatLinkForRepo,
   formatRelativeTimeShort,
-  sanitizeHexColor,
   type GitHubCheckRollup,
   type GitHubPrState,
   type RepoOverviewPullRequest,
@@ -37,8 +36,8 @@ function PrStateIcon({ state }: { state: GitHubPrState }) {
     case "open":
       return (
         <GitPullRequest
-          className="mt-0.5 size-4 shrink-0 text-emerald-500"
-          strokeWidth={1.7}
+          className="mt-0.5 size-4 shrink-0 text-foreground"
+          strokeWidth={1.6}
           aria-label="Open pull request"
         />
       );
@@ -46,23 +45,23 @@ function PrStateIcon({ state }: { state: GitHubPrState }) {
       return (
         <GitPullRequestDraft
           className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-          strokeWidth={1.7}
+          strokeWidth={1.6}
           aria-label="Draft pull request"
         />
       );
     case "merged":
       return (
         <GitMerge
-          className="mt-0.5 size-4 shrink-0 text-violet-500"
-          strokeWidth={1.7}
+          className="mt-0.5 size-4 shrink-0 text-foreground/80"
+          strokeWidth={1.6}
           aria-label="Merged pull request"
         />
       );
     case "closed":
       return (
         <GitPullRequestClosed
-          className="mt-0.5 size-4 shrink-0 text-rose-500"
-          strokeWidth={1.7}
+          className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+          strokeWidth={1.6}
           aria-label="Closed pull request"
         />
       );
@@ -73,25 +72,25 @@ function PrStateBadge({ state }: { state: GitHubPrState }) {
   switch (state) {
     case "open":
       return (
-        <span className="inline-flex items-center rounded-md border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+        <span className="inline-flex items-center rounded-md border border-border/80 bg-foreground/5 px-1.5 py-0.5 text-[11px] font-medium text-foreground">
           Open
         </span>
       );
     case "draft":
       return (
-        <span className="inline-flex items-center rounded-md border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+        <span className="inline-flex items-center rounded-md border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
           Draft
         </span>
       );
     case "merged":
       return (
-        <span className="inline-flex items-center rounded-md border border-violet-500/25 bg-violet-500/10 px-1.5 py-0.5 text-[11px] font-medium text-violet-600 dark:text-violet-400">
+        <span className="inline-flex items-center rounded-md border border-border/80 bg-muted/60 px-1.5 py-0.5 text-[11px] font-medium text-foreground/85">
           Merged
         </span>
       );
     case "closed":
       return (
-        <span className="inline-flex items-center rounded-md border border-rose-500/25 bg-rose-500/10 px-1.5 py-0.5 text-[11px] font-medium text-rose-600 dark:text-rose-400">
+        <span className="inline-flex items-center rounded-md border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
           Closed
         </span>
       );
@@ -105,10 +104,10 @@ function CheckStatusBadge({ state }: { state: GitHubCheckRollup | null }) {
   if (state === "success") {
     return (
       <span
-        className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400"
+        className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground"
         title="All checks passed"
       >
-        <Check className="size-3.5" strokeWidth={2} />
+        <Check className="size-3.5 text-foreground" strokeWidth={1.8} />
         <span className="hidden sm:inline">Checks passing</span>
       </span>
     );
@@ -116,20 +115,20 @@ function CheckStatusBadge({ state }: { state: GitHubCheckRollup | null }) {
   if (state === "failure") {
     return (
       <span
-        className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-600 dark:text-rose-400"
+        className="inline-flex items-center gap-1 text-[11px] font-medium text-destructive"
         title="Checks failed"
       >
-        <X className="size-3.5" strokeWidth={2} />
+        <X className="size-3.5" strokeWidth={1.8} />
         <span className="hidden sm:inline">Checks failing</span>
       </span>
     );
   }
   return (
     <span
-      className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-600 dark:text-amber-400"
+      className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground"
       title="Checks running"
     >
-      <Clock className="size-3.5" strokeWidth={1.8} />
+      <Clock className="size-3.5" strokeWidth={1.6} />
       <span className="hidden sm:inline">Checks pending</span>
     </span>
   );
@@ -274,21 +273,14 @@ export function GitHubPrList({ owner, repo, pullRequests }: GitHubPrListProps) {
                         {pr.title}
                       </a>
                       <PrStateBadge state={pr.state} />
-                      {pr.labels.slice(0, 3).map((label) => {
-                        const hex = sanitizeHexColor(label.color);
-                        return (
-                          <span
-                            key={label.name}
-                            className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[10.5px] font-medium text-foreground/85"
-                          >
-                            <span
-                              className="size-1.5 rounded-full"
-                              style={{ backgroundColor: hex }}
-                            />
-                            {label.name}
-                          </span>
-                        );
-                      })}
+                      {pr.labels.slice(0, 3).map((label) => (
+                        <span
+                          key={label.name}
+                          className="inline-flex items-center rounded-md border border-border/70 bg-muted/40 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground"
+                        >
+                          {label.name}
+                        </span>
+                      ))}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-muted-foreground">

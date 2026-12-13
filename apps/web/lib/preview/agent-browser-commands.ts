@@ -68,7 +68,7 @@ export function normalizeAgentBrowserUrl(input: string): string | null {
  * current URL. Never silently swallows errors if both screenshot modes fail.
  */
 const CAPTURE_FRAME_CMD = [
-  `(agent-browser screenshot --screenshot-format jpeg --screenshot-quality 65 ${LIVE_FRAME_JPG} >/dev/null 2>&1 && printf 'image/jpeg\\n' && base64 -w0 ${LIVE_FRAME_JPG}) || (agent-browser screenshot ${LIVE_FRAME_PNG} >/dev/null && printf 'image/png\\n' && base64 -w0 ${LIVE_FRAME_PNG})`,
+  `(agent-browser screenshot --screenshot-format jpeg --screenshot-quality 90 ${LIVE_FRAME_JPG} >/dev/null 2>&1 && printf 'image/jpeg\\n' && base64 -w0 ${LIVE_FRAME_JPG}) || (agent-browser screenshot ${LIVE_FRAME_PNG} >/dev/null && printf 'image/png\\n' && base64 -w0 ${LIVE_FRAME_PNG})`,
   `printf '\\n${FRAME_META_DELIM}\\n'`,
   `agent-browser get url 2>/dev/null || true`,
 ].join(" && ");

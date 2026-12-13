@@ -60,7 +60,7 @@ export function GitHubRepoHeader({
   });
 
   return (
-    <header className="border-b border-border/70 bg-background/95 backdrop-blur-sm">
+    <header className="bg-background">
       <div className="mx-auto flex w-full max-w-5xl flex-col gap-3 px-4 py-4 sm:px-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2">
