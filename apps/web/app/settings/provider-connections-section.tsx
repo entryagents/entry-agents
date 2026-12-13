@@ -1,10 +1,17 @@
 "use client";
 
-import { Check, Loader2 } from "lucide-react";
+import { Loader2, Unlink } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
+import type { AuthAccountsResponse } from "@/app/api/auth/accounts/route";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { authClient } from "@/lib/auth/client";
 import { fetcher } from "@/lib/swr";
 
@@ -37,12 +44,17 @@ function GoogleIcon({ className }: { className?: string }) {
 }
 
 export function ProviderConnectionsSection() {
-  const { data, isLoading, mutate } = useSWR<{ providers: string[] }>(
+  const { data, isLoading, mutate } = useSWR<AuthAccountsResponse>(
     "/api/auth/accounts",
     fetcher,
   );
   const [linking, setLinking] = useState(false);
-  const connected = data?.providers.includes("google") ?? false;
+  const [unlinking, setUnlinking] = useState(false);
+
+  const googleAccount = data?.accounts?.find((a) => a.providerId === "google");
+  const connected =
+    Boolean(googleAccount) || (data?.providers.includes("google") ?? false);
+  const canDisconnect = (data?.providers.length ?? 0) > 1;
 
   async function connectGoogle() {
     setLinking(true);
@@ -68,43 +80,131 @@ export function ProviderConnectionsSection() {
     }
   }
 
+  async function disconnectGoogle() {
+    if (!canDisconnect || !googleAccount?.id) return;
+    setUnlinking(true);
+    try {
+      const result = await authClient.unlinkAccount({
+        accountId: googleAccount.id,
+      });
+      if (result?.error) {
+        toast.error(
+          result.error.message || "Failed to disconnect Google account",
+        );
+        return;
+      }
+      toast.success("Google account disconnected");
+      await mutate();
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Failed to disconnect Google account",
+      );
+    } finally {
+      setUnlinking(false);
+    }
+  }
+
+  const displayName =
+    googleAccount?.name || (connected ? "Google account" : "Not connected");
+  const displayEmail =
+    googleAccount?.email ||
+    (connected
+      ? "Linked for sign-in"
+      : "Connect Google for cross-device sign-in");
+
   return (
     <div className="flex flex-col justify-between rounded-xl border border-border/70 bg-card">
       <div className="border-b border-border/60 px-4 py-3">
-        <div className="flex items-center gap-2.5">
-          <GoogleIcon className="size-4" />
-          <span className="text-sm font-medium">Google</span>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <GoogleIcon className="size-4" />
+            <span className="text-sm font-medium">Google</span>
+          </div>
+          {connected ? (
+            <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+              <span
+                className="size-1.5 rounded-full bg-emerald-500"
+                aria-hidden="true"
+              />
+              <span>Connected</span>
+            </span>
+          ) : null}
         </div>
         <p className="mt-1.5 text-xs text-muted-foreground">
           Sign-in method for cross-device sessions
         </p>
       </div>
-      <div className="flex items-center justify-between gap-3 p-4">
-        <div className="flex items-center gap-2.5 text-sm">
-          <GoogleIcon className="size-5" />
-          <span className="font-medium">
-            {connected ? "Google account linked" : "Google account"}
-          </span>
+
+      <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex min-w-0 items-center gap-3">
+          <Avatar className="size-9 shrink-0 rounded-full border border-border/60">
+            <AvatarImage
+              src={googleAccount?.avatarUrl ?? undefined}
+              alt={displayName}
+            />
+            <AvatarFallback className="rounded-full bg-muted">
+              <GoogleIcon className="size-4" />
+            </AvatarFallback>
+          </Avatar>
+          <div className="min-w-0">
+            <p className="truncate text-sm font-medium text-foreground">
+              {displayName}
+            </p>
+            <p className="truncate text-xs text-muted-foreground">
+              {displayEmail}
+            </p>
+          </div>
         </div>
-        {isLoading ? (
-          <span className="text-xs text-muted-foreground">Checking</span>
-        ) : connected ? (
-          <span className="inline-flex items-center gap-1 font-mono text-xs font-medium text-emerald-600 dark:text-emerald-400">
-            <Check className="size-3.5" strokeWidth={1.75} />
-            Connected
-          </span>
-        ) : (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={linking}
-            onClick={() => void connectGoogle()}
-          >
-            {linking && <Loader2 className="mr-1.5 size-3 animate-spin" />}
-            Connect
-          </Button>
-        )}
+
+        <div className="flex shrink-0 items-center gap-2">
+          {isLoading ? (
+            <span className="text-xs text-muted-foreground">Checking…</span>
+          ) : connected ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={!canDisconnect || unlinking || linking}
+                    onClick={() => void disconnectGoogle()}
+                    className="h-8 text-xs text-muted-foreground hover:text-destructive"
+                  >
+                    {unlinking ? (
+                      <Loader2 className="mr-1.5 size-3 animate-spin" />
+                    ) : (
+                      <Unlink className="mr-1.5 size-3" strokeWidth={1.6} />
+                    )}
+                    Disconnect
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              {!canDisconnect ? (
+                <TooltipContent side="bottom">
+                  Link another account before disconnecting your only sign-in
+                  method
+                </TooltipContent>
+              ) : null}
+            </Tooltip>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={linking}
+              onClick={() => void connectGoogle()}
+              className="h-8 text-xs"
+            >
+              {linking ? (
+                <Loader2 className="mr-1.5 size-3 animate-spin" />
+              ) : null}
+              Connect
+            </Button>
+          )}
+        </div>
       </div>
     </div>
   );
