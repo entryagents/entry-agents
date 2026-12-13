@@ -476,6 +476,7 @@ export async function evaluateSandboxLifecycle(
 
     let savedSnapshotUrl: string | null = session.snapshotUrl ?? null;
     let savedSnapshotCreatedAt: Date | null = session.snapshotCreatedAt ?? null;
+    let r2ArchiveSucceeded = false;
     try {
       const { saveSandboxWorkspaceToR2 } = await import("./r2-sandbox-io");
       const archived = await saveSandboxWorkspaceToR2({
@@ -487,12 +488,31 @@ export async function evaluateSandboxLifecycle(
       if (archived?.snapshotUrl) {
         savedSnapshotUrl = archived.snapshotUrl;
         savedSnapshotCreatedAt = new Date();
+        r2ArchiveSucceeded = true;
       }
     } catch (r2Err) {
       console.warn(
         `[Lifecycle] R2 workspace backup before hibernation failed for session ${sessionId}:`,
         r2Err,
       );
+    }
+
+    // Safety net: if R2 backup failed (e.g. R2 403/outage or oversized archive),
+    // fall back to a native Boxd snapshot before destroying the VM so user files
+    // are never silently wiped.
+    if (!r2ArchiveSucceeded && typeof sandbox.snapshot === "function") {
+      try {
+        const nativeSnap = await sandbox.snapshot();
+        if (nativeSnap?.snapshotId) {
+          savedSnapshotUrl = nativeSnap.snapshotId;
+          savedSnapshotCreatedAt = new Date();
+        }
+      } catch (snapErr) {
+        console.warn(
+          `[Lifecycle] Native Boxd snapshot fallback also failed for session ${sessionId}:`,
+          snapErr,
+        );
+      }
     }
 
     if (typeof sandbox.destroy === "function") {

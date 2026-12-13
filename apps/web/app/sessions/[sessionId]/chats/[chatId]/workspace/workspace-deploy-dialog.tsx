@@ -1,15 +1,17 @@
 "use client";
 
 import {
+  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronUp,
   CloudUpload,
   Copy,
-  ExternalLink,
   Globe,
   Loader2,
+  Lock,
   RotateCw,
+  Terminal,
   Wrench,
 } from "lucide-react";
 import Link from "next/link";
@@ -19,22 +21,17 @@ import type {
   VercelDeployGetResponse,
   VercelDeployPostResponse,
 } from "@/app/api/sessions/[sessionId]/vercel-deploy/route";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import type {
-  VercelBuildLogLine,
-  VercelDeploymentSummary,
-  VercelReadyState,
+import {
+  sanitizeVercelProjectName,
+  type VercelBuildLogLine,
+  type VercelDeploymentSummary,
+  type VercelReadyState,
 } from "@/lib/vercel/deploy-utils";
 
 type Props = {
@@ -50,16 +47,22 @@ function isTerminalState(state: VercelReadyState): boolean {
   return state === "READY" || state === "ERROR" || state === "CANCELED";
 }
 
+function stageIndex(state: VercelReadyState, uploading: boolean): 0 | 1 | 2 {
+  if (uploading || state === "QUEUED") return 0;
+  if (state === "INITIALIZING" || state === "BUILDING") return 1;
+  return 2;
+}
+
 function statusLabel(state: VercelReadyState): string {
   switch (state) {
     case "QUEUED":
       return "Queued";
     case "INITIALIZING":
-      return "Initializing";
+      return "Preparing build";
     case "BUILDING":
       return "Building";
     case "READY":
-      return "Ready";
+      return "Live";
     case "ERROR":
       return "Build failed";
     case "CANCELED":
@@ -88,10 +91,27 @@ function formatElapsed(createdAt: number, nowMs: number): string {
   return `${min}m ${rem}s`;
 }
 
+function VercelMark({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 76 65"
+      fill="currentColor"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M37.5274 0L75.0548 65H0L37.5274 0Z" />
+    </svg>
+  );
+}
+
+const PIPELINE_STEPS = ["Upload", "Build", "Live"] as const;
+
 /**
- * Calm, responsive (mobile 375px + desktop 1440px) 1-click Vercel deployment
- * dialog with live readyState status, 16:9 deployment preview screenshot,
- * build log drawer, and instant "Ask agent to fix" handoff on build errors.
+ * Architectural Vercel Launchpad dialog:
+ * - Inline-editable live domain bar inside a 16:10 browser stage
+ * - 3-step live pipeline (Upload -> Build -> Live) with tabular-nums timer
+ * - Full-bleed live screenshot preview once READY, with one-tap workspace open
+ * - Instant "Fix with agent" handoff + expandable monospace build logs on error
  */
 export function WorkspaceDeployDialog({
   sessionId,
@@ -149,7 +169,6 @@ export function WorkspaceDeployDialog({
     }
   }, [open, connected, loadConfig]);
 
-  // Live 1s elapsed timer while building
   useEffect(() => {
     if (!deployment || isTerminalState(deployment.readyState)) return;
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -169,19 +188,13 @@ export function WorkspaceDeployDialog({
           { cache: "no-store" },
         );
         const data = (await res.json()) as VercelDeployGetResponse;
-        if (data.deployment) {
-          setDeployment(data.deployment);
-        }
-        if (data.logs) {
-          setLogs(data.logs);
-        }
+        if (data.deployment) setDeployment(data.deployment);
+        if (data.logs) setLogs(data.logs);
         if (data.previewImage) {
           setPreviewImage(data.previewImage);
           setPreviewMimeType(data.previewMimeType ?? "image/jpeg");
         }
-        if (data.error) {
-          setError(data.error);
-        }
+        if (data.error) setError(data.error);
       } catch {
         // Keep polling on transient network hiccups
       }
@@ -189,7 +202,6 @@ export function WorkspaceDeployDialog({
     [sessionId],
   );
 
-  // Poll Vercel readyState while deployment is in progress
   useEffect(() => {
     if (!deployment || isTerminalState(deployment.readyState)) return;
     const id = window.setInterval(() => {
@@ -198,7 +210,6 @@ export function WorkspaceDeployDialog({
     return () => window.clearInterval(id);
   }, [deployment, pollStatus]);
 
-  // Capture 16:9 preview thumbnail once deployment reaches READY
   useEffect(() => {
     if (
       !deployment ||
@@ -216,11 +227,8 @@ export function WorkspaceDeployDialog({
   }, [deployment, pollStatus]);
 
   const handleDeploy = async () => {
-    const trimmed = projectName.trim();
-    if (!trimmed) {
-      toast.error("Enter a project name");
-      return;
-    }
+    const slug = sanitizeVercelProjectName(projectName);
+    setProjectName(slug);
     setDeploying(true);
     setError(null);
     setPreviewImage(null);
@@ -231,7 +239,7 @@ export function WorkspaceDeployDialog({
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          projectName: trimmed,
+          projectName: slug,
           target,
           teamId: linkedTeamId,
         }),
@@ -245,7 +253,6 @@ export function WorkspaceDeployDialog({
       }
       setNowMs(Date.now());
       setDeployment(data.deployment);
-      toast.success("Deployment started on Vercel");
     } catch {
       setError("Could not reach deployment service");
       toast.error("Could not reach deployment service");
@@ -255,8 +262,10 @@ export function WorkspaceDeployDialog({
   };
 
   const handleCopyUrl = () => {
-    if (!deployment?.url) return;
-    void navigator.clipboard?.writeText(deployment.url);
+    const targetUrl =
+      deployment?.url ??
+      `https://${sanitizeVercelProjectName(projectName)}.vercel.app`;
+    void navigator.clipboard?.writeText(targetUrl);
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1800);
   };
@@ -277,6 +286,14 @@ export function WorkspaceDeployDialog({
   };
 
   const latestLogLine = logs.at(-1)?.text ?? null;
+  const activeStep = deployment
+    ? stageIndex(deployment.readyState, deploying)
+    : deploying
+      ? 0
+      : -1;
+  const displayHost = deployment?.url
+    ? deployment.url.replace(/^https?:\/\//, "")
+    : `${sanitizeVercelProjectName(projectName || "entry-app")}.vercel.app`;
 
   return (
     <>
@@ -301,110 +318,362 @@ export function WorkspaceDeployDialog({
       </Tooltip>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="w-[calc(100vw-24px)] max-h-[85dvh] overflow-y-auto p-0 sm:max-w-lg">
-          <DialogHeader className="border-b border-border px-4 py-3">
+        <DialogContent className="w-[calc(100vw-24px)] max-h-[88dvh] overflow-y-auto rounded-2xl border border-border/80 bg-background p-0 shadow-2xl sm:max-w-xl">
+          {/* Blended top bar — no harsh divider line */}
+          <div className="flex items-center justify-between gap-3 px-4 pt-4 pb-2 pr-11">
             <DialogTitle className="flex items-center gap-2 text-sm font-medium text-foreground">
-              <CloudUpload
-                className="size-4 text-muted-foreground"
-                strokeWidth={1.6}
-              />
-              <span>Deploy to Vercel</span>
+              <span className="inline-flex size-6 items-center justify-center rounded-md bg-foreground text-background">
+                <VercelMark className="size-3" />
+              </span>
+              <span>Deploy</span>
+              {deployment ? (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-muted/35 px-2 py-0.5 text-[11px] font-medium text-foreground">
+                  <span
+                    className={`size-1.5 rounded-full ${statusDotClass(deployment.readyState)}`}
+                    aria-hidden="true"
+                  />
+                  <span>{statusLabel(deployment.readyState)}</span>
+                  {!isTerminalState(deployment.readyState) ? (
+                    <span className="font-mono tabular-nums text-muted-foreground">
+                      {formatElapsed(deployment.createdAt, nowMs)}
+                    </span>
+                  ) : null}
+                </span>
+              ) : null}
             </DialogTitle>
-          </DialogHeader>
 
-          <div className="space-y-4 p-4">
+            {connected ? (
+              <div
+                className="inline-flex shrink-0 rounded-lg border border-border/70 bg-muted/30 p-0.5"
+                role="group"
+                aria-label="Deployment target"
+              >
+                {(["production", "preview"] as const).map((item) => {
+                  const active = target === item;
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => setTarget(item)}
+                      disabled={deploying}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors duration-150 ${
+                        active
+                          ? "bg-background text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {item === "production" ? "Production" : "Preview"}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
+
+          <div className="space-y-3 px-4 pb-4">
             {loadingConfig && connected === null ? (
-              <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
+              <div className="flex items-center justify-center gap-2 py-12 text-xs text-muted-foreground">
                 <Loader2 className="size-4 animate-spin" />
                 <span>Checking Vercel connection…</span>
               </div>
             ) : connected === false ? (
-              <div className="space-y-3 rounded-xl border border-border bg-muted/20 p-4">
-                <div className="space-y-1">
-                  <p className="text-sm font-medium text-foreground">
-                    Connect Vercel to deploy
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    Link your Vercel account in Settings so Entry can publish
-                    this workspace directly to your own project URL.
-                  </p>
+              <div className="rounded-xl border border-border/80 bg-muted/20 p-5 text-center">
+                <div className="mx-auto mb-3 flex size-10 items-center justify-center rounded-xl bg-foreground text-background">
+                  <VercelMark className="size-4" />
                 </div>
+                <p className="text-sm font-medium text-foreground">
+                  Connect your Vercel account
+                </p>
+                <p className="mx-auto mt-1 max-w-xs text-xs text-muted-foreground">
+                  Publish this workspace directly to your own Vercel project
+                  with live status and preview screenshots.
+                </p>
                 <Link
                   href="/settings"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-foreground px-3 text-xs font-medium text-background transition-opacity duration-150 hover:opacity-90"
+                  className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-lg bg-foreground px-3.5 text-xs font-medium text-background transition-opacity duration-150 hover:opacity-90"
                 >
-                  <span>Open settings</span>
-                  <ExternalLink className="size-3.5" strokeWidth={1.6} />
+                  <span>Connect in Settings</span>
+                  <ArrowUpRight className="size-3.5" strokeWidth={1.6} />
                 </Link>
               </div>
             ) : (
               <>
-                {/* Project name + target controls */}
-                <div className="space-y-3">
-                  <div className="space-y-1.5">
-                    <label
-                      htmlFor="vercel-deploy-project-name"
-                      className="block text-xs font-medium text-foreground"
-                    >
-                      Project name
-                    </label>
-                    <Input
-                      id="vercel-deploy-project-name"
-                      value={projectName}
-                      onChange={(e) => setProjectName(e.target.value)}
-                      placeholder="my-app"
-                      disabled={deploying}
-                      className="h-9 font-mono text-base sm:h-8 sm:text-xs"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                {/* Hero Browser-Framed Stage */}
+                <div className="overflow-hidden rounded-xl border border-border/80 bg-muted/15">
+                  {/* Inline-editable domain chrome */}
+                  <div className="flex items-center gap-2 border-b border-border/60 bg-muted/25 px-3 py-2">
                     <div
-                      className="inline-flex w-full rounded-lg border border-border bg-muted/25 p-0.5 sm:w-auto"
-                      role="group"
-                      aria-label="Deployment target"
+                      className="hidden items-center gap-1 sm:flex"
+                      aria-hidden="true"
                     >
-                      {(["production", "preview"] as const).map((item) => {
-                        const active = target === item;
-                        return (
-                          <button
-                            key={item}
-                            type="button"
-                            onClick={() => setTarget(item)}
-                            disabled={deploying}
-                            className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium transition-colors duration-150 sm:flex-initial sm:py-1 ${
-                              active
-                                ? "bg-background text-foreground shadow-xs"
-                                : "text-muted-foreground hover:text-foreground"
-                            }`}
-                          >
-                            {item === "production" ? "Production" : "Preview"}
-                          </button>
-                        );
-                      })}
+                      <span className="size-2 rounded-full bg-border" />
+                      <span className="size-2 rounded-full bg-border" />
+                      <span className="size-2 rounded-full bg-border" />
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => void handleDeploy()}
-                      disabled={deploying || !hasSandbox}
-                      className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-foreground px-4 text-xs font-medium text-background transition-opacity duration-150 hover:opacity-90 disabled:opacity-50 sm:h-8 sm:w-auto"
-                    >
-                      {deploying ? (
-                        <Loader2 className="size-3.5 animate-spin" />
-                      ) : deployment ? (
-                        <RotateCw className="size-3.5" strokeWidth={1.6} />
-                      ) : (
-                        <CloudUpload className="size-3.5" strokeWidth={1.6} />
-                      )}
-                      <span>
-                        {deploying
-                          ? "Uploading…"
-                          : deployment
-                            ? "Redeploy"
-                            : "Deploy"}
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md border border-border/70 bg-background px-2.5 py-1">
+                      <Lock
+                        className="size-3 shrink-0 text-muted-foreground"
+                        strokeWidth={1.6}
+                      />
+                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                        https://
                       </span>
-                    </button>
+                      <input
+                        type="text"
+                        value={projectName}
+                        onChange={(e) => setProjectName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !deploying && hasSandbox) {
+                            e.preventDefault();
+                            void handleDeploy();
+                          }
+                        }}
+                        placeholder="my-app"
+                        aria-label="Vercel project name"
+                        disabled={deploying}
+                        className="min-w-0 flex-1 bg-transparent font-mono text-base font-medium text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-[11px]"
+                      />
+                      <span className="hidden shrink-0 font-mono text-[11px] text-muted-foreground sm:inline">
+                        .vercel.app
+                      </span>
+                    </div>
+
+                    {deployment?.url ? (
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={handleCopyUrl}
+                          aria-label="Copy deployment URL"
+                          className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                        >
+                          {copied ? (
+                            <Check className="size-3.5 text-emerald-500" />
+                          ) : (
+                            <Copy className="size-3.5" strokeWidth={1.6} />
+                          )}
+                        </button>
+                        <a
+                          href={deployment.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          aria-label="Visit live deployment"
+                          className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                        >
+                          <ArrowUpRight
+                            className="size-3.5"
+                            strokeWidth={1.6}
+                          />
+                        </a>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {/* 16:10 Stage Canvas */}
+                  <div className="relative aspect-[16/10] w-full bg-background">
+                    {deployment?.readyState === "READY" ? (
+                      previewImage ? (
+                        <div className="group relative h-full w-full">
+                          {/* oxlint-disable @next/next/no-img-element */}
+                          <img
+                            src={`data:${previewMimeType};base64,${previewImage}`}
+                            alt={`Live preview of ${deployment.name}`}
+                            className="h-full w-full object-cover object-top"
+                          />
+                          <div className="absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-background/95 via-background/70 to-transparent px-3 pt-8 pb-3">
+                            <span className="truncate font-mono text-[11px] text-foreground">
+                              {displayHost}
+                            </span>
+                            {deployment.url && onOpenPreviewUrl ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (deployment.url) {
+                                    onOpenPreviewUrl(deployment.url);
+                                    setOpen(false);
+                                  }
+                                }}
+                                className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-foreground px-2.5 text-xs font-medium text-background transition-opacity duration-150 hover:opacity-90"
+                              >
+                                <Globe className="size-3" strokeWidth={1.6} />
+                                <span>Open in browser</span>
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex h-full flex-col items-center justify-center gap-2.5 p-6 text-center">
+                          {capturingPreview ? (
+                            <>
+                              <Loader2 className="size-4 animate-spin text-muted-foreground" />
+                              <p className="text-xs text-muted-foreground">
+                                Capturing live preview…
+                              </p>
+                            </>
+                          ) : (
+                            <>
+                              <span className="inline-flex size-9 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                                <Check className="size-4" strokeWidth={2} />
+                              </span>
+                              <div className="space-y-0.5">
+                                <p className="text-sm font-medium text-foreground">
+                                  Live on Vercel
+                                </p>
+                                <p className="font-mono text-xs text-muted-foreground">
+                                  {displayHost}
+                                </p>
+                              </div>
+                              {deployment.url && onOpenPreviewUrl ? (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (deployment.url) {
+                                      onOpenPreviewUrl(deployment.url);
+                                      setOpen(false);
+                                    }
+                                  }}
+                                  className="mt-1 inline-flex h-8 items-center gap-1.5 rounded-lg bg-foreground px-3.5 text-xs font-medium text-background transition-opacity duration-150 hover:opacity-90"
+                                >
+                                  <Globe
+                                    className="size-3.5"
+                                    strokeWidth={1.6}
+                                  />
+                                  <span>Open in browser</span>
+                                </button>
+                              ) : null}
+                            </>
+                          )}
+                        </div>
+                      )
+                    ) : deployment?.readyState === "ERROR" ? (
+                      <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+                        <div className="space-y-1">
+                          <p className="text-sm font-medium text-foreground">
+                            Build failed on Vercel
+                          </p>
+                          <p className="mx-auto max-w-sm line-clamp-3 font-mono text-[11px] text-destructive">
+                            {deployment.errorMessage ||
+                              latestLogLine ||
+                              "Inspect the build logs below for details."}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                          {onAskAgentToFix ? (
+                            <button
+                              type="button"
+                              onClick={handleAskAgentToFix}
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-foreground px-3.5 text-xs font-medium text-background transition-opacity duration-150 hover:opacity-90"
+                            >
+                              <Wrench className="size-3.5" strokeWidth={1.6} />
+                              <span>Fix with agent</span>
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => setShowLogs(true)}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                          >
+                            <Terminal className="size-3.5" strokeWidth={1.6} />
+                            <span>Inspect logs</span>
+                          </button>
+                        </div>
+                      </div>
+                    ) : deploying || deployment ? (
+                      <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
+                        {/* 3-Step Pipeline */}
+                        <div className="flex w-full max-w-xs items-center justify-between gap-2">
+                          {PIPELINE_STEPS.map((step, idx) => {
+                            const done = activeStep > idx;
+                            const current = activeStep === idx;
+                            return (
+                              <div
+                                key={step}
+                                className="flex flex-1 flex-col items-center gap-1.5"
+                              >
+                                <div className="flex w-full items-center">
+                                  <div
+                                    className={`h-px flex-1 ${
+                                      idx === 0
+                                        ? "bg-transparent"
+                                        : done || current
+                                          ? "bg-foreground/40"
+                                          : "bg-border"
+                                    }`}
+                                  />
+                                  <span
+                                    className={`inline-flex size-5 shrink-0 items-center justify-center rounded-full border text-[10px] font-medium tabular-nums ${
+                                      done
+                                        ? "border-foreground bg-foreground text-background"
+                                        : current
+                                          ? "border-foreground bg-background text-foreground"
+                                          : "border-border bg-background text-muted-foreground"
+                                    }`}
+                                  >
+                                    {done ? (
+                                      <Check
+                                        className="size-3"
+                                        strokeWidth={2}
+                                      />
+                                    ) : current ? (
+                                      <Loader2 className="size-3 animate-spin" />
+                                    ) : (
+                                      idx + 1
+                                    )}
+                                  </span>
+                                  <div
+                                    className={`h-px flex-1 ${
+                                      idx === PIPELINE_STEPS.length - 1
+                                        ? "bg-transparent"
+                                        : done
+                                          ? "bg-foreground/40"
+                                          : "bg-border"
+                                    }`}
+                                  />
+                                </div>
+                                <span
+                                  className={`text-[11px] ${
+                                    current || done
+                                      ? "font-medium text-foreground"
+                                      : "text-muted-foreground"
+                                  }`}
+                                >
+                                  {step}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <p className="max-w-sm truncate font-mono text-[11px] text-muted-foreground">
+                          {deploying
+                            ? "Uploading workspace files to Vercel…"
+                            : latestLogLine ||
+                              `${statusLabel(deployment!.readyState)}…`}
+                        </p>
+                      </div>
+                    ) : (
+                      /* Ready-to-ship architectural launch canvas */
+                      <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+                        <div className="space-y-1">
+                          <p className="text-sm font-medium text-foreground">
+                            Ready to ship
+                          </p>
+                          <p className="max-w-xs text-xs text-muted-foreground">
+                            Edit the project slug above, then publish directly
+                            from this workspace to your Vercel account.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeploy()}
+                          disabled={deploying || !hasSandbox}
+                          className="inline-flex h-9 items-center gap-2 rounded-lg bg-foreground px-4 text-xs font-medium text-background transition-opacity duration-150 hover:opacity-90 disabled:opacity-50"
+                        >
+                          <VercelMark className="size-3" />
+                          <span>Deploy to Vercel</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -414,189 +683,61 @@ export function WorkspaceDeployDialog({
                   </div>
                 ) : null}
 
-                {/* Deployment status + 16:9 preview card */}
+                {/* Compact footer bar: Logs + Dashboard + Redeploy */}
                 {deployment ? (
-                  <div className="overflow-hidden rounded-xl border border-border bg-background">
-                    {/* Status & URL header */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2.5">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          className={`size-2 shrink-0 rounded-full ${statusDotClass(deployment.readyState)}`}
-                          aria-hidden="true"
-                        />
-                        <span className="text-xs font-medium text-foreground">
-                          {statusLabel(deployment.readyState)}
-                        </span>
-                        {!isTerminalState(deployment.readyState) ? (
-                          <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                            {formatElapsed(deployment.createdAt, nowMs)}
-                          </span>
-                        ) : null}
-                      </div>
-
-                      {deployment.url ? (
-                        <div className="flex min-w-0 items-center gap-1">
-                          <a
-                            href={deployment.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="max-w-[180px] truncate font-mono text-xs text-muted-foreground transition-colors hover:text-foreground sm:max-w-[240px]"
-                          >
-                            {deployment.url.replace(/^https?:\/\//, "")}
-                          </a>
-                          <button
-                            type="button"
-                            onClick={handleCopyUrl}
-                            aria-label="Copy deployment URL"
-                            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
-                          >
-                            {copied ? (
-                              <Check className="size-3.5 text-emerald-500" />
-                            ) : (
-                              <Copy className="size-3.5" strokeWidth={1.6} />
-                            )}
-                          </button>
-                          <a
-                            href={deployment.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            aria-label="Open deployment in new tab"
-                            className="inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
-                          >
-                            <ExternalLink
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setShowLogs((prev) => !prev)}
+                          className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                        >
+                          <Terminal className="size-3.5" strokeWidth={1.6} />
+                          <span>Build logs</span>
+                          {showLogs ? (
+                            <ChevronUp className="size-3.5" strokeWidth={1.6} />
+                          ) : (
+                            <ChevronDown
                               className="size-3.5"
                               strokeWidth={1.6}
                             />
-                          </a>
-                        </div>
-                      ) : null}
-                    </div>
+                          )}
+                        </button>
 
-                    {/* 16:9 Preview frame */}
-                    <div className="relative aspect-video w-full bg-muted/20">
-                      {deployment.readyState === "READY" ? (
-                        previewImage ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (deployment.url && onOpenPreviewUrl) {
-                                onOpenPreviewUrl(deployment.url);
-                                setOpen(false);
-                              }
-                            }}
-                            className="group relative block h-full w-full overflow-hidden text-left"
-                            aria-label="Open deployment in workspace browser"
+                        {deployment.inspectorUrl ? (
+                          <a
+                            href={deployment.inspectorUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
                           >
-                            {/* oxlint-disable @next/next/no-img-element */}
-                            <img
-                              src={`data:${previewMimeType};base64,${previewImage}`}
-                              alt={`Preview of ${deployment.name}`}
-                              className="h-full w-full object-cover object-top"
+                            <span>Dashboard</span>
+                            <ArrowUpRight
+                              className="size-3"
+                              strokeWidth={1.6}
                             />
-                            <span className="absolute right-2.5 bottom-2.5 inline-flex items-center gap-1 rounded-md border border-border bg-background/90 px-2.5 py-1 text-xs font-medium text-foreground backdrop-blur-xs transition-opacity duration-150 sm:opacity-0 sm:group-hover:opacity-100">
-                              <Globe className="size-3" strokeWidth={1.6} />
-                              <span>Open in browser</span>
-                            </span>
-                          </button>
-                        ) : (
-                          <div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center">
-                            {capturingPreview ? (
-                              <>
-                                <Loader2 className="size-4 animate-spin text-muted-foreground" />
-                                <p className="text-xs text-muted-foreground">
-                                  Capturing live preview…
-                                </p>
-                              </>
-                            ) : (
-                              <>
-                                <Globe
-                                  className="size-4 text-muted-foreground"
-                                  strokeWidth={1.5}
-                                />
-                                <p className="text-xs font-medium text-foreground">
-                                  Deployment is live
-                                </p>
-                                {deployment.url && onOpenPreviewUrl ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      if (deployment.url) {
-                                        onOpenPreviewUrl(deployment.url);
-                                        setOpen(false);
-                                      }
-                                    }}
-                                    className="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
-                                  >
-                                    Open in browser
-                                  </button>
-                                ) : null}
-                              </>
-                            )}
-                          </div>
-                        )
-                      ) : deployment.readyState === "ERROR" ? (
-                        <div className="flex h-full flex-col items-center justify-center gap-3 p-4 text-center">
-                          <p className="max-w-sm text-xs text-destructive">
-                            {deployment.errorMessage ||
-                              latestLogLine ||
-                              "Vercel build failed. Check the build logs below."}
-                          </p>
-                          {onAskAgentToFix ? (
-                            <button
-                              type="button"
-                              onClick={handleAskAgentToFix}
-                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted"
-                            >
-                              <Wrench className="size-3.5" strokeWidth={1.6} />
-                              <span>Ask agent to fix</span>
-                            </button>
-                          ) : null}
-                        </div>
-                      ) : (
-                        <div className="flex h-full flex-col items-center justify-center gap-2 p-4 text-center">
-                          <Loader2 className="size-4 animate-spin text-muted-foreground" />
-                          <p className="text-xs font-medium text-foreground">
-                            {statusLabel(deployment.readyState)} on Vercel
-                          </p>
-                          {latestLogLine ? (
-                            <p className="max-w-full truncate px-2 font-mono text-[11px] text-muted-foreground">
-                              {latestLogLine}
-                            </p>
-                          ) : null}
-                        </div>
-                      )}
-                    </div>
+                          </a>
+                        ) : null}
+                      </div>
 
-                    {/* Footer: Build logs toggle + Vercel dashboard link */}
-                    <div className="flex items-center justify-between border-t border-border px-3 py-2">
                       <button
                         type="button"
-                        onClick={() => setShowLogs((prev) => !prev)}
-                        className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
+                        onClick={() => void handleDeploy()}
+                        disabled={deploying || !hasSandbox}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
                       >
-                        <span>Build logs</span>
-                        {showLogs ? (
-                          <ChevronUp className="size-3.5" strokeWidth={1.6} />
+                        {deploying ? (
+                          <Loader2 className="size-3.5 animate-spin" />
                         ) : (
-                          <ChevronDown className="size-3.5" strokeWidth={1.6} />
+                          <RotateCw className="size-3.5" strokeWidth={1.6} />
                         )}
+                        <span>Redeploy</span>
                       </button>
-
-                      {deployment.inspectorUrl ? (
-                        <a
-                          href={deployment.inspectorUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
-                        >
-                          <span>Vercel dashboard</span>
-                          <ExternalLink className="size-3" strokeWidth={1.6} />
-                        </a>
-                      ) : null}
                     </div>
 
                     {showLogs ? (
-                      <div className="max-h-40 overflow-auto border-t border-border bg-muted/20 p-3 font-mono text-[11px] leading-relaxed text-foreground/90">
+                      <div className="max-h-40 overflow-auto rounded-xl border border-border/70 bg-muted/20 p-3 font-mono text-[11px] leading-relaxed text-foreground/90">
                         {logs.length > 0 ? (
                           logs.map((line) => (
                             <div
