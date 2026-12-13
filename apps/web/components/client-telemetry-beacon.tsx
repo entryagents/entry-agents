@@ -272,10 +272,20 @@ export function ClientTelemetryBeacon() {
 
   // Rate-capped browser JS error capture (max 3 per tab session)
   useEffect(() => {
+    const isIgnoredClientError = (msg: string): boolean =>
+      !msg ||
+      msg === "Script error." ||
+      msg.includes("ResizeObserver loop") ||
+      msg.includes("NEXT_REDIRECT") ||
+      msg.includes("NEXT_NOT_FOUND") ||
+      msg.includes("window.ethereum") ||
+      msg.includes("chrome-extension://") ||
+      msg.includes("moz-extension://");
+
     const reportError = (message: string) => {
       if (errorCountRef.current >= 3) return;
       const cleaned = message.trim();
-      if (!cleaned || cleaned === "ResizeObserver loop limit exceeded") return;
+      if (isIgnoredClientError(cleaned)) return;
       errorCountRef.current += 1;
       const ctx = readClientContext();
       sendBeaconPayload({
