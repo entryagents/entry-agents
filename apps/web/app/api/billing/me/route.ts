@@ -11,11 +11,15 @@ import { addOneCalendarMonth, getPlanDefinition } from "@/lib/billing/plans";
  * Lightweight "what plan am I on / how much credit do I have left" read,
  * used by the sidebar balance widget and /settings/billing.
  */
-export async function GET() {
+export async function GET(req: Request) {
   const session = await getServerSession();
   if (!session?.user?.id) {
     return Response.json({ error: "Not authenticated" }, { status: 401 });
   }
+  const detectedCurrency: "NGN" | "USD" =
+    req.headers.get("x-vercel-ip-country")?.trim().toUpperCase() === "NG"
+      ? "NGN"
+      : "USD";
 
   // OWN expiry enforcement (see enforcePlanExpiry): a lapsed
   // subscriber's plan reverts to Free on their next billing-page visit,
@@ -179,6 +183,7 @@ export async function GET() {
       sandboxUsage,
       dailyPromptLimit: plan.dailyPromptLimit ?? null,
       dailyPromptsUsed,
+      detectedCurrency,
     },
     {
       headers: {

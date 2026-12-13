@@ -51,7 +51,7 @@ export const users = pgTable("users", {
   // Spendable balance, in USD cents, against the live model cost catalog.
   // Free-plan users get a small one-time trial grant here; paid plans get
   // their creditGrantCents re-topped-up on each successful renewal.
-  creditBalanceCents: integer("credit_balance_cents").notNull().default(100),
+  creditBalanceCents: integer("credit_balance_cents").notNull().default(50),
   // Subscription-grant pool (2026-09-15, owner: "when monthly
   // subscription expires, user credit expires along with it"). Tracks
   // how much of the balance is unspent plan-grant credit. Usage debits

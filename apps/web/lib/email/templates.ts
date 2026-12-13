@@ -152,20 +152,20 @@ export function renderWelcomeEmail(params: {
   const ctaUrl = `${APP_URL}/chats`;
 
   const bodyHtml = `
-    <p style="margin:0;">${escapeHtml(greeting)} your Entry workspace is ready with $1.00 in starter credit.</p>
+    <p style="margin:0;">${escapeHtml(greeting)} your Entry workspace is ready with $0.50 in starter credit.</p>
   `;
 
   return {
     subject: "Welcome to Entry",
     html: renderLayout({
       previewText:
-        "Your Entry workspace is ready with $1.00 in starter credit.",
+        "Your Entry workspace is ready with $0.50 in starter credit.",
       heading: "Welcome to Entry",
       bodyHtml,
       ctaLabel: "Open Entry",
       ctaUrl,
     }),
-    text: `${greeting}\n\nYour Entry workspace is ready with $1.00 in starter credit.\n\nOpen Entry: ${ctaUrl}\n`,
+    text: `${greeting}\n\nYour Entry workspace is ready with $0.50 in starter credit.\n\nOpen Entry: ${ctaUrl}\n`,
   };
 }
 

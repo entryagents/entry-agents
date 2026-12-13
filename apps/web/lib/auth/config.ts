@@ -203,11 +203,11 @@ export const auth = betterAuth({
               id: nanoid(),
               userId: user.id,
               type: "signup_trial",
-              amountCents: 100,
+              amountCents: 50,
               balanceAfterCents:
                 (user as { creditBalanceCents?: number }).creditBalanceCents ??
-                100,
-              description: "Welcome credit ($1.00)",
+                50,
+              description: "Welcome credit ($0.50)",
             });
           } catch (err) {
             console.error(

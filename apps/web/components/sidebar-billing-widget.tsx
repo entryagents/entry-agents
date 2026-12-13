@@ -18,6 +18,7 @@ export interface BillingMeResponse {
   plan: string;
   isAdmin?: boolean;
   planName: string;
+  detectedCurrency?: "NGN" | "USD";
   creditBalanceCents: number;
   creditGrantCents: number;
   planCreditCents?: number;
