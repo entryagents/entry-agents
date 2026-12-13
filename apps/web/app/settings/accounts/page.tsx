@@ -13,29 +13,43 @@ export const metadata: Metadata = {
 
 export default function AccountsPage() {
   return (
-    <div className="space-y-6">
-      <div className="space-y-1 border-b border-border/70 pb-4">
-        <h1 className="text-2xl font-semibold tracking-tight">
+    <div className="mx-auto max-w-3xl space-y-8">
+      <header className="space-y-1">
+        <h1 className="text-xl font-medium tracking-tight text-foreground">
           Connected accounts
         </h1>
-        <p className="max-w-2xl text-sm text-muted-foreground">
-          Link GitHub, Vercel, and Google for sign-in, repository permissions,
-          and deployments. External toolkits and API keys live in Integrations.
+        <p className="text-sm text-muted-foreground">
+          Manage sign-in providers, repository access, and active sessions
         </p>
-      </div>
+      </header>
 
-      <div className="grid gap-4 md:grid-cols-2">
-        <Suspense fallback={<VercelSectionSkeleton />}>
-          <VercelSection />
+      <section className="space-y-3">
+        <h2 className="text-xs font-medium text-muted-foreground">
+          Sign-in &amp; deployments
+        </h2>
+        <div className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border/70 bg-card">
+          <Suspense fallback={<VercelSectionSkeleton />}>
+            <VercelSection />
+          </Suspense>
+          <ProviderConnectionsSection />
+        </div>
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="text-xs font-medium text-muted-foreground">
+          Repositories
+        </h2>
+        <Suspense fallback={<AccountsSectionSkeleton />}>
+          <AccountsSection />
         </Suspense>
-        <ProviderConnectionsSection />
-      </div>
+      </section>
 
-      <Suspense fallback={<AccountsSectionSkeleton />}>
-        <AccountsSection />
-      </Suspense>
-
-      <ActiveSessionsSection />
+      <section className="space-y-3">
+        <h2 className="text-xs font-medium text-muted-foreground">
+          Active sessions
+        </h2>
+        <ActiveSessionsSection />
+      </section>
     </div>
   );
 }

@@ -131,51 +131,46 @@ export function ActiveSessionsSection() {
   }
 
   return (
-    <section
+    <div
       id="sessions"
-      className="rounded-xl border border-border/70 bg-card p-5"
+      className="overflow-hidden rounded-xl border border-border/70 bg-card"
     >
-      <div className="flex flex-col gap-3 border-b border-border/60 pb-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="space-y-1">
-          <h2 className="text-base font-medium text-foreground">
-            Active sessions
-          </h2>
-          <p className="text-sm text-muted-foreground">
+      {otherSessionsCount > 0 ? (
+        <div className="flex flex-col gap-3 border-b border-border/60 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-xs text-muted-foreground">
             Devices currently signed in to your account
           </p>
-        </div>
-        {otherSessionsCount > 0 ? (
           <Button
             type="button"
             variant="outline"
             size="sm"
             disabled={revokingId !== null}
             onClick={() => handleRevoke("other")}
-            className="w-fit transition-colors"
+            className="h-8 w-fit rounded-lg text-xs transition-colors"
           >
             {revokingId === "other" ? (
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              <Loader2 className="mr-1.5 size-3.5 animate-spin" />
             ) : (
-              <LogOut className="mr-2 h-4 w-4" />
+              <LogOut className="mr-1.5 size-3.5" strokeWidth={1.6} />
             )}
             Revoke other sessions
           </Button>
-        ) : null}
-      </div>
+        </div>
+      ) : null}
 
       <div className="divide-y divide-border/60">
         {isLoading ? (
-          <div className="space-y-3 pt-4">
-            <Skeleton className="h-14 w-full rounded-lg" />
-            <Skeleton className="h-14 w-full rounded-lg" />
+          <div className="space-y-3 px-5 py-4">
+            <Skeleton className="h-12 w-full rounded-lg" />
+            <Skeleton className="h-12 w-full rounded-lg" />
           </div>
         ) : error ? (
-          <p className="pt-4 text-sm text-muted-foreground">
-            Could not load active sessions.
+          <p className="px-5 py-4 text-xs text-muted-foreground">
+            Could not load active sessions
           </p>
         ) : sessions.length === 0 ? (
-          <p className="pt-4 text-sm text-muted-foreground">
-            No active sessions found.
+          <p className="px-5 py-4 text-xs text-muted-foreground">
+            No active sessions found
           </p>
         ) : (
           sessions.map((session) => {
@@ -183,20 +178,24 @@ export function ActiveSessionsSection() {
             return (
               <div
                 key={session.id}
-                className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between"
+                className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
               >
-                <div className="flex min-w-0 items-start gap-3">
-                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-muted/40">
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-muted/50">
                     <DeviceIcon deviceType={session.deviceType} />
                   </div>
-                  <div className="min-w-0 space-y-1">
+                  <div className="min-w-0 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="truncate text-sm font-medium text-foreground">
                         {formatDeviceTitle(session)}
                       </span>
                       {session.isCurrent ? (
-                        <span className="rounded-md border border-border/70 bg-muted px-2 py-0.5 text-xs font-medium text-foreground">
-                          Current
+                        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                          <span
+                            className="size-1.5 rounded-full bg-emerald-500"
+                            aria-hidden="true"
+                          />
+                          <span>Current</span>
                         </span>
                       ) : null}
                     </div>
@@ -224,10 +223,10 @@ export function ActiveSessionsSection() {
                   size="sm"
                   disabled={revokingId !== null}
                   onClick={() => handleRevoke(session.id)}
-                  className="w-fit shrink-0 text-muted-foreground hover:text-destructive transition-colors"
+                  className="h-8 w-fit shrink-0 rounded-lg pl-11 text-xs text-muted-foreground transition-colors hover:text-destructive sm:pl-3"
                 >
                   {isRevoking ? (
-                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="mr-1.5 size-3.5 animate-spin" />
                   ) : null}
                   {session.isCurrent ? "Sign out" : "Revoke"}
                 </Button>
@@ -236,6 +235,6 @@ export function ActiveSessionsSection() {
           })
         )}
       </div>
-    </section>
+    </div>
   );
 }

@@ -199,15 +199,15 @@ function useGitHubReturnToast() {
 
 export function AccountsSectionSkeleton() {
   return (
-    <div className="rounded-lg border border-border/50 bg-muted/10">
-      <div className="border-b border-border/50 px-4 py-3">
+    <div className="rounded-xl border border-border/70 bg-card">
+      <div className="border-b border-border/60 px-5 py-4">
         <div className="flex items-center gap-2.5">
-          <GitHubIcon className="h-5 w-5" />
+          <GitHubIcon className="size-4" />
           <span className="text-sm font-medium">GitHub</span>
         </div>
         <Skeleton className="mt-2 h-3.5 w-64" />
       </div>
-      <div className="space-y-4 p-4">
+      <div className="space-y-4 px-5 py-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
             <Skeleton className="h-9 w-9 rounded-full" />
@@ -513,21 +513,20 @@ export function AccountsSection() {
     reconnectRequired && (!connectionData || !connectionData.user.login);
 
   return (
-    <div className="rounded-lg border border-border/50 bg-muted/10">
+    <div className="rounded-xl border border-border/70 bg-card">
       {/* Header */}
-      <div className="border-b border-border/50 px-4 py-3">
+      <div className="border-b border-border/60 px-5 py-4">
         <div className="flex items-center gap-2.5">
-          <GitHubIcon className="h-5 w-5" />
+          <GitHubIcon className="size-4" />
           <span className="text-sm font-medium">GitHub</span>
         </div>
-        <p className="mt-2 text-xs text-muted-foreground">
-          Connect GitHub to create commits, open pull requests, and manage your
-          repositories
+        <p className="mt-1 text-xs text-muted-foreground">
+          Create commits, open pull requests, and manage repositories
         </p>
       </div>
 
       {/* Body */}
-      <div className="space-y-4 p-4">
+      <div className="space-y-4 px-5 py-4">
         {!hasGitHub ? (
           <NotConnectedState connectionDisabled={false} />
         ) : !hasGitHubAccount ? (

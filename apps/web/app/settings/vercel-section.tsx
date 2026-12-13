@@ -32,35 +32,21 @@ function VercelIcon({ className }: { className?: string }) {
 
 export function VercelSectionSkeleton() {
   return (
-    <div className="rounded-xl border border-border/70 bg-card">
-      <div className="border-b border-border/60 px-4 py-3">
-        <div className="flex items-center gap-2.5">
-          <VercelIcon className="h-4 w-4" />
-          <span className="text-sm font-medium">Vercel</span>
-        </div>
-        <Skeleton className="mt-2 h-3.5 w-40" />
-      </div>
-      <div className="p-4">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <Skeleton className="size-9 rounded-full" />
-            <div className="space-y-1.5">
-              <Skeleton className="h-4 w-24" />
-              <Skeleton className="h-3 w-32" />
-            </div>
-          </div>
-          <Skeleton className="h-8 w-24 rounded-md" />
+    <div className="flex items-center justify-between gap-4 px-5 py-4">
+      <div className="flex items-center gap-3">
+        <Skeleton className="size-9 rounded-full" />
+        <div className="space-y-1.5">
+          <Skeleton className="h-4 w-28" />
+          <Skeleton className="h-3 w-44" />
         </div>
       </div>
+      <Skeleton className="h-8 w-24 rounded-lg" />
     </div>
   );
 }
 
 /**
- * Vercel connection card on /settings/accounts.
- * Displays the actual connected Vercel username/email, supports Connect,
- * Reconnect (when OAuth token expired), and Disconnect (safely guarded when
- * Vercel is the user's only linked sign-in method).
+ * Clean single-row Vercel connection item inside the unified Accounts ledger.
  */
 export function VercelSection() {
   const { session, loading } = useSession();
@@ -137,136 +123,124 @@ export function VercelSection() {
     return null;
   }
 
-  const displayName =
-    vercelAccount?.username ||
-    vercelAccount?.name ||
-    (linked ? "Vercel account" : "Not connected");
-  const displaySub = vercelAccount?.email
-    ? vercelAccount.email
-    : linked
-      ? tokenExpired
-        ? "Session expired — reconnect to deploy"
-        : "Connected for deployments"
-      : "Connect to deploy directly from workspace";
-  const avatarSrc = vercelAccount?.avatarUrl ?? undefined;
-  const fallbackChar = (displayName.charAt(0) || "V").toUpperCase();
+  const identityLabel = vercelAccount?.username
+    ? `@${vercelAccount.username}`
+    : vercelAccount?.name || null;
+  const secondaryText = linked
+    ? tokenExpired
+      ? "Session expired · Reconnect to deploy"
+      : vercelAccount?.email || "Deploy workspace apps to Vercel"
+    : "Deploy workspace apps directly to Vercel";
 
   return (
-    <div className="flex flex-col justify-between rounded-xl border border-border/70 bg-card">
-      <div className="border-b border-border/60 px-4 py-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <VercelIcon className="h-4 w-4" />
-            <span className="text-sm font-medium">Vercel</span>
+    <div className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex min-w-0 items-center gap-3">
+        <Avatar className="size-9 shrink-0 rounded-full border border-border/70">
+          <AvatarImage
+            src={vercelAccount?.avatarUrl ?? undefined}
+            alt={identityLabel ?? "Vercel"}
+          />
+          <AvatarFallback className="rounded-full bg-muted/60 text-foreground">
+            <VercelIcon className="size-3.5" />
+          </AvatarFallback>
+        </Avatar>
+
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-medium text-foreground">Vercel</span>
+            {identityLabel ? (
+              <span className="truncate font-mono text-xs text-muted-foreground">
+                {identityLabel}
+              </span>
+            ) : null}
+            {linked ? (
+              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span
+                  className={`size-1.5 rounded-full ${
+                    tokenExpired ? "bg-amber-500" : "bg-emerald-500"
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>{tokenExpired ? "Expired" : "Connected"}</span>
+              </span>
+            ) : null}
           </div>
-          {linked ? (
-            <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-              <span
-                className={`size-1.5 rounded-full ${
-                  tokenExpired ? "bg-amber-500" : "bg-emerald-500"
-                }`}
-                aria-hidden="true"
-              />
-              <span>{tokenExpired ? "Reconnect needed" : "Connected"}</span>
-            </span>
-          ) : null}
+          <p
+            className={`flex items-center gap-1 truncate text-xs ${
+              tokenExpired
+                ? "text-amber-600 dark:text-amber-400"
+                : "text-muted-foreground"
+            }`}
+          >
+            {tokenExpired ? (
+              <AlertCircle className="size-3 shrink-0" strokeWidth={1.6} />
+            ) : null}
+            <span className="truncate">{secondaryText}</span>
+          </p>
         </div>
-        <p className="mt-1.5 text-xs text-muted-foreground">
-          Deploy workspace apps directly to your Vercel projects
-        </p>
       </div>
 
-      <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 items-center gap-3">
-          <Avatar className="size-9 shrink-0 rounded-full border border-border/60">
-            <AvatarImage src={avatarSrc} alt={displayName} />
-            <AvatarFallback className="rounded-full bg-muted text-xs font-medium">
-              {linked ? fallbackChar : <VercelIcon className="size-3.5" />}
-            </AvatarFallback>
-          </Avatar>
-          <div className="min-w-0">
-            <p className="truncate text-sm font-medium text-foreground">
-              {vercelAccount?.username
-                ? `@${vercelAccount.username}`
-                : displayName}
-            </p>
-            <p
-              className={`flex items-center gap-1 truncate text-xs ${
-                tokenExpired
-                  ? "text-amber-600 dark:text-amber-400"
-                  : "text-muted-foreground"
-              }`}
-            >
-              {tokenExpired ? (
-                <AlertCircle className="size-3 shrink-0" strokeWidth={1.6} />
-              ) : null}
-              <span className="truncate">{displaySub}</span>
-            </p>
-          </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          {linked ? (
-            <>
-              <Button
-                type="button"
-                variant={tokenExpired ? "default" : "outline"}
-                size="sm"
-                disabled={linking || unlinking}
-                onClick={() => void connectVercel()}
-                className="h-8 text-xs"
-              >
-                {linking ? (
-                  <Loader2 className="mr-1.5 size-3 animate-spin" />
-                ) : (
-                  <RefreshCw className="mr-1.5 size-3" strokeWidth={1.6} />
-                )}
-                Reconnect
-              </Button>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <span>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={!canDisconnect || unlinking || linking}
-                      onClick={() => void disconnectVercel()}
-                      className="h-8 text-xs text-muted-foreground hover:text-destructive"
-                    >
-                      {unlinking ? (
-                        <Loader2 className="mr-1.5 size-3 animate-spin" />
-                      ) : (
-                        <Unlink className="mr-1.5 size-3" strokeWidth={1.6} />
-                      )}
-                      Disconnect
-                    </Button>
-                  </span>
-                </TooltipTrigger>
-                {!canDisconnect ? (
-                  <TooltipContent side="bottom">
-                    Link another account before disconnecting your only sign-in
-                    method
-                  </TooltipContent>
-                ) : null}
-              </Tooltip>
-            </>
-          ) : (
+      <div className="flex shrink-0 items-center gap-2 pl-12 sm:pl-0">
+        {linked ? (
+          <>
             <Button
               type="button"
-              variant="outline"
+              variant={tokenExpired ? "default" : "outline"}
               size="sm"
-              disabled={linking}
+              disabled={linking || unlinking}
               onClick={() => void connectVercel()}
-              className="h-8 text-xs"
+              className="h-8 rounded-lg text-xs"
             >
               {linking ? (
                 <Loader2 className="mr-1.5 size-3 animate-spin" />
-              ) : null}
-              Connect
+              ) : (
+                <RefreshCw className="mr-1.5 size-3" strokeWidth={1.6} />
+              )}
+              Reconnect
             </Button>
-          )}
-        </div>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={!canDisconnect || unlinking || linking}
+                    onClick={() => void disconnectVercel()}
+                    className="h-8 rounded-lg text-xs text-muted-foreground hover:text-destructive"
+                  >
+                    {unlinking ? (
+                      <Loader2 className="mr-1.5 size-3 animate-spin" />
+                    ) : (
+                      <Unlink className="mr-1.5 size-3" strokeWidth={1.6} />
+                    )}
+                    Disconnect
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              {!canDisconnect ? (
+                <TooltipContent side="bottom">
+                  Link another provider before disconnecting your only sign-in
+                  method
+                </TooltipContent>
+              ) : null}
+            </Tooltip>
+          </>
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={linking}
+            onClick={() => void connectVercel()}
+            className="h-8 rounded-lg text-xs"
+          >
+            {linking ? (
+              <Loader2 className="mr-1.5 size-3 animate-spin" />
+            ) : null}
+            Connect
+          </Button>
+        )}
       </div>
     </div>
   );
