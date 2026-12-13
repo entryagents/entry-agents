@@ -373,6 +373,158 @@ export function ToolkitPresetIcon({
           />
         </svg>
       );
+    case "rimbra":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          className={className}
+          fill="none"
+          aria-hidden="true"
+        >
+          <rect x="2.5" y="2.5" width="19" height="19" rx="5" fill="#10B981" />
+          <path
+            d="M8.5 16.5V7.5H13C14.66 7.5 15.8 8.52 15.8 10.05C15.8 11.28 15.05 12.16 13.86 12.46L16.2 16.5H13.95L11.86 12.72H10.45V16.5H8.5ZM10.45 11.08H12.75C13.48 11.08 13.92 10.68 13.92 10.05C13.92 9.42 13.48 9.05 12.75 9.05H10.45V11.08Z"
+            fill="#090D0B"
+          />
+        </svg>
+      );
+    case "neon":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          className={className}
+          fill="none"
+          aria-hidden="true"
+        >
+          <rect
+            x="3"
+            y="3"
+            width="18"
+            height="18"
+            rx="4"
+            stroke="#00E599"
+            strokeWidth="2"
+          />
+          <path
+            d="M8 16.5V7.5L14.5 14V7.5H16.5V16.5L10 10V16.5H8Z"
+            fill="#00E599"
+          />
+        </svg>
+      );
+    case "context7":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          className={className}
+          fill="none"
+          aria-hidden="true"
+        >
+          <rect x="3" y="3" width="18" height="18" rx="4.5" fill="#18181B" />
+          <path
+            d="M8 8.5H16L11.2 16.5"
+            stroke="#34D399"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case "deepwiki":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          className={className}
+          fill="none"
+          aria-hidden="true"
+        >
+          <circle cx="12" cy="12" r="9" stroke="#6366F1" strokeWidth="1.8" />
+          <path
+            d="M8 9.5L10.2 15L12 10.8L13.8 15L16 9.5"
+            stroke="#6366F1"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case "firecrawl":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          className={className}
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M12.5 3C12.5 3 17.5 6.8 17.5 12.2C17.5 15.6 15.1 18.5 12 18.5C8.9 18.5 6.5 15.9 6.5 12.6C6.5 10.2 7.8 8.2 9.2 7C9 8.7 9.8 9.8 10.6 10.2C10.3 7.5 11.4 4.8 12.5 3Z"
+            fill="#FF5A1F"
+          />
+        </svg>
+      );
+    case "exa":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          className={className}
+          fill="none"
+          aria-hidden="true"
+        >
+          <rect x="3" y="3" width="18" height="18" rx="4" fill="#1E40AF" />
+          <path
+            d="M8 8.5H16M8 12H14.5M8 15.5H16"
+            stroke="#FFFFFF"
+            strokeWidth="2"
+            strokeLinecap="round"
+          />
+        </svg>
+      );
+    case "playwright":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          className={className}
+          fill="none"
+          aria-hidden="true"
+        >
+          <circle cx="9.5" cy="11.5" r="5.5" fill="#2EAD33" />
+          <circle cx="15" cy="12.5" r="5.5" fill="#E2574C" fillOpacity="0.9" />
+        </svg>
+      );
+    case "sentry":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          className={className}
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M12 4L20 18H16.5L12 10.2L9.5 14.5H12.5L14 18H4L12 4Z"
+            fill="#8B5CF6"
+          />
+        </svg>
+      );
+    case "gitlab":
+      return (
+        <svg
+          viewBox="0 0 24 24"
+          className={className}
+          fill="none"
+          aria-hidden="true"
+        >
+          <path d="M12 20L15.4 9.8H8.6L12 20Z" fill="#E24329" />
+          <path d="M12 20L8.6 9.8H3.8L12 20Z" fill="#FC6D26" />
+          <path
+            d="M3.8 9.8L2.7 13.1C2.6 13.4 2.7 13.8 3 14L12 20L3.8 9.8Z"
+            fill="#FCA326"
+          />
+          <path d="M12 20L15.4 9.8H20.2L12 20Z" fill="#FC6D26" />
+          <path
+            d="M20.2 9.8L21.3 13.1C21.4 13.4 21.3 13.8 21 14L12 20L20.2 9.8Z"
+            fill="#FCA326"
+          />
+        </svg>
+      );
     default:
       return (
         <Plug
@@ -382,6 +534,39 @@ export function ToolkitPresetIcon({
       );
   }
 }
+
+const LOCAL_PRESET_SLUGS = new Set([
+  "gmail",
+  "slack",
+  "notion",
+  "linear",
+  "googlecalendar",
+  "googledrive",
+  "github",
+  "vercel",
+  "jira",
+  "figma",
+  "discord",
+  "hubspot",
+  "asana",
+  "googlesheets",
+  "posthog",
+  "stripe",
+  "cloudflare",
+  "rimbra",
+  "neon",
+  "supabase",
+  "context7",
+  "deepwiki",
+  "firecrawl",
+  "exa",
+  "playwright",
+  "sentry",
+  "gitlab",
+  "resend",
+]);
+
+const BLOCKED_BRAND_SLUGS = new Set(["composio", "integration", "mcp", "tool"]);
 
 export function ToolkitBrandIcon({
   slug,
@@ -393,10 +578,35 @@ export function ToolkitBrandIcon({
   readonly className?: string;
 }) {
   const [failedLogo, setFailedLogo] = useState<string | null>(null);
-  const resolvedLogo =
-    logo?.trim() || `https://logos.composio.dev/api/${slug.toLowerCase()}`;
+  const normalized = slug
+    .trim()
+    .toLowerCase()
+    .replace(/^composio[-_]/, "")
+    .replace(/[-_]mcp$/, "");
 
-  if (resolvedLogo && failedLogo !== resolvedLogo) {
+  // Never render Composio's own logo or generic placeholder slugs.
+  if (!normalized || BLOCKED_BRAND_SLUGS.has(normalized)) {
+    return (
+      <Plug
+        className={cn(className, "text-muted-foreground")}
+        strokeWidth={1.5}
+      />
+    );
+  }
+
+  // Prefer crisp local vector brand marks for known apps & MCP servers.
+  if (LOCAL_PRESET_SLUGS.has(normalized)) {
+    return <ToolkitPresetIcon slug={normalized} className={className} />;
+  }
+
+  const resolvedLogo =
+    logo?.trim() || `https://logos.composio.dev/api/${normalized}`;
+
+  if (
+    resolvedLogo &&
+    !resolvedLogo.toLowerCase().includes("/composio") &&
+    failedLogo !== resolvedLogo
+  ) {
     return (
       <Image
         key={resolvedLogo}
@@ -411,5 +621,5 @@ export function ToolkitBrandIcon({
     );
   }
 
-  return <ToolkitPresetIcon slug={slug} className={className} />;
+  return <ToolkitPresetIcon slug={normalized} className={className} />;
 }

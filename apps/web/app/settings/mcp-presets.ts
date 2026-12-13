@@ -58,6 +58,26 @@ export const MCP_QUICK_PRESETS: McpQuickPreset[] = [
     },
   },
   {
+    id: "rimbra",
+    label: "Rimbra",
+    category: "Cloud",
+    description:
+      "Deploy apps, manage Postgres/MySQL/Redis, domains, email & WhatsApp",
+    config: {
+      name: "rimbra",
+      transport: "http",
+      url: "https://app.rimbra.app/mcp",
+    },
+    secret: {
+      secretName: "RIMBRA_API_KEY",
+      target: "header",
+      fieldName: "Authorization",
+      valuePrefix: "Bearer ",
+      hostHint: "https://app.rimbra.app",
+      placeholder: "rmb_...",
+    },
+  },
+  {
     id: "neon",
     label: "Neon Postgres",
     category: "Database",

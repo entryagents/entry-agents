@@ -18,6 +18,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { ToolkitBrandIcon } from "@/components/toolkit-icons";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -420,18 +421,26 @@ export function McpServersSection() {
                 key={preset.id}
                 className="flex items-center justify-between gap-3 bg-background px-4 py-3.5 transition-colors hover:bg-muted/20"
               >
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate text-sm font-medium text-foreground">
-                      {preset.label}
-                    </span>
-                    <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                      {preset.category}
-                    </span>
+                <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-card">
+                    <ToolkitBrandIcon
+                      slug={preset.config.name}
+                      className="size-4"
+                    />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-sm font-medium text-foreground">
+                        {preset.label}
+                      </span>
+                      <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                        {preset.category}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                      {preset.description}
+                    </p>
                   </div>
-                  <p className="mt-0.5 truncate text-xs text-muted-foreground">
-                    {preset.description}
-                  </p>
                 </div>
 
                 {isInstalled ? (
