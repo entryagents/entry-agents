@@ -43,6 +43,9 @@ function GoogleIcon({ className }: { className?: string }) {
   );
 }
 
+/**
+ * Clean single-row Google connection item inside the unified Accounts ledger.
+ */
 export function ProviderConnectionsSection() {
   const { data, isLoading, mutate } = useSWR<AuthAccountsResponse>(
     "/api/auth/accounts",
@@ -106,105 +109,95 @@ export function ProviderConnectionsSection() {
     }
   }
 
-  const displayName =
-    googleAccount?.name || (connected ? "Google account" : "Not connected");
-  const displayEmail =
+  const secondaryText =
     googleAccount?.email ||
     (connected
-      ? "Linked for sign-in"
-      : "Connect Google for cross-device sign-in");
+      ? "Linked for cross-device sign-in"
+      : "Sign in across devices with Google");
 
   return (
-    <div className="flex flex-col justify-between rounded-xl border border-border/70 bg-card">
-      <div className="border-b border-border/60 px-4 py-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
+    <div className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex min-w-0 items-center gap-3">
+        <Avatar className="size-9 shrink-0 rounded-full border border-border/70">
+          <AvatarImage
+            src={googleAccount?.avatarUrl ?? undefined}
+            alt={googleAccount?.name ?? "Google"}
+          />
+          <AvatarFallback className="rounded-full bg-muted/60">
             <GoogleIcon className="size-4" />
-            <span className="text-sm font-medium">Google</span>
+          </AvatarFallback>
+        </Avatar>
+
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-medium text-foreground">Google</span>
+            {googleAccount?.name ? (
+              <span className="truncate text-xs text-muted-foreground">
+                {googleAccount.name}
+              </span>
+            ) : null}
+            {connected ? (
+              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span
+                  className="size-1.5 rounded-full bg-emerald-500"
+                  aria-hidden="true"
+                />
+                <span>Connected</span>
+              </span>
+            ) : null}
           </div>
-          {connected ? (
-            <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-              <span
-                className="size-1.5 rounded-full bg-emerald-500"
-                aria-hidden="true"
-              />
-              <span>Connected</span>
-            </span>
-          ) : null}
+          <p className="truncate text-xs text-muted-foreground">
+            {secondaryText}
+          </p>
         </div>
-        <p className="mt-1.5 text-xs text-muted-foreground">
-          Sign-in method for cross-device sessions
-        </p>
       </div>
 
-      <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 items-center gap-3">
-          <Avatar className="size-9 shrink-0 rounded-full border border-border/60">
-            <AvatarImage
-              src={googleAccount?.avatarUrl ?? undefined}
-              alt={displayName}
-            />
-            <AvatarFallback className="rounded-full bg-muted">
-              <GoogleIcon className="size-4" />
-            </AvatarFallback>
-          </Avatar>
-          <div className="min-w-0">
-            <p className="truncate text-sm font-medium text-foreground">
-              {displayName}
-            </p>
-            <p className="truncate text-xs text-muted-foreground">
-              {displayEmail}
-            </p>
-          </div>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          {isLoading ? (
-            <span className="text-xs text-muted-foreground">Checking…</span>
-          ) : connected ? (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={!canDisconnect || unlinking || linking}
-                    onClick={() => void disconnectGoogle()}
-                    className="h-8 text-xs text-muted-foreground hover:text-destructive"
-                  >
-                    {unlinking ? (
-                      <Loader2 className="mr-1.5 size-3 animate-spin" />
-                    ) : (
-                      <Unlink className="mr-1.5 size-3" strokeWidth={1.6} />
-                    )}
-                    Disconnect
-                  </Button>
-                </span>
-              </TooltipTrigger>
-              {!canDisconnect ? (
-                <TooltipContent side="bottom">
-                  Link another account before disconnecting your only sign-in
-                  method
-                </TooltipContent>
-              ) : null}
-            </Tooltip>
-          ) : (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={linking}
-              onClick={() => void connectGoogle()}
-              className="h-8 text-xs"
-            >
-              {linking ? (
-                <Loader2 className="mr-1.5 size-3 animate-spin" />
-              ) : null}
-              Connect
-            </Button>
-          )}
-        </div>
+      <div className="flex shrink-0 items-center gap-2 pl-12 sm:pl-0">
+        {isLoading ? (
+          <span className="text-xs text-muted-foreground">Checking…</span>
+        ) : connected ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={!canDisconnect || unlinking || linking}
+                  onClick={() => void disconnectGoogle()}
+                  className="h-8 rounded-lg text-xs text-muted-foreground hover:text-destructive"
+                >
+                  {unlinking ? (
+                    <Loader2 className="mr-1.5 size-3 animate-spin" />
+                  ) : (
+                    <Unlink className="mr-1.5 size-3" strokeWidth={1.6} />
+                  )}
+                  Disconnect
+                </Button>
+              </span>
+            </TooltipTrigger>
+            {!canDisconnect ? (
+              <TooltipContent side="bottom">
+                Link another provider before disconnecting your only sign-in
+                method
+              </TooltipContent>
+            ) : null}
+          </Tooltip>
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={linking}
+            onClick={() => void connectGoogle()}
+            className="h-8 rounded-lg text-xs"
+          >
+            {linking ? (
+              <Loader2 className="mr-1.5 size-3 animate-spin" />
+            ) : null}
+            Connect
+          </Button>
+        )}
       </div>
     </div>
   );
