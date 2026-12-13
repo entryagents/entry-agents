@@ -1,6 +1,6 @@
 [package]
 name = "entry-desktop"
-version = "0.1.0"
+version = "0.2.0"
 description = "Entry Hybrid Desktop"
 authors = ["Entry"]
 edition = "2021"

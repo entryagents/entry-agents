@@ -229,6 +229,110 @@ fn save_store(app: tauri::AppHandle, data: String) -> Result<(), String> {
     fs::write(path, data).map_err(|e| format!("Failed to save store: {e}"))
 }
 
+#[tauri::command]
+fn start_entry_auth(app: tauri::AppHandle, server_url: String) -> Result<String, String> {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use tauri_plugin_opener::OpenerExt;
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Failed to bind local auth port: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Failed to read local port: {e}"))?
+        .port();
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let state = format!("st_{nanos:x}_{port:x}");
+
+    let base = server_url.trim_end_matches('/');
+    let auth_url = format!("{base}/desktop-auth?port={port}&state={state}");
+    app.opener()
+        .open_url(&auth_url, None::<&str>)
+        .map_err(|e| format!("Failed to open browser: {e}"))?;
+
+    listener
+        .set_nonblocking(false)
+        .map_err(|e| format!("Listener config failed: {e}"))?;
+
+    let (mut stream, _) = listener
+        .accept()
+        .map_err(|e| format!("Auth callback failed: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+
+    let mut buf = [0u8; 8192];
+    let n = stream
+        .read(&mut buf)
+        .map_err(|e| format!("Failed reading callback: {e}"))?;
+    let req_str = String::from_utf8_lossy(&buf[..n]);
+    let first_line = req_str.lines().next().unwrap_or("");
+    let path_and_query = first_line.split_whitespace().nth(1).unwrap_or("");
+
+    let mut got_token: Option<String> = None;
+    let mut got_state: Option<String> = None;
+    if let Some((_, query)) = path_and_query.split_once('?') {
+        for pair in query.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                let decoded = urlencoding_decode(v);
+                if k == "token" {
+                    got_token = Some(decoded);
+                } else if k == "state" {
+                    got_state = Some(decoded);
+                }
+            }
+        }
+    }
+
+    let ok = got_token.is_some() && got_state.as_deref() == Some(state.as_str());
+    let body = if ok {
+        "<!doctype html><html><body style='background:#0e0f11;color:#f3f4f6;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'><div style='text-align:center'><h2>Signed in to Entry Desktop</h2><p style='color:#a1a8b3'>You can close this tab and return to Entry.</p></div></body></html>"
+    } else {
+        "<!doctype html><html><body style='background:#0e0f11;color:#f3f4f6;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'><div><h2>Sign-in failed</h2><p>Please try again from Entry Desktop.</p></div></body></html>"
+    };
+
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.flush();
+
+    if ok {
+        Ok(got_token.unwrap_or_default())
+    } else {
+        Err("Sign-in state mismatch or missing token".to_string())
+    }
+}
+
+fn urlencoding_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -243,6 +347,7 @@ pub fn run() {
             open_browser_window,
             load_store,
             save_store,
+            start_entry_auth,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Entry Desktop");

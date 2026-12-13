@@ -107,11 +107,20 @@ export async function runLocalAgentTurn({
   onUpdate,
   requestPermission,
 }: RunAgentParams): Promise<{ content: string; toolCalls: ToolCallRecord[] }> {
-  if (!settings.apiKey.trim()) {
-    throw new Error("Add your API key in Settings (Ctrl+,) to start chatting.");
+  const useEntryCloud = Boolean(settings.entryToken.trim());
+  const bearerToken = useEntryCloud
+    ? settings.entryToken.trim()
+    : settings.apiKey.trim();
+
+  if (!bearerToken) {
+    throw new Error(
+      "Sign in with Entry from the sidebar (or add an API key in Settings) to start chatting.",
+    );
   }
 
-  const baseUrl = settings.apiBaseUrl.replace(/\/+$/, "");
+  const endpointUrl = useEntryCloud
+    ? `${settings.entryServerUrl.replace(/\/+$/, "")}/api/desktop/chat/completions`
+    : `${settings.apiBaseUrl.replace(/\/+$/, "")}/chat/completions`;
   const isPlan = mode === "plan";
   const tools =
     workspacePath === null
@@ -143,15 +152,16 @@ export async function runLocalAgentTurn({
   const sessionAllowed = new Set<string>(settings.alwaysAllowTools);
 
   for (let step = 0; step < 12; step++) {
-    const res = await fetch(`${baseUrl}/chat/completions`, {
+    const res = await fetch(endpointUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${settings.apiKey.trim()}`,
+        Authorization: `Bearer ${bearerToken}`,
       },
       body: JSON.stringify({
         model: settings.model,
         messages: apiMessages,
+        stream: true,
         ...(tools.length > 0 ? { tools } : {}),
       }),
       signal,
@@ -164,27 +174,108 @@ export async function runLocalAgentTurn({
       );
     }
 
-    const json = (await res.json()) as {
-      choices?: Array<{
-        message?: {
-          content?: string | null;
-          tool_calls?: Array<{
-            id: string;
-            type: "function";
-            function: { name: string; arguments: string };
-          }>;
-        };
-      }>;
-    };
+    let stepText = "";
+    const callMap = new Map<
+      number,
+      { id: string; name: string; arguments: string }
+    >();
 
-    const msg = json.choices?.[0]?.message;
-    const text = msg?.content ?? "";
-    const calls = msg?.tool_calls ?? [];
+    const contentType = res.headers.get("content-type") ?? "";
+    if (contentType.includes("text/event-stream") && res.body) {
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      const prefix = finalContent ? `${finalContent}\n\n` : "";
 
-    if (text) {
-      finalContent = finalContent ? `${finalContent}\n\n${text}` : text;
-      onUpdate(finalContent, [...toolCalls]);
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim();
+          if (!line.startsWith("data:")) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === "[DONE]") continue;
+          try {
+            const chunk = JSON.parse(payload) as {
+              choices?: Array<{
+                delta?: {
+                  content?: string;
+                  tool_calls?: Array<{
+                    index?: number;
+                    id?: string;
+                    function?: { name?: string; arguments?: string };
+                  }>;
+                };
+              }>;
+            };
+            const delta = chunk.choices?.[0]?.delta;
+            if (delta?.content) {
+              stepText += delta.content;
+              onUpdate(`${prefix}${stepText}`, [...toolCalls]);
+            }
+            if (delta?.tool_calls) {
+              for (const tc of delta.tool_calls) {
+                const idx = tc.index ?? 0;
+                const existing = callMap.get(idx) ?? {
+                  id: tc.id ?? `call_${idx}`,
+                  name: "",
+                  arguments: "",
+                };
+                if (tc.id) existing.id = tc.id;
+                if (tc.function?.name) existing.name += tc.function.name;
+                if (tc.function?.arguments) {
+                  existing.arguments += tc.function.arguments;
+                }
+                callMap.set(idx, existing);
+              }
+            }
+          } catch {
+            // Ignore non-JSON SSE keepalive lines
+          }
+        }
+      }
+      if (stepText) {
+        finalContent = `${prefix}${stepText}`;
+      }
+    } else {
+      const json = (await res.json()) as {
+        choices?: Array<{
+          message?: {
+            content?: string | null;
+            tool_calls?: Array<{
+              id: string;
+              type: "function";
+              function: { name: string; arguments: string };
+            }>;
+          };
+        }>;
+      };
+      const msg = json.choices?.[0]?.message;
+      stepText = msg?.content ?? "";
+      if (stepText) {
+        finalContent = finalContent
+          ? `${finalContent}\n\n${stepText}`
+          : stepText;
+        onUpdate(finalContent, [...toolCalls]);
+      }
+      (msg?.tool_calls ?? []).forEach((c, idx) => {
+        callMap.set(idx, {
+          id: c.id,
+          name: c.function.name,
+          arguments: c.function.arguments,
+        });
+      });
     }
+
+    const calls = Array.from(callMap.values()).map((c) => ({
+      id: c.id,
+      type: "function" as const,
+      function: { name: c.name, arguments: c.arguments },
+    }));
 
     if (calls.length === 0) {
       break;
@@ -192,7 +283,7 @@ export async function runLocalAgentTurn({
 
     apiMessages.push({
       role: "assistant",
-      content: text || null,
+      content: stepText || null,
       tool_calls: calls,
     });
 
