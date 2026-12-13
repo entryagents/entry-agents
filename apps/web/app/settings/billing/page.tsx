@@ -67,13 +67,18 @@ export default function SettingsBillingPage() {
     }
   };
 
+  const isNgn = billing?.detectedCurrency === "NGN";
+
   const handleTopup = async (amountCents: number) => {
     setIsCheckingOut(amountCents);
     try {
       const res = await fetch("/api/billing/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ topupAmountCents: amountCents }),
+        body: JSON.stringify({
+          topupAmountCents: amountCents,
+          currency: isNgn ? "NGN" : "USD",
+        }),
       });
       const data = (await res.json().catch(() => null)) as {
         checkoutUrl?: string;
@@ -98,7 +103,29 @@ export default function SettingsBillingPage() {
   }
 
   const isPaidPlan = billing.plan !== "free";
+  const isWeeklyPass = billing.plan.endsWith("_weekly");
   const priceCents = PLAN_MONTHLY_PRICE_CENTS[billing.plan] ?? 0;
+  const planNairaPrices: Record<string, number> = {
+    free: 0,
+    sprint_weekly: 2000,
+    sprint_monthly: 5500,
+    builder_weekly: 4800,
+    builder_monthly: 13500,
+    scale_weekly: 11000,
+    scale_monthly: 34000,
+    plus: 5500,
+    entry: 13500,
+    pro: 27000,
+    max: 34000,
+  };
+  const planPriceLabel = isNgn
+    ? `₦${(planNairaPrices[billing.plan] ?? 0).toLocaleString("en-NG")}`
+    : formatUsdCents(priceCents);
+  const passCycleSuffix = !isPaidPlan
+    ? "/ forever"
+    : isWeeklyPass
+      ? "/ 7-day pass"
+      : "/ 30-day pass";
   const grantCents = billing.creditGrantCents ?? 0;
   const topUpBalanceCents = billing.topUpBalanceCents ?? 0;
   const giftedCreditCents = billing.giftedCreditCents ?? 0;
@@ -142,17 +169,17 @@ export default function SettingsBillingPage() {
           <div>
             <div className="flex flex-wrap items-baseline gap-2">
               <span className="text-base font-semibold text-foreground">
-                {billing.planName} Plan
+                {billing.planName} {isPaidPlan ? "Pass" : "Plan"}
               </span>
               <span className="font-mono text-sm tabular-nums text-muted-foreground">
-                {formatUsdCents(priceCents)}/mo
+                {planPriceLabel} {passCycleSuffix}
               </span>
             </div>
 
             <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-muted-foreground">
               {isPaidPlan
-                ? `Includes ${formatUsdCents(grantCents)} in credit every month. Unused monthly credit expires at renewal.`
-                : `Includes ${formatUsdCents(grantCents || 100)} in trial credit. Upgrade for monthly credits and full model access.`}
+                ? `Includes ${formatUsdCents(grantCents)} in model credit for this pass. One-time payment — renew anytime.`
+                : `Includes ${formatUsdCents(grantCents || 50)} in starter credit. Upgrade for full model access and cloud VM hours.`}
             </p>
           </div>
 
@@ -388,7 +415,7 @@ export default function SettingsBillingPage() {
             <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-muted-foreground">
               {hasFutureRenewal ? (
                 <>
-                  Your monthly credit renews in{" "}
+                  Your current pass expires in{" "}
                   <span className="font-semibold text-foreground tabular-nums">
                     {renewalDays} {renewalDays === 1 ? "day" : "days"}
                   </span>
@@ -396,8 +423,8 @@ export default function SettingsBillingPage() {
                 </>
               ) : null}
               {isPaidPlan
-                ? `Includes ${formatUsdCents(grantCents)} in credit every month. Unused monthly credit expires at renewal.`
-                : `Includes ${formatUsdCents(grantCents || 100)} in trial credit.`}
+                ? `Includes ${formatUsdCents(grantCents)} in model credit for this pass. Unused pass credit expires at the end of the pass.`
+                : `Includes ${formatUsdCents(grantCents || 50)} in starter credit.`}
             </p>
           </div>
 
@@ -431,23 +458,29 @@ export default function SettingsBillingPage() {
             <span className="mr-1 text-xs font-medium text-muted-foreground">
               Select top-up amount
             </span>
-            {[500, 1000, 2500, 5000].map((amount) => (
-              <Button
-                key={amount}
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={isCheckingOut !== null}
-                onClick={() => void handleTopup(amount)}
-                className="h-7 cursor-pointer rounded-md bg-background px-2.5 font-mono text-xs font-medium tabular-nums"
-              >
-                {isCheckingOut === amount ? (
-                  <Loader2 className="size-3 animate-spin" />
-                ) : (
-                  `+$${amount / 100}`
-                )}
-              </Button>
-            ))}
+            {[500, 1000, 2500, 5000].map((amount) => {
+              const ngnApprox =
+                Math.round(((amount / 100) * 1328.78) / 100) * 100;
+              return (
+                <Button
+                  key={amount}
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={isCheckingOut !== null}
+                  onClick={() => void handleTopup(amount)}
+                  className="h-7 cursor-pointer rounded-md bg-background px-2.5 font-mono text-xs font-medium tabular-nums"
+                >
+                  {isCheckingOut === amount ? (
+                    <Loader2 className="size-3 animate-spin" />
+                  ) : isNgn ? (
+                    `+$${amount / 100} (₦${ngnApprox.toLocaleString("en-NG")})`
+                  ) : (
+                    `+$${amount / 100}`
+                  )}
+                </Button>
+              );
+            })}
           </div>
         ) : null}
 

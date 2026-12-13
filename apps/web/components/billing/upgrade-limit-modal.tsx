@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { useBillingMe } from "@/components/sidebar-billing-widget";
 
 export type UpgradeLimitReason =
   | "free_daily_limit"
@@ -91,6 +92,8 @@ export function UpgradeLimitModal({
   onBuyExtraCredits,
   onSwitchToFreeModel,
 }: UpgradeLimitModalProps) {
+  const { data: billingMe } = useBillingMe();
+  const isNgn = billingMe?.detectedCurrency === "NGN";
   const [resetCountdown, setResetCountdown] = useState(() =>
     getTimeUntilUtcMidnight(),
   );
@@ -251,9 +254,9 @@ export function UpgradeLimitModal({
                 />
                 <span>
                   <strong className="font-medium text-foreground">
-                    Flexible billing:
+                    One-time passes:
                   </strong>{" "}
-                  Weekly or monthly — cancel anytime
+                  7-day or 30-day pass — no auto-renewal
                 </span>
               </li>
             </ul>
@@ -266,7 +269,11 @@ export function UpgradeLimitModal({
                 }
                 className="flex h-10 w-full items-center justify-between rounded-lg bg-foreground px-4 text-sm font-medium text-background transition-opacity hover:opacity-90 cursor-pointer"
               >
-                <span>Try Sprint Weekly — $1.50 / week</span>
+                <span>
+                  {isNgn
+                    ? "Try Sprint 7-day pass — ₦2,000"
+                    : "Try Sprint 7-day pass — $1.50"}
+                </span>
                 <ArrowRight className="size-4 shrink-0" strokeWidth={1.75} />
               </ActionButton>
 
@@ -279,7 +286,9 @@ export function UpgradeLimitModal({
                 }
                 className="flex h-9 w-full items-center justify-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted cursor-pointer"
               >
-                Or choose Sprint Monthly ($4 / month) — save 33%
+                {isNgn
+                  ? "Or Sprint 30-day pass (₦5,500) — save 33%"
+                  : "Or Sprint 30-day pass ($4) — save 33%"}
               </ActionButton>
             </div>
 
@@ -366,7 +375,11 @@ export function UpgradeLimitModal({
                 }
                 className="flex h-10 w-full items-center justify-between rounded-lg bg-foreground px-4 text-sm font-medium text-background transition-opacity hover:opacity-90 cursor-pointer"
               >
-                <span>Upgrade to Builder — $10 / month</span>
+                <span>
+                  {isNgn
+                    ? "Get Builder 30-day pass — ₦13,500"
+                    : "Get Builder 30-day pass — $10"}
+                </span>
                 <ArrowRight className="size-4 shrink-0" strokeWidth={1.75} />
               </ActionButton>
 
@@ -380,7 +393,7 @@ export function UpgradeLimitModal({
                   }
                   className="flex h-9 w-full items-center justify-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted cursor-pointer"
                 >
-                  Builder Weekly — $3.50 / wk
+                  {isNgn ? "Builder 7-day — ₦4,800" : "Builder 7-day — $3.50"}
                 </ActionButton>
                 <ActionButton
                   href="/settings/billing?topup=500"
@@ -390,7 +403,9 @@ export function UpgradeLimitModal({
                   className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-muted/30 px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted cursor-pointer"
                 >
                   <Coins className="size-3.5 text-muted-foreground" />
-                  <span>Add $5 Extra Credits</span>
+                  <span>
+                    {isNgn ? "Add $5 Credits (₦6,700)" : "Add $5 Extra Credits"}
+                  </span>
                 </ActionButton>
               </div>
               <p className="text-center text-[11px] text-muted-foreground">
@@ -474,7 +489,11 @@ export function UpgradeLimitModal({
                 }
                 className="flex h-10 w-full items-center justify-between rounded-lg bg-foreground px-4 text-sm font-medium text-background transition-opacity hover:opacity-90 cursor-pointer"
               >
-                <span>Upgrade to Scale — $25 / month</span>
+                <span>
+                  {isNgn
+                    ? "Get Scale 30-day pass — ₦34,000"
+                    : "Get Scale 30-day pass — $25"}
+                </span>
                 <ArrowRight className="size-4 shrink-0" strokeWidth={1.75} />
               </ActionButton>
 
@@ -488,7 +507,7 @@ export function UpgradeLimitModal({
                   }
                   className="flex h-9 w-full items-center justify-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted cursor-pointer"
                 >
-                  Scale Weekly — $8 / wk
+                  {isNgn ? "Scale 7-day — ₦11,000" : "Scale 7-day — $8"}
                 </ActionButton>
                 <ActionButton
                   href="/settings/billing?topup=500"
@@ -498,7 +517,9 @@ export function UpgradeLimitModal({
                   className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-border bg-muted/30 px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted cursor-pointer"
                 >
                   <Coins className="size-3.5 text-muted-foreground" />
-                  <span>Add $5 Extra Credits</span>
+                  <span>
+                    {isNgn ? "Add $5 Credits (₦6,700)" : "Add $5 Extra Credits"}
+                  </span>
                 </ActionButton>
               </div>
             </div>
