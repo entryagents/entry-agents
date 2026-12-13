@@ -100,6 +100,19 @@ export function WorkspacePreviewTab({
     }
   }, [messages, devServerUrl]);
 
+  const lastOpenedDeployUrlRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (
+      !previewDeploymentTargetUrl ||
+      previewDeploymentTargetUrl === lastOpenedDeployUrlRef.current
+    ) {
+      return;
+    }
+    lastOpenedDeployUrlRef.current = previewDeploymentTargetUrl;
+    setCurrentUrl(previewDeploymentTargetUrl);
+    browserRef.current?.openUrl(previewDeploymentTargetUrl);
+  }, [previewDeploymentTargetUrl]);
+
   const activeUrl = currentUrl ?? initialUrl;
 
   const handleSubmitAddress = (e: React.FormEvent) => {

@@ -55,7 +55,6 @@ export const WORKSPACE_EXCLUDE_PATTERNS = [
   "build",
   "*/build",
   "out",
-  "*/out",
   "coverage",
   "*/coverage",
   ".nyc_output",
