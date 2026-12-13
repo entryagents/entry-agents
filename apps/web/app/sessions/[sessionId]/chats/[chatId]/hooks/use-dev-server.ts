@@ -18,7 +18,7 @@ export interface DevServerControls {
   menuLabel: string;
   menuDetail: string | null;
   showStopAction: boolean;
-  handlePrimaryAction: () => Promise<void>;
+  handlePrimaryAction: (options?: { openInNewTab?: boolean }) => Promise<void>;
   handleStopAction: () => Promise<void>;
 }
 
@@ -154,53 +154,61 @@ export function useDevServer({
     window.open(normalizeUrl(url), "_blank", "noopener,noreferrer");
   }, []);
 
-  const handlePrimaryAction = useCallback(async () => {
-    if (state.status === "ready") {
-      openDevServerUrl(state.info.url);
-      void fetch(`/api/sessions/${sessionId}/dev-server`, {
-        cache: "no-store",
-      }).catch(() => undefined);
-      return;
-    }
-
-    if (state.status === "starting" || state.status === "stopping") {
-      return;
-    }
-
-    stoppedManuallyRef.current = false;
-    setState({ status: "starting" });
-
-    try {
-      const response = await fetch(`/api/sessions/${sessionId}/dev-server`, {
-        method: "POST",
-      });
-      const body: unknown = await response.json().catch(() => null);
-
-      if (!response.ok) {
-        throw new Error(getErrorMessage(body, "Failed to launch dev server"));
+  const handlePrimaryAction = useCallback(
+    async (options?: { openInNewTab?: boolean }) => {
+      const shouldOpenTab = options?.openInNewTab !== false;
+      if (state.status === "ready") {
+        if (shouldOpenTab) {
+          openDevServerUrl(state.info.url);
+        }
+        void fetch(`/api/sessions/${sessionId}/dev-server`, {
+          cache: "no-store",
+        }).catch(() => undefined);
+        return;
       }
 
-      const launchResponse = parseLaunchResponse(body);
-      if (!launchResponse) {
-        throw new Error("Invalid dev server response");
+      if (state.status === "starting" || state.status === "stopping") {
+        return;
       }
 
-      setState({
-        status: "ready",
-        info: launchResponse,
-      });
-      openDevServerUrl(launchResponse.url);
-    } catch (error) {
-      console.error("Failed to launch dev server:", error);
-      setState({
-        status: "error",
-        message:
-          error instanceof Error
-            ? error.message
-            : "Failed to launch dev server",
-      });
-    }
-  }, [openDevServerUrl, sessionId, state]);
+      stoppedManuallyRef.current = false;
+      setState({ status: "starting" });
+
+      try {
+        const response = await fetch(`/api/sessions/${sessionId}/dev-server`, {
+          method: "POST",
+        });
+        const body: unknown = await response.json().catch(() => null);
+
+        if (!response.ok) {
+          throw new Error(getErrorMessage(body, "Failed to launch dev server"));
+        }
+
+        const launchResponse = parseLaunchResponse(body);
+        if (!launchResponse) {
+          throw new Error("Invalid dev server response");
+        }
+
+        setState({
+          status: "ready",
+          info: launchResponse,
+        });
+        if (shouldOpenTab) {
+          openDevServerUrl(launchResponse.url);
+        }
+      } catch (error) {
+        console.error("Failed to launch dev server:", error);
+        setState({
+          status: "error",
+          message:
+            error instanceof Error
+              ? error.message
+              : "Failed to launch dev server",
+        });
+      }
+    },
+    [openDevServerUrl, sessionId, state],
+  );
 
   const handleStopAction = useCallback(async () => {
     if (state.status !== "ready") {

@@ -74,7 +74,8 @@ export function WorkspacePreviewTab({
     devServer.state.status === "ready" ? devServer.state.info.url : null;
   const initialUrl = devServerUrl ?? previewDeploymentTargetUrl ?? null;
 
-  // Auto-start workspace dev server once when idle so local apps open automatically.
+  // Auto-start workspace dev server silently once when idle so local apps open
+  // inside the workspace browser without popping open another tab.
   useEffect(() => {
     if (
       autoStartedRef.current ||
@@ -84,7 +85,7 @@ export function WorkspacePreviewTab({
       return;
     }
     autoStartedRef.current = true;
-    void devServer.handlePrimaryAction();
+    void devServer.handlePrimaryAction({ openInNewTab: false });
   }, [canRun, devServer]);
 
   // Keep address bar synced when the agent opens a URL with its browser tool.
@@ -134,8 +135,8 @@ export function WorkspacePreviewTab({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      {/* Minimal browser bar: nav + address + device resolution + external link */}
-      <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border bg-background px-2">
+      {/* Minimal browser bar: nav + address + desktop-only resolution switcher + external link */}
+      <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 bg-background px-2">
         <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
@@ -169,7 +170,7 @@ export function WorkspacePreviewTab({
 
         <form
           onSubmit={handleSubmitAddress}
-          className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-border bg-muted/25 px-2.5 focus-within:border-foreground/30 focus-within:bg-background"
+          className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-border/70 bg-muted/25 px-2.5 focus-within:border-foreground/30 focus-within:bg-background"
         >
           {activeUrl?.startsWith("https://") ? (
             <Lock
@@ -193,12 +194,12 @@ export function WorkspacePreviewTab({
             }}
             onBlur={() => setEditingAddress(false)}
             onChange={(e) => setDraftUrl(e.target.value)}
-            className="min-w-0 flex-1 bg-transparent font-mono text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+            className="min-w-0 flex-1 bg-transparent font-mono text-base text-foreground placeholder:text-muted-foreground focus:outline-none sm:text-xs"
           />
         </form>
 
         <div
-          className="flex shrink-0 items-center rounded-md border border-border bg-muted/25 p-0.5"
+          className="hidden shrink-0 items-center rounded-md border border-border/70 bg-muted/25 p-0.5 md:flex"
           role="group"
           aria-label="Device resolution"
         >
@@ -244,6 +245,7 @@ export function WorkspacePreviewTab({
         sessionId={sessionId}
         initialUrl={initialUrl}
         devServerUrl={devServerUrl}
+        devicePreset={device}
         showConsole={false}
         onUrlChange={(nextUrl) => {
           if (nextUrl) setCurrentUrl(nextUrl);

@@ -24,6 +24,7 @@ type Props = {
   sessionId: string;
   initialUrl?: string | null;
   devServerUrl?: string | null;
+  devicePreset?: "desktop" | "tablet" | "mobile";
   showConsole: boolean;
   onUrlChange?: (url: string | null) => void;
   onBusyChange?: (busy: boolean) => void;
@@ -40,6 +41,7 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
       sessionId,
       initialUrl,
       devServerUrl,
+      devicePreset = "desktop",
       showConsole,
       onUrlChange,
       onBusyChange,
@@ -61,6 +63,12 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
     const inFlightRef = useRef(false);
     const busyRef = useRef(false);
     const openedInitialRef = useRef(false);
+    const syncedMobileRef = useRef(false);
+    const wheelAccumRef = useRef<{ x: number; y: number; dy: number } | null>(
+      null,
+    );
+    const wheelTimerRef = useRef<number | null>(null);
+    const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
     const setBusyState = useCallback(
       (next: boolean) => {
@@ -171,19 +179,50 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
       [runAction],
     );
 
+    // On mobile screens (< 768px), automatically size the remote browser to a
+    // mobile viewport so pages fit cleanly without needing a switcher.
+    useEffect(() => {
+      if (syncedMobileRef.current) return;
+      if (typeof window !== "undefined" && window.innerWidth < 768) {
+        syncedMobileRef.current = true;
+        void runAction({ op: "set_device", preset: "mobile" });
+      }
+    }, [runAction]);
+
     useEffect(() => {
       if (openedInitialRef.current || !initialUrl) return;
       openedInitialRef.current = true;
       void runAction({ op: "open", url: initialUrl });
     }, [initialUrl, runAction]);
 
+    useEffect(() => {
+      return () => {
+        if (wheelTimerRef.current !== null) {
+          window.clearTimeout(wheelTimerRef.current);
+        }
+      };
+    }, []);
+
     const toViewportPoint = (clientX: number, clientY: number) => {
       const img = imgRef.current;
       if (!img || !img.naturalWidth) return null;
       const rect = img.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return null;
       return {
-        x: ((clientX - rect.left) / rect.width) * img.naturalWidth,
-        y: ((clientY - rect.top) / rect.height) * img.naturalHeight,
+        x: Math.max(
+          0,
+          Math.min(
+            img.naturalWidth,
+            ((clientX - rect.left) / rect.width) * img.naturalWidth,
+          ),
+        ),
+        y: Math.max(
+          0,
+          Math.min(
+            img.naturalHeight,
+            ((clientY - rect.top) / rect.height) * img.naturalHeight,
+          ),
+        ),
       };
     };
 
@@ -198,13 +237,58 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
       if (point) void runAction({ op: "dblclick", ...point });
     };
 
+    // Coalesce wheel ticks over 150ms so trackpad/wheel scrolling actually
+    // scrolls the remote page smoothly instead of flooding one command per tick.
     const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
       const point = toViewportPoint(e.clientX, e.clientY);
+      if (!point) return;
+      e.preventDefault();
+      const prev = wheelAccumRef.current;
+      const delta =
+        Math.abs(e.deltaY) < 40 ? Math.sign(e.deltaY) * 180 : e.deltaY * 1.5;
+      wheelAccumRef.current = {
+        x: point.x,
+        y: point.y,
+        dy: Math.max(-1800, Math.min(1800, (prev?.dy ?? 0) + delta)),
+      };
+      if (wheelTimerRef.current !== null) {
+        window.clearTimeout(wheelTimerRef.current);
+      }
+      wheelTimerRef.current = window.setTimeout(() => {
+        const pending = wheelAccumRef.current;
+        wheelAccumRef.current = null;
+        wheelTimerRef.current = null;
+        if (pending && Math.abs(pending.dy) > 4) {
+          void runAction({
+            op: "scroll",
+            x: pending.x,
+            y: pending.y,
+            dy: pending.dy,
+          });
+        }
+      }, 150);
+    };
+
+    const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+      const touch = e.touches[0];
+      if (!touch) return;
+      touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+    };
+
+    const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+      const start = touchStartRef.current;
+      touchStartRef.current = null;
+      const touch = e.changedTouches[0];
+      if (!start || !touch) return;
+      const dy = start.y - touch.clientY;
+      if (Math.abs(dy) < 28) return;
+      const point = toViewportPoint(touch.clientX, touch.clientY);
       if (point) {
         void runAction({
           op: "scroll",
-          ...point,
-          dy: Math.sign(e.deltaY) * 320,
+          x: point.x,
+          y: point.y,
+          dy: Math.max(-1400, Math.min(1400, dy * 2.2)),
         });
       }
     };
@@ -224,6 +308,8 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
       }
     };
 
+    const isFramedDevice = devicePreset !== "desktop";
+
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-background">
         {/* Error bar when a page is already visible but a new action fails */}
@@ -233,15 +319,23 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
           </div>
         ) : null}
 
-        {/* Interactive browser viewport */}
+        {/* Interactive browser viewport — fits cleanly on both mobile & desktop */}
         <div
-          className="relative min-h-0 flex-1 overflow-auto bg-muted/15"
+          className={`relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-muted/20 ${
+            isFramedDevice ? "p-2 md:p-4" : "p-0 md:p-2"
+          }`}
           onWheel={handleWheel}
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
         >
           {image ? (
             <button
               type="button"
-              className="block w-full border-0 bg-transparent p-0 text-left focus:outline-none"
+              className={`relative flex max-h-full max-w-full items-center justify-center border-0 bg-transparent p-0 text-left focus:outline-none ${
+                isFramedDevice
+                  ? "overflow-hidden rounded-xl border border-border/80 bg-background shadow-sm"
+                  : "h-full w-full"
+              }`}
               aria-label="Browser viewport"
               onClick={handleClick}
               onDoubleClick={handleDoubleClick}
@@ -252,7 +346,7 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
                 ref={imgRef}
                 src={`data:${mimeType};base64,${image}`}
                 alt={url ? `Page at ${url}` : "Workspace browser"}
-                className="mx-auto block h-auto max-w-full select-none"
+                className="block max-h-full max-w-full select-none object-contain"
                 draggable={false}
               />
             </button>

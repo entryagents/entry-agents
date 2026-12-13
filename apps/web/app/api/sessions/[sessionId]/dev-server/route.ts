@@ -865,9 +865,53 @@ async function findDevServerCandidates(
   );
 }
 
+const COMMON_ACTIVE_PORTS = [
+  8000, 5173, 4173, 3000, 3001, 4321, 8080, 8888, 4000, 5000,
+] as const;
+
+async function detectListeningAppPort(
+  sandbox: ConnectedSandbox,
+): Promise<number | null> {
+  try {
+    const res = await sandbox.exec(
+      "ss -tlnH 2>/dev/null | awk '{print $4}' | sed -n 's/.*:\\([0-9][0-9]*\\)$/\\1/p' | sort -u",
+      sandbox.workingDirectory,
+      4_000,
+    );
+    if (!res.success || !res.stdout) return null;
+    const listening = new Set(
+      res.stdout
+        .split("\n")
+        .map((s) => Number.parseInt(s.trim(), 10))
+        .filter((n) => Number.isFinite(n) && n > 0),
+    );
+    for (const port of COMMON_ACTIVE_PORTS) {
+      if (listening.has(port)) return port;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveDevServerTarget(
   sandbox: ConnectedSandbox,
 ): Promise<LaunchableDevServerTarget | null> {
+  // First: if an agent or user already started a server on any common port
+  // (e.g. python http.server on 8000 or Vite on 5173), attach to that port
+  // instead of forcing port 3000.
+  const activePort = await detectListeningAppPort(sandbox);
+  if (activePort) {
+    return toLaunchableDevServerTarget(sandbox, {
+      packagePath: ".",
+      packageDir: ".",
+      port: activePort,
+      script: `python3 -m http.server ${activePort} --bind 0.0.0.0`,
+      framework: "custom",
+      score: 100,
+    });
+  }
+
   const candidate = pickBestCandidate(await findDevServerCandidates(sandbox));
   if (candidate) {
     return toLaunchableDevServerTarget(sandbox, candidate);

@@ -149,7 +149,7 @@ export function GitHubCommitList({
                     <span>{commit.shortSha}</span>
                     {isCopied ? (
                       <Check
-                        className="size-3 text-emerald-500"
+                        className="size-3 text-foreground"
                         strokeWidth={2}
                       />
                     ) : (

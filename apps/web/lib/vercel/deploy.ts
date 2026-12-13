@@ -118,8 +118,9 @@ walk(root);
 process.stdout.write(JSON.stringify(files));
 `;
 
+  const b64 = Buffer.from(script, "utf8").toString("base64");
   const result = await sandbox.exec(
-    `node -e ${JSON.stringify(script)}`,
+    `printf '%s' '${b64}' | base64 -d | node`,
     sandbox.workingDirectory,
     45_000,
   );
