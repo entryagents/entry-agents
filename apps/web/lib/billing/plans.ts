@@ -664,27 +664,29 @@ export function normalizePlanId(
  * Rates used to lock exact local-currency prices for ONE-TIME checkouts.
  */
 export const LOCAL_CURRENCY_RATES: Record<string, number> = {
-  NGN: 1328.77796,
+  // Localized NGN rate (~10% below ~₦1,500/$1 market rate) so USD checkout
+  // stays slightly higher than Naira for Nigerian users.
+  NGN: 1350,
   GHS: 11.632012,
   KES: 129.660848,
 };
 
 /**
- * Clean, rounded Naira (NGN) prices for each one-time plan pass so Nigerian
- * customers see clear local pricing with no FX drift between Pricing and Bachs.
+ * Clean, rounded Naira (NGN) prices for each one-time plan pass (~10% below
+ * the ~₦1,500/$1 market rate so USD is slightly higher than NGN).
  */
 export const PLAN_NAIRA_PRICES: Partial<Record<PlanId, number>> = {
   free: 0,
   sprint_weekly: 2000,
-  sprint_monthly: 5500,
-  builder_weekly: 4800,
+  sprint_monthly: 5400,
+  builder_weekly: 4700,
   builder_monthly: 13500,
-  scale_weekly: 11000,
-  scale_monthly: 34000,
-  plus: 5500,
+  scale_weekly: 10800,
+  scale_monthly: 33500,
+  plus: 5400,
   entry: 13500,
   pro: 27000,
-  max: 34000,
+  max: 33500,
 };
 
 /** Returns the whole-Naira price for a plan (falling back to rounded FX conversion). */
@@ -699,6 +701,12 @@ export function resolvePlanNairaPrice(
   if (priceUsdCents <= 0) return 0;
   const raw = (priceUsdCents / 100) * LOCAL_CURRENCY_RATES.NGN;
   return Math.round(raw / 100) * 100;
+}
+
+/** Returns the whole-Naira price for a USD credit top-up amount (in cents). */
+export function resolveTopupNairaPrice(usdCents: number): number {
+  if (usdCents <= 0) return 0;
+  return Math.round(((usdCents / 100) * LOCAL_CURRENCY_RATES.NGN) / 50) * 50;
 }
 
 /** Exact local prices for a USD amount, ready for a checkout's currency_options. */

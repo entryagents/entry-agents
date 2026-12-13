@@ -33,8 +33,6 @@ import {
   railTabAt,
   type RailTabId,
 } from "./rail-tabs";
-import { ComputeSpecToggle } from "@/components/billing/compute-spec-toggle";
-import { StartVmButton } from "@/components/sandbox/start-vm-button";
 import { WorkspaceContextTab } from "./workspace-context-tab";
 import { WorkspaceRailTabs } from "./workspace-rail-tabs";
 import { WorkspaceTasksTab } from "./workspace-tasks-tab";
@@ -439,41 +437,6 @@ export function WorkspacePanel({
           </div>
         </DialogContent>
       </Dialog>
-
-      {(gitPanelProps.session.projectId ||
-        (!gitPanelProps.hasSandbox &&
-          gitPanelProps.session.status !== "archived")) && (
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-border/60 bg-background/80 px-3 py-1.5">
-          <div className="flex min-w-0 items-center gap-2">
-            {gitPanelProps.session.projectId ? (
-              <ComputeSpecToggle
-                projectId={gitPanelProps.session.projectId}
-                hasLiveSandbox={gitPanelProps.hasSandbox}
-              />
-            ) : (
-              <span className="text-[11px] text-muted-foreground">
-                Cloud workspace
-              </span>
-            )}
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            {!gitPanelProps.hasSandbox &&
-            gitPanelProps.session.status !== "archived" ? (
-              <StartVmButton
-                sessionId={gitPanelProps.session.id}
-                repoUrl={gitPanelProps.session.cloneUrl}
-                branch={gitPanelProps.session.branch}
-                onStarted={refreshFiles}
-              />
-            ) : (
-              <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                <span className="size-1.5 rounded-full bg-emerald-500" />
-                VM ready
-              </span>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

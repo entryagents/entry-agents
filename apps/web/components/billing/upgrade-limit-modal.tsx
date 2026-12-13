@@ -287,7 +287,7 @@ export function UpgradeLimitModal({
                 className="flex h-9 w-full items-center justify-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted cursor-pointer"
               >
                 {isNgn
-                  ? "Or Sprint 30-day pass (₦5,500) — save 33%"
+                  ? "Or Sprint 30-day pass (₦5,400) — save 33%"
                   : "Or Sprint 30-day pass ($4) — save 33%"}
               </ActionButton>
             </div>
@@ -393,7 +393,7 @@ export function UpgradeLimitModal({
                   }
                   className="flex h-9 w-full items-center justify-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted cursor-pointer"
                 >
-                  {isNgn ? "Builder 7-day — ₦4,800" : "Builder 7-day — $3.50"}
+                  {isNgn ? "Builder 7-day — ₦4,700" : "Builder 7-day — $3.50"}
                 </ActionButton>
                 <ActionButton
                   href="/settings/billing?topup=500"
@@ -491,7 +491,7 @@ export function UpgradeLimitModal({
               >
                 <span>
                   {isNgn
-                    ? "Get Scale 30-day pass — ₦34,000"
+                    ? "Get Scale 30-day pass — ₦33,500"
                     : "Get Scale 30-day pass — $25"}
                 </span>
                 <ArrowRight className="size-4 shrink-0" strokeWidth={1.75} />
@@ -507,7 +507,7 @@ export function UpgradeLimitModal({
                   }
                   className="flex h-9 w-full items-center justify-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted cursor-pointer"
                 >
-                  {isNgn ? "Scale 7-day — ₦11,000" : "Scale 7-day — $8"}
+                  {isNgn ? "Scale 7-day — ₦10,800" : "Scale 7-day — $8"}
                 </ActionButton>
                 <ActionButton
                   href="/settings/billing?topup=500"

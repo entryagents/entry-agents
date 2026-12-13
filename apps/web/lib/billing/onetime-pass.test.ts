@@ -9,11 +9,11 @@ import { aggregatePaymentTelemetry } from "../admin/payment-telemetry-model";
 describe("one-time pass Naira pricing", () => {
   test("all active paid plans have clean rounded Naira prices", () => {
     expect(resolvePlanNairaPrice("sprint_weekly", 150)).toBe(2000);
-    expect(resolvePlanNairaPrice("sprint_monthly", 400)).toBe(5500);
-    expect(resolvePlanNairaPrice("builder_weekly", 350)).toBe(4800);
+    expect(resolvePlanNairaPrice("sprint_monthly", 400)).toBe(5400);
+    expect(resolvePlanNairaPrice("builder_weekly", 350)).toBe(4700);
     expect(resolvePlanNairaPrice("builder_monthly", 1000)).toBe(13500);
-    expect(resolvePlanNairaPrice("scale_weekly", 800)).toBe(11000);
-    expect(resolvePlanNairaPrice("scale_monthly", 2500)).toBe(34000);
+    expect(resolvePlanNairaPrice("scale_weekly", 800)).toBe(10800);
+    expect(resolvePlanNairaPrice("scale_monthly", 2500)).toBe(33500);
   });
 
   test("localCurrencyOptionsForPlan locks exact NGN string matching Pricing page", () => {
@@ -43,7 +43,7 @@ describe("admin payment telemetry aggregation", () => {
             metadataPlanId: "sprint_monthly",
             metadataUsdAmountCents: 400,
             paidCurrency: "NGN",
-            paidAmount: "5500.00",
+            paidAmount: "5400.00",
             paymentMethod: "bank_transfer",
           },
         },
