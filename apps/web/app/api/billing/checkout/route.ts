@@ -1,46 +1,51 @@
 import { nanoid } from "nanoid";
 import { getServerSession } from "@/lib/session/get-server-session";
-import {
-  createCheckoutSession,
-  updateSubscription,
-  bachsErrorCode,
-} from "@/lib/billing/bachs";
-import { getUserBillingState } from "@/lib/billing/credit-ledger";
+import { createCheckoutSession } from "@/lib/billing/bachs";
 import {
   PLAN_CATALOG,
   normalizePlanId,
-  resolveProductIdForPlan,
   localCurrencyOptionsFor,
+  localCurrencyOptionsForPlan,
 } from "@/lib/billing/plans";
 
+type SupportedBillingCurrency = "NGN" | "GHS" | "KES" | "USD";
+
 interface CheckoutRequest {
-  /** One of "plus" | "entry" | "pro" | "max" for a subscription checkout. */
+  /** Plan id (e.g. "sprint_weekly", "sprint_monthly", "builder_weekly", "builder_monthly", "scale_weekly", "scale_monthly"). */
   planId?: string;
-  /** For a one-off wallet top-up instead of a subscription. $1 = $1, so this is the exact credit granted. */
+  /** For a one-off wallet top-up instead of a plan pass. $1 = $1, so this is the exact credit granted. */
   topupAmountCents?: number;
   /**
-   * Top-ups only: pin the charge to a currency (NGN/GHS/KES). Plans
-   * cannot -- Bachs refuses a non-USD billing_currency on a recurring
-   * checkout, so a subscription always bills in USD regardless of where
-   * the customer is.
+   * Optional explicit billing currency ("NGN" | "GHS" | "KES" | "USD").
+   * When omitted, requests originating from Nigeria (`x-vercel-ip-country: NG`)
+   * automatically default to "NGN"; all others default to USD / adaptive pricing.
    */
-  currency?: "NGN" | "GHS" | "KES";
-  /** For the Entry ("entry") plan: user's chosen window refill method. */
+  currency?: SupportedBillingCurrency;
+  /** Legacy window refill method option for the Entry plan. */
   windowMode?: "rolling" | "fixed";
 }
 
+function resolveCheckoutBillingCurrency(
+  requested: string | undefined,
+  countryHeader: string | null,
+): "NGN" | "GHS" | "KES" | undefined {
+  if (requested === "USD") return undefined;
+  if (requested === "NGN" || requested === "GHS" || requested === "KES") {
+    return requested;
+  }
+  if (countryHeader?.trim().toUpperCase() === "NG") {
+    return "NGN";
+  }
+  return undefined;
+}
+
 /**
- * Starts a Bachs hosted checkout.
+ * Starts a one-time Bachs hosted checkout for either a plan pass (7-day or
+ * 30-day) or a never-expiring wallet top-up.
  *
- * The whole NGN/USD bridge that used to live here is gone: Bachs prices
- * in USD and, with adaptive_pricing enabled on the account (confirmed via
- * GET /v1/accounts/me), converts to whatever currency the customer pays
- * in. So the amount we quote and the amount we credit are the same number
- * -- there is no FX drift window to close with metadata any more, and
- * usdAmountCents now exists only as a belt-and-braces copy of the amount.
- *
- * Fulfilment still comes from the webhook; the redirect only paints the
- * result. See lib/billing/bachs.ts for the contract details.
+ * All Entry checkouts are one-time payments so customers in Nigeria (and
+ * other supported local markets) can pay seamlessly with Naira bank transfer,
+ * local cards, or USSD, while international customers pay in USD.
  */
 export async function POST(req: Request) {
   const session = await getServerSession();
@@ -52,6 +57,11 @@ export async function POST(req: Request) {
   const origin = new URL(req.url).origin;
   const successUrl = `${origin}/billing/callback`;
   const cancelUrl = `${origin}/pricing`;
+  const country = req.headers.get("x-vercel-ip-country");
+  const billingCurrency = resolveCheckoutBillingCurrency(
+    body.currency,
+    country,
+  );
 
   try {
     if (body.topupAmountCents) {
@@ -72,17 +82,13 @@ export async function POST(req: Request) {
         amountCents: body.topupAmountCents,
         successUrl,
         cancelUrl,
-        // Locked local prices instead of adaptive conversion, so a customer
-        // in one of these markets sees an amount that does not move between
-        // page load and payment. Same price list the catalog products use;
-        // see LOCAL_CURRENCY_RATES in lib/billing/plans.ts for the rate
-        // source and date. Everything else falls back to adaptive pricing.
         currencyOptions: localCurrencyOptionsFor(body.topupAmountCents),
-        billingCurrency: body.currency,
+        billingCurrency,
         metadata: {
           userId: session.user.id,
           kind: "topup",
           usdAmountCents: String(body.topupAmountCents),
+          billingCurrency: billingCurrency ?? "USD",
         },
       });
 
@@ -91,139 +97,48 @@ export async function POST(req: Request) {
         checkoutUrl: result.checkoutUrl,
         reference,
         usdAmountCents: body.topupAmountCents,
-        currency: "USD",
+        currency: billingCurrency ?? "USD",
+        oneTime: true,
       });
     }
 
     const normalizedPlanId = normalizePlanId(body.planId);
     if (!normalizedPlanId || normalizedPlanId === "free") {
       return Response.json(
-        { error: "planId must be one of plus, entry, pro, max" },
+        {
+          error:
+            "planId must be a valid paid plan (sprint_weekly, sprint_monthly, builder_weekly, builder_monthly, scale_weekly, scale_monthly)",
+        },
         { status: 400 },
       );
     }
 
     const plan = PLAN_CATALOG[normalizedPlanId];
-    const productId = resolveProductIdForPlan(plan);
-
-    // A subscription MUST ride a recurring product: Bachs has no
-    // create-subscription endpoint, and a cart containing a product with a
-    // billing_cycle is what turns the checkout into a subscription
-    // checkout. Without a product id we would silently charge a one-off
-    // amount and leave the user on Free -- so refuse loudly instead.
-    if (!productId) {
-      return Response.json(
-        {
-          error: `Plan "${plan.id}" has no Bachs product configured. Create a recurring product for it in the Bachs dashboard, then set its id in BACHS_PRODUCT_IDS (env) or bachsProductId in lib/billing/plans.ts.`,
-        },
-        { status: 500 },
-      );
-    }
-
-    const reference = `sub_${plan.id}_${session.user.id}_${nanoid()}`;
-
-    // Already paying for a different plan? Change it IN PLACE.
-    //
-    // Starting a second checkout while plan A is live would create a
-    // second subscription: nothing cancels A, so both renew, both re-grant
-    // their own credit, and users.plan ping-pongs between them on every
-    // renewal while the card is charged twice. PATCH /v1/subscriptions
-    // moves the existing subscription to the new product instead, with
-    // proration settling the difference immediately (an upgrade charges
-    // the saved card now; a downgrade becomes customer credit applied to
-    // future invoices).
-    const billingState = await getUserBillingState(session.user.id);
+    const reference = `pass_${plan.id}_${session.user.id}_${nanoid()}`;
     const chosenWindowMode =
       plan.id === "entry" &&
       (body.windowMode === "rolling" || body.windowMode === "fixed")
         ? body.windowMode
         : undefined;
 
-    // Permanent 1-month cycle lock: if the user is ALREADY in an active Entry
-    // cycle, they cannot use /api/billing/checkout to flip their windowMode
-    // mid-cycle without paying.
-    if (plan.id === "entry" && billingState?.plan === "entry") {
-      const { shouldAutoRevertToFree } = await import("@/lib/billing/plans");
-      const { getUserEntryWindowModeState } =
-        await import("@/lib/billing/credit-ledger");
-      const modeState = await getUserEntryWindowModeState(session.user.id);
-      const isActiveCycle =
-        billingState.billingCycleAnchor !== null &&
-        !shouldAutoRevertToFree("entry", billingState.billingCycleAnchor);
-      if (
-        isActiveCycle &&
-        chosenWindowMode &&
-        modeState.lockedAnchorIso ===
-          billingState.billingCycleAnchor?.toISOString() &&
-        chosenWindowMode !== modeState.mode
-      ) {
-        return Response.json(
-          {
-            error: `Your Entry plan window mode (${modeState.mode === "fixed" ? "Fixed Boundary" : "Sliding"}) is locked for the current 1-month billing cycle and can only be changed on renewal.`,
-          },
-          { status: 400 },
-        );
-      }
-    }
-
-    const existingSubscriptionId =
-      billingState?.billingSubscriptionCode ?? null;
-
-    const subscriptionMetadata: Record<string, string> = {
+    const passMetadata: Record<string, string> = {
       userId: session.user.id,
-      kind: "subscription",
+      kind: "plan_pass",
       planId: plan.id,
       usdAmountCents: String(plan.priceUsdCents),
+      billingCurrency: billingCurrency ?? "USD",
       ...(chosenWindowMode ? { windowMode: chosenWindowMode } : {}),
     };
-
-    if (existingSubscriptionId && billingState?.plan !== plan.id) {
-      try {
-        const updated = await updateSubscription(existingSubscriptionId, {
-          productId,
-          prorationBehavior: "invoice_now",
-          metadata: subscriptionMetadata,
-        });
-
-        const { syncSubscriptionPlan, setUserEntryWindowMode } =
-          await import("@/lib/billing/credit-ledger");
-        await syncSubscriptionPlan(
-          session.user.id,
-          plan.id,
-          updated.id || existingSubscriptionId,
-        );
-        if (plan.id === "entry" && chosenWindowMode) {
-          await setUserEntryWindowMode(
-            session.user.id,
-            chosenWindowMode,
-            billingState?.billingCycleAnchor ?? new Date(),
-          );
-        }
-
-        return Response.json({
-          updated: true,
-          planId: plan.id,
-          subscriptionId: updated.id,
-          status: updated.status,
-          usdAmountCents: plan.priceUsdCents,
-          currency: "USD",
-        });
-      } catch (error) {
-        console.warn(
-          "[billing] in-place plan change failed; falling back to a new checkout:",
-          error,
-        );
-      }
-    }
 
     const result = await createCheckoutSession({
       reference,
       email: session.user.email,
       amountCents: plan.priceUsdCents,
-      productId,
+      currencyOptions: localCurrencyOptionsForPlan(plan),
+      billingCurrency,
       successUrl,
       cancelUrl,
-      metadata: subscriptionMetadata,
+      metadata: passMetadata,
     });
 
     return Response.json({
@@ -231,36 +146,15 @@ export async function POST(req: Request) {
       checkoutUrl: result.checkoutUrl,
       reference,
       usdAmountCents: plan.priceUsdCents,
-      currency: "USD",
+      currency: billingCurrency ?? "USD",
+      oneTime: true,
     });
   } catch (error) {
     console.error("[billing] checkout creation failed:", error);
-
-    // Both codes mean the same thing and neither is our bug: Bachs does
-    // not offer Naira subscriptions yet. Verified against the sandbox
-    // twice -- once with an explicit payment_method_types list of NGN
-    // corridors, once with an NGN-priced recurring product (which
-    // returned NGN_SUBSCRIPTIONS_NOT_ENABLED outright). A generic 500
-    // here would send a Nigerian user hunting for a card problem that
-    // does not exist, so name the real cause and point at the path that
-    // does work: a one-time Naira top-up by bank transfer or NGN card.
-    const code = bachsErrorCode(error);
-    if (
-      code === "NGN_SUBSCRIPTIONS_NOT_ENABLED" ||
-      code === "BILLING_CURRENCY_HAS_NO_PAYMENT_METHOD"
-    ) {
-      return Response.json(
-        {
-          error:
-            "Subscriptions currently bill in USD only — Naira subscriptions aren't enabled on Bachs yet. You can still pay in Naira: use a one-time top-up (bank transfer or NGN card) and your credit applies immediately.",
-        },
-        { status: 502 },
-      );
-    }
-
     return Response.json(
       {
-        error: error instanceof Error ? error.message : "Checkout failed",
+        error:
+          error instanceof Error ? error.message : "Failed to start checkout",
       },
       { status: 500 },
     );

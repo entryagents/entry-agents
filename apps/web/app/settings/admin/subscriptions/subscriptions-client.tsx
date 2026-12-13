@@ -4,10 +4,12 @@ import Link from "next/link";
 import { useMemo, useState } from "react";
 import { ArrowDownWideNarrow, Download, Search } from "lucide-react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import type { AdminPaymentTelemetry } from "@/lib/admin/payment-telemetry";
 import type { AdminSubscriptionOverview } from "@/lib/admin/subscriptions";
 import type { AdminDeepAnalytics } from "@/lib/db/admin-deep-analytics";
 import { AdminEconomicsPanel } from "../components/admin-economics-panel";
 import { AdminGlobalLedgerTab } from "./global-ledger-tab";
+import { AdminPaymentTelemetryPanel } from "./payment-telemetry-panel";
 
 function formatUsd(cents: number): string {
   const usd = cents / 100;
@@ -31,9 +33,11 @@ type SubscriberSortKey = "default" | "balance" | "spend30d" | "msgs24h";
 export function AdminSubscriptionsTabs({
   overview,
   initialEconomics,
+  paymentTelemetry,
 }: {
   overview: AdminSubscriptionOverview;
   initialEconomics: AdminDeepAnalytics["economics"];
+  paymentTelemetry: AdminPaymentTelemetry;
 }) {
   const [query, setQuery] = useState("");
   const [planFilter, setPlanFilter] = useState<string>("all");
@@ -94,8 +98,12 @@ export function AdminSubscriptionsTabs({
   }
 
   return (
-    <Tabs defaultValue="economics" className="space-y-4">
+    <Tabs defaultValue="payments" className="space-y-4">
       <TabsList className="h-auto w-full flex-wrap justify-start gap-1 rounded-lg border border-border/80 bg-muted/25 p-1">
+        <TabsTrigger value="payments" className="text-xs">
+          How users pay (
+          {paymentTelemetry.totalPayments.toLocaleString("en-US")})
+        </TabsTrigger>
         <TabsTrigger value="economics" className="text-xs">
           Credit flow &amp; lots
         </TabsTrigger>
@@ -107,6 +115,10 @@ export function AdminSubscriptionsTabs({
           {overview.recentTransactions.length.toLocaleString("en-US")})
         </TabsTrigger>
       </TabsList>
+
+      <TabsContent value="payments" className="space-y-4">
+        <AdminPaymentTelemetryPanel telemetry={paymentTelemetry} />
+      </TabsContent>
 
       <TabsContent value="economics" className="space-y-4">
         <AdminEconomicsPanel initialEconomics={initialEconomics} />

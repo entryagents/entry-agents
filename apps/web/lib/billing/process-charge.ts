@@ -42,6 +42,21 @@ export interface ChargeOutcome {
   /** Bachs subscription status (never mint next cycle lot while past_due/unpaid). */
   subscriptionStatus?: string | null;
   cancelAtPeriodEnd?: boolean;
+  /** Currency actually billed to the customer (e.g. "NGN", "USD", "GHS", "KES"). */
+  paidCurrency?: string | null;
+  /** Raw decimal amount in paidCurrency reported by Bachs. */
+  paidAmount?: string | null;
+  /** Payment channel reported by Bachs (e.g. "bank_transfer", "card", "ussd"). */
+  paymentMethod?: string | null;
+}
+
+function formatPaymentSuffix(outcome: ChargeOutcome): string {
+  const parts: string[] = [];
+  if (outcome.paidCurrency) parts.push(outcome.paidCurrency.toUpperCase());
+  if (outcome.paymentMethod) {
+    parts.push(outcome.paymentMethod.replaceAll("_", " "));
+  }
+  return parts.length > 0 ? ` (${parts.join(" · ")})` : "";
 }
 
 /** Credits a successful charge atomically with its idempotency marker. */
@@ -64,6 +79,7 @@ export async function processChargeSuccess(
   }
 
   const isTopup = outcome.metadataKind === "topup";
+  const isPlanPass = outcome.metadataKind === "plan_pass";
   const topupCents =
     outcome.metadataUsdAmountCents ?? outcome.fallbackAmountCents;
   // Prefer resolving from the live productId first so an in-place subscription
@@ -80,10 +96,13 @@ export async function processChargeSuccess(
   }
   if (
     !isTopup &&
+    !isPlanPass &&
     !isSubscriptionStatusEligibleForGrant(outcome.subscriptionStatus)
   ) {
     return { credited: false, alreadyProcessed: false };
   }
+
+  const paymentSuffix = formatPaymentSuffix(outcome);
 
   const result = await db.transaction(async (tx) => {
     const [existing] = await tx
@@ -121,7 +140,7 @@ export async function processChargeSuccess(
         type: "topup",
         amountCents: topupCents!,
         balanceAfterCents: updated.creditBalanceCents,
-        description: "Wallet top-up",
+        description: `Wallet top-up${paymentSuffix}`,
         billingReference: outcome.reference,
       });
     } else {
@@ -134,9 +153,12 @@ export async function processChargeSuccess(
         .limit(1);
       const resolvedPeriod = resolveBillingPeriod({
         cadence: plan.cadence,
-        billingAnchorAt: existingUserRow?.billingAnchorAt ?? now,
+        billingAnchorAt: isPlanPass
+          ? now
+          : (existingUserRow?.billingAnchorAt ?? now),
         bachs:
-          outcome.currentPeriodStart || outcome.currentPeriodEnd
+          !isPlanPass &&
+          (outcome.currentPeriodStart || outcome.currentPeriodEnd)
             ? {
                 currentPeriodStart: outcome.currentPeriodStart,
                 currentPeriodEnd: outcome.currentPeriodEnd,
@@ -147,12 +169,13 @@ export async function processChargeSuccess(
 
       // Deduplicate subscription cycle grants per (subscriptionId, periodStart)
       // so repeated subscription.updated / invoice.paid deliveries never double-mint.
-      const cycleKey = outcome.subscriptionId
-        ? buildSubscriptionCycleIdempotencyKey({
-            subscriptionId: outcome.subscriptionId,
-            periodStart: resolvedPeriod.periodStart,
-          })
-        : null;
+      const cycleKey =
+        !isPlanPass && outcome.subscriptionId
+          ? buildSubscriptionCycleIdempotencyKey({
+              subscriptionId: outcome.subscriptionId,
+              periodStart: resolvedPeriod.periodStart,
+            })
+          : null;
       if (cycleKey) {
         const [existingCycle] = await tx
           .select({ id: billingWebhookEvents.id })
@@ -165,14 +188,17 @@ export async function processChargeSuccess(
       }
 
       const newAnchor = resolvedPeriod.periodStart;
-      const immutableAnchor =
-        existingUserRow?.billingAnchorAt ?? resolvedPeriod.periodStart;
+      const immutableAnchor = isPlanPass
+        ? resolvedPeriod.periodStart
+        : (existingUserRow?.billingAnchorAt ?? resolvedPeriod.periodStart);
       const prepared = await prepareLots(tx, userId);
       const ended = await expirePlanLots(
         tx,
         userId,
         prepared.balanceCents,
-        "Previous plan credit expired at renewal",
+        isPlanPass
+          ? "Previous plan credit replaced by new pass"
+          : "Previous plan credit expired at renewal",
       );
       await addLot(tx, userId, {
         kind: "plan",
@@ -187,14 +213,18 @@ export async function processChargeSuccess(
         .update(users)
         .set({
           billingCustomerCode: outcome.customerId ?? undefined,
-          billingSubscriptionCode: outcome.subscriptionId ?? undefined,
+          billingSubscriptionCode: isPlanPass
+            ? null
+            : (outcome.subscriptionId ?? undefined),
           plan: planId!,
           billingCycleAnchor: newAnchor,
           billingAnchorAt: immutableAnchor,
           currentPeriodStart: resolvedPeriod.periodStart,
           currentPeriodEnd: resolvedPeriod.periodEnd,
           subscriptionStatus: outcome.subscriptionStatus ?? "active",
-          cancelAtPeriodEnd: Boolean(outcome.cancelAtPeriodEnd),
+          cancelAtPeriodEnd: isPlanPass
+            ? true
+            : Boolean(outcome.cancelAtPeriodEnd),
           creditBalanceCents: sql`${users.creditBalanceCents} + ${plan.creditGrantCents}`,
         })
         .where(eq(users.id, userId))
@@ -256,13 +286,16 @@ export async function processChargeSuccess(
           });
       }
 
+      const cadenceLabel = plan.cadence === "weekly" ? "7-day" : "30-day";
       await tx.insert(creditTransactions).values({
         id: nanoid(),
         userId,
         type: "subscription_grant",
         amountCents: plan.creditGrantCents,
         balanceAfterCents: updated.creditBalanceCents,
-        description: `${plan.name} plan renewal`,
+        description: isPlanPass
+          ? `${plan.name} ${cadenceLabel} pass${paymentSuffix}`
+          : `${plan.name} plan renewal${paymentSuffix}`,
         billingReference: outcome.reference,
       });
     }

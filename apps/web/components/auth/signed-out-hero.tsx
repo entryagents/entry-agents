@@ -88,7 +88,7 @@ export function SignedOutHero() {
                 <p className="mt-4 max-w-[52ch] text-pretty text-base leading-relaxed text-(--l-fg-2) sm:mt-5 sm:text-[17px]">
                   An isolated Ubuntu VM per session, durable background runs
                   that outlive your tab, and direct GitHub and Vercel delivery —
-                  starting at $3/mo.
+                  free to start, passes from $1.50.
                 </p>
 
                 <div className="mt-6 flex flex-wrap items-center gap-3 sm:mt-7">

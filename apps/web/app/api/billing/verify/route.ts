@@ -73,6 +73,13 @@ export async function GET(req: Request) {
         checkout.amount,
         checkout.currency,
       ),
+      paidCurrency:
+        checkout.currency ||
+        (typeof metadata.billingCurrency === "string"
+          ? metadata.billingCurrency
+          : null),
+      paidAmount: checkout.amount || null,
+      paymentMethod: checkout.paymentMethod,
     });
 
     const billingState = await getUserBillingState(session.user.id);

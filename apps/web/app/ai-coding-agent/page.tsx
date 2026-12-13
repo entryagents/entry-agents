@@ -77,19 +77,19 @@ const COMPARISON_ROWS = [
 
 const EXECUTION_STAGES = [
   {
-    name: "Provision & restore",
+    name: "Workspace ready",
     detail:
-      "Opening a session attaches or boots a private Linux VM (1 vCPU / 2 GB default, or 2 vCPU / 4 GB Heavy on Scale), restores your latest workspace snapshot, and checks out your branch with ephemeral credentials.",
+      "Opening a session boots a private Linux workspace, restores your latest saved files, and checks out your branch automatically.",
   },
   {
-    name: "Tool loop or Team Wave",
+    name: "Fast edits & parallel tasks",
     detail:
-      "Lightweight commands run immediately in-memory while full OS tools execute inside your Linux VM. Multi-module tasks split into dependency waves with locked contracts and non-overlapping file claims.",
+      "Quick fixes run in a single pass, while larger multi-file features coordinate changes cleanly without stepping on each other.",
   },
   {
-    name: "Durable checkpointing",
+    name: "Background continuity",
     detail:
-      "Every mid-step tool call, message, and timer persists on the server workflow runtime rather than a browser socket, so page reloads, network drops, and phone handoffs pick up cleanly.",
+      "Long runs keep executing even if you close your laptop or lose signal, so every edit, test result, and diff is waiting when you return.",
   },
   {
     name: "Diff review & delivery",
@@ -100,20 +100,20 @@ const EXECUTION_STAGES = [
 
 const BOUNDARIES = [
   {
-    title: "Per-session network isolation",
-    body: "Each workspace VM runs isolated with east-west tenant traffic blocked so one session cannot reach another session or internal host metadata endpoints.",
+    title: "Isolated workspaces",
+    body: "Every session runs in its own private Linux environment, completely separated from other users and projects.",
   },
   {
-    title: "Ephemeral Git credentials",
-    body: "Repository clone and fetch tokens are passed through short-lived askpass helpers cleaned up right after execution — never embedded in git remotes, logs, or persisted sandbox state.",
+    title: "Safe GitHub access",
+    body: "GitHub permissions are scoped to the repositories you connect, and credentials are never written into your project files or logs.",
   },
   {
-    title: "Scoped secret injection",
-    body: "Third-party API keys saved in Settings → Secrets are injected at runtime by variable reference ($KEY_NAME) or locked to allowed hosts (such as GITHUB_PAT for external upstream PRs).",
+    title: "Protected secrets",
+    body: "API keys you save in Settings are injected only when your code needs them and are never printed in chat output.",
   },
   {
-    title: "Automatic workspace snapshots",
-    body: "Inactive VMs snapshot your workspace to cloud storage (7 to 30 days depending on plan) and restore cleanly when you resume work.",
+    title: "Automatic snapshots",
+    body: "Inactive workspaces save automatically (7 to 30 days depending on pass) and restore cleanly when you resume work.",
   },
 ] as const;
 

@@ -1,4 +1,8 @@
-import { ACTIVE_PLAN_IDS, PLAN_CATALOG } from "@/lib/billing/plans";
+import {
+  ACTIVE_PLAN_IDS,
+  PLAN_CATALOG,
+  resolvePlanNairaPrice,
+} from "@/lib/billing/plans";
 import { getActiveDealsSummaryForPlan } from "@/lib/billing/model-deals";
 import { getModelDealsConfig } from "@/lib/billing/model-deals-store";
 import {
@@ -22,6 +26,9 @@ export async function GET(req: Request) {
     return rateLimitExceededResponse(rl);
   }
 
+  const country = req.headers.get("x-vercel-ip-country")?.trim().toUpperCase();
+  const detectedCurrency: "NGN" | "USD" = country === "NG" ? "NGN" : "USD";
+
   const { getSandboxPolicyConfig } =
     await import("@/lib/billing/sandbox-policy-store");
   const [dealsConfig, sandboxPolicyConfig] = await Promise.all([
@@ -43,6 +50,7 @@ export async function GET(req: Request) {
       cadence: plan.cadence,
       cycleDays: plan.cycleDays,
       priceUsdCents: plan.priceUsdCents,
+      priceNgn: resolvePlanNairaPrice(plan.id, plan.priceUsdCents),
       creditGrantCents: plan.creditGrantCents,
       modelAccess: plan.modelAccess,
       dailyPromptLimit: plan.dailyPromptLimit ?? null,
@@ -65,6 +73,7 @@ export async function GET(req: Request) {
   return Response.json(
     {
       plans,
+      detectedCurrency,
       dealsUpdatedAt: dealsConfig.updatedAt,
       overflowRates: {
         standardCentsPerHour: sandboxPolicyConfig.standardOverflowCentsPerHour,

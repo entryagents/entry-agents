@@ -26,6 +26,7 @@ export interface PlanRow {
   cadence: "free" | "weekly" | "monthly";
   cycleDays: number | null;
   priceUsdCents: number;
+  priceNgn?: number;
   creditGrantCents: number;
   modelAccess: "starter-only" | "all";
   dailyPromptLimit?: number | null;
@@ -38,6 +39,8 @@ export interface PlanRow {
   overflowAllowed?: boolean;
   deals?: PlanDealBadge[];
 }
+
+export type DisplayCurrency = "USD" | "NGN";
 
 interface BillingMeResponse {
   plan: string;
@@ -59,6 +62,25 @@ function formatCleanPrice(cents: number): string {
     return `$${dollars}`;
   }
   return `$${dollars.toFixed(2)}`;
+}
+
+function formatNairaPrice(amountNgn: number): string {
+  return `₦${Math.round(amountNgn).toLocaleString("en-NG")}`;
+}
+
+function formatPlanDisplayPrice(
+  plan: PlanRow,
+  currency: DisplayCurrency,
+): string {
+  if (currency === "NGN") {
+    if (plan.priceUsdCents <= 0) return "₦0";
+    const ngn =
+      typeof plan.priceNgn === "number"
+        ? plan.priceNgn
+        : Math.round(((plan.priceUsdCents / 100) * 1350) / 100) * 100;
+    return formatNairaPrice(ngn);
+  }
+  return formatCleanPrice(plan.priceUsdCents);
 }
 
 function getFlashStretchLabel(plan: PlanRow): string {
@@ -142,9 +164,16 @@ function getPlanBullets(plan: PlanRow): string[] {
   ];
 }
 
-export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
+export function PlansCatalog({
+  initialPlans,
+  initialCurrency = "USD",
+}: {
+  initialPlans: PlanRow[];
+  initialCurrency?: DisplayCurrency;
+}) {
   const [plans, setPlans] = useState<PlanRow[]>(initialPlans);
   const [cadence, setCadence] = useState<"weekly" | "monthly">("monthly");
+  const [currency, setCurrency] = useState<DisplayCurrency>(initialCurrency);
   const [pendingPlan, setPendingPlan] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [me, setMe] = useState<BillingMeResponse | null | undefined>(undefined);
@@ -177,7 +206,7 @@ export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
       const res = await fetch("/api/billing/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ planId }),
+        body: JSON.stringify({ planId, currency }),
       });
       const json = (await res.json().catch(() => ({}))) as {
         checkoutUrl?: string;
@@ -209,63 +238,104 @@ export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
     (p) => p.cadence === "free" || p.cadence === cadence,
   );
   const liveDealsText = getLiveDealsStripSummary(plans);
-  const cycleLabel = cadence === "weekly" ? "/ week" : "/ month";
+  const cycleLabel = cadence === "weekly" ? "/ 7-day pass" : "/ 30-day pass";
 
   return (
     <div className="landing min-h-screen bg-(--l-bg) text-(--l-fg)">
       <LandingNav />
 
       <main className="mx-auto max-w-[1200px] px-4 pb-20 pt-24 sm:px-6 sm:pb-28 sm:pt-32 lg:px-8">
-        {/* Centered Vercel-style Header + Cadence Toggle */}
+        {/* Centered Header + Cadence & Currency Toggles */}
         <header className="mx-auto max-w-2xl text-center">
           <h1 className="font-display text-balance text-3xl font-semibold leading-[1.06] tracking-[-0.03em] text-(--l-fg) sm:text-5xl">
             Simple, usage-backed pricing
           </h1>
           <p className="mx-auto mt-4 max-w-lg text-sm leading-relaxed text-(--l-fg-2) sm:text-base">
-            100% of every paid plan goes straight to model credit, with cloud
-            Linux workspaces included.
+            100% of every paid pass goes straight to model credit, with cloud
+            Linux workspaces included. One-time payment, no auto-charge.
           </p>
 
           <div className="mt-7 flex flex-col items-center gap-3">
-            <div
-              className="inline-flex items-center rounded-lg border border-(--l-border) bg-(--l-surface) p-1"
-              role="tablist"
-              aria-label="Billing cadence"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={cadence === "weekly"}
-                onClick={() => setCadence("weekly")}
-                className={`cursor-pointer rounded-md px-4 py-1.5 text-xs font-medium transition-colors duration-150 ${
-                  cadence === "weekly"
-                    ? "bg-(--l-btn-bg) text-(--l-btn-fg)"
-                    : "text-(--l-fg-2) hover:text-(--l-fg)"
-                }`}
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <div
+                className="inline-flex items-center rounded-lg border border-(--l-border) bg-(--l-surface) p-1"
+                role="tablist"
+                aria-label="Pass duration"
               >
-                Weekly
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={cadence === "monthly"}
-                onClick={() => setCadence("monthly")}
-                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-4 py-1.5 text-xs font-medium transition-colors duration-150 ${
-                  cadence === "monthly"
-                    ? "bg-(--l-btn-bg) text-(--l-btn-fg)"
-                    : "text-(--l-fg-2) hover:text-(--l-fg)"
-                }`}
-              >
-                <span>Monthly</span>
-                <span
-                  className={`font-mono text-[11px] ${
-                    cadence === "monthly" ? "opacity-75" : "text-(--l-fg-3)"
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={cadence === "weekly"}
+                  onClick={() => setCadence("weekly")}
+                  className={`cursor-pointer rounded-md px-4 py-1.5 text-xs font-medium transition-colors duration-150 ${
+                    cadence === "weekly"
+                      ? "bg-(--l-btn-bg) text-(--l-btn-fg)"
+                      : "text-(--l-fg-2) hover:text-(--l-fg)"
                   }`}
                 >
-                  Save 33%
-                </span>
-              </button>
+                  7-day pass
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={cadence === "monthly"}
+                  onClick={() => setCadence("monthly")}
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-4 py-1.5 text-xs font-medium transition-colors duration-150 ${
+                    cadence === "monthly"
+                      ? "bg-(--l-btn-bg) text-(--l-btn-fg)"
+                      : "text-(--l-fg-2) hover:text-(--l-fg)"
+                  }`}
+                >
+                  <span>30-day pass</span>
+                  <span
+                    className={`font-mono text-[11px] ${
+                      cadence === "monthly" ? "opacity-75" : "text-(--l-fg-3)"
+                    }`}
+                  >
+                    Save 33%
+                  </span>
+                </button>
+              </div>
+
+              <div
+                className="inline-flex items-center rounded-lg border border-(--l-border) bg-(--l-surface) p-1"
+                role="tablist"
+                aria-label="Checkout currency"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={currency === "NGN"}
+                  onClick={() => setCurrency("NGN")}
+                  className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium tabular-nums transition-colors duration-150 ${
+                    currency === "NGN"
+                      ? "bg-(--l-btn-bg) text-(--l-btn-fg)"
+                      : "text-(--l-fg-2) hover:text-(--l-fg)"
+                  }`}
+                >
+                  NGN (₦)
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={currency === "USD"}
+                  onClick={() => setCurrency("USD")}
+                  className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium tabular-nums transition-colors duration-150 ${
+                    currency === "USD"
+                      ? "bg-(--l-btn-bg) text-(--l-btn-fg)"
+                      : "text-(--l-fg-2) hover:text-(--l-fg)"
+                  }`}
+                >
+                  USD ($)
+                </button>
+              </div>
             </div>
+
+            <p className="text-xs text-(--l-fg-3)">
+              {currency === "NGN"
+                ? "Pay once via Naira bank transfer, local card, or USSD"
+                : "Pay once by card · no recurring charges"}
+            </p>
 
             {liveDealsText ? (
               <p className="text-xs text-(--l-fg-3) tabular-nums">
@@ -325,7 +395,7 @@ export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
 
                     <div className="mt-6 flex items-baseline gap-1.5 tabular-nums">
                       <span className="font-display text-4xl font-semibold tracking-[-0.03em] text-(--l-fg)">
-                        {formatCleanPrice(plan.priceUsdCents)}
+                        {formatPlanDisplayPrice(plan, currency)}
                       </span>
                       <span className="text-xs text-(--l-fg-3)">
                         {plan.cadence === "free" ? "forever" : cycleLabel}
@@ -345,12 +415,22 @@ export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
                           />
                         </Link>
                       ) : isCurrent ? (
-                        <Link
-                          href="/settings/billing"
-                          className="flex h-10 w-full items-center justify-center rounded-lg border border-(--l-border) bg-(--l-surface-3) px-3 text-xs font-medium text-(--l-fg-3)"
+                        <button
+                          type="button"
+                          disabled={pendingPlan !== null}
+                          onClick={() => void startCheckout(plan.id)}
+                          className="flex h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-(--l-border) bg-(--l-surface-3) px-3 text-xs font-medium text-(--l-fg) transition-colors duration-150 hover:bg-(--l-surface) disabled:opacity-50"
                         >
-                          Current plan
-                        </Link>
+                          <span>
+                            {pendingPlan === plan.id
+                              ? "Redirecting…"
+                              : `Renew ${plan.name}`}
+                          </span>
+                          <ArrowRight
+                            className="h-3.5 w-3.5"
+                            strokeWidth={1.6}
+                          />
+                        </button>
                       ) : (
                         <button
                           type="button"
@@ -365,7 +445,7 @@ export function PlansCatalog({ initialPlans }: { initialPlans: PlanRow[] }) {
                           <span>
                             {pendingPlan === plan.id
                               ? "Redirecting…"
-                              : `Choose ${plan.name}`}
+                              : `Get ${plan.name} pass`}
                           </span>
                           <ArrowRight
                             className="h-3.5 w-3.5"

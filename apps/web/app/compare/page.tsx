@@ -107,8 +107,8 @@ const HIGHLIGHTS = [
     body: "Every plan includes vCPU-hours (up to 60 vCPU-hrs on Scale). Extra compute draws automatically from your credit balance at $0.12 / $0.24 / $0.48 per hr.",
   },
   {
-    title: "Instant virtual_bash + ~1.7s Boxd Linux VMs",
-    body: "Read-only commands run instantly at zero VM cost. When real Linux compute is needed, boot 1–4 vCPU (up to 16 GB RAM) with Session Boost auto-revert.",
+    title: "Instant commands + fast cloud Linux workspaces",
+    body: "Read-only commands run instantly at zero VM cost. When real Linux compute is needed, boot 1–4 vCPU (up to 16 GB RAM) on demand.",
   },
   {
     title: "Model Deals (2x–3x stretch) + Smart Auto-Route",
@@ -129,9 +129,9 @@ export default function ComparePage() {
             Cloud coding agents without the $20–$60 tax—or a separate VM bill
           </h1>
           <p className="mt-4 text-sm leading-relaxed text-(--l-fg-2) sm:text-base">
-            Start at $1.50/week or $4/month. Instant zero-boot virtual_bash,
-            on-demand 1–4 vCPU Boxd Linux sandboxes, and 2x–3x Model Deals in
-            one transparent wallet.
+            Start with one-time passes from $1.50/7d or $4/30d. Instant
+            commands, on-demand 1–4 vCPU cloud Linux workspaces, and 2x–3x Model
+            Deals in one transparent wallet.
           </p>
           <div className="mt-7 flex flex-wrap items-center gap-3">
             <Link
