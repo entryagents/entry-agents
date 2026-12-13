@@ -141,13 +141,13 @@ export function GitHubIssueList({
               <div className="flex min-w-0 flex-1 items-start gap-2.5">
                 {issue.state === "open" ? (
                   <CircleDot
-                    className="mt-0.5 size-4 shrink-0 text-foreground"
+                    className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400"
                     strokeWidth={1.6}
                     aria-label="Open issue"
                   />
                 ) : (
                   <CheckCircle2
-                    className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                    className="mt-0.5 size-4 shrink-0 text-purple-600 dark:text-purple-400"
                     strokeWidth={1.6}
                     aria-label="Closed issue"
                   />

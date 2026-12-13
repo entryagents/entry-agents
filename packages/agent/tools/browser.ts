@@ -444,7 +444,8 @@ Advanced actions:
           {
             signal: abortSignal,
             env: {
-              AGENT_BROWSER_ARGS: "--no-sandbox,--disable-dev-shm-usage",
+              AGENT_BROWSER_ARGS:
+                "--no-sandbox,--disable-dev-shm-usage,--hide-scrollbars",
             },
           },
         );

@@ -92,6 +92,7 @@ import {
   persistSandboxState,
   persistUserMessage,
   recordWorkflowUsage,
+  backupSessionWorkspaceStep,
   refreshDiffCache,
   refreshLifecycleActivity,
   runAutoCommitStep,
@@ -3036,6 +3037,8 @@ export async function runAgentWorkflow(options: Options) {
   let isRepeatFailure = false;
   let sandboxState: SandboxState | undefined;
   let shouldRefreshCachedDiff = false;
+  let lastWorkspaceBackupAtMs = Date.now();
+  const MID_TURN_BACKUP_INTERVAL_MS = 3 * 60 * 1000;
 
   const telemetry = new WorkflowTelemetryTracker({
     workflowRunId,
@@ -3744,6 +3747,23 @@ export async function runAgentWorkflow(options: Options) {
           shouldRefreshDiffCacheForParts(pendingAssistantResponse.parts);
         originalMessagesForStep = [pendingAssistantResponse];
         modelMessages.push(...result.responseMessages);
+
+        if (
+          sandboxState &&
+          shouldRefreshCachedDiff &&
+          Date.now() - lastWorkspaceBackupAtMs >= MID_TURN_BACKUP_INTERVAL_MS
+        ) {
+          lastWorkspaceBackupAtMs = Date.now();
+          await backupSessionWorkspaceStep(
+            options.sessionId,
+            sandboxState,
+          ).catch((err) => {
+            console.warn(
+              "[workflow] Best-effort mid-turn workspace backup failed:",
+              err,
+            );
+          });
+        }
       }
 
       if (result.failedDebits && result.failedDebits.length > 0) {
@@ -4491,7 +4511,18 @@ export async function runAgentWorkflow(options: Options) {
               );
             }),
           ]
-        : []),
+        : sandboxState
+          ? [
+              backupSessionWorkspaceStep(options.sessionId, sandboxState).catch(
+                (err) => {
+                  console.warn(
+                    "[workflow] Best-effort backupSessionWorkspaceStep failed after completion:",
+                    err,
+                  );
+                },
+              ),
+            ]
+          : []),
     ]);
 
     telemetry.recordStep("reconcileSessionStatusStep");

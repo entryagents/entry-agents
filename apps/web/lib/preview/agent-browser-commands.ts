@@ -63,7 +63,7 @@ export function normalizeAgentBrowserUrl(input: string): string | null {
 }
 
 const AB =
-  "AGENT_BROWSER_ARGS='--no-sandbox,--disable-dev-shm-usage' agent-browser";
+  "AGENT_BROWSER_ARGS='--no-sandbox,--disable-dev-shm-usage,--hide-scrollbars' agent-browser";
 
 /**
  * Captures a single frame as crisp JPEG (on newer agent-browser) with automatic

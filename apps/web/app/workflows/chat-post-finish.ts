@@ -790,6 +790,48 @@ export async function recordWorkflowUsage(
   }
 }
 
+export async function backupSessionWorkspaceStep(
+  sessionId: string,
+  sandboxState: SandboxState,
+): Promise<boolean> {
+  "use step";
+  try {
+    const [
+      { connectSandbox },
+      { getSessionById, updateSession },
+      { saveSandboxWorkspaceToR2 },
+    ] = await Promise.all([
+      import("@entry-agents/sandbox"),
+      import("@/lib/db/sessions"),
+      import("@/lib/sandbox/r2-sandbox-io"),
+    ]);
+    const session = await getSessionById(sessionId);
+    if (!session) return false;
+    const sandbox: Sandbox = await connectSandbox(sandboxState);
+    const archived = await saveSandboxWorkspaceToR2({
+      sandbox,
+      userId: session.userId,
+      sessionId,
+      projectId: session.projectId,
+    });
+    if (archived?.snapshotUrl) {
+      await updateSession(sessionId, {
+        snapshotUrl: archived.snapshotUrl,
+        snapshotCreatedAt: new Date(),
+        snapshotSizeBytes: archived.bytes,
+      });
+      return true;
+    }
+    return false;
+  } catch (backupErr) {
+    console.warn(
+      `[workflow] R2 workspace backup failed for session ${sessionId}:`,
+      backupErr,
+    );
+    return false;
+  }
+}
+
 export async function refreshDiffCache(
   sessionId: string,
   sandboxState: SandboxState,
@@ -799,7 +841,11 @@ export async function refreshDiffCache(
     const { connectSandbox } = await import("@entry-agents/sandbox");
     const { computeAndCacheDiff } = await import("@/lib/diff/compute-diff");
     const sandbox: Sandbox = await connectSandbox(sandboxState);
-    await computeAndCacheDiff({ sandbox, sessionId });
+    try {
+      await computeAndCacheDiff({ sandbox, sessionId });
+    } catch (diffErr) {
+      console.error("[workflow] Failed to refresh diff cache:", diffErr);
+    }
 
     // Best-effort post-turn R2 backup so workspace files survive unexpected VM
     // restarts or evictions even before idle hibernation runs.
@@ -832,7 +878,10 @@ export async function refreshDiffCache(
       );
     }
   } catch (error) {
-    console.error("[workflow] Failed to refresh diff cache:", error);
+    console.error(
+      "[workflow] Failed to connect sandbox for post-turn sync:",
+      error,
+    );
   }
 }
 

@@ -227,6 +227,10 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
     };
 
     const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+      if (touchMovedRef.current) {
+        touchMovedRef.current = false;
+        return;
+      }
       const point = toViewportPoint(e.clientX, e.clientY);
       if (point) void runAction({ op: "click", ...point });
       e.currentTarget.focus();
@@ -269,10 +273,22 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
       }, 150);
     };
 
+    const touchMovedRef = useRef(false);
+
     const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
       const touch = e.touches[0];
       if (!touch) return;
+      touchMovedRef.current = false;
       touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+    };
+
+    const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+      const start = touchStartRef.current;
+      const touch = e.touches[0];
+      if (!start || !touch) return;
+      if (Math.abs(start.y - touch.clientY) > 10) {
+        touchMovedRef.current = true;
+      }
     };
 
     const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
@@ -281,14 +297,15 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
       const touch = e.changedTouches[0];
       if (!start || !touch) return;
       const dy = start.y - touch.clientY;
-      if (Math.abs(dy) < 28) return;
+      if (Math.abs(dy) < 16) return;
+      touchMovedRef.current = true;
       const point = toViewportPoint(touch.clientX, touch.clientY);
       if (point) {
         void runAction({
           op: "scroll",
           x: point.x,
           y: point.y,
-          dy: Math.max(-1400, Math.min(1400, dy * 2.2)),
+          dy: Math.max(-1600, Math.min(1600, dy * 2.4)),
         });
       }
     };
@@ -321,11 +338,12 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
 
         {/* Interactive browser viewport — fits cleanly on both mobile & desktop */}
         <div
-          className={`relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-muted/20 ${
+          className={`relative flex min-h-0 flex-1 touch-none items-center justify-center overflow-hidden bg-muted/20 ${
             isFramedDevice ? "p-2 md:p-4" : "p-0 md:p-2"
           }`}
           onWheel={handleWheel}
           onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
           onTouchEnd={handleTouchEnd}
         >
           {image ? (
