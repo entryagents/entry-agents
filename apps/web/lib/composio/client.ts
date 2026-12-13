@@ -45,6 +45,13 @@ export interface ComposioToolkitCatalogItem {
   sharedAccounts: ComposioConnectedAccountSummary[];
 }
 
+/**
+ * Deprecated or unsupported Composio toolkits that must never appear in the
+ * Integrations catalog (e.g. X / Twitter, which Composio no longer supports
+ * with managed OAuth).
+ */
+export const DEPRECATED_COMPOSIO_TOOLKIT_SLUGS = new Set(["twitter"]);
+
 export const COMPOSIO_POPULAR_TOOLKITS: Array<{
   slug: string;
   name: string;
@@ -94,6 +101,19 @@ export const COMPOSIO_POPULAR_TOOLKITS: Array<{
     category: "Productivity",
   },
   {
+    slug: "googledocs",
+    name: "Google Docs",
+    description:
+      "Create, read, and edit collaborative documents directly from chat.",
+    category: "Productivity",
+  },
+  {
+    slug: "googlesheets",
+    name: "Google Sheets",
+    description: "Read, append, and update spreadsheet rows and ranges.",
+    category: "Productivity",
+  },
+  {
     slug: "github",
     name: "GitHub (Composio)",
     description:
@@ -101,10 +121,38 @@ export const COMPOSIO_POPULAR_TOOLKITS: Array<{
     category: "Engineering",
   },
   {
+    slug: "supabase",
+    name: "Supabase",
+    description:
+      "Inspect projects, run database queries, and manage edge functions.",
+    category: "Engineering",
+  },
+  {
+    slug: "sentry",
+    name: "Sentry",
+    description:
+      "Inspect production errors, stack traces, and release regressions.",
+    category: "Engineering",
+  },
+  {
     slug: "jira",
     name: "Jira",
     description:
       "Create sprint tickets, transition issue states, and sync backlogs.",
+    category: "Engineering",
+  },
+  {
+    slug: "bitbucket",
+    name: "Bitbucket",
+    description:
+      "Manage repositories, pull requests, and pipeline status checks.",
+    category: "Engineering",
+  },
+  {
+    slug: "pagerduty",
+    name: "PagerDuty",
+    description:
+      "Inspect on-call schedules, acknowledge alerts, and track incidents.",
     category: "Engineering",
   },
   {
@@ -122,10 +170,73 @@ export const COMPOSIO_POPULAR_TOOLKITS: Array<{
     category: "Communication",
   },
   {
+    slug: "outlook",
+    name: "Microsoft Outlook",
+    description:
+      "Read, search, and send emails and manage Microsoft 365 calendars.",
+    category: "Communication",
+  },
+  {
+    slug: "microsoft_teams",
+    name: "Microsoft Teams",
+    description:
+      "Post channel updates, reply to threads, and coordinate team chats.",
+    category: "Communication",
+  },
+  {
+    slug: "zoom",
+    name: "Zoom",
+    description:
+      "Schedule meetings, inspect upcoming calls, and manage recordings.",
+    category: "Communication",
+  },
+  {
+    slug: "reddit",
+    name: "Reddit",
+    description:
+      "Browse subreddits, read discussions, and monitor community threads.",
+    category: "Communication",
+  },
+  {
+    slug: "linkedin",
+    name: "LinkedIn",
+    description:
+      "Publish posts, inspect profile updates, and manage company pages.",
+    category: "Communication",
+  },
+  {
     slug: "hubspot",
     name: "HubSpot",
     description: "Manage CRM contacts, companies, deals, and pipeline notes.",
     category: "CRM",
+  },
+  {
+    slug: "salesforce",
+    name: "Salesforce",
+    description:
+      "Query leads, update accounts, and manage opportunities in your CRM.",
+    category: "CRM",
+  },
+  {
+    slug: "zendesk",
+    name: "Zendesk",
+    description:
+      "Triage support tickets, draft customer replies, and inspect queues.",
+    category: "CRM",
+  },
+  {
+    slug: "stripe",
+    name: "Stripe",
+    description:
+      "Inspect customers, subscriptions, invoices, and payment intents.",
+    category: "CRM",
+  },
+  {
+    slug: "airtable",
+    name: "Airtable",
+    description:
+      "Query bases, update records, and sync structured operational tables.",
+    category: "Productivity",
   },
   {
     slug: "asana",
@@ -135,24 +246,52 @@ export const COMPOSIO_POPULAR_TOOLKITS: Array<{
     category: "Productivity",
   },
   {
-    slug: "googlesheets",
-    name: "Google Sheets",
-    description: "Read, append, and update spreadsheet rows and ranges.",
+    slug: "trello",
+    name: "Trello",
+    description:
+      "Organize boards, move cards across lists, and track checklists.",
     category: "Productivity",
   },
   {
-    slug: "posthog",
-    name: "PostHog",
+    slug: "clickup",
+    name: "ClickUp",
     description:
-      "Query product analytics, feature flags, insights, and cohorts.",
-    category: "Analytics",
+      "Create tasks, update statuses, and inspect workspace sprints.",
+    category: "Productivity",
   },
   {
-    slug: "stripe",
-    name: "Stripe",
+    slug: "monday",
+    name: "Monday.com",
     description:
-      "Inspect customers, subscriptions, invoices, and payment intents.",
-    category: "CRM",
+      "Read and update board items, status columns, and team workflows.",
+    category: "Productivity",
+  },
+  {
+    slug: "confluence",
+    name: "Confluence",
+    description:
+      "Search spaces, read wiki pages, and publish engineering runbooks.",
+    category: "Productivity",
+  },
+  {
+    slug: "dropbox",
+    name: "Dropbox",
+    description: "Browse folders, search cloud files, and manage shared links.",
+    category: "Productivity",
+  },
+  {
+    slug: "calendly",
+    name: "Calendly",
+    description:
+      "Inspect scheduled bookings, event types, and invitee details.",
+    category: "Productivity",
+  },
+  {
+    slug: "youtube",
+    name: "YouTube",
+    description:
+      "Search videos, inspect channel analytics, and manage playlists.",
+    category: "Analytics",
   },
 ];
 
@@ -734,6 +873,10 @@ async function getLiveComposioCatalog(): Promise<
           Array<{
             slug?: string;
             name?: string;
+            no_auth?: boolean;
+            noAuth?: boolean;
+            composio_managed_auth_schemes?: string[];
+            composioManagedAuthSchemes?: string[];
             meta?: {
               description?: string;
               logo?: string;
@@ -748,7 +891,22 @@ async function getLiveComposioCatalog(): Promise<
     if (Array.isArray(raw) && raw.length > 0) {
       for (const tk of raw) {
         const slug = tk.slug?.trim().toLowerCase();
-        if (!slug) continue;
+        if (!slug || DEPRECATED_COMPOSIO_TOOLKIT_SLUGS.has(slug)) continue;
+
+        // Only include toolkits that support 1-click Composio-managed OAuth or
+        // require no auth, so deprecated/broken integrations never surface.
+        const managedSchemes =
+          tk.composio_managed_auth_schemes ?? tk.composioManagedAuthSchemes;
+        const isNoAuth = Boolean(tk.no_auth ?? tk.noAuth);
+        if (
+          Array.isArray(managedSchemes) &&
+          managedSchemes.length === 0 &&
+          !isNoAuth
+        ) {
+          presetMap.delete(slug);
+          continue;
+        }
+
         const existing = presetMap.get(slug);
         const rawCat =
           tk.meta?.categories?.[0]?.slug ?? tk.meta?.categories?.[0]?.name;
@@ -775,7 +933,9 @@ async function getLiveComposioCatalog(): Promise<
     );
   }
 
-  const items = Array.from(presetMap.values());
+  const items = Array.from(presetMap.values()).filter(
+    (item) => !DEPRECATED_COMPOSIO_TOOLKIT_SLUGS.has(item.slug.toLowerCase()),
+  );
   cachedLiveToolkits = { fetchedAt: Date.now(), items };
   return items;
 }

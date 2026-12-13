@@ -3,6 +3,7 @@ export type RailTabId =
   | "files"
   | "preview"
   | "terminal"
+  | "deploy"
   | "tasks"
   | "context"
   | "agents";
@@ -14,8 +15,8 @@ export interface RailTabDef {
 }
 
 /**
- * Side panel tabs in shortcut order (Alt+1 to Alt+7), ported 1:1 from
- * Sable's `src/features/rail/tabs.ts`. The header shows the first four
+ * Side panel tabs in shortcut order (Alt+1 to Alt+8), ported 1:1 from
+ * Sable's `src/features/rail/tabs.ts`. The header shows the primary tabs
  * (as many as fit); the rest, and any that do not fit, live in the More menu.
  */
 export const RAIL_TABS: readonly RailTabDef[] = [
@@ -23,6 +24,7 @@ export const RAIL_TABS: readonly RailTabDef[] = [
   { id: "files", label: "Files" },
   { id: "preview", label: "Browser" },
   { id: "terminal", label: "Terminal" },
+  { id: "deploy", label: "Deploy" },
   { id: "tasks", label: "Tasks", more: true },
   { id: "context", label: "Context", more: true },
   { id: "agents", label: "Agents", more: true },

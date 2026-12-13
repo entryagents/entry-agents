@@ -16,8 +16,31 @@ import {
   type SecretRedactor,
 } from "../lib/secret-redactor";
 
+import { isScaleDownConfigured, scaleDownCompress } from "../lib/scaledown";
+
 const DEFAULT_TIMEOUT_MS = 30_000;
 export const MAX_BODY_LENGTH = 10_000;
+const FETCH_COMPRESS_THRESHOLD_CHARS = 6_000;
+
+async function maybeCompressFetchedBody(
+  body: string,
+  url: string,
+): Promise<{ body: string; compressed: boolean }> {
+  if (
+    body.length < FETCH_COMPRESS_THRESHOLD_CHARS ||
+    !isScaleDownConfigured()
+  ) {
+    return { body, compressed: false };
+  }
+  const result = await scaleDownCompress({
+    context: body,
+    prompt: `Extract the key content, API data, documentation, and error details from this HTTP response (${url.slice(0, 180)}), preserving exact URLs, code snippets, and JSON fields.`,
+  });
+  if (!result) {
+    return { body, compressed: false };
+  }
+  return { body: result.compressedText, compressed: true };
+}
 
 type Ipv4Address = [number, number, number, number];
 type Ipv6Address = [
@@ -737,11 +760,20 @@ EXAMPLES:
             }
           }
 
+          const boundedBody = truncated
+            ? safeText.slice(0, MAX_BODY_LENGTH)
+            : safeText;
+          const compressedResult = await maybeCompressFetchedBody(
+            boundedBody,
+            currentUrl,
+          );
+
           return {
             success: true,
             status: response.status,
-            body: truncated ? safeText.slice(0, MAX_BODY_LENGTH) : safeText,
+            body: compressedResult.body,
             truncated,
+            ...(compressedResult.compressed ? { compressed: true } : {}),
             ...(savedPath ? { savedTo: savedPath } : {}),
           };
         } catch (error) {
@@ -981,11 +1013,18 @@ EXAMPLES:
           : responseBody.length;
         const truncated = result.exitCode === 23 || size > MAX_BODY_LENGTH;
 
+        const redactedBody = redact(responseBody);
+        const compressedResult = await maybeCompressFetchedBody(
+          redactedBody,
+          currentUrl,
+        );
+
         return {
           success: true,
           status,
-          body: redact(responseBody),
+          body: compressedResult.body,
           truncated,
+          ...(compressedResult.compressed ? { compressed: true } : {}),
           ...(truncated ? { savedTo: redact(bodyFilePath) } : {}),
         };
       } catch (error) {
