@@ -97,9 +97,17 @@ function ModelRow({ row, pending, onToggle }: ModelRowProps) {
       )}
     >
       <div className="min-w-0 flex-1 space-y-0.5">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="truncate font-medium text-sm">{row.name}</span>
           {statusBadge}
+          {row.circuitBreakerOpen && !row.hardBlocked && !row.adminDisabled ? (
+            <Badge
+              variant="outline"
+              className="border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+            >
+              Breaker open
+            </Badge>
+          ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
           <span className="font-mono">{row.id}</span>

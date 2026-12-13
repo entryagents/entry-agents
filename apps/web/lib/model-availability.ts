@@ -51,21 +51,24 @@ export async function fetchGatewayHealth(): Promise<GatewayHealthResponse | null
   return promise;
 }
 
+export function isGatewayCircuitBreakerOpen(
+  health: GatewayHealthResponse | null,
+  modelId: string,
+): boolean {
+  const breakers = health?.circuitBreakers || {};
+  return (
+    breakers[`model:${modelId}`] === "open" ||
+    breakers[modelId] === "open" ||
+    breakers[`freemodel:${modelId}`] === "open"
+  );
+}
+
 export async function isModelGatewayRoutable(
   modelId: string,
 ): Promise<boolean> {
   const health = await fetchGatewayHealth();
   if (!health) {
     return true;
-  }
-
-  const breakers = health.circuitBreakers || {};
-  if (
-    breakers[`model:${modelId}`] === "open" ||
-    breakers[modelId] === "open" ||
-    breakers[`freemodel:${modelId}`] === "open"
-  ) {
-    return false;
   }
 
   if (Array.isArray(health.routedModels) && health.routedModels.length > 0) {
@@ -164,19 +167,10 @@ export async function filterDisabledModels<T extends { id: string }>(
     health.routedModels.length > 0
       ? new Set(health.routedModels)
       : null;
-  const breakers = health?.circuitBreakers || {};
 
   return models.filter((model) => {
     if (isModelHardBlocked(model.id)) return false;
     if (!enabledIds.has(model.id)) return false;
-
-    if (
-      breakers[`model:${model.id}`] === "open" ||
-      breakers[model.id] === "open" ||
-      breakers[`freemodel:${model.id}`] === "open"
-    ) {
-      return false;
-    }
 
     if (routedModelsSet && !routedModelsSet.has(model.id)) {
       return false;

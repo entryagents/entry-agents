@@ -53,7 +53,11 @@ import {
   fetchAllLanguageModelsForAdmin,
   fetchModelCostCatalog,
 } from "@/lib/models-with-context";
-import { isModelHardBlocked } from "@/lib/model-availability";
+import {
+  fetchGatewayHealth,
+  isGatewayCircuitBreakerOpen,
+  isModelHardBlocked,
+} from "@/lib/model-availability";
 import {
   getAllModelOverrides,
   setModelOverride,
@@ -377,6 +381,8 @@ export interface AdminModelCatalogRow {
   hardBlocked: boolean;
   /** Turned off via the DB override table -- instantly togglable. */
   adminDisabled: boolean;
+  /** True when the gateway currently reports an open circuit breaker for this model. */
+  circuitBreakerOpen: boolean;
   updatedAt: string | null;
   updatedBy: string | null;
 }
@@ -389,9 +395,10 @@ export interface AdminModelCatalogRow {
 export async function getAdminModelCatalog(): Promise<AdminModelCatalogRow[]> {
   await requireAdmin();
 
-  const [models, overrides] = await Promise.all([
+  const [models, overrides, health] = await Promise.all([
     fetchAllLanguageModelsForAdmin(),
     getAllModelOverrides(),
+    fetchGatewayHealth().catch(() => null),
   ]);
 
   const overrideMap = new Map(overrides.map((row) => [row.modelId, row]));
@@ -407,6 +414,7 @@ export async function getAdminModelCatalog(): Promise<AdminModelCatalogRow[]> {
         contextWindow: model.context_window,
         hardBlocked: isModelHardBlocked(model.id),
         adminDisabled: override ? override.disabled : true,
+        circuitBreakerOpen: isGatewayCircuitBreakerOpen(health, model.id),
         updatedAt: override?.updatedAt
           ? override.updatedAt.toISOString()
           : null,
@@ -494,6 +502,18 @@ export async function setAdminFreeTierModel(
   const adminUserId = await requireAdmin();
   const { setFreeTierModelId } = await import("@/lib/db/platform-settings");
   await setFreeTierModelId(modelId, adminUserId);
+}
+
+export async function getAdminAutoModeEnabled(): Promise<boolean> {
+  await requireAdmin();
+  const { getAutoModeEnabled } = await import("@/lib/db/platform-settings");
+  return getAutoModeEnabled();
+}
+
+export async function setAdminAutoModeEnabled(enabled: boolean): Promise<void> {
+  const adminUserId = await requireAdmin();
+  const { setAutoModeEnabled } = await import("@/lib/db/platform-settings");
+  await setAutoModeEnabled(enabled, adminUserId);
 }
 
 /**
