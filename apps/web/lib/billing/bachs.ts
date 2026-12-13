@@ -300,6 +300,8 @@ export interface CheckoutSessionSnapshot {
   paymentStatus: string | null;
   subscriptionId: string | null;
   productId: string | null;
+  /** Payment channel used (e.g. bank_transfer, card, ussd) when reported by Bachs. */
+  paymentMethod: string | null;
 }
 
 /**
@@ -320,6 +322,8 @@ export async function getCheckoutSession(
     customer: { id: string | null; email: string | null } | null;
     customer_details: { email: string | null } | null;
     payment_status: string | null;
+    payment_method?: string | null;
+    payment_method_type?: string | null;
     product_id?: string | null;
     product?: { id?: string | null } | null;
     product_cart?: Array<{ product_id?: string | null }> | null;
@@ -327,6 +331,9 @@ export async function getCheckoutSession(
       status: string | null;
       subscription_id?: string | null;
       product_id?: string | null;
+      payment_method?: string | null;
+      payment_method_type?: string | null;
+      channel?: string | null;
     } | null;
   }>(`/v1/checkout-sessions/${encodeURIComponent(checkoutId)}`);
 
@@ -335,6 +342,14 @@ export async function getCheckoutSession(
     data.product?.id ??
     data.product_cart?.[0]?.product_id ??
     data.charge?.product_id ??
+    null;
+
+  const paymentMethod =
+    data.charge?.payment_method_type ??
+    data.charge?.payment_method ??
+    data.charge?.channel ??
+    data.payment_method_type ??
+    data.payment_method ??
     null;
 
   return {
@@ -350,6 +365,7 @@ export async function getCheckoutSession(
     paymentStatus: data.payment_status ?? null,
     subscriptionId: data.charge?.subscription_id ?? null,
     productId,
+    paymentMethod,
   };
 }
 

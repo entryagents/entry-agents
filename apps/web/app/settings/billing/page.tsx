@@ -21,11 +21,11 @@ const PLAN_MONTHLY_PRICE_CENTS: Record<string, number> = {
   builder_monthly: 1000,
   scale_weekly: 800,
   scale_monthly: 2500,
-  plus: 300,
+  plus: 400,
   entry: 1000,
   goat: 1000,
   pro: 2000,
-  max: 4000,
+  max: 2500,
 };
 
 function getDaysUntil(isoString: string | null | undefined): number | null {

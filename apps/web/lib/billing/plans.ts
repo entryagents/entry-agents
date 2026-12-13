@@ -661,13 +661,45 @@ export function normalizePlanId(
 }
 
 /**
- * Rates used to lock exact local-currency prices for ONE-TIME top-ups.
+ * Rates used to lock exact local-currency prices for ONE-TIME checkouts.
  */
 export const LOCAL_CURRENCY_RATES: Record<string, number> = {
   NGN: 1328.77796,
   GHS: 11.632012,
   KES: 129.660848,
 };
+
+/**
+ * Clean, rounded Naira (NGN) prices for each one-time plan pass so Nigerian
+ * customers see clear local pricing with no FX drift between Pricing and Bachs.
+ */
+export const PLAN_NAIRA_PRICES: Partial<Record<PlanId, number>> = {
+  free: 0,
+  sprint_weekly: 2000,
+  sprint_monthly: 5500,
+  builder_weekly: 4800,
+  builder_monthly: 13500,
+  scale_weekly: 11000,
+  scale_monthly: 34000,
+  plus: 5500,
+  entry: 13500,
+  pro: 27000,
+  max: 34000,
+};
+
+/** Returns the whole-Naira price for a plan (falling back to rounded FX conversion). */
+export function resolvePlanNairaPrice(
+  planId: string,
+  priceUsdCents: number,
+): number {
+  const normalized = normalizePlanId(planId);
+  if (normalized && typeof PLAN_NAIRA_PRICES[normalized] === "number") {
+    return PLAN_NAIRA_PRICES[normalized]!;
+  }
+  if (priceUsdCents <= 0) return 0;
+  const raw = (priceUsdCents / 100) * LOCAL_CURRENCY_RATES.NGN;
+  return Math.round(raw / 100) * 100;
+}
 
 /** Exact local prices for a USD amount, ready for a checkout's currency_options. */
 export function localCurrencyOptionsFor(
@@ -680,6 +712,18 @@ export function localCurrencyOptionsFor(
       (Math.round(usd * rate * 100) / 100).toFixed(2),
     ]),
   );
+}
+
+/** Exact local prices for a one-time plan pass, using clean Naira pricing for NGN. */
+export function localCurrencyOptionsForPlan(
+  plan: Pick<PlanDefinition, "id" | "priceUsdCents">,
+): Record<string, string> {
+  const base = localCurrencyOptionsFor(plan.priceUsdCents);
+  const ngn = resolvePlanNairaPrice(plan.id, plan.priceUsdCents);
+  return {
+    ...base,
+    NGN: ngn.toFixed(2),
+  };
 }
 
 let cachedProductIds: Record<string, string> | null | undefined;

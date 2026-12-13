@@ -1,6 +1,6 @@
+import { getAdminPaymentTelemetry } from "@/lib/admin/payment-telemetry";
 import { getAdminSubscriptionOverview } from "@/lib/admin/subscriptions";
 import { getBachsEnvironmentStatus } from "@/lib/billing/bachs";
-import { PLAN_CATALOG, resolveProductIdForPlan } from "@/lib/billing/plans";
 import { getAdminDeepAnalytics } from "@/lib/db/admin-deep-analytics";
 import { AdminStatCard } from "../admin-stat-card";
 import { AdminSubscriptionsTabs } from "./subscriptions-client";
@@ -16,13 +16,12 @@ function formatUsd(cents: number): string {
 }
 
 export default async function AdminSubscriptionsPage() {
-  const [overview, deepAnalytics] = await Promise.all([
+  const [overview, deepAnalytics, paymentTelemetry] = await Promise.all([
     getAdminSubscriptionOverview(),
     getAdminDeepAnalytics(),
+    getAdminPaymentTelemetry(),
   ]);
   const bachsStatus = getBachsEnvironmentStatus();
-  const plusProductId = resolveProductIdForPlan(PLAN_CATALOG.plus);
-  const builderProductId = resolveProductIdForPlan(PLAN_CATALOG.entry);
 
   return (
     <div className="space-y-6">
@@ -71,15 +70,9 @@ export default async function AdminSubscriptionsPage() {
               </strong>
             </span>
             <span>
-              Plus ($3):{" "}
+              Checkout:{" "}
               <strong className="font-medium text-foreground">
-                {plusProductId ?? "none"}
-              </strong>
-            </span>
-            <span>
-              Builder ($10):{" "}
-              <strong className="font-medium text-foreground">
-                {builderProductId ?? "none"}
+                One-time passes (NGN &amp; USD)
               </strong>
             </span>
           </div>
@@ -92,7 +85,7 @@ export default async function AdminSubscriptionsPage() {
           value={formatUsd(overview.estimatedMrrCents)}
         />
         <AdminStatCard
-          label="Paid subscribers"
+          label="Active paid passes"
           value={overview.paidCount.toLocaleString("en-US")}
         />
         <AdminStatCard
@@ -108,6 +101,7 @@ export default async function AdminSubscriptionsPage() {
       <AdminSubscriptionsTabs
         overview={overview}
         initialEconomics={deepAnalytics.economics}
+        paymentTelemetry={paymentTelemetry}
       />
     </div>
   );

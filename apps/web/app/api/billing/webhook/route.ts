@@ -21,6 +21,9 @@ interface BachsCollectionSucceededData {
   status: string;
   amount: string;
   currency: string;
+  payment_method?: string | null;
+  payment_method_type?: string | null;
+  channel?: string | null;
   product_id?: string | null;
   product?: { id?: string | null } | null;
   lines?: Array<{ product_id?: string | null }> | null;
@@ -181,6 +184,21 @@ export async function POST(req: Request) {
           subscriptionObj.subscription?.next_billed_at ??
           null;
 
+        const paymentMethodRaw =
+          data.payment_method_type ??
+          data.payment_method ??
+          data.channel ??
+          null;
+        const paymentMethod =
+          typeof paymentMethodRaw === "string" && paymentMethodRaw.trim()
+            ? paymentMethodRaw.trim()
+            : null;
+        const paidCurrency =
+          (typeof data.currency === "string" && data.currency.trim()) ||
+          (typeof metadata.billingCurrency === "string"
+            ? metadata.billingCurrency
+            : null);
+
         await processChargeSuccess({
           reference,
           customerId,
@@ -198,6 +216,9 @@ export async function POST(req: Request) {
           cancelAtPeriodEnd: Boolean(
             subscriptionObj.subscription?.cancel_at_period_end,
           ),
+          paidCurrency,
+          paidAmount: typeof data.amount === "string" ? data.amount : null,
+          paymentMethod,
         });
         break;
       }

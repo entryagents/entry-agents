@@ -99,14 +99,14 @@ function BillingCallbackInner() {
                 <h1 className="text-xl font-semibold tracking-tight">
                   {result.kind === "topup"
                     ? "Credit top-up successful"
-                    : "Subscription active"}
+                    : "Plan pass active"}
                 </h1>
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   {result.kind === "topup"
                     ? result.amountCents
                       ? `Added ${formatUsdCents(result.amountCents)} to your balance.`
                       : "Your credits have been added."
-                    : `Your ${result.plan ? result.plan : "paid"} plan is now active.`}
+                    : `Your ${result.plan ? result.plan.replaceAll("_", " ") : "paid"} pass is now active.`}
                 </p>
               </div>
 

@@ -1,5 +1,10 @@
 import type { Metadata } from "next";
-import { ACTIVE_PLAN_IDS, PLAN_CATALOG } from "@/lib/billing/plans";
+import { headers } from "next/headers";
+import {
+  ACTIVE_PLAN_IDS,
+  PLAN_CATALOG,
+  resolvePlanNairaPrice,
+} from "@/lib/billing/plans";
 import { getActiveDealsSummaryForPlan } from "@/lib/billing/model-deals";
 import { getModelDealsConfig } from "@/lib/billing/model-deals-store";
 import { getSandboxPlanPolicy } from "@/lib/billing/sandbox-limits";
@@ -11,20 +16,20 @@ import { PlansCatalog, type PlanRow } from "./plans-catalog";
 export const metadata: Metadata = {
   title: "Pricing",
   description:
-    "Entry plans — Free ($0), Sprint ($1.50/wk or $4/mo), Builder ($3.50/wk or $10/mo), and Scale ($8/wk or $25/mo) with included cloud Linux workspaces and never-expiring Extra Credits.",
+    "Entry one-time passes — Free ($0), Sprint ($1.50/7d or $4/30d), Builder ($3.50/7d or $10/30d), and Scale ($8/7d or $25/30d) with included cloud Linux workspaces and never-expiring Extra Credits.",
   alternates: {
     canonical: "/pricing",
   },
   openGraph: {
     url: "/pricing",
-    title: "Entry Agents pricing — Weekly and Monthly coding agent plans",
+    title: "Entry Agents pricing — Weekly and Monthly coding agent passes",
     description:
-      "Free ($0), Sprint ($1.50/wk or $4/mo), Builder ($3.50/wk or $10/mo), and Scale ($8/wk or $25/mo) with Flash credit stretch and included Linux VM hours.",
+      "Free ($0), Sprint ($1.50/7d or $4/30d), Builder ($3.50/7d or $10/30d), and Scale ($8/7d or $25/30d) with Flash credit stretch and included Linux VM hours.",
   },
   twitter: {
-    title: "Entry Agents pricing — Weekly and Monthly coding agent plans",
+    title: "Entry Agents pricing — Weekly and Monthly coding agent passes",
     description:
-      "Free ($0), Sprint ($1.50/wk or $4/mo), Builder ($3.50/wk or $10/mo), and Scale ($8/wk or $25/mo) with Flash credit stretch and included Linux VM hours.",
+      "Free ($0), Sprint ($1.50/7d or $4/30d), Builder ($3.50/7d or $10/30d), and Scale ($8/7d or $25/30d) with Flash credit stretch and included Linux VM hours.",
   },
 };
 
@@ -50,6 +55,7 @@ async function getInitialPlans(): Promise<PlanRow[]> {
       cadence: plan.cadence,
       cycleDays: plan.cycleDays,
       priceUsdCents: plan.priceUsdCents,
+      priceNgn: resolvePlanNairaPrice(plan.id, plan.priceUsdCents),
       creditGrantCents: plan.creditGrantCents,
       modelAccess: plan.modelAccess,
       dailyPromptLimit: plan.dailyPromptLimit ?? null,
@@ -66,7 +72,12 @@ async function getInitialPlans(): Promise<PlanRow[]> {
 }
 
 export default async function PricingPage() {
-  const initialPlans = await getInitialPlans();
+  const [initialPlans, reqHeaders] = await Promise.all([
+    getInitialPlans(),
+    headers(),
+  ]);
+  const country = reqHeaders.get("x-vercel-ip-country")?.trim().toUpperCase();
+  const initialCurrency: "NGN" | "USD" = country === "NG" ? "NGN" : "USD";
 
   const offersJsonLd = {
     "@context": "https://schema.org",
@@ -77,12 +88,12 @@ export default async function PricingPage() {
     url: `${SITE_URL}/pricing`,
     offers: initialPlans.map((plan) => ({
       "@type": "Offer",
-      name: `Entry ${plan.name}${plan.cadence === "weekly" ? " Weekly" : plan.cadence === "monthly" ? " Monthly" : ""}`,
+      name: `Entry ${plan.name}${plan.cadence === "weekly" ? " 7-Day Pass" : plan.cadence === "monthly" ? " 30-Day Pass" : ""}`,
       price: (plan.priceUsdCents / 100).toFixed(2),
       priceCurrency: "USD",
       availability: "https://schema.org/InStock",
       url: `${SITE_URL}/pricing`,
-      description: `${plan.name} plan with $${(plan.creditGrantCents / 100).toFixed(2)} base credit, ${plan.backgroundRunLabel} background runs, and ${plan.sandboxHoursCap} active sandbox hours.`,
+      description: `${plan.name} pass with $${(plan.creditGrantCents / 100).toFixed(2)} base credit, ${plan.backgroundRunLabel} background runs, and ${plan.sandboxHoursCap} active sandbox hours.`,
     })),
   };
 
@@ -92,7 +103,10 @@ export default async function PricingPage() {
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(offersJsonLd) }}
       />
-      <PlansCatalog initialPlans={initialPlans} />
+      <PlansCatalog
+        initialPlans={initialPlans}
+        initialCurrency={initialCurrency}
+      />
     </>
   );
 }
