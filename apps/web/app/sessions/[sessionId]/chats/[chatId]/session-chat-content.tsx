@@ -1504,25 +1504,71 @@ export function SessionChatContent({
     }
 
     const data = (await response.json()) as ChatRefreshResponse;
+    if (!data.isStreaming) {
+      // Abort any stale local SSE stream FIRST so AbstractChat cannot replay
+      // old chunks over the completed server snapshot when returning to a tab.
+      await stopChatStream().catch(() => undefined);
+      if (Array.isArray(data.messages)) {
+        setMessages((current) =>
+          mergePreservingLocalWork(data.messages, current),
+        );
+      }
+      setHasPendingResponse(false);
+      void setChatStreaming(chatInfo.id, false);
+      clearError();
+      return;
+    }
+
     if (Array.isArray(data.messages)) {
       setMessages((current) =>
         mergePreservingLocalWork(data.messages, current),
       );
     }
-    if (data.isStreaming) {
+  }, [
+    chatInfo.id,
+    clearError,
+    session.id,
+    setChatStreaming,
+    setMessages,
+    stopChatStream,
+  ]);
+
+  // Keep workspace files & git diff synced in real time while the agent runs
+  // file-mutating tools, rather than waiting for the entire turn to finish.
+  const lastLiveFileSyncCountRef = useRef(0);
+  useEffect(() => {
+    if (!isChatInFlight) {
+      lastLiveFileSyncCountRef.current = 0;
       return;
     }
-
-    // The server says no run owns this chat. If the local view still
-    // thinks a turn is in flight -- a stream that died without surfacing
-    // an error -- it would keep showing a spinner the run cannot satisfy.
-    // Status is the source of truth, so adopt it rather than waiting for
-    // an event that may never come.
-    setHasPendingResponse(false);
-    void setChatStreaming(chatInfo.id, false);
-
-    clearError();
-  }, [chatInfo.id, clearError, session.id, setChatStreaming, setMessages]);
+    let completedMutations = 0;
+    const lastMsg = messages[messages.length - 1];
+    if (lastMsg?.role === "assistant" && Array.isArray(lastMsg.parts)) {
+      for (const part of lastMsg.parts) {
+        const typeStr = String(part.type);
+        if (
+          (typeStr === "tool-write" ||
+            typeStr === "tool-edit" ||
+            typeStr === "tool-bash" ||
+            typeStr === "tool-apply_patch" ||
+            typeStr === "tool-delete" ||
+            typeStr === "tool-mv") &&
+          "state" in part &&
+          part.state === "output-available"
+        ) {
+          completedMutations += 1;
+        }
+      }
+    }
+    if (completedMutations <= lastLiveFileSyncCountRef.current) {
+      return;
+    }
+    lastLiveFileSyncCountRef.current = completedMutations;
+    const timer = window.setTimeout(() => {
+      void refreshFiles().catch(() => undefined);
+    }, 1_200);
+    return () => window.clearTimeout(timer);
+  }, [isChatInFlight, messages, refreshFiles]);
 
   const refreshAfterTabResume = useCallback(async (): Promise<void> => {
     // Visibility gates the RATE at which we refresh, never WHETHER we do.
