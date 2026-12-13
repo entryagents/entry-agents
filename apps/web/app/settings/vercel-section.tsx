@@ -139,6 +139,7 @@ export function VercelSection() {
           <AvatarImage
             src={vercelAccount?.avatarUrl ?? undefined}
             alt={identityLabel ?? "Vercel"}
+            referrerPolicy="no-referrer"
           />
           <AvatarFallback className="rounded-full bg-muted/60 text-foreground">
             <VercelIcon className="size-3.5" />
@@ -151,17 +152,6 @@ export function VercelSection() {
             {identityLabel ? (
               <span className="truncate font-mono text-xs text-muted-foreground">
                 {identityLabel}
-              </span>
-            ) : null}
-            {linked ? (
-              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                <span
-                  className={`size-1.5 rounded-full ${
-                    tokenExpired ? "bg-amber-500" : "bg-emerald-500"
-                  }`}
-                  aria-hidden="true"
-                />
-                <span>{tokenExpired ? "Expired" : "Connected"}</span>
               </span>
             ) : null}
           </div>

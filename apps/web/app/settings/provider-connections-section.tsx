@@ -122,6 +122,7 @@ export function ProviderConnectionsSection() {
           <AvatarImage
             src={googleAccount?.avatarUrl ?? undefined}
             alt={googleAccount?.name ?? "Google"}
+            referrerPolicy="no-referrer"
           />
           <AvatarFallback className="rounded-full bg-muted/60">
             <GoogleIcon className="size-4" />
@@ -134,15 +135,6 @@ export function ProviderConnectionsSection() {
             {googleAccount?.name ? (
               <span className="truncate text-xs text-muted-foreground">
                 {googleAccount.name}
-              </span>
-            ) : null}
-            {connected ? (
-              <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                <span
-                  className="size-1.5 rounded-full bg-emerald-500"
-                  aria-hidden="true"
-                />
-                <span>Connected</span>
               </span>
             ) : null}
           </div>

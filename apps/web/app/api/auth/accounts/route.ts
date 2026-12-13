@@ -28,8 +28,10 @@ function decodeJwtPayload(
   const parts = token.split(".");
   if (parts.length < 2 || !parts[1]) return null;
   try {
-    const normalized = parts[1].replaceAll("-", "+").replaceAll("_", "/");
-    const json = Buffer.from(normalized, "base64").toString("utf8");
+    const base64 = parts[1].replaceAll("-", "+").replaceAll("_", "/");
+    const pad =
+      base64.length % 4 === 0 ? "" : "=".repeat(4 - (base64.length % 4));
+    const json = Buffer.from(base64 + pad, "base64").toString("utf8");
     const parsed = JSON.parse(json);
     return parsed && typeof parsed === "object"
       ? (parsed as Record<string, unknown>)
@@ -39,22 +41,61 @@ function decodeJwtPayload(
   }
 }
 
-async function fetchVercelIdentity(userId: string): Promise<{
+function buildVercelAvatarUrl(
+  avatarHash: string | null | undefined,
+  username: string | null | undefined,
+): string | null {
+  if (avatarHash) {
+    if (avatarHash.startsWith("http")) {
+      return avatarHash;
+    }
+    return `https://vercel.com/api/www/avatar/${encodeURIComponent(avatarHash)}?s=64`;
+  }
+  if (username) {
+    return `https://avatar.vercel.sh/${encodeURIComponent(username)}?size=64`;
+  }
+  return null;
+}
+
+async function fetchVercelIdentity(
+  userId: string,
+  dbRow?: {
+    idToken: string | null;
+    accessTokenExpiresAt: Date | null;
+  },
+): Promise<{
   username: string | null;
   email: string | null;
   name: string | null;
   avatarUrl: string | null;
   tokenExpired: boolean;
 }> {
+  const claims = decodeJwtPayload(dbRow?.idToken);
+  const fallbackUsername =
+    typeof claims?.preferred_username === "string"
+      ? claims.preferred_username
+      : null;
+  const fallbackEmail = typeof claims?.email === "string" ? claims.email : null;
+  const fallbackName = typeof claims?.name === "string" ? claims.name : null;
+  const fallbackPicture =
+    typeof claims?.picture === "string" && claims.picture.startsWith("http")
+      ? claims.picture
+      : null;
+
+  const hasValidAccessWindow =
+    dbRow?.accessTokenExpiresAt != null &&
+    dbRow.accessTokenExpiresAt.getTime() > Date.now();
+
   let token =
     (await getUserVercelToken(userId)) ??
     (await refreshUserVercelToken(userId));
   if (!token) {
     return {
-      username: null,
-      email: null,
-      name: null,
-      avatarUrl: null,
+      username: fallbackUsername,
+      email: fallbackEmail,
+      name: fallbackName,
+      avatarUrl:
+        fallbackPicture ?? buildVercelAvatarUrl(null, fallbackUsername),
       tokenExpired: true,
     };
   }
@@ -75,12 +116,17 @@ async function fetchVercelIdentity(userId: string): Promise<{
   }
 
   if (!res?.ok) {
+    // Vercel OIDC tokens without REST user:read scope return 403 even while valid.
+    // Only mark expired when unauthorized (401) or the token window has elapsed.
+    const isActuallyExpired =
+      res?.status === 401 || (!hasValidAccessWindow && res?.status === 403);
     return {
-      username: null,
-      email: null,
-      name: null,
-      avatarUrl: null,
-      tokenExpired: res?.status === 401 || res?.status === 403,
+      username: fallbackUsername,
+      email: fallbackEmail,
+      name: fallbackName,
+      avatarUrl:
+        fallbackPicture ?? buildVercelAvatarUrl(null, fallbackUsername),
+      tokenExpired: isActuallyExpired,
     };
   }
 
@@ -94,18 +140,50 @@ async function fetchVercelIdentity(userId: string): Promise<{
   } | null;
 
   const u = data?.user;
+  const username =
+    (typeof u?.username === "string" && u.username) || fallbackUsername;
+  const email = (typeof u?.email === "string" && u.email) || fallbackEmail;
+  const name = (typeof u?.name === "string" && u.name) || fallbackName;
+  const avatarHash =
+    typeof u?.avatar === "string" && u.avatar ? u.avatar : null;
+
   return {
-    username: typeof u?.username === "string" ? u.username : null,
-    email: typeof u?.email === "string" ? u.email : null,
-    name: typeof u?.name === "string" ? u.name : null,
+    username,
+    email,
+    name,
     avatarUrl:
-      typeof u?.avatar === "string" && u.avatar
-        ? u.avatar.startsWith("http")
-          ? u.avatar
-          : `https://vercel.com/api/www/avatar/${u.avatar}?s=64`
-        : null,
+      buildVercelAvatarUrl(avatarHash, username) ?? fallbackPicture ?? null,
     tokenExpired: false,
   };
+}
+
+async function fetchGoogleUserInfo(
+  accessToken: string | null | undefined,
+): Promise<{
+  email: string | null;
+  name: string | null;
+  picture: string | null;
+} | null> {
+  if (!accessToken) return null;
+  try {
+    const res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      cache: "no-store",
+    });
+    if (!res.ok) return null;
+    const data = (await res.json().catch(() => null)) as {
+      email?: string;
+      name?: string;
+      picture?: string;
+    } | null;
+    return {
+      email: typeof data?.email === "string" ? data.email : null,
+      name: typeof data?.name === "string" ? data.name : null,
+      picture: typeof data?.picture === "string" ? data.picture : null,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function GET(request: Request) {
@@ -126,6 +204,8 @@ export async function GET(request: Request) {
           providerId: accountsTable.providerId,
           accountId: accountsTable.accountId,
           idToken: accountsTable.idToken,
+          accessToken: accountsTable.accessToken,
+          accessTokenExpiresAt: accountsTable.accessTokenExpiresAt,
         })
         .from(accountsTable)
         .where(eq(accountsTable.userId, session.user.id)),
@@ -138,7 +218,7 @@ export async function GET(request: Request) {
         const dbRow = rowByProvider.get(account.providerId);
 
         if (account.providerId === "vercel") {
-          const id = await fetchVercelIdentity(session.user.id);
+          const id = await fetchVercelIdentity(session.user.id, dbRow);
           return {
             id: account.id,
             providerId: account.providerId,
@@ -153,18 +233,31 @@ export async function GET(request: Request) {
 
         if (account.providerId === "google") {
           const claims = decodeJwtPayload(dbRow?.idToken);
-          const email =
-            (typeof claims?.email === "string" && claims.email) ||
-            session.user.email ||
-            null;
-          const name =
-            (typeof claims?.name === "string" && claims.name) ||
-            session.user.name ||
-            null;
-          const avatarUrl =
-            (typeof claims?.picture === "string" && claims.picture) ||
-            session.user.avatar ||
-            null;
+          let email =
+            (typeof claims?.email === "string" && claims.email) || null;
+          let name = (typeof claims?.name === "string" && claims.name) || null;
+          let avatarUrl =
+            (typeof claims?.picture === "string" && claims.picture) || null;
+
+          if (!avatarUrl && dbRow?.accessToken) {
+            const info = await fetchGoogleUserInfo(dbRow.accessToken);
+            if (info) {
+              avatarUrl = info.picture ?? avatarUrl;
+              email = email ?? info.email;
+              name = name ?? info.name;
+            }
+          }
+
+          if (
+            !avatarUrl &&
+            session.user.avatar?.includes("googleusercontent.com")
+          ) {
+            avatarUrl = session.user.avatar;
+          }
+
+          email = email ?? session.user.email ?? null;
+          name = name ?? session.user.name ?? null;
+
           return {
             id: account.id,
             providerId: account.providerId,
