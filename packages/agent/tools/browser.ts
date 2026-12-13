@@ -443,6 +443,9 @@ Advanced actions:
           timeoutMs + 5_000,
           {
             signal: abortSignal,
+            env: {
+              AGENT_BROWSER_ARGS: "--no-sandbox,--disable-dev-shm-usage",
+            },
           },
         );
       } catch (err) {

@@ -116,11 +116,45 @@ export function WorkspacePreviewTab({
 
   const activeUrl = currentUrl ?? initialUrl;
 
+  const devServerOrigin = (() => {
+    if (!devServerUrl) return null;
+    try {
+      return new URL(devServerUrl).origin;
+    } catch {
+      return null;
+    }
+  })();
+
+  // Show clean relative route (`/`, `/pricing`) when previewing the sandbox app
+  // instead of the long internal Boxd hostname.
+  const displayAddress = (() => {
+    if (!activeUrl) return "";
+    if (devServerOrigin) {
+      try {
+        const parsed = new URL(activeUrl);
+        if (parsed.origin === devServerOrigin) {
+          return `${parsed.pathname || "/"}${parsed.search}${parsed.hash}`;
+        }
+      } catch {
+        // Fall through to raw URL
+      }
+    }
+    return activeUrl;
+  })();
+
   const handleSubmitAddress = (e: React.FormEvent) => {
     e.preventDefault();
-    const normalized = normalizeBrowserAddress(draftUrl);
+    const raw = draftUrl.trim();
+    let normalized: string | null = null;
+    if (raw.startsWith("/") && devServerOrigin) {
+      normalized = `${devServerOrigin}${raw}`;
+    } else if (!raw && devServerOrigin) {
+      normalized = `${devServerOrigin}/`;
+    } else {
+      normalized = normalizeBrowserAddress(raw);
+    }
     if (!normalized) {
-      toast.error("Enter a valid web address");
+      toast.error("Enter a valid route or URL");
       return;
     }
     setEditingAddress(false);
@@ -135,7 +169,7 @@ export function WorkspacePreviewTab({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      {/* Minimal browser bar: nav + address + desktop-only resolution switcher + external link */}
+      {/* Minimal browser bar: nav + route/address + desktop-only resolution switcher + external link */}
       <div className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 bg-background px-2">
         <div className="flex shrink-0 items-center gap-0.5">
           <button
@@ -172,7 +206,8 @@ export function WorkspacePreviewTab({
           onSubmit={handleSubmitAddress}
           className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-border/70 bg-muted/25 px-2.5 focus-within:border-foreground/30 focus-within:bg-background"
         >
-          {activeUrl?.startsWith("https://") ? (
+          {activeUrl?.startsWith("https://") &&
+          !displayAddress.startsWith("/") ? (
             <Lock
               className="size-3 shrink-0 text-muted-foreground"
               strokeWidth={1.6}
@@ -185,11 +220,11 @@ export function WorkspacePreviewTab({
           )}
           <input
             type="text"
-            value={editingAddress ? draftUrl : (activeUrl ?? "")}
-            placeholder="Enter URL"
-            aria-label="Browser address"
+            value={editingAddress ? draftUrl : displayAddress}
+            placeholder={devServerOrigin ? "/" : "Enter URL"}
+            aria-label="Browser route or address"
             onFocus={() => {
-              setDraftUrl(activeUrl ?? "");
+              setDraftUrl(displayAddress);
               setEditingAddress(true);
             }}
             onBlur={() => setEditingAddress(false)}
