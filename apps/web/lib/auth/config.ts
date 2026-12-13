@@ -236,6 +236,10 @@ export const auth = betterAuth({
 
   session: {
     modelName: "auth_sessions",
+    // Disable strict 24h freshness gate so users with valid long-lived
+    // sessions can disconnect linked OAuth providers (Vercel/Google) without
+    // hitting Better Auth's SESSION_NOT_FRESH error.
+    freshAge: 0,
   },
 
   account: {
