@@ -20,7 +20,6 @@ import {
   Loader2,
   PenLine,
   RefreshCw,
-  RotateCcw,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -79,7 +78,7 @@ export function WorkspaceReviewTab({
   diffRefreshing = false,
   refreshDiff,
   gitStatus,
-  gitStatusLoading = false,
+  gitStatusLoading: _gitStatusLoading = false,
   refreshGitStatus,
   onCommitted: _onCommitted,
   onMerged,
@@ -494,22 +493,6 @@ export function WorkspaceReviewTab({
             </button>
           )}
 
-          {uncommittedFiles.length > 0 && (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  className="rail-btn hover:!text-[var(--red)]"
-                  onClick={() => setConfirmDiscardAllOpen(true)}
-                  aria-label="Discard all changes"
-                >
-                  <RotateCcw size={13.5} strokeWidth={1.6} aria-hidden="true" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">Discard all changes</TooltipContent>
-            </Tooltip>
-          )}
-
           {hasRepo && !session.prNumber && (
             <button
               type="button"
@@ -528,31 +511,6 @@ export function WorkspaceReviewTab({
               <span>Create PR</span>
             </button>
           )}
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                className="rail-btn"
-                onClick={() => {
-                  void refreshDiff();
-                  void refreshGitStatus().catch(() => {});
-                }}
-                disabled={diffRefreshing || gitStatusLoading}
-                aria-label="Refresh changes"
-              >
-                <RefreshCw
-                  size={14}
-                  strokeWidth={1.6}
-                  className={cn(
-                    (diffRefreshing || gitStatusLoading) && "animate-spin",
-                  )}
-                  aria-hidden="true"
-                />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">Refresh changes</TooltipContent>
-          </Tooltip>
         </span>
       </div>
 
@@ -706,22 +664,6 @@ export function WorkspaceReviewTab({
                           />
                         </button>
                       ) : null}
-                      <button
-                        type="button"
-                        className="rail-btn hover:!text-[var(--red)]"
-                        title="Discard changes to this file"
-                        aria-label={`Discard changes to ${fileName}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setDiscardFileTarget(file.path);
-                        }}
-                      >
-                        <RotateCcw
-                          size={13.5}
-                          strokeWidth={1.6}
-                          aria-hidden="true"
-                        />
-                      </button>
                     </span>
                   </div>
 
