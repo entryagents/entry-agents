@@ -103,7 +103,13 @@ export const ConversationFileSummaryPanel = memo(
           {canReview ? (
             <button
               type="button"
-              onClick={() => handleReviewFile(firstRelativePath)}
+              onClick={() => {
+                if (versionNumber && gitPanel) {
+                  gitPanel.openVersionReview(versionNumber, firstRelativePath);
+                } else {
+                  handleReviewFile(firstRelativePath);
+                }
+              }}
               className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted"
             >
               Review
