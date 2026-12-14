@@ -326,20 +326,24 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
     };
 
     const isFramedDevice = devicePreset !== "desktop";
+    const visibleError =
+      error && !/image\/(?:jpeg|png)|\/9j\/|iVBORw0KGgo|✓\s*Done/i.test(error)
+        ? error
+        : null;
 
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-background">
         {/* Error bar when a page is already visible but a new action fails */}
-        {error && image ? (
+        {visibleError && image ? (
           <div className="border-b border-border bg-destructive/10 px-3 py-1.5 text-xs text-destructive">
-            {error}
+            {visibleError}
           </div>
         ) : null}
 
-        {/* Interactive browser viewport — fits cleanly on both mobile & desktop */}
+        {/* Interactive browser viewport — edge-to-edge on mobile, framed on desktop when emulating */}
         <div
-          className={`relative flex min-h-0 flex-1 touch-none items-center justify-center overflow-hidden bg-muted/20 ${
-            isFramedDevice ? "p-2 md:p-4" : "p-0 md:p-2"
+          className={`relative flex min-h-0 flex-1 touch-none items-start justify-center overflow-hidden bg-background md:items-center md:bg-muted/20 ${
+            isFramedDevice ? "p-0 md:p-4" : "p-0 md:p-2"
           }`}
           onWheel={handleWheel}
           onTouchStart={handleTouchStart}
@@ -349,10 +353,10 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
           {image ? (
             <button
               type="button"
-              className={`relative flex max-h-full max-w-full items-center justify-center border-0 bg-transparent p-0 text-left focus:outline-none ${
+              className={`relative flex h-full w-full items-start justify-center border-0 bg-transparent p-0 text-left focus:outline-none md:items-center ${
                 isFramedDevice
-                  ? "overflow-hidden rounded-xl border border-border/80 bg-background shadow-sm"
-                  : "h-full w-full"
+                  ? "md:h-auto md:max-h-full md:w-auto md:max-w-full md:overflow-hidden md:rounded-xl md:border md:border-border/80 md:bg-background md:shadow-sm"
+                  : ""
               }`}
               aria-label="Browser viewport"
               onClick={handleClick}
@@ -364,7 +368,7 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
                 ref={imgRef}
                 src={`data:${mimeType};base64,${image}`}
                 alt={url ? `Page at ${url}` : "Workspace browser"}
-                className="block max-h-full max-w-full select-none object-contain"
+                className="block h-full w-full select-none object-cover object-top md:h-auto md:max-h-full md:w-auto md:max-w-full md:object-contain"
                 draggable={false}
               />
             </button>

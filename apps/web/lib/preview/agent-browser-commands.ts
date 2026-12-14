@@ -71,7 +71,7 @@ const AB =
  * current URL. Never silently swallows errors if both screenshot modes fail.
  */
 const CAPTURE_FRAME_CMD = [
-  `(${AB} screenshot --screenshot-format jpeg --screenshot-quality 90 ${LIVE_FRAME_JPG} >/dev/null 2>&1 && printf 'image/jpeg\\n' && base64 -w0 ${LIVE_FRAME_JPG}) || (${AB} screenshot ${LIVE_FRAME_PNG} >/dev/null && printf 'image/png\\n' && base64 -w0 ${LIVE_FRAME_PNG})`,
+  `(${AB} screenshot --screenshot-format jpeg --screenshot-quality 95 ${LIVE_FRAME_JPG} >/dev/null 2>&1 && printf 'image/jpeg\\n' && base64 -w0 ${LIVE_FRAME_JPG}) || (${AB} screenshot ${LIVE_FRAME_PNG} >/dev/null && printf 'image/png\\n' && base64 -w0 ${LIVE_FRAME_PNG})`,
   `printf '\\n${FRAME_META_DELIM}\\n'`,
   `${AB} get url 2>/dev/null || true`,
 ].join(" && ");
@@ -102,19 +102,19 @@ export function buildAgentBrowserCommand(op: AgentBrowserOp): string | null {
     case "click": {
       const x = Math.round(op.x);
       const y = Math.round(op.y);
-      return `${AB} mouse move ${x} ${y} && ${AB} mouse down && ${AB} mouse up && ${CAPTURE_FRAME_CMD}`;
+      return `${AB} mouse move ${x} ${y} >/dev/null && ${AB} mouse down >/dev/null && ${AB} mouse up >/dev/null && ${CAPTURE_FRAME_CMD}`;
     }
     case "dblclick": {
       const x = Math.round(op.x);
       const y = Math.round(op.y);
-      return `${AB} mouse move ${x} ${y} && ${AB} mouse down && ${AB} mouse up && ${AB} mouse down && ${AB} mouse up && ${CAPTURE_FRAME_CMD}`;
+      return `${AB} mouse move ${x} ${y} >/dev/null && ${AB} mouse down >/dev/null && ${AB} mouse up >/dev/null && ${AB} mouse down >/dev/null && ${AB} mouse up >/dev/null && ${CAPTURE_FRAME_CMD}`;
     }
     case "scroll":
-      return `${AB} mouse move ${Math.round(op.x)} ${Math.round(op.y)} && ${AB} mouse wheel ${Math.round(op.dy)} && ${CAPTURE_FRAME_CMD}`;
+      return `${AB} mouse move ${Math.round(op.x)} ${Math.round(op.y)} >/dev/null && ${AB} mouse wheel ${Math.round(op.dy)} >/dev/null && ${CAPTURE_FRAME_CMD}`;
     case "type":
-      return `${AB} keyboard type ${shellQuote(op.text)} && ${CAPTURE_FRAME_CMD}`;
+      return `${AB} keyboard type ${shellQuote(op.text)} >/dev/null && ${CAPTURE_FRAME_CMD}`;
     case "press":
-      return `${AB} press ${shellQuote(op.key)} && ${CAPTURE_FRAME_CMD}`;
+      return `${AB} press ${shellQuote(op.key)} >/dev/null && ${CAPTURE_FRAME_CMD}`;
     case "nav":
       return op.dir === "reload"
         ? `${AB} reload >/dev/null && (timeout 6 ${AB} wait --load networkidle >/dev/null 2>&1 || sleep 0.8) && ${CAPTURE_FRAME_CMD}`
@@ -143,11 +143,14 @@ export function parseFrameOutput(stdout: string): {
   let mimeType: "image/jpeg" | "image/png" = "image/jpeg";
   let image: string | undefined;
 
-  if (head[0] === "image/jpeg" || head[0] === "image/png") {
-    mimeType = head[0];
-    image = head[1];
+  const mimeIdx = head.findIndex(
+    (line) => line === "image/jpeg" || line === "image/png",
+  );
+  if (mimeIdx !== -1) {
+    mimeType = head[mimeIdx] as "image/jpeg" | "image/png";
+    image = head[mimeIdx + 1];
   } else {
-    image = head[0];
+    image = head.find((line) => /^[A-Za-z0-9+/=]{100,}$/.test(line));
   }
 
   if (!image || !/^[A-Za-z0-9+/=]+$/.test(image) || image.length < 100) {
@@ -162,8 +165,6 @@ export function parseFrameOutput(stdout: string): {
         .split("\n")
         .map((l) => l.trim())
         .find(Boolean) ?? null;
-  } else {
-    url = head[1] ?? null;
   }
 
   return { image, mimeType, url };
