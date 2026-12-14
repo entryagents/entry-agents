@@ -524,6 +524,7 @@ export interface SableTurnViewProps {
   startedAt: string | null;
   activeApprovalId?: string | null;
   cwd?: string;
+  versionNumber?: number;
   onOpenFile?: (filePath: string) => void;
   workspaceStatusMessage?: string | null;
   isAwaitingInput?: boolean;
@@ -546,6 +547,7 @@ export const SableTurnView = memo(function SableTurnView({
   startedAt,
   activeApprovalId = null,
   cwd,
+  versionNumber,
   onOpenFile,
   workspaceStatusMessage = null,
   isAwaitingInput = false,
@@ -823,6 +825,7 @@ export const SableTurnView = memo(function SableTurnView({
         <ConversationFileSummaryPanel
           changes={turnFlow.changes}
           files={turnFlow.changedFileDetails}
+          versionNumber={versionNumber}
           cwd={cwd}
           onOpenFile={onOpenFile}
         />

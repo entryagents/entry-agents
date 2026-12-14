@@ -206,12 +206,14 @@ interface ChatMessageRowProps {
   onToggleActions: (messageId: string) => void;
   workspaceStatusMessage?: string;
   isAwaitingInput?: boolean;
+  versionNumber?: number;
 }
 
 const ChatMessageRow = memo(function ChatMessageRow({
   message: m,
   groups,
   isMessageStreaming,
+  versionNumber,
   onOpenFile,
   activeApprovalId,
   onApproveTool,
@@ -633,6 +635,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
         startedAt={startedAt}
         activeApprovalId={activeApprovalId}
         cwd={cwd}
+        versionNumber={versionNumber}
         onOpenFile={onOpenFile}
         workspaceStatusMessage={
           isMessageStreaming ? workspaceStatusMessage : null
@@ -958,7 +961,7 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
   return (
     <div className="space-y-4">
       {groupedRenderMessages.map(
-        ({ message: m, groups, isStreaming: isMessageStreaming }) => {
+        ({ message: m, groups, isStreaming: isMessageStreaming }, index) => {
           const modelSwitch = modelSwitches.get(m.id);
           const isOlderHeavyAssistant =
             !isMessageStreaming &&
@@ -1027,6 +1030,7 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
                     message={m}
                     groups={groups}
                     isMessageStreaming={isMessageStreaming}
+                    versionNumber={Math.floor(index / 2) + 1}
                     onOpenFile={onOpenFile}
                     activeApprovalId={activeApprovalId}
                     onApproveTool={onApproveTool}
