@@ -111,6 +111,7 @@ import {
   type ChatComposerHandle,
   type ComposerMessagePayload,
 } from "./components/chat-composer";
+import { LiveBrowserDock } from "./components/live-browser-dock";
 import { chatMarkdown } from "@/lib/export/chat-markdown";
 import { getPrDeploymentRefreshInterval } from "@/lib/pr-deployment-polling";
 import {
@@ -4109,6 +4110,11 @@ export function SessionChatContent({
                             removeQueuedMessage(prompt.id);
                             void sendInboxMessage(text);
                           }}
+                        />
+                        <LiveBrowserDock
+                          sessionId={session.id}
+                          messages={messages}
+                          isStreaming={isChatInFlight || hasPendingResponse}
                         />
                         <PinnedTodoPanel
                           todos={latestTodos}
