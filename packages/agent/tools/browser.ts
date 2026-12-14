@@ -135,7 +135,8 @@ Advanced actions:
 - read: Fetch agent-readable markdown/text for a URL (or the current page) without full rendering.
 - set_device (value e.g. "iPhone 14") and set_color_scheme (value dark|light) for responsive and theme testing.
 - dialog: dialogAction accept|dismiss|status for alert/confirm/prompt dialogs.
-- cookies / storage (storageArea local|session) / get_title / get_html / get_styles / get_box / is_visible for inspecting state.`,
+- cookies / storage (storageArea local|session) / get_title / get_html / get_styles / get_box / is_visible for inspecting state.
+Authenticated flows: When the user explicitly asks you to sign into a site on their behalf and provides credentials (or saved secret env vars), use fill/click to sign in cleanly inside this isolated sandbox. Never echo raw passwords or tokens back in your chat messages.`,
     inputSchema: z.object({
       action: z.enum([
         "open",

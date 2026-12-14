@@ -11,12 +11,14 @@ export const EVICTABLE_BOXD_STATUSES = new Set<string>([
   "stopped",
 ]);
 
+export const STALE_HIBERNATED_EVICTION_MS = 2 * 60 * 60 * 1000;
 export const MAX_BOXD_EVICTION_ATTEMPTS = 5;
 
 const EVICTION_STATUS_PRIORITY: Record<string, number> = {
   destroyed: 0,
   failed: 1,
   stopped: 2,
+  hibernated: 3,
 };
 
 export function isEntryBoxdMachineName(machineName: string): boolean {
@@ -49,22 +51,40 @@ function getCreatedAtMs(
   return 0;
 }
 
+function isEvictableBoxdMachine(
+  machine: BoxdEvictionCandidate,
+  nowMs: number,
+): boolean {
+  if (EVICTABLE_BOXD_STATUSES.has(machine.status)) {
+    return true;
+  }
+  if (machine.status === "hibernated") {
+    const createdAtMs = getCreatedAtMs(machine.createdAt);
+    return (
+      createdAtMs > 0 && nowMs - createdAtMs >= STALE_HIBERNATED_EVICTION_MS
+    );
+  }
+  return false;
+}
+
 /**
  * Selects only Entry-managed machines (`entry-*`) that are already in a
- * non-live terminal/stopped state (`destroyed`, `failed`, or `stopped`),
- * excluding the target machine itself. Running, starting, pending,
- * migrating, suspended, hibernated, and non-Entry org VMs are never evicted.
+ * non-live terminal/stopped state (`destroyed`, `failed`, or `stopped`), or
+ * stale `hibernated` VMs older than 2 hours, excluding the target machine
+ * itself. Running, starting, pending, migrating, suspended, recently
+ * hibernated, and non-Entry org VMs are never evicted.
  */
 export function selectBoxdEvictionCandidates<T extends BoxdEvictionCandidate>(
   machines: readonly T[],
   targetMachineName: string,
+  nowMs = Date.now(),
 ): T[] {
   return machines
     .filter(
       (machine) =>
         machine.name !== targetMachineName &&
         isEntryBoxdMachineName(machine.name) &&
-        EVICTABLE_BOXD_STATUSES.has(machine.status),
+        isEvictableBoxdMachine(machine, nowMs),
     )
     .toSorted((a, b) => {
       const priorityA = EVICTION_STATUS_PRIORITY[a.status] ?? 99;
