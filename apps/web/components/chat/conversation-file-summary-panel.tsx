@@ -25,6 +25,7 @@ function splitFilePath(relativePath: string): { dir: string; name: string } {
 export interface ConversationFileSummaryPanelProps {
   changes: TurnFileChanges;
   files: readonly TurnChangedFile[];
+  versionNumber?: number;
   cwd?: string;
   onOpenFile?: (filePath: string) => void;
 }
@@ -32,14 +33,15 @@ export interface ConversationFileSummaryPanelProps {
 /**
  * Rendered at the bottom of an assistant turn (below the Copy / Fork action bar),
  * collapsed by default so it stays out of the way of the final reply.
- * Expanding reveals every changed file with per-file +/- counts and Review / Open actions.
+ * Shows the turn version and a single card-level Review action; expanding lists
+ * each changed file with per-file +/- counts.
  */
 export const ConversationFileSummaryPanel = memo(
   function ConversationFileSummaryPanel({
     changes,
     files,
+    versionNumber,
     cwd = DEFAULT_WORKING_DIRECTORY,
-    onOpenFile,
   }: ConversationFileSummaryPanelProps) {
     const gitPanel = useOptionalGitPanel();
     const [open, setOpen] = useState(false);
@@ -56,20 +58,12 @@ export const ConversationFileSummaryPanel = memo(
       gitPanel.openDiffToFile(relativePath);
     };
 
-    const handleOpenFile = (relativePath: string) => {
-      if (onOpenFile) {
-        onOpenFile(relativePath);
-        return;
-      }
-      gitPanel?.openWorkspaceFile(relativePath);
-    };
-
+    const firstRelativePath = toRelativePath(files[0].path, cwd);
     const canReview = Boolean(gitPanel);
-    const canOpen = Boolean(onOpenFile || gitPanel);
 
     return (
       <div className="mt-3 overflow-hidden rounded-xl border border-border bg-card shadow-none">
-        <div className="flex h-10 items-center justify-between gap-3 px-2 transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted/50">
+        <div className="flex h-10 items-center justify-between gap-2 px-2 transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted/50">
           <button
             type="button"
             aria-expanded={open}
@@ -88,6 +82,11 @@ export const ConversationFileSummaryPanel = memo(
                 open && "rotate-90",
               )}
             />
+            {versionNumber ? (
+              <span className="inline-flex shrink-0 items-center rounded-md bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-muted-foreground">
+                v{versionNumber}
+              </span>
+            ) : null}
             <span className="min-w-0 truncate font-medium">
               {filesChangedLabel}
             </span>
@@ -100,6 +99,16 @@ export const ConversationFileSummaryPanel = memo(
               ) : null}
             </span>
           </button>
+
+          {canReview ? (
+            <button
+              type="button"
+              onClick={() => handleReviewFile(firstRelativePath)}
+              className="inline-flex h-7 shrink-0 cursor-pointer items-center rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted"
+            >
+              Review
+            </button>
+          ) : null}
         </div>
 
         <SableCollapse open={open}>
@@ -109,68 +118,43 @@ export const ConversationFileSummaryPanel = memo(
                 const relativePath = toRelativePath(file.path, cwd);
                 const { dir, name } = splitFilePath(relativePath);
                 return (
-                  <div
+                  <button
                     key={file.path}
+                    type="button"
+                    disabled={!canReview}
+                    title={relativePath}
+                    onClick={() => handleReviewFile(relativePath)}
                     className={cn(
-                      "flex w-full items-center gap-2 overflow-hidden bg-background/50 px-3 py-2 transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
-                      canReview && "hover:bg-muted/40",
+                      "flex w-full items-center gap-2 overflow-hidden bg-background/50 px-3 py-2 text-left transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      canReview
+                        ? "cursor-pointer hover:bg-muted/40"
+                        : "cursor-default",
                     )}
                   >
-                    <button
-                      type="button"
-                      disabled={!canReview}
-                      title={relativePath}
-                      onClick={() => handleReviewFile(relativePath)}
-                      className={cn(
-                        "flex min-w-0 flex-1 items-center gap-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                        canReview ? "cursor-pointer" : "cursor-default",
-                      )}
-                    >
-                      <FileTypeIcon
-                        path={relativePath}
-                        aria-hidden="true"
-                        className="size-3.5 shrink-0"
-                      />
-                      <div className="flex min-w-0 items-baseline gap-1.5">
-                        <span className="truncate text-[13px] font-medium text-foreground">
-                          {name}
-                        </span>
-                        {dir ? (
-                          <span className="hidden truncate text-xs text-muted-foreground/70 sm:inline">
-                            {dir}
-                          </span>
-                        ) : null}
-                      </div>
-                      <span className="flex shrink-0 items-center gap-1.5 tabular-nums text-xs">
-                        {file.added > 0 ? (
-                          <span className="sable-t-add">+{file.added}</span>
-                        ) : null}
-                        {file.removed > 0 ? (
-                          <span className="sable-t-del">-{file.removed}</span>
-                        ) : null}
+                    <FileTypeIcon
+                      path={relativePath}
+                      aria-hidden="true"
+                      className="size-3.5 shrink-0"
+                    />
+                    <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
+                      <span className="truncate text-[13px] font-medium text-foreground">
+                        {name}
                       </span>
-                    </button>
-
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={!canReview}
-                        onClick={() => handleReviewFile(relativePath)}
-                        className="inline-flex h-7 cursor-pointer items-center rounded-lg border border-border bg-background/80 px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        Review
-                      </button>
-                      {canOpen ? (
-                        <button
-                          type="button"
-                          onClick={() => handleOpenFile(relativePath)}
-                          className="inline-flex h-7 cursor-pointer items-center rounded-lg border border-border bg-background/80 px-2.5 text-xs font-medium text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted"
-                        >
-                          Open
-                        </button>
+                      {dir ? (
+                        <span className="hidden truncate text-xs text-muted-foreground/70 sm:inline">
+                          {dir}
+                        </span>
                       ) : null}
                     </div>
-                  </div>
+                    <span className="flex shrink-0 items-center gap-1.5 tabular-nums text-xs">
+                      {file.added > 0 ? (
+                        <span className="sable-t-add">+{file.added}</span>
+                      ) : null}
+                      {file.removed > 0 ? (
+                        <span className="sable-t-del">-{file.removed}</span>
+                      ) : null}
+                    </span>
+                  </button>
                 );
               })}
             </div>
