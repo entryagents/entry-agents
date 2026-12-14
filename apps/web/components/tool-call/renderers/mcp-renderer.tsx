@@ -160,7 +160,12 @@ function formatHumanActionName(action: string, slug: string | null): string {
 function unwrapComposioMetaCall(
   action: string,
   args: Record<string, unknown>,
-): { action: string; args: Record<string, unknown>; extraCount: number } {
+): {
+  action: string;
+  args: Record<string, unknown>;
+  extraCount: number;
+  inferredSlug?: string | null;
+} {
   const upper = action.toUpperCase();
   if (
     upper === "COMPOSIO_MULTI_EXECUTE_TOOL" ||
@@ -190,6 +195,37 @@ function unwrapComposioMetaCall(
         };
       }
     }
+  }
+  if (
+    upper === "COMPOSIO_SEARCH_TOOLS" ||
+    upper === "COMPOSIO_GET_TOOL_SCHEMAS" ||
+    upper === "COMPOSIO_MANAGE_CONNECTIONS"
+  ) {
+    const toolkits = Array.isArray(args.toolkits) ? args.toolkits : [];
+    const toolSlugs = Array.isArray(args.tool_slugs) ? args.tool_slugs : [];
+    const queries = Array.isArray(args.queries) ? args.queries : [];
+    const firstQuery =
+      queries[0] && typeof queries[0] === "object"
+        ? (queries[0] as Record<string, unknown>)
+        : null;
+    const queryToolkits = Array.isArray(firstQuery?.toolkits)
+      ? firstQuery.toolkits
+      : [];
+    const rawCandidate =
+      (typeof toolkits[0] === "string" && toolkits[0]) ||
+      (typeof queryToolkits[0] === "string" && queryToolkits[0]) ||
+      (typeof toolSlugs[0] === "string" && toolSlugs[0].split("_")[0]) ||
+      null;
+    const inferredSlug = rawCandidate
+      ? normalizeToolkitSlug(rawCandidate)
+      : null;
+    return {
+      action: action.replace(/^COMPOSIO_/i, ""),
+      args,
+      extraCount: 0,
+      inferredSlug:
+        inferredSlug && inferredSlug !== "composio" ? inferredSlug : null,
+    };
   }
   return { action, args, extraCount: 0 };
 }
@@ -269,7 +305,9 @@ export function resolveMcpToolDisplay(
 
   const parsed = parseNamespacedMcpTool(targetTool);
   const unwrapped = unwrapComposioMetaCall(parsed.action, rawArgs);
-  const slug = resolveToolkitSlugForMcp(parsed.server, unwrapped.action);
+  const slug =
+    unwrapped.inferredSlug ??
+    resolveToolkitSlugForMcp(parsed.server, unwrapped.action);
   const displayServer = slug
     ? (SERVER_DISPLAY_NAMES[slug] ??
       slug.charAt(0).toUpperCase() + slug.slice(1))
