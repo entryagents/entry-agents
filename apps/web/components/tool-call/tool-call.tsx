@@ -33,6 +33,7 @@ import { VisualizeToolRenderer } from "./renderers/visualize-tool-renderer";
 import { GenerateImageToolRenderer } from "./renderers/generate-image-tool-renderer";
 import { TeamBoardRenderer } from "./renderers/team-board-renderer";
 import { BrowserToolRenderer } from "./renderers/browser-renderer";
+import { RequestCredentialsRenderer } from "./renderers/request-credentials-renderer";
 import {
   ComposioToolRenderer,
   resolveComposioToolCall,
@@ -147,6 +148,9 @@ function ToolCallBody({
       return <TeamBoardRenderer part={part} state={state} {...approvalProps} />;
     default: {
       const toolName = getToolName(part);
+      if (toolName === "request_credentials") {
+        return <RequestCredentialsRenderer part={part} state={state} />;
+      }
       if (toolName === "browser") {
         return (
           <BrowserToolRenderer part={part} state={state} {...approvalProps} />

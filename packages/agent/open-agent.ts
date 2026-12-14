@@ -54,6 +54,7 @@ import { browserTool } from "./tools/browser";
 import { renderPdfTool } from "./tools/render-pdf";
 import {
   askUserQuestionTool,
+  requestCredentialsTool,
   bashTool,
   createPgxTool,
   editFileTool,
@@ -290,6 +291,7 @@ const tools = {
   task: taskTool,
   team_board: teamBoardTool,
   ask_user_question: askUserQuestionTool,
+  request_credentials: requestCredentialsTool,
   skill: skillTool,
   web_fetch: webFetchTool,
   web_search: webSearchTool,

@@ -51,6 +51,11 @@ export {
   type AskUserQuestionToolUIPart,
   type AskUserQuestionInput,
 } from "./ask-user-question";
+export {
+  requestCredentialsTool,
+  requestCredentialsInputSchema,
+  type RequestCredentialsInput,
+} from "./request-credentials";
 export { skillTool, type SkillToolInput } from "./skill";
 export { webFetchTool } from "./fetch";
 export { githubCliTool, type GithubCliToolInput } from "./github";
