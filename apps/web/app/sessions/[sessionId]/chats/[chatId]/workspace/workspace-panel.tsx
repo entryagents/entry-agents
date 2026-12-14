@@ -333,6 +333,7 @@ export function WorkspacePanel({
               {def.id === "review" && (
                 <WorkspaceReviewTab
                   {...gitPanelProps}
+                  messages={messages}
                   onOpenFile={openWorkspaceFile}
                   onMentionInChat={onMentionInChat}
                 />

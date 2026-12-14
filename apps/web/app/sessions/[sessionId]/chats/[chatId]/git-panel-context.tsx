@@ -63,6 +63,13 @@ type GitPanelContextValue = {
   /** Open the diff tab in the main content area / workspace */
   openDiffToFile: (filePath: string) => void;
 
+  /** Selected turn version filter in the Changes tab (null = all changes) */
+  selectedVersionNumber: number | null;
+  setSelectedVersionNumber: (version: number | null) => void;
+
+  /** Open the workspace Changes tab filtered to a specific turn version */
+  openVersionReview: (versionNumber: number, firstFilePath?: string) => void;
+
   /** Diff scope: "uncommitted" = uncommitted only, "branch" = all changes vs base */
   diffScope: DiffScope;
   setDiffScope: (scope: DiffScope) => void;
@@ -287,6 +294,24 @@ export function GitPanelProvider({ children }: { children: ReactNode }) {
     setGitPanelOpen(true);
   }, []);
 
+  const [selectedVersionNumber, setSelectedVersionNumber] = useState<
+    number | null
+  >(null);
+
+  const openVersionReview = useCallback(
+    (versionNumber: number, firstFilePath?: string) => {
+      setSelectedVersionNumber(versionNumber);
+      if (firstFilePath) {
+        openDiffToFile(firstFilePath);
+      } else {
+        setGitPanelTab("review");
+        setActiveWorkspaceTab("review");
+        setGitPanelOpen(true);
+      }
+    },
+    [openDiffToFile],
+  );
+
   const openFileTab = useCallback(
     (filePath: string) => {
       openWorkspaceFile(filePath);
@@ -315,6 +340,9 @@ export function GitPanelProvider({ children }: { children: ReactNode }) {
       setFocusedDiffFile,
       focusedDiffRequestId,
       openDiffToFile,
+      selectedVersionNumber,
+      setSelectedVersionNumber,
+      openVersionReview,
       diffScope,
       setDiffScope,
       hasActionNeeded,
@@ -367,6 +395,8 @@ export function GitPanelProvider({ children }: { children: ReactNode }) {
       focusedDiffFile,
       focusedDiffRequestId,
       openDiffToFile,
+      selectedVersionNumber,
+      openVersionReview,
       focusedFilePath,
       agentOpenFiles,
       openAgentFileTab,

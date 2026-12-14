@@ -59,17 +59,81 @@ import {
 } from "@/lib/github/queries/pr";
 import { extractPatchLines } from "@/lib/review/model";
 import { cn } from "@/lib/utils";
+import type { UIMessage } from "ai";
+import { toRelativePath } from "@entry-agents/shared";
+import { DEFAULT_WORKING_DIRECTORY } from "@/lib/sandbox/config";
 import type { GitPanelProps } from "../git-panel";
 import { useGitPanel } from "../git-panel-context";
 import { useReview } from "../review-context";
 
+type TurnVersionEntry = {
+  versionNumber: number;
+  files: Set<string>;
+};
+
+function extractTurnVersions(
+  messages: UIMessage[] | undefined,
+  cwd = DEFAULT_WORKING_DIRECTORY,
+): TurnVersionEntry[] {
+  if (!messages || messages.length === 0) return [];
+  const versions: TurnVersionEntry[] = [];
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
+    if (msg?.role !== "assistant" || !Array.isArray(msg.parts)) continue;
+    const files = new Set<string>();
+    for (const rawPart of msg.parts) {
+      const part = rawPart as {
+        type?: string;
+        toolName?: string;
+        input?: Record<string, unknown>;
+      };
+      const name =
+        part.toolName ??
+        (typeof part.type === "string" && part.type.startsWith("tool-")
+          ? part.type.slice(5)
+          : "");
+      if (
+        name !== "write" &&
+        name !== "write_file" &&
+        name !== "edit" &&
+        name !== "edit_file" &&
+        name !== "multi_edit" &&
+        name !== "str_replace"
+      ) {
+        continue;
+      }
+      const input = part.input ?? {};
+      const filePath =
+        typeof input.file_path === "string"
+          ? input.file_path
+          : typeof input.filePath === "string"
+            ? input.filePath
+            : typeof input.path === "string"
+              ? input.path
+              : null;
+      if (filePath) {
+        files.add(toRelativePath(filePath, cwd).replace(/^\/+/, ""));
+      }
+    }
+    if (files.size > 0) {
+      versions.push({
+        versionNumber: Math.floor(i / 2) + 1,
+        files,
+      });
+    }
+  }
+  return versions;
+}
+
 export type WorkspaceReviewTabProps = GitPanelProps & {
+  messages?: UIMessage[];
   onOpenFile?: (filePath: string) => void;
   onMentionInChat?: (mention: string) => void;
 };
 
 export function WorkspaceReviewTab({
   session,
+  messages,
   hasRepo,
   hasExistingPr: _hasExistingPr,
   existingPrUrl,
@@ -88,7 +152,22 @@ export function WorkspaceReviewTab({
   onCreateRepoClick,
 }: WorkspaceReviewTabProps) {
   const { resolvedTheme } = useTheme();
-  const { focusedDiffFile, focusedDiffRequestId } = useGitPanel();
+  const {
+    focusedDiffFile,
+    focusedDiffRequestId,
+    selectedVersionNumber,
+    setSelectedVersionNumber,
+  } = useGitPanel();
+  const turnVersions = useMemo(() => extractTurnVersions(messages), [messages]);
+  const activeVersion = useMemo(
+    () =>
+      selectedVersionNumber === null
+        ? null
+        : (turnVersions.find(
+            (v) => v.versionNumber === selectedVersionNumber,
+          ) ?? null),
+    [selectedVersionNumber, turnVersions],
+  );
   const {
     comments: reviewComments,
     draft: reviewDraft,
@@ -120,7 +199,14 @@ export function WorkspaceReviewTab({
     null,
   );
 
-  const uncommittedFiles = useMemo(() => diffFiles ?? [], [diffFiles]);
+  const uncommittedFiles = useMemo(() => {
+    const all = diffFiles ?? [];
+    if (!activeVersion) return all;
+    const filtered = all.filter((f) =>
+      activeVersion.files.has(f.path.replace(/^\/+/, "")),
+    );
+    return filtered.length > 0 ? filtered : all;
+  }, [diffFiles, activeVersion]);
   const [revealedLargeDiffs, setRevealedLargeDiffs] = useState<Set<string>>(
     () => new Set(),
   );
@@ -513,6 +599,61 @@ export function WorkspaceReviewTab({
           )}
         </span>
       </div>
+
+      {/* Version Switcher Bar (All, v1, v2, ...) */}
+      {turnVersions.length > 0 ? (
+        <div
+          className="flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b border-border/60 bg-background px-3 [scrollbar-width:none]"
+          role="tablist"
+          aria-label="Filter changes by version"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeVersion === null}
+            onClick={() => setSelectedVersionNumber(null)}
+            className={cn(
+              "inline-flex h-6 shrink-0 items-center rounded-md px-2 text-xs font-medium transition-colors",
+              activeVersion === null
+                ? "bg-foreground text-background"
+                : "text-muted-foreground hover:bg-muted hover:text-foreground",
+            )}
+          >
+            All
+          </button>
+          {turnVersions.map((ver) => {
+            const isSelected =
+              activeVersion?.versionNumber === ver.versionNumber;
+            return (
+              <button
+                key={ver.versionNumber}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                onClick={() => setSelectedVersionNumber(ver.versionNumber)}
+                className={cn(
+                  "inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 font-mono text-xs font-medium tabular-nums transition-colors",
+                  isSelected
+                    ? "bg-foreground text-background"
+                    : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                )}
+              >
+                <span>v{ver.versionNumber}</span>
+                <span
+                  className={cn(
+                    "text-[10.5px]",
+                    isSelected
+                      ? "text-background/75"
+                      : "text-muted-foreground/70",
+                  )}
+                >
+                  {ver.files.size}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
 
       {/* Main Diff Accordions Scroll Area */}
       <div ref={scrollContainerRef} className="rail-scroll scroll">
