@@ -32,6 +32,7 @@ import { isMcpOrBridgeTool, McpRenderer } from "./renderers/mcp-renderer";
 import { VisualizeToolRenderer } from "./renderers/visualize-tool-renderer";
 import { GenerateImageToolRenderer } from "./renderers/generate-image-tool-renderer";
 import { TeamBoardRenderer } from "./renderers/team-board-renderer";
+import { BrowserToolRenderer } from "./renderers/browser-renderer";
 import {
   ComposioToolRenderer,
   resolveComposioToolCall,
@@ -146,6 +147,11 @@ function ToolCallBody({
       return <TeamBoardRenderer part={part} state={state} {...approvalProps} />;
     default: {
       const toolName = getToolName(part);
+      if (toolName === "browser") {
+        return (
+          <BrowserToolRenderer part={part} state={state} {...approvalProps} />
+        );
+      }
       const composioCall = resolveComposioToolCall(toolName, part);
       if (composioCall) {
         return (
