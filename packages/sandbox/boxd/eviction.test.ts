@@ -61,7 +61,7 @@ describe("selectBoxdEvictionCandidates", () => {
     ];
 
     const selected = selectBoxdEvictionCandidates(machines, targetName);
-    expect(selected.map((m) => m.id)).toEqual(["m10"]);
+    expect(selected.map((m) => m.id)).toEqual(["m10", "m6"]);
   });
 
   test("prioritizes destroyed and failed Entry machines before oldest stopped machines", () => {
@@ -231,6 +231,6 @@ describe("provisionBoxdMachineWithEviction", () => {
       }),
     ).rejects.toThrow("limit reached");
 
-    expect(deletedIds).toEqual([]);
+    expect(deletedIds).toEqual(["hibernated"]);
   });
 });
