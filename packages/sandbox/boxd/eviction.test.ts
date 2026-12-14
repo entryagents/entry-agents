@@ -11,7 +11,7 @@ function makeMachine(
 ): BoxdEvictionCandidate {
   return {
     status: "stopped",
-    createdAt: new Date("2026-11-10T00:00:00.000Z"),
+    createdAt: new Date(),
     ...overrides,
   };
 }
