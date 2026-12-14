@@ -157,16 +157,55 @@ function formatHumanActionName(action: string, slug: string | null): string {
     .join(" ");
 }
 
+function unwrapComposioMetaCall(
+  action: string,
+  args: Record<string, unknown>,
+): { action: string; args: Record<string, unknown>; extraCount: number } {
+  const upper = action.toUpperCase();
+  if (
+    upper === "COMPOSIO_MULTI_EXECUTE_TOOL" ||
+    upper === "COMPOSIO_MULTI_EXECUTE"
+  ) {
+    const tools = Array.isArray(args.tools) ? args.tools : [];
+    const first = tools[0];
+    if (first && typeof first === "object") {
+      const rec = first as Record<string, unknown>;
+      const slug =
+        typeof rec.tool_slug === "string"
+          ? rec.tool_slug
+          : typeof rec.toolSlug === "string"
+            ? rec.toolSlug
+            : typeof rec.name === "string"
+              ? rec.name
+              : null;
+      if (slug) {
+        const innerArgs =
+          rec.arguments && typeof rec.arguments === "object"
+            ? (rec.arguments as Record<string, unknown>)
+            : {};
+        return {
+          action: slug,
+          args: innerArgs,
+          extraCount: Math.max(0, tools.length - 1),
+        };
+      }
+    }
+  }
+  return { action, args, extraCount: 0 };
+}
+
 function resolveToolkitSlugForMcp(
   server: string | null,
   action: string,
 ): string | null {
   if (server && server.toLowerCase() !== "composio") {
-    return normalizeToolkitSlug(server);
+    const normalized = normalizeToolkitSlug(server);
+    return normalized && normalized !== "composio" ? normalized : null;
   }
   const upperMatch = action.match(/^([A-Z][A-Z0-9]+)_/);
   if (upperMatch) {
-    return normalizeToolkitSlug(upperMatch[1]);
+    const normalized = normalizeToolkitSlug(upperMatch[1]);
+    return normalized && normalized !== "composio" ? normalized : null;
   }
   return null;
 }
@@ -178,6 +217,7 @@ export function resolveMcpToolDisplay(
   kind: "search" | "describe" | "mcp";
   name: string;
   summary: string;
+  toolkitSlug: string | null;
 } {
   const inp = input ?? {};
 
@@ -187,6 +227,7 @@ export function resolveMcpToolDisplay(
       kind: "search",
       name: "MCP Search",
       summary: query || "...",
+      toolkitSlug: null,
     };
   }
 
@@ -211,6 +252,7 @@ export function resolveMcpToolDisplay(
       kind: "describe",
       name: "MCP Schema",
       summary,
+      toolkitSlug: null,
     };
   }
 
@@ -218,7 +260,7 @@ export function resolveMcpToolDisplay(
     toolName === "tool_call" && typeof inp.tool === "string"
       ? inp.tool
       : toolName;
-  const targetArgs =
+  const rawArgs =
     toolName === "tool_call" &&
     inp.arguments &&
     typeof inp.arguments === "object"
@@ -226,18 +268,24 @@ export function resolveMcpToolDisplay(
       : inp;
 
   const parsed = parseNamespacedMcpTool(targetTool);
-  const slug = resolveToolkitSlugForMcp(parsed.server, parsed.action);
+  const unwrapped = unwrapComposioMetaCall(parsed.action, rawArgs);
+  const slug = resolveToolkitSlugForMcp(parsed.server, unwrapped.action);
   const displayServer = slug
     ? (SERVER_DISPLAY_NAMES[slug] ??
       slug.charAt(0).toUpperCase() + slug.slice(1))
-    : "MCP";
-  const humanAction = formatHumanActionName(parsed.action || "...", slug);
-  const compactArgs = formatCompactArgs(targetArgs);
+    : "Integration";
+  const humanAction = formatHumanActionName(unwrapped.action || "...", slug);
+  const compactArgs = formatCompactArgs(unwrapped.args);
+  const suffix =
+    unwrapped.extraCount > 0 ? ` (+${unwrapped.extraCount} more)` : "";
 
   return {
     kind: "mcp",
     name: displayServer,
-    summary: compactArgs ? `${humanAction} · ${compactArgs}` : humanAction,
+    summary: compactArgs
+      ? `${humanAction}${suffix} · ${compactArgs}`
+      : `${humanAction}${suffix}`,
+    toolkitSlug: slug,
   };
 }
 
@@ -287,16 +335,10 @@ export function McpRenderer({
       ? (part.input as Record<string, unknown>)
       : undefined;
 
-  const { kind, name, summary } = resolveMcpToolDisplay(toolName, input);
-  const parsed = parseNamespacedMcpTool(
-    toolName === "tool_call" && typeof input?.tool === "string"
-      ? input.tool
-      : toolName,
+  const { kind, name, summary, toolkitSlug } = resolveMcpToolDisplay(
+    toolName,
+    input,
   );
-  const toolkitSlug =
-    kind === "mcp"
-      ? resolveToolkitSlugForMcp(parsed.server, parsed.action)
-      : null;
 
   const icon =
     kind === "search" ? (
