@@ -224,7 +224,7 @@ export function GitHubPrReviewsPanel({
           repoName: repo,
           prNumber: prNum,
           prTitle: pr?.title ?? null,
-          prUrl: pr?.url ?? null,
+          prUrl: pr?.htmlUrl ?? null,
           headBranch: pr?.headBranch ?? null,
           baseBranch: pr?.baseBranch ?? null,
         }),
