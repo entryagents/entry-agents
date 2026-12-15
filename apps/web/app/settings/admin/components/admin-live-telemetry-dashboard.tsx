@@ -26,6 +26,7 @@ import { AdminAudienceGeoPanel } from "./admin-audience-geo-panel";
 import { AdminDatabaseTelemetryPanel } from "./admin-database-telemetry-panel";
 import { AdminSharesAndMcpPanel } from "./admin-shares-and-mcp-panel";
 import { AdminEconomicsPanel } from "./admin-economics-panel";
+import { AdminTaskEconomicsPanel } from "./admin-task-economics-panel";
 import { AdminLiveFeedPanel } from "./admin-live-feed-panel";
 import { AdminProductAnalyticsPanel } from "./admin-product-analytics-panel";
 import { AdminSandboxAnalyticsPanel } from "./admin-sandbox-analytics-panel";
@@ -822,6 +823,7 @@ export function AdminLiveTelemetryDashboard() {
 
             {section === "errors" && (
               <div className="space-y-6">
+                <AdminTaskEconomicsPanel windowRange={windowRange} />
                 <AdminErrorTaxonomyPanel windowRange={windowRange} />
                 <AdminEconomicsPanel />
               </div>

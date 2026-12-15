@@ -656,6 +656,13 @@ export async function recordWorkflowUsage(
     const { collectTaskToolUsageEvents, sumLanguageModelUsage } =
       await import("@entry-agents/agent");
     const { recordUsage } = await import("@/lib/db/usage");
+    const attribution = workflowRun
+      ? {
+          sessionId: workflowRun.sessionId,
+          chatId: workflowRun.chatId,
+          workflowRunId: workflowRun.workflowRunId,
+        }
+      : undefined;
 
     if (workflowRun) {
       try {
@@ -709,6 +716,7 @@ export async function recordWorkflowUsage(
         agentType: "main",
         model: modelId,
         messages: [responseMessage],
+        attribution,
         usage: {
           ...mainUsage,
           costUsd:
@@ -773,6 +781,7 @@ export async function recordWorkflowUsage(
           agentType: "subagent",
           model: eventModelId,
           messages: [],
+          attribution,
           usage: {
             ...subagentUsage,
             costUsd:

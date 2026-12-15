@@ -661,27 +661,41 @@ export type UserPreferences = typeof userPreferences.$inferSelect;
 export type NewUserPreferences = typeof userPreferences.$inferInsert;
 
 // Usage tracking — one row per assistant turn (append-only)
-export const usageEvents = pgTable("usage_events", {
-  id: text("id").primaryKey(),
-  userId: text("user_id")
-    .notNull()
-    .references(() => users.id, { onDelete: "cascade" }),
-  source: text("source", { enum: ["web", "desktop"] })
-    .notNull()
-    .default("web"),
-  agentType: text("agent_type", { enum: ["main", "subagent"] })
-    .notNull()
-    .default("main"),
-  provider: text("provider"),
-  modelId: text("model_id"),
-  inputTokens: integer("input_tokens").notNull().default(0),
-  cachedInputTokens: integer("cached_input_tokens").notNull().default(0),
-  outputTokens: integer("output_tokens").notNull().default(0),
-  // Estimated provider cost for this usage event in USD. Nullable so historical rows remain valid.
-  costUsd: real("cost_usd"),
-  toolCallCount: integer("tool_call_count").notNull().default(0),
-  createdAt: timestamp("created_at").defaultNow().notNull(),
-});
+export const usageEvents = pgTable(
+  "usage_events",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    source: text("source", { enum: ["web", "desktop"] })
+      .notNull()
+      .default("web"),
+    agentType: text("agent_type", { enum: ["main", "subagent"] })
+      .notNull()
+      .default("main"),
+    provider: text("provider"),
+    modelId: text("model_id"),
+    inputTokens: integer("input_tokens").notNull().default(0),
+    cachedInputTokens: integer("cached_input_tokens").notNull().default(0),
+    outputTokens: integer("output_tokens").notNull().default(0),
+    // Estimated provider cost for this usage event in USD. Nullable so historical rows remain valid.
+    costUsd: real("cost_usd"),
+    toolCallCount: integer("tool_call_count").notNull().default(0),
+    // Task attribution (added 2026-12-15). Lets admin economics join model
+    // spend to the workflow run that produced it, so cost of failed and
+    // aborted runs is visible in cost-per-completed-task. Nullable: rows
+    // written before this change have no attribution.
+    sessionId: text("session_id"),
+    chatId: text("chat_id"),
+    workflowRunId: text("workflow_run_id"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("usage_events_workflow_run_id_idx").on(table.workflowRunId),
+    index("usage_events_session_id_idx").on(table.sessionId),
+  ],
+);
 
 // Compaction telemetry — one row per auto-compaction firing (append-only).
 // Added 2026-09-17: the owner suspected compaction never fires in
