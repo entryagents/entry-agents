@@ -6,6 +6,7 @@ import {
   boolean,
   index,
   integer,
+  numeric,
   jsonb,
   pgTable,
   primaryKey,
@@ -385,11 +386,22 @@ export const sessions = pgTable(
     // Cached diff for offline viewing
     cachedDiff: jsonb("cached_diff"),
     cachedDiffUpdatedAt: timestamp("cached_diff_updated_at"),
+    // Session origin kind: isolates automated runs and PR reviews from the main sidebar
+    kind: text("kind", {
+      enum: ["interactive", "automation", "pr_review"],
+    })
+      .default("interactive")
+      .notNull(),
+    // Read-only GitHub mode enforced during unattended PR review runs; unlocked when user clicks "Fix in Entry"
+    readOnlyGithub: boolean("read_only_github").default(false).notNull(),
     // Timestamps
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().notNull(),
   },
-  (table) => [index("sessions_user_id_idx").on(table.userId)],
+  (table) => [
+    index("sessions_user_id_idx").on(table.userId),
+    index("sessions_user_kind_idx").on(table.userId, table.kind),
+  ],
 );
 
 export const chats = pgTable(
@@ -1507,3 +1519,274 @@ export const clientTelemetryEvents = pgTable(
 export type ClientTelemetryEventRow = typeof clientTelemetryEvents.$inferSelect;
 export type NewClientTelemetryEventRow =
   typeof clientTelemetryEvents.$inferInsert;
+
+// ============================================================================
+// Automations & Automated GitHub PR Reviews
+// ============================================================================
+
+export type PrReviewFinding = {
+  severity: "critical" | "high" | "medium" | "low" | "nit";
+  title: string;
+  file?: string;
+  line?: number;
+  description: string;
+  suggestion?: string;
+};
+
+export const automations = pgTable(
+  "automations",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    description: text("description"),
+    prompt: text("prompt").notNull(),
+    scheduleType: text("schedule_type", {
+      enum: ["interval", "daily", "weekly", "cron"],
+    }).notNull(),
+    scheduleConfig: jsonb("schedule_config")
+      .$type<{
+        intervalMinutes?: number;
+        hour?: number;
+        minute?: number;
+        daysOfWeek?: number[];
+        cronExpression?: string;
+      }>()
+      .notNull(),
+    timezone: text("timezone").default("UTC").notNull(),
+    executionMode: text("execution_mode", {
+      enum: ["sandbox_free", "sandbox"],
+    })
+      .default("sandbox_free")
+      .notNull(),
+    repoOwner: text("repo_owner"),
+    repoName: text("repo_name"),
+    repoBranch: text("repo_branch"),
+    modelId: text("model_id"),
+    reasoningEffort: text("reasoning_effort"),
+    maxSpendCentsPerRun: integer("max_spend_cents_per_run"),
+    notifyEmailOn: text("notify_email_on", {
+      enum: ["always", "failures_only", "never"],
+    })
+      .default("always")
+      .notNull(),
+    status: text("status", {
+      enum: ["active", "paused", "auto_paused"],
+    })
+      .default("active")
+      .notNull(),
+    schedulerRunId: text("scheduler_run_id"),
+    consecutiveFailures: integer("consecutive_failures").default(0).notNull(),
+    lastRunAt: timestamp("last_run_at"),
+    lastRunStatus: text("last_run_status"),
+    nextRunAt: timestamp("next_run_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("automations_user_id_idx").on(table.userId),
+    index("automations_status_next_run_idx").on(table.status, table.nextRunAt),
+  ],
+);
+
+export type AutomationRow = typeof automations.$inferSelect;
+export type NewAutomationRow = typeof automations.$inferInsert;
+
+export const automationRuns = pgTable(
+  "automation_runs",
+  {
+    id: text("id").primaryKey(),
+    automationId: text("automation_id")
+      .notNull()
+      .references(() => automations.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    sessionId: text("session_id").references(() => sessions.id, {
+      onDelete: "set null",
+    }),
+    chatId: text("chat_id").references(() => chats.id, {
+      onDelete: "set null",
+    }),
+    workflowRunId: text("workflow_run_id"),
+    triggerType: text("trigger_type", {
+      enum: ["scheduled", "manual"],
+    })
+      .default("scheduled")
+      .notNull(),
+    executionMode: text("execution_mode", {
+      enum: ["sandbox_free", "sandbox"],
+    })
+      .default("sandbox_free")
+      .notNull(),
+    status: text("status", {
+      enum: [
+        "queued",
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "skipped_insufficient_credits",
+      ],
+    })
+      .default("queued")
+      .notNull(),
+    summary: text("summary"),
+    errorMessage: text("error_message"),
+    costUsd: numeric("cost_usd", { precision: 12, scale: 6 })
+      .default("0")
+      .notNull(),
+    inputTokens: integer("input_tokens").default(0).notNull(),
+    outputTokens: integer("output_tokens").default(0).notNull(),
+    durationMs: integer("duration_ms"),
+    startedAt: timestamp("started_at"),
+    completedAt: timestamp("completed_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("automation_runs_automation_created_idx").on(
+      table.automationId,
+      table.createdAt,
+    ),
+    index("automation_runs_user_created_idx").on(table.userId, table.createdAt),
+    index("automation_runs_chat_id_idx").on(table.chatId),
+  ],
+);
+
+export type AutomationRunRow = typeof automationRuns.$inferSelect;
+export type NewAutomationRunRow = typeof automationRuns.$inferInsert;
+
+export const automationMemory = pgTable(
+  "automation_memory",
+  {
+    id: text("id").primaryKey(),
+    automationId: text("automation_id")
+      .notNull()
+      .references(() => automations.id, { onDelete: "cascade" }),
+    key: text("key").notNull(),
+    valueJson: jsonb("value_json").notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("automation_memory_auto_key_uidx").on(
+      table.automationId,
+      table.key,
+    ),
+  ],
+);
+
+export type AutomationMemoryRow = typeof automationMemory.$inferSelect;
+
+export const repoReviewConfigs = pgTable(
+  "repo_review_configs",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    repoOwner: text("repo_owner").notNull(),
+    repoName: text("repo_name").notNull(),
+    enabled: boolean("enabled").default(false).notNull(),
+    autoReviewDrafts: boolean("auto_review_drafts").default(false).notNull(),
+    triggerOnMention: boolean("trigger_on_mention").default(true).notNull(),
+    runSandboxChecks: boolean("run_sandbox_checks").default(false).notNull(),
+    modelId: text("model_id"),
+    customRules: text("custom_rules"),
+    ignorePatterns: jsonb("ignore_patterns").$type<string[]>(),
+    notifyEmail: boolean("notify_email").default(true).notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("repo_review_configs_user_repo_uidx").on(
+      table.userId,
+      table.repoOwner,
+      table.repoName,
+    ),
+    index("repo_review_configs_repo_enabled_idx").on(
+      table.repoOwner,
+      table.repoName,
+      table.enabled,
+    ),
+  ],
+);
+
+export type RepoReviewConfigRow = typeof repoReviewConfigs.$inferSelect;
+export type NewRepoReviewConfigRow = typeof repoReviewConfigs.$inferInsert;
+
+export const prReviewRuns = pgTable(
+  "pr_review_runs",
+  {
+    id: text("id").primaryKey(),
+    configId: text("config_id").references(() => repoReviewConfigs.id, {
+      onDelete: "set null",
+    }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    repoOwner: text("repo_owner").notNull(),
+    repoName: text("repo_name").notNull(),
+    prNumber: integer("pr_number").notNull(),
+    prTitle: text("pr_title"),
+    prUrl: text("pr_url"),
+    headSha: text("head_sha").notNull(),
+    headBranch: text("head_branch"),
+    baseBranch: text("base_branch"),
+    triggerType: text("trigger_type", {
+      enum: ["pr_opened", "pr_synchronize", "pr_mention", "manual"],
+    })
+      .default("pr_opened")
+      .notNull(),
+    sessionId: text("session_id").references(() => sessions.id, {
+      onDelete: "set null",
+    }),
+    chatId: text("chat_id").references(() => chats.id, {
+      onDelete: "set null",
+    }),
+    workflowRunId: text("workflow_run_id"),
+    status: text("status", {
+      enum: [
+        "queued",
+        "running",
+        "completed",
+        "failed",
+        "cancelled",
+        "skipped_insufficient_credits",
+      ],
+    })
+      .default("queued")
+      .notNull(),
+    verdict: text("verdict", {
+      enum: ["approve", "comment", "request_changes"],
+    }),
+    summary: text("summary"),
+    findingsCount: integer("findings_count").default(0).notNull(),
+    findings: jsonb("findings").$type<PrReviewFinding[]>(),
+    githubReviewId: text("github_review_id"),
+    githubCommentUrl: text("github_comment_url"),
+    fixTriggeredAt: timestamp("fix_triggered_at"),
+    errorMessage: text("error_message"),
+    costUsd: numeric("cost_usd", { precision: 12, scale: 6 })
+      .default("0")
+      .notNull(),
+    durationMs: integer("duration_ms"),
+    startedAt: timestamp("started_at"),
+    completedAt: timestamp("completed_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("pr_review_runs_repo_pr_created_idx").on(
+      table.repoOwner,
+      table.repoName,
+      table.prNumber,
+      table.createdAt,
+    ),
+    index("pr_review_runs_user_created_idx").on(table.userId, table.createdAt),
+    index("pr_review_runs_chat_id_idx").on(table.chatId),
+  ],
+);
+
+export type PrReviewRunRow = typeof prReviewRuns.$inferSelect;
+export type NewPrReviewRunRow = typeof prReviewRuns.$inferInsert;

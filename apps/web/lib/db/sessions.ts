@@ -210,9 +210,14 @@ export async function deleteShareByChatId(chatId: string) {
   await db.delete(shares).where(eq(shares.chatId, chatId));
 }
 
-export async function getSessionsByUserId(userId: string) {
+export async function getSessionsByUserId(
+  userId: string,
+  options?: { includeAllKinds?: boolean },
+) {
   const records = await db.query.sessions.findMany({
-    where: eq(sessions.userId, userId),
+    where: options?.includeAllKinds
+      ? eq(sessions.userId, userId)
+      : and(eq(sessions.userId, userId), eq(sessions.kind, "interactive")),
     orderBy: [desc(sessions.createdAt)],
   });
 
@@ -291,8 +296,12 @@ export async function getSessionsWithUnreadByUserId(
         : undefined;
 
   const userScope = options?.excludeDesktop
-    ? and(eq(sessions.userId, userId), notLike(sessions.id, "desktop-%"))
-    : eq(sessions.userId, userId);
+    ? and(
+        eq(sessions.userId, userId),
+        eq(sessions.kind, "interactive"),
+        notLike(sessions.id, "desktop-%"),
+      )
+    : and(eq(sessions.userId, userId), eq(sessions.kind, "interactive"));
 
   const baseQuery = db
     .select({
@@ -384,7 +393,13 @@ export async function getArchivedSessionCountByUserId(
   const [result] = await db
     .select({ count: sql<number>`COUNT(*)::int` })
     .from(sessions)
-    .where(and(eq(sessions.userId, userId), eq(sessions.status, "archived")));
+    .where(
+      and(
+        eq(sessions.userId, userId),
+        eq(sessions.kind, "interactive"),
+        eq(sessions.status, "archived"),
+      ),
+    );
 
   return result?.count ?? 0;
 }

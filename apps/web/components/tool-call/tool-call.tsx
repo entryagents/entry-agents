@@ -35,6 +35,10 @@ import { TeamBoardRenderer } from "./renderers/team-board-renderer";
 import { BrowserToolRenderer } from "./renderers/browser-renderer";
 import { RequestCredentialsRenderer } from "./renderers/request-credentials-renderer";
 import {
+  ArtifactToolRenderer,
+  DiagramToolRenderer,
+} from "./renderers/artifact-tool-renderer";
+import {
   ComposioToolRenderer,
   resolveComposioToolCall,
 } from "./renderers/composio-connect-renderer";
@@ -155,6 +159,12 @@ function ToolCallBody({
         return (
           <BrowserToolRenderer part={part} state={state} {...approvalProps} />
         );
+      }
+      if (toolName === "create_artifact") {
+        return <ArtifactToolRenderer part={part} state={state} />;
+      }
+      if (toolName === "diagram_render") {
+        return <DiagramToolRenderer part={part} state={state} />;
       }
       const composioCall = resolveComposioToolCall(toolName, part);
       if (composioCall) {

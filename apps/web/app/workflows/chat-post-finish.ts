@@ -1510,6 +1510,14 @@ export async function continueAgentWorkflowSegmentStep(params: {
   teamRoleModels?: Record<string, string>;
   autoCommitEnabled?: boolean;
   autoCreatePrEnabled?: boolean;
+  unattended?: boolean;
+  sandboxFreeOnly?: boolean;
+  readOnlyGithub?: boolean;
+  automationId?: string;
+  automationRunId?: string;
+  prReviewRunId?: string;
+  isMentionCustomTask?: boolean;
+  maxTurnSpendCents?: number;
   telemetrySnapshot?: import("./workflow-telemetry-tracker").WorkflowTelemetrySnapshot;
 }): Promise<{ continued: boolean; nextRunId?: string }> {
   "use step";
@@ -1595,6 +1603,20 @@ export async function continueAgentWorkflowSegmentStep(params: {
             : {}),
           ...(params.autoCreatePrEnabled !== undefined
             ? { autoCreatePrEnabled: params.autoCreatePrEnabled }
+            : {}),
+          ...(params.unattended ? { unattended: true } : {}),
+          ...(params.sandboxFreeOnly ? { sandboxFreeOnly: true } : {}),
+          ...(params.readOnlyGithub ? { readOnlyGithub: true } : {}),
+          ...(params.automationId ? { automationId: params.automationId } : {}),
+          ...(params.automationRunId
+            ? { automationRunId: params.automationRunId }
+            : {}),
+          ...(params.prReviewRunId
+            ? { prReviewRunId: params.prReviewRunId }
+            : {}),
+          ...(params.isMentionCustomTask ? { isMentionCustomTask: true } : {}),
+          ...(params.maxTurnSpendCents !== undefined
+            ? { maxTurnSpendCents: params.maxTurnSpendCents }
             : {}),
         },
       ],
@@ -1732,5 +1754,34 @@ export async function notifyChatFailedStep(params: {
     });
   } catch (err) {
     console.warn("[workflow] Best-effort chat failed email failed:", err);
+  }
+}
+
+export async function finalizeAutomationOrPrReviewRunStep(params: {
+  automationRunId?: string;
+  automationId?: string;
+  prReviewRunId?: string;
+  isMentionCustomTask?: boolean;
+  chatId: string;
+  userId: string;
+  workflowStatus: "completed" | "failed" | "aborted";
+  assistantText: string;
+  errorMessage?: string;
+  costUsd: number;
+  inputTokens: number;
+  outputTokens: number;
+  durationMs: number;
+}): Promise<void> {
+  "use step";
+
+  try {
+    const { finalizeAutomationOrPrReviewRun } =
+      await import("@/lib/automations/finalize");
+    await finalizeAutomationOrPrReviewRun(params);
+  } catch (err) {
+    console.error(
+      "[workflow] finalizeAutomationOrPrReviewRunStep failed:",
+      err,
+    );
   }
 }

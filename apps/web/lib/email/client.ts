@@ -7,7 +7,10 @@ import {
 } from "./preferences";
 import {
   renderBackgroundTaskCompletedEmail,
+  renderAutomationCompletedEmail,
+  renderAutomationFailedEmail,
   renderChatFailedEmail,
+  renderPrReviewCompletedEmail,
   renderCreditsDepletedEmail,
   renderCreditTopupReceiptEmail,
   renderNewLocationLoginEmail,
@@ -417,6 +420,114 @@ export async function sendChatFailedEmail(params: {
     userId: params.userId,
     template: "chat-failed",
     idempotencyKey: `task-failed:${params.workflowRunId}`,
+    ...rendered,
+  });
+}
+
+export async function sendAutomationCompletedEmail(params: {
+  userId: string;
+  automationRunId: string;
+  automationName: string;
+  chatId: string;
+  summary: string;
+  durationMs?: number;
+  costUsd?: number;
+}): Promise<SendEmailResult> {
+  if (!(await isEmailCategoryEnabled(params.userId, "taskCompleted"))) {
+    return { status: "skipped", error: "user_opted_out" };
+  }
+  const contact = await lookupUserContact(params.userId);
+  if (!contact) return { status: "skipped", error: "user_not_found" };
+
+  let durationLabel: string | undefined;
+  if (typeof params.durationMs === "number" && params.durationMs > 0) {
+    const s = Math.round(params.durationMs / 1000);
+    durationLabel = s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+  }
+
+  const rendered = renderAutomationCompletedEmail({
+    name: contact.name,
+    automationName: params.automationName,
+    chatId: params.chatId,
+    summary: params.summary,
+    durationLabel,
+    costUsd: params.costUsd,
+  });
+
+  return sendTransactionalEmail({
+    to: contact.email,
+    userId: params.userId,
+    template: "automation-completed",
+    idempotencyKey: `automation-completed:${params.automationRunId}`,
+    ...rendered,
+  });
+}
+
+export async function sendAutomationFailedEmail(params: {
+  userId: string;
+  automationRunId: string;
+  automationName: string;
+  chatId?: string | null;
+  errorSummary: string;
+  autoPaused: boolean;
+}): Promise<SendEmailResult> {
+  if (!(await isEmailCategoryEnabled(params.userId, "taskFailed"))) {
+    return { status: "skipped", error: "user_opted_out" };
+  }
+  const contact = await lookupUserContact(params.userId);
+  if (!contact) return { status: "skipped", error: "user_not_found" };
+
+  const rendered = renderAutomationFailedEmail({
+    name: contact.name,
+    automationName: params.automationName,
+    chatId: params.chatId,
+    errorSummary: params.errorSummary,
+    autoPaused: params.autoPaused,
+  });
+
+  return sendTransactionalEmail({
+    to: contact.email,
+    userId: params.userId,
+    template: "automation-failed",
+    idempotencyKey: `automation-failed:${params.automationRunId}`,
+    ...rendered,
+  });
+}
+
+export async function sendPrReviewCompletedEmail(params: {
+  userId: string;
+  prReviewRunId: string;
+  repoFullName: string;
+  prNumber: number;
+  prTitle?: string | null;
+  verdict: string;
+  findingsCount: number;
+  summary: string;
+  chatId: string;
+}): Promise<SendEmailResult> {
+  if (!(await isEmailCategoryEnabled(params.userId, "pullRequests"))) {
+    return { status: "skipped", error: "user_opted_out" };
+  }
+  const contact = await lookupUserContact(params.userId);
+  if (!contact) return { status: "skipped", error: "user_not_found" };
+
+  const rendered = renderPrReviewCompletedEmail({
+    name: contact.name,
+    repoFullName: params.repoFullName,
+    prNumber: params.prNumber,
+    prTitle: params.prTitle,
+    verdict: params.verdict,
+    findingsCount: params.findingsCount,
+    summary: params.summary,
+    chatId: params.chatId,
+    prReviewRunId: params.prReviewRunId,
+  });
+
+  return sendTransactionalEmail({
+    to: contact.email,
+    userId: params.userId,
+    template: "pr-review-completed",
+    idempotencyKey: `pr-review-completed:${params.prReviewRunId}`,
     ...rendered,
   });
 }

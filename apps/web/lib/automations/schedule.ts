@@ -1,0 +1,318 @@
+export type ScheduleType = "interval" | "daily" | "weekly" | "cron";
+
+export type ScheduleConfig = {
+  intervalMinutes?: number;
+  hour?: number;
+  minute?: number;
+  daysOfWeek?: number[];
+  cronExpression?: string;
+};
+
+const MIN_INTERVAL_MINUTES = 15;
+const MAX_INTERVAL_MINUTES = 60 * 24 * 30; // 30 days
+
+export function isValidTimezone(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz }).format(new Date());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getZonedParts(
+  date: Date,
+  timeZone: string,
+): {
+  year: number;
+  month: number;
+  day: number;
+  weekday: number;
+  hour: number;
+  minute: number;
+} {
+  const fmt = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  const parts = fmt.formatToParts(date);
+  const map: Record<string, string> = {};
+  for (const p of parts) {
+    if (p.type !== "literal") map[p.type] = p.value;
+  }
+  const weekdayMap: Record<string, number> = {
+    Sun: 0,
+    Mon: 1,
+    Tue: 2,
+    Wed: 3,
+    Thu: 4,
+    Fri: 5,
+    Sat: 6,
+  };
+  return {
+    year: Number(map.year),
+    month: Number(map.month),
+    day: Number(map.day),
+    weekday: weekdayMap[map.weekday ?? "Sun"] ?? 0,
+    hour: Number(map.hour) % 24,
+    minute: Number(map.minute),
+  };
+}
+
+function parseCronField(
+  field: string,
+  min: number,
+  max: number,
+): Set<number> | null {
+  const result = new Set<number>();
+  const segments = field.split(",").map((s) => s.trim());
+  for (const seg of segments) {
+    if (!seg) return null;
+    if (seg === "*") {
+      for (let v = min; v <= max; v++) result.add(v);
+      continue;
+    }
+    const stepMatch = seg.match(/^(\*|(\d+)(?:-(\d+))?)\/(\d+)$/);
+    if (stepMatch) {
+      const step = Number(stepMatch[4]);
+      if (!Number.isInteger(step) || step <= 0) return null;
+      const start = stepMatch[1] === "*" ? min : Number(stepMatch[2]);
+      const end =
+        stepMatch[1] === "*"
+          ? max
+          : stepMatch[3] !== undefined
+            ? Number(stepMatch[3])
+            : max;
+      if (start < min || end > max || start > end) return null;
+      for (let v = start; v <= end; v += step) result.add(v);
+      continue;
+    }
+    const rangeMatch = seg.match(/^(\d+)-(\d+)$/);
+    if (rangeMatch) {
+      const start = Number(rangeMatch[1]);
+      const end = Number(rangeMatch[2]);
+      if (start < min || end > max || start > end) return null;
+      for (let v = start; v <= end; v++) result.add(v);
+      continue;
+    }
+    if (/^\d+$/.test(seg)) {
+      const val = Number(seg);
+      if (val < min || val > max) return null;
+      result.add(val);
+      continue;
+    }
+    return null;
+  }
+  return result.size > 0 ? result : null;
+}
+
+export function validateSchedule(
+  scheduleType: ScheduleType,
+  config: ScheduleConfig,
+  timezone = "UTC",
+): { ok: true } | { ok: false; error: string } {
+  if (!isValidTimezone(timezone)) {
+    return { ok: false, error: `Invalid IANA timezone: ${timezone}` };
+  }
+
+  if (scheduleType === "interval") {
+    const mins = config.intervalMinutes;
+    if (
+      typeof mins !== "number" ||
+      !Number.isInteger(mins) ||
+      mins < MIN_INTERVAL_MINUTES ||
+      mins > MAX_INTERVAL_MINUTES
+    ) {
+      return {
+        ok: false,
+        error: `Interval must be between ${MIN_INTERVAL_MINUTES} and ${MAX_INTERVAL_MINUTES} minutes.`,
+      };
+    }
+    return { ok: true };
+  }
+
+  if (scheduleType === "daily" || scheduleType === "weekly") {
+    const hour = config.hour ?? 9;
+    const minute = config.minute ?? 0;
+    if (!Number.isInteger(hour) || hour < 0 || hour > 23) {
+      return { ok: false, error: "Hour must be an integer between 0 and 23." };
+    }
+    if (!Number.isInteger(minute) || minute < 0 || minute > 59) {
+      return {
+        ok: false,
+        error: "Minute must be an integer between 0 and 59.",
+      };
+    }
+    if (scheduleType === "weekly") {
+      const days = config.daysOfWeek ?? [];
+      if (
+        !Array.isArray(days) ||
+        days.length === 0 ||
+        days.some((d) => !Number.isInteger(d) || d < 0 || d > 6)
+      ) {
+        return {
+          ok: false,
+          error: "Weekly schedule must select at least one day (0=Sun..6=Sat).",
+        };
+      }
+    }
+    return { ok: true };
+  }
+
+  if (scheduleType === "cron") {
+    const expr = (config.cronExpression ?? "").trim();
+    const parts = expr.split(/\s+/);
+    if (parts.length !== 5) {
+      return {
+        ok: false,
+        error:
+          "Cron expression must have 5 fields: minute hour day-of-month month day-of-week.",
+      };
+    }
+    const mins = parseCronField(parts[0]!, 0, 59);
+    const hours = parseCronField(parts[1]!, 0, 23);
+    const doms = parseCronField(parts[2]!, 1, 31);
+    const months = parseCronField(parts[3]!, 1, 12);
+    const dows = parseCronField(parts[4]!, 0, 7);
+    if (!mins || !hours || !doms || !months || !dows) {
+      return { ok: false, error: `Invalid cron expression: ${expr}` };
+    }
+    // Enforce >= 15 minute minimum cadence to prevent runaway loops
+    if (
+      mins.size > 4 &&
+      hours.size === 24 &&
+      doms.size === 31 &&
+      months.size === 12
+    ) {
+      const sorted = Array.from(mins).sort((a, b) => a - b);
+      for (let i = 1; i < sorted.length; i++) {
+        if (sorted[i]! - sorted[i - 1]! < MIN_INTERVAL_MINUTES) {
+          return {
+            ok: false,
+            error: `Minimum automation cadence is every ${MIN_INTERVAL_MINUTES} minutes.`,
+          };
+        }
+      }
+    }
+    return { ok: true };
+  }
+
+  return { ok: false, error: "Unsupported schedule type." };
+}
+
+export function computeNextRunAt(
+  scheduleType: ScheduleType,
+  config: ScheduleConfig,
+  timezone = "UTC",
+  fromDate: Date = new Date(),
+): Date {
+  const tz = isValidTimezone(timezone) ? timezone : "UTC";
+
+  if (scheduleType === "interval") {
+    const mins = Math.max(
+      MIN_INTERVAL_MINUTES,
+      Math.min(MAX_INTERVAL_MINUTES, Math.floor(config.intervalMinutes ?? 60)),
+    );
+    return new Date(fromDate.getTime() + mins * 60_000);
+  }
+
+  if (scheduleType === "daily" || scheduleType === "weekly") {
+    const targetHour = config.hour ?? 9;
+    const targetMinute = config.minute ?? 0;
+    const allowedDays =
+      scheduleType === "weekly"
+        ? new Set(config.daysOfWeek?.length ? config.daysOfWeek : [1])
+        : null;
+
+    // Scan minute-aligned candidates up to 8 days ahead (fast: jump by hour/day)
+    const startMs = Math.ceil((fromDate.getTime() + 60_000) / 60_000) * 60_000;
+    for (let offsetMin = 0; offsetMin < 8 * 24 * 60; offsetMin++) {
+      const candidate = new Date(startMs + offsetMin * 60_000);
+      const p = getZonedParts(candidate, tz);
+      if (p.minute !== targetMinute) {
+        const diff = (targetMinute - p.minute + 60) % 60;
+        if (diff > 1) offsetMin += diff - 1;
+        continue;
+      }
+      if (p.hour !== targetHour) {
+        continue;
+      }
+      if (allowedDays && !allowedDays.has(p.weekday)) {
+        continue;
+      }
+      return candidate;
+    }
+    return new Date(fromDate.getTime() + 24 * 60 * 60_000);
+  }
+
+  // Cron schedule: scan up to 366 days ahead
+  const expr = (config.cronExpression ?? "0 9 * * *").trim();
+  const parts = expr.split(/\s+/);
+  const mins = parseCronField(parts[0] ?? "0", 0, 59) ?? new Set([0]);
+  const hours = parseCronField(parts[1] ?? "9", 0, 23) ?? new Set([9]);
+  const doms = parseCronField(parts[2] ?? "*", 1, 31) ?? new Set([1]);
+  const months = parseCronField(parts[3] ?? "*", 1, 12) ?? new Set([1]);
+  const rawDows =
+    parseCronField(parts[4] ?? "*", 0, 7) ?? new Set([0, 1, 2, 3, 4, 5, 6]);
+  const dows = new Set(Array.from(rawDows).map((d) => (d === 7 ? 0 : d)));
+
+  const startMs = Math.ceil((fromDate.getTime() + 60_000) / 60_000) * 60_000;
+  const maxMinutes = 366 * 24 * 60;
+  for (let offsetMin = 0; offsetMin < maxMinutes; offsetMin++) {
+    const candidate = new Date(startMs + offsetMin * 60_000);
+    const p = getZonedParts(candidate, tz);
+    if (!months.has(p.month)) {
+      offsetMin += 24 * 60 - 1;
+      continue;
+    }
+    if (!doms.has(p.day) || !dows.has(p.weekday)) {
+      offsetMin += (23 - p.hour) * 60 + (59 - p.minute);
+      continue;
+    }
+    if (!hours.has(p.hour)) {
+      offsetMin += 59 - p.minute;
+      continue;
+    }
+    if (!mins.has(p.minute)) {
+      continue;
+    }
+    return candidate;
+  }
+
+  return new Date(fromDate.getTime() + 24 * 60 * 60_000);
+}
+
+export function describeSchedule(
+  scheduleType: ScheduleType,
+  config: ScheduleConfig,
+  timezone = "UTC",
+): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  if (scheduleType === "interval") {
+    const m = config.intervalMinutes ?? 60;
+    if (m % 60 === 0) {
+      const h = m / 60;
+      return h === 1 ? "Every hour" : `Every ${h} hours`;
+    }
+    return `Every ${m} minutes`;
+  }
+  if (scheduleType === "daily") {
+    return `Daily at ${pad(config.hour ?? 9)}:${pad(config.minute ?? 0)} (${timezone})`;
+  }
+  if (scheduleType === "weekly") {
+    const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const days = (config.daysOfWeek ?? [1])
+      .slice()
+      .sort((a, b) => a - b)
+      .map((d) => names[d] ?? String(d))
+      .join(", ");
+    return `Weekly (${days}) at ${pad(config.hour ?? 9)}:${pad(config.minute ?? 0)} (${timezone})`;
+  }
+  return `Cron "${config.cronExpression ?? "0 9 * * *"}" (${timezone})`;
+}

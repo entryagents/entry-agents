@@ -43,6 +43,7 @@ import type {
   GenerateImageToolContext,
   SubagentBudgetGuard,
   GithubToolContext,
+  AutomationMemoryContext,
   InboxToolContext,
   SandboxControlContext,
   SandboxLifecycleHooksContext,
@@ -78,7 +79,18 @@ import {
   createDocumentTool,
   archiveTool,
   dataTransformTool,
+  automationMemoryTool,
+  createArtifactTool,
+  datetimeCalcTool,
+  diagramRenderTool,
+  feedReadTool,
+  financeCalcTool,
+  githubReadTool,
+  httpRequestTool,
+  schemaValidateTool,
+  textToolsTool,
   virtualBashTool,
+  webExtractTool,
   stopSubagentTool,
   taskTool,
   teamBoardTool,
@@ -216,6 +228,9 @@ const callOptionsSchema = z.object({
   promptCacheKey: z.string().optional(),
   lastKnownInputTokens: z.number().int().nonnegative().optional(),
   skipCompaction: z.boolean().optional(),
+  unattended: z.boolean().optional(),
+  sandboxFreeOnly: z.boolean().optional(),
+  automationMemory: z.custom<AutomationMemoryContext>().optional(),
 });
 
 export type OpenAgentCallOptions = z.infer<typeof callOptionsSchema>;
@@ -316,6 +331,17 @@ const tools = {
   archive_tool: archiveTool,
   data_transform: dataTransformTool,
   virtual_bash: virtualBashTool,
+  create_artifact: createArtifactTool,
+  diagram_render: diagramRenderTool,
+  feed_read: feedReadTool,
+  web_extract: webExtractTool,
+  github_read: githubReadTool,
+  http_request: httpRequestTool,
+  automation_memory: automationMemoryTool,
+  text_tools: textToolsTool,
+  datetime_calc: datetimeCalcTool,
+  finance_calc: financeCalcTool,
+  schema_validate: schemaValidateTool,
 } satisfies ToolSet;
 
 export const openAgent = new ToolLoopAgent({
@@ -569,6 +595,37 @@ export const openAgent = new ToolLoopAgent({
       if (options.planMode) {
         current = filterToolsForPlanMode(current);
       }
+      if (options.unattended) {
+        delete current.ask_user_question;
+        delete current.request_credentials;
+      }
+      if (!options.automationMemory) {
+        delete current.automation_memory;
+      }
+      if (options.sandboxFreeOnly) {
+        for (const sandboxTool of [
+          "bash",
+          "read",
+          "write",
+          "edit",
+          "grep",
+          "glob",
+          "git_clone",
+          "git_status",
+          "sandbox",
+          "process_status",
+          "kill_process",
+          "browser",
+          "render_pdf",
+          "sightline_map",
+          "sightline_list",
+          "sightline_file",
+          "sightline_find",
+          "sightline_callers",
+        ]) {
+          delete current[sandboxTool];
+        }
+      }
       if (options.toolset) {
         const picked: Record<string, unknown> = {};
         for (const name of options.toolset) {
@@ -647,6 +704,10 @@ export const openAgent = new ToolLoopAgent({
         ...(options.skipCompaction ? { skipCompaction: true } : {}),
         permissionMode: options.permissionMode ?? "ask",
         planMode: Boolean(options.planMode),
+        unattended: Boolean(options.unattended),
+        ...(options.automationMemory
+          ? { automationMemory: options.automationMemory }
+          : {}),
         github: options.github,
         vercel: options.vercel,
         sandboxLifecycleHooks: options.sandboxLifecycleHooks,

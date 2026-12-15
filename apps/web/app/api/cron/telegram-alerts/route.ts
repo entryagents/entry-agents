@@ -3,6 +3,8 @@ import { getAdminModelAlerts } from "@/lib/db/admin-activity";
 import { getStuckArchivedSessions } from "@/lib/db/sessions";
 import { kickArchiveSandboxStopWorkflow } from "@/lib/sandbox/archive-sandbox-kick";
 import { reapExpiredBoxdSnapshots } from "@/lib/sandbox/snapshot-retention";
+import { ensureAutomationSchedulerRunning } from "@/app/workflows/automation-scheduler";
+import { listOverdueActiveAutomations } from "@/lib/db/automations";
 import { checkAndNotifyTelegramAlerts } from "@/lib/telegram-alerts";
 
 export const dynamic = "force-dynamic";
@@ -67,6 +69,22 @@ export async function GET(req: Request) {
     );
   }
 
+  let overdueAutomationsRekicked = 0;
+  try {
+    const overdueAutomations = await listOverdueActiveAutomations(10);
+    for (const auto of overdueAutomations) {
+      await ensureAutomationSchedulerRunning(auto.id, {
+        forceRestart: true,
+      }).catch(() => {});
+      overdueAutomationsRekicked += 1;
+    }
+  } catch (err) {
+    console.error(
+      "[cron/telegram-alerts] overdue automation reconciliation failed:",
+      err,
+    );
+  }
+
   let expiredSnapshotsDeleted = 0;
   try {
     const reaped = await reapExpiredBoxdSnapshots();
@@ -87,6 +105,7 @@ export async function GET(req: Request) {
       ok: true,
       alertCount: alerts.length,
       stuckSessionsRekicked,
+      overdueAutomationsRekicked,
       expiredSnapshotsDeleted,
     });
   } catch (err) {

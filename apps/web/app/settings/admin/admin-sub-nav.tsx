@@ -12,6 +12,7 @@ import {
   Inbox,
   Server,
   Percent,
+  Zap,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -42,6 +43,12 @@ const ADMIN_TABS = [
     label: "Workflows",
     href: "/settings/admin/workflows",
     icon: Activity,
+  },
+  {
+    id: "automations",
+    label: "Automations",
+    href: "/settings/admin/automations",
+    icon: Zap,
   },
   {
     id: "subscriptions",

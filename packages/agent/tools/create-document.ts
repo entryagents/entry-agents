@@ -78,4 +78,24 @@ export const createDocumentTool = tool({
       content,
     };
   },
+  toModelOutput: ({ output }) => {
+    const o = output as {
+      success?: boolean;
+      filename?: string;
+      format?: string;
+      bytes?: number;
+      words?: number;
+      error?: string;
+    };
+    if (!o.success) {
+      return {
+        type: "text" as const,
+        value: `create_document failed: ${o.error ?? "unknown error"}`,
+      };
+    }
+    return {
+      type: "text" as const,
+      value: `Created ${o.format} document "${o.filename}" (${o.bytes} bytes, ${o.words} words). Rendered in UI for preview/download.`,
+    };
+  },
 });

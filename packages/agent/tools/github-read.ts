@@ -1,0 +1,187 @@
+import { tool } from "ai";
+import { z } from "zod";
+import type { AgentContext } from "../types";
+
+export const githubReadInputSchema = z.object({
+  action: z.enum([
+    "get_pr",
+    "list_pr_files",
+    "get_pr_diff",
+    "get_file",
+    "list_issues",
+    "list_commits",
+    "list_releases",
+    "list_pr_comments",
+  ]),
+  owner: z.string().min(1).max(100),
+  repo: z.string().min(1).max(100),
+  prNumber: z.number().int().positive().optional(),
+  path: z.string().optional(),
+  ref: z.string().optional(),
+  state: z.enum(["open", "closed", "all"]).optional(),
+  limit: z.number().int().min(1).max(40).default(20),
+});
+
+export type GithubReadInput = z.infer<typeof githubReadInputSchema>;
+
+export const githubReadTool = tool({
+  description:
+    "Sandbox-free read-only GitHub REST API inspector for PR metadata, changed files, diffs, repository files, issues, commits, comments, and releases. Strictly bounded output.",
+  inputSchema: githubReadInputSchema,
+  execute: async (input, { experimental_context }) => {
+    const ctx = experimental_context as AgentContext | undefined;
+    const token =
+      (await ctx?.github?.getReadToken?.().catch(() => null)) ??
+      (await ctx?.github?.getGitToken?.().catch(() => null)) ??
+      null;
+
+    const owner = encodeURIComponent(input.owner);
+    const repo = encodeURIComponent(input.repo);
+    const headers: Record<string, string> = {
+      Accept:
+        input.action === "get_pr_diff"
+          ? "application/vnd.github.v3.diff"
+          : "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": "EntryAgent/1.0",
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    let endpoint = "";
+    switch (input.action) {
+      case "get_pr":
+        if (!input.prNumber)
+          return { ok: false, error: "prNumber is required" };
+        endpoint = `/repos/${owner}/${repo}/pulls/${input.prNumber}`;
+        break;
+      case "list_pr_files":
+        if (!input.prNumber)
+          return { ok: false, error: "prNumber is required" };
+        endpoint = `/repos/${owner}/${repo}/pulls/${input.prNumber}/files?per_page=${input.limit}`;
+        break;
+      case "get_pr_diff":
+        if (!input.prNumber)
+          return { ok: false, error: "prNumber is required" };
+        endpoint = `/repos/${owner}/${repo}/pulls/${input.prNumber}`;
+        break;
+      case "get_file": {
+        if (!input.path) return { ok: false, error: "path is required" };
+        const cleanPath = input.path
+          .split("/")
+          .map((s) => encodeURIComponent(s))
+          .join("/");
+        const refQuery = input.ref
+          ? `?ref=${encodeURIComponent(input.ref)}`
+          : "";
+        endpoint = `/repos/${owner}/${repo}/contents/${cleanPath}${refQuery}`;
+        break;
+      }
+      case "list_issues":
+        endpoint = `/repos/${owner}/${repo}/issues?state=${input.state ?? "open"}&per_page=${input.limit}`;
+        break;
+      case "list_commits": {
+        const shaQ = input.ref ? `&sha=${encodeURIComponent(input.ref)}` : "";
+        endpoint = `/repos/${owner}/${repo}/commits?per_page=${input.limit}${shaQ}`;
+        break;
+      }
+      case "list_releases":
+        endpoint = `/repos/${owner}/${repo}/releases?per_page=${input.limit}`;
+        break;
+      case "list_pr_comments":
+        if (!input.prNumber)
+          return { ok: false, error: "prNumber is required" };
+        endpoint = `/repos/${owner}/${repo}/issues/${input.prNumber}/comments?per_page=${input.limit}`;
+        break;
+    }
+
+    try {
+      const res = await fetch(`https://api.github.com${endpoint}`, {
+        headers,
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) {
+        const errText = (await res.text()).slice(0, 400);
+        return { ok: false, status: res.status, error: errText };
+      }
+
+      if (input.action === "get_pr_diff") {
+        const diff = await res.text();
+        return {
+          ok: true,
+          truncated: diff.length > 14_000,
+          totalChars: diff.length,
+          diff: diff.slice(0, 14_000),
+        };
+      }
+
+      const json = (await res.json()) as unknown;
+
+      if (input.action === "get_file" && json && typeof json === "object") {
+        const fileObj = json as {
+          name?: string;
+          path?: string;
+          size?: number;
+          encoding?: string;
+          content?: string;
+        };
+        const decoded =
+          fileObj.encoding === "base64" && fileObj.content
+            ? Buffer.from(fileObj.content, "base64").toString("utf8")
+            : "";
+        return {
+          ok: true,
+          path: fileObj.path,
+          size: fileObj.size,
+          truncated: decoded.length > 12_000,
+          content: decoded.slice(0, 12_000),
+        };
+      }
+
+      if (input.action === "list_pr_files" && Array.isArray(json)) {
+        return {
+          ok: true,
+          files: json.map((f: Record<string, unknown>) => ({
+            filename: f.filename,
+            status: f.status,
+            additions: f.additions,
+            deletions: f.deletions,
+            patch:
+              typeof f.patch === "string" ? f.patch.slice(0, 1600) : undefined,
+          })),
+        };
+      }
+
+      if (input.action === "get_pr" && json && typeof json === "object") {
+        const pr = json as Record<string, unknown>;
+        return {
+          ok: true,
+          number: pr.number,
+          title: pr.title,
+          state: pr.state,
+          draft: pr.draft,
+          htmlUrl: pr.html_url,
+          body: typeof pr.body === "string" ? pr.body.slice(0, 3000) : "",
+          additions: pr.additions,
+          deletions: pr.deletions,
+          changedFiles: pr.changed_files,
+          head: (pr.head as Record<string, unknown> | undefined)?.ref,
+          headSha: (pr.head as Record<string, unknown> | undefined)?.sha,
+          base: (pr.base as Record<string, unknown> | undefined)?.ref,
+        };
+      }
+
+      return { ok: true, data: json };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  },
+  toModelOutput: ({ output }) => ({
+    type: "text" as const,
+    value: JSON.stringify(output).slice(0, 14_000),
+  }),
+});
