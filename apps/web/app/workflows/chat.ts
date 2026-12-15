@@ -433,9 +433,10 @@ const shouldPauseForToolInteraction = (parts: WebAgentUIMessage["parts"]) =>
       // Pause like ask_user_question when Composio emits a Connect Link so
       // the user can authorize or deny and return to the chat cleanly.
       if (
-        typeof unwrappedOut.connectLinkUrl === "string" &&
-        unwrappedOut.connectLinkUrl.length > 0 &&
-        unwrappedOut.isConnected !== true
+        (typeof unwrappedOut.connectLinkUrl === "string" &&
+          unwrappedOut.connectLinkUrl.length > 0 &&
+          unwrappedOut.isConnected !== true) ||
+        unwrappedOut.status === "awaiting_credentials"
       ) {
         return true;
       }

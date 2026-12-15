@@ -98,7 +98,12 @@ function extractTurnVersions(
         name !== "edit" &&
         name !== "edit_file" &&
         name !== "multi_edit" &&
-        name !== "str_replace"
+        name !== "str_replace" &&
+        name !== "delete" &&
+        name !== "delete_file" &&
+        name !== "remove_file" &&
+        name !== "rm" &&
+        name !== "apply_patch"
       ) {
         continue;
       }
