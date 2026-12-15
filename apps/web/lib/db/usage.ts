@@ -22,6 +22,11 @@ export async function recordUsage(
       costUsd?: number | null;
     };
     toolCallCount?: number;
+    attribution?: {
+      sessionId?: string | null;
+      chatId?: string | null;
+      workflowRunId?: string | null;
+    };
   },
 ) {
   const inferredToolCallCount = data.messages
@@ -48,6 +53,9 @@ export async function recordUsage(
     outputTokens: data.usage.outputTokens,
     costUsd: data.usage.costUsd ?? null,
     toolCallCount,
+    sessionId: data.attribution?.sessionId ?? null,
+    chatId: data.attribution?.chatId ?? null,
+    workflowRunId: data.attribution?.workflowRunId ?? null,
   });
 }
 
