@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   useCallback,
@@ -1931,7 +1932,56 @@ export function SessionChatContent({
     [chatInfo.id, scrollToBottom, sendMessage, setChatStreaming, setMessages],
   );
 
-  const consumedPendingPromptChatIdRef = useRef<string | null>(null);
+  const consumedFixPrReviewRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const fixRunId = params.get("fixPrReviewRunId")?.trim();
+    if (!fixRunId) return;
+    const findingIndexRaw = params.get("findingIndex");
+    const dedupeKey = `${chatInfo.id}:${fixRunId}:${findingIndexRaw ?? "all"}`;
+    if (consumedFixPrReviewRef.current === dedupeKey) return;
+    consumedFixPrReviewRef.current = dedupeKey;
+
+    // Clean query params immediately so a browser refresh never re-triggers.
+    params.delete("fixPrReviewRunId");
+    params.delete("findingIndex");
+    const nextSearch = params.toString();
+    const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+    window.history.replaceState(null, "", nextUrl);
+
+    const findingIndex =
+      findingIndexRaw !== null && findingIndexRaw !== ""
+        ? Number.parseInt(findingIndexRaw, 10)
+        : undefined;
+
+    void (async () => {
+      try {
+        const res = await fetch(
+          `/api/github/pr-reviews/${encodeURIComponent(fixRunId)}/start-fix`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(
+              Number.isInteger(findingIndex) ? { findingIndex } : {},
+            ),
+          },
+        );
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          alreadyTriggered?: boolean;
+          prompt?: string | null;
+        };
+        if (data.prompt && !data.alreadyTriggered) {
+          await sendMessageWithPendingState({ text: data.prompt });
+        }
+      } catch (err) {
+        console.error("[PR review fix] Failed to start fix turn:", err);
+      }
+    })();
+  }, [chatInfo.id, sendMessageWithPendingState]);
+
+    const consumedPendingPromptChatIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (consumedPendingPromptChatIdRef.current === chatInfo.id) {
       return;
@@ -3899,6 +3949,41 @@ export function SessionChatContent({
                   : "hidden"
               }
             >
+              {session.kind === "automation" || session.kind === "pr_review" ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/20 px-4 py-1.5 text-xs">
+                  <Link
+                    href={
+                      session.kind === "pr_review" &&
+                      session.repoOwner &&
+                      session.repoName
+                        ? `/github/${encodeURIComponent(session.repoOwner)}/${encodeURIComponent(session.repoName)}?tab=reviews`
+                        : "/automations"
+                    }
+                    className="inline-flex items-center gap-1.5 font-medium text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    <span>←</span>
+                    <span>
+                      {session.kind === "pr_review" &&
+                      session.repoOwner &&
+                      session.repoName
+                        ? `Back to ${session.repoOwner}/${session.repoName} PR Reviews`
+                        : "Back to Automations"}
+                    </span>
+                  </Link>
+                  <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+                    <span className="rounded bg-muted px-1.5 py-0.5 font-medium text-foreground/80">
+                      {session.kind === "pr_review"
+                        ? "Isolated PR review chat"
+                        : "Isolated automation chat"}
+                    </span>
+                    {session.readOnlyGithub ? (
+                      <span className="rounded border border-border/70 px-1.5 py-0.5 text-[10.5px]">
+                        Read-only GitHub review
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
               {/* Messages */}
               <div className="relative flex-1 overflow-hidden">
                 <div ref={containerRef} className="h-full overflow-y-auto">

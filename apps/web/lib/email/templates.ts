@@ -389,3 +389,123 @@ export function renderChatFailedEmail(params: {
     text: `${greeting}\n\nYour run in "${params.chatTitle}" stopped early.\n\nError: ${cleanError}\n\nOpen chat: ${ctaUrl}\n`,
   };
 }
+
+export function renderAutomationCompletedEmail(params: {
+  name?: string | null;
+  automationName: string;
+  chatId: string;
+  summary: string;
+  durationLabel?: string;
+  costUsd?: number;
+}): RenderedEmail {
+  const greeting = params.name ? `Hi ${params.name},` : "Hi,";
+  const ctaUrl = `${APP_URL}/chats/${encodeURIComponent(params.chatId)}`;
+  const cleanSummary = params.summary.trim().slice(0, 600);
+  const metaParts: string[] = [];
+  if (params.durationLabel) metaParts.push(`Duration: ${params.durationLabel}`);
+  if (typeof params.costUsd === "number" && params.costUsd > 0) {
+    metaParts.push(`Cost: $${params.costUsd.toFixed(3)}`);
+  }
+
+  const bodyHtml = `
+    <p style="margin:0;">${escapeHtml(greeting)} your scheduled automation <strong>${escapeHtml(params.automationName)}</strong> finished.</p>
+    ${metaParts.length > 0 ? `<p style="margin:10px 0 0;font-size:12.5px;color:#6b7280;">${escapeHtml(metaParts.join(" · "))}</p>` : ""}
+    ${cleanSummary ? `<div style="margin:16px 0 0;padding:12px 14px;background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;font-size:13.5px;line-height:1.55;color:#111827;white-space:pre-wrap;">${escapeHtml(cleanSummary)}</div>` : ""}
+  `;
+
+  return {
+    subject: `Automation completed: ${params.automationName}`,
+    html: renderLayout({
+      previewText: `${params.automationName} finished: ${cleanSummary.slice(0, 90)}`,
+      heading: "Automation completed",
+      subheading: params.automationName,
+      bodyHtml,
+      ctaLabel: "Open run in Entry",
+      ctaUrl,
+      tone: "default",
+      showPreferencesLink: true,
+    }),
+    text: `${greeting}\n\nYour automation "${params.automationName}" finished.${metaParts.length > 0 ? "\n" + metaParts.join(" · ") : ""}\n\n${cleanSummary}\n\nOpen run: ${ctaUrl}\n`,
+  };
+}
+
+export function renderAutomationFailedEmail(params: {
+  name?: string | null;
+  automationName: string;
+  chatId?: string | null;
+  errorSummary: string;
+  autoPaused: boolean;
+}): RenderedEmail {
+  const greeting = params.name ? `Hi ${params.name},` : "Hi,";
+  const ctaUrl = params.chatId
+    ? `${APP_URL}/chats/${encodeURIComponent(params.chatId)}`
+    : `${APP_URL}/automations`;
+  const cleanError = params.errorSummary.trim().slice(0, 320);
+
+  const bodyHtml = `
+    <p style="margin:0;">${escapeHtml(greeting)} your automation <strong>${escapeHtml(params.automationName)}</strong> failed.${params.autoPaused ? " It has been automatically paused after 3 consecutive failures." : ""}</p>
+    <div style="margin:16px 0 0;padding:12px 14px;background:#fef2f2;border:1px solid #fecaca;border-radius:8px;font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace;font-size:12.5px;line-height:1.5;color:#991b1b;word-break:break-word;">
+      ${escapeHtml(cleanError)}
+    </div>
+  `;
+
+  return {
+    subject: params.autoPaused
+      ? `Automation auto-paused: ${params.automationName}`
+      : `Automation failed: ${params.automationName}`,
+    html: renderLayout({
+      previewText: `${params.automationName} failed: ${cleanError.slice(0, 90)}`,
+      heading: params.autoPaused ? "Automation auto-paused" : "Automation failed",
+      subheading: params.automationName,
+      bodyHtml,
+      ctaLabel: params.chatId ? "Inspect run in Entry" : "Open Automations",
+      ctaUrl,
+      tone: "danger",
+      showPreferencesLink: true,
+    }),
+    text: `${greeting}\n\nYour automation "${params.automationName}" failed.${params.autoPaused ? " It was auto-paused after 3 consecutive failures." : ""}\n\nError: ${cleanError}\n\nView: ${ctaUrl}\n`,
+  };
+}
+
+export function renderPrReviewCompletedEmail(params: {
+  name?: string | null;
+  repoFullName: string;
+  prNumber: number;
+  prTitle?: string | null;
+  verdict: string;
+  findingsCount: number;
+  summary: string;
+  chatId: string;
+  prReviewRunId: string;
+}): RenderedEmail {
+  const greeting = params.name ? `Hi ${params.name},` : "Hi,";
+  const fixUrl = `${APP_URL}/chats/${encodeURIComponent(params.chatId)}?fixPrReviewRunId=${encodeURIComponent(params.prReviewRunId)}`;
+  const cleanSummary = params.summary.trim().slice(0, 500);
+  const verdictLabel =
+    params.verdict === "approve"
+      ? "Approved"
+      : params.verdict === "request_changes"
+        ? "Changes requested"
+        : "Reviewed";
+
+  const bodyHtml = `
+    <p style="margin:0;">${escapeHtml(greeting)} Entry finished reviewing <strong>${escapeHtml(params.repoFullName)} #${params.prNumber}</strong>${params.prTitle ? ` (${escapeHtml(params.prTitle)})` : ""}.</p>
+    <p style="margin:10px 0 0;font-size:13px;color:#374151;">Verdict: <strong>${escapeHtml(verdictLabel)}</strong> · ${params.findingsCount} finding${params.findingsCount === 1 ? "" : "s"}</p>
+    ${cleanSummary ? `<div style="margin:14px 0 0;padding:12px 14px;background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;font-size:13.5px;line-height:1.55;color:#111827;white-space:pre-wrap;">${escapeHtml(cleanSummary)}</div>` : ""}
+  `;
+
+  return {
+    subject: `PR #${params.prNumber} ${verdictLabel.toLowerCase()} (${params.repoFullName})`,
+    html: renderLayout({
+      previewText: `${verdictLabel} on ${params.repoFullName} #${params.prNumber} (${params.findingsCount} findings)`,
+      heading: `PR #${params.prNumber} review complete`,
+      subheading: params.repoFullName,
+      bodyHtml,
+      ctaLabel: params.findingsCount > 0 ? "Fix in Entry" : "View review in Entry",
+      ctaUrl: params.findingsCount > 0 ? fixUrl : `${APP_URL}/chats/${encodeURIComponent(params.chatId)}`,
+      tone: params.verdict === "request_changes" ? "warning" : "default",
+      showPreferencesLink: true,
+    }),
+    text: `${greeting}\n\nEntry finished reviewing ${params.repoFullName} #${params.prNumber}.\nVerdict: ${verdictLabel} (${params.findingsCount} findings)\n\n${cleanSummary}\n\nOpen in Entry: ${params.findingsCount > 0 ? fixUrl : `${APP_URL}/chats/${encodeURIComponent(params.chatId)}`}\n`,
+  };
+}

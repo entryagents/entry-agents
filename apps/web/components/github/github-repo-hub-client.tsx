@@ -7,6 +7,7 @@ import {
   GitCommitHorizontal,
   GitPullRequest,
   Settings,
+  ShieldCheck,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -19,9 +20,10 @@ import type {
 import { GitHubBranchList, GitHubCommitList } from "./github-commits-branches";
 import { GitHubIssueList } from "./github-issue-list";
 import { GitHubPrList } from "./github-pr-list";
+import { GitHubPrReviewsPanel } from "./github-pr-reviews-panel";
 import { GitHubRepoHeader } from "./github-repo-header";
 
-type RepoHubTab = "pulls" | "issues" | "commits" | "branches";
+type RepoHubTab = "pulls" | "issues" | "commits" | "branches" | "reviews";
 
 const LIVE_POLL_INTERVAL_MS = 30_000;
 
@@ -29,15 +31,17 @@ type GitHubRepoHubClientProps = {
   owner: string;
   repo: string;
   initialConnectedRepos: ConnectedRepoItem[];
+  initialTab?: RepoHubTab;
 };
 
 export function GitHubRepoHubClient({
   owner,
   repo,
   initialConnectedRepos,
+  initialTab = "pulls",
 }: GitHubRepoHubClientProps) {
   const router = useRouter();
-  const [activeTab, setActiveTab] = useState<RepoHubTab>("pulls");
+  const [activeTab, setActiveTab] = useState<RepoHubTab>(initialTab);
   const [selectedBranch, setSelectedBranch] = useState<string | null>(null);
   const [data, setData] = useState<RepoOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -187,6 +191,12 @@ export function GitHubRepoHubClient({
       count: data?.branches.length ?? 0,
       icon: GitBranch,
     },
+    {
+      id: "reviews",
+      label: "PR Reviews",
+      count: 0,
+      icon: ShieldCheck,
+    },
   ];
 
   const activeBranchName =
@@ -225,9 +235,11 @@ export function GitHubRepoHubClient({
               >
                 <Icon className="size-4" strokeWidth={1.6} />
                 <span>{tab.label}</span>
-                <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10.5px] leading-none tabular-nums text-muted-foreground">
-                  {tab.count}
-                </span>
+                {tab.id !== "reviews" ? (
+                  <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10.5px] leading-none tabular-nums text-muted-foreground">
+                    {tab.count}
+                  </span>
+                ) : null}
                 {isActive ? (
                   <span className="absolute right-2 bottom-0 left-2 h-[2px] rounded-full bg-foreground" />
                 ) : null}
@@ -318,6 +330,13 @@ export function GitHubRepoHubClient({
                   repo={repo}
                   branches={data?.branches ?? []}
                   onInspectCommits={handleInspectBranchCommits}
+                />
+              ) : null}
+              {activeTab === "reviews" ? (
+                <GitHubPrReviewsPanel
+                  owner={owner}
+                  repo={repo}
+                  pullRequests={data?.pullRequests ?? []}
                 />
               ) : null}
             </>

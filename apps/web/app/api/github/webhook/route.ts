@@ -10,6 +10,11 @@ import {
 import { updateSession } from "@/lib/db/sessions";
 import { db } from "@/lib/db/client";
 import { sessions } from "@/lib/db/schema";
+import { triggerPrReviewRun } from "@/lib/automations/runner";
+import {
+  listEnabledRepoReviewConfigs,
+  listRepoReviewConfigsByRepo,
+} from "@/lib/db/automations";
 import { archiveSession } from "@/lib/sandbox/archive-session";
 
 const installationWebhookSchema = z.object({
@@ -37,9 +42,114 @@ const pullRequestWebhookSchema = z.object({
   }),
   pull_request: z.object({
     number: z.number(),
+    title: z.string().optional(),
+    html_url: z.string().optional(),
+    draft: z.boolean().optional(),
     merged: z.boolean().optional(),
+    head: z
+      .object({
+        sha: z.string(),
+        ref: z.string().optional(),
+      })
+      .optional(),
+    base: z
+      .object({
+        ref: z.string().optional(),
+      })
+      .optional(),
   }),
 });
+
+const issueCommentWebhookSchema = z.object({
+  action: z.string(),
+  sender: z
+    .object({
+      login: z.string().optional(),
+      type: z.string().optional(),
+    })
+    .optional(),
+  repository: z.object({
+    name: z.string(),
+    owner: z.object({
+      login: z.string(),
+    }),
+  }),
+  issue: z.object({
+    number: z.number(),
+    title: z.string().optional(),
+    html_url: z.string().optional(),
+    pull_request: z.unknown().optional(),
+  }),
+  comment: z.object({
+    body: z.string(),
+  }),
+});
+
+function extractBotMentionInstruction(body: string): string | null {
+  const appSlug = (process.env.NEXT_PUBLIC_GITHUB_APP_SLUG || "entry")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, "");
+  const slugs = Array.from(new Set(["entry", appSlug].filter(Boolean)));
+  const pattern = new RegExp(`(?:^|[\\s(])@(?:${slugs.join("|")})\\b(.*)`, "is");
+  const match = body.match(pattern);
+  if (!match) return null;
+  return (match[1] ?? "").trim();
+}
+
+async function handleIssueCommentWebhook(
+  payload: z.infer<typeof issueCommentWebhookSchema>,
+): Promise<Response> {
+  if (payload.action !== "created") {
+    return Response.json({ ok: true, ignored: true, action: payload.action });
+  }
+  if (
+    payload.sender?.type === "Bot" ||
+    payload.sender?.login?.endsWith("[bot]")
+  ) {
+    return Response.json({ ok: true, ignored: true, reason: "bot-sender" });
+  }
+
+  const instruction = extractBotMentionInstruction(payload.comment.body);
+  if (instruction === null) {
+    return Response.json({ ok: true, ignored: true, reason: "no-mention" });
+  }
+
+  const repoOwner = payload.repository.owner.login;
+  const repoName = payload.repository.name;
+  const configs = await listRepoReviewConfigsByRepo(repoOwner, repoName);
+  const mentionConfigs = configs.filter((c) => c.triggerOnMention);
+
+  if (mentionConfigs.length === 0) {
+    return Response.json({
+      ok: true,
+      event: "issue_comment",
+      triggered: 0,
+      reason: "no-repo-mention-config",
+    });
+  }
+
+  const isPr = Boolean(payload.issue.pull_request);
+  let triggered = 0;
+  for (const cfg of mentionConfigs) {
+    const res = await triggerPrReviewRun({
+      userId: cfg.userId,
+      config: cfg,
+      repoOwner,
+      repoName,
+      prNumber: payload.issue.number,
+      prTitle: payload.issue.title ?? null,
+      prUrl: payload.issue.html_url ?? null,
+      headSha: isPr ? `mention-${Date.now()}` : "issue",
+      triggerType: "pr_mention",
+      customInstruction: instruction,
+      isIssueOnly: !isPr,
+    }).catch(() => ({ triggered: false }));
+    if (res.triggered) triggered += 1;
+  }
+
+  return Response.json({ ok: true, event: "issue_comment", triggered });
+}
 
 function normalizeAccountType(type: string): "User" | "Organization" {
   return type === "Organization" ? "Organization" : "User";
@@ -65,6 +175,44 @@ async function handlePullRequestWebhook(
   payload: z.infer<typeof pullRequestWebhookSchema>,
 ): Promise<Response> {
   const action = payload.action;
+  if (
+    action === "opened" ||
+    action === "synchronize" ||
+    action === "ready_for_review"
+  ) {
+    const repoOwner = payload.repository.owner.login;
+    const repoName = payload.repository.name;
+    const headSha = payload.pull_request.head?.sha;
+    if (!headSha) {
+      return Response.json({ ok: true, ignored: true, reason: "no-head-sha" });
+    }
+    const configs = await listEnabledRepoReviewConfigs(repoOwner, repoName);
+    let reviewsTriggered = 0;
+    for (const cfg of configs) {
+      if (payload.pull_request.draft && !cfg.autoReviewDrafts) continue;
+      const res = await triggerPrReviewRun({
+        userId: cfg.userId,
+        config: cfg,
+        repoOwner,
+        repoName,
+        prNumber: payload.pull_request.number,
+        prTitle: payload.pull_request.title ?? null,
+        prUrl: payload.pull_request.html_url ?? null,
+        headSha,
+        headBranch: payload.pull_request.head?.ref ?? null,
+        baseBranch: payload.pull_request.base?.ref ?? null,
+        triggerType: action === "synchronize" ? "pr_synchronize" : "pr_opened",
+      }).catch(() => ({ triggered: false }));
+      if (res.triggered) reviewsTriggered += 1;
+    }
+    return Response.json({
+      ok: true,
+      event: "pull_request",
+      action,
+      reviewsTriggered,
+    });
+  }
+
   if (action !== "closed" && action !== "reopened") {
     return Response.json({ ok: true, ignored: true, action });
   }
@@ -204,6 +352,18 @@ export async function POST(req: Request): Promise<Response> {
     }
 
     return handlePullRequestWebhook(parsed.data);
+  }
+
+  if (event === "issue_comment") {
+    const parsed = issueCommentWebhookSchema.safeParse(parsedPayload);
+    if (!parsed.success) {
+      return Response.json(
+        { error: "Invalid webhook payload" },
+        { status: 400 },
+      );
+    }
+
+    return handleIssueCommentWebhook(parsed.data);
   }
 
   if (event !== "installation" && event !== "installation_repositories") {

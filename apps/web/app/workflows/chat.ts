@@ -98,6 +98,7 @@ import {
   runAutoCommitStep,
   runAutoCreatePrStep,
   continueAgentWorkflowSegmentStep,
+  finalizeAutomationOrPrReviewRunStep,
   notifyBackgroundTaskCompletedStep,
   notifyChatFailedStep,
   loadContinuationMessagesStep,
@@ -177,6 +178,14 @@ type Options = {
   maxSteps?: number;
   autoCommitEnabled?: boolean;
   autoCreatePrEnabled?: boolean;
+  unattended?: boolean;
+  sandboxFreeOnly?: boolean;
+  readOnlyGithub?: boolean;
+  automationId?: string;
+  automationRunId?: string;
+  prReviewRunId?: string;
+  isMentionCustomTask?: boolean;
+  maxTurnSpendCents?: number;
 };
 
 /**
@@ -268,6 +277,7 @@ type SerializableGithubContext = {
   hasRepo: boolean;
   repoOwner?: string;
   repoName?: string;
+  readOnly?: boolean;
 };
 // Same reasoning as SerializableGithubContext above -- `vercel.run` is a
 // closure and can't cross the workflow-to-step serialization boundary,
@@ -296,11 +306,13 @@ type SerializableSandboxControlContext = {
 
 type WorkflowAgentOptions = Omit<
   OpenAgentCallOptions,
-  "github" | "vercel" | "sandboxControl"
+  "github" | "vercel" | "sandboxControl" | "automationMemory"
 > & {
   github?: SerializableGithubContext;
   vercel?: SerializableVercelContext;
   sandboxControl?: SerializableSandboxControlContext;
+  automationId?: string;
+  maxTurnSpendCents?: number;
   /** Explicit caller override; when omitted, runAgentStep resolves live permissionMode from DB. */
   permissionModeOverride?: PermissionMode;
 };
@@ -3332,6 +3344,12 @@ export async function runAgentWorkflow(options: Options) {
         : {}),
       ...(guidedFrontendWorkflow ? { guidedFrontendWorkflow: true } : {}),
       ...(planMode ? { planMode: true } : {}),
+      ...(options.unattended ? { unattended: true } : {}),
+      ...(options.sandboxFreeOnly ? { sandboxFreeOnly: true } : {}),
+      ...(options.automationId ? { automationId: options.automationId } : {}),
+      ...(options.maxTurnSpendCents !== undefined
+        ? { maxTurnSpendCents: options.maxTurnSpendCents }
+        : {}),
       // Only surface the GitHub toolset when the user's account is
       // actually connected. `hasRepo` inside it stays false for a chat
       // with no linked repository -- the tool then gates per action
@@ -3346,6 +3364,7 @@ export async function runAgentWorkflow(options: Options) {
               // argument and would fail the run.
               ...(runtime?.repoOwner ? { repoOwner: runtime.repoOwner } : {}),
               ...(runtime?.repoName ? { repoName: runtime.repoName } : {}),
+              ...(options.readOnlyGithub ? { readOnly: true } : {}),
             },
           }
         : {}),
@@ -3458,6 +3477,20 @@ export async function runAgentWorkflow(options: Options) {
               : {}),
             ...(options.autoCreatePrEnabled !== undefined
               ? { autoCreatePrEnabled: options.autoCreatePrEnabled }
+              : {}),
+            ...(options.unattended ? { unattended: true } : {}),
+            ...(options.sandboxFreeOnly ? { sandboxFreeOnly: true } : {}),
+            ...(options.readOnlyGithub ? { readOnlyGithub: true } : {}),
+            ...(options.automationId ? { automationId: options.automationId } : {}),
+            ...(options.automationRunId
+              ? { automationRunId: options.automationRunId }
+              : {}),
+            ...(options.prReviewRunId
+              ? { prReviewRunId: options.prReviewRunId }
+              : {}),
+            ...(options.isMentionCustomTask ? { isMentionCustomTask: true } : {}),
+            ...(options.maxTurnSpendCents !== undefined
+              ? { maxTurnSpendCents: options.maxTurnSpendCents }
               : {}),
             telemetrySnapshot: telemetry.snapshot({
               modelId: modelId ?? selectedModelId ?? null,
@@ -4166,8 +4199,22 @@ export async function runAgentWorkflow(options: Options) {
             ? { autoCommitEnabled: options.autoCommitEnabled }
             : {}),
           ...(options.autoCreatePrEnabled !== undefined
-            ? { autoCreatePrEnabled: options.autoCreatePrEnabled }
-            : {}),
+              ? { autoCreatePrEnabled: options.autoCreatePrEnabled }
+              : {}),
+            ...(options.unattended ? { unattended: true } : {}),
+            ...(options.sandboxFreeOnly ? { sandboxFreeOnly: true } : {}),
+            ...(options.readOnlyGithub ? { readOnlyGithub: true } : {}),
+            ...(options.automationId ? { automationId: options.automationId } : {}),
+            ...(options.automationRunId
+              ? { automationRunId: options.automationRunId }
+              : {}),
+            ...(options.prReviewRunId
+              ? { prReviewRunId: options.prReviewRunId }
+              : {}),
+            ...(options.isMentionCustomTask ? { isMentionCustomTask: true } : {}),
+            ...(options.maxTurnSpendCents !== undefined
+              ? { maxTurnSpendCents: options.maxTurnSpendCents }
+              : {}),
           telemetrySnapshot: telemetry.snapshot({
             modelId: modelId ?? selectedModelId ?? null,
             finishReason: "segment_handoff",
@@ -4340,7 +4387,14 @@ export async function runAgentWorkflow(options: Options) {
     const finalTurnDurationMs =
       pendingAssistantResponse.metadata?.turnDurationMs ??
       Math.max(0, Date.now() - originTurnStartedAt);
-    if (finishedNaturally && finalTurnDurationMs >= 5 * 60 * 1000) {
+    const isManagedAutomatedRun = Boolean(
+      options.automationRunId || options.prReviewRunId,
+    );
+    if (
+      !isManagedAutomatedRun &&
+      finishedNaturally &&
+      finalTurnDurationMs >= 5 * 60 * 1000
+    ) {
       await notifyBackgroundTaskCompletedStep({
         userId: options.userId,
         workflowRunId,
@@ -4684,7 +4738,7 @@ export async function runAgentWorkflow(options: Options) {
         await persistAssistantMessage(options.chatId, pendingAssistantResponse);
       }
 
-      if (!wasAborted) {
+      if (!wasAborted && !options.automationRunId && !options.prReviewRunId) {
         await notifyChatFailedStep({
           userId: options.userId,
           workflowRunId,
@@ -4719,6 +4773,48 @@ export async function runAgentWorkflow(options: Options) {
         }
         if (!skipSandboxLifecycle) {
           await kickSandboxLifecycleStep(options.sessionId);
+        }
+        if (options.automationRunId || options.prReviewRunId) {
+          const assistantText = pendingAssistantResponse.parts
+            .filter(
+              (p): p is { type: "text"; text: string } =>
+                p.type === "text" && typeof p.text === "string",
+            )
+            .map((p) => p.text)
+            .join("\n\n");
+          const finalStatus: "completed" | "failed" | "aborted" =
+            workflowStatus === "aborted"
+              ? "aborted"
+              : workflowStatus === "failed" || caughtError
+                ? "failed"
+                : "completed";
+          await finalizeAutomationOrPrReviewRunStep(
+            withoutUndefined({
+              ...(options.automationRunId
+                ? { automationRunId: options.automationRunId }
+                : {}),
+              ...(options.automationId
+                ? { automationId: options.automationId }
+                : {}),
+              ...(options.prReviewRunId
+                ? { prReviewRunId: options.prReviewRunId }
+                : {}),
+              ...(options.isMentionCustomTask
+                ? { isMentionCustomTask: true }
+                : {}),
+              chatId: options.chatId,
+              userId: options.userId,
+              workflowStatus: finalStatus,
+              assistantText,
+              ...(caughtError
+                ? { errorMessage: serializeErrorForDiagnostics(caughtError) }
+                : {}),
+              costUsd: pendingAssistantResponse.metadata?.totalMessageCost ?? 0,
+              inputTokens: totalUsage.inputTokens ?? 0,
+              outputTokens: totalUsage.outputTokens ?? 0,
+              durationMs: Math.max(0, Date.now() - originTurnStartedAt),
+            }),
+          ).catch(() => {});
         }
       }
     } finally {
@@ -5082,7 +5178,12 @@ const runAgentStep = async (
       runStepPreflightChecks,
     } = await import("./chat-batch-steps");
 
-    const { permissionModeOverride, ...restAgentOptions } = agentOptions;
+    const {
+      permissionModeOverride,
+      automationId: _stepAutoId,
+      maxTurnSpendCents: _stepMaxTurnSpend,
+      ...restAgentOptions
+    } = agentOptions;
     const preflight = await runStepPreflightChecks({
       chatId,
       workflowRunId,
@@ -5209,7 +5310,14 @@ const runAgentStep = async (
     // WorkflowAgentOptions) because functions cannot cross the
     // workflow-to-step serialization boundary. This runs with full
     // Node/DB access since we're already inside a step.
+    const effectiveMaxTurnSpendCents =
+      typeof agentOptions.maxTurnSpendCents === "number" &&
+      agentOptions.maxTurnSpendCents > 0
+        ? Math.min(MAX_TURN_SPEND_CENTS, agentOptions.maxTurnSpendCents)
+        : MAX_TURN_SPEND_CENTS;
+    const stepAutomationId = agentOptions.automationId;
     const githubContext = agentOptions.github;
+    const stepReadOnlyGithub = Boolean(githubContext?.readOnly);
     const vercelContext = agentOptions.vercel;
     const controlContext = agentOptions.sandboxControl;
     const fullAgentOptions: OpenAgentCallOptions = {
@@ -5217,12 +5325,55 @@ const runAgentStep = async (
       permissionMode: preflight.permissionMode,
       teamId: chatId,
       billingGuard: subagentBudgetGuard,
+      ...(stepAutomationId
+        ? {
+            automationMemory: {
+              get: async (key: string) => {
+                const { getAutomationMemoryEntry } =
+                  await import("@/lib/db/automations");
+                const row = await getAutomationMemoryEntry(
+                  stepAutomationId,
+                  key,
+                );
+                return row?.valueJson;
+              },
+              set: async (key: string, value: unknown) => {
+                const { setAutomationMemoryEntry } =
+                  await import("@/lib/db/automations");
+                await setAutomationMemoryEntry(stepAutomationId, key, value);
+              },
+              delete: async (key: string) => {
+                const { deleteAutomationMemoryEntry } =
+                  await import("@/lib/db/automations");
+                await deleteAutomationMemoryEntry(stepAutomationId, key);
+              },
+              listKeys: async () => {
+                const { listAutomationMemoryKeys } =
+                  await import("@/lib/db/automations");
+                const rows = await listAutomationMemoryKeys(stepAutomationId);
+                return rows.map((r) => ({
+                  key: r.key,
+                  updatedAt: r.updatedAt.toISOString(),
+                }));
+              },
+            },
+          }
+        : {}),
       github: githubContext
         ? {
             hasRepo: githubContext.hasRepo,
             repoOwner: githubContext.repoOwner,
             repoName: githubContext.repoName,
+            readOnly: stepReadOnlyGithub,
             commitAndPush: async (input) => {
+              if (stepReadOnlyGithub) {
+                return {
+                  committed: false,
+                  pushed: false,
+                  error:
+                    "Read-only PR review mode: commits and pushes are blocked until the user starts a fix.",
+                };
+              }
               if (
                 !githubContext.hasRepo ||
                 !githubContext.repoOwner ||
@@ -5341,7 +5492,37 @@ const runAgentStep = async (
                 }),
               );
             },
+            getReadToken: async (): Promise<string | null> => {
+              const { getUserGitHubToken } = await import("@/lib/github/token");
+              const oauthToken = await getUserGitHubToken(userId).catch(
+                () => null,
+              );
+              if (oauthToken) return oauthToken;
+              if (githubContext.repoOwner && githubContext.repoName) {
+                const { verifyRepoAccess } =
+                  await import("@/lib/github/access");
+                const { mintInstallationToken } =
+                  await import("@/lib/github/app");
+                const access = await verifyRepoAccess({
+                  userId,
+                  owner: githubContext.repoOwner,
+                  repo: githubContext.repoName,
+                }).catch(() => ({ ok: false as const }));
+                if (access.ok) {
+                  const scoped = await mintInstallationToken({
+                    installationId: access.installationId,
+                    repositoryIds: [access.repositoryId],
+                    permissions: { contents: "read", pull_requests: "read", issues: "read" },
+                  }).catch(() => null);
+                  if (scoped?.token) return scoped.token;
+                }
+              }
+              return null;
+            },
             getGitToken: async (): Promise<string | null> => {
+              if (stepReadOnlyGithub) {
+                return null;
+              }
               const { getUserGitHubToken } = await import("@/lib/github/token");
               const oauthToken = await getUserGitHubToken(userId).catch(
                 () => null,
@@ -6584,7 +6765,7 @@ const runAgentStep = async (
                   !turnSpendCapped &&
                   Math.round(
                     ((totalMessageCost ?? 0) + liveStepCostUsd) * 100,
-                  ) >= MAX_TURN_SPEND_CENTS;
+                  ) >= effectiveMaxTurnSpendCents;
 
                 if (wouldExhaustWindow || wouldExhaustCredit || wouldCapTurn) {
                   midStreamDebited = true;
@@ -6768,7 +6949,7 @@ const runAgentStep = async (
                 if (
                   !turnSpendCapped &&
                   Math.round((totalMessageCost ?? 0) * 100) >=
-                    MAX_TURN_SPEND_CENTS
+                    effectiveMaxTurnSpendCents
                 ) {
                   turnSpendCapped = true;
                   abortController.abort();

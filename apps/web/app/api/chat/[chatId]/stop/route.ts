@@ -14,6 +14,7 @@ import {
 } from "@/lib/db/sessions";
 import { canOperateOnSandbox } from "@/lib/sandbox/utils";
 import { sanitizeMessageForDatabase } from "@/lib/chat/sanitize-db-message";
+import { markLinkedRunCancelledForChat } from "@/lib/automations/runner";
 import { isDefinitelyGoneRunError } from "@/lib/workflow-run-recovery";
 
 type RouteContext = {
@@ -44,6 +45,7 @@ export async function POST(request: Request, context: RouteContext) {
     await setChatRunStatus(chatId, "cancelled", {
       onlyIfActiveStreamId: null,
     }).catch(() => {});
+    await markLinkedRunCancelledForChat(chatId).catch(() => {});
     return Response.json({ success: true });
   }
 
@@ -143,6 +145,7 @@ export async function POST(request: Request, context: RouteContext) {
     } catch {
       // Non-fatal
     }
+    await markLinkedRunCancelledForChat(chatId).catch(() => {});
   }
 
   if (cancelError) {

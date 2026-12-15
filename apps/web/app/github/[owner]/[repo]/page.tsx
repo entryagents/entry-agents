@@ -6,6 +6,7 @@ import { getServerSession } from "@/lib/session/get-server-session";
 
 type RepoHubPageProps = {
   params: Promise<{ owner: string; repo: string }>;
+  searchParams: Promise<{ tab?: string }>;
 };
 
 export async function generateMetadata({
@@ -14,26 +15,42 @@ export async function generateMetadata({
   const { owner, repo } = await params;
   return {
     title: `${owner}/${repo} · GitHub | Entry`,
-    description: `Pull requests, issues, commits, and branches for ${owner}/${repo}.`,
+    description: `Pull requests, issues, commits, branches, and PR reviews for ${owner}/${repo}.`,
   };
 }
 
-export default async function GitHubRepoPage({ params }: RepoHubPageProps) {
+export default async function GitHubRepoPage({
+  params,
+  searchParams,
+}: RepoHubPageProps) {
   const session = await getServerSession();
   if (!session?.user?.id) {
     redirect("/");
   }
 
-  const [{ owner, repo }, connectedRepos] = await Promise.all([
-    params,
-    getUserConnectedRepos(session.user.id),
-  ]);
+  const [{ owner, repo }, resolvedSearchParams, connectedRepos] =
+    await Promise.all([
+      params,
+      searchParams,
+      getUserConnectedRepos(session.user.id),
+    ]);
+
+  const rawTab = resolvedSearchParams?.tab;
+  const initialTab =
+    rawTab === "pulls" ||
+    rawTab === "issues" ||
+    rawTab === "commits" ||
+    rawTab === "branches" ||
+    rawTab === "reviews"
+      ? rawTab
+      : "pulls";
 
   return (
     <GitHubRepoHubClient
       owner={decodeURIComponent(owner)}
       repo={decodeURIComponent(repo)}
       initialConnectedRepos={connectedRepos}
+      initialTab={initialTab}
     />
   );
 }

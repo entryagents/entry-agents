@@ -220,6 +220,10 @@ export interface GithubToolContext {
    * to disk or `.git/config`.
    */
   getGitToken?: () => Promise<string | null>;
+  /** Read-only token resolver for sandbox-free github_read tool. */
+  getReadToken?: () => Promise<string | null>;
+  /** When true (e.g. automated PR reviews), block all write/push/PR-create GitHub operations. */
+  readOnly?: boolean;
 }
 
 export interface GithubCreatePrToolResult {
@@ -441,6 +445,17 @@ export interface AgentContext {
   planMode?: boolean;
   /** Host-backed image generation service (tools/generate-image.ts). */
   generateImage?: GenerateImageToolContext;
+  /** Persistent cross-run KV memory store for Automations. */
+  automationMemory?: AutomationMemoryContext;
+  /** When true, strip interactive tools (ask_user_question, request_credentials). */
+  unattended?: boolean;
+}
+
+export interface AutomationMemoryContext {
+  get: (key: string) => Promise<unknown | undefined>;
+  set: (key: string, value: unknown) => Promise<void>;
+  delete: (key: string) => Promise<void>;
+  listKeys: () => Promise<Array<{ key: string; updatedAt: string }>>;
 }
 
 export type GenerateImageAspectRatio = "1:1" | "16:9" | "9:16" | "4:3" | "3:4";
