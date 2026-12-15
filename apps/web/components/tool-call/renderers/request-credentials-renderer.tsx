@@ -26,9 +26,13 @@ type RequestCredentialsInput = {
 
 export function RequestCredentialsRenderer({
   part,
+  onSaved,
+  onCancel,
 }: {
   part: { input?: unknown; state?: string };
-  state: ToolRenderState;
+  state?: ToolRenderState;
+  onSaved?: (keys: string[]) => void;
+  onCancel?: () => void;
 }) {
   const input =
     part.input && typeof part.input === "object"
@@ -72,15 +76,17 @@ export function RequestCredentialsRenderer({
           throw new Error(body.error ?? `Failed to save ${field.key}`);
         }
       }
+      const savedKeys = fields.map((f) => f.key);
       setSaved(true);
       setValues({});
-      // Notify chat runtime so the agent can continue using the saved vault keys.
-      if (typeof window !== "undefined") {
+      if (onSaved) {
+        onSaved(savedKeys);
+      } else if (typeof window !== "undefined") {
         window.dispatchEvent(
           new CustomEvent("entry:composio-connect-completed", {
             detail: {
               toolkit: service,
-              keys: fields.map((f) => f.key),
+              keys: savedKeys,
             },
           }),
         );
@@ -196,14 +202,26 @@ export function RequestCredentialsRenderer({
           <ShieldCheck className="size-3.5 shrink-0" strokeWidth={1.6} />
           <span>Saved encrypted to API Keys, never echoed in chat</span>
         </span>
-        <button
-          type="submit"
-          disabled={!canSubmit}
-          className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          {saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
-          <span>{saving ? "Saving…" : "Save & continue"}</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {onCancel ? (
+            <button
+              type="button"
+              onClick={onCancel}
+              disabled={saving}
+              className="inline-flex h-8 shrink-0 items-center rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
+            >
+              Skip
+            </button>
+          ) : null}
+          <button
+            type="submit"
+            disabled={!canSubmit}
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+            <span>{saving ? "Saving…" : "Save & continue"}</span>
+          </button>
+        </div>
       </div>
     </form>
   );

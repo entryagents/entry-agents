@@ -112,6 +112,7 @@ import {
   type ComposerMessagePayload,
 } from "./components/chat-composer";
 import { LiveBrowserDock } from "./components/live-browser-dock";
+import { RequestCredentialsRenderer } from "@/components/tool-call/renderers/request-credentials-renderer";
 import { chatMarkdown } from "@/lib/export/chat-markdown";
 import { getPrDeploymentRefreshInterval } from "@/lib/pr-deployment-polling";
 import {
@@ -3118,6 +3119,62 @@ export function SessionChatContent({
     }
   }, [questionToolCallId, addToolOutput]);
 
+  // Detect pending RequestCredentials tool calls (same lifecycle as ask_user_question)
+  const {
+    hasPendingCredentials,
+    pendingCredentialsPart,
+    credentialsToolCallId,
+  } = useMemo(() => {
+    const lastMessage = renderMessages[renderMessages.length - 1];
+    if (lastMessage?.role === "assistant") {
+      for (const p of lastMessage.parts) {
+        if (
+          isToolUIPart(p) &&
+          p.type === "tool-request_credentials" &&
+          p.state === "input-available"
+        ) {
+          return {
+            hasPendingCredentials: true,
+            pendingCredentialsPart: p as {
+              type: "tool-request_credentials";
+              toolCallId: string;
+              input: unknown;
+            },
+            credentialsToolCallId: p.toolCallId,
+          };
+        }
+      }
+    }
+    return {
+      hasPendingCredentials: false,
+      pendingCredentialsPart: null,
+      credentialsToolCallId: null,
+    };
+  }, [renderMessages]);
+
+  const handleCredentialsSubmit = useCallback(
+    (keys: string[]) => {
+      if (credentialsToolCallId) {
+        addToolOutput({
+          tool: "request_credentials",
+          toolCallId: credentialsToolCallId,
+          output: { saved: true, keys },
+        });
+      }
+    },
+    [credentialsToolCallId, addToolOutput],
+  );
+
+  const handleCredentialsCancel = useCallback(() => {
+    if (credentialsToolCallId) {
+      addToolOutput({
+        tool: "request_credentials",
+        toolCallId: credentialsToolCallId,
+        output: { declined: true },
+      });
+    }
+  }, [credentialsToolCallId, addToolOutput]);
+
   // Stable empty array so the hook doesn't reset on every render when there's no question
   const emptyQuestions = useMemo(
     () => [] as AskUserQuestionInput["questions"],
@@ -4111,6 +4168,13 @@ export function SessionChatContent({
                             void sendInboxMessage(text);
                           }}
                         />
+                        {hasPendingCredentials && pendingCredentialsPart ? (
+                          <RequestCredentialsRenderer
+                            part={pendingCredentialsPart}
+                            onSaved={handleCredentialsSubmit}
+                            onCancel={handleCredentialsCancel}
+                          />
+                        ) : null}
                         <LiveBrowserDock
                           sessionId={session.id}
                           messages={messages}
