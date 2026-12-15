@@ -422,7 +422,7 @@ export function renderAutomationCompletedEmail(params: {
       bodyHtml,
       ctaLabel: "Open run in Entry",
       ctaUrl,
-      tone: "default",
+      tone: "success",
       showPreferencesLink: true,
     }),
     text: `${greeting}\n\nYour automation "${params.automationName}" finished.${metaParts.length > 0 ? "\n" + metaParts.join(" · ") : ""}\n\n${cleanSummary}\n\nOpen run: ${ctaUrl}\n`,
@@ -509,7 +509,7 @@ export function renderPrReviewCompletedEmail(params: {
         params.findingsCount > 0
           ? fixUrl
           : `${APP_URL}/chats/${encodeURIComponent(params.chatId)}`,
-      tone: params.verdict === "request_changes" ? "warning" : "default",
+      tone: params.verdict === "request_changes" ? "warning" : "neutral",
       showPreferencesLink: true,
     }),
     text: `${greeting}\n\nEntry finished reviewing ${params.repoFullName} #${params.prNumber}.\nVerdict: ${verdictLabel} (${params.findingsCount} findings)\n\n${cleanSummary}\n\nOpen in Entry: ${params.findingsCount > 0 ? fixUrl : `${APP_URL}/chats/${encodeURIComponent(params.chatId)}`}\n`,

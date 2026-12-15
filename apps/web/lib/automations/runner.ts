@@ -34,7 +34,7 @@ import { isDefinitelyGoneRunError } from "@/lib/workflow-run-recovery";
 const APP_URL = (
   process.env.NEXT_PUBLIC_APP_URL ||
   process.env.APP_URL ||
-  "https://entry.dev"
+  "https://entry-agents.dev"
 ).replace(/\/+$/, "");
 
 async function checkUserCanAffordRun(userId: string): Promise<{
@@ -101,6 +101,7 @@ export async function triggerAutomationRun(params: {
   const needsSandbox = automation.executionMode === "sandbox";
 
   const sessionRecord = await createSession({
+    id: crypto.randomUUID(),
     userId: automation.userId,
     title: `[Automation] ${automation.name}`.slice(0, 140),
     kind: "automation",
@@ -116,6 +117,7 @@ export async function triggerAutomationRun(params: {
   });
 
   const chatRecord = await createChat({
+    id: crypto.randomUUID(),
     sessionId: sessionRecord.id,
     title: `${automation.name} · ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC`,
     modelId: modelId ?? undefined,
@@ -313,6 +315,7 @@ export async function triggerPrReviewRun(params: {
       ));
 
   const sessionRecord = await createSession({
+    id: crypto.randomUUID(),
     userId: params.userId,
     title:
       `[${isCustomTask ? "@entry" : "PR Review"}] ${params.repoOwner}/${params.repoName} #${params.prNumber}`.slice(
@@ -334,6 +337,7 @@ export async function triggerPrReviewRun(params: {
   });
 
   const chatRecord = await createChat({
+    id: crypto.randomUUID(),
     sessionId: sessionRecord.id,
     title: `${isCustomTask ? "@entry" : "Review"} ${params.repoOwner}/${params.repoName} #${params.prNumber}${params.prTitle ? ` · ${params.prTitle.slice(0, 60)}` : ""}`,
     modelId: modelId ?? undefined,

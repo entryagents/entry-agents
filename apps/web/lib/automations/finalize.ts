@@ -22,7 +22,7 @@ import { getUserGitHubToken } from "@/lib/github/token";
 const APP_URL = (
   process.env.NEXT_PUBLIC_APP_URL ||
   process.env.APP_URL ||
-  "https://entry.dev"
+  "https://entry-agents.dev"
 ).replace(/\/+$/, "");
 
 export function extractPrReviewPayload(assistantText: string): {
