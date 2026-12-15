@@ -4816,9 +4816,13 @@ export async function runAgentWorkflow(options: Options) {
                 ? { errorMessage: serializeErrorForDiagnostics(caughtError) }
                 : {}),
               costUsd: pendingAssistantResponse.metadata?.totalMessageCost ?? 0,
-              inputTokens: totalUsage.inputTokens ?? 0,
-              outputTokens: totalUsage.outputTokens ?? 0,
-              durationMs: Math.max(0, Date.now() - originTurnStartedAt),
+              inputTokens: totalUsage?.inputTokens ?? 0,
+              outputTokens: totalUsage?.outputTokens ?? 0,
+              durationMs: Math.max(
+                0,
+                Date.now() -
+                  (options.originTurnStartedAt ?? runStartedAt.getTime()),
+              ),
             }),
           ).catch(() => {});
         }

@@ -15,7 +15,7 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import type { RepoPullRequestItem } from "@/lib/github/repo-overview";
+import type { RepoOverviewPullRequest } from "@/lib/github/repo-overview";
 
 interface RepoReviewConfigDto {
   id: string;
@@ -68,7 +68,7 @@ interface PrReviewRunDto {
 type GitHubPrReviewsPanelProps = {
   owner: string;
   repo: string;
-  pullRequests: RepoPullRequestItem[];
+  pullRequests: RepoOverviewPullRequest[];
 };
 
 function severityTone(sev: PrReviewFindingDto["severity"]): string {
