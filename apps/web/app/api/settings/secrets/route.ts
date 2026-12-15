@@ -13,6 +13,7 @@ const createSecretSchema = z.object({
   description: z.string().max(500).optional(),
   allowedHosts: z.array(z.string().max(255)).max(50).optional(),
   injectInSandbox: z.boolean().optional(),
+  upsert: z.boolean().optional(),
 });
 
 export async function GET() {
@@ -67,6 +68,24 @@ export async function POST(req: Request) {
       error instanceof Error &&
       error.message.includes("user_secrets_user_id_name_idx")
     ) {
+      if (parsed.data.upsert) {
+        const existing = (await listUserSecrets(session.user.id)).find(
+          (s) => s.name === parsed.data.name.trim().toUpperCase(),
+        );
+        if (existing) {
+          const { updateUserSecret } = await import("@/lib/db/secrets");
+          const updated = await updateUserSecret({
+            userId: session.user.id,
+            id: existing.id,
+            value: parsed.data.value,
+            description: parsed.data.description,
+            injectInSandbox: parsed.data.injectInSandbox,
+          });
+          if (updated) {
+            return Response.json({ secret: updated }, { status: 200 });
+          }
+        }
+      }
       return Response.json(
         { error: "You already have a secret with this name" },
         { status: 409 },

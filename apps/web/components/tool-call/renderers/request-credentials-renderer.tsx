@@ -1,50 +1,103 @@
 "use client";
 
-import {
-  Check,
-  Eye,
-  EyeOff,
-  KeyRound,
-  Loader2,
-  ShieldCheck,
-} from "lucide-react";
+import { Check, Eye, EyeOff, Loader2, Lock } from "lucide-react";
 import { useState } from "react";
 import type { ToolRenderState } from "@/app/lib/render-tool";
+import { ToolLayout } from "../tool-layout";
 
-type CredentialField = {
+export type CredentialField = {
   key: string;
-  label: string;
+  label?: string;
   secret?: boolean;
   placeholder?: string;
 };
 
-type RequestCredentialsInput = {
+export type RequestCredentialsInputData = {
   service?: string;
-  reason?: string;
   fields?: CredentialField[];
 };
 
+/**
+ * Quiet timeline row for `request_credentials` (100% mirrors AskUserQuestionRenderer).
+ * The interactive masked form renders inside ChatComposer while waiting for input.
+ */
 export function RequestCredentialsRenderer({
   part,
-  onSaved,
-  onCancel,
+  state,
 }: {
-  part: { input?: unknown; state?: string };
-  state?: ToolRenderState;
-  onSaved?: (keys: string[]) => void;
-  onCancel?: () => void;
+  part: { input?: unknown; output?: unknown; state?: string };
+  state: ToolRenderState;
 }) {
   const input =
     part.input && typeof part.input === "object"
-      ? (part.input as RequestCredentialsInput)
+      ? (part.input as RequestCredentialsInputData)
       : {};
-  const service = input.service || "Service";
+  const output =
+    part.state === "output-available" &&
+    part.output &&
+    typeof part.output === "object"
+      ? (part.output as {
+          saved?: boolean;
+          declined?: boolean;
+          keys?: string[];
+        })
+      : undefined;
+
+  const service = input.service || "Credentials";
+  const fields = Array.isArray(input.fields) ? input.fields : [];
+  const isWaiting = part.state === "input-available";
+  const isStreaming = part.state === "input-streaming";
+  const isDeclined = Boolean(output?.declined);
+  const isSaved = Boolean(output?.saved);
+
+  const summary = isStreaming
+    ? "Preparing credential request"
+    : isWaiting
+      ? "Waiting for credentials"
+      : isDeclined
+        ? "Skipped"
+        : isSaved
+          ? "Saved"
+          : service;
+
+  const meta =
+    fields.length > 0
+      ? `${fields.length} ${fields.length === 1 ? "key" : "keys"}`
+      : undefined;
+
+  const displayState = isWaiting ? { ...state, interrupted: false } : state;
+
+  return (
+    <ToolLayout
+      name={service}
+      summary={summary}
+      meta={meta}
+      state={displayState}
+      icon={<Lock className="h-3.5 w-3.5" />}
+      nameClassName={state.denied || isDeclined ? "text-red-500" : undefined}
+    />
+  );
+}
+
+/**
+ * Renders directly inside `.sable-cmp-card` in ChatComposer (100% matching the
+ * AskUserQuestion composer surface), with zero extra icons or boilerplate copy.
+ */
+export function InlineCredentialsPanel({
+  input,
+  onSaved,
+  onCancel,
+}: {
+  input: RequestCredentialsInputData;
+  onSaved: (keys: string[]) => void;
+  onCancel: () => void;
+}) {
+  const service = input.service || "Credentials";
   const fields = Array.isArray(input.fields) ? input.fields : [];
 
   const [values, setValues] = useState<Record<string, string>>({});
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const canSubmit =
@@ -60,13 +113,14 @@ export function RequestCredentialsRenderer({
     try {
       for (const field of fields) {
         const val = (values[field.key] ?? "").trim();
-        const res = await fetch("/api/secrets", {
+        const res = await fetch("/api/settings/secrets", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             name: field.key,
             value: val,
-            description: `${service} — ${field.label}`,
+            injectInSandbox: true,
+            upsert: true,
           }),
         });
         if (!res.ok) {
@@ -77,20 +131,8 @@ export function RequestCredentialsRenderer({
         }
       }
       const savedKeys = fields.map((f) => f.key);
-      setSaved(true);
       setValues({});
-      if (onSaved) {
-        onSaved(savedKeys);
-      } else if (typeof window !== "undefined") {
-        window.dispatchEvent(
-          new CustomEvent("entry:composio-connect-completed", {
-            detail: {
-              toolkit: service,
-              keys: savedKeys,
-            },
-          }),
-        );
-      }
+      onSaved(savedKeys);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Could not save credentials",
@@ -100,60 +142,40 @@ export function RequestCredentialsRenderer({
     }
   };
 
-  if (saved) {
-    return (
-      <div className="my-2 flex items-center gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 text-xs">
-        <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-          <Check className="size-3.5" strokeWidth={2} />
-        </div>
-        <div className="min-w-0 flex-1">
-          <p className="font-medium text-foreground">
-            Saved {service} credentials to your encrypted vault
-          </p>
-          <p className="truncate font-mono text-[11px] text-muted-foreground">
-            {fields.map((f) => f.key).join(" · ")}
-          </p>
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <form
-      onSubmit={(e) => void handleSave(e)}
-      className="my-2 overflow-hidden rounded-xl border border-border bg-card"
-    >
-      <div className="flex items-center gap-2.5 border-b border-border/60 px-3.5 py-3">
-        <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground">
-          <KeyRound className="size-3.5" strokeWidth={1.7} />
-        </div>
-        <p className="text-[13px] font-medium text-foreground">
-          {service} credentials
-        </p>
+    <form onSubmit={(e) => void handleSave(e)} className="flex flex-col">
+      <div className="flex items-center justify-between border-b border-border/60 px-4 py-2.5">
+        <span className="text-[13px] font-medium text-foreground">
+          {service}
+        </span>
+        <button
+          type="button"
+          onClick={onCancel}
+          disabled={saving}
+          className="text-xs text-muted-foreground transition-colors hover:text-foreground disabled:opacity-40"
+        >
+          Skip
+        </button>
       </div>
 
-      <div className="space-y-2.5 px-3.5 py-3">
-        {fields.map((field) => {
+      <div className="space-y-2.5 px-4 py-3">
+        {fields.map((field, idx) => {
           const isSecret = field.secret !== false;
           const isShown = Boolean(revealed[field.key]);
           return (
             <div key={field.key} className="space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor={`cred-${field.key}`}
-                  className="text-xs font-medium text-foreground"
-                >
-                  {field.label}
-                </label>
-                <span className="font-mono text-[10.5px] text-muted-foreground">
-                  {field.key}
-                </span>
-              </div>
+              <label
+                htmlFor={`cred-${field.key}`}
+                className="block font-mono text-[11px] font-medium text-muted-foreground"
+              >
+                {field.key}
+              </label>
               <div className="relative flex items-center">
                 <input
                   id={`cred-${field.key}`}
                   type={isSecret && !isShown ? "password" : "text"}
                   autoComplete="off"
+                  autoFocus={idx === 0}
                   value={values[field.key] ?? ""}
                   onChange={(e) =>
                     setValues((prev) => ({
@@ -161,10 +183,8 @@ export function RequestCredentialsRenderer({
                       [field.key]: e.target.value,
                     }))
                   }
-                  placeholder={
-                    field.placeholder ?? `Enter ${field.label.toLowerCase()}`
-                  }
-                  className="h-9 w-full rounded-lg border border-border bg-background px-3 pr-9 text-sm text-foreground placeholder:text-muted-foreground focus:border-foreground/40 focus:outline-none sm:text-xs"
+                  placeholder={field.placeholder ?? "Paste value"}
+                  className="h-9 w-full rounded-lg border border-border bg-background px-3 pr-9 text-base text-foreground placeholder:text-muted-foreground focus:border-foreground/40 focus:outline-none sm:text-xs"
                 />
                 {isSecret ? (
                   <button
@@ -191,37 +211,25 @@ export function RequestCredentialsRenderer({
         })}
 
         {error ? (
-          <p className="rounded-lg border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
+          <p className="rounded-lg border border-destructive/40 bg-destructive/15 px-2.5 py-1.5 text-xs text-destructive">
             {error}
           </p>
         ) : null}
       </div>
 
-      <div className="flex items-center justify-between gap-2 border-t border-border/60 bg-muted/20 px-3.5 py-2.5">
-        <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-          <ShieldCheck className="size-3.5 shrink-0" strokeWidth={1.6} />
-          <span>Saved encrypted to API Keys, never echoed in chat</span>
-        </span>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {onCancel ? (
-            <button
-              type="button"
-              onClick={onCancel}
-              disabled={saving}
-              className="inline-flex h-8 shrink-0 items-center rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
-            >
-              Skip
-            </button>
-          ) : null}
-          <button
-            type="submit"
-            disabled={!canSubmit}
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
-            <span>{saving ? "Saving…" : "Save & continue"}</span>
-          </button>
-        </div>
+      <div className="flex items-center justify-end gap-2 border-t border-border/60 px-4 py-2.5">
+        <button
+          type="submit"
+          disabled={!canSubmit}
+          className="inline-flex h-8 items-center gap-1.5 rounded-full bg-primary px-3.5 text-xs font-medium text-primary-foreground transition-opacity hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-35"
+        >
+          {saving ? (
+            <Loader2 className="size-3 animate-spin" />
+          ) : (
+            <Check className="size-3" strokeWidth={2} />
+          )}
+          <span>{saving ? "Saving…" : "Save"}</span>
+        </button>
       </div>
     </form>
   );

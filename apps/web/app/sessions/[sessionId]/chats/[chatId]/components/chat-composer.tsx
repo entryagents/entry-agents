@@ -43,6 +43,10 @@ import { ComposerVoiceBar } from "./composer-voice-bar";
 import { SelectedSkillsPreview } from "@/components/selected-skills-preview";
 import { SlashCommandDropdown } from "@/components/slash-command-dropdown";
 import { TextAttachmentsPreview } from "@/components/text-attachments-preview";
+import {
+  InlineCredentialsPanel,
+  type RequestCredentialsInputData,
+} from "@/components/tool-call/renderers/request-credentials-renderer";
 import { Button } from "@/components/ui/button";
 import {
   Tooltip,
@@ -133,6 +137,10 @@ interface ChatComposerProps {
   hasPendingQuestion: boolean;
   onSubmitQuestionAnswers: (answers: Record<string, string | string[]>) => void;
   onCancelQuestion: () => void;
+  hasPendingCredentials?: boolean;
+  pendingCredentialsInput?: RequestCredentialsInputData | null;
+  onSubmitCredentials?: (keys: string[]) => void;
+  onCancelCredentials?: () => void;
   queuedCount: number;
   inboxUnreadCount: number;
   isSendingInbox: boolean;
@@ -178,6 +186,10 @@ export const ChatComposer = memo(
       hasPendingQuestion,
       onSubmitQuestionAnswers,
       onCancelQuestion,
+      hasPendingCredentials = false,
+      pendingCredentialsInput = null,
+      onSubmitCredentials,
+      onCancelCredentials,
       queuedCount,
       inboxUnreadCount,
       isSendingInbox,
@@ -814,513 +826,532 @@ export const ChatComposer = memo(
             className={`sable-cmp-card relative overflow-hidden ${isDragging ? "ring-2 ring-foreground/30" : ""}`}
           >
             {overlaySlot}
-            <form
-              className={
-                isArchived || Boolean(composerGate)
-                  ? "pointer-events-none select-none opacity-25 blur-[4px] transition-[opacity,filter] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]"
-                  : undefined
-              }
-              aria-hidden={isArchived || Boolean(composerGate) || undefined}
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (showInlineQuestion) return;
-                if (isArchived) return;
-                if (composerGate) return;
+            {hasPendingCredentials &&
+            pendingCredentialsInput &&
+            onSubmitCredentials &&
+            onCancelCredentials &&
+            !isArchived &&
+            !composerGate ? (
+              <InlineCredentialsPanel
+                input={pendingCredentialsInput}
+                onSaved={onSubmitCredentials}
+                onCancel={onCancelCredentials}
+              />
+            ) : (
+              <form
+                className={
+                  isArchived || Boolean(composerGate)
+                    ? "pointer-events-none select-none opacity-25 blur-[4px] transition-[opacity,filter] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]"
+                    : undefined
+                }
+                aria-hidden={isArchived || Boolean(composerGate) || undefined}
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (showInlineQuestion) return;
+                  if (isArchived) return;
+                  if (composerGate) return;
 
-                if (isShellMode) {
-                  const command = input.slice(1).trim();
-                  if (!command) return;
+                  if (isShellMode) {
+                    const command = input.slice(1).trim();
+                    if (!command) return;
+                    setInput("");
+                    clearChatDraft(chatId);
+                    setRecallState({ index: null, stashedDraft: "" });
+                    onRunShellCommand?.(command);
+                    return;
+                  }
+
+                  const built = buildPayload();
+                  if (!built) return;
+
+                  const rawText = input.trim();
                   setInput("");
                   clearChatDraft(chatId);
                   setRecallState({ index: null, stashedDraft: "" });
-                  onRunShellCommand?.(command);
-                  return;
-                }
+                  clearImages();
+                  clearTextAttachments();
+                  clearSelectedSkills();
 
-                const built = buildPayload();
-                if (!built) return;
-
-                const rawText = input.trim();
-                setInput("");
-                clearChatDraft(chatId);
-                setRecallState({ index: null, stashedDraft: "" });
-                clearImages();
-                clearTextAttachments();
-                clearSelectedSkills();
-
-                if (isBusy) {
-                  if (parseCompactCommand(rawText)) {
-                    setInput(rawText);
-                    toast.info("Available when this turn ends");
-                    return;
-                  }
-                  if (/^\/inbox\s+/i.test(rawText)) {
-                    const inboxText = rawText
-                      .replace(/^\/inbox\s+/i, "")
-                      .trim();
-                    if (inboxText) {
-                      void onSendInboxMessage(inboxText);
+                  if (isBusy) {
+                    if (parseCompactCommand(rawText)) {
+                      setInput(rawText);
+                      toast.info("Available when this turn ends");
                       return;
                     }
+                    if (/^\/inbox\s+/i.test(rawText)) {
+                      const inboxText = rawText
+                        .replace(/^\/inbox\s+/i, "")
+                        .trim();
+                      if (inboxText) {
+                        void onSendInboxMessage(inboxText);
+                        return;
+                      }
+                    }
+                    onEnqueueMessage(built);
+                    return;
                   }
-                  onEnqueueMessage(built);
-                  return;
-                }
 
-                await onSubmitMessage(built);
-              }}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setIsDragging(true);
-              }}
-              onDragLeave={(e) => {
-                e.preventDefault();
-                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                  await onSubmitMessage(built);
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setIsDragging(true);
+                }}
+                onDragLeave={(e) => {
+                  e.preventDefault();
+                  if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                    setIsDragging(false);
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
                   setIsDragging(false);
-                }
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                setIsDragging(false);
-                const droppedFiles = e.dataTransfer.files;
-                if (droppedFiles.length > 0) {
-                  const totalCurrent = images.length + textAttachments.length;
-                  if (totalCurrent >= 5) {
-                    toast.error("Maximum 5 attachments allowed per message");
-                  } else {
-                    const remaining = 5 - totalCurrent;
-                    const filesToAdd = Array.from(droppedFiles).slice(
-                      0,
-                      remaining,
-                    );
-                    if (droppedFiles.length > remaining) {
+                  const droppedFiles = e.dataTransfer.files;
+                  if (droppedFiles.length > 0) {
+                    const totalCurrent = images.length + textAttachments.length;
+                    if (totalCurrent >= 5) {
                       toast.error("Maximum 5 attachments allowed per message");
+                    } else {
+                      const remaining = 5 - totalCurrent;
+                      const filesToAdd = Array.from(droppedFiles).slice(
+                        0,
+                        remaining,
+                      );
+                      if (droppedFiles.length > remaining) {
+                        toast.error(
+                          "Maximum 5 attachments allowed per message",
+                        );
+                      }
+                      addImages(filesToAdd);
                     }
-                    addImages(filesToAdd);
                   }
-                }
-              }}
-            >
-              {(images.length > 0 ||
-                textAttachments.length > 0 ||
-                selectedSkills.length > 0) && (
-                <div className="flex flex-wrap items-start gap-2 px-4 pt-3">
-                  {images.length > 0 && (
-                    <ImageAttachmentsPreview
-                      images={images}
-                      onRemove={removeImage}
-                      className="p-0"
-                    />
-                  )}
-                  {textAttachments.length > 0 && (
-                    <TextAttachmentsPreview
-                      attachments={textAttachments}
-                      onRemove={removeTextAttachment}
-                      className="p-0"
-                    />
-                  )}
-                  {selectedSkills.length > 0 && (
-                    <SelectedSkillsPreview
-                      skills={selectedSkills}
-                      onRemove={removeSelectedSkill}
-                      className="p-0"
-                    />
-                  )}
-                </div>
-              )}
-
-              {showInlineQuestion && inlineQuestion.questionHeaderUI}
-
-              <div className="px-4 pb-2 pt-3">
-                <div className="relative">
-                  <ComposerHighlight
-                    ref={highlightRef}
-                    text={input}
-                    skillNames={skillNames}
-                    shell={isShellMode}
-                    className={
-                      isShellMode
-                        ? "font-mono text-[13.5px] leading-6 [font-variant-ligatures:none]"
-                        : "text-base leading-6"
-                    }
-                  />
-                  {isShellMode && input === "!" && (
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-y-0 left-0 select-none truncate font-mono text-[13.5px] leading-6 text-muted-foreground/55"
-                    >
-                      <span className="invisible">!</span> Run a shell command
-                      in the terminal
-                    </span>
-                  )}
-                  <textarea
-                    ref={inputRef}
-                    value={input}
-                    placeholder={
-                      composerGate
-                        ? composerGate.reason ||
-                          "Free tier ended — upgrade your account to use Entry"
-                        : showInlineQuestion
-                          ? inlineQuestion.placeholder
-                          : ""
-                    }
-                    rows={1}
-                    onFocus={handleTextareaFocus}
-                    onScroll={(e) => {
-                      if (highlightRef.current) {
-                        highlightRef.current.scrollTop =
-                          e.currentTarget.scrollTop;
-                      }
-                    }}
-                    onChange={(e) => {
-                      setInput(e.currentTarget.value);
-                      setCursorPosition(e.currentTarget.selectionStart ?? 0);
-                      if (recallState.index !== null) {
-                        setRecallState({ index: null, stashedDraft: "" });
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (
-                        e.key === "Tab" &&
-                        e.shiftKey &&
-                        !e.metaKey &&
-                        !e.ctrlKey &&
-                        !e.altKey
-                      ) {
-                        e.preventDefault();
-                        if (!isTogglingPermissionMode) {
-                          if (planMode) {
-                            setPlanMode(false);
-                            onPermissionModeChange("ask");
-                          } else if (permissionMode === "fullAccess") {
-                            setPlanMode(true);
-                          } else {
-                            onPermissionModeChange(
-                              nextPermissionMode(permissionMode),
-                            );
-                          }
-                        }
-                        return;
-                      }
-                      if (
-                        showInlineQuestion &&
-                        e.key === "Enter" &&
-                        !e.shiftKey
-                      ) {
-                        e.preventDefault();
-                        inlineQuestion.handleNext();
-                        return;
-                      }
-                      if (!isShellMode && handleSuggestionsKeyDown(e)) {
-                        return;
-                      }
-                      if (!isShellMode && handleSlashKeyDown(e)) {
-                        return;
-                      }
-                      if (
-                        !showInlineQuestion &&
-                        !e.shiftKey &&
-                        !e.altKey &&
-                        !e.ctrlKey &&
-                        !e.metaKey &&
-                        sentPrompts &&
-                        sentPrompts.length > 0 &&
-                        (e.key === "ArrowUp" || e.key === "ArrowDown")
-                      ) {
-                        const ta = e.currentTarget;
-                        const selStart = ta.selectionStart ?? 0;
-                        const selEnd = ta.selectionEnd ?? 0;
-                        const atStart = selStart === 0 && selEnd === 0;
-                        const atEnd =
-                          selStart === ta.value.length &&
-                          selEnd === ta.value.length;
-                        if (
-                          (e.key === "ArrowUp" && atStart) ||
-                          (e.key === "ArrowDown" &&
-                            recallState.index !== null &&
-                            atEnd)
-                        ) {
-                          const stepped = stepPromptRecall({
-                            direction: e.key === "ArrowUp" ? "up" : "down",
-                            history: sentPrompts,
-                            currentInput: input,
-                            state: recallState,
-                          });
-                          if (stepped) {
-                            e.preventDefault();
-                            setInput(stepped.nextInput);
-                            setRecallState(stepped.nextState);
-                            const nextPos =
-                              e.key === "ArrowUp"
-                                ? 0
-                                : stepped.nextInput.length;
-                            setCursorPosition(nextPos);
-                            window.requestAnimationFrame(() => {
-                              inputRef.current?.setSelectionRange(
-                                nextPos,
-                                nextPos,
-                              );
-                            });
-                            return;
-                          }
-                        }
-                      }
-                      if (e.key === "Enter" && !e.shiftKey && !isIosDevice) {
-                        e.preventDefault();
-                        if (!isArchived) {
-                          e.currentTarget.form?.requestSubmit();
-                        }
-                      }
-                    }}
-                    onKeyUp={(e) => {
-                      setCursorPosition(e.currentTarget.selectionStart ?? 0);
-                    }}
-                    onClick={(e) => {
-                      setCursorPosition(e.currentTarget.selectionStart ?? 0);
-                    }}
-                    onPaste={(e) => {
-                      const items = e.clipboardData?.items;
-                      if (items) {
-                        for (const item of items) {
-                          if (isValidImageType(item.type)) {
-                            const file = item.getAsFile();
-                            if (file) {
-                              e.preventDefault();
-                              if (images.length + textAttachments.length >= 5) {
-                                toast.error(
-                                  "Maximum 5 attachments allowed per message",
-                                );
-                                return;
-                              }
-                              addImage(file).catch(() => {});
-                              return;
-                            }
-                          }
-                        }
-                      }
-
-                      const pastedText = e.clipboardData?.getData("text/plain");
-                      if (pastedText && isLargeText(pastedText)) {
-                        e.preventDefault();
-                        if (images.length + textAttachments.length >= 5) {
-                          toast.error(
-                            "Maximum 5 attachments allowed per message",
-                          );
-                          return;
-                        }
-                        addTextAttachment(pastedText);
-                      }
-                    }}
-                    disabled={isArchived || Boolean(composerGate)}
-                    className={`relative block w-full resize-none overflow-y-auto bg-transparent leading-6 text-foreground placeholder:text-muted-foreground focus:outline-none ${
-                      isShellMode
-                        ? "font-mono text-[13.5px] [font-variant-ligatures:none]"
-                        : "text-base"
-                    } ${composerGate ? "pointer-events-none select-none blur-[2px]" : ""}`}
-                    style={{ minHeight: "24px" }}
-                  />
-                </div>
-              </div>
-
-              {recordingState !== "idle" ? (
-                <ComposerVoiceBar
-                  state={recordingState}
-                  elapsedSeconds={recordingElapsedSeconds}
-                  audioLevels={recordingAudioLevels}
-                  onCancel={handleVoiceCancel}
-                  onConfirm={() => void handleVoiceConfirm()}
-                />
-              ) : (
-                <div className="flex items-center justify-between gap-2 px-3 pb-2">
-                  <div className="flex min-w-0 items-center gap-1.5 sm:gap-2 overflow-hidden">
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      onClick={openFilePicker}
-                      disabled={isArchived}
-                      className="h-8 w-8 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
-                    >
-                      <Paperclip className="h-4 w-4" />
-                    </Button>
-                    {modelId && (
-                      <ModelSelectorCompact
-                        value={modelId}
-                        modelOptions={modelOptions}
-                        disabled={isArchived || modelOptionsLoading}
-                        appliesToNextPrompt={isBusy}
-                        onCloseAutoFocus={() => {
-                          window.requestAnimationFrame(() => {
-                            const textarea = inputRef.current;
-                            if (!textarea) {
-                              return;
-                            }
-                            textarea.focus();
-                            const nextCursorPosition = Math.min(
-                              cursorPosition,
-                              textarea.value.length,
-                            );
-                            textarea.setSelectionRange(
-                              nextCursorPosition,
-                              nextCursorPosition,
-                            );
-                          });
-                        }}
-                        onChange={onModelChange}
-                        isFreeTierLocked={isFreeTierLocked}
-                        freePlanModelId={freePlanModelId}
-                        freeTierUnlockedModelIds={freeTierAllowedModelIds}
-                        onUpgradeRequired={onUpgradeRequired}
-                        reasoningEffort={sanitizedReasoningEffort}
-                        defaultReasoningEffort={defaultReasoningEffort}
-                        onReasoningEffortChange={onReasoningEffortChange}
-                        contextUsageSlot={contextUsageSlot}
-                        contextInfo={contextInfo}
+                }}
+              >
+                {(images.length > 0 ||
+                  textAttachments.length > 0 ||
+                  selectedSkills.length > 0) && (
+                  <div className="flex flex-wrap items-start gap-2 px-4 pt-3">
+                    {images.length > 0 && (
+                      <ImageAttachmentsPreview
+                        images={images}
+                        onRemove={removeImage}
+                        className="p-0"
+                      />
+                    )}
+                    {textAttachments.length > 0 && (
+                      <TextAttachmentsPreview
+                        attachments={textAttachments}
+                        onRemove={removeTextAttachment}
+                        className="p-0"
+                      />
+                    )}
+                    {selectedSkills.length > 0 && (
+                      <SelectedSkillsPreview
+                        skills={selectedSkills}
+                        onRemove={removeSelectedSkill}
+                        className="p-0"
                       />
                     )}
                   </div>
+                )}
 
-                  <div className="flex shrink-0 items-center gap-1">
-                    <PermissionModeSelector
-                      value={permissionMode}
-                      onChange={onPermissionModeChange}
-                      planMode={planMode}
-                      onPlanModeChange={setPlanMode}
-                      disabled={isArchived || isTogglingPermissionMode}
+                {showInlineQuestion && inlineQuestion.questionHeaderUI}
+
+                <div className="px-4 pb-2 pt-3">
+                  <div className="relative">
+                    <ComposerHighlight
+                      ref={highlightRef}
+                      text={input}
+                      skillNames={skillNames}
+                      shell={isShellMode}
+                      className={
+                        isShellMode
+                          ? "font-mono text-[13.5px] leading-6 [font-variant-ligatures:none]"
+                          : "text-base leading-6"
+                      }
                     />
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      onClick={handleMicClick}
-                      disabled={isArchived}
-                      aria-label="Start voice input"
-                      className="h-8 w-8 rounded-full text-muted-foreground transition-colors hover:text-foreground"
-                    >
-                      <Mic className="size-4" strokeWidth={1.6} />
-                    </Button>
-
-                    {showInlineQuestion ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={(e) => {
+                    {isShellMode && input === "!" && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-y-0 left-0 select-none truncate font-mono text-[13.5px] leading-6 text-muted-foreground/55"
+                      >
+                        <span className="invisible">!</span> Run a shell command
+                        in the terminal
+                      </span>
+                    )}
+                    <textarea
+                      ref={inputRef}
+                      value={input}
+                      placeholder={
+                        composerGate
+                          ? composerGate.reason ||
+                            "Free tier ended — upgrade your account to use Entry"
+                          : showInlineQuestion
+                            ? inlineQuestion.placeholder
+                            : ""
+                      }
+                      rows={1}
+                      onFocus={handleTextareaFocus}
+                      onScroll={(e) => {
+                        if (highlightRef.current) {
+                          highlightRef.current.scrollTop =
+                            e.currentTarget.scrollTop;
+                        }
+                      }}
+                      onChange={(e) => {
+                        setInput(e.currentTarget.value);
+                        setCursorPosition(e.currentTarget.selectionStart ?? 0);
+                        if (recallState.index !== null) {
+                          setRecallState({ index: null, stashedDraft: "" });
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (
+                          e.key === "Tab" &&
+                          e.shiftKey &&
+                          !e.metaKey &&
+                          !e.ctrlKey &&
+                          !e.altKey
+                        ) {
+                          e.preventDefault();
+                          if (!isTogglingPermissionMode) {
+                            if (planMode) {
+                              setPlanMode(false);
+                              onPermissionModeChange("ask");
+                            } else if (permissionMode === "fullAccess") {
+                              setPlanMode(true);
+                            } else {
+                              onPermissionModeChange(
+                                nextPermissionMode(permissionMode),
+                              );
+                            }
+                          }
+                          return;
+                        }
+                        if (
+                          showInlineQuestion &&
+                          e.key === "Enter" &&
+                          !e.shiftKey
+                        ) {
                           e.preventDefault();
                           inlineQuestion.handleNext();
-                        }}
-                        disabled={!inlineQuestion.hasCurrentAnswer}
-                        className="h-8 rounded-full bg-primary px-3 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-30"
-                      >
-                        <Check className="h-3 w-3" />
-                        <span className="sm:hidden">
-                          {inlineQuestion.compactButtonLabel}
-                        </span>
-                        <span className="hidden sm:inline">
-                          {inlineQuestion.buttonLabel}
-                        </span>
-                      </Button>
-                    ) : isBusy && !hasComposerContent ? (
-                      <Button
-                        type="button"
-                        size="icon"
-                        onClick={onStopStream}
-                        className="h-8 w-8 rounded-full bg-destructive text-destructive-foreground hover:bg-destructive/90"
-                        style={{ touchAction: "manipulation" }}
-                      >
-                        <Square className="h-3 w-3 fill-current" />
-                      </Button>
-                    ) : (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <span className="relative inline-flex">
-                            <Button
-                              type="submit"
-                              size="icon"
-                              onTouchEnd={() => {
-                                inputRef.current?.blur();
-                              }}
-                              disabled={
-                                isArchived ||
-                                Boolean(composerGate) ||
-                                (isShellMode
-                                  ? !canRunShell
-                                  : !isBusy && !hasComposerContent)
+                          return;
+                        }
+                        if (!isShellMode && handleSuggestionsKeyDown(e)) {
+                          return;
+                        }
+                        if (!isShellMode && handleSlashKeyDown(e)) {
+                          return;
+                        }
+                        if (
+                          !showInlineQuestion &&
+                          !e.shiftKey &&
+                          !e.altKey &&
+                          !e.ctrlKey &&
+                          !e.metaKey &&
+                          sentPrompts &&
+                          sentPrompts.length > 0 &&
+                          (e.key === "ArrowUp" || e.key === "ArrowDown")
+                        ) {
+                          const ta = e.currentTarget;
+                          const selStart = ta.selectionStart ?? 0;
+                          const selEnd = ta.selectionEnd ?? 0;
+                          const atStart = selStart === 0 && selEnd === 0;
+                          const atEnd =
+                            selStart === ta.value.length &&
+                            selEnd === ta.value.length;
+                          if (
+                            (e.key === "ArrowUp" && atStart) ||
+                            (e.key === "ArrowDown" &&
+                              recallState.index !== null &&
+                              atEnd)
+                          ) {
+                            const stepped = stepPromptRecall({
+                              direction: e.key === "ArrowUp" ? "up" : "down",
+                              history: sentPrompts,
+                              currentInput: input,
+                              state: recallState,
+                            });
+                            if (stepped) {
+                              e.preventDefault();
+                              setInput(stepped.nextInput);
+                              setRecallState(stepped.nextState);
+                              const nextPos =
+                                e.key === "ArrowUp"
+                                  ? 0
+                                  : stepped.nextInput.length;
+                              setCursorPosition(nextPos);
+                              window.requestAnimationFrame(() => {
+                                inputRef.current?.setSelectionRange(
+                                  nextPos,
+                                  nextPos,
+                                );
+                              });
+                              return;
+                            }
+                          }
+                        }
+                        if (e.key === "Enter" && !e.shiftKey && !isIosDevice) {
+                          e.preventDefault();
+                          if (!isArchived) {
+                            e.currentTarget.form?.requestSubmit();
+                          }
+                        }
+                      }}
+                      onKeyUp={(e) => {
+                        setCursorPosition(e.currentTarget.selectionStart ?? 0);
+                      }}
+                      onClick={(e) => {
+                        setCursorPosition(e.currentTarget.selectionStart ?? 0);
+                      }}
+                      onPaste={(e) => {
+                        const items = e.clipboardData?.items;
+                        if (items) {
+                          for (const item of items) {
+                            if (isValidImageType(item.type)) {
+                              const file = item.getAsFile();
+                              if (file) {
+                                e.preventDefault();
+                                if (
+                                  images.length + textAttachments.length >=
+                                  5
+                                ) {
+                                  toast.error(
+                                    "Maximum 5 attachments allowed per message",
+                                  );
+                                  return;
+                                }
+                                addImage(file).catch(() => {});
+                                return;
                               }
-                              className={`h-8 w-8 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-30 ${
-                                composerGate
-                                  ? "pointer-events-none select-none blur-[1.5px]"
-                                  : ""
-                              }`}
-                            >
-                              {isShellMode ? (
-                                <Terminal className="h-4 w-4" />
-                              ) : (
-                                <ArrowUp className="h-4 w-4" />
-                              )}
-                            </Button>
-                            {isBusy && !isShellMode && (
-                              <span
-                                className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white ring-2 ring-background"
-                                aria-hidden="true"
-                              >
-                                {queuedCount + 1}
-                              </span>
-                            )}
-                          </span>
-                        </TooltipTrigger>
-                        <TooltipContent side="top">
-                          {isShellMode
-                            ? "Run in terminal"
-                            : isBusy
-                              ? `Queue message (position ${queuedCount + 1})`
-                              : "Send message"}
-                        </TooltipContent>
-                      </Tooltip>
-                    )}
-                    {isBusy && !isShellMode && input.trim().length > 0 && (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <span className="relative inline-flex">
-                            <Button
-                              type="button"
-                              size="icon"
-                              variant="secondary"
-                              disabled={
-                                isArchived ||
-                                Boolean(composerGate) ||
-                                isSendingInbox
-                              }
-                              onClick={async () => {
-                                const text = input.trim();
-                                if (!text) return;
-                                setInput("");
-                                await onSendInboxMessage(text);
-                                inputRef.current?.blur();
-                              }}
-                              className="h-8 w-8 rounded-full border border-primary/30 bg-primary/10 text-primary hover:bg-primary/20"
-                              aria-label="Send to agent inbox"
-                            >
-                              <Inbox className="h-4 w-4" />
-                            </Button>
-                            {inboxUnreadCount > 0 && (
-                              <span
-                                className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-none text-primary-foreground ring-2 ring-background"
-                                aria-hidden="true"
-                              >
-                                {inboxUnreadCount}
-                              </span>
-                            )}
-                          </span>
-                        </TooltipTrigger>
-                        <TooltipContent side="top">
-                          Send to agent inbox (agent reads on next step)
-                        </TooltipContent>
-                      </Tooltip>
-                    )}
+                            }
+                          }
+                        }
+
+                        const pastedText =
+                          e.clipboardData?.getData("text/plain");
+                        if (pastedText && isLargeText(pastedText)) {
+                          e.preventDefault();
+                          if (images.length + textAttachments.length >= 5) {
+                            toast.error(
+                              "Maximum 5 attachments allowed per message",
+                            );
+                            return;
+                          }
+                          addTextAttachment(pastedText);
+                        }
+                      }}
+                      disabled={isArchived || Boolean(composerGate)}
+                      className={`relative block w-full resize-none overflow-y-auto bg-transparent leading-6 text-foreground placeholder:text-muted-foreground focus:outline-none ${
+                        isShellMode
+                          ? "font-mono text-[13.5px] [font-variant-ligatures:none]"
+                          : "text-base"
+                      } ${composerGate ? "pointer-events-none select-none blur-[2px]" : ""}`}
+                      style={{ minHeight: "24px" }}
+                    />
                   </div>
                 </div>
-              )}
-            </form>
+
+                {recordingState !== "idle" ? (
+                  <ComposerVoiceBar
+                    state={recordingState}
+                    elapsedSeconds={recordingElapsedSeconds}
+                    audioLevels={recordingAudioLevels}
+                    onCancel={handleVoiceCancel}
+                    onConfirm={() => void handleVoiceConfirm()}
+                  />
+                ) : (
+                  <div className="flex items-center justify-between gap-2 px-3 pb-2">
+                    <div className="flex min-w-0 items-center gap-1.5 sm:gap-2 overflow-hidden">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        onClick={openFilePicker}
+                        disabled={isArchived}
+                        className="h-8 w-8 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+                      >
+                        <Paperclip className="h-4 w-4" />
+                      </Button>
+                      {modelId && (
+                        <ModelSelectorCompact
+                          value={modelId}
+                          modelOptions={modelOptions}
+                          disabled={isArchived || modelOptionsLoading}
+                          appliesToNextPrompt={isBusy}
+                          onCloseAutoFocus={() => {
+                            window.requestAnimationFrame(() => {
+                              const textarea = inputRef.current;
+                              if (!textarea) {
+                                return;
+                              }
+                              textarea.focus();
+                              const nextCursorPosition = Math.min(
+                                cursorPosition,
+                                textarea.value.length,
+                              );
+                              textarea.setSelectionRange(
+                                nextCursorPosition,
+                                nextCursorPosition,
+                              );
+                            });
+                          }}
+                          onChange={onModelChange}
+                          isFreeTierLocked={isFreeTierLocked}
+                          freePlanModelId={freePlanModelId}
+                          freeTierUnlockedModelIds={freeTierAllowedModelIds}
+                          onUpgradeRequired={onUpgradeRequired}
+                          reasoningEffort={sanitizedReasoningEffort}
+                          defaultReasoningEffort={defaultReasoningEffort}
+                          onReasoningEffortChange={onReasoningEffortChange}
+                          contextUsageSlot={contextUsageSlot}
+                          contextInfo={contextInfo}
+                        />
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1">
+                      <PermissionModeSelector
+                        value={permissionMode}
+                        onChange={onPermissionModeChange}
+                        planMode={planMode}
+                        onPlanModeChange={setPlanMode}
+                        disabled={isArchived || isTogglingPermissionMode}
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        onClick={handleMicClick}
+                        disabled={isArchived}
+                        aria-label="Start voice input"
+                        className="h-8 w-8 rounded-full text-muted-foreground transition-colors hover:text-foreground"
+                      >
+                        <Mic className="size-4" strokeWidth={1.6} />
+                      </Button>
+
+                      {showInlineQuestion ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            inlineQuestion.handleNext();
+                          }}
+                          disabled={!inlineQuestion.hasCurrentAnswer}
+                          className="h-8 rounded-full bg-primary px-3 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-30"
+                        >
+                          <Check className="h-3 w-3" />
+                          <span className="sm:hidden">
+                            {inlineQuestion.compactButtonLabel}
+                          </span>
+                          <span className="hidden sm:inline">
+                            {inlineQuestion.buttonLabel}
+                          </span>
+                        </Button>
+                      ) : isBusy && !hasComposerContent ? (
+                        <Button
+                          type="button"
+                          size="icon"
+                          onClick={onStopStream}
+                          className="h-8 w-8 rounded-full bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                          style={{ touchAction: "manipulation" }}
+                        >
+                          <Square className="h-3 w-3 fill-current" />
+                        </Button>
+                      ) : (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <span className="relative inline-flex">
+                              <Button
+                                type="submit"
+                                size="icon"
+                                onTouchEnd={() => {
+                                  inputRef.current?.blur();
+                                }}
+                                disabled={
+                                  isArchived ||
+                                  Boolean(composerGate) ||
+                                  (isShellMode
+                                    ? !canRunShell
+                                    : !isBusy && !hasComposerContent)
+                                }
+                                className={`h-8 w-8 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-30 ${
+                                  composerGate
+                                    ? "pointer-events-none select-none blur-[1.5px]"
+                                    : ""
+                                }`}
+                              >
+                                {isShellMode ? (
+                                  <Terminal className="h-4 w-4" />
+                                ) : (
+                                  <ArrowUp className="h-4 w-4" />
+                                )}
+                              </Button>
+                              {isBusy && !isShellMode && (
+                                <span
+                                  className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white ring-2 ring-background"
+                                  aria-hidden="true"
+                                >
+                                  {queuedCount + 1}
+                                </span>
+                              )}
+                            </span>
+                          </TooltipTrigger>
+                          <TooltipContent side="top">
+                            {isShellMode
+                              ? "Run in terminal"
+                              : isBusy
+                                ? `Queue message (position ${queuedCount + 1})`
+                                : "Send message"}
+                          </TooltipContent>
+                        </Tooltip>
+                      )}
+                      {isBusy && !isShellMode && input.trim().length > 0 && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <span className="relative inline-flex">
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="secondary"
+                                disabled={
+                                  isArchived ||
+                                  Boolean(composerGate) ||
+                                  isSendingInbox
+                                }
+                                onClick={async () => {
+                                  const text = input.trim();
+                                  if (!text) return;
+                                  setInput("");
+                                  await onSendInboxMessage(text);
+                                  inputRef.current?.blur();
+                                }}
+                                className="h-8 w-8 rounded-full border border-primary/30 bg-primary/10 text-primary hover:bg-primary/20"
+                                aria-label="Send to agent inbox"
+                              >
+                                <Inbox className="h-4 w-4" />
+                              </Button>
+                              {inboxUnreadCount > 0 && (
+                                <span
+                                  className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-none text-primary-foreground ring-2 ring-background"
+                                  aria-hidden="true"
+                                >
+                                  {inboxUnreadCount}
+                                </span>
+                              )}
+                            </span>
+                          </TooltipTrigger>
+                          <TooltipContent side="top">
+                            Send to agent inbox (agent reads on next step)
+                          </TooltipContent>
+                        </Tooltip>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </form>
+            )}
           </div>
 
           {recordingError && (
