@@ -112,7 +112,7 @@ import {
   type ComposerMessagePayload,
 } from "./components/chat-composer";
 import { LiveBrowserDock } from "./components/live-browser-dock";
-import { RequestCredentialsRenderer } from "@/components/tool-call/renderers/request-credentials-renderer";
+import type { RequestCredentialsInputData } from "@/components/tool-call/renderers/request-credentials-renderer";
 import { chatMarkdown } from "@/lib/export/chat-markdown";
 import { getPrDeploymentRefreshInterval } from "@/lib/pr-deployment-polling";
 import {
@@ -3939,6 +3939,7 @@ export function SessionChatContent({
                           }
                           isAwaitingInput={
                             hasPendingQuestion ||
+                            hasPendingCredentials ||
                             (() => {
                               const latest =
                                 renderMessages[renderMessages.length - 1];
@@ -4111,6 +4112,14 @@ export function SessionChatContent({
                     hasPendingQuestion={hasPendingQuestion}
                     onSubmitQuestionAnswers={handleQuestionSubmit}
                     onCancelQuestion={handleQuestionCancel}
+                    hasPendingCredentials={hasPendingCredentials}
+                    pendingCredentialsInput={
+                      pendingCredentialsPart
+                        ? (pendingCredentialsPart.input as RequestCredentialsInputData)
+                        : null
+                    }
+                    onSubmitCredentials={handleCredentialsSubmit}
+                    onCancelCredentials={handleCredentialsCancel}
                     queuedCount={queuedMessages.length}
                     inboxUnreadCount={inboxUnreadCount}
                     isSendingInbox={isSendingInbox}
@@ -4168,13 +4177,6 @@ export function SessionChatContent({
                             void sendInboxMessage(text);
                           }}
                         />
-                        {hasPendingCredentials && pendingCredentialsPart ? (
-                          <RequestCredentialsRenderer
-                            part={pendingCredentialsPart}
-                            onSaved={handleCredentialsSubmit}
-                            onCancel={handleCredentialsCancel}
-                          />
-                        ) : null}
                         <LiveBrowserDock
                           sessionId={session.id}
                           messages={messages}
