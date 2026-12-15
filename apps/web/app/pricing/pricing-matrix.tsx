@@ -1,11 +1,13 @@
 "use client";
 
 import { Check, Minus } from "lucide-react";
-import type { PlanRow } from "./plans-catalog";
+import type { DisplayCurrency, PlanRow } from "./plans-catalog";
 
 interface PricingMatrixProps {
   visiblePlans: PlanRow[];
   cadence: "weekly" | "monthly";
+  currency: DisplayCurrency;
+  formatPlanPrice: (plan: PlanRow) => string;
   formatPrice: (cents: number) => string;
   getFlashStretchLabel: (plan: PlanRow) => string;
 }
@@ -45,6 +47,8 @@ function renderCellValue(val: string | boolean) {
 export function PricingMatrix({
   visiblePlans,
   cadence,
+  currency,
+  formatPlanPrice,
   formatPrice,
   getFlashStretchLabel,
 }: PricingMatrixProps) {
@@ -58,8 +62,8 @@ export function PricingMatrix({
           label: "Price",
           render: (p) =>
             p.cadence === "free"
-              ? "$0"
-              : `${formatPrice(p.priceUsdCents)} ${cycleSuffix}`,
+              ? formatPrice(0)
+              : `${formatPlanPrice(p)} ${cycleSuffix}`,
         },
         {
           label: "Included model credit",
@@ -112,8 +116,8 @@ export function PricingMatrix({
             p.tier === "free"
               ? false
               : p.tier === "scale"
-                ? "$0.12 / $0.24 / $0.48 per hr"
-                : "$0.12 / hr",
+                ? `${formatPrice(12)} / ${formatPrice(24)} / ${formatPrice(48)} per hr`
+                : `${formatPrice(12)} / hr`,
         },
         {
           label: "Weekly pacing",
@@ -149,7 +153,7 @@ export function PricingMatrix({
         </h2>
         <p className="text-xs text-(--l-fg-3)">
           {cadence === "weekly" ? "Weekly billing" : "Monthly billing"} · Prices
-          in USD
+          in {currency}
         </p>
       </div>
 

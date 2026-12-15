@@ -17,9 +17,18 @@ import { ConnectedStackShowcase } from "@/components/landing/connected-stack-sho
 import { LandingFaq } from "@/components/landing/faq";
 import { LandingFeatures } from "@/components/landing/features";
 import { LandingFooter } from "@/components/landing/footer";
+import { PLAN_NAIRA_PRICES } from "@/lib/billing/plans";
 import { LandingNav } from "@/components/landing/nav";
 
-export function SignedOutHero() {
+export function SignedOutHero({
+  currency = "USD",
+}: {
+  currency?: "NGN" | "USD";
+}) {
+  const startingPrice =
+    currency === "NGN"
+      ? `₦${(PLAN_NAIRA_PRICES.sprint_weekly ?? 2000).toLocaleString("en-NG")}`
+      : "$1.50";
   const prefersReduced = useReducedMotion() ?? false;
   const heroRef = useRef<HTMLElement | null>(null);
   const { scrollYProgress: pageProgress } = useScroll();
@@ -88,7 +97,7 @@ export function SignedOutHero() {
                 <p className="mt-4 max-w-[52ch] text-pretty text-base leading-relaxed text-(--l-fg-2) sm:mt-5 sm:text-[17px]">
                   An isolated Ubuntu VM per session, durable background runs
                   that outlive your tab, and direct GitHub and Vercel delivery —
-                  free to start, passes from $1.50.
+                  free to start, passes from {startingPrice}.
                 </p>
 
                 <div className="mt-6 flex flex-wrap items-center gap-3 sm:mt-7">
@@ -145,7 +154,7 @@ export function SignedOutHero() {
                       Leave the next branch with Entry
                     </h2>
                     <p className="mt-3 text-pretty text-base leading-relaxed text-(--l-fg-2)">
-                      Start free with $1 in trial credits and an isolated Ubuntu
+                      Start free with starter credit and an isolated Ubuntu
                       workspace in seconds.
                     </p>
                   </div>

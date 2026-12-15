@@ -16,9 +16,14 @@ import type { VercelProjectSelection } from "@/lib/vercel/types";
 interface HomePageProps {
   hasSessionCookie: boolean;
   lastRepo: { owner: string; repo: string } | null;
+  currency?: "NGN" | "USD";
 }
 
-export function HomePage({ hasSessionCookie, lastRepo }: HomePageProps) {
+export function HomePage({
+  hasSessionCookie,
+  lastRepo,
+  currency = "USD",
+}: HomePageProps) {
   const router = useRouter();
   const { loading: sessionLoading, isAuthenticated } = useSession();
   const { sessions, loading, createSession } = useSessions({
@@ -73,7 +78,7 @@ export function HomePage({ hasSessionCookie, lastRepo }: HomePageProps) {
   }
 
   if (!isAuthenticated) {
-    return <SignedOutHero />;
+    return <SignedOutHero currency={currency} />;
   }
 
   return (
