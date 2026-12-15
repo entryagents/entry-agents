@@ -35,8 +35,6 @@ export function RequestCredentialsRenderer({
       ? (part.input as RequestCredentialsInput)
       : {};
   const service = input.service || "Service";
-  const reason =
-    input.reason || "Save these credentials securely to your encrypted vault.";
   const fields = Array.isArray(input.fields) ? input.fields : [];
 
   const [values, setValues] = useState<Record<string, string>>({});
@@ -119,16 +117,13 @@ export function RequestCredentialsRenderer({
       onSubmit={(e) => void handleSave(e)}
       className="my-2 overflow-hidden rounded-xl border border-border bg-card"
     >
-      <div className="flex items-start gap-2.5 border-b border-border/60 px-3.5 py-3">
-        <div className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground">
+      <div className="flex items-center gap-2.5 border-b border-border/60 px-3.5 py-3">
+        <div className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground">
           <KeyRound className="size-3.5" strokeWidth={1.7} />
         </div>
-        <div className="min-w-0 flex-1">
-          <p className="text-[13px] font-medium text-foreground">
-            {service} credentials required
-          </p>
-          <p className="mt-0.5 text-xs text-muted-foreground">{reason}</p>
-        </div>
+        <p className="text-[13px] font-medium text-foreground">
+          {service} credentials
+        </p>
       </div>
 
       <div className="space-y-2.5 px-3.5 py-3">

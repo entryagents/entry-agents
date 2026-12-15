@@ -386,7 +386,9 @@ function isAlwaysVisibleShowTool(part: WebAgentUIToolPart): boolean {
     part.type === "tool-visualize" ||
     toolName === "visualize" ||
     part.type === "tool-generate_image" ||
-    toolName === "generate_image"
+    toolName === "generate_image" ||
+    part.type === "tool-request_credentials" ||
+    toolName === "request_credentials"
   ) {
     return true;
   }
