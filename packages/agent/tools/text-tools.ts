@@ -16,7 +16,9 @@ export const textToolsInputSchema = z.object({
   textB: z.string().max(150_000).optional(),
   pattern: z.string().max(300).optional(),
   flags: z.string().max(8).optional(),
-  variables: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
+  variables: z
+    .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
+    .optional(),
   algorithm: z.enum(["sha256", "sha1", "md5"]).optional(),
 });
 
@@ -49,13 +51,18 @@ export const textToolsTool = tool({
         };
       }
       case "base64_encode":
-        return { encoded: Buffer.from(text, "utf8").toString("base64").slice(0, 8000) };
+        return {
+          encoded: Buffer.from(text, "utf8").toString("base64").slice(0, 8000),
+        };
       case "base64_decode":
-        return { decoded: Buffer.from(text, "base64").toString("utf8").slice(0, 8000) };
+        return {
+          decoded: Buffer.from(text, "base64").toString("utf8").slice(0, 8000),
+        };
       case "template": {
         const vars = input.variables ?? {};
-        const rendered = text.replaceAll(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_, k: string) =>
-          k in vars ? String(vars[k]) : `{{${k}}}`,
+        const rendered = text.replaceAll(
+          /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g,
+          (_, k: string) => (k in vars ? String(vars[k]) : `{{${k}}}`),
         );
         return { rendered: rendered.slice(0, 8000) };
       }

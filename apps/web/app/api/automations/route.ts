@@ -55,18 +55,29 @@ export async function POST(req: Request) {
   const parsed = createAutomationSchema.safeParse(rawBody);
   if (!parsed.success) {
     return Response.json(
-      { error: "Invalid automation configuration", details: parsed.error.flatten() },
+      {
+        error: "Invalid automation configuration",
+        details: parsed.error.flatten(),
+      },
       { status: 400 },
     );
   }
 
   const d = parsed.data;
-  const validation = validateSchedule(d.scheduleType, d.scheduleConfig, d.timezone);
+  const validation = validateSchedule(
+    d.scheduleType,
+    d.scheduleConfig,
+    d.timezone,
+  );
   if (!validation.ok) {
     return Response.json({ error: validation.error }, { status: 400 });
   }
 
-  const nextRunAt = computeNextRunAt(d.scheduleType, d.scheduleConfig, d.timezone);
+  const nextRunAt = computeNextRunAt(
+    d.scheduleType,
+    d.scheduleConfig,
+    d.timezone,
+  );
   const automation = await createAutomation({
     userId: auth.userId,
     name: d.name,

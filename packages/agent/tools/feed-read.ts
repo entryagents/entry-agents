@@ -30,13 +30,17 @@ export const feedReadTool = tool({
   inputSchema: feedReadInputSchema,
   execute: async ({ url, limit, sinceIso }) => {
     if (!isAllowedWebUrl(url)) {
-      return { success: false, error: "Blocked URL (private or unsupported host)." };
+      return {
+        success: false,
+        error: "Blocked URL (private or unsupported host).",
+      };
     }
     try {
       const res = await fetch(url, {
         headers: {
           "User-Agent": "EntryAgent/1.0 (+https://entry.dev)",
-          Accept: "application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml;q=0.9",
+          Accept:
+            "application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml;q=0.9",
         },
         signal: AbortSignal.timeout(12_000),
       });
@@ -64,7 +68,8 @@ export const feedReadTool = tool({
         };
         for (const it of json.items ?? []) {
           const pub = it.date_published ?? "";
-          if (!Number.isNaN(sinceMs) && pub && Date.parse(pub) < sinceMs) continue;
+          if (!Number.isNaN(sinceMs) && pub && Date.parse(pub) < sinceMs)
+            continue;
           items.push({
             title: (it.title ?? "").slice(0, 180),
             link: (it.url ?? "").slice(0, 300),
@@ -73,7 +78,8 @@ export const feedReadTool = tool({
           });
         }
       } else {
-        const blocks = raw.match(/<(item|entry)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi) ?? [];
+        const blocks =
+          raw.match(/<(item|entry)(?:\s[^>]*)?>[\s\S]*?<\/\1>/gi) ?? [];
         for (const block of blocks) {
           const title = matchTag(block, "title");
           const atomHref = block.match(/<link[^>]+href=["']([^"']+)["']/i)?.[1];
@@ -82,7 +88,8 @@ export const feedReadTool = tool({
             matchTag(block, "pubDate") ||
             matchTag(block, "published") ||
             matchTag(block, "updated");
-          if (!Number.isNaN(sinceMs) && pub && Date.parse(pub) < sinceMs) continue;
+          if (!Number.isNaN(sinceMs) && pub && Date.parse(pub) < sinceMs)
+            continue;
           const summary =
             matchTag(block, "description") ||
             matchTag(block, "summary") ||

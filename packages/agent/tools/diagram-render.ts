@@ -76,10 +76,13 @@ function renderSvg(input: DiagramRenderInput): string {
   if (input.kind === "line") {
     const pts = input.items.map((item, idx) => {
       const x = 36 + idx * stepX + stepX / 2;
-      const y = chartTop + chartH - ((item.value ?? 0) / maxVal) * (chartH - 16);
+      const y =
+        chartTop + chartH - ((item.value ?? 0) / maxVal) * (chartH - 16);
       return { x, y, item };
     });
-    const polyline = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+    const polyline = pts
+      .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`)
+      .join(" ");
     const dots = pts
       .map(
         (p) =>

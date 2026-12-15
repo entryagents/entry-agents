@@ -7,9 +7,9 @@ import {
 
 describe("automation schedule engine", () => {
   test("validates minimum 15 minute interval", () => {
-    expect(
-      validateSchedule("interval", { intervalMinutes: 5 }, "UTC").ok,
-    ).toBe(false);
+    expect(validateSchedule("interval", { intervalMinutes: 5 }, "UTC").ok).toBe(
+      false,
+    );
     expect(
       validateSchedule("interval", { intervalMinutes: 15 }, "UTC").ok,
     ).toBe(true);
@@ -23,13 +23,23 @@ describe("automation schedule engine", () => {
 
   test("computes interval next run", () => {
     const base = new Date("2026-06-01T10:00:00Z");
-    const next = computeNextRunAt("interval", { intervalMinutes: 30 }, "UTC", base);
+    const next = computeNextRunAt(
+      "interval",
+      { intervalMinutes: 30 },
+      "UTC",
+      base,
+    );
     expect(next.toISOString()).toBe("2026-06-01T10:30:00.000Z");
   });
 
   test("computes daily next run in UTC", () => {
     const base = new Date("2026-06-01T08:15:00Z");
-    const next = computeNextRunAt("daily", { hour: 9, minute: 30 }, "UTC", base);
+    const next = computeNextRunAt(
+      "daily",
+      { hour: 9, minute: 30 },
+      "UTC",
+      base,
+    );
     expect(next.toISOString()).toBe("2026-06-01T09:30:00.000Z");
   });
 

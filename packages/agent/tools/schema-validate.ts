@@ -66,14 +66,24 @@ function validateNode(
         schema.properties as Record<string, unknown>,
       )) {
         if (k in obj && sub && typeof sub === "object") {
-          validateNode(obj[k], sub as Record<string, unknown>, `${path}.${k}`, errors);
+          validateNode(
+            obj[k],
+            sub as Record<string, unknown>,
+            `${path}.${k}`,
+            errors,
+          );
         }
       }
     }
   }
   if (Array.isArray(data) && schema.items && typeof schema.items === "object") {
     data.slice(0, 50).forEach((item, idx) => {
-      validateNode(item, schema.items as Record<string, unknown>, `${path}[${idx}]`, errors);
+      validateNode(
+        item,
+        schema.items as Record<string, unknown>,
+        `${path}[${idx}]`,
+        errors,
+      );
     });
   }
 }

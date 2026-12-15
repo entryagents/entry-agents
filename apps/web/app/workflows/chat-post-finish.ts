@@ -1779,6 +1779,9 @@ export async function finalizeAutomationOrPrReviewRunStep(params: {
       await import("@/lib/automations/finalize");
     await finalizeAutomationOrPrReviewRun(params);
   } catch (err) {
-    console.error("[workflow] finalizeAutomationOrPrReviewRunStep failed:", err);
+    console.error(
+      "[workflow] finalizeAutomationOrPrReviewRunStep failed:",
+      err,
+    );
   }
 }

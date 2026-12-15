@@ -52,15 +52,18 @@ export const githubReadTool = tool({
     let endpoint = "";
     switch (input.action) {
       case "get_pr":
-        if (!input.prNumber) return { ok: false, error: "prNumber is required" };
+        if (!input.prNumber)
+          return { ok: false, error: "prNumber is required" };
         endpoint = `/repos/${owner}/${repo}/pulls/${input.prNumber}`;
         break;
       case "list_pr_files":
-        if (!input.prNumber) return { ok: false, error: "prNumber is required" };
+        if (!input.prNumber)
+          return { ok: false, error: "prNumber is required" };
         endpoint = `/repos/${owner}/${repo}/pulls/${input.prNumber}/files?per_page=${input.limit}`;
         break;
       case "get_pr_diff":
-        if (!input.prNumber) return { ok: false, error: "prNumber is required" };
+        if (!input.prNumber)
+          return { ok: false, error: "prNumber is required" };
         endpoint = `/repos/${owner}/${repo}/pulls/${input.prNumber}`;
         break;
       case "get_file": {
@@ -69,7 +72,9 @@ export const githubReadTool = tool({
           .split("/")
           .map((s) => encodeURIComponent(s))
           .join("/");
-        const refQuery = input.ref ? `?ref=${encodeURIComponent(input.ref)}` : "";
+        const refQuery = input.ref
+          ? `?ref=${encodeURIComponent(input.ref)}`
+          : "";
         endpoint = `/repos/${owner}/${repo}/contents/${cleanPath}${refQuery}`;
         break;
       }
@@ -85,7 +90,8 @@ export const githubReadTool = tool({
         endpoint = `/repos/${owner}/${repo}/releases?per_page=${input.limit}`;
         break;
       case "list_pr_comments":
-        if (!input.prNumber) return { ok: false, error: "prNumber is required" };
+        if (!input.prNumber)
+          return { ok: false, error: "prNumber is required" };
         endpoint = `/repos/${owner}/${repo}/issues/${input.prNumber}/comments?per_page=${input.limit}`;
         break;
     }

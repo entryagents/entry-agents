@@ -16,7 +16,11 @@ const upsertSchema = z.object({
   runSandboxChecks: z.boolean().default(false),
   modelId: z.string().trim().max(120).nullable().optional(),
   customRules: z.string().trim().max(10_000).nullable().optional(),
-  ignorePatterns: z.array(z.string().trim().min(1).max(120)).max(30).nullable().optional(),
+  ignorePatterns: z
+    .array(z.string().trim().min(1).max(120))
+    .max(30)
+    .nullable()
+    .optional(),
   notifyEmail: z.boolean().default(true),
 });
 
@@ -28,7 +32,10 @@ export async function GET(req: Request) {
   const owner = url.searchParams.get("owner")?.trim();
   const repo = url.searchParams.get("repo")?.trim();
   if (!owner || !repo) {
-    return Response.json({ error: "owner and repo are required" }, { status: 400 });
+    return Response.json(
+      { error: "owner and repo are required" },
+      { status: 400 },
+    );
   }
 
   const config = await getRepoReviewConfig(auth.userId, owner, repo);

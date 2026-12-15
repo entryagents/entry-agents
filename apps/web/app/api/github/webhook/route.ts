@@ -139,7 +139,10 @@ function extractBotMentionInstruction(body: string): string | null {
     .toLowerCase()
     .replace(/[^a-z0-9-]/g, "");
   const slugs = Array.from(new Set(["entry", appSlug].filter(Boolean)));
-  const pattern = new RegExp(`(?:^|[\\s(])@(?:${slugs.join("|")})\\b(.*)`, "is");
+  const pattern = new RegExp(
+    `(?:^|[\\s(])@(?:${slugs.join("|")})\\b(.*)`,
+    "is",
+  );
   const match = body.match(pattern);
   if (!match) return null;
   return (match[1] ?? "").trim();
@@ -278,7 +281,8 @@ async function handlePullRequestReviewCommentWebhook(
         prNumber: payload.pull_request.number,
         prTitle: payload.pull_request.title ?? null,
         prUrl: payload.pull_request.html_url ?? null,
-        headSha: payload.pull_request.head?.sha || `review-comment-${Date.now()}`,
+        headSha:
+          payload.pull_request.head?.sha || `review-comment-${Date.now()}`,
         headBranch: payload.pull_request.head?.ref ?? null,
         baseBranch: payload.pull_request.base?.ref ?? null,
         triggerType: "pr_mention",
@@ -310,7 +314,8 @@ async function handlePullRequestReviewCommentWebhook(
         prNumber: payload.pull_request.number,
         prTitle: payload.pull_request.title ?? null,
         prUrl: payload.pull_request.html_url ?? null,
-        headSha: payload.pull_request.head?.sha || `review-comment-${Date.now()}`,
+        headSha:
+          payload.pull_request.head?.sha || `review-comment-${Date.now()}`,
         headBranch: payload.pull_request.head?.ref ?? null,
         baseBranch: payload.pull_request.base?.ref ?? null,
         triggerType: "pr_mention",

@@ -20,7 +20,10 @@ export function isValidTimezone(tz: string): boolean {
   }
 }
 
-function getZonedParts(date: Date, timeZone: string): {
+function getZonedParts(
+  date: Date,
+  timeZone: string,
+): {
   year: number;
   month: number;
   day: number;
@@ -79,8 +82,7 @@ function parseCronField(
     if (stepMatch) {
       const step = Number(stepMatch[4]);
       if (!Number.isInteger(step) || step <= 0) return null;
-      const start =
-        stepMatch[1] === "*" ? min : Number(stepMatch[2]);
+      const start = stepMatch[1] === "*" ? min : Number(stepMatch[2]);
       const end =
         stepMatch[1] === "*"
           ? max
@@ -142,7 +144,10 @@ export function validateSchedule(
       return { ok: false, error: "Hour must be an integer between 0 and 23." };
     }
     if (!Number.isInteger(minute) || minute < 0 || minute > 59) {
-      return { ok: false, error: "Minute must be an integer between 0 and 59." };
+      return {
+        ok: false,
+        error: "Minute must be an integer between 0 and 59.",
+      };
     }
     if (scheduleType === "weekly") {
       const days = config.daysOfWeek ?? [];
@@ -166,7 +171,8 @@ export function validateSchedule(
     if (parts.length !== 5) {
       return {
         ok: false,
-        error: "Cron expression must have 5 fields: minute hour day-of-month month day-of-week.",
+        error:
+          "Cron expression must have 5 fields: minute hour day-of-month month day-of-week.",
       };
     }
     const mins = parseCronField(parts[0]!, 0, 59);
@@ -178,7 +184,12 @@ export function validateSchedule(
       return { ok: false, error: `Invalid cron expression: ${expr}` };
     }
     // Enforce >= 15 minute minimum cadence to prevent runaway loops
-    if (mins.size > 4 && hours.size === 24 && doms.size === 31 && months.size === 12) {
+    if (
+      mins.size > 4 &&
+      hours.size === 24 &&
+      doms.size === 31 &&
+      months.size === 12
+    ) {
       const sorted = Array.from(mins).sort((a, b) => a - b);
       for (let i = 1; i < sorted.length; i++) {
         if (sorted[i]! - sorted[i - 1]! < MIN_INTERVAL_MINUTES) {
@@ -247,7 +258,8 @@ export function computeNextRunAt(
   const hours = parseCronField(parts[1] ?? "9", 0, 23) ?? new Set([9]);
   const doms = parseCronField(parts[2] ?? "*", 1, 31) ?? new Set([1]);
   const months = parseCronField(parts[3] ?? "*", 1, 12) ?? new Set([1]);
-  const rawDows = parseCronField(parts[4] ?? "*", 0, 7) ?? new Set([0, 1, 2, 3, 4, 5, 6]);
+  const rawDows =
+    parseCronField(parts[4] ?? "*", 0, 7) ?? new Set([0, 1, 2, 3, 4, 5, 6]);
   const dows = new Set(Array.from(rawDows).map((d) => (d === 7 ? 0 : d)));
 
   const startMs = Math.ceil((fromDate.getTime() + 60_000) / 60_000) * 60_000;

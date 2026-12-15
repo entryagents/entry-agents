@@ -3481,14 +3481,18 @@ export async function runAgentWorkflow(options: Options) {
             ...(options.unattended ? { unattended: true } : {}),
             ...(options.sandboxFreeOnly ? { sandboxFreeOnly: true } : {}),
             ...(options.readOnlyGithub ? { readOnlyGithub: true } : {}),
-            ...(options.automationId ? { automationId: options.automationId } : {}),
+            ...(options.automationId
+              ? { automationId: options.automationId }
+              : {}),
             ...(options.automationRunId
               ? { automationRunId: options.automationRunId }
               : {}),
             ...(options.prReviewRunId
               ? { prReviewRunId: options.prReviewRunId }
               : {}),
-            ...(options.isMentionCustomTask ? { isMentionCustomTask: true } : {}),
+            ...(options.isMentionCustomTask
+              ? { isMentionCustomTask: true }
+              : {}),
             ...(options.maxTurnSpendCents !== undefined
               ? { maxTurnSpendCents: options.maxTurnSpendCents }
               : {}),
@@ -4199,22 +4203,24 @@ export async function runAgentWorkflow(options: Options) {
             ? { autoCommitEnabled: options.autoCommitEnabled }
             : {}),
           ...(options.autoCreatePrEnabled !== undefined
-              ? { autoCreatePrEnabled: options.autoCreatePrEnabled }
-              : {}),
-            ...(options.unattended ? { unattended: true } : {}),
-            ...(options.sandboxFreeOnly ? { sandboxFreeOnly: true } : {}),
-            ...(options.readOnlyGithub ? { readOnlyGithub: true } : {}),
-            ...(options.automationId ? { automationId: options.automationId } : {}),
-            ...(options.automationRunId
-              ? { automationRunId: options.automationRunId }
-              : {}),
-            ...(options.prReviewRunId
-              ? { prReviewRunId: options.prReviewRunId }
-              : {}),
-            ...(options.isMentionCustomTask ? { isMentionCustomTask: true } : {}),
-            ...(options.maxTurnSpendCents !== undefined
-              ? { maxTurnSpendCents: options.maxTurnSpendCents }
-              : {}),
+            ? { autoCreatePrEnabled: options.autoCreatePrEnabled }
+            : {}),
+          ...(options.unattended ? { unattended: true } : {}),
+          ...(options.sandboxFreeOnly ? { sandboxFreeOnly: true } : {}),
+          ...(options.readOnlyGithub ? { readOnlyGithub: true } : {}),
+          ...(options.automationId
+            ? { automationId: options.automationId }
+            : {}),
+          ...(options.automationRunId
+            ? { automationRunId: options.automationRunId }
+            : {}),
+          ...(options.prReviewRunId
+            ? { prReviewRunId: options.prReviewRunId }
+            : {}),
+          ...(options.isMentionCustomTask ? { isMentionCustomTask: true } : {}),
+          ...(options.maxTurnSpendCents !== undefined
+            ? { maxTurnSpendCents: options.maxTurnSpendCents }
+            : {}),
           telemetrySnapshot: telemetry.snapshot({
             modelId: modelId ?? selectedModelId ?? null,
             finishReason: "segment_handoff",
@@ -5512,7 +5518,11 @@ const runAgentStep = async (
                   const scoped = await mintInstallationToken({
                     installationId: access.installationId,
                     repositoryIds: [access.repositoryId],
-                    permissions: { contents: "read", pull_requests: "read", issues: "read" },
+                    permissions: {
+                      contents: "read",
+                      pull_requests: "read",
+                      issues: "read",
+                    },
                   }).catch(() => null);
                   if (scoped?.token) return scoped.token;
                 }

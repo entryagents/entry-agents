@@ -11,7 +11,10 @@ export async function GET(req: Request) {
   const owner = url.searchParams.get("owner")?.trim();
   const repo = url.searchParams.get("repo")?.trim();
   if (!owner || !repo) {
-    return Response.json({ error: "owner and repo are required" }, { status: 400 });
+    return Response.json(
+      { error: "owner and repo are required" },
+      { status: 400 },
+    );
   }
 
   const runs = await listPrReviewRunsForRepo({

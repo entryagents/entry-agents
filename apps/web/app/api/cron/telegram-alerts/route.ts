@@ -105,7 +105,7 @@ export async function GET(req: Request) {
       ok: true,
       alertCount: alerts.length,
       stuckSessionsRekicked,
-    overdueAutomationsRekicked,
+      overdueAutomationsRekicked,
       expiredSnapshotsDeleted,
     });
   } catch (err) {

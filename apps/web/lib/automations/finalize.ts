@@ -52,13 +52,19 @@ export function extractPrReviewPayload(assistantText: string): {
       const findings: PrReviewFinding[] = Array.isArray(parsed.findings)
         ? parsed.findings
             .slice(0, 30)
-            .filter((f) => f && typeof f === "object" && typeof f.title === "string")
+            .filter(
+              (f) => f && typeof f === "object" && typeof f.title === "string",
+            )
             .map((f) => {
               const sev = String(f.severity ?? "medium").toLowerCase();
               return {
-                severity: (allowedSev.has(sev) ? sev : "medium") as PrReviewFinding["severity"],
+                severity: (allowedSev.has(sev)
+                  ? sev
+                  : "medium") as PrReviewFinding["severity"],
                 title: String(f.title).slice(0, 180),
-                ...(typeof f.file === "string" ? { file: f.file.slice(0, 260) } : {}),
+                ...(typeof f.file === "string"
+                  ? { file: f.file.slice(0, 260) }
+                  : {}),
                 ...(typeof f.line === "number" && Number.isInteger(f.line)
                   ? { line: f.line }
                   : {}),
@@ -104,7 +110,11 @@ async function resolveGithubBotOrUserToken(params: {
     const scoped = await mintInstallationToken({
       installationId: access.installationId,
       repositoryIds: [access.repositoryId],
-      permissions: { pull_requests: "write", issues: "write", contents: "read" },
+      permissions: {
+        pull_requests: "write",
+        issues: "write",
+        contents: "read",
+      },
     }).catch(() => null);
     if (scoped?.token) {
       return { token: scoped.token, isInstallationToken: true };
@@ -199,9 +209,7 @@ async function postGithubReviewOrComment(params: {
     if (params.findings.length > 0) {
       lines.push("", "#### Findings");
       params.findings.forEach((f, idx) => {
-        const loc = f.file
-          ? ` \`${f.file}${f.line ? `:${f.line}` : ""}\``
-          : "";
+        const loc = f.file ? ` \`${f.file}${f.line ? `:${f.line}` : ""}\`` : "";
         const singleFixUrl = `${fixUrl}&findingIndex=${idx}`;
         lines.push(
           `${idx + 1}. **[${f.severity.toUpperCase()}] ${f.title}**${loc} — [Fix this in Entry →](${singleFixUrl})`,
@@ -233,7 +241,10 @@ async function postGithubReviewOrComment(params: {
         method: "POST",
         headers,
         body: JSON.stringify({
-          commit_id: params.headSha && params.headSha.length >= 7 ? params.headSha : undefined,
+          commit_id:
+            params.headSha && params.headSha.length >= 7
+              ? params.headSha
+              : undefined,
           body: lines.join("\n"),
           event: ghEvent,
         }),
@@ -242,7 +253,10 @@ async function postGithubReviewOrComment(params: {
     );
 
     if (reviewRes.ok) {
-      const data = (await reviewRes.json()) as { id?: number; html_url?: string };
+      const data = (await reviewRes.json()) as {
+        id?: number;
+        html_url?: string;
+      };
       return {
         reviewId: data.id ? String(data.id) : undefined,
         commentUrl: data.html_url,
@@ -259,7 +273,10 @@ async function postGithubReviewOrComment(params: {
       },
     );
     if (fallbackRes.ok) {
-      const data = (await fallbackRes.json()) as { id?: number; html_url?: string };
+      const data = (await fallbackRes.json()) as {
+        id?: number;
+        html_url?: string;
+      };
       return {
         reviewId: data.id ? String(data.id) : undefined,
         commentUrl: data.html_url,
@@ -267,7 +284,10 @@ async function postGithubReviewOrComment(params: {
     }
     return {};
   } catch (err) {
-    console.warn("[automations/finalize] Failed posting GitHub review/comment:", err);
+    console.warn(
+      "[automations/finalize] Failed posting GitHub review/comment:",
+      err,
+    );
     return {};
   } finally {
     if (tokenInfo.isInstallationToken) {
@@ -294,7 +314,10 @@ export async function finalizeAutomationOrPrReviewRun(params: {
   // 1. Finalize Automation Run
   if (params.automationRunId && params.automationId) {
     const existingRun = await getAutomationRunById(params.automationRunId);
-    if (existingRun && (existingRun.status === "queued" || existingRun.status === "running")) {
+    if (
+      existingRun &&
+      (existingRun.status === "queued" || existingRun.status === "running")
+    ) {
       const status =
         params.workflowStatus === "aborted"
           ? "cancelled"
@@ -346,7 +369,8 @@ export async function finalizeAutomationOrPrReviewRun(params: {
     const existingReview = await getPrReviewRunById(params.prReviewRunId);
     if (
       existingReview &&
-      (existingReview.status === "queued" || existingReview.status === "running")
+      (existingReview.status === "queued" ||
+        existingReview.status === "running")
     ) {
       if (params.workflowStatus === "aborted") {
         await finalizePrReviewRunRecord({

@@ -10,7 +10,9 @@ export const automationMemoryInputSchema = z.object({
     .array(z.string())
     .max(500)
     .optional()
-    .describe("For diff_set: candidate IDs/URLs to compare against previously stored set; returns only NEW items and updates stored set."),
+    .describe(
+      "For diff_set: candidate IDs/URLs to compare against previously stored set; returns only NEW items and updates stored set.",
+    ),
 });
 
 export type AutomationMemoryInput = z.infer<typeof automationMemoryInputSchema>;

@@ -98,7 +98,8 @@ type AutomationsHubClientProps = {
 const TEMPLATES = [
   {
     name: "Daily Industry & AI Briefing",
-    description: "Research key stories, extract highlights, and produce a concise digest.",
+    description:
+      "Research key stories, extract highlights, and produce a concise digest.",
     prompt:
       "Search the web and read relevant tech/AI RSS feeds for the most important developments in the past 24 hours. Use automation_memory to avoid repeating yesterday's stories, render a clean KPI summary diagram with diagram_render, and produce a concise executive briefing.",
     scheduleType: "daily" as const,
@@ -116,7 +117,8 @@ const TEMPLATES = [
   },
   {
     name: "Repository Health & PR Triage",
-    description: "Inspect open PRs, issues, and recent commits without booting a sandbox.",
+    description:
+      "Inspect open PRs, issues, and recent commits without booting a sandbox.",
     prompt:
       "Use github_read to inspect open pull requests, stale branches, and recent issues in the selected repository. Summarize blockers, stale PRs needing review, and recommended next actions.",
     scheduleType: "daily" as const,
@@ -140,9 +142,7 @@ function formatScheduleLabel(a: SerializedAutomation): string {
   const pad = (n: number | undefined) => String(n ?? 0).padStart(2, "0");
   if (a.scheduleType === "interval") {
     const mins = cfg.intervalMinutes ?? 60;
-    return mins % 60 === 0
-      ? `Every ${mins / 60}h`
-      : `Every ${mins}m`;
+    return mins % 60 === 0 ? `Every ${mins / 60}h` : `Every ${mins}m`;
   }
   if (a.scheduleType === "daily") {
     return `Daily at ${pad(cfg.hour)}:${pad(cfg.minute)} (${a.timezone})`;
@@ -177,7 +177,9 @@ function StatusBadge({ status }: { status: string | null }) {
       ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
       : s === "running" || s === "queued"
         ? "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400"
-        : s === "failed" || s === "auto_paused" || s === "skipped_insufficient_credits"
+        : s === "failed" ||
+            s === "auto_paused" ||
+            s === "skipped_insufficient_credits"
           ? "border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400"
           : "border-border bg-muted/60 text-muted-foreground";
   return (
@@ -314,7 +316,9 @@ export function AutomationsHubClient({
         : [null, null];
       const scheduleConfig: AutomationScheduleConfig =
         form.scheduleType === "interval"
-          ? { intervalMinutes: Math.max(15, Number(form.intervalMinutes) || 60) }
+          ? {
+              intervalMinutes: Math.max(15, Number(form.intervalMinutes) || 60),
+            }
           : form.scheduleType === "daily"
             ? { hour: form.hour, minute: form.minute }
             : form.scheduleType === "weekly"
@@ -353,7 +357,9 @@ export function AutomationsHubClient({
       });
       const json = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        throw new Error(json.error ?? `Failed to save automation (HTTP ${res.status})`);
+        throw new Error(
+          json.error ?? `Failed to save automation (HTTP ${res.status})`,
+        );
       }
       setDialogOpen(false);
       await reload();
@@ -400,7 +406,9 @@ export function AutomationsHubClient({
         });
         const json = (await res.json().catch(() => ({}))) as { error?: string };
         if (!res.ok) {
-          throw new Error(json.error ?? `Failed to trigger run (HTTP ${res.status})`);
+          throw new Error(
+            json.error ?? `Failed to trigger run (HTTP ${res.status})`,
+          );
         }
         setActiveTab("runs");
         await reload();
@@ -721,9 +729,14 @@ export function AutomationsHubClient({
                         </p>
                       ) : null}
                       <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
-                        <span>Started {formatRelative(run.startedAt ?? run.createdAt)}</span>
+                        <span>
+                          Started{" "}
+                          {formatRelative(run.startedAt ?? run.createdAt)}
+                        </span>
                         {run.completedAt ? (
-                          <span>Finished {formatRelative(run.completedAt)}</span>
+                          <span>
+                            Finished {formatRelative(run.completedAt)}
+                          </span>
                         ) : null}
                         {run.durationMs != null ? (
                           <span>{(run.durationMs / 1000).toFixed(1)}s</span>
@@ -754,7 +767,10 @@ export function AutomationsHubClient({
                           className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/70"
                         >
                           <span>Open chat</span>
-                          <ArrowUpRight className="size-3.5" strokeWidth={1.6} />
+                          <ArrowUpRight
+                            className="size-3.5"
+                            strokeWidth={1.6}
+                          />
                         </Link>
                       ) : null}
                     </div>
@@ -845,7 +861,9 @@ export function AutomationsHubClient({
                   onChange={(e) =>
                     setForm((prev) => ({
                       ...prev,
-                      executionMode: e.target.value as "sandbox_free" | "sandbox",
+                      executionMode: e.target.value as
+                        | "sandbox_free"
+                        | "sandbox",
                     }))
                   }
                   className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground focus:outline-none"
@@ -944,7 +962,10 @@ export function AutomationsHubClient({
                       onChange={(e) =>
                         setForm((prev) => ({
                           ...prev,
-                          hour: Math.min(23, Math.max(0, Number(e.target.value) || 0)),
+                          hour: Math.min(
+                            23,
+                            Math.max(0, Number(e.target.value) || 0),
+                          ),
                         }))
                       }
                       className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs"
@@ -960,7 +981,10 @@ export function AutomationsHubClient({
                       onChange={(e) =>
                         setForm((prev) => ({
                           ...prev,
-                          minute: Math.min(59, Math.max(0, Number(e.target.value) || 0)),
+                          minute: Math.min(
+                            59,
+                            Math.max(0, Number(e.target.value) || 0),
+                          ),
                         }))
                       }
                       className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs"
@@ -985,7 +1009,9 @@ export function AutomationsHubClient({
 
             {form.scheduleType === "weekly" ? (
               <div className="space-y-1">
-                <span className="font-medium text-foreground">Days of week</span>
+                <span className="font-medium text-foreground">
+                  Days of week
+                </span>
                 <div className="flex flex-wrap gap-1.5">
                   {WEEKDAYS.map((d) => {
                     const active = form.daysOfWeek.includes(d.id);
@@ -1025,7 +1051,8 @@ export function AutomationsHubClient({
                   onChange={(e) =>
                     setForm((prev) => ({
                       ...prev,
-                      notifyEmailOn: e.target.value as FormState["notifyEmailOn"],
+                      notifyEmailOn: e.target
+                        .value as FormState["notifyEmailOn"],
                     }))
                   }
                   className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs"

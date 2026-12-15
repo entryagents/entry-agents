@@ -31,7 +31,11 @@ export async function POST(req: Request) {
   }
 
   const d = parsed.data;
-  const config = await getRepoReviewConfig(auth.userId, d.repoOwner, d.repoName);
+  const config = await getRepoReviewConfig(
+    auth.userId,
+    d.repoOwner,
+    d.repoName,
+  );
   const result = await triggerPrReviewRun({
     userId: auth.userId,
     config,

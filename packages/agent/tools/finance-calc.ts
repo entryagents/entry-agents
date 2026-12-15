@@ -57,7 +57,10 @@ export const financeCalcTool = tool({
         const r = (input.annualRatePct ?? 0) / 100 / 12;
         const months = Math.max(1, Math.round((input.years ?? 1) * 12));
         const payment =
-          r === 0 ? p / months : (p * (r * Math.pow(1 + r, months))) / (Math.pow(1 + r, months) - 1);
+          r === 0
+            ? p / months
+            : (p * (r * Math.pow(1 + r, months))) /
+              (Math.pow(1 + r, months) - 1);
         const totalPaid = payment * months;
         return {
           monthlyPayment: round2(payment),
@@ -69,7 +72,10 @@ export const financeCalcTool = tool({
       case "npv": {
         const rate = (input.annualRatePct ?? 10) / 100;
         const flows = input.cashFlows ?? [];
-        const npv = flows.reduce((acc, cf, t) => acc + cf / Math.pow(1 + rate, t), 0);
+        const npv = flows.reduce(
+          (acc, cf, t) => acc + cf / Math.pow(1 + rate, t),
+          0,
+        );
         return { discountRatePct: input.annualRatePct ?? 10, npv: round2(npv) };
       }
       case "irr": {
@@ -99,7 +105,8 @@ export const financeCalcTool = tool({
           annualizedChurnPct: round2((1 - Math.pow(1 - churn, 12)) * 100),
           ltv: round2(ltv),
           ltvToCacRatio: cac > 0 ? round2(ltv / cac) : null,
-          cacPaybackMonths: paybackMonths !== null ? round2(paybackMonths) : null,
+          cacPaybackMonths:
+            paybackMonths !== null ? round2(paybackMonths) : null,
         };
       }
     }

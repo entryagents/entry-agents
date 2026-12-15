@@ -74,8 +74,20 @@ export const datetimeCalcTool = tool({
       const startDay = new Date(Math.min(base.getTime(), end.getTime()));
       const endDay = new Date(Math.max(base.getTime(), end.getTime()));
       let count = 0;
-      const cur = new Date(Date.UTC(startDay.getUTCFullYear(), startDay.getUTCMonth(), startDay.getUTCDate()));
-      const stop = new Date(Date.UTC(endDay.getUTCFullYear(), endDay.getUTCMonth(), endDay.getUTCDate()));
+      const cur = new Date(
+        Date.UTC(
+          startDay.getUTCFullYear(),
+          startDay.getUTCMonth(),
+          startDay.getUTCDate(),
+        ),
+      );
+      const stop = new Date(
+        Date.UTC(
+          endDay.getUTCFullYear(),
+          endDay.getUTCMonth(),
+          endDay.getUTCDate(),
+        ),
+      );
       let guard = 0;
       while (cur <= stop && guard < 10_000) {
         const dow = cur.getUTCDay();

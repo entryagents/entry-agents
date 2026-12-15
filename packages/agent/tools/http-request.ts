@@ -4,14 +4,18 @@ import { isAllowedWebUrl } from "./fetch";
 
 export const httpRequestInputSchema = z.object({
   url: z.string().url(),
-  method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]).default("GET"),
+  method: z
+    .enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"])
+    .default("GET"),
   headers: z.record(z.string(), z.string()).optional(),
   body: z.union([z.string(), z.record(z.string(), z.unknown())]).optional(),
   jsonPath: z
     .string()
     .max(200)
     .optional()
-    .describe("Optional dot-path to extract from JSON response (e.g. 'data.items') to keep context compact."),
+    .describe(
+      "Optional dot-path to extract from JSON response (e.g. 'data.items') to keep context compact.",
+    ),
 });
 
 export type HttpRequestInput = z.infer<typeof httpRequestInputSchema>;
@@ -23,7 +27,9 @@ function extractJsonPath(data: unknown, path: string): unknown {
     if (cur === null || cur === undefined) return undefined;
     if (Array.isArray(cur)) {
       const idx = Number(part);
-      cur = Number.isInteger(idx) ? cur[idx] : cur.map((item) => (item as Record<string, unknown>)?.[part]);
+      cur = Number.isInteger(idx)
+        ? cur[idx]
+        : cur.map((item) => (item as Record<string, unknown>)?.[part]);
     } else if (typeof cur === "object") {
       cur = (cur as Record<string, unknown>)[part];
     } else {
@@ -52,7 +58,11 @@ export const httpRequestTool = tool({
           reqBody = body;
         } else {
           reqBody = JSON.stringify(body);
-          if (!Object.keys(reqHeaders).some((k) => k.toLowerCase() === "content-type")) {
+          if (
+            !Object.keys(reqHeaders).some(
+              (k) => k.toLowerCase() === "content-type",
+            )
+          ) {
             reqHeaders["Content-Type"] = "application/json";
           }
         }
@@ -65,12 +75,15 @@ export const httpRequestTool = tool({
         signal: AbortSignal.timeout(15_000),
       });
       const contentType = res.headers.get("content-type") ?? "";
-      const rawText = method === "HEAD" ? "" : (await res.text()).slice(0, 300_000);
+      const rawText =
+        method === "HEAD" ? "" : (await res.text()).slice(0, 300_000);
 
       if (contentType.includes("json") && rawText) {
         try {
           const parsed = JSON.parse(rawText) as unknown;
-          const projected = jsonPath ? extractJsonPath(parsed, jsonPath) : parsed;
+          const projected = jsonPath
+            ? extractJsonPath(parsed, jsonPath)
+            : parsed;
           return {
             ok: res.ok,
             status: res.status,

@@ -10,14 +10,27 @@ import {
 describe("sandbox-free artifact builders", () => {
   test("builds valid ZIP-backed XLSX, DOCX, and PPTX buffers", () => {
     const xlsx = buildXlsxBuffer([
-      { name: "Summary", rows: [["Metric", "Value"], ["ARR", 120000], ["Total", "=B2*2"]] },
+      {
+        name: "Summary",
+        rows: [
+          ["Metric", "Value"],
+          ["ARR", 120000],
+          ["Total", "=B2*2"],
+        ],
+      },
     ]);
     expect(xlsx.subarray(0, 2).toString("utf8")).toBe("PK");
     expect(xlsx.length).toBeGreaterThan(200);
 
     const docx = buildDocxBuffer({
       title: "Weekly Brief",
-      sections: [{ heading: "Highlights", paragraphs: ["Revenue grew 18%."], bullets: ["Item A"] }],
+      sections: [
+        {
+          heading: "Highlights",
+          paragraphs: ["Revenue grew 18%."],
+          bullets: ["Item A"],
+        },
+      ],
     });
     expect(docx.subarray(0, 2).toString("utf8")).toBe("PK");
 

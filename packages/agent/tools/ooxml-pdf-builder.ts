@@ -99,9 +99,13 @@ function colLetter(idx: number): string {
 }
 
 export function buildXlsxBuffer(
-  sheets: Array<{ name: string; rows: Array<Array<string | number | boolean | null>> }>,
+  sheets: Array<{
+    name: string;
+    rows: Array<Array<string | number | boolean | null>>;
+  }>,
 ): Buffer {
-  const safeSheets = sheets.length > 0 ? sheets : [{ name: "Sheet1", rows: [] }];
+  const safeSheets =
+    sheets.length > 0 ? sheets : [{ name: "Sheet1", rows: [] }];
   const entries: Array<{ name: string; content: string }> = [];
 
   const sheetOverrides = safeSheets
@@ -123,7 +127,11 @@ export function buildXlsxBuffer(
 
   const wbSheetsXml = safeSheets
     .map((s, i) => {
-      const cleanName = s.name.replaceAll(/[\\/?*[\]:]/g, " ").trim().slice(0, 31) || `Sheet${i + 1}`;
+      const cleanName =
+        s.name
+          .replaceAll(/[\\/?*[\]:]/g, " ")
+          .trim()
+          .slice(0, 31) || `Sheet${i + 1}`;
       return `<sheet name="${xmlEscape(cleanName)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`;
     })
     .join("");
@@ -180,7 +188,11 @@ export function buildXlsxBuffer(
 
 export function buildDocxBuffer(params: {
   title: string;
-  sections: Array<{ heading?: string; paragraphs?: string[]; bullets?: string[] }>;
+  sections: Array<{
+    heading?: string;
+    paragraphs?: string[];
+    bullets?: string[];
+  }>;
 }): Buffer {
   const bodyParts: string[] = [];
   bodyParts.push(
@@ -314,7 +326,11 @@ function wrapText(text: string, maxChars: number): string[] {
 
 export function buildPdfBuffer(params: {
   title: string;
-  sections: Array<{ heading?: string; paragraphs?: string[]; bullets?: string[] }>;
+  sections: Array<{
+    heading?: string;
+    paragraphs?: string[];
+    bullets?: string[];
+  }>;
 }): Buffer {
   const lines: Array<{ text: string; size: number; bold: boolean }> = [
     { text: params.title, size: 18, bold: true },
@@ -360,8 +376,12 @@ export function buildPdfBuffer(params: {
     return objects.length;
   };
 
-  const fontRegularId = addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
-  const fontBoldId = addObj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>");
+  const fontRegularId = addObj(
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  );
+  const fontBoldId = addObj(
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>",
+  );
   const pagesPlaceholderIdx = objects.length;
   const pagesId = addObj("");
 
@@ -389,7 +409,8 @@ export function buildPdfBuffer(params: {
     pageIds.push(pageId);
   }
 
-  objects[pagesPlaceholderIdx] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`;
+  objects[pagesPlaceholderIdx] =
+    `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageIds.length} >>`;
   const catalogId = addObj(`<< /Type /Catalog /Pages ${pagesId} 0 R >>`);
 
   let pdf = "%PDF-1.4\n";
@@ -418,9 +439,16 @@ export function buildIcsContent(params: {
   }>;
 }): string {
   const fmt = (iso: string) =>
-    new Date(iso).toISOString().replaceAll(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+    new Date(iso)
+      .toISOString()
+      .replaceAll(/[-:]/g, "")
+      .replace(/\.\d+Z$/, "Z");
   const esc = (s: string) =>
-    s.replaceAll("\\", "\\\\").replaceAll("\n", "\\n").replaceAll(",", "\\,").replaceAll(";", "\\;");
+    s
+      .replaceAll("\\", "\\\\")
+      .replaceAll("\n", "\\n")
+      .replaceAll(",", "\\,")
+      .replaceAll(";", "\\;");
 
   const lines = [
     "BEGIN:VCALENDAR",

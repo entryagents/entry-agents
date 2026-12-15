@@ -140,7 +140,9 @@ export async function listRecentAutomationRunsByUser(
 
 export async function updateAutomationRun(
   runId: string,
-  data: Partial<Omit<NewAutomationRunRow, "id" | "automationId" | "userId" | "createdAt">>,
+  data: Partial<
+    Omit<NewAutomationRunRow, "id" | "automationId" | "userId" | "createdAt">
+  >,
 ): Promise<AutomationRunRow | undefined> {
   const [row] = await db
     .update(automationRuns)
@@ -153,11 +155,7 @@ export async function updateAutomationRun(
 export async function finalizeAutomationRunRecord(params: {
   runId: string;
   automationId: string;
-  status:
-    | "succeeded"
-    | "failed"
-    | "cancelled"
-    | "skipped_insufficient_credits";
+  status: "succeeded" | "failed" | "cancelled" | "skipped_insufficient_credits";
   summary?: string | null;
   errorMessage?: string | null;
   costUsd?: number;
@@ -460,11 +458,7 @@ export async function updatePrReviewRun(
 
 export async function finalizePrReviewRunRecord(params: {
   runId: string;
-  status:
-    | "completed"
-    | "failed"
-    | "cancelled"
-    | "skipped_insufficient_credits";
+  status: "completed" | "failed" | "cancelled" | "skipped_insufficient_credits";
   verdict?: "approve" | "comment" | "request_changes" | null;
   summary?: string | null;
   findings?: PrReviewFinding[] | null;

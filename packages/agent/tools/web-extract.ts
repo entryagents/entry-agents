@@ -14,7 +14,10 @@ function htmlToCleanText(html: string): { title: string; text: string } {
     .replaceAll(/\s+/g, " ")
     .trim();
   const stripped = html
-    .replaceAll(/<(script|style|noscript|svg|nav|footer)[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replaceAll(
+      /<(script|style|noscript|svg|nav|footer)[^>]*>[\s\S]*?<\/\1>/gi,
+      " ",
+    )
     .replaceAll(/<[^>]+>/g, " ")
     .replaceAll(/&nbsp;/gi, " ")
     .replaceAll(/&amp;/gi, "&")

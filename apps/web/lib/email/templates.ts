@@ -455,7 +455,9 @@ export function renderAutomationFailedEmail(params: {
       : `Automation failed: ${params.automationName}`,
     html: renderLayout({
       previewText: `${params.automationName} failed: ${cleanError.slice(0, 90)}`,
-      heading: params.autoPaused ? "Automation auto-paused" : "Automation failed",
+      heading: params.autoPaused
+        ? "Automation auto-paused"
+        : "Automation failed",
       subheading: params.automationName,
       bodyHtml,
       ctaLabel: params.chatId ? "Inspect run in Entry" : "Open Automations",
@@ -501,8 +503,12 @@ export function renderPrReviewCompletedEmail(params: {
       heading: `PR #${params.prNumber} review complete`,
       subheading: params.repoFullName,
       bodyHtml,
-      ctaLabel: params.findingsCount > 0 ? "Fix in Entry" : "View review in Entry",
-      ctaUrl: params.findingsCount > 0 ? fixUrl : `${APP_URL}/chats/${encodeURIComponent(params.chatId)}`,
+      ctaLabel:
+        params.findingsCount > 0 ? "Fix in Entry" : "View review in Entry",
+      ctaUrl:
+        params.findingsCount > 0
+          ? fixUrl
+          : `${APP_URL}/chats/${encodeURIComponent(params.chatId)}`,
       tone: params.verdict === "request_changes" ? "warning" : "default",
       showPreferencesLink: true,
     }),

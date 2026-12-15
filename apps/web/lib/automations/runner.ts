@@ -299,18 +299,26 @@ export async function triggerPrReviewRun(params: {
 
   const prefs = await getUserPreferences(params.userId).catch(() => null);
   const modelId = params.config?.modelId || prefs?.defaultModelId || undefined;
-  const runSandboxChecks = Boolean(params.config?.runSandboxChecks && !params.isIssueOnly);
+  const runSandboxChecks = Boolean(
+    params.config?.runSandboxChecks && !params.isIssueOnly,
+  );
 
   const trimmedCustom = (params.customInstruction ?? "").trim();
   const isCustomTask =
     params.isIssueOnly === true ||
     (params.triggerType === "pr_mention" &&
       trimmedCustom.length > 0 &&
-      !/^(please\s+)?(re-?)?review(\s+this(\s+pr)?)?[.!?]*$/i.test(trimmedCustom));
+      !/^(please\s+)?(re-?)?review(\s+this(\s+pr)?)?[.!?]*$/i.test(
+        trimmedCustom,
+      ));
 
   const sessionRecord = await createSession({
     userId: params.userId,
-    title: `[${isCustomTask ? "@entry" : "PR Review"}] ${params.repoOwner}/${params.repoName} #${params.prNumber}`.slice(0, 140),
+    title:
+      `[${isCustomTask ? "@entry" : "PR Review"}] ${params.repoOwner}/${params.repoName} #${params.prNumber}`.slice(
+        0,
+        140,
+      ),
     kind: "pr_review",
     readOnlyGithub: true,
     status: "running",
@@ -365,9 +373,13 @@ export async function triggerPrReviewRun(params: {
           ? ["", "Repository custom review rules:", params.config.customRules]
           : []),
         ...(params.config?.ignorePatterns?.length
-          ? [`Ignore files matching: ${params.config.ignorePatterns.join(", ")}`]
+          ? [
+              `Ignore files matching: ${params.config.ignorePatterns.join(", ")}`,
+            ]
           : []),
-        ...(trimmedCustom ? ["", `Additional reviewer focus: ${trimmedCustom}`] : []),
+        ...(trimmedCustom
+          ? ["", `Additional reviewer focus: ${trimmedCustom}`]
+          : []),
         "",
         "Focus on real bugs, security vulnerabilities, race conditions, broken types/contracts, and edge cases. Skip trivial style nitpicks.",
         "End your response with a JSON code block in this exact schema:",
@@ -375,7 +387,8 @@ export async function triggerPrReviewRun(params: {
         JSON.stringify(
           {
             verdict: "approve | comment | request_changes",
-            summary: "Concise 2-4 sentence summary of the PR and key takeaways.",
+            summary:
+              "Concise 2-4 sentence summary of the PR and key takeaways.",
             findings: [
               {
                 severity: "critical | high | medium | low | nit",
@@ -444,7 +457,8 @@ export async function triggerPrReviewRun(params: {
       },
     );
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Failed to start PR review workflow";
+    const msg =
+      err instanceof Error ? err.message : "Failed to start PR review workflow";
     await finalizePrReviewRunRecord({
       runId: runRecord.id,
       status: "failed",
@@ -474,13 +488,18 @@ export async function triggerPrReviewRun(params: {
   };
 }
 
-export async function markLinkedRunCancelledForChat(chatId: string): Promise<void> {
+export async function markLinkedRunCancelledForChat(
+  chatId: string,
+): Promise<void> {
   const [autoRun, prRun] = await Promise.all([
     getAutomationRunByChatId(chatId).catch(() => undefined),
     getPrReviewRunByChatId(chatId).catch(() => undefined),
   ]);
 
-  if (autoRun && (autoRun.status === "queued" || autoRun.status === "running")) {
+  if (
+    autoRun &&
+    (autoRun.status === "queued" || autoRun.status === "running")
+  ) {
     await finalizeAutomationRunRecord({
       runId: autoRun.id,
       automationId: autoRun.automationId,
@@ -550,21 +569,27 @@ export async function stopChatBackedAutomationOrReview(params: {
   try {
     const run = getRun(activeStreamId);
     await run.cancel({ cancelReason: "User stopped automated run" });
-    await compareAndSetChatActiveStreamId(params.chatId, activeStreamId, null).catch(
-      () => {},
-    );
+    await compareAndSetChatActiveStreamId(
+      params.chatId,
+      activeStreamId,
+      null,
+    ).catch(() => {});
   } catch (err) {
     if (isDefinitelyGoneRunError(err)) {
-      await compareAndSetChatActiveStreamId(params.chatId, activeStreamId, null).catch(
-        () => {},
-      );
+      await compareAndSetChatActiveStreamId(
+        params.chatId,
+        activeStreamId,
+        null,
+      ).catch(() => {});
     }
   } finally {
     // 4. Release billing turn lease immediately
     try {
       const { releaseUserBillingTurn } =
         await import("@/lib/billing/credit-ledger");
-      await releaseUserBillingTurn(params.userId, activeStreamId).catch(() => {});
+      await releaseUserBillingTurn(params.userId, activeStreamId).catch(
+        () => {},
+      );
     } catch {
       // Non-fatal
     }

@@ -317,9 +317,7 @@ export function GitHubPrReviewsPanel({
               }
               className="size-3.5 accent-foreground"
             />
-            <span className="font-medium text-foreground">
-              Auto-review PRs
-            </span>
+            <span className="font-medium text-foreground">Auto-review PRs</span>
           </label>
 
           <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-2">
@@ -542,7 +540,10 @@ export function GitHubPrReviewsPanel({
                             className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/70"
                           >
                             <span>Open chat</span>
-                            <ArrowUpRight className="size-3.5" strokeWidth={1.6} />
+                            <ArrowUpRight
+                              className="size-3.5"
+                              strokeWidth={1.6}
+                            />
                           </Link>
                         </>
                       ) : null}

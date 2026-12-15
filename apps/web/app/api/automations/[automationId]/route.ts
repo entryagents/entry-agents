@@ -96,13 +96,12 @@ export async function PATCH(req: Request, context: RouteContext) {
   }
 
   const nextStatus = d.status ?? existing.status;
-  const resuming =
-    d.status === "active" && existing.status !== "active";
-  const pausing =
-    d.status === "paused" && existing.status === "active";
+  const resuming = d.status === "active" && existing.status !== "active";
+  const pausing = d.status === "paused" && existing.status === "active";
 
   const nextRunAt =
-    nextStatus === "active" && (scheduleChanged || resuming || !existing.nextRunAt)
+    nextStatus === "active" &&
+    (scheduleChanged || resuming || !existing.nextRunAt)
       ? computeNextRunAt(nextScheduleType, nextScheduleConfig, nextTimezone)
       : existing.nextRunAt;
 
@@ -111,18 +110,26 @@ export async function PATCH(req: Request, context: RouteContext) {
     ...(d.description !== undefined ? { description: d.description } : {}),
     ...(d.prompt !== undefined ? { prompt: d.prompt } : {}),
     ...(d.scheduleType !== undefined ? { scheduleType: d.scheduleType } : {}),
-    ...(d.scheduleConfig !== undefined ? { scheduleConfig: d.scheduleConfig } : {}),
+    ...(d.scheduleConfig !== undefined
+      ? { scheduleConfig: d.scheduleConfig }
+      : {}),
     ...(d.timezone !== undefined ? { timezone: d.timezone } : {}),
-    ...(d.executionMode !== undefined ? { executionMode: d.executionMode } : {}),
+    ...(d.executionMode !== undefined
+      ? { executionMode: d.executionMode }
+      : {}),
     ...(d.repoOwner !== undefined ? { repoOwner: d.repoOwner } : {}),
     ...(d.repoName !== undefined ? { repoName: d.repoName } : {}),
     ...(d.repoBranch !== undefined ? { repoBranch: d.repoBranch } : {}),
     ...(d.modelId !== undefined ? { modelId: d.modelId } : {}),
-    ...(d.reasoningEffort !== undefined ? { reasoningEffort: d.reasoningEffort } : {}),
+    ...(d.reasoningEffort !== undefined
+      ? { reasoningEffort: d.reasoningEffort }
+      : {}),
     ...(d.maxSpendCentsPerRun !== undefined
       ? { maxSpendCentsPerRun: d.maxSpendCentsPerRun }
       : {}),
-    ...(d.notifyEmailOn !== undefined ? { notifyEmailOn: d.notifyEmailOn } : {}),
+    ...(d.notifyEmailOn !== undefined
+      ? { notifyEmailOn: d.notifyEmailOn }
+      : {}),
     ...(d.status !== undefined ? { status: d.status } : {}),
     ...(resuming ? { consecutiveFailures: 0 } : {}),
     nextRunAt,
@@ -132,9 +139,9 @@ export async function PATCH(req: Request, context: RouteContext) {
     await cancelAutomationScheduler(existing.schedulerRunId);
     await updateAutomation(existing.id, { schedulerRunId: null });
   } else if (nextStatus === "active" && (scheduleChanged || resuming)) {
-    await ensureAutomationSchedulerRunning(existing.id, { forceRestart: true }).catch(
-      () => {},
-    );
+    await ensureAutomationSchedulerRunning(existing.id, {
+      forceRestart: true,
+    }).catch(() => {});
   }
 
   return Response.json({ automation: updated });

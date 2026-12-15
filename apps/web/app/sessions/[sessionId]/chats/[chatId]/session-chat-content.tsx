@@ -1981,7 +1981,7 @@ export function SessionChatContent({
     })();
   }, [chatInfo.id, sendMessageWithPendingState]);
 
-    const consumedPendingPromptChatIdRef = useRef<string | null>(null);
+  const consumedPendingPromptChatIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (consumedPendingPromptChatIdRef.current === chatInfo.id) {
       return;

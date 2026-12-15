@@ -44,7 +44,9 @@ function formatBytes(bytes?: number): string {
 function ArtifactKindIcon({ kind }: { kind?: ArtifactOutput["kind"] }) {
   switch (kind) {
     case "xlsx":
-      return <FileSpreadsheet className="size-3.5 shrink-0" strokeWidth={1.6} />;
+      return (
+        <FileSpreadsheet className="size-3.5 shrink-0" strokeWidth={1.6} />
+      );
     case "pptx":
       return <Presentation className="size-3.5 shrink-0" strokeWidth={1.6} />;
     case "ics":
@@ -65,7 +67,8 @@ export function ArtifactToolRenderer({
   const output = (part.output ?? {}) as ArtifactOutput;
   const kind = output.kind ?? input.kind;
   const title = output.title ?? input.title ?? "Artifact";
-  const filename = output.filename ?? input.filename ?? `artifact.${kind ?? "bin"}`;
+  const filename =
+    output.filename ?? input.filename ?? `artifact.${kind ?? "bin"}`;
   const mimeType = output.mimeType ?? "application/octet-stream";
 
   const handleDownload = useCallback(() => {
@@ -164,7 +167,9 @@ export function DiagramToolRenderer({
 
   const handleDownloadSvg = useCallback(() => {
     if (!output.svg) return;
-    const blob = new Blob([output.svg], { type: "image/svg+xml;charset=utf-8" });
+    const blob = new Blob([output.svg], {
+      type: "image/svg+xml;charset=utf-8",
+    });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     const slug =
