@@ -32,11 +32,11 @@ export const financeCalcTool = tool({
         const r = (input.annualRatePct ?? 0) / 100;
         const t = input.years ?? 1;
         const n = input.periodsPerYear;
-        const fv = p * Math.pow(1 + r / n, n * t);
+        const fv = p * (1 + r / n) ** (n * t);
         return {
           futureValue: round2(fv),
           totalInterest: round2(fv - p),
-          effectiveAnnualRatePct: round2((Math.pow(1 + r / n, n) - 1) * 100),
+          effectiveAnnualRatePct: round2(((1 + r / n) ** n - 1) * 100),
         };
       }
       case "cagr": {
@@ -46,7 +46,7 @@ export const financeCalcTool = tool({
         if (s <= 0 || e <= 0 || y <= 0) {
           return { error: "startValue, endValue, and years must be > 0" };
         }
-        const cagr = (Math.pow(e / s, 1 / y) - 1) * 100;
+        const cagr = ((e / s) ** (1 / y) - 1) * 100;
         return {
           cagrPct: round2(cagr),
           totalGrowthPct: round2(((e - s) / s) * 100),
@@ -59,8 +59,7 @@ export const financeCalcTool = tool({
         const payment =
           r === 0
             ? p / months
-            : (p * (r * Math.pow(1 + r, months))) /
-              (Math.pow(1 + r, months) - 1);
+            : (p * (r * (1 + r) ** months)) / ((1 + r) ** months - 1);
         const totalPaid = payment * months;
         return {
           monthlyPayment: round2(payment),
@@ -72,10 +71,7 @@ export const financeCalcTool = tool({
       case "npv": {
         const rate = (input.annualRatePct ?? 10) / 100;
         const flows = input.cashFlows ?? [];
-        const npv = flows.reduce(
-          (acc, cf, t) => acc + cf / Math.pow(1 + rate, t),
-          0,
-        );
+        const npv = flows.reduce((acc, cf, t) => acc + cf / (1 + rate) ** t, 0);
         return { discountRatePct: input.annualRatePct ?? 10, npv: round2(npv) };
       }
       case "irr": {
@@ -84,7 +80,7 @@ export const financeCalcTool = tool({
         let low = -0.99;
         let high = 10;
         const evalNpv = (r: number) =>
-          flows.reduce((acc, cf, t) => acc + cf / Math.pow(1 + r, t), 0);
+          flows.reduce((acc, cf, t) => acc + cf / (1 + r) ** t, 0);
         for (let i = 0; i < 80; i++) {
           const mid = (low + high) / 2;
           if (evalNpv(mid) > 0) low = mid;
@@ -102,7 +98,7 @@ export const financeCalcTool = tool({
         const paybackMonths = arpu * gm > 0 ? cac / (arpu * gm) : null;
         return {
           arr: round2(mrr * 12),
-          annualizedChurnPct: round2((1 - Math.pow(1 - churn, 12)) * 100),
+          annualizedChurnPct: round2((1 - (1 - churn) ** 12) * 100),
           ltv: round2(ltv),
           ltvToCacRatio: cac > 0 ? round2(ltv / cac) : null,
           cacPaybackMonths:

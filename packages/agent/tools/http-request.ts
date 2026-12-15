@@ -71,7 +71,7 @@ export const httpRequestTool = tool({
       const res = await fetch(url, {
         method,
         headers: reqHeaders,
-        body: reqBody,
+        ...(reqBody !== undefined ? { body: reqBody } : {}),
         signal: AbortSignal.timeout(15_000),
       });
       const contentType = res.headers.get("content-type") ?? "";

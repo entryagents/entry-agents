@@ -2,8 +2,8 @@ import { deflateRawSync } from "node:zlib";
 
 function crc32(buf: Buffer): number {
   let crc = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    crc ^= buf[i]!;
+  for (const byte of buf) {
+    crc ^= byte;
     for (let j = 0; j < 8; j++) {
       crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
     }
@@ -194,10 +194,9 @@ export function buildDocxBuffer(params: {
     bullets?: string[];
   }>;
 }): Buffer {
-  const bodyParts: string[] = [];
-  bodyParts.push(
+  const bodyParts: string[] = [
     `<w:p><w:r><w:rPr><w:b/><w:sz w:val="36"/></w:rPr><w:t>${xmlEscape(params.title)}</w:t></w:r></w:p>`,
-  );
+  ];
 
   for (const sec of params.sections) {
     if (sec.heading) {

@@ -62,7 +62,7 @@ export const automationMemoryTool = tool({
     const incoming = input.items ?? [];
     const prevRaw = await store.get(input.key);
     const prevSet = new Set<string>(
-      Array.isArray(prevRaw) ? prevRaw.map((v) => String(v)) : [],
+      Array.isArray(prevRaw) ? prevRaw.map(String) : [],
     );
     const added = incoming.filter((id) => !prevSet.has(id));
     const merged = Array.from(new Set([...prevSet, ...incoming])).slice(-1000);

@@ -210,7 +210,7 @@ export function DiagramToolRenderer({
             </button>
           </div>
           <div className="p-2">
-            {/* biome-ignore lint/performance/noImgElement: Inline SVG data URI from diagram_render tool */}
+            {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               src={svgDataUri}
               alt={title}
