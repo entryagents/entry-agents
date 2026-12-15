@@ -62,6 +62,11 @@ const pullRequestWebhookSchema = z.object({
 
 const issueCommentWebhookSchema = z.object({
   action: z.string(),
+  installation: z
+    .object({
+      id: z.number(),
+    })
+    .optional(),
   sender: z
     .object({
       login: z.string().optional(),
@@ -82,6 +87,49 @@ const issueCommentWebhookSchema = z.object({
   }),
   comment: z.object({
     body: z.string(),
+  }),
+});
+
+const pullRequestReviewCommentWebhookSchema = z.object({
+  action: z.string(),
+  installation: z
+    .object({
+      id: z.number(),
+    })
+    .optional(),
+  sender: z
+    .object({
+      login: z.string().optional(),
+      type: z.string().optional(),
+    })
+    .optional(),
+  repository: z.object({
+    name: z.string(),
+    owner: z.object({
+      login: z.string(),
+    }),
+  }),
+  pull_request: z.object({
+    number: z.number(),
+    title: z.string().optional(),
+    html_url: z.string().optional(),
+    head: z
+      .object({
+        sha: z.string().optional(),
+        ref: z.string().optional(),
+      })
+      .optional(),
+    base: z
+      .object({
+        ref: z.string().optional(),
+      })
+      .optional(),
+  }),
+  comment: z.object({
+    body: z.string(),
+    path: z.string().optional(),
+    line: z.number().nullable().optional(),
+    diff_hunk: z.string().optional(),
   }),
 });
 
@@ -120,35 +168,164 @@ async function handleIssueCommentWebhook(
   const configs = await listRepoReviewConfigsByRepo(repoOwner, repoName);
   const mentionConfigs = configs.filter((c) => c.triggerOnMention);
 
-  if (mentionConfigs.length === 0) {
+  const isPr = Boolean(payload.issue.pull_request);
+  let triggered = 0;
+
+  if (mentionConfigs.length > 0) {
+    for (const cfg of mentionConfigs) {
+      const res = await triggerPrReviewRun({
+        userId: cfg.userId,
+        config: cfg,
+        repoOwner,
+        repoName,
+        prNumber: payload.issue.number,
+        prTitle: payload.issue.title ?? null,
+        prUrl: payload.issue.html_url ?? null,
+        headSha: isPr ? `mention-${Date.now()}` : "issue",
+        triggerType: "pr_mention",
+        customInstruction: instruction,
+        isIssueOnly: !isPr,
+      }).catch(() => ({ triggered: false }));
+      if (res.triggered) triggered += 1;
+    }
+    return Response.json({ ok: true, event: "issue_comment", triggered });
+  }
+
+  if (configs.length > 0) {
     return Response.json({
       ok: true,
       event: "issue_comment",
       triggered: 0,
-      reason: "no-repo-mention-config",
+      reason: "mentions-disabled",
     });
   }
 
-  const isPr = Boolean(payload.issue.pull_request);
-  let triggered = 0;
-  for (const cfg of mentionConfigs) {
-    const res = await triggerPrReviewRun({
-      userId: cfg.userId,
-      config: cfg,
-      repoOwner,
-      repoName,
-      prNumber: payload.issue.number,
-      prTitle: payload.issue.title ?? null,
-      prUrl: payload.issue.html_url ?? null,
-      headSha: isPr ? `mention-${Date.now()}` : "issue",
-      triggerType: "pr_mention",
-      customInstruction: instruction,
-      isIssueOnly: !isPr,
-    }).catch(() => ({ triggered: false }));
-    if (res.triggered) triggered += 1;
+  if (payload.installation?.id) {
+    const installations = await getInstallationsByInstallationId(
+      payload.installation.id,
+    );
+    const seenUsers = new Set<string>();
+    for (const inst of installations) {
+      if (seenUsers.has(inst.userId)) continue;
+      seenUsers.add(inst.userId);
+      const res = await triggerPrReviewRun({
+        userId: inst.userId,
+        config: null,
+        repoOwner,
+        repoName,
+        prNumber: payload.issue.number,
+        prTitle: payload.issue.title ?? null,
+        prUrl: payload.issue.html_url ?? null,
+        headSha: isPr ? `mention-${Date.now()}` : "issue",
+        triggerType: "pr_mention",
+        customInstruction: instruction,
+        isIssueOnly: !isPr,
+      }).catch(() => ({ triggered: false }));
+      if (res.triggered) triggered += 1;
+    }
+    if (triggered > 0) {
+      return Response.json({ ok: true, event: "issue_comment", triggered });
+    }
   }
 
-  return Response.json({ ok: true, event: "issue_comment", triggered });
+  return Response.json({
+    ok: true,
+    event: "issue_comment",
+    triggered: 0,
+    reason: "no-repo-mention-config",
+  });
+}
+
+async function handlePullRequestReviewCommentWebhook(
+  payload: z.infer<typeof pullRequestReviewCommentWebhookSchema>,
+): Promise<Response> {
+  if (payload.action !== "created") {
+    return Response.json({ ok: true, ignored: true, action: payload.action });
+  }
+  if (
+    payload.sender?.type === "Bot" ||
+    payload.sender?.login?.endsWith("[bot]")
+  ) {
+    return Response.json({ ok: true, ignored: true, reason: "bot-sender" });
+  }
+
+  const instruction = extractBotMentionInstruction(payload.comment.body);
+  if (instruction === null) {
+    return Response.json({ ok: true, ignored: true, reason: "no-mention" });
+  }
+
+  const repoOwner = payload.repository.owner.login;
+  const repoName = payload.repository.name;
+  const fileContext = payload.comment.path
+    ? `\n\nInline comment location: \`${payload.comment.path}${payload.comment.line ? `:${payload.comment.line}` : ""}\``
+    : "";
+  const hunkContext = payload.comment.diff_hunk
+    ? `\n\`\`\`diff\n${payload.comment.diff_hunk.slice(0, 1200)}\n\`\`\``
+    : "";
+  const enrichedInstruction = `${instruction || "Review and explain this diff line"}${fileContext}${hunkContext}`;
+
+  const configs = await listRepoReviewConfigsByRepo(repoOwner, repoName);
+  const mentionConfigs = configs.filter((c) => c.triggerOnMention);
+  let triggered = 0;
+
+  if (mentionConfigs.length > 0) {
+    for (const cfg of mentionConfigs) {
+      const res = await triggerPrReviewRun({
+        userId: cfg.userId,
+        config: cfg,
+        repoOwner,
+        repoName,
+        prNumber: payload.pull_request.number,
+        prTitle: payload.pull_request.title ?? null,
+        prUrl: payload.pull_request.html_url ?? null,
+        headSha: payload.pull_request.head?.sha || `review-comment-${Date.now()}`,
+        headBranch: payload.pull_request.head?.ref ?? null,
+        baseBranch: payload.pull_request.base?.ref ?? null,
+        triggerType: "pr_mention",
+        customInstruction: enrichedInstruction,
+        isIssueOnly: false,
+      }).catch(() => ({ triggered: false }));
+      if (res.triggered) triggered += 1;
+    }
+    return Response.json({
+      ok: true,
+      event: "pull_request_review_comment",
+      triggered,
+    });
+  }
+
+  if (configs.length === 0 && payload.installation?.id) {
+    const installations = await getInstallationsByInstallationId(
+      payload.installation.id,
+    );
+    const seenUsers = new Set<string>();
+    for (const inst of installations) {
+      if (seenUsers.has(inst.userId)) continue;
+      seenUsers.add(inst.userId);
+      const res = await triggerPrReviewRun({
+        userId: inst.userId,
+        config: null,
+        repoOwner,
+        repoName,
+        prNumber: payload.pull_request.number,
+        prTitle: payload.pull_request.title ?? null,
+        prUrl: payload.pull_request.html_url ?? null,
+        headSha: payload.pull_request.head?.sha || `review-comment-${Date.now()}`,
+        headBranch: payload.pull_request.head?.ref ?? null,
+        baseBranch: payload.pull_request.base?.ref ?? null,
+        triggerType: "pr_mention",
+        customInstruction: enrichedInstruction,
+        isIssueOnly: false,
+      }).catch(() => ({ triggered: false }));
+      if (res.triggered) triggered += 1;
+    }
+  }
+
+  return Response.json({
+    ok: true,
+    event: "pull_request_review_comment",
+    triggered,
+  });
 }
 
 function normalizeAccountType(type: string): "User" | "Organization" {
@@ -364,6 +541,19 @@ export async function POST(req: Request): Promise<Response> {
     }
 
     return handleIssueCommentWebhook(parsed.data);
+  }
+
+  if (event === "pull_request_review_comment") {
+    const parsed =
+      pullRequestReviewCommentWebhookSchema.safeParse(parsedPayload);
+    if (!parsed.success) {
+      return Response.json(
+        { error: "Invalid webhook payload" },
+        { status: 400 },
+      );
+    }
+
+    return handlePullRequestReviewCommentWebhook(parsed.data);
   }
 
   if (event !== "installation" && event !== "installation_repositories") {
