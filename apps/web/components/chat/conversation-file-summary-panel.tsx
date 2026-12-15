@@ -83,8 +83,12 @@ export const ConversationFileSummaryPanel = memo(
               )}
             />
             {versionNumber ? (
-              <span className="inline-flex shrink-0 items-center rounded-md bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-muted-foreground">
-                v{versionNumber}
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/80 bg-muted/70 px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-foreground">
+                <span
+                  className="size-1.5 rounded-full bg-emerald-500"
+                  aria-hidden="true"
+                />
+                <span>v{versionNumber}</span>
               </span>
             ) : null}
             <span className="min-w-0 truncate font-medium">

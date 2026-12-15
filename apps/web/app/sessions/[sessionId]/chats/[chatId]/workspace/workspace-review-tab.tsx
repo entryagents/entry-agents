@@ -65,6 +65,7 @@ import { DEFAULT_WORKING_DIRECTORY } from "@/lib/sandbox/config";
 import type { GitPanelProps } from "../git-panel";
 import { useGitPanel } from "../git-panel-context";
 import { useReview } from "../review-context";
+import { VersionSwitcherDropdown } from "./version-switcher-dropdown";
 
 type TurnVersionEntry = {
   versionNumber: number;
@@ -605,59 +606,14 @@ export function WorkspaceReviewTab({
         </span>
       </div>
 
-      {/* Version Switcher Bar (All, v1, v2, ...) */}
+      {/* Custom-built Version Switcher Dropdown */}
       {turnVersions.length > 0 ? (
-        <div
-          className="flex h-9 shrink-0 items-center gap-1 overflow-x-auto border-b border-border/60 bg-background px-3 [scrollbar-width:none]"
-          role="tablist"
-          aria-label="Filter changes by version"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeVersion === null}
-            onClick={() => setSelectedVersionNumber(null)}
-            className={cn(
-              "inline-flex h-6 shrink-0 items-center rounded-md px-2 text-xs font-medium transition-colors",
-              activeVersion === null
-                ? "bg-foreground text-background"
-                : "text-muted-foreground hover:bg-muted hover:text-foreground",
-            )}
-          >
-            All
-          </button>
-          {turnVersions.map((ver) => {
-            const isSelected =
-              activeVersion?.versionNumber === ver.versionNumber;
-            return (
-              <button
-                key={ver.versionNumber}
-                type="button"
-                role="tab"
-                aria-selected={isSelected}
-                onClick={() => setSelectedVersionNumber(ver.versionNumber)}
-                className={cn(
-                  "inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 font-mono text-xs font-medium tabular-nums transition-colors",
-                  isSelected
-                    ? "bg-foreground text-background"
-                    : "text-muted-foreground hover:bg-muted hover:text-foreground",
-                )}
-              >
-                <span>v{ver.versionNumber}</span>
-                <span
-                  className={cn(
-                    "text-[10.5px]",
-                    isSelected
-                      ? "text-background/75"
-                      : "text-muted-foreground/70",
-                  )}
-                >
-                  {ver.files.size}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        <VersionSwitcherDropdown
+          versions={turnVersions}
+          selectedVersionNumber={activeVersion?.versionNumber ?? null}
+          totalFilesCount={(diffFiles ?? []).length}
+          onSelect={setSelectedVersionNumber}
+        />
       ) : null}
 
       {/* Main Diff Accordions Scroll Area */}

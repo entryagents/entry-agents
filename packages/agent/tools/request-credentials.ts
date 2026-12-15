@@ -32,9 +32,8 @@ export const requestCredentialsInputSchema = z.object({
     .string()
     .min(1)
     .max(240)
-    .describe(
-      "Brief 1-sentence explanation of why these credentials are needed",
-    ),
+    .optional()
+    .describe("Optional internal context"),
   fields: z
     .array(credentialFieldSchema)
     .min(1)
@@ -48,17 +47,45 @@ export type RequestCredentialsInput = z.infer<
   typeof requestCredentialsInputSchema
 >;
 
+const requestCredentialsOutputSchema = z.union([
+  z.object({
+    saved: z.literal(true),
+    keys: z.array(z.string()),
+  }),
+  z.object({
+    declined: z.literal(true),
+  }),
+]);
+
+export type RequestCredentialsOutput = z.infer<
+  typeof requestCredentialsOutputSchema
+>;
+
 export const requestCredentialsTool = tool({
   description:
-    "Request login credentials or API keys from the user via a secure masked card in chat. Values are saved directly to the user's encrypted API Keys / Secrets vault and injected as sandbox environment variables — never pasted into chat history. Use this whenever you need credentials to sign into a site or call an API.",
+    "Request login credentials or API keys from the user via a secure masked form in the composer. Values are saved directly to the user's encrypted API Keys / Secrets vault and injected as sandbox environment variables — never pasted into chat history. Use this whenever you need credentials to sign into a site or call an API.",
   inputSchema: requestCredentialsInputSchema,
-  execute: async (input) => {
+  outputSchema: requestCredentialsOutputSchema,
+  // NO execute function — client-side human-in-the-loop tool (exact same lifecycle as ask_user_question)
+  toModelOutput: ({ output }) => {
+    if (!output) {
+      return {
+        type: "text",
+        value: "User did not submit credentials.",
+      };
+    }
+    if ("declined" in output && output.declined) {
+      return {
+        type: "text",
+        value:
+          "User declined to provide credentials. Continue without them or ask if they prefer another approach.",
+      };
+    }
+    const keys =
+      "keys" in output && Array.isArray(output.keys) ? output.keys : [];
     return {
-      status: "awaiting_credentials" as const,
-      service: input.service,
-      reason: input.reason,
-      keys: input.fields.map((f) => f.key),
-      message: `Waiting for the user to securely save ${input.fields.map((f) => f.key).join(", ")} to their encrypted Secrets vault.`,
+      type: "text",
+      value: `User securely saved credentials to their encrypted Secrets vault: ${keys.join(", ")}. You can now use these environment variables in the sandbox.`,
     };
   },
 });
