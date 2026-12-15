@@ -9,6 +9,7 @@ import {
   buildPricingLoginRedirectUrl,
   parsePricingSubscribeIntent,
 } from "./pricing-auth-redirect";
+import { resolveTopupNairaPrice } from "@/lib/billing/plans";
 import { PricingMatrix } from "./pricing-matrix";
 
 export interface PlanDealBadge {
@@ -66,6 +67,13 @@ function formatCleanPrice(cents: number): string {
 
 function formatNairaPrice(amountNgn: number): string {
   return `₦${Math.round(amountNgn).toLocaleString("en-NG")}`;
+}
+
+function formatMoney(cents: number, currency: DisplayCurrency): string {
+  if (currency === "NGN") {
+    return formatNairaPrice(resolveTopupNairaPrice(cents));
+  }
+  return formatCleanPrice(cents);
 }
 
 function formatPlanDisplayPrice(
@@ -139,8 +147,8 @@ function getLiveDealsStripSummary(plans: PlanRow[]): string | null {
   return `${nameText} stretched ${rangeText}`;
 }
 
-function getPlanBullets(plan: PlanRow): string[] {
-  const credit = formatCleanPrice(plan.creditGrantCents);
+function getPlanBullets(plan: PlanRow, currency: DisplayCurrency): string[] {
+  const credit = formatMoney(plan.creditGrantCents, currency);
   const stretch = getFlashStretchLabel(plan);
 
   return [
@@ -360,7 +368,7 @@ export function PlansCatalog({
             {visiblePlans.map((plan, index) => {
               const isBuilder = plan.tier === "builder";
               const isCurrent = me?.plan === plan.id;
-              const bullets = getPlanBullets(plan);
+              const bullets = getPlanBullets(plan, currency);
               const mdBorderClass =
                 index === 1
                   ? "md:border-l md:border-(--l-border) lg:border-l-0"
@@ -478,7 +486,8 @@ export function PlansCatalog({
           <div className="flex flex-col items-start justify-between gap-3 border-t border-(--l-border) bg-(--l-surface-3) px-6 py-4 text-xs text-(--l-fg-2) sm:flex-row sm:items-center">
             <span>
               Cloud workspaces and models share one balance. Extra VM hours draw
-              from your credit at $0.12/hr ($0.24/hr on 2 vCPU).
+              from your credit at {formatMoney(12, currency)}/hr (
+              {formatMoney(24, currency)}/hr on 2 vCPU).
             </span>
             <Link
               href="/compare"
@@ -494,7 +503,9 @@ export function PlansCatalog({
         <PricingMatrix
           visiblePlans={visiblePlans}
           cadence={cadence}
-          formatPrice={formatCleanPrice}
+          currency={currency}
+          formatPlanPrice={(plan) => formatPlanDisplayPrice(plan, currency)}
+          formatPrice={(cents) => formatMoney(cents, currency)}
           getFlashStretchLabel={getFlashStretchLabel}
         />
       </main>

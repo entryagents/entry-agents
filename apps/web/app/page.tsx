@@ -1,3 +1,4 @@
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import type { Metadata } from "next";
 import { getServerSession } from "@/lib/session/get-server-session";
@@ -18,5 +19,16 @@ export default async function Home() {
     redirect("/chats");
   }
 
-  return <HomePage hasSessionCookie={false} lastRepo={null} />;
+  const country = (await headers())
+    .get("x-vercel-ip-country")
+    ?.trim()
+    .toUpperCase();
+
+  return (
+    <HomePage
+      hasSessionCookie={false}
+      lastRepo={null}
+      currency={country === "NG" ? "NGN" : "USD"}
+    />
+  );
 }
