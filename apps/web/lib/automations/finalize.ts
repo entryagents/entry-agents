@@ -246,6 +246,51 @@ async function discoverRepoInstallation(params: {
   }
 }
 
+/**
+ * Existing inline-review-comment keys already posted by our bot on this PR.
+ * One thread per finding across re-reviews (Greptile/CodeRabbit/Devin
+ * lifecycle: don't re-post the same comment on every push).
+ * Key = path + line + "[SEVERITY title]".
+ */
+async function fetchExistingBotInlineKeys(params: {
+  token: string;
+  repoOwner: string;
+  repoName: string;
+  prNumber: number;
+  botLogin: string;
+}): Promise<Set<string>> {
+  const owner = encodeURIComponent(params.repoOwner);
+  const repo = encodeURIComponent(params.repoName);
+  const res = await fetch(
+    `https://api.github.com/repos/${owner}/${repo}/pulls/${params.prNumber}/comments?per_page=100`,
+    {
+      headers: {
+        Authorization: `Bearer ${params.token}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+      signal: AbortSignal.timeout(15_000),
+    },
+  ).catch(() => null);
+  if (!res?.ok) return new Set();
+  const rows = (await res.json().catch(() => [])) as Array<{
+    user?: { login?: string };
+    path?: string;
+    line?: number | null;
+    body?: string;
+  }>;
+  if (!Array.isArray(rows)) return new Set();
+  const keys = new Set<string>();
+  for (const row of rows) {
+    if (row.user?.login !== params.botLogin) continue;
+    const titleMatch = (row.body ?? "").match(/^\*\*\[[A-Z+]+\]\s*(.+?)\*\*/m);
+    if (titleMatch?.[1] && row.path && typeof row.line === "number") {
+      keys.add(`${row.path}:${row.line}:${titleMatch[1].trim()}`);
+    }
+  }
+  return keys;
+}
+
 async function postGithubReviewOrComment(params: {
   userId: string;
   repoOwner: string;
@@ -319,6 +364,46 @@ async function postGithubReviewOrComment(params: {
           ? "Changes Requested"
           : "Comment";
 
+    // Findings anchored to file+line get their full detail in an INLINE review
+    // comment, not the review body. The body stays a high-level summary plus a
+    // compact index (title + location) — no repeated description/suggestion.
+    // Unanchored findings (no file/line) keep their detail in the body.
+    const anchoredIdx = new Set<number>();
+    for (const [idx, f] of params.findings.entries()) {
+      if (Boolean(f.file) && typeof f.line === "number") anchoredIdx.add(idx);
+    }
+
+    const botLogin = `${(
+      process.env.NEXT_PUBLIC_GITHUB_APP_SLUG || "entry-agents"
+    )
+      .trim()
+      .toLowerCase()}[bot]`;
+    const existingBotKeys = await fetchExistingBotInlineKeys({
+      token: tokenInfo.token,
+      repoOwner: params.repoOwner,
+      repoName: params.repoName,
+      prNumber: params.prNumber,
+      botLogin,
+    });
+
+    const inlineComments = params.findings
+      .map((f, idx) => ({ f, idx }))
+      .filter(({ f }) => Boolean(f.file) && typeof f.line === "number")
+      .filter(({ f }) => !existingBotKeys.has(`${f.file}:${f.line}:${f.title}`))
+      .map(({ f, idx }) => ({
+        path: f.file as string,
+        line: f.line as number,
+        side: "RIGHT" as const,
+        body: [
+          `**[${f.severity.toUpperCase()}] ${f.title}**`,
+          "",
+          ...(f.description ? [f.description] : []),
+          ...(f.suggestion ? ["", `*Suggestion:* ${f.suggestion}`] : []),
+          "",
+          `[Fix this in Entry →](${`${fixUrl}&findingIndex=${idx}`})`,
+        ].join("\n"),
+      }));
+
     const lines: string[] = [
       `### Entry Automated Review — **${verdictBadge}**${typeof params.confidence === "number" ? ` · Confidence ${params.confidence}/5` : ""}`,
       "",
@@ -329,12 +414,16 @@ async function postGithubReviewOrComment(params: {
       lines.push("", "#### Findings");
       params.findings.forEach((f, idx) => {
         const loc = f.file ? ` \`${f.file}${f.line ? `:${f.line}` : ""}\`` : "";
-        const singleFixUrl = `${fixUrl}&findingIndex=${idx}`;
-        lines.push(
-          `${idx + 1}. **[${f.severity.toUpperCase()}] ${f.title}**${loc} — [Fix this in Entry →](${singleFixUrl})`,
-        );
-        if (f.description) lines.push(`   ${f.description}`);
-        if (f.suggestion) lines.push(`   *Suggestion:* ${f.suggestion}`);
+        const severity = `**[${f.severity.toUpperCase()}]**`;
+        if (anchoredIdx.has(idx)) {
+          lines.push(`${idx + 1}. ${severity} ${f.title}${loc}`);
+        } else {
+          lines.push(
+            `${idx + 1}. ${severity} **${f.title}**${loc} — [Fix this in Entry →](${`${fixUrl}&findingIndex=${idx}`})`,
+          );
+          if (f.description) lines.push(`   ${f.description}`);
+          if (f.suggestion) lines.push(`   *Suggestion:* ${f.suggestion}`);
+        }
       });
     }
 
@@ -352,30 +441,6 @@ async function postGithubReviewOrComment(params: {
         : params.verdict === "request_changes"
           ? "REQUEST_CHANGES"
           : "COMMENT";
-
-    // Inline comments for findings anchored to a file+line in the diff.
-    // GitHub requires the line to be part of the PR diff; findings without a
-    // file/line (or whose line is outside the diff) stay in the summary body
-    // only. If GitHub rejects the review because of a stale line, we retry
-    // once without inline comments so the review still posts.
-    const inlineComments = params.findings
-      .map((f, idx) => ({ f, idx }))
-      .filter(({ f }) => Boolean(f.file) && typeof f.line === "number")
-      .map(({ f, idx }) => ({
-        path: f.file as string,
-        line: f.line as number,
-        side: "RIGHT" as const,
-        body: [
-          `**[${f.severity.toUpperCase()}] ${f.title}**`,
-          "",
-          f.description,
-          ...(f.suggestion ? ["", `*Suggestion:* ${f.suggestion}`] : []),
-          "",
-          `[Fix this in Entry →](${`${fixUrl}&findingIndex=${idx}`})`,
-        ]
-          .filter(Boolean)
-          .join("\n"),
-      }));
 
     const postReview = (comments: typeof inlineComments) =>
       fetch(

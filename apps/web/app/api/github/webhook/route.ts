@@ -18,6 +18,7 @@ import {
 import { archiveSession } from "@/lib/sandbox/archive-session";
 import { findUserIdByGitHubAccount } from "@/lib/db/users";
 import { resolveEntryUsersForRepoInstallation } from "@/lib/github/installation-users";
+import { canTriggerReview } from "@/lib/github/review-permission";
 
 const installationWebhookSchema = z.object({
   action: z.string(),
@@ -104,6 +105,7 @@ const issueCommentWebhookSchema = z.object({
   }),
   comment: z.object({
     body: z.string(),
+    author_association: z.string().optional(),
   }),
 });
 
@@ -144,6 +146,7 @@ const pullRequestReviewCommentWebhookSchema = z.object({
   }),
   comment: z.object({
     body: z.string(),
+    author_association: z.string().optional(),
     path: z.string().optional(),
     line: z.number().nullable().optional(),
     diff_hunk: z.string().optional(),
@@ -230,6 +233,24 @@ async function handleIssueCommentWebhook(
 
   const repoOwner = payload.repository.owner.login;
   const repoName = payload.repository.name;
+
+  // Permission gate: a mention from a stranger on a public repo must not
+  // spend the installation owner's credits or post unsolicited reviews.
+  const permitted = await canTriggerReview({
+    installationId: payload.installation?.id ?? null,
+    repoOwner,
+    repoName,
+    githubLogin: payload.sender?.login ?? null,
+    authorAssociation: payload.comment.author_association ?? null,
+  }).catch(() => false);
+  if (!permitted) {
+    return Response.json({
+      ok: true,
+      ignored: true,
+      reason: "sender-not-permitted",
+    });
+  }
+
   const configs = await listRepoReviewConfigsByRepo(repoOwner, repoName);
   const mentionConfigs = configs.filter((c) => c.triggerOnMention);
 
@@ -320,6 +341,22 @@ async function handlePullRequestReviewCommentWebhook(
 
   const repoOwner = payload.repository.owner.login;
   const repoName = payload.repository.name;
+
+  const permitted = await canTriggerReview({
+    installationId: payload.installation?.id ?? null,
+    repoOwner,
+    repoName,
+    githubLogin: payload.sender?.login ?? null,
+    authorAssociation: payload.comment.author_association ?? null,
+  }).catch(() => false);
+  if (!permitted) {
+    return Response.json({
+      ok: true,
+      ignored: true,
+      reason: "sender-not-permitted",
+    });
+  }
+
   const fileContext = payload.comment.path
     ? `\n\nInline comment location: \`${payload.comment.path}${payload.comment.line ? `:${payload.comment.line}` : ""}\``
     : "";

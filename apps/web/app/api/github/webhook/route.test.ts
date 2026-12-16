@@ -117,6 +117,15 @@ mock.module("@/lib/github/installation-users", () => ({
   },
 }));
 
+let reviewPermitted = true;
+const canTriggerReviewCalls: Array<Record<string, unknown>> = [];
+mock.module("@/lib/github/review-permission", () => ({
+  canTriggerReview: async (params: Record<string, unknown>) => {
+    canTriggerReviewCalls.push(params);
+    return reviewPermitted;
+  },
+}));
+
 mock.module("@/lib/db/installations", () => ({
   ...realDbInstallations,
   deleteInstallationByInstallationId: async () => 0,
@@ -182,7 +191,7 @@ function issueCommentPayload(commentBody: string) {
       html_url: "https://github.com/thirdbase1/entry-agents/pull/42",
       pull_request: {},
     },
-    comment: { body: commentBody },
+    comment: { body: commentBody, author_association: "COLLABORATOR" },
     sender: { login: "someone", type: "User" },
   };
 }
@@ -289,7 +298,20 @@ describe("POST /api/github/webhook (issue_comment @mentions)", () => {
   beforeEach(() => {
     process.env.GITHUB_WEBHOOK_SECRET = WEBHOOK_SECRET;
     delete process.env.NEXT_PUBLIC_GITHUB_APP_SLUG;
+    reviewPermitted = true;
     triggerPrReviewRunCalls.length = 0;
+  });
+
+  test("ignores a mention from a sender without repo permission", async () => {
+    reviewPermitted = false;
+    const res = await postIssueCommentEvent(
+      issueCommentPayload("@entry-agents review this"),
+    );
+    const json = (await res.json()) as { reason?: string };
+
+    expect(res.status).toBe(200);
+    expect(json.reason).toBe("sender-not-permitted");
+    expect(triggerPrReviewRunCalls).toHaveLength(0);
   });
 
   test.each([
