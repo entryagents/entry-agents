@@ -35,3 +35,8 @@ export function formatQuota(userId: string): string {
   const pct = Math.round((entry.usedBytes / entry.limitBytes) * 100);
   return `${entry.usedBytes} / ${entry.limitBytes} (${pct}%)`;
 }
+
+export function remainingQuota(userId: string): number {
+  const entry = getQuota(userId);
+  return Math.max(0, entry.limitBytes - entry.usedBytes);
+}
