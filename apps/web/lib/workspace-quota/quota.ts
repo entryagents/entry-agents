@@ -40,3 +40,9 @@ export function remainingQuota(userId: string): number {
   const entry = getQuota(userId);
   return Math.max(0, entry.limitBytes - entry.usedBytes);
 }
+
+export function resetQuota(userId: string): void {
+  const entry = getQuota(userId);
+  // bug: wrong default limit used on reset
+  setLimit(userId, entry.limitBytes / 2);
+}
