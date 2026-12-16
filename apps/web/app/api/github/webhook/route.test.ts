@@ -255,10 +255,11 @@ describe("POST /api/github/webhook (pull_request)", () => {
     expect(linkedSessions[0].status).toBe("archived");
   });
 });
-// The bot real GitHub App slug is "entry-agents" (github.com/apps/entry-agents),
+// The bot's real GitHub App slug is "entry-agents" (github.com/apps/entry-agents),
 // so users type @entry-agents (GitHub autocomplete may insert "[bot]").
-// "@entry" is a legacy alias. Regression: the old regex matched "@entry"
-// inside "@entry-agents" via word boundary and forwarded "-agents ...".
+// STRICT: "@entry" is NOT our bot and must never trigger a run. Regression:
+// the old regex matched "@entry" inside "@entry-agents" via \b and forwarded
+// "-agents <instruction>", and accepted "@entry" as an alias.
 describe("POST /api/github/webhook (issue_comment @mentions)", () => {
   beforeEach(() => {
     process.env.GITHUB_WEBHOOK_SECRET = WEBHOOK_SECRET;
@@ -267,14 +268,14 @@ describe("POST /api/github/webhook (issue_comment @mentions)", () => {
   });
 
   test.each([
-    ["@entry review this auth flow", "review this auth flow"],
     ["@entry-agents review this auth flow", "review this auth flow"],
     ["@entry-agents[bot] review this auth flow", "review this auth flow"],
-    ["@entry[bot] review this auth flow", "review this auth flow"],
+    ["hey @entry-agents please fix the auth bug", "please fix the auth bug"],
     [
-      "hey @entry-agents please fix the auth bug",
+      "hey @entry-agents[bot] please fix the auth bug",
       "please fix the auth bug",
     ],
+    ["@ENTRY-AGENTS review this auth flow", "review this auth flow"],
   ])("forwards clean instruction for %s", async (body, expected) => {
     const res = await postIssueCommentEvent(issueCommentPayload(body));
     const json = (await res.json()) as { triggered: number };
@@ -286,8 +287,11 @@ describe("POST /api/github/webhook (issue_comment @mentions)", () => {
   });
 
   test.each([
+    "@entry review this auth flow",
+    "@entry[bot] review this auth flow",
     "@entry-agentsx review this",
     "@entry-bot review this",
+    "@entry-github review this",
     "no mention here at all",
   ])("ignores non-mentions: %s", async (body) => {
     const res = await postIssueCommentEvent(issueCommentPayload(body));
