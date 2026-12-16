@@ -133,14 +133,30 @@ const pullRequestReviewCommentWebhookSchema = z.object({
   }),
 });
 
+// The ONLY mention that triggers our bot. The GitHub App slug is
+// "entry-agents" (github.com/apps/entry-agents); its bot login is
+// "entry-agents[bot]". "@entry" is NOT our bot (it belongs to a different
+// account/app) and must never trigger a run — it previously also caused a
+// bug where "@entry-agents …" matched the "@entry" prefix and forwarded
+// "-agents …" as the instruction.
+const BOT_MENTION_SLUG = "entry-agents";
+
 function extractBotMentionInstruction(body: string): string | null {
-  const appSlug = (process.env.NEXT_PUBLIC_GITHUB_APP_SLUG || "entry")
+  // Strict by design: match only @entry-agents (optionally followed by the
+  // "[bot]" suffix GitHub autocomplete inserts), configured env slug
+  // override included — never a bare "@entry" or any other slug. The
+  // trailing lookahead requires a real boundary after the slug (and
+  // optional [bot]) so @entry-agentsx / @entry-bot / emails never match,
+  // and so the instruction never starts with a leftover fragment.
+  const envSlug = (process.env.NEXT_PUBLIC_GITHUB_APP_SLUG || "")
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9-]/g, "");
-  const slugs = Array.from(new Set(["entry", appSlug].filter(Boolean)));
+  const slugs = Array.from(
+    new Set([BOT_MENTION_SLUG, envSlug].filter(Boolean)),
+  ).sort((a, b) => b.length - a.length);
   const pattern = new RegExp(
-    `(?:^|[\\s(])@(?:${slugs.join("|")})\\b(.*)`,
+    `(?:^|[\\s(])@(?:${slugs.join("|")})(?:\\[bot\\])?(?=$|[\\s\\.,:;!?])(.*)`,
     "is",
   );
   const match = body.match(pattern);

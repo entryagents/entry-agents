@@ -75,6 +75,26 @@ mock.module("@/lib/sandbox/archive-session", () => ({
 
 // Installation-webhook branches aren't exercised by these tests, but the
 // route module still imports these — stub them out so the import succeeds.
+// Mention-handler tests below assert the instruction forwarded to
+// triggerPrReviewRun; capture it here (zero-config fallback routes through
+// this mock too, with config: null).
+const triggerPrReviewRunCalls: Array<{ customInstruction?: string }> = [];
+mock.module("@/lib/automations/runner", () => ({
+  triggerPrReviewRun: async (params: { customInstruction?: string }) => {
+    triggerPrReviewRunCalls.push(params);
+    return { triggered: true };
+  },
+}));
+mock.module("@/lib/db/automations", () => ({
+  listEnabledRepoReviewConfigs: async () => [],
+  listRepoReviewConfigsByRepo: async () => [
+    {
+      userId: "user-1",
+      triggerOnMention: true,
+    },
+  ],
+}));
+
 mock.module("@/lib/db/installations", () => ({
   ...realDbInstallations,
   deleteInstallationByInstallationId: async () => 0,
@@ -107,6 +127,39 @@ async function postPullRequestEvent(body: unknown): Promise<Response> {
     body: payloadText,
   });
   return POST(req);
+}
+
+async function postIssueCommentEvent(body: unknown): Promise<Response> {
+  const { POST } = await routeModulePromise;
+  const payloadText = JSON.stringify(body);
+  const req = new Request("https://example.com/api/github/webhook", {
+    method: "POST",
+    headers: {
+      "x-github-event": "issue_comment",
+      "x-hub-signature-256": signPayload(payloadText),
+      "content-type": "application/json",
+    },
+    body: payloadText,
+  });
+  return POST(req);
+}
+
+function issueCommentPayload(commentBody: string) {
+  return {
+    action: "created",
+    repository: {
+      name: "entry-agents",
+      owner: { login: "thirdbase1" },
+    },
+    issue: {
+      number: 42,
+      title: "Test PR",
+      html_url: "https://github.com/thirdbase1/entry-agents/pull/42",
+      pull_request: {},
+    },
+    comment: { body: commentBody },
+    sender: { login: "someone", type: "User" },
+  };
 }
 
 function closedPayload(merged = false) {
@@ -200,5 +253,52 @@ describe("POST /api/github/webhook (pull_request)", () => {
     expect(body.archivedSessions).toBe(1);
     expect(archiveSessionCalls).toHaveLength(2);
     expect(linkedSessions[0].status).toBe("archived");
+  });
+});
+// The bot's real GitHub App slug is "entry-agents" (github.com/apps/entry-agents),
+// so users type @entry-agents (GitHub autocomplete may insert "[bot]").
+// STRICT: "@entry" is NOT our bot and must never trigger a run. Regression:
+// the old regex matched "@entry" inside "@entry-agents" via \b and forwarded
+// "-agents <instruction>", and accepted "@entry" as an alias.
+describe("POST /api/github/webhook (issue_comment @mentions)", () => {
+  beforeEach(() => {
+    process.env.GITHUB_WEBHOOK_SECRET = WEBHOOK_SECRET;
+    delete process.env.NEXT_PUBLIC_GITHUB_APP_SLUG;
+    triggerPrReviewRunCalls.length = 0;
+  });
+
+  test.each([
+    ["@entry-agents review this auth flow", "review this auth flow"],
+    ["@entry-agents[bot] review this auth flow", "review this auth flow"],
+    ["hey @entry-agents please fix the auth bug", "please fix the auth bug"],
+    [
+      "hey @entry-agents[bot] please fix the auth bug",
+      "please fix the auth bug",
+    ],
+    ["@ENTRY-AGENTS review this auth flow", "review this auth flow"],
+  ])("forwards clean instruction for %s", async (body, expected) => {
+    const res = await postIssueCommentEvent(issueCommentPayload(body));
+    const json = (await res.json()) as { triggered: number };
+
+    expect(res.status).toBe(200);
+    expect(json.triggered).toBe(1);
+    expect(triggerPrReviewRunCalls).toHaveLength(1);
+    expect(triggerPrReviewRunCalls[0]?.customInstruction).toBe(expected);
+  });
+
+  test.each([
+    "@entry review this auth flow",
+    "@entry[bot] review this auth flow",
+    "@entry-agentsx review this",
+    "@entry-bot review this",
+    "@entry-github review this",
+    "no mention here at all",
+  ])("ignores non-mentions: %s", async (body) => {
+    const res = await postIssueCommentEvent(issueCommentPayload(body));
+    const json = (await res.json()) as { reason?: string };
+
+    expect(res.status).toBe(200);
+    expect(json.reason).toBe("no-mention");
+    expect(triggerPrReviewRunCalls).toHaveLength(0);
   });
 });
