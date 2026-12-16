@@ -95,12 +95,22 @@ mock.module("@/lib/db/automations", () => ({
   ],
 }));
 
+let installationsByInstallationId: Array<{ userId: string }> = [];
+let findUserResult: string | null = "installer-user";
+const upsertInstallationCalls: Array<Record<string, unknown>> = [];
+mock.module("@/lib/db/users", () => ({
+  findUserIdByGitHubAccount: async () => findUserResult,
+}));
+
 mock.module("@/lib/db/installations", () => ({
   ...realDbInstallations,
   deleteInstallationByInstallationId: async () => 0,
-  getInstallationsByInstallationId: async () => [],
+  getInstallationsByInstallationId: async () => installationsByInstallationId,
   updateInstallationsByInstallationId: async () => 0,
-  upsertInstallation: async () => undefined,
+  upsertInstallation: async (input: Record<string, unknown>) => {
+    upsertInstallationCalls.push(input);
+    return undefined;
+  },
 }));
 
 const routeModulePromise = import("./route");
@@ -299,6 +309,122 @@ describe("POST /api/github/webhook (issue_comment @mentions)", () => {
 
     expect(res.status).toBe(200);
     expect(json.reason).toBe("no-mention");
+    expect(triggerPrReviewRunCalls).toHaveLength(0);
+  });
+});
+
+async function postInstallationEvent(body: unknown): Promise<Response> {
+  const { POST } = await routeModulePromise;
+  const payloadText = JSON.stringify(body);
+  const req = new Request("https://example.com/api/github/webhook", {
+    method: "POST",
+    headers: {
+      "x-github-event": "installation",
+      "x-hub-signature-256": signPayload(payloadText),
+      "content-type": "application/json",
+    },
+    body: payloadText,
+  });
+  return POST(req);
+}
+
+function installationCreatedPayload() {
+  return {
+    action: "created",
+    installation: {
+      id: 9901,
+      repository_selection: "selected",
+      html_url: "https://github.com/apps/entry-agents/installations/9901",
+      account: { login: "thirdbase1", type: "User", id: 196722958 },
+    },
+  };
+}
+
+function openedPullRequestPayload(draft = false) {
+  return {
+    action: "opened",
+    installation: { id: 9901 },
+    sender: { login: "thirdbase1", type: "User" },
+    repository: {
+      name: "entry-agents",
+      owner: { login: "entryagents" },
+    },
+    pull_request: {
+      number: 42,
+      title: "Test PR",
+      html_url: "https://github.com/entryagents/entry-agents/pull/42",
+      draft,
+      head: { sha: "abc1234", ref: "feature" },
+      base: { ref: "main" },
+    },
+  };
+}
+
+describe("POST /api/github/webhook (installation)", () => {
+  beforeEach(() => {
+    process.env.GITHUB_WEBHOOK_SECRET = WEBHOOK_SECRET;
+    installationsByInstallationId = [];
+    findUserResult = "installer-user";
+    upsertInstallationCalls.length = 0;
+    triggerPrReviewRunCalls.length = 0;
+  });
+
+  test("records the installation on first install by resolving the installer", async () => {
+    const res = await postInstallationEvent(installationCreatedPayload());
+    const json = (await res.json()) as { ok: boolean; installed?: boolean };
+
+    expect(res.status).toBe(200);
+    expect(json.installed).toBe(true);
+    expect(upsertInstallationCalls).toHaveLength(1);
+    expect(upsertInstallationCalls[0]?.userId).toBe("installer-user");
+    expect(upsertInstallationCalls[0]?.installationId).toBe(9901);
+  });
+
+  test("does not record when the installer has no Entry account", async () => {
+    findUserResult = null;
+    const res = await postInstallationEvent(installationCreatedPayload());
+    const json = (await res.json()) as { installed?: boolean; reason?: string };
+
+    expect(res.status).toBe(200);
+    expect(json.installed).toBe(false);
+    expect(json.reason).toBe("installer-not-linked");
+    expect(upsertInstallationCalls).toHaveLength(0);
+  });
+});
+
+describe("POST /api/github/webhook (auto review without mention)", () => {
+  beforeEach(() => {
+    process.env.GITHUB_WEBHOOK_SECRET = WEBHOOK_SECRET;
+    installationsByInstallationId = [{ userId: "user-1" }];
+    triggerPrReviewRunCalls.length = 0;
+  });
+
+  test("opening a non-draft PR triggers a review with no config and no tag", async () => {
+    const res = await postPullRequestEvent(openedPullRequestPayload(false));
+    const json = (await res.json()) as { reviewsTriggered: number };
+
+    expect(res.status).toBe(200);
+    expect(json.reviewsTriggered).toBe(1);
+    expect(triggerPrReviewRunCalls).toHaveLength(1);
+  });
+
+  test("draft PRs are skipped", async () => {
+    const res = await postPullRequestEvent(openedPullRequestPayload(true));
+    const json = (await res.json()) as { reviewsTriggered: number };
+
+    expect(res.status).toBe(200);
+    expect(json.reviewsTriggered).toBe(0);
+    expect(triggerPrReviewRunCalls).toHaveLength(0);
+  });
+
+  test("ignores PR events opened by a bot", async () => {
+    const payload = openedPullRequestPayload(false);
+    payload.sender = { login: "entry-agents[bot]", type: "Bot" };
+    const res = await postPullRequestEvent(payload);
+    const json = (await res.json()) as { reviewsTriggered: number };
+
+    expect(res.status).toBe(200);
+    expect(json.reviewsTriggered).toBe(0);
     expect(triggerPrReviewRunCalls).toHaveLength(0);
   });
 });

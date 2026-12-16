@@ -1,6 +1,6 @@
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "./client";
-import { users } from "./schema";
+import { accounts, users } from "./schema";
 
 /**
  * Check if a user exists in the database by ID.
@@ -25,4 +25,46 @@ export async function isUserAdmin(userId: string): Promise<boolean> {
     .where(eq(users.id, userId))
     .limit(1);
   return result[0]?.isAdmin === true;
+}
+
+/**
+ * Resolve the Entry user linked to a GitHub account for webhook attribution.
+ *
+ * GitHub App installation webhooks identify the installer by numeric GitHub
+ * user id (`installation.account.id` for a User account) and login. Better
+ * Auth stores that numeric id in `accounts.accountId` (providerId "github")
+ * and profiles have historically also written the login as users.username.
+ * Match on the numeric account id first (stable across renames), then fall
+ * back to the login.
+ */
+export async function findUserIdByGitHubAccount(params: {
+  githubUserId?: number | null;
+  githubLogin?: string | null;
+}): Promise<string | null> {
+  const numericId = params.githubUserId;
+  if (typeof numericId === "number" && Number.isFinite(numericId)) {
+    const [row] = await db
+      .select({ userId: accounts.userId })
+      .from(accounts)
+      .where(
+        and(
+          eq(accounts.providerId, "github"),
+          eq(accounts.accountId, String(numericId)),
+        ),
+      )
+      .limit(1);
+    if (row?.userId) return row.userId;
+  }
+
+  const login = params.githubLogin?.trim().toLowerCase();
+  if (login) {
+    const [row] = await db
+      .select({ userId: users.id })
+      .from(users)
+      .where(sql`lower(${users.username}) = ${login}`)
+      .limit(1);
+    if (row?.userId) return row.userId;
+  }
+
+  return null;
 }

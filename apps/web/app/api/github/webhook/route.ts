@@ -16,6 +16,7 @@ import {
   listRepoReviewConfigsByRepo,
 } from "@/lib/db/automations";
 import { archiveSession } from "@/lib/sandbox/archive-session";
+import { findUserIdByGitHubAccount } from "@/lib/db/users";
 
 const installationWebhookSchema = z.object({
   action: z.string(),
@@ -27,6 +28,7 @@ const installationWebhookSchema = z.object({
       .object({
         login: z.string(),
         type: z.string(),
+        id: z.number().optional(),
       })
       .optional(),
   }),
@@ -34,6 +36,13 @@ const installationWebhookSchema = z.object({
 
 const pullRequestWebhookSchema = z.object({
   action: z.string(),
+  installation: z.object({ id: z.number() }).optional(),
+  sender: z
+    .object({
+      login: z.string().optional(),
+      type: z.string().optional(),
+    })
+    .optional(),
   repository: z.object({
     name: z.string(),
     owner: z.object({
@@ -384,8 +393,22 @@ async function handlePullRequestWebhook(
     if (!headSha) {
       return Response.json({ ok: true, ignored: true, reason: "no-head-sha" });
     }
+    const isBotSender =
+      payload.sender?.type === "Bot" ||
+      Boolean(payload.sender?.login?.endsWith("[bot]"));
     const configs = await listEnabledRepoReviewConfigs(repoOwner, repoName);
     let reviewsTriggered = 0;
+
+    if (isBotSender) {
+      return Response.json({
+        ok: true,
+        event: "pull_request",
+        action,
+        reviewsTriggered: 0,
+        reason: "bot-sender",
+      });
+    }
+
     for (const cfg of configs) {
       if (payload.pull_request.draft && !cfg.autoReviewDrafts) continue;
       const res = await triggerPrReviewRun({
@@ -403,6 +426,42 @@ async function handlePullRequestWebhook(
       }).catch(() => ({ triggered: false }));
       if (res.triggered) reviewsTriggered += 1;
     }
+
+    // Zero-config auto review: an installed GitHub App receives PR events for
+    // every repository it covers. When no repo review config exists we still
+    // review using the installation's users (the people who installed the
+    // app), so opening a PR is reviewed with no tagging or UI setup. Drafts
+    // are skipped unless a config opts in (above).
+    if (
+      configs.length === 0 &&
+      !payload.pull_request.draft &&
+      payload.installation?.id
+    ) {
+      const installations = await getInstallationsByInstallationId(
+        payload.installation.id,
+      );
+      const seenUsers = new Set<string>();
+      for (const inst of installations) {
+        if (seenUsers.has(inst.userId)) continue;
+        seenUsers.add(inst.userId);
+        const res = await triggerPrReviewRun({
+          userId: inst.userId,
+          config: null,
+          repoOwner,
+          repoName,
+          prNumber: payload.pull_request.number,
+          prTitle: payload.pull_request.title ?? null,
+          prUrl: payload.pull_request.html_url ?? null,
+          headSha,
+          headBranch: payload.pull_request.head?.ref ?? null,
+          baseBranch: payload.pull_request.base?.ref ?? null,
+          triggerType:
+            action === "synchronize" ? "pr_synchronize" : "pr_opened",
+        }).catch(() => ({ triggered: false }));
+        if (res.triggered) reviewsTriggered += 1;
+      }
+    }
+
     return Response.json({
       ok: true,
       event: "pull_request",
@@ -597,6 +656,39 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   const existing = await getInstallationsByInstallationId(installationId);
+
+  // First-install path: no DB row exists yet. Resolve the installing user
+  // from the GitHub account on the payload so the installation is recorded
+  // even if the browser install callback never ran (e.g. app installed
+  // directly from GitHub's App page or GitHub's setup redirect was skipped).
+  // Without this row, zero-config @entry-agents mentions and auto PR reviews
+  // silently no-op with "no-repo-mention-config".
+  if (existing.length === 0 && account && repositorySelection) {
+    const resolvedUserId = await findUserIdByGitHubAccount({
+      githubUserId: account.id ?? null,
+      githubLogin: account.login,
+    }).catch(() => null);
+    if (resolvedUserId) {
+      await upsertInstallation({
+        userId: resolvedUserId,
+        installationId,
+        accountLogin: account.login,
+        accountType: normalizeAccountType(account.type),
+        repositorySelection,
+        installationUrl,
+      });
+      return Response.json({
+        ok: true,
+        installed: true,
+        userId: resolvedUserId,
+      });
+    }
+    return Response.json({
+      ok: true,
+      installed: false,
+      reason: "installer-not-linked",
+    });
+  }
 
   // full upsert when we have account info and existing rows to update
   if (existing.length > 0 && account) {
