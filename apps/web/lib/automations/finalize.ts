@@ -14,8 +14,10 @@ import {
 } from "@/lib/email/client";
 import { verifyRepoAccess } from "@/lib/github/access";
 import {
+  getAppJwt,
   isGitHubAppConfigured,
   mintInstallationToken,
+  mintReadOnlyInstallationToken,
   revokeInstallationToken,
 } from "@/lib/github/app";
 
@@ -143,7 +145,24 @@ async function resolveGithubBotToken(params: {
     requiredUserPermission: "read",
   }).catch(() => ({ ok: false as const }));
 
-  if (!access.ok) {
+  let installationId: number | null = access.ok ? access.installationId : null;
+  let repositoryId: number | null = access.ok ? access.repositoryId : null;
+
+  // The DB lookup misses when the app is installed on an account that has no
+  // Entry user row (e.g. `entryagents`, with `thirdbase1` as collaborator) —
+  // the installation exists on GitHub even though no github_installations row
+  // does. Ask GitHub directly which installation covers this repo and resolve
+  // the repository id through a metadata-only installation token.
+  if (installationId === null) {
+    const discovered = await discoverRepoInstallation({
+      repoOwner: params.repoOwner,
+      repoName: params.repoName,
+    }).catch(() => null);
+    installationId = discovered?.installationId ?? null;
+    repositoryId = discovered?.repositoryId ?? null;
+  }
+
+  if (installationId === null || repositoryId === null) {
     console.warn(
       "[automations/finalize] No GitHub App installation found for repo; skipping bot post",
       { repoOwner: params.repoOwner, repoName: params.repoName },
@@ -152,8 +171,8 @@ async function resolveGithubBotToken(params: {
   }
 
   const scoped = await mintInstallationToken({
-    installationId: access.installationId,
-    repositoryIds: [access.repositoryId],
+    installationId,
+    repositoryIds: [repositoryId],
     permissions: {
       pull_requests: "write",
       issues: "write",
@@ -168,6 +187,63 @@ async function resolveGithubBotToken(params: {
     "[automations/finalize] Failed to mint installation token; skipping bot post",
   );
   return null;
+}
+
+/**
+ * Ask GitHub which App installation covers `owner/repo`, then resolve the repo
+ * id through a metadata-only installation token. Works with no DB rows — the
+ * GitHub App API is the source of truth for installations.
+ */
+async function discoverRepoInstallation(params: {
+  repoOwner: string;
+  repoName: string;
+}): Promise<{ installationId: number; repositoryId: number } | null> {
+  const appJwt = await getAppJwt().catch(() => null);
+  if (!appJwt) return null;
+
+  const owner = encodeURIComponent(params.repoOwner);
+  const repo = encodeURIComponent(params.repoName);
+  const res = await fetch(
+    `https://api.github.com/repos/${owner}/${repo}/installation`,
+    {
+      headers: {
+        Authorization: `Bearer ${appJwt}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+      signal: AbortSignal.timeout(10_000),
+    },
+  );
+  if (!res.ok) return null;
+  const installation = (await res.json()) as { id?: number };
+  if (typeof installation.id !== "number") return null;
+
+  const readToken = await mintReadOnlyInstallationToken(installation.id).catch(
+    () => null,
+  );
+  if (!readToken) return null;
+  try {
+    const repoRes = await fetch(
+      `https://api.github.com/repos/${owner}/${repo}`,
+      {
+        headers: {
+          Authorization: `Bearer ${readToken}`,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        signal: AbortSignal.timeout(10_000),
+      },
+    );
+    if (!repoRes.ok) return null;
+    const repoData = (await repoRes.json()) as { id?: number };
+    if (typeof repoData.id !== "number") return null;
+    return {
+      installationId: installation.id,
+      repositoryId: repoData.id,
+    };
+  } finally {
+    await revokeInstallationToken(readToken).catch(() => {});
+  }
 }
 
 async function postGithubReviewOrComment(params: {

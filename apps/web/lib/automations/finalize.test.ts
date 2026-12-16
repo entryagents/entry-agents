@@ -32,8 +32,10 @@ mock.module("@/lib/github/access", () => ({
 }));
 mock.module("@/lib/github/app", () => ({
   isGitHubAppConfigured: () => appConfigured,
+  getAppJwt: async () => "mock-app-jwt",
   mintInstallationToken: async () =>
     mintedToken ? { token: mintedToken, expiresAt: null } : null,
+  mintReadOnlyInstallationToken: async () => "mock-read-token",
   revokeInstallationToken: async () => undefined,
 }));
 // STRICT bot-only: finalize must NEVER ask for the connected user's token.
