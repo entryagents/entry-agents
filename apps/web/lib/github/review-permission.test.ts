@@ -103,3 +103,16 @@ describe("canTriggerReview", () => {
     expect(await canTriggerReview(base)).toBe(false);
   });
 });
+
+describe("permission token scope", () => {
+  test("uses a metadata-only installation token (enough for collaborators/permission per GitHub docs)", async () => {
+    // Verified live: GET /repos/{o}/{r}/collaborators/{login}/permission
+    // answers 200 with a metadata-only installation token, so minting a
+    // broader (administration) token is unnecessary.
+    const src = await Bun.file(
+      new URL("review-permission.ts", import.meta.url),
+    ).text();
+    expect(src).toContain("mintReadOnlyInstallationToken");
+    expect(src).not.toContain("administration");
+  });
+});

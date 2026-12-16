@@ -222,9 +222,29 @@ describe("review body + inline finder helpers", () => {
     expect(parseBotFindingHeader("quote:\n> **[HIGH] quoted**\n")).toBeNull();
   });
 
-  test("findingKey includes severity so severity changes do not collapse", async () => {
+  test("findingKey ignores line so a shifted line does not re-post as duplicate", async () => {
     const { findingKey } = await finalizePromise;
-    expect(findingKey("a.ts", 1, "high", "T")).toBe("a.ts:1:HIGH:T");
-    expect(findingKey("a.ts", 1, "low", "T")).toBe("a.ts:1:LOW:T");
+    expect(findingKey("a.ts", 1, "high", "T")).toBe("a.ts:HIGH:T");
+    expect(findingKey("a.ts", 99, "high", "T")).toBe("a.ts:HIGH:T");
+    expect(findingKey("a.ts", 1, "low", "T")).toBe("a.ts:LOW:T");
+  });
+
+  test("parseBotFindingHeader keeps a title containing markdown asterisks", async () => {
+    const { parseBotFindingHeader } = await finalizePromise;
+    expect(
+      parseBotFindingHeader("**[HIGH] Fix **bold** title**\nbody"),
+    ).toEqual({ severity: "HIGH", title: "Fix **bold** title" });
+  });
+});
+
+describe("resolve addressed threads policy", () => {
+  test("does not resolve threads when the review was unstructured", async () => {
+    // Static guard on the source: resolution must be gated on `structured`
+    // so an unparseable review or an empty approve never marks old findings
+    // addressed.
+    const src = await Bun.file(new URL("finalize.ts", import.meta.url)).text();
+    expect(src).toContain("if (!params.structured) return;");
+    expect(src).toContain("structured: params.structured === true");
+    expect(src).toContain("structured: extracted.isStructuredReview");
   });
 });
