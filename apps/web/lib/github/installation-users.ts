@@ -41,14 +41,20 @@ export async function resolveEntryUsersForRepoInstallation(params: {
       },
     );
     if (!res.ok) return [];
-    const collaborators = (await res.json()) as Array<{ login?: string }>;
+    const collaborators = (await res.json()) as Array<{
+      id?: number;
+      login?: string;
+    }>;
     if (!Array.isArray(collaborators)) return [];
 
     const userIds = new Set<string>();
     for (const collaborator of collaborators) {
-      if (!collaborator?.login) continue;
+      if (!collaborator?.login && !collaborator?.id) continue;
+      // Prefer the numeric GitHub id (stable across renames and immune to
+      // duplicate username collisions); login is only a fallback.
       const userId = await findUserIdByGitHubAccount({
-        githubLogin: collaborator.login,
+        githubUserId: collaborator.id ?? null,
+        githubLogin: collaborator.login ?? null,
       }).catch(() => null);
       if (userId) userIds.add(userId);
     }

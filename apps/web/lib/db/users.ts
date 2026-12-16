@@ -58,9 +58,16 @@ export async function findUserIdByGitHubAccount(params: {
 
   const login = params.githubLogin?.trim().toLowerCase();
   if (login) {
+    // Only match a user who actually has a GitHub account linked. Usernames
+    // are not unique proof of identity — e.g. an unlinked duplicate account
+    // named "thirdbase1" exists alongside the real GitHub-linked user.
     const [row] = await db
       .select({ userId: users.id })
       .from(users)
+      .innerJoin(
+        accounts,
+        and(eq(accounts.userId, users.id), eq(accounts.providerId, "github")),
+      )
       .where(sql`lower(${users.username}) = ${login}`)
       .limit(1);
     if (row?.userId) return row.userId;
