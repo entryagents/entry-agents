@@ -17,6 +17,7 @@ import {
 } from "@/lib/db/automations";
 import { archiveSession } from "@/lib/sandbox/archive-session";
 import { findUserIdByGitHubAccount } from "@/lib/db/users";
+import { resolveEntryUsersForRepoInstallation } from "@/lib/github/installation-users";
 
 const installationWebhookSchema = z.object({
   action: z.string(),
@@ -180,6 +181,35 @@ function extractBotMentionInstruction(body: string): string | null {
   return (match[1] ?? "").trim();
 }
 
+/**
+ * Who should own an automated review/comment for a repo?
+ *
+ * 1. Explicit repo_review_configs rows (handled by callers).
+ * 2. github_installations rows for this installation, if any.
+ * 3. Otherwise the repo's collaborators, mapped to Entry users through the
+ *    installation token — this is what makes zero-config work when the
+ *    installation belongs to a GitHub account with no Entry account
+ *    (e.g. `entryagents`, while `thirdbase1` is the Entry user and
+ *    collaborator). Survives GitHub installation sync pruning DB rows.
+ */
+async function resolveRepoReviewUserIds(params: {
+  installationId?: number;
+  repoOwner: string;
+  repoName: string;
+}): Promise<string[]> {
+  const { installationId, repoOwner, repoName } = params;
+  if (!installationId) return [];
+  const installations = await getInstallationsByInstallationId(installationId);
+  if (installations.length > 0) {
+    return [...new Set(installations.map((i) => i.userId))];
+  }
+  return resolveEntryUsersForRepoInstallation({
+    installationId,
+    repoOwner,
+    repoName,
+  });
+}
+
 async function handleIssueCommentWebhook(
   payload: z.infer<typeof issueCommentWebhookSchema>,
 ): Promise<Response> {
@@ -236,15 +266,14 @@ async function handleIssueCommentWebhook(
   }
 
   if (payload.installation?.id) {
-    const installations = await getInstallationsByInstallationId(
-      payload.installation.id,
-    );
-    const seenUsers = new Set<string>();
-    for (const inst of installations) {
-      if (seenUsers.has(inst.userId)) continue;
-      seenUsers.add(inst.userId);
+    const ownerIds = await resolveRepoReviewUserIds({
+      installationId: payload.installation.id,
+      repoOwner,
+      repoName,
+    });
+    for (const userId of ownerIds) {
       const res = await triggerPrReviewRun({
-        userId: inst.userId,
+        userId,
         config: null,
         repoOwner,
         repoName,
@@ -331,15 +360,14 @@ async function handlePullRequestReviewCommentWebhook(
   }
 
   if (configs.length === 0 && payload.installation?.id) {
-    const installations = await getInstallationsByInstallationId(
-      payload.installation.id,
-    );
-    const seenUsers = new Set<string>();
-    for (const inst of installations) {
-      if (seenUsers.has(inst.userId)) continue;
-      seenUsers.add(inst.userId);
+    const ownerIds = await resolveRepoReviewUserIds({
+      installationId: payload.installation.id,
+      repoOwner,
+      repoName,
+    });
+    for (const userId of ownerIds) {
       const res = await triggerPrReviewRun({
-        userId: inst.userId,
+        userId,
         config: null,
         repoOwner,
         repoName,
@@ -444,15 +472,14 @@ async function handlePullRequestWebhook(
       !payload.pull_request.draft &&
       payload.installation?.id
     ) {
-      const installations = await getInstallationsByInstallationId(
-        payload.installation.id,
-      );
-      const seenUsers = new Set<string>();
-      for (const inst of installations) {
-        if (seenUsers.has(inst.userId)) continue;
-        seenUsers.add(inst.userId);
+      const ownerIds = await resolveRepoReviewUserIds({
+        installationId: payload.installation.id,
+        repoOwner,
+        repoName,
+      });
+      for (const userId of ownerIds) {
         const res = await triggerPrReviewRun({
-          userId: inst.userId,
+          userId,
           config: null,
           repoOwner,
           repoName,

@@ -106,6 +106,17 @@ mock.module("@/lib/db/users", () => ({
   },
 }));
 
+let collaboratorUserIds: string[] = [];
+const resolveCollaboratorCalls: Array<Record<string, unknown>> = [];
+mock.module("@/lib/github/installation-users", () => ({
+  resolveEntryUsersForRepoInstallation: async (
+    params: Record<string, unknown>,
+  ) => {
+    resolveCollaboratorCalls.push(params);
+    return collaboratorUserIds;
+  },
+}));
+
 mock.module("@/lib/db/installations", () => ({
   ...realDbInstallations,
   deleteInstallationByInstallationId: async () => 0,
@@ -409,6 +420,8 @@ describe("POST /api/github/webhook (auto review without mention)", () => {
   beforeEach(() => {
     process.env.GITHUB_WEBHOOK_SECRET = WEBHOOK_SECRET;
     installationsByInstallationId = [{ userId: "user-1" }];
+    collaboratorUserIds = ["collab-user"];
+    resolveCollaboratorCalls.length = 0;
     triggerPrReviewRunCalls.length = 0;
   });
 
@@ -428,6 +441,21 @@ describe("POST /api/github/webhook (auto review without mention)", () => {
     expect(res.status).toBe(200);
     expect(json.reviewsTriggered).toBe(0);
     expect(triggerPrReviewRunCalls).toHaveLength(0);
+  });
+
+  test("uses repo collaborators when the installation has no DB row (install owned by a non-Entry account)", async () => {
+    installationsByInstallationId = [];
+    collaboratorUserIds = ["collab-user", "other-user"];
+    const res = await postPullRequestEvent(openedPullRequestPayload(false));
+    const json = (await res.json()) as { reviewsTriggered: number };
+
+    expect(res.status).toBe(200);
+    expect(resolveCollaboratorCalls).toHaveLength(1);
+    expect(json.reviewsTriggered).toBe(2);
+    const owners = triggerPrReviewRunCalls.map(
+      (c) => (c as { userId?: string }).userId,
+    );
+    expect(owners).toEqual(["collab-user", "other-user"]);
   });
 
   test("ignores PR events opened by a bot", async () => {
