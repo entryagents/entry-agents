@@ -141,3 +141,90 @@ describe("bot-only posting policy (module wiring)", () => {
     expect(src).toContain("resolveGithubBotToken");
   });
 });
+
+describe("review body + inline finder helpers", () => {
+  test("anchored inline-rendered finding shows index only (no duplicate detail)", async () => {
+    const { buildReviewBodyLines } = await finalizePromise;
+    const lines = buildReviewBodyLines({
+      verdictBadge: "Changes Requested",
+      confidence: 2,
+      summary: "Body summary.",
+      findings: [
+        {
+          severity: "high",
+          title: "Race",
+          file: "a.ts",
+          line: 10,
+          description: "Detail only inline.",
+          suggestion: "Fix inline.",
+        },
+      ],
+      inlineRenderedIdx: new Set([0]),
+      fixUrl: "https://x/fix",
+      chatUrl: "https://x/chat",
+    }).join("\n");
+    expect(lines).toContain("**[HIGH]** Race `a.ts:10`");
+    expect(lines).not.toContain("Detail only inline.");
+  });
+
+  test("summary-only retry keeps full detail for anchored findings", async () => {
+    const { buildReviewBodyLines } = await finalizePromise;
+    const lines = buildReviewBodyLines({
+      verdictBadge: "Changes Requested",
+      summary: "Body summary.",
+      findings: [
+        {
+          severity: "high",
+          title: "Race",
+          file: "a.ts",
+          line: 10,
+          description: "Detail must survive retry.",
+          suggestion: "Fix survives too.",
+        },
+      ],
+      inlineRenderedIdx: new Set(),
+      fixUrl: "https://x/fix",
+      chatUrl: "https://x/chat",
+    }).join("\n");
+    expect(lines).toContain("Detail must survive retry.");
+    expect(lines).toContain("Fix survives too.");
+    expect(lines).toContain("findingIndex=0");
+  });
+
+  test("deduped finding (not re-posted inline) keeps detail and Fix link in body", async () => {
+    const { buildReviewBodyLines } = await finalizePromise;
+    const lines = buildReviewBodyLines({
+      verdictBadge: "Changes Requested",
+      summary: "s",
+      findings: [
+        {
+          severity: "medium",
+          title: "Old",
+          file: "b.ts",
+          line: 3,
+          description: "Already commented earlier.",
+        },
+      ],
+      inlineRenderedIdx: new Set(),
+      fixUrl: "https://x/fix",
+      chatUrl: "https://x/chat",
+    }).join("\n");
+    expect(lines).toContain("Already commented earlier.");
+    expect(lines).toContain("findingIndex=0");
+  });
+
+  test("parseBotFindingHeader is anchored to the start (ignores quoted headers)", async () => {
+    const { parseBotFindingHeader } = await finalizePromise;
+    expect(parseBotFindingHeader("**[HIGH] Real title**\nbody")).toEqual({
+      severity: "HIGH",
+      title: "Real title",
+    });
+    expect(parseBotFindingHeader("quote:\n> **[HIGH] quoted**\n")).toBeNull();
+  });
+
+  test("findingKey includes severity so severity changes do not collapse", async () => {
+    const { findingKey } = await finalizePromise;
+    expect(findingKey("a.ts", 1, "high", "T")).toBe("a.ts:1:HIGH:T");
+    expect(findingKey("a.ts", 1, "low", "T")).toBe("a.ts:1:LOW:T");
+  });
+});

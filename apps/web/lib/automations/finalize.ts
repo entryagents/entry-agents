@@ -246,49 +246,306 @@ async function discoverRepoInstallation(params: {
   }
 }
 
+export type BotInlineComment = {
+  id: number;
+  path: string;
+  line: number;
+  body: string;
+  severity: string;
+  title: string;
+  key: string;
+};
+
 /**
- * Existing inline-review-comment keys already posted by our bot on this PR.
- * One thread per finding across re-reviews (Greptile/CodeRabbit/Devin
- * lifecycle: don't re-post the same comment on every push).
- * Key = path + line + "[SEVERITY title]".
+ * Parse the leading header line of one of our inline comments:
+ *   **[HIGH] Title**
+ * Anchored at the start of the body (no multiline flag) so quoted text inside
+ * a comment can never masquerade as a finding header.
  */
-async function fetchExistingBotInlineKeys(params: {
+export function parseBotFindingHeader(
+  body: string,
+): { severity: string; title: string } | null {
+  const match = (body ?? "").match(/^\*\*\[([A-Za-z+]+)\]\s*(.+?)\*\*/);
+  if (!match?.[1] || !match[2]) return null;
+  return { severity: match[1].trim().toUpperCase(), title: match[2].trim() };
+}
+
+/** Stable identity for a finding across pushes: path + line + severity + title. */
+export function findingKey(
+  path: string,
+  line: number,
+  severity: string,
+  title: string,
+): string {
+  return `${path}:${line}:${severity.toUpperCase()}:${title}`;
+}
+
+/**
+ * All inline comments our bot has already posted on this PR, across pages.
+ * Uses `line` (current) with a fallback to `original_line` so comments that
+ * went outdated after a push still count (GitHub returns line: null once the
+ * line moved; original_line keeps the original number).
+ */
+async function fetchExistingBotInlineComments(params: {
   token: string;
   repoOwner: string;
   repoName: string;
   prNumber: number;
   botLogin: string;
-}): Promise<Set<string>> {
+}): Promise<BotInlineComment[]> {
   const owner = encodeURIComponent(params.repoOwner);
   const repo = encodeURIComponent(params.repoName);
-  const res = await fetch(
-    `https://api.github.com/repos/${owner}/${repo}/pulls/${params.prNumber}/comments?per_page=100`,
-    {
-      headers: {
-        Authorization: `Bearer ${params.token}`,
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
+  const out: BotInlineComment[] = [];
+  for (let page = 1; page <= 10; page++) {
+    const res = await fetch(
+      `https://api.github.com/repos/${owner}/${repo}/pulls/${params.prNumber}/comments?per_page=100&page=${page}`,
+      {
+        headers: {
+          Authorization: `Bearer ${params.token}`,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        signal: AbortSignal.timeout(15_000),
       },
+    ).catch(() => null);
+    if (!res?.ok) break;
+    const rows = (await res.json().catch(() => [])) as Array<{
+      id?: number;
+      user?: { login?: string };
+      path?: string;
+      line?: number | null;
+      original_line?: number | null;
+      body?: string;
+    }>;
+    if (!Array.isArray(rows) || rows.length === 0) break;
+    for (const row of rows) {
+      if (row.user?.login !== params.botLogin) continue;
+      if (typeof row.id !== "number" || !row.path) continue;
+      const line =
+        typeof row.line === "number"
+          ? row.line
+          : typeof row.original_line === "number"
+            ? row.original_line
+            : null;
+      if (line === null) continue;
+      const header = parseBotFindingHeader(row.body ?? "");
+      if (!header) continue;
+      out.push({
+        id: row.id,
+        path: row.path,
+        line,
+        body: row.body ?? "",
+        severity: header.severity,
+        title: header.title,
+        key: findingKey(row.path, line, header.severity, header.title),
+      });
+    }
+    if (rows.length < 100) break;
+  }
+  return out;
+}
+
+/**
+ * Reply "Addressed in commit <sha>" and resolve the review thread for any
+ * previously-posted inline comment whose finding (path + title) is no longer
+ * in the current review — the CodeRabbit lifecycle ("Addressed in commit").
+ * Best effort: never throws.
+ */
+async function resolveAddressedThreads(params: {
+  token: string;
+  repoOwner: string;
+  repoName: string;
+  prNumber: number;
+  headSha: string;
+  existing: BotInlineComment[];
+  currentFindings: PrReviewFinding[];
+}): Promise<void> {
+  if (params.existing.length === 0) return;
+  const current = new Set(
+    params.currentFindings
+      .filter((f) => f.file)
+      .map((f) => `${f.file}:${f.title}`),
+  );
+  const addressed = params.existing.filter(
+    (c) => !current.has(`${c.path}:${c.title}`),
+  );
+  if (addressed.length === 0) return;
+
+  const owner = encodeURIComponent(params.repoOwner);
+  const repo = encodeURIComponent(params.repoName);
+  const headers = {
+    Authorization: `Bearer ${params.token}`,
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "Content-Type": "application/json",
+  };
+
+  // Map comment id -> review thread id (GraphQL is the only way to resolve).
+  const threadByCommentId = new Map<number, string>();
+  try {
+    const query = `query($owner:String!,$repo:String!,$number:Int!){
+      repository(owner:$owner,name:$repo){
+        pullRequest(number:$number){
+          reviewThreads(first:100){
+            nodes{ id isResolved comments(first:1){ nodes{ databaseId } } }
+          }
+        }
+      }
+    }`;
+    const gql = await fetch("https://api.github.com/graphql", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        query,
+        variables: {
+          owner: params.repoOwner,
+          repo: params.repoName,
+          number: params.prNumber,
+        },
+      }),
       signal: AbortSignal.timeout(15_000),
-    },
-  ).catch(() => null);
-  if (!res?.ok) return new Set();
-  const rows = (await res.json().catch(() => [])) as Array<{
-    user?: { login?: string };
-    path?: string;
-    line?: number | null;
-    body?: string;
-  }>;
-  if (!Array.isArray(rows)) return new Set();
-  const keys = new Set<string>();
-  for (const row of rows) {
-    if (row.user?.login !== params.botLogin) continue;
-    const titleMatch = (row.body ?? "").match(/^\*\*\[[A-Z+]+\]\s*(.+?)\*\*/m);
-    if (titleMatch?.[1] && row.path && typeof row.line === "number") {
-      keys.add(`${row.path}:${row.line}:${titleMatch[1].trim()}`);
+    });
+    if (gql.ok) {
+      const json = (await gql.json().catch(() => null)) as {
+        data?: {
+          repository?: {
+            pullRequest?: {
+              reviewThreads?: {
+                nodes?: Array<{
+                  id?: string;
+                  isResolved?: boolean;
+                  comments?: { nodes?: Array<{ databaseId?: number }> };
+                }>;
+              };
+            };
+          };
+        };
+      } | null;
+      const nodes =
+        json?.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
+      for (const node of nodes) {
+        if (!node.id || node.isResolved) continue;
+        const dbId = node.comments?.nodes?.[0]?.databaseId;
+        if (typeof dbId === "number") threadByCommentId.set(dbId, node.id);
+      }
+    }
+  } catch {
+    // resolution is best-effort
+  }
+
+  for (const comment of addressed) {
+    const shortSha = params.headSha.slice(0, 7);
+    await fetch(
+      `https://api.github.com/repos/${owner}/${repo}/pulls/${params.prNumber}/comments/${comment.id}/replies`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ body: `Addressed in ${shortSha}` }),
+        signal: AbortSignal.timeout(15_000),
+      },
+    ).catch(() => null);
+    const threadId = threadByCommentId.get(comment.id);
+    if (threadId) {
+      await fetch("https://api.github.com/graphql", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          query: `mutation($threadId:ID!){ resolveReviewThread(input:{threadId:$threadId}){ thread{ isResolved } } }`,
+          variables: { threadId },
+        }),
+        signal: AbortSignal.timeout(15_000),
+      }).catch(() => null);
     }
   }
-  return keys;
+}
+
+/**
+ * Build the review body. Findings already rendered as inline comments show a
+ * one-line index entry (severity, title, location) with the detail living on
+ * the line; everything else (unanchored, or anchored but already commented in
+ * an earlier review so not re-posted) keeps full detail + Fix link in the
+ * body so a review is always self-sufficient.
+ */
+export function buildReviewBodyLines(args: {
+  verdictBadge: string;
+  confidence?: number | null;
+  summary: string;
+  findings: PrReviewFinding[];
+  inlineRenderedIdx: Set<number>;
+  fixUrl: string;
+  chatUrl: string;
+  reviewCounter?: number;
+}): string[] {
+  const { verdictBadge, confidence, summary, findings, inlineRenderedIdx } =
+    args;
+  const { fixUrl, chatUrl } = args;
+  const lines: string[] = [
+    `### Entry Automated Review — **${verdictBadge}**${typeof confidence === "number" ? ` · Confidence ${confidence}/5` : ""}`,
+    "",
+    summary || "Review completed.",
+  ];
+
+  if (findings.length > 0) {
+    lines.push("", "#### Findings");
+    findings.forEach((f, idx) => {
+      const loc = f.file ? ` \`${f.file}${f.line ? `:${f.line}` : ""}\`` : "";
+      const severity = `**[${f.severity.toUpperCase()}]**`;
+      if (inlineRenderedIdx.has(idx)) {
+        lines.push(`${idx + 1}. ${severity} ${f.title}${loc}`);
+      } else {
+        lines.push(
+          `${idx + 1}. ${severity} **${f.title}**${loc} — [Fix this in Entry →](${`${fixUrl}&findingIndex=${idx}`})`,
+        );
+        if (f.description) lines.push(`   ${f.description}`);
+        if (f.suggestion) lines.push(`   *Suggestion:* ${f.suggestion}`);
+      }
+    });
+  }
+
+  lines.push(
+    "",
+    "---",
+    findings.length > 0
+      ? `[**Fix all in Entry →**](${fixUrl}) · [View full review chat](${chatUrl})${typeof args.reviewCounter === "number" ? ` · Reviews (${args.reviewCounter})` : ""}`
+      : `[Open review chat in Entry →](${chatUrl})${typeof args.reviewCounter === "number" ? ` · Reviews (${args.reviewCounter})` : ""}`,
+  );
+  return lines;
+}
+
+/** Count prior reviews by our bot on this PR (paginated, best effort). */
+async function fetchBotReviewCount(params: {
+  token: string;
+  repoOwner: string;
+  repoName: string;
+  prNumber: number;
+  botLogin: string;
+}): Promise<number> {
+  const owner = encodeURIComponent(params.repoOwner);
+  const repo = encodeURIComponent(params.repoName);
+  let count = 0;
+  for (let page = 1; page <= 10; page++) {
+    const res = await fetch(
+      `https://api.github.com/repos/${owner}/${repo}/pulls/${params.prNumber}/reviews?per_page=100&page=${page}`,
+      {
+        headers: {
+          Authorization: `Bearer ${params.token}`,
+          Accept: "application/vnd.github+json",
+          "X-GitHub-Api-Version": "2022-11-28",
+        },
+        signal: AbortSignal.timeout(15_000),
+      },
+    ).catch(() => null);
+    if (!res?.ok) break;
+    const rows = (await res.json().catch(() => [])) as Array<{
+      user?: { login?: string };
+    }>;
+    if (!Array.isArray(rows) || rows.length === 0) break;
+    for (const r of rows) {
+      if (r.user?.login === params.botLogin) count += 1;
+    }
+    if (rows.length < 100) break;
+  }
+  return count;
 }
 
 async function postGithubReviewOrComment(params: {
@@ -357,43 +614,41 @@ async function postGithubReviewOrComment(params: {
     }
 
     // Structured Pull Request Review
-    const verdictBadge =
-      params.verdict === "approve"
-        ? "Approved"
-        : params.verdict === "request_changes"
-          ? "Changes Requested"
-          : "Comment";
 
-    // Findings anchored to file+line get their full detail in an INLINE review
-    // comment, not the review body. The body stays a high-level summary plus a
-    // compact index (title + location) — no repeated description/suggestion.
-    // Unanchored findings (no file/line) keep their detail in the body.
-    const anchoredIdx = new Set<number>();
-    for (const [idx, f] of params.findings.entries()) {
-      if (Boolean(f.file) && typeof f.line === "number") anchoredIdx.add(idx);
-    }
-
+    // Findings anchored to file+line get their detail in an INLINE review
+    // comment; the body keeps a compact index for them. Everything else
+    // (unanchored, or anchored but already posted earlier and therefore not
+    // re-posted) keeps full detail + Fix link in the body so nothing is lost.
     const botLogin = `${(
       process.env.NEXT_PUBLIC_GITHUB_APP_SLUG || "entry-agents"
     )
       .trim()
       .toLowerCase()}[bot]`;
-    const existingBotKeys = await fetchExistingBotInlineKeys({
+    const existingInline = await fetchExistingBotInlineComments({
       token: tokenInfo.token,
       repoOwner: params.repoOwner,
       repoName: params.repoName,
       prNumber: params.prNumber,
       botLogin,
     });
+    const existingKeys = new Set(existingInline.map((c) => c.key));
 
-    const inlineComments = params.findings
-      .map((f, idx) => ({ f, idx }))
-      .filter(({ f }) => Boolean(f.file) && typeof f.line === "number")
-      .filter(({ f }) => !existingBotKeys.has(`${f.file}:${f.line}:${f.title}`))
-      .map(({ f, idx }) => ({
-        path: f.file as string,
-        line: f.line as number,
-        side: "RIGHT" as const,
+    const inlineComments: Array<{
+      path: string;
+      line: number;
+      side: "RIGHT";
+      body: string;
+    }> = [];
+    const inlineRenderedIdx = new Set<number>();
+    for (const [idx, f] of params.findings.entries()) {
+      if (!f.file || typeof f.line !== "number") continue;
+      const key = findingKey(f.file, f.line, f.severity, f.title);
+      if (existingKeys.has(key)) continue; // already commented on a past review
+      inlineRenderedIdx.add(idx);
+      inlineComments.push({
+        path: f.file,
+        line: f.line,
+        side: "RIGHT",
         body: [
           `**[${f.severity.toUpperCase()}] ${f.title}**`,
           "",
@@ -402,38 +657,15 @@ async function postGithubReviewOrComment(params: {
           "",
           `[Fix this in Entry →](${`${fixUrl}&findingIndex=${idx}`})`,
         ].join("\n"),
-      }));
-
-    const lines: string[] = [
-      `### Entry Automated Review — **${verdictBadge}**${typeof params.confidence === "number" ? ` · Confidence ${params.confidence}/5` : ""}`,
-      "",
-      params.summary || "Review completed.",
-    ];
-
-    if (params.findings.length > 0) {
-      lines.push("", "#### Findings");
-      params.findings.forEach((f, idx) => {
-        const loc = f.file ? ` \`${f.file}${f.line ? `:${f.line}` : ""}\`` : "";
-        const severity = `**[${f.severity.toUpperCase()}]**`;
-        if (anchoredIdx.has(idx)) {
-          lines.push(`${idx + 1}. ${severity} ${f.title}${loc}`);
-        } else {
-          lines.push(
-            `${idx + 1}. ${severity} **${f.title}**${loc} — [Fix this in Entry →](${`${fixUrl}&findingIndex=${idx}`})`,
-          );
-          if (f.description) lines.push(`   ${f.description}`);
-          if (f.suggestion) lines.push(`   *Suggestion:* ${f.suggestion}`);
-        }
       });
     }
 
-    lines.push(
-      "",
-      "---",
-      params.findings.length > 0
-        ? `[**Fix all in Entry →**](${fixUrl}) · [View full review chat](${chatUrl})`
-        : `[Open review chat in Entry →](${chatUrl})`,
-    );
+    const verdictBadge =
+      params.verdict === "approve"
+        ? "Approved"
+        : params.verdict === "request_changes"
+          ? "Changes Requested"
+          : "Comment";
 
     const ghEvent =
       params.verdict === "approve"
@@ -442,7 +674,34 @@ async function postGithubReviewOrComment(params: {
           ? "REQUEST_CHANGES"
           : "COMMENT";
 
-    const postReview = (comments: typeof inlineComments) =>
+    // Build body lines; `inlineRenderedIdx` shrinks to empty on a
+    // summary-only retry so the body becomes self-sufficient again.
+    // Greptile-style footer: how many times this PR has been reviewed.
+    const priorReviews = await fetchBotReviewCount({
+      token: tokenInfo.token,
+      repoOwner: params.repoOwner,
+      repoName: params.repoName,
+      prNumber: params.prNumber,
+      botLogin,
+    }).catch(() => 0);
+    const reviewCounter = priorReviews + 1;
+
+    const makeLines = (inlineIdx: Set<number>) =>
+      buildReviewBodyLines({
+        verdictBadge,
+        confidence: params.confidence,
+        summary: params.summary,
+        findings: params.findings,
+        inlineRenderedIdx: inlineIdx,
+        fixUrl,
+        chatUrl,
+        reviewCounter,
+      });
+
+    const postReview = (
+      comments: typeof inlineComments,
+      inlineIdx: Set<number>,
+    ) =>
       fetch(
         `https://api.github.com/repos/${owner}/${repo}/pulls/${params.prNumber}/reviews`,
         {
@@ -453,7 +712,7 @@ async function postGithubReviewOrComment(params: {
               params.headSha && params.headSha.length >= 7
                 ? params.headSha
                 : undefined,
-            body: lines.join("\n"),
+            body: makeLines(inlineIdx).join("\n"),
             event: ghEvent,
             ...(comments.length > 0 ? { comments } : {}),
           }),
@@ -461,14 +720,25 @@ async function postGithubReviewOrComment(params: {
         },
       );
 
-    // Attempt PR review API first; fallback to issue comment (e.g. cannot APPROVE own PR)
-    let reviewRes = await postReview(inlineComments);
+    // Attempt PR review API with inline comments; if GitHub rejects a line
+    // (stale/outside diff), retry summary-only WITH FULL DETAIL in the body.
+    let reviewRes = await postReview(inlineComments, inlineRenderedIdx);
     if (!reviewRes.ok && inlineComments.length > 0) {
-      // A finding line may fall outside the diff — retry summary-only.
-      reviewRes = await postReview([]);
+      reviewRes = await postReview([], new Set<number>());
     }
 
     if (reviewRes.ok) {
+      // Lifecycle: resolve threads for findings that are no longer present.
+      await resolveAddressedThreads({
+        token: tokenInfo.token,
+        repoOwner: params.repoOwner,
+        repoName: params.repoName,
+        prNumber: params.prNumber,
+        headSha: params.headSha,
+        existing: existingInline,
+        currentFindings: params.findings,
+      }).catch(() => {});
+
       const data = (await reviewRes.json()) as {
         id?: number;
         html_url?: string;
@@ -484,7 +754,7 @@ async function postGithubReviewOrComment(params: {
       {
         method: "POST",
         headers,
-        body: JSON.stringify({ body: lines.join("\n") }),
+        body: JSON.stringify({ body: makeLines(new Set<number>()).join("\n") }),
         signal: AbortSignal.timeout(15_000),
       },
     );

@@ -11,9 +11,12 @@ import { mintReadOnlyInstallationToken, revokeInstallationToken } from "./app";
  * MUST check that the commenter actually has standing on the repo, otherwise
  * a stranger can burn the owner's credits and spam the PR.
  *
- * Allowed: repo owner/member/collaborator OR triage+ permission. GitHub's
- * `collaborators/{login}/permission` is authoritative (admin/maintain/write/
- * triage/read/none); `comment.author_association` is a cheap first check.
+ * Policy: repo OWNER always passes (cheap short-circuit); everyone else is
+ * checked against GitHub's authoritative `collaborators/{login}/permission`
+ * endpoint and must have triage or higher (`admin` / `maintain` / `write` /
+ * `triage`). We deliberately do NOT short-circuit on MEMBER/COLLABORATOR:
+ * read-only org members and read-only outside collaborators have those
+ * associations too.
  */
 export async function canTriggerReview(params: {
   installationId?: number | null;
@@ -23,11 +26,7 @@ export async function canTriggerReview(params: {
   authorAssociation?: string | null;
 }): Promise<boolean> {
   const association = (params.authorAssociation ?? "").toUpperCase();
-  if (
-    association === "OWNER" ||
-    association === "MEMBER" ||
-    association === "COLLABORATOR"
-  ) {
+  if (association === "OWNER") {
     return true;
   }
 
