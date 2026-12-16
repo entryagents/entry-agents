@@ -318,7 +318,7 @@ export async function triggerPrReviewRun(params: {
     id: crypto.randomUUID(),
     userId: params.userId,
     title:
-      `[${isCustomTask ? "@entry" : "PR Review"}] ${params.repoOwner}/${params.repoName} #${params.prNumber}`.slice(
+      `[${isCustomTask ? "@entry-agents" : "PR Review"}] ${params.repoOwner}/${params.repoName} #${params.prNumber}`.slice(
         0,
         140,
       ),
@@ -339,7 +339,7 @@ export async function triggerPrReviewRun(params: {
   const chatRecord = await createChat({
     id: crypto.randomUUID(),
     sessionId: sessionRecord.id,
-    title: `${isCustomTask ? "@entry" : "Review"} ${params.repoOwner}/${params.repoName} #${params.prNumber}${params.prTitle ? ` · ${params.prTitle.slice(0, 60)}` : ""}`,
+    title: `${isCustomTask ? "@entry-agents" : "Review"} ${params.repoOwner}/${params.repoName} #${params.prNumber}${params.prTitle ? ` · ${params.prTitle.slice(0, 60)}` : ""}`,
     modelId: modelId ?? undefined,
   });
 
@@ -363,7 +363,7 @@ export async function triggerPrReviewRun(params: {
 
   const promptLines = isCustomTask
     ? [
-        `You are @entry, invoked on ${params.isIssueOnly ? "GitHub Issue" : "Pull Request"} #${params.prNumber} in ${params.repoOwner}/${params.repoName}${params.prTitle ? ` ("${params.prTitle}")` : ""}.`,
+        `You are @entry-agents (the Entry GitHub App bot), invoked on ${params.isIssueOnly ? "GitHub Issue" : "Pull Request"} #${params.prNumber} in ${params.repoOwner}/${params.repoName}${params.prTitle ? ` ("${params.prTitle}")` : ""}.`,
         "You are running unattended in read-only GitHub mode. Use github_read (get_pr, list_pr_files, get_pr_diff, get_file, list_pr_comments, list_issues, list_commits) and any sandbox-free tools to thoroughly answer the user's request.",
         "Do NOT ask interactive questions. Your final response will be posted directly as a GitHub comment reply.",
         "",
@@ -391,6 +391,8 @@ export async function triggerPrReviewRun(params: {
         JSON.stringify(
           {
             verdict: "approve | comment | request_changes",
+            confidence:
+              "0-5 integer: how confident you are this PR is ready to merge (5 = very confident, 0 = not ready). Base it on severity/count of issues and complexity.",
             summary:
               "Concise 2-4 sentence summary of the PR and key takeaways.",
             findings: [

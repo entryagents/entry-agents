@@ -1,0 +1,141 @@
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+
+// finalize.ts pulls in DB/email/GitHub modules at import time. The pure
+// payload extractor is what we exercise here, plus (indirectly) that the
+// module loads with the bot-only token resolver wired to the app token
+// helpers. DB/email side effects of finalizeAutomationOrPrReviewRun are
+// covered by integration paths, not this unit file.
+let appConfigured = true;
+let mintedToken: string | null = "ghs_bot_token";
+let _userTokenRequested = false;
+
+mock.module("server-only", () => ({}));
+mock.module("@/lib/db/automations", () => ({
+  finalizeAutomationRunRecord: async () => ({}),
+  finalizePrReviewRunRecord: async () => undefined,
+  getAutomationById: async () => null,
+  getAutomationRunById: async () => null,
+  getPrReviewRunById: async () => null,
+  getRepoReviewConfig: async () => undefined,
+}));
+mock.module("@/lib/email/client", () => ({
+  sendAutomationCompletedEmail: async () => undefined,
+  sendAutomationFailedEmail: async () => undefined,
+  sendPrReviewCompletedEmail: async () => undefined,
+}));
+mock.module("@/lib/github/access", () => ({
+  verifyRepoAccess: async () => ({
+    ok: true,
+    installationId: 123,
+    repositoryId: 456,
+  }),
+}));
+mock.module("@/lib/github/app", () => ({
+  isGitHubAppConfigured: () => appConfigured,
+  mintInstallationToken: async () =>
+    mintedToken ? { token: mintedToken, expiresAt: null } : null,
+  revokeInstallationToken: async () => undefined,
+}));
+// STRICT bot-only: finalize must NEVER ask for the connected user's token.
+// If any code path still calls getUserGitHubToken, this mock records it and
+// the guard test below fails.
+mock.module("@/lib/github/token", () => ({
+  getUserGitHubToken: async () => {
+    _userTokenRequested = true;
+    return "gho_USER_TOKEN_SHOULD_NEVER_BE_USED";
+  },
+}));
+
+const finalizePromise = import("./finalize");
+
+function structuredReview(confidence: unknown): string {
+  return [
+    "I reviewed this PR.",
+    "",
+    "```json",
+    JSON.stringify({
+      verdict: "request_changes",
+      summary: "One blocking issue in auth.",
+      confidence,
+      findings: [
+        {
+          severity: "high",
+          title: "Token refresh race",
+          file: "apps/web/lib/auth.ts",
+          line: 42,
+          description: "Concurrent refreshes can mint duplicate sessions.",
+          suggestion: "Serialize refresh per user.",
+        },
+      ],
+    }),
+    "```",
+  ].join("\n");
+}
+
+describe("extractPrReviewPayload", () => {
+  test("parses verdict, findings and confidence from structured JSON", async () => {
+    const { extractPrReviewPayload } = await finalizePromise;
+    const out = extractPrReviewPayload(structuredReview(4));
+
+    expect(out.isStructuredReview).toBe(true);
+    expect(out.verdict).toBe("request_changes");
+    expect(out.confidence).toBe(4);
+    expect(out.findings).toHaveLength(1);
+    expect(out.findings[0]?.file).toBe("apps/web/lib/auth.ts");
+    expect(out.findings[0]?.line).toBe(42);
+  });
+
+  test.each([
+    [0, 0],
+    [5, 5],
+    [3, 3],
+  ])("keeps in-range confidence %s", async (input, expected) => {
+    const { extractPrReviewPayload } = await finalizePromise;
+    expect(extractPrReviewPayload(structuredReview(input)).confidence).toBe(
+      expected,
+    );
+  });
+
+  test.each([6, -1, "high", null, undefined])(
+    "drops invalid confidence %s to null",
+    async (input) => {
+      const { extractPrReviewPayload } = await finalizePromise;
+      expect(
+        extractPrReviewPayload(structuredReview(input)).confidence,
+      ).toBeNull();
+    },
+  );
+
+  test("unstructured text falls back to plain comment with null confidence", async () => {
+    const { extractPrReviewPayload } = await finalizePromise;
+    const out = extractPrReviewPayload("Just a friendly reply, no JSON here.");
+
+    expect(out.isStructuredReview).toBe(false);
+    expect(out.verdict).toBe("comment");
+    expect(out.confidence).toBeNull();
+    expect(out.findings).toEqual([]);
+  });
+});
+
+describe("bot-only posting policy (module wiring)", () => {
+  beforeEach(() => {
+    appConfigured = true;
+    mintedToken = "ghs_bot_token";
+    _userTokenRequested = false;
+  });
+  afterEach(() => {
+    appConfigured = true;
+    mintedToken = "ghs_bot_token";
+  });
+
+  test("finalize module does not import the user-token helper", async () => {
+    // Static guard: the strict bot-only resolver must never consult the
+    // connected user's GitHub token. (Behavioral posting paths need DB +
+    // workflow mocks; this pins the import surface so a regression that
+    // re-adds the fallback fails loudly.)
+    const src = await Bun.file(new URL("finalize.ts", import.meta.url)).text();
+    expect(src).not.toContain("@/lib/github/token");
+    expect(src).not.toContain("getUserGitHubToken");
+    expect(src).toContain("resolveGithubBotToken");
+  });
+});

@@ -283,12 +283,12 @@ export function GitHubPrReviewsPanel({
             <ShieldCheck className="size-4 text-foreground" strokeWidth={1.6} />
             <div>
               <h2 className="text-sm font-medium text-foreground">
-                Automated PR reviews &amp; @entry bot
+                Automated PR reviews &amp; @entry-agents bot
               </h2>
               <p className="text-xs text-muted-foreground">
                 Auto-review pull requests on open/push, or mention{" "}
                 <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">
-                  @entry
+                  @entry-agents
                 </code>{" "}
                 in any PR or Issue comment to ask Entry to review, explain, or
                 investigate.
@@ -333,7 +333,7 @@ export function GitHubPrReviewsPanel({
               className="size-3.5 accent-foreground"
             />
             <span className="font-medium text-foreground">
-              Respond to @entry mentions
+              Respond to @entry-agents mentions
             </span>
           </label>
 
@@ -453,11 +453,12 @@ export function GitHubPrReviewsPanel({
       {/* Runs List */}
       <section className="space-y-2">
         <h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-          Recent reviews &amp; @entry runs ({runs.length})
+          Recent reviews &amp; @entry-agents runs ({runs.length})
         </h3>
         {runs.length === 0 ? (
           <div className="rounded-xl border border-border/80 bg-card/30 px-6 py-8 text-center text-xs text-muted-foreground">
-            No PR reviews or @entry bot runs recorded for {owner}/{repo} yet.
+            No PR reviews or @entry-agents bot runs recorded for {owner}/{repo}{" "}
+            yet.
           </div>
         ) : (
           <div className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border/80 bg-card/30">

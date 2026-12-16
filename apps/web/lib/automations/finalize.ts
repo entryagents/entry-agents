@@ -14,10 +14,10 @@ import {
 } from "@/lib/email/client";
 import { verifyRepoAccess } from "@/lib/github/access";
 import {
+  isGitHubAppConfigured,
   mintInstallationToken,
   revokeInstallationToken,
 } from "@/lib/github/app";
-import { getUserGitHubToken } from "@/lib/github/token";
 
 const APP_URL = (
   process.env.NEXT_PUBLIC_APP_URL ||
@@ -29,6 +29,7 @@ export function extractPrReviewPayload(assistantText: string): {
   verdict: "approve" | "comment" | "request_changes";
   summary: string;
   findings: PrReviewFinding[];
+  confidence: number | null;
   isStructuredReview: boolean;
 } {
   const jsonBlockMatch = assistantText.match(
@@ -39,6 +40,7 @@ export function extractPrReviewPayload(assistantText: string): {
       const parsed = JSON.parse(jsonBlockMatch[1]) as {
         verdict?: string;
         summary?: string;
+        confidence?: unknown;
         findings?: Array<Record<string, unknown>>;
       };
       const rawVerdict = String(parsed.verdict ?? "comment").toLowerCase();
@@ -79,7 +81,21 @@ export function extractPrReviewPayload(assistantText: string): {
         typeof parsed.summary === "string" && parsed.summary.trim()
           ? parsed.summary.trim()
           : assistantText.replace(jsonBlockMatch[0], "").trim().slice(0, 1200);
-      return { verdict, summary, findings, isStructuredReview: true };
+      const rawConfidence =
+        typeof parsed.confidence === "number" ? parsed.confidence : Number.NaN;
+      const confidence =
+        Number.isFinite(rawConfidence) &&
+        rawConfidence >= 0 &&
+        rawConfidence <= 5
+          ? Math.round(rawConfidence)
+          : null;
+      return {
+        verdict,
+        summary,
+        findings,
+        confidence,
+        isStructuredReview: true,
+      };
     } catch {
       // Fall through to plain reply
     }
@@ -89,16 +105,37 @@ export function extractPrReviewPayload(assistantText: string): {
     verdict: "comment",
     summary: assistantText.trim().slice(0, 3500),
     findings: [],
+    confidence: null,
     isStructuredReview: false,
   };
 }
 
-async function resolveGithubBotOrUserToken(params: {
+/**
+ * Resolve a GitHub App *installation* token for posting bot reviews/comments.
+ *
+ * STRICT bot-only policy: automated PR reviews and @entry-agents bot replies
+ * must ALWAYS be authored by the Entry GitHub App bot
+ * (`entry-agents[bot]`). We deliberately never fall back to the connected
+ * user's personal/OAuth token — posting as the user misattributes bot output,
+ * can approve the user's own PRs incorrectly, and bypasses the app's
+ * permission scoping. If no installation token can be minted we return null
+ * and the caller posts nothing (fail closed).
+ */
+async function resolveGithubBotToken(params: {
   userId: string;
   repoOwner: string;
   repoName: string;
-}): Promise<{ token: string; isInstallationToken: boolean } | null> {
-  // Prefer Entry GitHub App installation token so comments appear from the Entry Bot!
+}): Promise<{ token: string } | null> {
+  if (!isGitHubAppConfigured()) {
+    console.warn(
+      "[automations/finalize] GitHub App not configured; refusing to post bot review as user",
+    );
+    return null;
+  }
+
+  // verifyRepoAccess resolves the installation + repository for this repo.
+  // It needs the owning user's GitHub connection only to LOCATE the
+  // installation — the token we mint and post with is always the app's.
   const access = await verifyRepoAccess({
     userId: params.userId,
     owner: params.repoOwner,
@@ -106,25 +143,30 @@ async function resolveGithubBotOrUserToken(params: {
     requiredUserPermission: "read",
   }).catch(() => ({ ok: false as const }));
 
-  if (access.ok) {
-    const scoped = await mintInstallationToken({
-      installationId: access.installationId,
-      repositoryIds: [access.repositoryId],
-      permissions: {
-        pull_requests: "write",
-        issues: "write",
-        contents: "read",
-      },
-    }).catch(() => null);
-    if (scoped?.token) {
-      return { token: scoped.token, isInstallationToken: true };
-    }
+  if (!access.ok) {
+    console.warn(
+      "[automations/finalize] No GitHub App installation found for repo; skipping bot post",
+      { repoOwner: params.repoOwner, repoName: params.repoName },
+    );
+    return null;
   }
 
-  const userToken = await getUserGitHubToken(params.userId).catch(() => null);
-  if (userToken) {
-    return { token: userToken, isInstallationToken: false };
+  const scoped = await mintInstallationToken({
+    installationId: access.installationId,
+    repositoryIds: [access.repositoryId],
+    permissions: {
+      pull_requests: "write",
+      issues: "write",
+      contents: "read",
+    },
+  }).catch(() => null);
+
+  if (scoped?.token) {
+    return { token: scoped.token };
   }
+  console.warn(
+    "[automations/finalize] Failed to mint installation token; skipping bot post",
+  );
   return null;
 }
 
@@ -140,9 +182,10 @@ async function postGithubReviewOrComment(params: {
   verdict: "approve" | "comment" | "request_changes";
   summary: string;
   findings: PrReviewFinding[];
+  confidence?: number | null;
   rawAssistantText: string;
 }): Promise<{ reviewId?: string; commentUrl?: string }> {
-  const tokenInfo = await resolveGithubBotOrUserToken({
+  const tokenInfo = await resolveGithubBotToken({
     userId: params.userId,
     repoOwner: params.repoOwner,
     repoName: params.repoName,
@@ -163,7 +206,7 @@ async function postGithubReviewOrComment(params: {
   const fixUrl = `${chatUrl}?fixPrReviewRunId=${encodeURIComponent(params.prReviewRunId)}`;
 
   try {
-    // For custom "@entry <anything>" mentions on PRs or Issues, post a clean issue comment reply
+    // For custom "@entry-agents <anything>" mentions on PRs or Issues, post a clean issue comment reply
     if (params.isMentionCustomTask || params.headSha === "issue") {
       const cleanBody = params.rawAssistantText.trim().slice(0, 60_000);
       const commentBody = [
@@ -201,7 +244,7 @@ async function postGithubReviewOrComment(params: {
           : "Comment";
 
     const lines: string[] = [
-      `### Entry Automated Review — **${verdictBadge}**`,
+      `### Entry Automated Review — **${verdictBadge}**${typeof params.confidence === "number" ? ` · Confidence ${params.confidence}/5` : ""}`,
       "",
       params.summary || "Review completed.",
     ];
@@ -234,23 +277,55 @@ async function postGithubReviewOrComment(params: {
           ? "REQUEST_CHANGES"
           : "COMMENT";
 
+    // Inline comments for findings anchored to a file+line in the diff.
+    // GitHub requires the line to be part of the PR diff; findings without a
+    // file/line (or whose line is outside the diff) stay in the summary body
+    // only. If GitHub rejects the review because of a stale line, we retry
+    // once without inline comments so the review still posts.
+    const inlineComments = params.findings
+      .map((f, idx) => ({ f, idx }))
+      .filter(({ f }) => Boolean(f.file) && typeof f.line === "number")
+      .map(({ f, idx }) => ({
+        path: f.file as string,
+        line: f.line as number,
+        side: "RIGHT" as const,
+        body: [
+          `**[${f.severity.toUpperCase()}] ${f.title}**`,
+          "",
+          f.description,
+          ...(f.suggestion ? ["", `*Suggestion:* ${f.suggestion}`] : []),
+          "",
+          `[Fix this in Entry →](${`${fixUrl}&findingIndex=${idx}`})`,
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      }));
+
+    const postReview = (comments: typeof inlineComments) =>
+      fetch(
+        `https://api.github.com/repos/${owner}/${repo}/pulls/${params.prNumber}/reviews`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            commit_id:
+              params.headSha && params.headSha.length >= 7
+                ? params.headSha
+                : undefined,
+            body: lines.join("\n"),
+            event: ghEvent,
+            ...(comments.length > 0 ? { comments } : {}),
+          }),
+          signal: AbortSignal.timeout(15_000),
+        },
+      );
+
     // Attempt PR review API first; fallback to issue comment (e.g. cannot APPROVE own PR)
-    const reviewRes = await fetch(
-      `https://api.github.com/repos/${owner}/${repo}/pulls/${params.prNumber}/reviews`,
-      {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          commit_id:
-            params.headSha && params.headSha.length >= 7
-              ? params.headSha
-              : undefined,
-          body: lines.join("\n"),
-          event: ghEvent,
-        }),
-        signal: AbortSignal.timeout(15_000),
-      },
-    );
+    let reviewRes = await postReview(inlineComments);
+    if (!reviewRes.ok && inlineComments.length > 0) {
+      // A finding line may fall outside the diff — retry summary-only.
+      reviewRes = await postReview([]);
+    }
 
     if (reviewRes.ok) {
       const data = (await reviewRes.json()) as {
@@ -290,9 +365,9 @@ async function postGithubReviewOrComment(params: {
     );
     return {};
   } finally {
-    if (tokenInfo.isInstallationToken) {
-      await revokeInstallationToken(tokenInfo.token).catch(() => {});
-    }
+    // tokenInfo always holds a GitHub App installation token (bot-only
+    // policy in resolveGithubBotToken) — always revoke after use.
+    await revokeInstallationToken(tokenInfo.token).catch(() => {});
   }
 }
 
@@ -364,7 +439,7 @@ export async function finalizeAutomationOrPrReviewRun(params: {
     }
   }
 
-  // 2. Finalize PR Review / @entry Bot Run
+  // 2. Finalize PR Review / @entry-agents Bot Run
   if (params.prReviewRunId) {
     const existingReview = await getPrReviewRunById(params.prReviewRunId);
     if (
@@ -409,6 +484,7 @@ export async function finalizeAutomationOrPrReviewRun(params: {
         verdict: extracted.verdict,
         summary: extracted.summary,
         findings: extracted.findings,
+        confidence: extracted.confidence,
         rawAssistantText: params.assistantText,
       });
 
