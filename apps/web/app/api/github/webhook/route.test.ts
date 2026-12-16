@@ -97,9 +97,13 @@ mock.module("@/lib/db/automations", () => ({
 
 let installationsByInstallationId: Array<{ userId: string }> = [];
 let findUserResult: string | null = "installer-user";
+const findUserCalls: Array<Record<string, unknown>> = [];
 const upsertInstallationCalls: Array<Record<string, unknown>> = [];
 mock.module("@/lib/db/users", () => ({
-  findUserIdByGitHubAccount: async () => findUserResult,
+  findUserIdByGitHubAccount: async (params: Record<string, unknown>) => {
+    findUserCalls.push(params);
+    return findUserResult;
+  },
 }));
 
 mock.module("@/lib/db/installations", () => ({
@@ -366,11 +370,18 @@ describe("POST /api/github/webhook (installation)", () => {
     installationsByInstallationId = [];
     findUserResult = "installer-user";
     upsertInstallationCalls.length = 0;
+    findUserCalls.length = 0;
     triggerPrReviewRunCalls.length = 0;
   });
 
   test("records the installation on first install by resolving the installer", async () => {
-    const res = await postInstallationEvent(installationCreatedPayload());
+    const payload = installationCreatedPayload();
+    (payload as Record<string, unknown>).sender = {
+      login: "thirdbase1",
+      type: "User",
+      id: 196722958,
+    };
+    const res = await postInstallationEvent(payload);
     const json = (await res.json()) as { ok: boolean; installed?: boolean };
 
     expect(res.status).toBe(200);
@@ -378,6 +389,8 @@ describe("POST /api/github/webhook (installation)", () => {
     expect(upsertInstallationCalls).toHaveLength(1);
     expect(upsertInstallationCalls[0]?.userId).toBe("installer-user");
     expect(upsertInstallationCalls[0]?.installationId).toBe(9901);
+    // sender is preferred over the installation account owner
+    expect(findUserCalls[0]?.githubLogin).toBe("thirdbase1");
   });
 
   test("does not record when the installer has no Entry account", async () => {

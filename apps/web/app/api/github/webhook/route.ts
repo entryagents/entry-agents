@@ -20,6 +20,13 @@ import { findUserIdByGitHubAccount } from "@/lib/db/users";
 
 const installationWebhookSchema = z.object({
   action: z.string(),
+  sender: z
+    .object({
+      login: z.string().optional(),
+      type: z.string().optional(),
+      id: z.number().optional(),
+    })
+    .optional(),
   installation: z.object({
     id: z.number(),
     repository_selection: z.enum(["all", "selected"]).optional(),
@@ -664,10 +671,20 @@ export async function POST(req: Request): Promise<Response> {
   // Without this row, zero-config @entry-agents mentions and auto PR reviews
   // silently no-op with "no-repo-mention-config".
   if (existing.length === 0 && account && repositorySelection) {
-    const resolvedUserId = await findUserIdByGitHubAccount({
-      githubUserId: account.id ?? null,
-      githubLogin: account.login,
+    // `sender` is the person who installed the app (e.g. installing on an org
+    // or on the `entryagents` account from their own account). Prefer the
+    // sender's Entry link, then fall back to the installation account owner.
+    const sender = parsed.data.sender;
+    let resolvedUserId = await findUserIdByGitHubAccount({
+      githubUserId: sender?.id ?? null,
+      githubLogin: sender?.login ?? null,
     }).catch(() => null);
+    if (!resolvedUserId) {
+      resolvedUserId = await findUserIdByGitHubAccount({
+        githubUserId: account.id ?? null,
+        githubLogin: account.login,
+      }).catch(() => null);
+    }
     if (resolvedUserId) {
       await upsertInstallation({
         userId: resolvedUserId,
