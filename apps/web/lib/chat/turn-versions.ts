@@ -212,7 +212,7 @@ export function buildMessageVersionMap(
  * of silently falling back to all uncommitted files from other versions.
  */
 export function filterDiffFilesForVersion<T extends { path: string }>(
-  diffFiles: readonly T[] | undefined,
+  diffFiles: readonly T[] | null | undefined,
   activeVersion: TurnVersionEntry | null,
   cwd = DEFAULT_SANDBOX_CWD,
 ): T[] {

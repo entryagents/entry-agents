@@ -239,22 +239,18 @@ describe("turn-versions (shared file summary & workspace versioning)", () => {
   });
   test("excludes approval-requested and approval-responded tool states until executed", () => {
     const messages = [
-      {
-        id: "m-pending",
-        role: "assistant" as const,
-        parts: [
-          {
-            type: "tool-write_file",
-            state: "approval-requested",
-            input: { filePath: "src/pending.ts" },
-          },
-          {
-            type: "tool-edit_file",
-            state: "approval-responded",
-            input: { filePath: "src/pending2.ts" },
-          },
-        ],
-      },
+      msg("m-pending", "assistant", [
+        {
+          type: "tool-write_file",
+          state: "approval-requested",
+          input: { filePath: "src/pending.ts" },
+        },
+        {
+          type: "tool-edit_file",
+          state: "approval-responded",
+          input: { filePath: "src/pending2.ts" },
+        },
+      ]),
     ];
     expect(extractTurnVersions(messages)).toEqual([]);
   });
