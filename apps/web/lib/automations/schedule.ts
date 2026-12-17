@@ -1,3 +1,5 @@
+import { describeCronExpression } from "./cron-human";
+
 export type ScheduleType = "interval" | "daily" | "weekly" | "cron";
 
 export type ScheduleConfig = {
@@ -314,5 +316,8 @@ export function describeSchedule(
       .join(", ");
     return `Weekly (${days}) at ${pad(config.hour ?? 9)}:${pad(config.minute ?? 0)} (${timezone})`;
   }
-  return `Cron "${config.cronExpression ?? "0 9 * * *"}" (${timezone})`;
+  const expr = config.cronExpression ?? "0 9 * * *";
+  return (
+    describeCronExpression(expr, timezone) ?? `Cron "${expr}" (${timezone})`
+  );
 }
