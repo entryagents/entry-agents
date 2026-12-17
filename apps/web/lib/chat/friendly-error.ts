@@ -566,3 +566,65 @@ export function isFriendlyChatErrorText(text: string): boolean {
     (message) => trimmed === message || trimmed.startsWith(message),
   );
 }
+
+/**
+ * Formats `AI_InvalidToolInputError` / `AI_NoSuchToolError` into a concise,
+ * secret-free, actionable validation hint for the model so it can self-correct
+ * on the next step instead of repeating an identical broken call after seeing
+ * only "Tool failed. Send a follow-up to retry.".
+ *
+ * Returns `null` for all non-tool-schema errors so upstream/provider failures
+ * continue going through `toFriendlyChatErrorText()`.
+ */
+export function formatActionableToolStreamError(error: unknown): string | null {
+  if (!error || typeof error !== "object") {
+    return null;
+  }
+  const err = error as {
+    name?: unknown;
+    message?: unknown;
+    toolName?: unknown;
+  };
+  const name = typeof err.name === "string" ? err.name : "";
+  const message = typeof err.message === "string" ? err.message : "";
+  const combined = `${name} ${message}`.toLowerCase();
+
+  if (
+    name === "AI_NoSuchToolError" ||
+    combined.includes("ai_nosuchtoolerror") ||
+    combined.includes("tried to call unavailable tool") ||
+    combined.includes("no such tool")
+  ) {
+    const toolNameMatch =
+      typeof err.toolName === "string" && err.toolName.trim()
+        ? err.toolName.trim()
+        : message.match(/(?:unavailable tool|no such tool)[:\s]+["'`]?([a-zA-Z0-9_.:-]+)["'`]?/i)?.[1];
+    return toolNameMatch
+      ? `Unknown tool "${toolNameMatch}". Call one of the declared tools directly instead of using a wrapper or undeclared name.`
+      : "Unknown tool name. Call one of the declared tools directly.";
+  }
+
+  if (
+    name === "AI_InvalidToolInputError" ||
+    combined.includes("ai_invalidtoolinputerror") ||
+    combined.includes("invalid input for tool")
+  ) {
+    const toolName =
+      typeof err.toolName === "string" && err.toolName.trim()
+        ? err.toolName.trim()
+        : message.match(/Invalid input for tool\s+([a-zA-Z0-9_.:-]+)/i)?.[1] ?? "tool";
+    const errorMsgPart =
+      message.match(/Error message:\s*([\s\S]+)/i)?.[1] ??
+      message.replace(/^AI_InvalidToolInputError:\s*/i, "");
+    const compactReason = errorMsgPart
+      .replace(/\s+/g, " ")
+      .replace(/Value:\s*\{[\s\S]*?\}\.\s*/g, "")
+      .trim()
+      .slice(0, 260);
+    return compactReason
+      ? `Invalid arguments for ${toolName}: ${compactReason}`
+      : `Invalid arguments for ${toolName}. Check required fields and parameter bounds.`;
+  }
+
+  return null;
+}

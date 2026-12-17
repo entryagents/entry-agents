@@ -13,6 +13,7 @@ import {
   type ReadFileState,
 } from "./tools/read-state";
 import { getSandbox } from "./tools/utils";
+import { repairMalformedToolCall } from "./tools/repair-tool-call";
 import {
   type SharedProviderModelId,
   type GatewayConfig,
@@ -351,6 +352,10 @@ export const openAgent = new ToolLoopAgent({
     model: defaultModel,
   }),
   tools,
+  experimental_repairToolCall: async ({ toolCall, tools: activeTools }) => {
+    const availableToolNames = new Set(Object.keys(activeTools));
+    return repairMalformedToolCall({ toolCall, availableToolNames });
+  },
   stopWhen: stepCountIs(1),
   callOptionsSchema,
   prepareStep: async ({
