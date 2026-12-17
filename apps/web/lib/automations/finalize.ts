@@ -343,10 +343,13 @@ export function titlesSimilar(a: string, b: string): boolean {
   if (na === nb) return true;
   const ta = new Set(na.split(" ").filter(Boolean));
   const tb = new Set(nb.split(" ").filter(Boolean));
-  if (ta.size === 0 || tb.size === 0) return false;
+  // Symmetric Jaccard; short titles (<3 tokens) require exact match only so
+  // a one-word title does not match every title containing that word.
+  if (ta.size < 3 || tb.size < 3) return false;
   let shared = 0;
   for (const t of ta) if (tb.has(t)) shared += 1;
-  return shared / Math.min(ta.size, tb.size) >= 0.6;
+  const union = ta.size + tb.size - shared;
+  return union > 0 && shared / union >= 0.5;
 }
 
 /**
@@ -496,6 +499,9 @@ export function selectAddressedComments(params: {
     return [];
   }
   const currentFindings = params.currentFindings.filter((f) => f.file);
+  // Findings exist but none are anchored: the review still reports problems,
+  // so it is NOT an all-clear — do not resolve outdated threads.
+  if (currentFindings.length === 0) return [];
   const current = new Set(
     currentFindings.map((f) => findingThreadKey(f.file as string, f.title)),
   );
@@ -509,45 +515,25 @@ export function selectAddressedComments(params: {
   });
 }
 
-async function resolveAddressedThreads(params: {
+/**
+ * Map comment databaseId -> thread resolution state for this PR (paginated
+ * GraphQL). Used both to exclude already-resolved threads from inline dedupe
+ * (a fixed-then-reintroduced finding must comment again) and to skip spamming
+ * "Addressed in" replies on resolved threads.
+ */
+async function fetchThreadResolutionByCommentId(params: {
   token: string;
   repoOwner: string;
   repoName: string;
   prNumber: number;
-  headSha: string;
-  existing: BotInlineComment[];
-  currentFindings: PrReviewFinding[];
-  structured: boolean;
-  verdict?: string | null;
-}): Promise<void> {
-  if (!/^[0-9a-f]{7,40}$/i.test(params.headSha)) return;
-  if (params.existing.length === 0) return;
-
-  const addressed = selectAddressedComments({
-    existing: params.existing,
-    currentFindings: params.currentFindings,
-    structured: params.structured,
-    verdict: params.verdict,
-  });
-  if (addressed.length === 0) return;
-
-  const owner = encodeURIComponent(params.repoOwner);
-  const repo = encodeURIComponent(params.repoName);
+}): Promise<Map<number, { threadId: string; isResolved: boolean }>> {
+  const map = new Map<number, { threadId: string; isResolved: boolean }>();
   const headers = {
     Authorization: `Bearer ${params.token}`,
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
     "Content-Type": "application/json",
   };
-
-  // Map every comment databaseId -> { threadId, isResolved } (paginated, all
-  // comments per thread) so replies work too. Best effort. Resolved threads
-  // are skipped in the reply loop so we never re-post "Addressed in" on an
-  // already-closed thread.
-  const threadByCommentId = new Map<
-    number,
-    { threadId: string; isResolved: boolean }
-  >();
   let cursor: string | null = null;
   for (let page = 0; page < 10; page++) {
     const query = `query($owner:String!,$repo:String!,$number:Int!,$cursor:String){
@@ -597,7 +583,7 @@ async function resolveAddressedThreads(params: {
       if (!node.id) continue;
       for (const c of node.comments?.nodes ?? []) {
         if (typeof c.databaseId === "number") {
-          threadByCommentId.set(c.databaseId, {
+          map.set(c.databaseId, {
             threadId: node.id,
             isResolved: node.isResolved === true,
           });
@@ -609,6 +595,46 @@ async function resolveAddressedThreads(params: {
     if (!pageInfo?.hasNextPage || !pageInfo.endCursor) break;
     cursor = pageInfo.endCursor;
   }
+  return map;
+}
+
+async function resolveAddressedThreads(params: {
+  token: string;
+  repoOwner: string;
+  repoName: string;
+  prNumber: number;
+  headSha: string;
+  existing: BotInlineComment[];
+  currentFindings: PrReviewFinding[];
+  structured: boolean;
+  verdict?: string | null;
+}): Promise<void> {
+  if (!/^[0-9a-f]{7,40}$/i.test(params.headSha)) return;
+  if (params.existing.length === 0) return;
+
+  const addressed = selectAddressedComments({
+    existing: params.existing,
+    currentFindings: params.currentFindings,
+    structured: params.structured,
+    verdict: params.verdict,
+  });
+  if (addressed.length === 0) return;
+
+  const owner = encodeURIComponent(params.repoOwner);
+  const repo = encodeURIComponent(params.repoName);
+  const headers = {
+    Authorization: `Bearer ${params.token}`,
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+    "Content-Type": "application/json",
+  };
+
+  const threadByCommentId = await fetchThreadResolutionByCommentId({
+    token: params.token,
+    repoOwner: params.repoOwner,
+    repoName: params.repoName,
+    prNumber: params.prNumber,
+  });
 
   for (const comment of addressed) {
     const thread = threadByCommentId.get(comment.id);
@@ -672,14 +698,16 @@ export function buildReviewBodyLines(args: {
     findings.forEach((f, idx) => {
       const loc = f.file ? ` \`${f.file}${f.line ? `:${f.line}` : ""}\`` : "";
       const severity = `**[${f.severity.toUpperCase()}]**`;
+      const safeTitle = sanitizeBotText(f.title);
       if (inlineRenderedIdx.has(idx)) {
-        lines.push(`${idx + 1}. ${severity} ${f.title}${loc}`);
+        lines.push(`${idx + 1}. ${severity} ${safeTitle}${loc}`);
       } else {
         lines.push(
-          `${idx + 1}. ${severity} **${f.title}**${loc} — [Fix this in Entry →](${`${fixUrl}&findingIndex=${idx}`})`,
+          `${idx + 1}. ${severity} **${safeTitle}**${loc} — [Fix this in Entry →](${`${fixUrl}&findingIndex=${idx}`})`,
         );
-        if (f.description) lines.push(`   ${f.description}`);
-        if (f.suggestion) lines.push(`   *Suggestion:* ${f.suggestion}`);
+        if (f.description) lines.push(`   ${sanitizeBotText(f.description)}`);
+        if (f.suggestion)
+          lines.push(`   *Suggestion:* ${sanitizeBotText(f.suggestion)}`);
       }
     });
   }
@@ -827,6 +855,20 @@ async function acquirePostingLease(key: string): Promise<{
   }
 }
 
+/** Escape markdown-hostile runs in LLM-provided text used in bot comments.
+ * Strips raw HTML, autolinks and emphasis-closing ** so the header always
+ * round-trips and no arbitrary links/HTML are injected into a trusted bot
+ * comment. */
+export function sanitizeBotText(text: string): string {
+  return (text ?? "")
+    .replace(/</g, "‹")
+    .replace(/>/g, "›")
+    .replace(/\*\*/g, "*")
+    .replace(/\]\(/g, "] (")
+    .replace(/`/g, "'")
+    .trim();
+}
+
 async function postGithubReviewOrComment(params: {
   userId: string;
   repoOwner: string;
@@ -873,17 +915,17 @@ async function postGithubReviewOrComment(params: {
     `pr-review-post:${params.repoOwner}/${params.repoName}#${params.prNumber}`,
   );
   if (!lease.acquired) {
-    // Another run is posting this exact PR+commit right now. Posting a full
-    // duplicate body would double the review; skip and let the holder finish.
+    // Another run is posting for this PR right now. Still post a summary-only
+    // reply (the user expects an answer) but skip inline comments to avoid
+    // duplicating the holder's review.
     console.warn(
-      "[automations/finalize] Another review post is in flight for this PR+commit; skipping duplicate",
+      "[automations/finalize] Another review post is in flight for this PR; posting summary-only",
       {
         repoOwner: params.repoOwner,
         repoName: params.repoName,
         prNumber: params.prNumber,
       },
     );
-    return {};
   }
 
   try {
@@ -935,7 +977,21 @@ async function postGithubReviewOrComment(params: {
       botLogin,
     });
     const existingInline = existingScan.comments;
-    const existingKeys = new Set(existingInline.map((c) => c.key));
+    // Thread resolution state: a resolved thread must no longer suppress a
+    // new inline comment for the same finding (fixed then reintroduced).
+    const threadState = await fetchThreadResolutionByCommentId({
+      token: tokenInfo.token,
+      repoOwner: params.repoOwner,
+      repoName: params.repoName,
+      prNumber: params.prNumber,
+    }).catch(
+      () => new Map<number, { threadId: string; isResolved: boolean }>(),
+    );
+    const existingKeys = new Set(
+      existingInline
+        .filter((c) => threadState.get(c.id)?.isResolved !== true)
+        .map((c) => c.key),
+    );
 
     // Idempotency guard: two near-simultaneous deliveries for the same
     // PR+commit must not both post the same review/comments. A short-lived
@@ -952,9 +1008,9 @@ async function postGithubReviewOrComment(params: {
     const seenThisReview = new Set<string>();
     for (const [idx, f] of params.findings.entries()) {
       if (!f.file || typeof f.line !== "number") continue;
-      // Incomplete scan: don't risk re-posting duplicates — keep full detail
-      // in the body instead of inlines.
-      if (!existingScan.complete) continue;
+      // Incomplete scan or a busy lease: don't risk re-posting duplicates —
+      // keep full detail in the body instead of inlines.
+      if (!existingScan.complete || !lease.acquired) continue;
       const key = findingKey(
         f.file,
         f.line,
@@ -974,10 +1030,12 @@ async function postGithubReviewOrComment(params: {
         line: f.line,
         side: "RIGHT",
         body: [
-          `**[${f.severity.toUpperCase()}] ${f.title}**`,
+          `**[${f.severity.toUpperCase()}] ${sanitizeBotText(f.title)}**`,
           "",
-          ...(f.description ? [f.description] : []),
-          ...(f.suggestion ? ["", `*Suggestion:* ${f.suggestion}`] : []),
+          ...(f.description ? [sanitizeBotText(f.description)] : []),
+          ...(f.suggestion
+            ? ["", `*Suggestion:* ${sanitizeBotText(f.suggestion)}`]
+            : []),
           "",
           `[Fix this in Entry →](${`${fixUrl}&findingIndex=${idx}`})`,
         ].join("\n"),

@@ -493,3 +493,53 @@ describe("round-9 findings", () => {
     expect(out.findings[0]?.title).toBe("Real");
   });
 });
+
+describe("round-10 findings", () => {
+  test("sanitizeBotText neutralizes HTML, autolinks and closing bold", async () => {
+    const { sanitizeBotText } = await finalizePromise;
+    const out = sanitizeBotText(
+      "Bad **title** ](https://evil) <script>x</script>",
+    );
+    expect(out).not.toContain("**");
+    expect(out).not.toContain("](");
+    expect(out).not.toContain("<");
+    expect(out).not.toContain(">");
+  });
+
+  test("titlesSimilar is symmetric and does not over-match short titles", async () => {
+    const { titlesSimilar } = await finalizePromise;
+    const a = "Race condition in token refresh path";
+    const b = "race condition in the token refresh path";
+    expect(titlesSimilar(a, b)).toBe(titlesSimilar(b, a));
+    expect(titlesSimilar("Race", "Race condition in token refresh")).toBe(
+      false,
+    );
+  });
+
+  test("selectAddressedComments: unanchored findings never resolve outdated threads", async () => {
+    const { selectAddressedComments } = await finalizePromise;
+    const c = {
+      id: 1,
+      path: "a.ts",
+      line: 0,
+      body: "",
+      severity: "HIGH",
+      title: "Race",
+      key: "k",
+      outdated: true,
+    };
+    const unanchored = {
+      severity: "high" as const,
+      title: "Other",
+      description: "d",
+    };
+    expect(
+      selectAddressedComments({
+        existing: [c],
+        currentFindings: [unanchored],
+        structured: true,
+        verdict: "request_changes",
+      }),
+    ).toEqual([]);
+  });
+});

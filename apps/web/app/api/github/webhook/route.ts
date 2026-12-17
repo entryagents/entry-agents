@@ -356,6 +356,19 @@ async function handlePullRequestReviewCommentWebhook(
   const repoOwner = payload.repository.owner.login;
   const repoName = payload.repository.name;
 
+  // Cheap config lookup first (matches handleIssueCommentWebhook): skip the
+  // permission gate's token mint + API call when nothing can be triggered.
+  const configs = await listRepoReviewConfigsByRepo(repoOwner, repoName);
+  const mentionConfigs = configs.filter((c) => c.triggerOnMention);
+  if (mentionConfigs.length === 0 && configs.length > 0) {
+    return Response.json({
+      ok: true,
+      event: "pull_request_review_comment",
+      triggered: 0,
+      reason: "mentions-disabled",
+    });
+  }
+
   const permitted = await canTriggerReview({
     installationId: payload.installation?.id ?? null,
     repoOwner,
@@ -379,8 +392,6 @@ async function handlePullRequestReviewCommentWebhook(
     : "";
   const enrichedInstruction = `${instruction || "Review and explain this diff line"}${fileContext}${hunkContext}`;
 
-  const configs = await listRepoReviewConfigsByRepo(repoOwner, repoName);
-  const mentionConfigs = configs.filter((c) => c.triggerOnMention);
   let triggered = 0;
 
   if (mentionConfigs.length > 0) {
