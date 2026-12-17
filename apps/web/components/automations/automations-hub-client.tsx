@@ -195,9 +195,23 @@ function statusLabel(status: string | null = "idle"): string {
   return s.charAt(0).toUpperCase() + s.slice(1).replaceAll("_", " ");
 }
 
+function isFailureStatus(status: string | null = "idle"): boolean {
+  return (
+    status === "failed" ||
+    status === "auto_paused" ||
+    status === "skipped_insufficient_credits"
+  );
+}
+
 function StatusReadout({ status }: { status: string | null }) {
   return (
-    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+    <span
+      className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+        isFailureStatus(status)
+          ? "text-red-600 dark:text-red-400"
+          : "text-foreground"
+      }`}
+    >
       <span
         className={`size-1.5 shrink-0 rounded-full ${statusDotClass(status)}`}
         aria-hidden
@@ -209,7 +223,18 @@ function StatusReadout({ status }: { status: string | null }) {
 
 function fmtDuration(ms: number | null): string | null {
   if (ms == null) return null;
-  return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(1)}s`;
+  if (ms < 1000) return `${ms}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  if (ms < 3_600_000) {
+    const totalSec = Math.round(ms / 1000);
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return s === 0 ? `${m}m` : `${m}m ${s}s`;
+  }
+  const totalMin = Math.round(ms / 60_000);
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return m === 0 ? `${h}h` : `${h}h ${m}m`;
 }
 
 interface FormState {
@@ -568,8 +593,15 @@ export function AutomationsHubClient({
       <main className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-4xl px-4 py-5 sm:px-6">
           {errorBanner ? (
-            <div className="mb-4 rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-foreground">
-              {errorBanner}
+            <div
+              role="alert"
+              className="mb-4 flex items-start gap-2 rounded-lg border border-red-500/25 bg-muted/40 px-3 py-2 text-xs text-red-600 dark:text-red-400"
+            >
+              <span
+                className="mt-1.5 size-1.5 shrink-0 rounded-full bg-red-500"
+                aria-hidden
+              />
+              <span className="text-foreground">{errorBanner}</span>
             </div>
           ) : null}
 
