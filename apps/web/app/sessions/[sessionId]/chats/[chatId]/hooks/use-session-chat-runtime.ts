@@ -240,9 +240,8 @@ export function useSessionChatRuntime({
             (dataPart as { type?: string }).type === "data-segment-handoff"
           ) {
             pendingSegmentHandoffRef.current = true;
-            const nextRunId = (
-              dataPart as { data?: { nextRunId?: unknown } }
-            ).data?.nextRunId;
+            const nextRunId = (dataPart as { data?: { nextRunId?: unknown } })
+              .data?.nextRunId;
             if (typeof nextRunId === "string" && nextRunId.length > 0) {
               transport.setActiveWorkflowRunId(nextRunId);
             }

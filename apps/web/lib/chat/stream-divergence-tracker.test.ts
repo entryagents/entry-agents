@@ -276,7 +276,7 @@ describe("StreamDivergenceTracker", () => {
 
     expect(
       tracker.evaluate({
-        now: 106_000,
+        now: 111_000,
         serverUpdatedAt: "2026-11-25T10:00:00.000Z",
         serverActiveStreamId: "wrun_1",
         clientActiveWorkflowRunId: "wrun_1",

@@ -26,7 +26,7 @@ const SERVER_AHEAD_ADVANCE_THRESHOLD = 2;
 // Visibility threshold MUST exceed one full 5s heartbeat interval + jitter so
 // healthy tabs returning 3.1-5.0s after a keepalive are never falsely killed.
 export const DEAD_SOCKET_FOREGROUND_MS = 20_000;
-export const DEAD_SOCKET_VISIBILITY_MS = 5_500;
+export const DEAD_SOCKET_VISIBILITY_MS = 10_000;
 const DEAD_SOCKET_COOLDOWN_MS = 8_000;
 
 /**
@@ -49,7 +49,7 @@ const DEAD_SOCKET_COOLDOWN_MS = 8_000;
  * 3. Half-open / dead TCP socket:
  *    - Only evaluated while the server reports an active stream (`serverActiveStreamId`).
  *    - Both transport bytes (`clientLastTransportByteAt`) AND parsed UI chunks
- *      (`clientLastUiChunkAt`) stop arriving (> 20s foreground or > 5.5s after
+ *      (`clientLastUiChunkAt`) stop arriving (> 20s foreground or > 10s (2x heartbeat) after
  *      returning to the tab — strictly above the 5s server keepalive interval).
  *    -> Returns `{ kind: "reconnect", reason: "dead-socket" }`.
  */

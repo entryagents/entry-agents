@@ -305,13 +305,13 @@ export function useStreamRecovery({
           });
           // Reconcile persisted DB checkpoint immediately so returning users see
           // the latest model progress right away while the SSE stream re-attaches.
-          await onReconcileSnapshot?.();
+          void Promise.resolve(onReconcileSnapshot?.()).catch(() => {});
           retryChatStream({ auto: true, strategy: "reconnect" });
         } else if (serverAdvancedWhileHidden) {
           // Even if the SSE socket stayed alive across a tab switch, merge the
           // latest Postgres checkpoint immediately so the UI catches up in <200ms
           // instead of waiting for buffered/throttled browser frames.
-          await onReconcileSnapshot?.();
+          void Promise.resolve(onReconcileSnapshot?.()).catch(() => {});
         }
       } catch {
         // Ignore transient probe failures and try again on next interval.
@@ -360,7 +360,9 @@ export function useStreamRecovery({
       lastStreamRecoveryAtRef.current = 0;
       hasAutoRetriedCurrentErrorRef.current = false;
       if (liveStateRef.current.isChatInFlight && !isChatStoppedByUser(chatId)) {
-        void onReconcileSnapshotRef.current?.();
+        void Promise.resolve(onReconcileSnapshotRef.current?.()).catch(
+          () => {},
+        );
         retryChatStreamRef.current({ auto: true, strategy: "reconnect" });
       } else {
         maybeRecoverStreamOnVisibility();
