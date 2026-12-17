@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { UIMessage } from "ai";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -9,8 +10,12 @@ import {
   normalizeVersionFilePath,
 } from "./turn-versions";
 
-function msg(id: string, role: "user" | "assistant", parts: unknown[]) {
-  return { id, role, parts } as any;
+function msg(
+  id: string,
+  role: "user" | "assistant",
+  parts: unknown[],
+): Pick<UIMessage, "id" | "role" | "parts"> {
+  return { id, role, parts: parts as UIMessage["parts"] };
 }
 
 describe("turn-versions (shared file summary & workspace versioning)", () => {

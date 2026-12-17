@@ -942,6 +942,11 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
     !hasRunningAssistantTurn &&
     (isAwaitingInput || showThinkingIndicator || isStreaming);
 
+  const messageVersionMap = useMemo(
+    () => buildMessageVersionMap(messages, cwd),
+    [messages, cwd],
+  );
+
   if (groupedRenderMessages.length === 0 && !showTail) {
     return (
       <div className="flex h-full min-h-[40vh] items-center justify-center">
@@ -949,11 +954,6 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
       </div>
     );
   }
-
-  const messageVersionMap = useMemo(
-    () => buildMessageVersionMap(messages, cwd),
-    [messages, cwd],
-  );
 
   const recentAssistantIds = new Set<string>();
   for (let i = groupedRenderMessages.length - 1; i >= 0; i--) {
@@ -967,7 +967,7 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
   return (
     <div className="space-y-4">
       {groupedRenderMessages.map(
-        ({ message: m, groups, isStreaming: isMessageStreaming }, index) => {
+        ({ message: m, groups, isStreaming: isMessageStreaming }) => {
           const modelSwitch = modelSwitches.get(m.id);
           const isOlderHeavyAssistant =
             !isMessageStreaming &&
