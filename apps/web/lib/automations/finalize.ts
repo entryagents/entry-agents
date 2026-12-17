@@ -526,7 +526,7 @@ async function fetchThreadResolutionByCommentId(params: {
   repoOwner: string;
   repoName: string;
   prNumber: number;
-}): Promise<Map<number, { threadId: string; isResolved: boolean }>> {
+}): Promise<Map<number, { threadId: string; isResolved: boolean }> | null> {
   const map = new Map<number, { threadId: string; isResolved: boolean }>();
   const headers = {
     Authorization: `Bearer ${params.token}`,
@@ -560,7 +560,7 @@ async function fetchThreadResolutionByCommentId(params: {
       }),
       signal: AbortSignal.timeout(15_000),
     }).catch(() => null);
-    if (!gql?.ok) break;
+    if (!gql?.ok) return null;
     const json = (await gql.json().catch(() => null)) as {
       data?: {
         repository?: {
@@ -634,7 +634,10 @@ async function resolveAddressedThreads(params: {
     repoOwner: params.repoOwner,
     repoName: params.repoName,
     prNumber: params.prNumber,
-  });
+  }).catch(() => null);
+  // Unknown thread state (GraphQL failed/rate-limited): do not post "Addressed"
+  // replies blindly; leave everything for the next review.
+  if (!threadByCommentId) return;
 
   for (const comment of addressed) {
     const thread = threadByCommentId.get(comment.id);
@@ -653,17 +656,10 @@ async function resolveAddressedThreads(params: {
     // Leave the thread open if the note could not be posted; it will be
     // retried on the next review rather than closing silently.
     if (!replyRes?.ok) continue;
-    if (thread) {
-      await fetch("https://api.github.com/graphql", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          query: `mutation($threadId:ID!){ resolveReviewThread(input:{threadId:$threadId}){ thread{ isResolved } } }`,
-          variables: { threadId: thread.threadId },
-        }),
-        signal: AbortSignal.timeout(15_000),
-      }).catch(() => null);
-    }
+    // Do not auto-resolve: an outdated line only means the code shifted, not
+    // that the finding was fixed. The reply notes the commit; a human closes
+    // the thread after confirming.
+    void thread;
   }
 }
 
@@ -798,13 +794,13 @@ function ensureLeaseTable(): Promise<void> {
 
 async function acquirePostingLease(key: string): Promise<{
   acquired: boolean;
-  refresh: () => Promise<void>;
+  refresh: () => Promise<boolean>;
   release: () => Promise<void>;
 }> {
   if (!process.env.POSTGRES_URL) {
     return {
       acquired: true,
-      refresh: async () => {},
+      refresh: async () => true,
       release: async () => {},
     };
   }
@@ -815,7 +811,7 @@ async function acquirePostingLease(key: string): Promise<{
     const { sql } = await import("drizzle-orm");
     const claimed = (await db.execute(sql`
       insert into review_post_leases (key, expires_at, owner)
-      values (${key}, now() + interval '90 seconds', ${owner})
+      values (${key}, now() + interval '180 seconds', ${owner})
       on conflict (key) do update
         set expires_at = excluded.expires_at, owner = excluded.owner
         where review_post_leases.expires_at < now()
@@ -825,12 +821,13 @@ async function acquirePostingLease(key: string): Promise<{
     return {
       acquired,
       refresh: async () => {
-        if (!acquired) return;
-        await db
+        if (!acquired) return false;
+        const updated = (await db
           .execute(
-            sql`update review_post_leases set expires_at = now() + interval '90 seconds' where key = ${key} and owner = ${owner}`,
+            sql`update review_post_leases set expires_at = now() + interval '180 seconds' where key = ${key} and owner = ${owner} returning key`,
           )
-          .catch(() => {});
+          .catch(() => [])) as Array<{ key?: string }>;
+        return Array.isArray(updated) && updated.length > 0;
       },
       release: async () => {
         await db
@@ -849,7 +846,7 @@ async function acquirePostingLease(key: string): Promise<{
     );
     return {
       acquired: false,
-      refresh: async () => {},
+      refresh: async () => false,
       release: async () => {},
     };
   }
@@ -984,12 +981,10 @@ async function postGithubReviewOrComment(params: {
       repoOwner: params.repoOwner,
       repoName: params.repoName,
       prNumber: params.prNumber,
-    }).catch(
-      () => new Map<number, { threadId: string; isResolved: boolean }>(),
-    );
+    }).catch(() => null);
     const existingKeys = new Set(
       existingInline
-        .filter((c) => threadState.get(c.id)?.isResolved !== true)
+        .filter((c) => threadState?.get(c.id)?.isResolved !== true)
         .map((c) => c.key),
     );
 
@@ -1104,8 +1099,13 @@ async function postGithubReviewOrComment(params: {
 
     // Refresh the lease right before the POST: the scans above may have taken
     // long enough to approach the TTL, and a stolen lease would let a second
-    // run re-post the same inline comments.
-    await lease.refresh().catch(() => {});
+    // run re-post the same inline comments. If the lease is gone, drop inline
+    // comments (summary still posts).
+    const leaseHeld = await lease.refresh().catch(() => false);
+    if (!leaseHeld && inlineComments.length > 0) {
+      inlineComments.length = 0;
+      inlineRenderedIdx.clear();
+    }
 
     // Attempt PR review API with inline comments; if GitHub rejects a line
     // (stale/outside diff), retry summary-only WITH FULL DETAIL in the body.

@@ -26,6 +26,15 @@ export async function canTriggerReview(params: {
   authorAssociation?: string | null;
 }): Promise<boolean> {
   const association = (params.authorAssociation ?? "").toUpperCase();
+  // Cheap reject before any token mint: these associations never have triage+.
+  if (
+    association === "NONE" ||
+    association === "CONTRIBUTOR" ||
+    association === "FIRST_TIME_CONTRIBUTOR" ||
+    association === "FIRST_TIMER"
+  ) {
+    return false;
+  }
   const login = params.githubLogin?.trim();
   // Shared preconditions for every path: we need a sender login and the
   // installation that scopes the check.
