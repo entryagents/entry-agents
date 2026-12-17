@@ -141,3 +141,405 @@ describe("bot-only posting policy (module wiring)", () => {
     expect(src).toContain("resolveGithubBotToken");
   });
 });
+
+describe("review body + inline finder helpers", () => {
+  test("anchored inline-rendered finding shows index only (no duplicate detail)", async () => {
+    const { buildReviewBodyLines } = await finalizePromise;
+    const lines = buildReviewBodyLines({
+      verdictBadge: "Changes Requested",
+      confidence: 2,
+      summary: "Body summary.",
+      findings: [
+        {
+          severity: "high",
+          title: "Race",
+          file: "a.ts",
+          line: 10,
+          description: "Detail only inline.",
+          suggestion: "Fix inline.",
+        },
+      ],
+      inlineRenderedIdx: new Set([0]),
+      fixUrl: "https://x/fix",
+      chatUrl: "https://x/chat",
+    }).join("\n");
+    expect(lines).toContain("**[HIGH]** Race `a.ts:10`");
+    expect(lines).not.toContain("Detail only inline.");
+  });
+
+  test("summary-only retry keeps full detail for anchored findings", async () => {
+    const { buildReviewBodyLines } = await finalizePromise;
+    const lines = buildReviewBodyLines({
+      verdictBadge: "Changes Requested",
+      summary: "Body summary.",
+      findings: [
+        {
+          severity: "high",
+          title: "Race",
+          file: "a.ts",
+          line: 10,
+          description: "Detail must survive retry.",
+          suggestion: "Fix survives too.",
+        },
+      ],
+      inlineRenderedIdx: new Set(),
+      fixUrl: "https://x/fix",
+      chatUrl: "https://x/chat",
+    }).join("\n");
+    expect(lines).toContain("Detail must survive retry.");
+    expect(lines).toContain("Fix survives too.");
+    expect(lines).toContain("findingIndex=0");
+  });
+
+  test("deduped finding (not re-posted inline) keeps detail and Fix link in body", async () => {
+    const { buildReviewBodyLines } = await finalizePromise;
+    const lines = buildReviewBodyLines({
+      verdictBadge: "Changes Requested",
+      summary: "s",
+      findings: [
+        {
+          severity: "medium",
+          title: "Old",
+          file: "b.ts",
+          line: 3,
+          description: "Already commented earlier.",
+        },
+      ],
+      inlineRenderedIdx: new Set(),
+      fixUrl: "https://x/fix",
+      chatUrl: "https://x/chat",
+    }).join("\n");
+    expect(lines).toContain("Already commented earlier.");
+    expect(lines).toContain("findingIndex=0");
+  });
+
+  test("parseBotFindingHeader is anchored to the start (ignores quoted headers)", async () => {
+    const { parseBotFindingHeader } = await finalizePromise;
+    expect(parseBotFindingHeader("**[HIGH] Real title**\nbody")).toEqual({
+      severity: "HIGH",
+      title: "Real title",
+    });
+    expect(parseBotFindingHeader("quote:\n> **[HIGH] quoted**\n")).toBeNull();
+  });
+
+  test("findingKey matches thread identity across line and severity changes", async () => {
+    const { findingKey, findingThreadKey } = await finalizePromise;
+    expect(findingKey("a.ts", 1, "high", "T")).toBe("a.ts:t");
+    expect(findingKey("a.ts", 99, "high", "T")).toBe("a.ts:t");
+    expect(findingKey("a.ts", 1, "low", "T")).toBe("a.ts:t");
+    expect(findingKey("a.ts", 1, "high", "T")).toBe(
+      findingThreadKey("a.ts", "T"),
+    );
+  });
+
+  test("parseBotFindingHeader keeps a title containing markdown asterisks", async () => {
+    const { parseBotFindingHeader } = await finalizePromise;
+    expect(
+      parseBotFindingHeader("**[HIGH] Fix **bold** title**\nbody"),
+    ).toEqual({ severity: "HIGH", title: "Fix **bold** title" });
+  });
+});
+
+describe("resolve addressed threads policy", () => {
+  test("selectAddressedComments: never resolves on an unstructured review", async () => {
+    const { selectAddressedComments } = await finalizePromise;
+    const c = {
+      id: 1,
+      path: "a.ts",
+      line: 0,
+      body: "",
+      severity: "HIGH",
+      title: "Race",
+      key: "a.ts:race",
+      outdated: true,
+    };
+    expect(
+      selectAddressedComments({
+        existing: [c],
+        currentFindings: [],
+        structured: false,
+        verdict: "comment",
+      }),
+    ).toEqual([]);
+  });
+
+  test("selectAddressedComments: approve/comment with zero findings resolves nothing", async () => {
+    const { selectAddressedComments } = await finalizePromise;
+    const c = {
+      id: 1,
+      path: "a.ts",
+      line: 0,
+      body: "",
+      severity: "HIGH",
+      title: "Race",
+      key: "a.ts:race",
+      outdated: true,
+    };
+    expect(
+      selectAddressedComments({
+        existing: [c],
+        currentFindings: [],
+        structured: true,
+        verdict: "approve",
+      }),
+    ).toEqual([]);
+    expect(
+      selectAddressedComments({
+        existing: [c],
+        currentFindings: [],
+        structured: true,
+        verdict: "comment",
+      }),
+    ).toEqual([]);
+  });
+
+  test("selectAddressedComments: resolves an outdated, no-longer-reported finding when the review has other findings", async () => {
+    const { selectAddressedComments } = await finalizePromise;
+    const c = {
+      id: 1,
+      path: "a.ts",
+      line: 0,
+      body: "",
+      severity: "HIGH",
+      title: "Race",
+      key: "a.ts:race",
+      outdated: true,
+    };
+    const other = {
+      severity: "medium" as const,
+      title: "Null check",
+      file: "b.ts",
+      line: 3,
+      description: "d",
+    };
+    const out = selectAddressedComments({
+      existing: [c],
+      currentFindings: [other],
+      structured: true,
+      verdict: "request_changes",
+    });
+    expect(out).toHaveLength(1);
+  });
+
+  test("selectAddressedComments: keeps thread open for a reworded finding or a non-outdated line", async () => {
+    const { selectAddressedComments } = await finalizePromise;
+    const c = {
+      id: 1,
+      path: "a.ts",
+      line: 0,
+      body: "",
+      severity: "HIGH",
+      title: "Race condition in token refresh",
+      key: "k",
+      outdated: true,
+    };
+    const reworded = {
+      severity: "high" as const,
+      title: "race condition in the token refresh path",
+      file: "a.ts",
+      line: 5,
+      description: "d",
+    };
+    expect(
+      selectAddressedComments({
+        existing: [c],
+        currentFindings: [reworded],
+        structured: true,
+        verdict: "request_changes",
+      }),
+    ).toEqual([]);
+    const notOutdated = { ...c, outdated: false };
+    expect(
+      selectAddressedComments({
+        existing: [notOutdated],
+        currentFindings: [
+          {
+            severity: "low",
+            title: "Other",
+            file: "b.ts",
+            line: 1,
+            description: "d",
+          },
+        ],
+        structured: true,
+        verdict: "request_changes",
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe("round-4 findings", () => {
+  test("extractPrReviewPayload collapses newlines in a finding title", async () => {
+    const { extractPrReviewPayload } = await finalizePromise;
+    const out = extractPrReviewPayload(
+      "```json\n" +
+        JSON.stringify({
+          verdict: "comment",
+          summary: "s",
+          findings: [
+            { severity: "high", title: "line one\nline two", description: "d" },
+          ],
+        }) +
+        "\n```",
+    );
+    expect(out.findings[0]?.title).toBe("line one line two");
+    expect(out.findings[0]?.title).not.toContain("\n");
+  });
+
+  test("parseBotFindingHeader round-trips the sanitized title", async () => {
+    const { parseBotFindingHeader, extractPrReviewPayload } =
+      await finalizePromise;
+    const out = extractPrReviewPayload(
+      "```json\n" +
+        JSON.stringify({
+          verdict: "comment",
+          summary: "s",
+          findings: [
+            { severity: "high", title: "line one\nline two", description: "d" },
+          ],
+        }) +
+        "\n```",
+    );
+    const title = out.findings[0]?.title as string;
+    const parsed = parseBotFindingHeader(`**[HIGH] ${title}**\nbody`);
+    expect(parsed).toEqual({ severity: "HIGH", title });
+  });
+});
+
+describe("round-5 findings", () => {
+  test("findingKey is stable across description rewording and line shifts", async () => {
+    const { findingKey } = await finalizePromise;
+    const a = findingKey("a.ts", 1, "high", "Race condition", "First wording");
+    const b = findingKey("a.ts", 1, "high", "Race condition", "Reworded text");
+    expect(a).toBe(b); // rewording must NOT re-post a duplicate
+    expect(
+      findingKey("a.ts", 99, "high", "Race condition", "First wording"),
+    ).toBe(a);
+  });
+
+  test("parseBotFindingDescription stops before Suggestion and Fix link", async () => {
+    const { parseBotFindingDescription } = await finalizePromise;
+    const body =
+      "**[HIGH] T**\n\nDescription line.\n\n*Suggestion:* do x\n\n[Fix this in Entry →](u)";
+    expect(parseBotFindingDescription(body)).toBe("Description line.");
+  });
+
+  test("long descriptions never affect the dedupe key (no 500-char mismatch)", async () => {
+    const { findingKey } = await finalizePromise;
+    const fullDesc = "x".repeat(1000);
+    expect(findingKey("a.ts", 10, "high", "T", fullDesc)).toBe(
+      findingKey("a.ts", 10, "high", "T", fullDesc.slice(0, 500)),
+    );
+  });
+
+  test("addressed-thread resolution requires an outdated comment + fuzzy no-longer-reported", async () => {
+    const src = await Bun.file(new URL("finalize.ts", import.meta.url)).text();
+    expect(src).toContain("if (!c.outdated) return false;");
+    expect(src).toContain("titlesSimilar(f.title, c.title)");
+    expect(src).toContain('outdated: typeof row.line !== "number"');
+  });
+
+  test("titlesSimilar matches reworded titles but not unrelated ones", async () => {
+    const { titlesSimilar } = await finalizePromise;
+    expect(
+      titlesSimilar(
+        "Race condition in token refresh",
+        "race condition in the token refresh path",
+      ),
+    ).toBe(true);
+    expect(
+      titlesSimilar(
+        "Race condition in token refresh",
+        "Missing null check on user",
+      ),
+    ).toBe(false);
+  });
+
+  test("posting lease is a row lease (no session advisory lock)", async () => {
+    const src = await Bun.file(new URL("finalize.ts", import.meta.url)).text();
+    expect(src).toContain("review_post_leases");
+    expect(src).not.toContain("pg_try_advisory_lock");
+  });
+});
+
+describe("round-9 findings", () => {
+  test("non-Latin titles normalize to distinct stable hashes (not empty)", async () => {
+    const { normalizeFindingTitle, findingKey } = await finalizePromise;
+    const a = normalizeFindingTitle("修复认证竞态");
+    const b = normalizeFindingTitle("空指针检查");
+    expect(a.length).toBeGreaterThan(0);
+    expect(b.length).toBeGreaterThan(0);
+    expect(a).not.toBe(b);
+    expect(findingKey("a.ts", 1, "high", "修复认证竞态")).not.toBe(
+      findingKey("a.ts", 1, "high", "空指针检查"),
+    );
+  });
+
+  test("findings with empty/whitespace titles are dropped at extraction", async () => {
+    const { extractPrReviewPayload } = await finalizePromise;
+    const out = extractPrReviewPayload(
+      "```json\n" +
+        JSON.stringify({
+          verdict: "comment",
+          summary: "s",
+          findings: [
+            { severity: "high", title: "   ", description: "d" },
+            { severity: "high", title: "Real", description: "d" },
+          ],
+        }) +
+        "\n```",
+    );
+    expect(out.findings).toHaveLength(1);
+    expect(out.findings[0]?.title).toBe("Real");
+  });
+});
+
+describe("round-10 findings", () => {
+  test("sanitizeBotText neutralizes HTML, autolinks and closing bold", async () => {
+    const { sanitizeBotText } = await finalizePromise;
+    const out = sanitizeBotText(
+      "Bad **title** ](https://evil) <script>x</script>",
+    );
+    expect(out).not.toContain("**");
+    expect(out).not.toContain("](");
+    expect(out).not.toContain("<");
+    expect(out).not.toContain(">");
+  });
+
+  test("titlesSimilar is symmetric and does not over-match short titles", async () => {
+    const { titlesSimilar } = await finalizePromise;
+    const a = "Race condition in token refresh path";
+    const b = "race condition in the token refresh path";
+    expect(titlesSimilar(a, b)).toBe(titlesSimilar(b, a));
+    expect(titlesSimilar("Race", "Race condition in token refresh")).toBe(
+      false,
+    );
+  });
+
+  test("selectAddressedComments: unanchored findings never resolve outdated threads", async () => {
+    const { selectAddressedComments } = await finalizePromise;
+    const c = {
+      id: 1,
+      path: "a.ts",
+      line: 0,
+      body: "",
+      severity: "HIGH",
+      title: "Race",
+      key: "k",
+      outdated: true,
+    };
+    const unanchored = {
+      severity: "high" as const,
+      title: "Other",
+      description: "d",
+    };
+    expect(
+      selectAddressedComments({
+        existing: [c],
+        currentFindings: [unanchored],
+        structured: true,
+        verdict: "request_changes",
+      }),
+    ).toEqual([]);
+  });
+});
