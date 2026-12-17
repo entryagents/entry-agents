@@ -561,7 +561,9 @@ export async function claimActiveStream(
     try {
       const sessionsDb = await import("@/lib/db/sessions");
       let ok: boolean;
-      if (typeof sessionsDb.claimChatActiveStreamAndMarkRunning === "function") {
+      if (
+        typeof sessionsDb.claimChatActiveStreamAndMarkRunning === "function"
+      ) {
         ok = await sessionsDb.claimChatActiveStreamAndMarkRunning(
           chatId,
           workflowRunId,

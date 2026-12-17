@@ -172,85 +172,85 @@ export async function prepareTurnBootstrapStep(params: {
     modelCostCatalog,
     compactionThreshold,
   ] = await Promise.all([
-      import("@/lib/vercel/token")
-        .then(({ hasVercelAccountLinked }) =>
-          hasVercelAccountLinked(params.userId),
-        )
-        .catch(() => false),
-      import("@/lib/github/client")
-        .then(
-          async ({ getUserOctokit }) =>
-            (await getUserOctokit(params.userId)) !== null,
-        )
-        .catch(() => false),
-      Promise.all([
-        import("@/lib/db/compaction-checkpoints"),
-        import("@/lib/compact/helpers"),
-        import("@/app/workflows/serialization"),
-      ])
-        .then(
-          async ([
-            { getLatestCompactionCheckpoint },
-            { decodeCheckpointSummary },
-            { withoutUndefined },
-          ]) => {
-            const row = await getLatestCompactionCheckpoint(params.chatId);
-            if (!row || !row.summaryText) return null;
-            const decoded = decodeCheckpointSummary(row.summaryText);
-            return withoutUndefined({
-              summaryText: decoded.summaryText,
-              compactedUpToMessageCount: row.compactedUpToMessageCount,
-              ...(row.compactedUpToMessageId
-                ? { compactedUpToMessageId: row.compactedUpToMessageId }
-                : {}),
-              ...(decoded.exactBoundary ? { exactBoundary: true } : {}),
-            });
-          },
-        )
-        .catch(() => null),
-      import("@/lib/models-with-context")
-        .then(async ({ fetchModelCostCatalog }) => {
-          const { withoutUndefined } =
-            await import("@/app/workflows/serialization");
-          let lastError: unknown;
-          for (let attempt = 1; attempt <= 3; attempt++) {
-            try {
-              const catalog = await fetchModelCostCatalog();
-              if (catalog.length > 0 || attempt === 3) {
-                return withoutUndefined(catalog);
-              }
-            } catch (error) {
-              lastError = error;
-              if (attempt < 3) {
-                await new Promise((resolve) =>
-                  setTimeout(resolve, 250 * attempt),
-                );
-              }
+    import("@/lib/vercel/token")
+      .then(({ hasVercelAccountLinked }) =>
+        hasVercelAccountLinked(params.userId),
+      )
+      .catch(() => false),
+    import("@/lib/github/client")
+      .then(
+        async ({ getUserOctokit }) =>
+          (await getUserOctokit(params.userId)) !== null,
+      )
+      .catch(() => false),
+    Promise.all([
+      import("@/lib/db/compaction-checkpoints"),
+      import("@/lib/compact/helpers"),
+      import("@/app/workflows/serialization"),
+    ])
+      .then(
+        async ([
+          { getLatestCompactionCheckpoint },
+          { decodeCheckpointSummary },
+          { withoutUndefined },
+        ]) => {
+          const row = await getLatestCompactionCheckpoint(params.chatId);
+          if (!row || !row.summaryText) return null;
+          const decoded = decodeCheckpointSummary(row.summaryText);
+          return withoutUndefined({
+            summaryText: decoded.summaryText,
+            compactedUpToMessageCount: row.compactedUpToMessageCount,
+            ...(row.compactedUpToMessageId
+              ? { compactedUpToMessageId: row.compactedUpToMessageId }
+              : {}),
+            ...(decoded.exactBoundary ? { exactBoundary: true } : {}),
+          });
+        },
+      )
+      .catch(() => null),
+    import("@/lib/models-with-context")
+      .then(async ({ fetchModelCostCatalog }) => {
+        const { withoutUndefined } =
+          await import("@/app/workflows/serialization");
+        let lastError: unknown;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            const catalog = await fetchModelCostCatalog();
+            if (catalog.length > 0 || attempt === 3) {
+              return withoutUndefined(catalog);
+            }
+          } catch (error) {
+            lastError = error;
+            if (attempt < 3) {
+              await new Promise((resolve) =>
+                setTimeout(resolve, 250 * attempt),
+              );
             }
           }
-          if (lastError) {
-            throw lastError;
-          }
-          return [] as AvailableModel[];
-        })
-        .catch((error) => {
-          console.error(
-            "Failed to fetch entry-gateway model/pricing catalog for cost tracking:",
-            error,
-          );
-          return [] as AvailableModel[];
-        }),
-      import("@/lib/db/user-preferences")
-        .then(async ({ getUserPreferences }) => {
-          const prefs = await getUserPreferences(params.userId);
-          const pct = prefs?.compactionThreshold;
-          if (typeof pct === "number" && pct >= 5 && pct <= 98) {
-            return pct / 100;
-          }
-          return 0.95;
-        })
-        .catch(() => 0.95),
-    ]);
+        }
+        if (lastError) {
+          throw lastError;
+        }
+        return [] as AvailableModel[];
+      })
+      .catch((error) => {
+        console.error(
+          "Failed to fetch entry-gateway model/pricing catalog for cost tracking:",
+          error,
+        );
+        return [] as AvailableModel[];
+      }),
+    import("@/lib/db/user-preferences")
+      .then(async ({ getUserPreferences }) => {
+        const prefs = await getUserPreferences(params.userId);
+        const pct = prefs?.compactionThreshold;
+        if (typeof pct === "number" && pct >= 5 && pct <= 98) {
+          return pct / 100;
+        }
+        return 0.95;
+      })
+      .catch(() => 0.95),
+  ]);
 
   return {
     vercelConnected,

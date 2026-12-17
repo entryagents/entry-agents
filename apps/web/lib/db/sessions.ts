@@ -880,10 +880,7 @@ export async function claimChatActiveStreamAndMarkRunning(
         eq(chats.activeStreamId, workflowRunId),
         eq(chats.activeStreamId, previousWorkflowRunId),
       )
-    : or(
-        isNull(chats.activeStreamId),
-        eq(chats.activeStreamId, workflowRunId),
-      );
+    : or(isNull(chats.activeStreamId), eq(chats.activeStreamId, workflowRunId));
 
   const [updated] = await db
     .update(chats)
