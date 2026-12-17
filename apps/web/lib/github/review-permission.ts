@@ -95,13 +95,10 @@ export async function canTriggerReview(params: {
     }
     if (role.length > 0) return false;
     // No role_name (custom/legacy response): fall back to base permissions.
+    // The legacy `permission` field only ever carries admin/write/read/none
+    // (maintain maps to write, triage maps to read) - check only those.
     const perm = (data.permission ?? "").trim().toLowerCase();
-    return (
-      perm === "admin" ||
-      perm === "maintain" ||
-      perm === "write" ||
-      perm === "triage"
-    );
+    return perm === "admin" || perm === "write";
   } catch (err) {
     console.warn(
       "[github/review-permission] collaborator permission check threw",

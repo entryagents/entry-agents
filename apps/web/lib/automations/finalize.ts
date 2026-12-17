@@ -468,9 +468,10 @@ async function fetchExistingBotInlineComments(params: {
 }
 
 /**
- * Reply "Addressed in commit <sha>" and resolve the review thread for any
- * previously-posted inline comment whose finding (path + title) is no longer
- * in the current review — the CodeRabbit lifecycle ("Addressed in commit").
+ * Reply "Addressed in commit <sha>" to previously-posted inline comments whose
+ * finding is no longer reported. Threads are intentionally NOT resolved:
+ * an outdated line only means the code shifted, not that the finding was
+ * fixed; a human closes the thread after confirming.
  * Best effort: never throws.
  */
 /**
