@@ -310,13 +310,25 @@ export function AutomationsHubClient({
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(defaultFormState);
+  const [debouncedCron, setDebouncedCron] = useState(form.cronExpression);
+  useEffect(() => {
+    if (form.scheduleType !== "cron") {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedCron(form.cronExpression);
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [form.scheduleType, form.cronExpression]);
   const safeCronTimezone = isValidTimezone(form.timezone)
     ? form.timezone
     : "UTC";
   const cronPreview = useMemo(() => {
-    if (form.scheduleType !== "cron") return null;
-    return previewCronSchedule(form.cronExpression, safeCronTimezone, 3);
-  }, [form.scheduleType, form.cronExpression, safeCronTimezone]);
+    if (form.scheduleType !== "cron") {
+      return null;
+    }
+    return previewCronSchedule(debouncedCron, safeCronTimezone, 3);
+  }, [form.scheduleType, debouncedCron, safeCronTimezone]);
   const [saving, setSaving] = useState(false);
 
   const automationNameById = useMemo(() => {

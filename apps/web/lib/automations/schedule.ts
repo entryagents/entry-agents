@@ -1,4 +1,4 @@
-import { describeCronExpression } from "./cron-human";
+import { describeCronExpression } from "./cron-describe";
 
 export type ScheduleType = "interval" | "daily" | "weekly" | "cron";
 
@@ -22,6 +22,29 @@ export function isValidTimezone(tz: string): boolean {
   }
 }
 
+const ZONED_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
+
+function getZonedFormatter(timeZone: string): Intl.DateTimeFormat {
+  let fmt = ZONED_FORMATTER_CACHE.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    });
+    if (ZONED_FORMATTER_CACHE.size > 64) {
+      ZONED_FORMATTER_CACHE.clear();
+    }
+    ZONED_FORMATTER_CACHE.set(timeZone, fmt);
+  }
+  return fmt;
+}
+
 function getZonedParts(
   date: Date,
   timeZone: string,
@@ -33,16 +56,7 @@ function getZonedParts(
   hour: number;
   minute: number;
 } {
-  const fmt = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  });
+  const fmt = getZonedFormatter(timeZone);
   const parts = fmt.formatToParts(date);
   const map: Record<string, string> = {};
   for (const p of parts) {
@@ -208,6 +222,60 @@ export function validateSchedule(
   return { ok: false, error: "Unsupported schedule type." };
 }
 
+/**
+ * Finds the next matching timestamp for a 5-field cron expression within the
+ * scan window (defaults to ~4 years so leap-day schedules like Feb 29 resolve),
+ * or returns null when the expression cannot match (e.g. Feb 31).
+ */
+export function findNextCronRunAt(
+  cronExpression: string,
+  timezone = "UTC",
+  fromDate: Date = new Date(),
+  maxDays = 366 * 4 + 2,
+): Date | null {
+  const tz = isValidTimezone(timezone) ? timezone : "UTC";
+  const expr = cronExpression.trim();
+  const parts = expr.split(/\s+/);
+  if (parts.length !== 5) {
+    return null;
+  }
+  const mins = parseCronField(parts[0] ?? "", 0, 59);
+  const hours = parseCronField(parts[1] ?? "", 0, 23);
+  const doms = parseCronField(parts[2] ?? "", 1, 31);
+  const months = parseCronField(parts[3] ?? "", 1, 12);
+  const rawDows = parseCronField(parts[4] ?? "", 0, 7);
+  if (!mins || !hours || !doms || !months || !rawDows) {
+    return null;
+  }
+  const dows = new Set(Array.from(rawDows).map((d) => (d === 7 ? 0 : d)));
+
+  const startMs = Math.ceil((fromDate.getTime() + 60_000) / 60_000) * 60_000;
+  const maxMinutes = maxDays * 24 * 60;
+  for (let offsetMin = 0; offsetMin < maxMinutes; offsetMin++) {
+    const candidate = new Date(startMs + offsetMin * 60_000);
+    const p = getZonedParts(candidate, tz);
+    if (!months.has(p.month)) {
+      // Jump to start of next day (and skip ahead safely across non-matching months)
+      offsetMin += (23 - p.hour) * 60 + (59 - p.minute);
+      continue;
+    }
+    if (!doms.has(p.day) || !dows.has(p.weekday)) {
+      offsetMin += (23 - p.hour) * 60 + (59 - p.minute);
+      continue;
+    }
+    if (!hours.has(p.hour)) {
+      offsetMin += 59 - p.minute;
+      continue;
+    }
+    if (!mins.has(p.minute)) {
+      continue;
+    }
+    return candidate;
+  }
+
+  return null;
+}
+
 export function computeNextRunAt(
   scheduleType: ScheduleType,
   config: ScheduleConfig,
@@ -253,41 +321,12 @@ export function computeNextRunAt(
     return new Date(fromDate.getTime() + 24 * 60 * 60_000);
   }
 
-  // Cron schedule: scan up to 366 days ahead
-  const expr = (config.cronExpression ?? "0 9 * * *").trim();
-  const parts = expr.split(/\s+/);
-  const mins = parseCronField(parts[0] ?? "0", 0, 59) ?? new Set([0]);
-  const hours = parseCronField(parts[1] ?? "9", 0, 23) ?? new Set([9]);
-  const doms = parseCronField(parts[2] ?? "*", 1, 31) ?? new Set([1]);
-  const months = parseCronField(parts[3] ?? "*", 1, 12) ?? new Set([1]);
-  const rawDows =
-    parseCronField(parts[4] ?? "*", 0, 7) ?? new Set([0, 1, 2, 3, 4, 5, 6]);
-  const dows = new Set(Array.from(rawDows).map((d) => (d === 7 ? 0 : d)));
-
-  const startMs = Math.ceil((fromDate.getTime() + 60_000) / 60_000) * 60_000;
-  const maxMinutes = 366 * 24 * 60;
-  for (let offsetMin = 0; offsetMin < maxMinutes; offsetMin++) {
-    const candidate = new Date(startMs + offsetMin * 60_000);
-    const p = getZonedParts(candidate, tz);
-    if (!months.has(p.month)) {
-      offsetMin += 24 * 60 - 1;
-      continue;
-    }
-    if (!doms.has(p.day) || !dows.has(p.weekday)) {
-      offsetMin += (23 - p.hour) * 60 + (59 - p.minute);
-      continue;
-    }
-    if (!hours.has(p.hour)) {
-      offsetMin += 59 - p.minute;
-      continue;
-    }
-    if (!mins.has(p.minute)) {
-      continue;
-    }
-    return candidate;
-  }
-
-  return new Date(fromDate.getTime() + 24 * 60 * 60_000);
+  const found = findNextCronRunAt(
+    config.cronExpression ?? "0 9 * * *",
+    tz,
+    fromDate,
+  );
+  return found ?? new Date(fromDate.getTime() + 24 * 60 * 60_000);
 }
 
 export function describeSchedule(

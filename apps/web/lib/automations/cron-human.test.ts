@@ -52,7 +52,11 @@ describe("cron-human (plain-English automation schedule helper)", () => {
       describeSchedule("cron", { cronExpression: "0 9 * * 1-5" }, "UTC"),
     ).toBe("Every weekday at 9:00 AM (UTC)");
     expect(
-      describeSchedule("cron", { cronExpression: "0 */6 * * *" }, "America/New_York"),
+      describeSchedule(
+        "cron",
+        { cronExpression: "0 */6 * * *" },
+        "America/New_York",
+      ),
     ).toBe("Every 6 hours (America/New_York)");
   });
 
@@ -94,5 +98,58 @@ describe("cron-human (plain-English automation schedule helper)", () => {
     expect(describeCronExpression("")).toBeNull();
     expect(describeCronExpression("not a cron")).toBeNull();
     expect(describeCronExpression("0 9 * * 9")).toBeNull();
+  });
+  test("expands single-value-with-step fields (e.g. 5/15) consistently with parseCronField", () => {
+    const desc = describeCronExpression("5/15 * * * *");
+    expect(desc).toContain(":05, :20, :35, :50");
+    const fields = explainCronFields("5/15 * * * *");
+    expect(fields[0]?.valid).toBe(true);
+    expect(fields[0]?.meaning).toBe(":05, :20, :35, :50");
+  });
+
+  test("explicitly communicates AND semantics when both day-of-month and weekday are restricted", () => {
+    const desc = describeCronExpression("0 9 1 * 1");
+    expect(desc).toContain("AND");
+    expect(desc).toContain("Monday");
+    expect(desc).toContain("1st");
+  });
+
+  test("rejects impossible calendar dates like Feb 31 instead of fabricating next runs", () => {
+    const res = previewCronSchedule(
+      "0 9 31 2 *",
+      "UTC",
+      3,
+      new Date("2026-01-01T00:00:00Z"),
+    );
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error).toContain("No upcoming run");
+    }
+  });
+
+  test("finds real leap-day runs (Feb 29) instead of fabricating tomorrow", () => {
+    const res = previewCronSchedule(
+      "0 9 29 2 *",
+      "UTC",
+      1,
+      new Date("2026-01-01T00:00:00Z"),
+    );
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.nextRuns[0]?.toISOString()).toBe("2028-02-29T09:00:00.000Z");
+    }
+  });
+
+  test("returns ok: false for invalid timezones instead of silently coercing to UTC", () => {
+    const res = previewCronSchedule(
+      "0 9 * * *",
+      "Mars/Olympus_Mons",
+      3,
+      new Date("2026-01-01T00:00:00Z"),
+    );
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error).toContain("Invalid IANA timezone");
+    }
   });
 });
