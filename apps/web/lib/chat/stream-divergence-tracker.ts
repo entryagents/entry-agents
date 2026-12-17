@@ -22,8 +22,11 @@ const RUN_ID_MISMATCH_COOLDOWN_MS = 3_000;
 const SERVER_AHEAD_RECONNECT_COOLDOWN_MS = 10_000;
 const SERVER_AHEAD_MAX_STALE_MS = 4_000;
 const SERVER_AHEAD_ADVANCE_THRESHOLD = 2;
-const DEAD_SOCKET_FOREGROUND_MS = 15_000;
-const DEAD_SOCKET_VISIBILITY_MS = 3_000;
+// Server SSE heartbeat emits `: keepalive\n\n` every 5_000ms (see sse-heartbeat.ts).
+// Visibility threshold MUST exceed one full 5s heartbeat interval + jitter so
+// healthy tabs returning 3.1-5.0s after a keepalive are never falsely killed.
+export const DEAD_SOCKET_FOREGROUND_MS = 20_000;
+export const DEAD_SOCKET_VISIBILITY_MS = 5_500;
 const DEAD_SOCKET_COOLDOWN_MS = 8_000;
 
 /**
@@ -31,19 +34,23 @@ const DEAD_SOCKET_COOLDOWN_MS = 8_000;
  *
  * Distinguishes three states with zero false positives:
  * 1. Healthy long reasoning / long `bash` command:
- *    - Server keeps emitting 10s SSE keepalives (`clientLastTransportByteAt` stays fresh).
+ *    - Server keeps emitting 5s SSE keepalives (`clientLastTransportByteAt` stays fresh).
  *    - Server is NOT writing new DB checkpoints (`serverUpdatedAt` stays constant).
  *    -> Returns `{ kind: "none" }`. Never interrupts healthy silent work.
  * 2. Live stream desynced from active server work (upstream `getReadable()` stall,
- *    dropped framing, stale `startIndex`, or segment handoff):
+ *    dropped framing, stale `startIndex`, backgrounded tab freeze, or segment handoff):
  *    - Either `serverActiveStreamId !== clientActiveWorkflowRunId` (run handoff), OR
  *    - `serverUpdatedAt` advances in Postgres while `clientLastUiChunkAt` (real parsed
  *      `UIMessageChunk`s, NOT `: keepalive\n\n` bytes) remains frozen.
+ *    - On tab visibility return (`isVisibilityRecovery: true`), a single unseen server
+ *      advance immediately triggers recovery so returning users never stare at a frozen UI.
  *    -> Immediately returns `{ kind: "reconnect" }` so the client reconciles the
  *       DB snapshot and re-attaches without requiring a page reload.
  * 3. Half-open / dead TCP socket:
- *    - Even 10s server SSE keepalives stop arriving (`clientLastTransportByteAt`
- *      quiet > 25s foreground or > 5s after returning to the tab).
+ *    - Only evaluated while the server reports an active stream (`serverActiveStreamId`).
+ *    - Both transport bytes (`clientLastTransportByteAt`) AND parsed UI chunks
+ *      (`clientLastUiChunkAt`) stop arriving (> 20s foreground or > 5.5s after
+ *      returning to the tab — strictly above the 5s server keepalive interval).
  *    -> Returns `{ kind: "reconnect", reason: "dead-socket" }`.
  */
 export class StreamDivergenceTracker {
@@ -73,11 +80,14 @@ export class StreamDivergenceTracker {
       isVisibilityRecovery,
     } = input;
 
+    const hasActiveServerStream =
+      typeof serverActiveStreamId === "string" &&
+      serverActiveStreamId.length > 0;
+
     // 1. Authoritative run handoff mismatch: server moved to a new workflow run
     //    (e.g. segment continuation) while the browser is still reading an older run.
     if (
-      typeof serverActiveStreamId === "string" &&
-      serverActiveStreamId.length > 0 &&
+      hasActiveServerStream &&
       typeof clientActiveWorkflowRunId === "string" &&
       clientActiveWorkflowRunId.length > 0 &&
       serverActiveStreamId !== clientActiveWorkflowRunId
@@ -118,8 +128,11 @@ export class StreamDivergenceTracker {
       this.lastSeenServerUpdatedAt = normalizedServerUpdatedAt;
     }
 
+    const advanceThreshold = isVisibilityRecovery
+      ? 1
+      : SERVER_AHEAD_ADVANCE_THRESHOLD;
     const serverAheadTriggered =
-      this.unseenServerAdvanceCount >= SERVER_AHEAD_ADVANCE_THRESHOLD ||
+      this.unseenServerAdvanceCount >= advanceThreshold ||
       (this.firstUnseenAdvanceLocalAt !== null &&
         now - this.firstUnseenAdvanceLocalAt >= SERVER_AHEAD_MAX_STALE_MS);
 
@@ -134,14 +147,20 @@ export class StreamDivergenceTracker {
     }
 
     // 3. Transport-level dead-socket watchdog (heartbeat-backed).
-    //    Anchor against `inFlightStartedAt` so a stale byte timestamp from a
-    //    previous completed turn can never trigger a false `dead-socket` right
-    //    after a new turn starts.
+    //    - Only applies when the server actually has an active stream ID.
+    //    - Anchors against `clientLastUiChunkAt` as well as `clientLastTransportByteAt`
+    //      and `inFlightStartedAt`, so a healthy stream delivering live parsed UI chunks
+    //      (even if transport byte timestamps reset during reconnect) is never killed.
+    if (!hasActiveServerStream) {
+      return { kind: "none" };
+    }
+
     const staleThresholdMs = isVisibilityRecovery
       ? DEAD_SOCKET_VISIBILITY_MS
       : DEAD_SOCKET_FOREGROUND_MS;
     const referenceByteAt = Math.max(
       clientLastTransportByteAt,
+      clientLastUiChunkAt,
       inFlightStartedAt ?? 0,
     );
     const quietMs = referenceByteAt > 0 ? now - referenceByteAt : 0;
