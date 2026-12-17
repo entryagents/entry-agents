@@ -11,10 +11,15 @@ import {
 } from "@/lib/sandbox/lifecycle";
 import { dedupeMessageParts } from "@/lib/chat/dedupe-message-reasoning";
 import {
+  buildScrubbedFallbackMessage,
+  extractPostgresErrorInfo,
+  isPostgresEncodingError,
   sanitizeMessageForDatabase,
   sanitizePostgresJsonValue,
   stripPostgresUnsafeUnicode,
 } from "@/lib/chat/sanitize-db-message";
+
+export { extractPostgresErrorInfo };
 import type {
   WorkflowRunStatus,
   WorkflowRunStepTiming,
@@ -118,20 +123,24 @@ export async function persistUserMessageInternal(
       return;
     }
 
-    const textContent = message.parts
-      .filter(
-        (part): part is { type: "text"; text: string } => part.type === "text",
-      )
-      .map((part) => part.text)
-      .join(" ")
-      .trim();
+    const textContent = stripPostgresUnsafeUnicode(
+      message.parts
+        .filter(
+          (part): part is { type: "text"; text: string } =>
+            part.type === "text",
+        )
+        .map((part) => part.text)
+        .join(" ")
+        .trim(),
+    ).trim();
 
     if (textContent.length === 0) {
       return;
     }
 
-    const title =
-      textContent.length > 80 ? `${textContent.slice(0, 80)}...` : textContent;
+    const title = stripPostgresUnsafeUnicode(
+      textContent.length > 80 ? `${textContent.slice(0, 80)}...` : textContent,
+    );
     await updateChat(chatId, { title });
   } catch (error) {
     console.error("[workflow] Failed to persist user message:", error);
@@ -258,128 +267,6 @@ export async function persistAssistantMessage(
  * overwrite a newer run's "queued"/"running" (or the stop route's
  * "cancelled").
  */
-const PG_SQLSTATE_REGEX = /^[0-9A-Z]{5}$/;
-
-export function extractPostgresErrorInfo(error: unknown): {
-  code?: string;
-  detail?: string;
-  constraint?: string;
-  message?: string;
-} {
-  let cursor: unknown = error;
-  let fallback: {
-    code?: string;
-    detail?: string;
-    constraint?: string;
-    message?: string;
-  } | null = null;
-
-  for (
-    let depth = 0;
-    depth < 8 && cursor && typeof cursor === "object";
-    depth++
-  ) {
-    const rec = cursor as {
-      code?: unknown;
-      errno?: unknown;
-      detail?: unknown;
-      constraint?: unknown;
-      message?: unknown;
-      cause?: unknown;
-    };
-    const code =
-      typeof rec.code === "string"
-        ? rec.code
-        : typeof rec.errno === "string"
-          ? rec.errno
-          : undefined;
-    const info = {
-      ...(code ? { code } : {}),
-      ...(typeof rec.detail === "string" ? { detail: rec.detail } : {}),
-      ...(typeof rec.constraint === "string"
-        ? { constraint: rec.constraint }
-        : {}),
-      ...(typeof rec.message === "string" ? { message: rec.message } : {}),
-    };
-
-    if (code && PG_SQLSTATE_REGEX.test(code)) {
-      return info;
-    }
-    if (
-      !fallback &&
-      (code ||
-        typeof rec.detail === "string" ||
-        typeof rec.constraint === "string")
-    ) {
-      fallback = info;
-    }
-    cursor = rec.cause;
-  }
-  if (fallback) {
-    return fallback;
-  }
-  return error instanceof Error ? { message: error.message } : {};
-}
-
-// Only PostgreSQL encoding/Unicode-escape SQLSTATE codes trigger payload scrub fallback:
-// 22P05 = untranslatable_character (e.g. \u0000 in JSONB), 22021 = character_not_in_repertoire.
-const PG_NON_TRANSIENT_ENCODING_CODES = new Set(["22P05", "22021"]);
-
-function buildScrubbedFallbackMessage(
-  message: WebAgentUIMessage,
-): WebAgentUIMessage {
-  const safeParts = (Array.isArray(message.parts) ? message.parts : []).map(
-    (raw) => {
-      const part = raw as Record<string, unknown>;
-      if (part.type === "text" && typeof part.text === "string") {
-        return { type: "text", text: stripPostgresUnsafeUnicode(part.text) };
-      }
-      if (part.type === "reasoning" && typeof part.text === "string") {
-        return {
-          type: "reasoning",
-          text: stripPostgresUnsafeUnicode(part.text),
-        };
-      }
-      if (typeof part.type === "string" && part.type.startsWith("tool-")) {
-        const toolCallId =
-          typeof part.toolCallId === "string"
-            ? stripPostgresUnsafeUnicode(part.toolCallId)
-            : "scrubbed-tool-call";
-        if (part.state === "output-error") {
-          return {
-            type: part.type,
-            toolCallId,
-            state: "output-error",
-            input: {},
-            errorText: "[Tool error omitted due to unsupported encoding]",
-          };
-        }
-        return {
-          type: part.type,
-          toolCallId,
-          state: "output-available",
-          input: {},
-          output: "[Tool payload omitted due to unsupported encoding]",
-        };
-      }
-      return { type: "step-start" };
-    },
-  ) as WebAgentUIMessage["parts"];
-
-  return {
-    id: stripPostgresUnsafeUnicode(message.id),
-    role: message.role,
-    parts: safeParts,
-    ...(message.metadata
-      ? {
-          metadata: sanitizePostgresJsonValue(
-            withoutUndefined(message.metadata),
-          ),
-        }
-      : {}),
-  };
-}
-
 export async function persistFinalAssistantMessage(
   chatId: string,
   message: WebAgentUIMessage,
@@ -433,24 +320,39 @@ export async function persistFinalAssistantMessage(
       error,
     );
 
-    if (pgInfo.code && PG_NON_TRANSIENT_ENCODING_CODES.has(pgInfo.code)) {
+    if (isPostgresEncodingError(pgInfo)) {
       const fallbackMessage = buildScrubbedFallbackMessage(dedupedMessage);
+      const fallbackMetadata = fallbackMessage.metadata
+        ? sanitizePostgresJsonValue(withoutUndefined(fallbackMessage.metadata))
+        : undefined;
       const fallbackResult = await upsertChatMessageAndClearActiveStream(
         {
           id: fallbackMessage.id,
           chatId,
           role: "assistant",
           parts: fallbackMessage,
-          metadata: fallbackMessage.metadata,
+          metadata: fallbackMetadata,
         },
         workflowRunId,
         { finalizeStatus: "completed" },
       );
-      if (
+      if (fallbackResult.status === "conflict") {
+        console.warn(
+          `[workflow] Fallback skipped assistant upsert due to ID scope conflict: ${message.id}`,
+        );
+      } else if (
         fallbackResult.status === "inserted" ||
         fallbackResult.status === "updated"
       ) {
         await updateChatAssistantActivity(chatId, new Date());
+      }
+      if (
+        fallbackResult.status !== "conflict" &&
+        !fallbackResult.chatFinalized
+      ) {
+        console.warn(
+          `[workflow] Fallback final persist skipped terminal status for chat ${chatId}: stream pointer moved to a newer run`,
+        );
       }
       return;
     }

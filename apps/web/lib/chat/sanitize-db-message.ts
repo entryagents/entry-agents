@@ -120,7 +120,20 @@ export function sanitizePostgresJsonValue<V>(
   let changed = false;
   const next: Record<string, unknown> = {};
   for (const key of keys) {
-    const cleanKey = stripPostgresUnsafeUnicode(key);
+    const baseCleanKey = stripPostgresUnsafeUnicode(key);
+    let cleanKey = baseCleanKey;
+    if (Object.prototype.hasOwnProperty.call(next, cleanKey)) {
+      let suffix = 1;
+      while (
+        Object.prototype.hasOwnProperty.call(
+          next,
+          `${baseCleanKey}__dup${suffix}`,
+        )
+      ) {
+        suffix += 1;
+      }
+      cleanKey = `${baseCleanKey}__dup${suffix}`;
+    }
     const orig = record[key];
     const cleaned = sanitizePostgresJsonValue(orig, seen);
     if (cleanKey !== key || cleaned !== orig) {
@@ -274,5 +287,196 @@ export function sanitizeMessageForDatabase<T extends WebAgentUIMessage>(
     ...message,
     parts: pgSafeParts,
     ...(pgSafeMetadata !== undefined ? { metadata: pgSafeMetadata } : {}),
+  };
+}
+
+const PG_SQLSTATE_REGEX = /^[0-9A-Z]{5}$/;
+const PG_ALWAYS_ENCODING_CODES = new Set(["22P05", "22021"]);
+const PG_22P02_ENCODING_HINT_RE =
+  /\b(?:json|jsonb|unicode|surrogate|escape|byte sequence|null character)\b/i;
+
+export interface PostgresErrorInfo {
+  code?: string;
+  detail?: string;
+  constraint?: string;
+  message?: string;
+}
+
+/**
+ * Walks the entire `.cause` chain and returns the deepest matching 5-character
+ * PostgreSQL SQLSTATE (preferring the actual driver error over any outer wrapper
+ * error with an unrelated 5-character code).
+ */
+export function extractPostgresErrorInfo(error: unknown): PostgresErrorInfo {
+  let cursor: unknown = error;
+  let deepestSqlState: PostgresErrorInfo | null = null;
+  let fallback: PostgresErrorInfo | null = null;
+
+  for (
+    let depth = 0;
+    depth < 10 && cursor && typeof cursor === "object";
+    depth++
+  ) {
+    const rec = cursor as {
+      code?: unknown;
+      errno?: unknown;
+      detail?: unknown;
+      constraint?: unknown;
+      message?: unknown;
+      cause?: unknown;
+    };
+    const code =
+      typeof rec.code === "string"
+        ? rec.code
+        : typeof rec.errno === "string"
+          ? rec.errno
+          : undefined;
+    const info: PostgresErrorInfo = {
+      ...(code ? { code } : {}),
+      ...(typeof rec.detail === "string" ? { detail: rec.detail } : {}),
+      ...(typeof rec.constraint === "string"
+        ? { constraint: rec.constraint }
+        : {}),
+      ...(typeof rec.message === "string" ? { message: rec.message } : {}),
+    };
+
+    if (code && PG_SQLSTATE_REGEX.test(code)) {
+      deepestSqlState = info;
+    } else if (
+      !fallback &&
+      (code ||
+        typeof rec.detail === "string" ||
+        typeof rec.constraint === "string")
+    ) {
+      fallback = info;
+    }
+    cursor = rec.cause;
+  }
+
+  if (deepestSqlState) {
+    return deepestSqlState;
+  }
+  if (fallback) {
+    return fallback;
+  }
+  return error instanceof Error ? { message: error.message } : {};
+}
+
+/**
+ * Returns true for non-transient PostgreSQL Unicode/JSONB encoding errors:
+ * - `22P05` (untranslatable_character, e.g. `\u0000` in JSONB)
+ * - `22021` (character_not_in_repertoire)
+ * - `22P02` (invalid_text_representation) when the error message/detail
+ *   indicates JSON/Unicode/escape/surrogate syntax (so unrelated bad-UUID
+ *   `22P02` errors are not misclassified as encoding failures).
+ */
+export function isPostgresEncodingError(pgInfo: PostgresErrorInfo): boolean {
+  if (!pgInfo.code) {
+    return false;
+  }
+  if (PG_ALWAYS_ENCODING_CODES.has(pgInfo.code)) {
+    return true;
+  }
+  if (pgInfo.code === "22P02") {
+    const context = `${pgInfo.message ?? ""} ${pgInfo.detail ?? ""}`;
+    return PG_22P02_ENCODING_HINT_RE.test(context);
+  }
+  return false;
+}
+
+/**
+ * Builds a guaranteed PostgreSQL-safe fallback message when primary JSONB
+ * persistence fails with an encoding SQLSTATE. Preserves part types, original
+ * tool states (never fabricating completed outputs for unfinished tool calls),
+ * unique `toolCallId`s, and scrubbed non-tool parts.
+ */
+export function buildScrubbedFallbackMessage<T extends WebAgentUIMessage>(
+  message: T,
+): T {
+  const rawParts = Array.isArray(message.parts) ? message.parts : [];
+  const safeParts: unknown[] = [];
+
+  for (let index = 0; index < rawParts.length; index++) {
+    const raw = rawParts[index];
+    if (!raw || typeof raw !== "object") {
+      continue;
+    }
+    const part = raw as Record<string, unknown>;
+    const rawType = typeof part.type === "string" ? part.type : "";
+    const safeType = stripPostgresUnsafeUnicode(rawType).trim();
+    if (!safeType) {
+      continue;
+    }
+
+    if (safeType === "text" && typeof part.text === "string") {
+      safeParts.push({
+        type: "text",
+        text: stripPostgresUnsafeUnicode(part.text),
+      });
+      continue;
+    }
+
+    if (safeType === "reasoning" && typeof part.text === "string") {
+      safeParts.push({
+        type: "reasoning",
+        text: stripPostgresUnsafeUnicode(part.text),
+      });
+      continue;
+    }
+
+    if (safeType.startsWith("tool-") || safeType === "dynamic-tool") {
+      const cleanedCallId =
+        typeof part.toolCallId === "string"
+          ? stripPostgresUnsafeUnicode(part.toolCallId).trim()
+          : "";
+      const toolCallId =
+        cleanedCallId.length > 0
+          ? cleanedCallId
+          : `scrubbed-tool-call-${index}`;
+      const rawState =
+        typeof part.state === "string"
+          ? stripPostgresUnsafeUnicode(part.state).trim()
+          : "input-available";
+      const safeState = rawState.length > 0 ? rawState : "input-available";
+
+      const baseToolPart: Record<string, unknown> = {
+        type: safeType,
+        toolCallId,
+        state: safeState,
+        input: {},
+      };
+      if (typeof part.toolName === "string") {
+        baseToolPart.toolName = stripPostgresUnsafeUnicode(part.toolName);
+      }
+      if (safeState === "output-error") {
+        baseToolPart.errorText =
+          "[Tool error omitted due to unsupported encoding]";
+      } else if (safeState === "output-available") {
+        baseToolPart.output =
+          "[Tool payload omitted due to unsupported encoding]";
+      }
+      safeParts.push(baseToolPart);
+      continue;
+    }
+
+    // Preserve other part types (step-start, file, image, data-*, etc.) with all
+    // nested strings and keys scrubbed instead of collapsing them.
+    const scrubbedPart = sanitizePostgresJsonValue(part);
+    safeParts.push({
+      ...scrubbedPart,
+      type: safeType,
+    });
+  }
+
+  return {
+    ...message,
+    id: stripPostgresUnsafeUnicode(message.id),
+    role: message.role,
+    parts: safeParts as T["parts"],
+    ...(message.metadata !== undefined
+      ? {
+          metadata: sanitizePostgresJsonValue(message.metadata),
+        }
+      : {}),
   };
 }

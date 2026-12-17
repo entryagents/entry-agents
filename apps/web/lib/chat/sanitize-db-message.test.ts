@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { WebAgentUIMessage } from "@/app/types";
 import {
+  buildScrubbedFallbackMessage,
+  extractPostgresErrorInfo,
+  isPostgresEncodingError,
   sanitizeMessageForDatabase,
   sanitizePostgresJsonValue,
   stripPostgresUnsafeUnicode,
@@ -170,5 +173,104 @@ describe("sanitizeMessageForDatabase", () => {
     expect((sanitized.parts[1] as { text: string }).text).toBe(
       "Token is [REDACTED]",
     );
+  });
+});
+
+describe("extractPostgresErrorInfo & isPostgresEncodingError", () => {
+  test("prefers deepest 5-char Postgres SQLSTATE over outer wrapper codes", () => {
+    const innerPgErr = Object.assign(
+      new Error("unsupported Unicode escape sequence"),
+      {
+        code: "22P05",
+        detail: "\\u0000 cannot be converted to text.",
+      },
+    );
+    const outerWrapper = Object.assign(new Error("Failed query"), {
+      code: "WRAP1",
+      cause: innerPgErr,
+    });
+    const info = extractPostgresErrorInfo(outerWrapper);
+    expect(info.code).toBe("22P05");
+    expect(info.detail).toContain("\\u0000");
+    expect(isPostgresEncodingError(info)).toBe(true);
+  });
+
+  test("matches 22P05, 22021, and JSON/Unicode 22P02 while ignoring non-encoding 22P02", () => {
+    expect(isPostgresEncodingError({ code: "22P05" })).toBe(true);
+    expect(isPostgresEncodingError({ code: "22021" })).toBe(true);
+    expect(
+      isPostgresEncodingError({
+        code: "22P02",
+        message: "invalid input syntax for type json",
+      }),
+    ).toBe(true);
+    expect(
+      isPostgresEncodingError({
+        code: "22P02",
+        message: 'invalid input syntax for type uuid: "not-a-uuid"',
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("buildScrubbedFallbackMessage & key collision safety", () => {
+  test("disambiguates colliding sanitized keys instead of silently overwriting", () => {
+    const input = { a: "keep-plain", "a\u0000": "keep-nul" };
+    const clean = sanitizePostgresJsonValue(input) as Record<string, string>;
+    expect(clean.a).toBe("keep-plain");
+    expect(clean.a__dup1).toBe("keep-nul");
+  });
+
+  test("sanitizes part.type, generates unique toolCallIds, preserves unfinished states and non-tool parts", () => {
+    const rawMsg = {
+      id: "msg\u0000-1",
+      role: "assistant" as const,
+      parts: [
+        { type: "text", text: "Hello\u0000world" },
+        {
+          type: "tool-bash\u0000",
+          state: "input-streaming",
+          input: { command: "echo\u0000hi" },
+        },
+        {
+          type: "tool-read",
+          state: "approval-requested",
+          input: { path: "foo" },
+        },
+        {
+          type: "tool-edit",
+          toolCallId: "tc\u0000-3",
+          state: "output-error",
+          input: {},
+          errorText: "boom\u0000",
+        },
+        {
+          type: "data-custom",
+          data: { note: "keep\u0000me" },
+        },
+      ],
+    } as unknown as WebAgentUIMessage;
+
+    const fb = buildScrubbedFallbackMessage(rawMsg);
+    expect(fb.id).toBe("msg-1");
+    expect(fb.parts.length).toBe(5);
+    const p1 = fb.parts[1] as unknown as Record<string, unknown>;
+    const p2 = fb.parts[2] as unknown as Record<string, unknown>;
+    const p3 = fb.parts[3] as unknown as Record<string, unknown>;
+    const p4 = fb.parts[4] as unknown as Record<string, unknown>;
+    expect(p1.type).toBe("tool-bash");
+    expect(p1.state).toBe("input-streaming");
+    expect(p1.output).toBeUndefined();
+    expect(p1.toolCallId).toBe("scrubbed-tool-call-1");
+    expect(p2.state).toBe("approval-requested");
+    expect(p2.toolCallId).toBe("scrubbed-tool-call-2");
+    expect(p1.toolCallId).not.toBe(p2.toolCallId);
+    expect(p3.toolCallId).toBe("tc-3");
+    expect(p3.state).toBe("output-error");
+    expect(p3.errorText).toBe(
+      "[Tool error omitted due to unsupported encoding]",
+    );
+    expect(p4.type).toBe("data-custom");
+    expect((p4.data as Record<string, string>).note).toBe("keepme");
   });
 });
