@@ -165,8 +165,13 @@ export async function prepareTurnBootstrapStep(params: {
 }): Promise<TurnBootstrapResult> {
   "use step";
 
-  const [vercelConnected, githubConnected, checkpoint, modelCostCatalog] =
-    await Promise.all([
+  const [
+    vercelConnected,
+    githubConnected,
+    checkpoint,
+    modelCostCatalog,
+    compactionThreshold,
+  ] = await Promise.all([
       import("@/lib/vercel/token")
         .then(({ hasVercelAccountLinked }) =>
           hasVercelAccountLinked(params.userId),
@@ -235,18 +240,17 @@ export async function prepareTurnBootstrapStep(params: {
           );
           return [] as AvailableModel[];
         }),
+      import("@/lib/db/user-preferences")
+        .then(async ({ getUserPreferences }) => {
+          const prefs = await getUserPreferences(params.userId);
+          const pct = prefs?.compactionThreshold;
+          if (typeof pct === "number" && pct >= 5 && pct <= 98) {
+            return pct / 100;
+          }
+          return 0.95;
+        })
+        .catch(() => 0.95),
     ]);
-
-  const compactionThreshold = await import("@/lib/db/user-preferences")
-    .then(async ({ getUserPreferences }) => {
-      const prefs = await getUserPreferences(params.userId);
-      const pct = prefs?.compactionThreshold;
-      if (typeof pct === "number" && pct >= 5 && pct <= 98) {
-        return pct / 100;
-      }
-      return 0.95;
-    })
-    .catch(() => 0.95);
 
   return {
     vercelConnected,

@@ -6,6 +6,7 @@ import {
 import { checkBotProtection } from "@/lib/botid";
 import { start } from "workflow/api";
 import type { WebAgentUIMessage } from "@/app/types";
+import * as sessionsDb from "@/lib/db/sessions";
 import {
   ACTIVE_CHAT_RUN_STATUSES,
   claimChatActiveStreamId,
@@ -14,6 +15,7 @@ import {
   getChatById,
   getChatMessageByIdForChat,
   isFirstChatMessage,
+  setChatRunStatus,
   touchChat,
   updateChat,
 } from "@/lib/db/sessions";
@@ -35,20 +37,27 @@ type WebAgentUIMessageChunk = InferUIMessageChunk<WebAgentUIMessage>;
 export const maxDuration = 300;
 
 export async function POST(req: Request) {
-  // 1. Validate session
-  const authResult = await requireAuthenticatedUser();
+  // 1. Run independent ingress checks in parallel (auth, bot check, JSON parse)
+  //    and reuse the session already loaded by requireAuthenticatedUser instead
+  //    of calling getServerSession() a second time serially.
+  const [authResult, botVerification, parsedBody] = await Promise.all([
+    requireAuthenticatedUser(),
+    checkBotProtection(),
+    parseChatRequestBody(req),
+  ]);
   if (!authResult.ok) {
     return authResult.response;
   }
   const userId = authResult.userId;
-  const session = await getServerSession();
+  const session =
+    authResult.session !== undefined
+      ? authResult.session
+      : await getServerSession();
 
-  const botVerification = await checkBotProtection();
   if (botVerification.isBot) {
     return Response.json({ error: "Access denied" }, { status: 403 });
   }
 
-  const parsedBody = await parseChatRequestBody(req);
   if (!parsedBody.ok) {
     return parsedBody.response;
   }
@@ -138,14 +147,12 @@ export async function POST(req: Request) {
     }
   }
 
-  const { setChatRunStatus } = await import("@/lib/db/sessions");
-  // Claim the pre-stream lifecycle slot before persisting messages or calling
-  // start() so concurrent stream probes never treat startup latency as idle.
-  await setChatRunStatus(chatId, "queued", {
-    onlyIfActiveStreamId: null,
-  }).catch(() => {});
-
+  // Run pre-stream lifecycle status update and message persistence concurrently
+  // before calling start() so we save a full DB round-trip on every send.
   await Promise.all([
+    setChatRunStatus(chatId, "queued", {
+      onlyIfActiveStreamId: null,
+    }).catch(() => {}),
     persistLatestUserMessage(chatId, messages),
     persistAssistantMessagesWithToolResults(chatId, messages),
   ]);
@@ -190,6 +197,9 @@ export async function POST(req: Request) {
           authSession: session ?? null,
           assistantId: generateId(),
           maxSteps: 400,
+          // Messages were already persisted above; skip redundant workflow
+          // persistInputMessages step (saves 2 extra step invocations / 6 events).
+          inputMessagesPersisted: true,
           ...(sanitizedTeamRoleModels
             ? { teamRoleModels: sanitizedTeamRoleModels }
             : {}),
@@ -211,10 +221,24 @@ export async function POST(req: Request) {
     throw error;
   }
 
-  // Idempotently claim the activeStreamId slot for the workflow we just
-  // started. This succeeds both when the slot is still null and when the
-  // workflow already self-claimed it from inside its first step.
-  const claimed = await claimChatActiveStreamId(chatId, run.runId);
+  // Idempotently claim the activeStreamId slot and fetch current status in one
+  // atomic SQL round-trip when available (saves an extra getChatById hop).
+  let claimed: boolean;
+  let claimedChatStatus: string | null = null;
+  if (typeof sessionsDb.claimChatActiveStreamIdWithStatus === "function") {
+    const claimResult = await sessionsDb.claimChatActiveStreamIdWithStatus(
+      chatId,
+      run.runId,
+    );
+    claimed = claimResult.claimed;
+    claimedChatStatus = claimResult.status;
+  } else {
+    claimed = await claimChatActiveStreamId(chatId, run.runId);
+    if (claimed) {
+      const latestChat = await getChatById(chatId).catch(() => null);
+      claimedChatStatus = latestChat?.status ?? null;
+    }
+  }
 
   if (!claimed) {
     // Another request or workflow run owns the slot — cancel our duplicate.
@@ -234,8 +258,7 @@ export async function POST(req: Request) {
 
   // If the user clicked Stop while start() was still in-flight (when
   // activeStreamId was still null), cancel and release the slot immediately.
-  const latestChat = await getChatById(chatId).catch(() => null);
-  if (latestChat?.status === "cancelled") {
+  if (claimedChatStatus === "cancelled") {
     await compareAndSetChatActiveStreamId(chatId, run.runId, null).catch(
       () => {},
     );
@@ -405,9 +428,10 @@ async function persistLatestUserMessage(
       return;
     }
 
-    await touchChat(chatId);
-
-    const shouldSetTitle = await isFirstChatMessage(chatId, created.id);
+    const [, shouldSetTitle] = await Promise.all([
+      touchChat(chatId),
+      isFirstChatMessage(chatId, created.id),
+    ]);
     if (!shouldSetTitle) {
       return;
     }

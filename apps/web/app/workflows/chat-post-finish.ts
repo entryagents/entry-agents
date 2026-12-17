@@ -549,6 +549,7 @@ export async function claimActiveStream(
   writable?: WritableStream<UIMessageChunk>,
   messageId?: string,
   previousWorkflowRunId?: string,
+  userMessageMarker?: { id: string; text: string },
 ): Promise<ClaimActiveStreamResult> {
   "use step";
 
@@ -558,39 +559,44 @@ export async function claimActiveStream(
     attempt++
   ) {
     try {
-      const {
-        claimChatActiveStreamId,
-        compareAndSetChatActiveStreamId,
-        getChatById,
-        setChatRunStatus,
-      } = await import("@/lib/db/sessions");
-      const currentChat = await getChatById(chatId).catch(() => null);
-      if (currentChat?.status === "cancelled") {
-        console.warn(
-          "[workflow] Chat was cancelled before workflow claimed activeStreamId; aborting startup:",
-          { chatId, workflowRunId },
-        );
-        return "conflict";
-      }
-      let ok = await claimChatActiveStreamId(chatId, workflowRunId);
-      if (!ok && previousWorkflowRunId) {
-        ok = await compareAndSetChatActiveStreamId(
+      const sessionsDb = await import("@/lib/db/sessions");
+      let ok: boolean;
+      if (typeof sessionsDb.claimChatActiveStreamAndMarkRunning === "function") {
+        ok = await sessionsDb.claimChatActiveStreamAndMarkRunning(
           chatId,
-          previousWorkflowRunId,
           workflowRunId,
+          previousWorkflowRunId,
         );
-      }
-      if (ok) {
-        // The run owns this chat from here on. Committing "running"
-        // alongside activeStreamId means a viewer never sees a claimed
-        // stream with no lifecycle state.
-        await setChatRunStatus(chatId, "running", {
-          onlyIfActiveStreamId: workflowRunId,
-        }).catch(() => {});
+      } else {
+        const currentChat = await sessionsDb
+          .getChatById(chatId)
+          .catch(() => null);
+        if (currentChat?.status === "cancelled") {
+          console.warn(
+            "[workflow] Chat was cancelled before workflow claimed activeStreamId; aborting startup:",
+            { chatId, workflowRunId },
+          );
+          return "conflict";
+        }
+        ok = await sessionsDb.claimChatActiveStreamId(chatId, workflowRunId);
+        if (!ok && previousWorkflowRunId) {
+          ok = await sessionsDb.compareAndSetChatActiveStreamId(
+            chatId,
+            previousWorkflowRunId,
+            workflowRunId,
+          );
+        }
+        if (ok) {
+          await sessionsDb
+            .setChatRunStatus(chatId, "running", {
+              onlyIfActiveStreamId: workflowRunId,
+            })
+            .catch(() => {});
+        }
       }
       if (!ok) {
         console.warn(
-          "[workflow] activeStreamId slot owned by a different run:",
+          "[workflow] activeStreamId slot owned by a different run or chat was cancelled:",
           { chatId, workflowRunId },
         );
         return "conflict";
@@ -599,6 +605,13 @@ export async function claimActiveStream(
         const writer = writable.getWriter();
         try {
           await writer.write({ type: "start", messageId });
+          if (userMessageMarker) {
+            await writer.write({
+              type: "data-user-message",
+              data: userMessageMarker,
+              id: userMessageMarker.id,
+            } as UIMessageChunk);
+          }
         } finally {
           writer.releaseLock();
         }
@@ -611,6 +624,13 @@ export async function claimActiveStream(
           const writer = writable.getWriter();
           try {
             await writer.write({ type: "start", messageId });
+            if (userMessageMarker) {
+              await writer.write({
+                type: "data-user-message",
+                data: userMessageMarker,
+                id: userMessageMarker.id,
+              } as UIMessageChunk);
+            }
           } finally {
             writer.releaseLock();
           }
