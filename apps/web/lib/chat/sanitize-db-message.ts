@@ -1,17 +1,150 @@
 import type { SecretRedactor } from "@entry-agents/agent";
 import type { WebAgentUIMessage } from "@/app/types";
 
+const REPLACEMENT_CHAR = "\uFFFD";
+
 /**
- * Strips heavy binary payloads (e.g. base64 image data URLs, binary file blobs, video streams)
- * and optionally scrubs runtime secret values before persisting messages to PostgreSQL.
- * Preserves user prompts, assistant replies, reasoning tokens, tool invocations, and tool outputs.
+ * Removes NUL bytes (`\u0000`) and repairs unpaired UTF-16 surrogates so strings
+ * serialized into PostgreSQL `jsonb` columns never fail with SQLSTATE `22P05`
+ * (`unsupported Unicode escape sequence`) or `22021` (`invalid byte sequence`).
+ *
+ * Valid UTF-16 surrogate pairs (emojis, supplementary CJK, math symbols) are
+ * preserved verbatim. Clean strings without NUL or surrogate code units return
+ * immediately without allocating.
+ */
+export function stripPostgresUnsafeUnicode(text: string): string {
+  const len = text.length;
+  let needsRepair = false;
+
+  for (let i = 0; i < len; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 0) {
+      needsRepair = true;
+      break;
+    }
+    if (code >= 0xd800 && code <= 0xdfff) {
+      if (
+        code <= 0xdbff &&
+        i + 1 < len &&
+        text.charCodeAt(i + 1) >= 0xdc00 &&
+        text.charCodeAt(i + 1) <= 0xdfff
+      ) {
+        i++; // Valid surrogate pair
+        continue;
+      }
+      needsRepair = true;
+      break;
+    }
+  }
+
+  if (!needsRepair) {
+    return text;
+  }
+
+  let out = "";
+  let chunkStart = 0;
+
+  for (let i = 0; i < len; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 0) {
+      if (i > chunkStart) {
+        out += text.slice(chunkStart, i);
+      }
+      chunkStart = i + 1;
+      continue;
+    }
+    if (code >= 0xd800 && code <= 0xdfff) {
+      if (
+        code <= 0xdbff &&
+        i + 1 < len &&
+        text.charCodeAt(i + 1) >= 0xdc00 &&
+        text.charCodeAt(i + 1) <= 0xdfff
+      ) {
+        i++; // Keep valid surrogate pair in current slice
+        continue;
+      }
+      if (i > chunkStart) {
+        out += text.slice(chunkStart, i);
+      }
+      out += REPLACEMENT_CHAR;
+      chunkStart = i + 1;
+    }
+  }
+
+  if (chunkStart < len) {
+    out += text.slice(chunkStart);
+  }
+  return out;
+}
+
+/**
+ * Recursively sanitizes any JSON-serializable value (strings, object keys,
+ * arrays, nested plain objects) to strip PostgreSQL-invalid NUL bytes and
+ * unpaired UTF-16 surrogates. Preserves object identity when nothing changes.
+ */
+export function sanitizePostgresJsonValue<V>(
+  value: V,
+  seen = new WeakSet<object>(),
+): V {
+  if (typeof value === "string") {
+    return stripPostgresUnsafeUnicode(value) as V;
+  }
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  if (value instanceof Date) {
+    return value;
+  }
+  if (seen.has(value)) {
+    return "[Circular]" as V;
+  }
+
+  if (Array.isArray(value)) {
+    seen.add(value);
+    let changed = false;
+    const next = new Array<unknown>(value.length);
+    for (let i = 0; i < value.length; i++) {
+      const orig = value[i];
+      const cleaned = sanitizePostgresJsonValue(orig, seen);
+      next[i] = cleaned;
+      if (cleaned !== orig) changed = true;
+    }
+    seen.delete(value);
+    return (changed ? next : value) as V;
+  }
+
+  seen.add(value);
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record);
+  let changed = false;
+  const next: Record<string, unknown> = {};
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i]!;
+    const cleanKey = stripPostgresUnsafeUnicode(key);
+    const orig = record[key];
+    const cleaned = sanitizePostgresJsonValue(orig, seen);
+    if (cleanKey !== key || cleaned !== orig) {
+      changed = true;
+    }
+    next[cleanKey] = cleaned;
+  }
+  seen.delete(value);
+  return (changed ? next : value) as V;
+}
+
+/**
+ * Strips heavy binary payloads (e.g. base64 image data URLs, binary file blobs, video streams),
+ * scrubs PostgreSQL-illegal NUL bytes and unpaired UTF-16 surrogates (preventing JSONB `22P05`
+ * persistence crashes), and optionally scrubs runtime secret values before persisting messages
+ * to PostgreSQL. Preserves user prompts, assistant replies, reasoning tokens, tool invocations,
+ * and tool outputs.
  */
 export function sanitizeMessageForDatabase<T extends WebAgentUIMessage>(
   message: T,
   redactor?: SecretRedactor,
 ): T {
   if (!message || !Array.isArray(message.parts)) {
-    return message;
+    return sanitizePostgresJsonValue(message);
   }
 
   const sanitizedParts = message.parts.map((p) => {
@@ -123,8 +256,18 @@ export function sanitizeMessageForDatabase<T extends WebAgentUIMessage>(
       ? (redactor.redactUnknown(sanitizedParts) as T["parts"])
       : sanitizedParts;
 
+  // Run PostgreSQL NUL / lone-surrogate sanitization AFTER truncation & redaction
+  // so string slicing (which can bisect a surrogate pair) and binary tool outputs
+  // can never cause JSONB SQLSTATE 22P05 / 22021 insert failures.
+  const pgSafeParts = sanitizePostgresJsonValue(redactedParts);
+  const pgSafeMetadata =
+    message.metadata !== undefined
+      ? sanitizePostgresJsonValue(message.metadata)
+      : undefined;
+
   return {
     ...message,
-    parts: redactedParts,
+    parts: pgSafeParts,
+    ...(pgSafeMetadata !== undefined ? { metadata: pgSafeMetadata } : {}),
   };
 }

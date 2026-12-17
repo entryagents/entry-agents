@@ -10,7 +10,11 @@ import {
   buildLifecycleActivityUpdate,
 } from "@/lib/sandbox/lifecycle";
 import { dedupeMessageParts } from "@/lib/chat/dedupe-message-reasoning";
-import { sanitizeMessageForDatabase } from "@/lib/chat/sanitize-db-message";
+import {
+  sanitizeMessageForDatabase,
+  sanitizePostgresJsonValue,
+  stripPostgresUnsafeUnicode,
+} from "@/lib/chat/sanitize-db-message";
 import type {
   WorkflowRunStatus,
   WorkflowRunStepTiming,
@@ -172,8 +176,8 @@ export async function persistAssistantMessageWithToolResultsInternal(
       chatId,
       role: "assistant",
       parts: sanitized,
-      metadata: dedupedMessage.metadata
-        ? withoutUndefined(dedupedMessage.metadata)
+      metadata: sanitized.metadata
+        ? sanitizePostgresJsonValue(withoutUndefined(sanitized.metadata))
         : undefined,
     });
 
@@ -216,8 +220,8 @@ export async function persistAssistantMessageInternal(
       chatId,
       role: "assistant",
       parts: sanitized,
-      metadata: dedupedMessage.metadata
-        ? withoutUndefined(dedupedMessage.metadata)
+      metadata: sanitized.metadata
+        ? sanitizePostgresJsonValue(withoutUndefined(sanitized.metadata))
         : undefined,
     });
 
@@ -254,6 +258,86 @@ export async function persistAssistantMessage(
  * overwrite a newer run's "queued"/"running" (or the stop route's
  * "cancelled").
  */
+export function extractPostgresErrorInfo(error: unknown): {
+  code?: string;
+  detail?: string;
+  constraint?: string;
+  message?: string;
+} {
+  let cursor: unknown = error;
+  for (let depth = 0; depth < 5 && cursor && typeof cursor === "object"; depth++) {
+    const rec = cursor as {
+      code?: unknown;
+      errno?: unknown;
+      detail?: unknown;
+      constraint?: unknown;
+      message?: unknown;
+      cause?: unknown;
+    };
+    const code =
+      typeof rec.code === "string"
+        ? rec.code
+        : typeof rec.errno === "string"
+          ? rec.errno
+          : undefined;
+    if (code || typeof rec.detail === "string" || typeof rec.constraint === "string") {
+      return {
+        ...(code ? { code } : {}),
+        ...(typeof rec.detail === "string" ? { detail: rec.detail } : {}),
+        ...(typeof rec.constraint === "string"
+          ? { constraint: rec.constraint }
+          : {}),
+        ...(typeof rec.message === "string" ? { message: rec.message } : {}),
+      };
+    }
+    cursor = rec.cause;
+  }
+  return error instanceof Error ? { message: error.message } : {};
+}
+
+const PG_NON_TRANSIENT_ENCODING_CODES = new Set(["22P05", "22021", "22P02"]);
+
+function buildScrubbedFallbackMessage(
+  message: WebAgentUIMessage,
+): WebAgentUIMessage {
+  const safeParts = (Array.isArray(message.parts) ? message.parts : []).map(
+    (raw) => {
+      const part = raw as Record<string, unknown>;
+      if (part.type === "text" && typeof part.text === "string") {
+        return { type: "text", text: stripPostgresUnsafeUnicode(part.text) };
+      }
+      if (part.type === "reasoning" && typeof part.text === "string") {
+        return {
+          type: "reasoning",
+          text: stripPostgresUnsafeUnicode(part.text),
+        };
+      }
+      if (typeof part.type === "string" && part.type.startsWith("tool-")) {
+        return {
+          type: part.type,
+          ...(typeof part.toolCallId === "string"
+            ? { toolCallId: stripPostgresUnsafeUnicode(part.toolCallId) }
+            : {}),
+          state:
+            part.state === "output-error" ? "output-error" : "output-available",
+          input: {},
+          output: "[Tool payload omitted due to unsupported encoding]",
+        };
+      }
+      return { type: "step-start" };
+    },
+  ) as WebAgentUIMessage["parts"];
+
+  return {
+    id: stripPostgresUnsafeUnicode(message.id),
+    role: message.role,
+    parts: safeParts,
+    ...(message.metadata
+      ? { metadata: sanitizePostgresJsonValue(withoutUndefined(message.metadata)) }
+      : {}),
+  };
+}
+
 export async function persistFinalAssistantMessage(
   chatId: string,
   message: WebAgentUIMessage,
@@ -261,22 +345,24 @@ export async function persistFinalAssistantMessage(
 ): Promise<void> {
   "use step";
 
+  const {
+    updateChatAssistantActivity,
+    upsertChatMessageAndClearActiveStream,
+  } = await import("@/lib/db/sessions");
+  const dedupedMessage = dedupeMessageParts(message);
+  const sanitized = sanitizeMessageForDatabase(dedupedMessage);
+  const safeMetadata = sanitized.metadata
+    ? sanitizePostgresJsonValue(withoutUndefined(sanitized.metadata))
+    : undefined;
+
   try {
-    const {
-      updateChatAssistantActivity,
-      upsertChatMessageAndClearActiveStream,
-    } = await import("@/lib/db/sessions");
-    const dedupedMessage = dedupeMessageParts(message);
-    const sanitized = sanitizeMessageForDatabase(dedupedMessage);
     const result = await upsertChatMessageAndClearActiveStream(
       {
         id: dedupedMessage.id,
         chatId,
         role: "assistant",
         parts: sanitized,
-        metadata: dedupedMessage.metadata
-          ? withoutUndefined(dedupedMessage.metadata)
-          : undefined,
+        metadata: safeMetadata,
       },
       workflowRunId,
       { finalizeStatus: "completed" },
@@ -300,10 +386,35 @@ export async function persistFinalAssistantMessage(
       );
     }
   } catch (error) {
+    const pgInfo = extractPostgresErrorInfo(error);
     console.error(
-      "[workflow] Failed to persist final assistant message; re-throwing for step retry:",
+      "[workflow] Failed to persist final assistant message:",
+      pgInfo,
       error,
     );
+
+    if (pgInfo.code && PG_NON_TRANSIENT_ENCODING_CODES.has(pgInfo.code)) {
+      const fallbackMessage = buildScrubbedFallbackMessage(dedupedMessage);
+      const fallbackResult = await upsertChatMessageAndClearActiveStream(
+        {
+          id: fallbackMessage.id,
+          chatId,
+          role: "assistant",
+          parts: fallbackMessage,
+          metadata: fallbackMessage.metadata,
+        },
+        workflowRunId,
+        { finalizeStatus: "completed" },
+      );
+      if (
+        fallbackResult.status === "inserted" ||
+        fallbackResult.status === "updated"
+      ) {
+        await updateChatAssistantActivity(chatId, new Date());
+      }
+      return;
+    }
+
     throw error;
   }
 }
