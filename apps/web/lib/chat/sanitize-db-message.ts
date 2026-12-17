@@ -126,7 +126,12 @@ export function sanitizePostgresJsonValue<V>(
     if (cleanKey !== key || cleaned !== orig) {
       changed = true;
     }
-    next[cleanKey] = cleaned;
+    Object.defineProperty(next, cleanKey, {
+      value: cleaned,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   seen.delete(value);
   return (changed ? next : value) as V;
