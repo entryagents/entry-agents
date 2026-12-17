@@ -65,7 +65,10 @@ export function extractPrReviewPayload(assistantText: string): {
                 severity: (allowedSev.has(sev)
                   ? sev
                   : "medium") as PrReviewFinding["severity"],
-                title: String(f.title).slice(0, 180),
+                title: String(f.title)
+                  .replace(/\s+/g, " ")
+                  .trim()
+                  .slice(0, 180),
                 ...(typeof f.file === "string"
                   ? { file: f.file.slice(0, 260) }
                   : {}),
@@ -350,13 +353,14 @@ async function fetchExistingBotInlineComments(params: {
     for (const row of rows) {
       if (row.user?.login !== params.botLogin) continue;
       if (typeof row.id !== "number" || !row.path) continue;
+      // Identity is path+title (line is display-only); a comment whose line is
+      // null after a push must still count for dedupe/resolution.
       const line =
         typeof row.line === "number"
           ? row.line
           : typeof row.original_line === "number"
             ? row.original_line
-            : null;
-      if (line === null) continue;
+            : 0;
       const header = parseBotFindingHeader(row.body ?? "");
       if (!header) continue;
       out.push({
@@ -494,7 +498,7 @@ async function resolveAddressedThreads(params: {
     // Already resolved: do not spam another "Addressed in" reply.
     if (thread?.isResolved) continue;
     const shortSha = params.headSha.slice(0, 7);
-    await fetch(
+    const replyRes = await fetch(
       `https://api.github.com/repos/${owner}/${repo}/pulls/${params.prNumber}/comments/${comment.id}/replies`,
       {
         method: "POST",
@@ -503,6 +507,9 @@ async function resolveAddressedThreads(params: {
         signal: AbortSignal.timeout(15_000),
       },
     ).catch(() => null);
+    // Leave the thread open if the note could not be posted; it will be
+    // retried on the next review rather than closing silently.
+    if (!replyRes?.ok) continue;
     if (thread) {
       await fetch("https://api.github.com/graphql", {
         method: "POST",

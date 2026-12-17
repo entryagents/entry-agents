@@ -251,3 +251,41 @@ describe("resolve addressed threads policy", () => {
     expect(src).toContain("structured: extracted.isStructuredReview");
   });
 });
+
+describe("round-4 findings", () => {
+  test("extractPrReviewPayload collapses newlines in a finding title", async () => {
+    const { extractPrReviewPayload } = await finalizePromise;
+    const out = extractPrReviewPayload(
+      "```json\n" +
+        JSON.stringify({
+          verdict: "comment",
+          summary: "s",
+          findings: [
+            { severity: "high", title: "line one\nline two", description: "d" },
+          ],
+        }) +
+        "\n```",
+    );
+    expect(out.findings[0]?.title).toBe("line one line two");
+    expect(out.findings[0]?.title).not.toContain("\n");
+  });
+
+  test("parseBotFindingHeader round-trips the sanitized title", async () => {
+    const { parseBotFindingHeader, extractPrReviewPayload } =
+      await finalizePromise;
+    const out = extractPrReviewPayload(
+      "```json\n" +
+        JSON.stringify({
+          verdict: "comment",
+          summary: "s",
+          findings: [
+            { severity: "high", title: "line one\nline two", description: "d" },
+          ],
+        }) +
+        "\n```",
+    );
+    const title = out.findings[0]?.title as string;
+    const parsed = parseBotFindingHeader(`**[HIGH] ${title}**\nbody`);
+    expect(parsed).toEqual({ severity: "HIGH", title });
+  });
+});

@@ -26,12 +26,13 @@ export async function canTriggerReview(params: {
   authorAssociation?: string | null;
 }): Promise<boolean> {
   const association = (params.authorAssociation ?? "").toUpperCase();
+  const login = params.githubLogin?.trim();
+  // Shared preconditions for every path: we need a sender login and the
+  // installation that scopes the check.
+  if (!login || !params.installationId) return false;
   if (association === "OWNER") {
     return true;
   }
-
-  const login = params.githubLogin?.trim();
-  if (!login || !params.installationId) return false;
 
   const token = await mintReadOnlyInstallationToken(
     params.installationId,
