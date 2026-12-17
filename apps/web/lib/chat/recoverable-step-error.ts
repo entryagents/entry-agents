@@ -169,4 +169,19 @@ function hasInvalidRequestErrorType(error: unknown, depth = 0): boolean {
 
 export const WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS = [1, 2, 3, 5] as const;
 
-export const MAX_CONSECUTIVE_STEP_RECOVERIES = 24;
+/**
+ * Capped at 6 consecutive workflow-level retries so a persistently failing step
+ * never exhausts Vercel Workflow's 48 queue delivery limit (`MAX_DELIVERIES_EXCEEDED`).
+ * With 3 deliveries per retry (cancel check + sleep + retry step), 6 retries
+ * consume at most 18 deliveries instead of 24 * 5 = 120.
+ */
+export const MAX_CONSECUTIVE_STEP_RECOVERIES = 6;
+
+export const MAX_WORKFLOW_QUEUE_DELIVERIES = 48;
+
+export function estimateRetryQueueDeliveries(
+  retries: number,
+  stepsPerRetry = 3,
+): number {
+  return Math.max(0, retries) * Math.max(1, stepsPerRetry);
+}
