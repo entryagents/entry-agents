@@ -279,7 +279,7 @@ function defaultFormState(): FormState {
 
 // Field chrome shared by every input: one height, one border, one focus ring.
 const fieldClass =
-  "h-8 w-full rounded-lg border border-border bg-background px-2.5 text-xs text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] placeholder:text-muted-foreground/60 focus:border-foreground/30 focus:outline-none";
+  "h-8 w-full rounded-lg border border-border bg-background px-2.5 text-xs text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] placeholder:text-muted-foreground/60 focus:border-foreground/30 focus:outline-none focus-visible:ring-1 focus-visible:ring-foreground/40";
 
 export function AutomationsHubClient({
   initialAutomations,
@@ -601,7 +601,7 @@ export function AutomationsHubClient({
                 className="mt-1.5 size-1.5 shrink-0 rounded-full bg-red-500"
                 aria-hidden
               />
-              <span className="text-foreground">{errorBanner}</span>
+              <span>{errorBanner}</span>
             </div>
           ) : null}
 
@@ -685,7 +685,7 @@ export function AutomationsHubClient({
                         </div>
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-1">
+                      <div className="flex shrink-0 flex-wrap items-center gap-1">
                         <Button
                           type="button"
                           variant="outline"
