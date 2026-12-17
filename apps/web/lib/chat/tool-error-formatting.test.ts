@@ -52,4 +52,24 @@ describe("formatActionableToolStreamError", () => {
       ),
     ).toBeNull();
   });
+  test("never misclassifies AI_InvalidToolInputError or regular runtime errors containing no-such-tool text", () => {
+    const invalidWithNoSuch = Object.assign(
+      new Error(
+        'AI_InvalidToolInputError: Invalid input for tool web_search: Value: {"note":"no such tool","path":["injected_secret_field"]}. Error message: [{"code":"too_big","path":["queries"]}]',
+      ),
+      { name: "AI_InvalidToolInputError", toolName: "web_search" },
+    );
+    const formatted = formatActionableToolStreamError(invalidWithNoSuch);
+    expect(formatted).toContain("Invalid arguments for web_search:");
+    expect(formatted).toContain('invalid field "queries"');
+    expect(formatted).not.toContain("injected_secret_field");
+    expect(formatted).not.toContain("Unknown tool");
+
+    // Regular tool execution error containing "no such tool" must return null
+    expect(
+      formatActionableToolStreamError(
+        new Error("bash stderr: no such tool installed in container"),
+      ),
+    ).toBeNull();
+  });
 });

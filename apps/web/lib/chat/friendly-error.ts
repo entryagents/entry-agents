@@ -579,7 +579,13 @@ export function isFriendlyChatErrorText(text: string): boolean {
 const SAFE_TOOL_NAME_RE = /^[a-zA-Z0-9_.:-]{1,64}$/;
 const SAFE_FIELD_NAME_RE = /^[a-zA-Z0-9_.[\]-]{1,48}$/;
 
-function extractSafeSchemaHints(rawMessage: string): string[] {
+interface ZodLikeIssue {
+  code?: unknown;
+  path?: unknown;
+  message?: unknown;
+}
+
+function extractSafeHintsFromIssues(issues: unknown[]): string[] {
   const hints: string[] = [];
   const seen = new Set<string>();
   const addHint = (hint: string) => {
@@ -589,34 +595,101 @@ function extractSafeSchemaHints(rawMessage: string): string[] {
     }
   };
 
-  // Match Zod JSON array issues: {"code":"...","path":["field"],"expected":"..."}
-  const pathRe = /"path"\s*:\s*\[\s*"([^"]+)"/g;
-  let m: RegExpExecArray | null = pathRe.exec(rawMessage);
-  while (m !== null) {
-    const field = m[1]?.trim() ?? "";
-    if (SAFE_FIELD_NAME_RE.test(field)) {
-      addHint(`invalid field "${field}"`);
+  for (const rawIssue of issues) {
+    if (!rawIssue || typeof rawIssue !== "object") {
+      continue;
     }
-    m = pathRe.exec(rawMessage);
+    const issue = rawIssue as ZodLikeIssue;
+    if (Array.isArray(issue.path) && issue.path.length > 0) {
+      const joined = issue.path
+        .map((seg) =>
+          typeof seg === "string" || typeof seg === "number" ? String(seg) : "",
+        )
+        .filter(Boolean)
+        .join(".");
+      if (SAFE_FIELD_NAME_RE.test(joined)) {
+        addHint(`invalid field "${joined}"`);
+      }
+    }
+    const code = typeof issue.code === "string" ? issue.code.toLowerCase() : "";
+    if (code === "too_big") {
+      addHint("value exceeds maximum allowed size or count");
+    } else if (code === "too_small") {
+      addHint("value is below minimum required size or count");
+    } else if (code === "invalid_enum_value" || code === "invalid_value") {
+      addHint("unsupported enum option");
+    } else if (code === "invalid_type") {
+      addHint("type mismatch on one or more fields");
+    }
   }
 
-  // Match explicit safe wording like: Required field "repo" missing
+  return hints;
+}
+
+function extractSafeSchemaHints(rawMessage: string, cause: unknown): string[] {
+  // 1. Prefer structured Zod issues directly from error.cause (never touches raw argument JSON)
+  if (cause && typeof cause === "object") {
+    const causeObj = cause as { issues?: unknown; errors?: unknown };
+    if (Array.isArray(causeObj.issues)) {
+      const fromIssues = extractSafeHintsFromIssues(causeObj.issues);
+      if (fromIssues.length > 0) {
+        return fromIssues;
+      }
+    }
+    if (Array.isArray(causeObj.errors)) {
+      const fromErrors = extractSafeHintsFromIssues(causeObj.errors);
+      if (fromErrors.length > 0) {
+        return fromErrors;
+      }
+    }
+  }
+
+  // 2. Only inspect the validation tail AFTER "Error message:" so model-supplied
+  //    argument JSON inside "Value: {...}" is NEVER parsed or reflected.
+  const errMsgMatch = /Error message:\s*([\s\S]+)$/i.exec(rawMessage);
+  const validationSection = errMsgMatch?.[1]?.trim() ?? "";
+  if (!validationSection) {
+    return [];
+  }
+
+  // If the validation section is a serialized Zod issues JSON array, parse it structurally.
+  if (validationSection.startsWith("[")) {
+    try {
+      const parsed: unknown = JSON.parse(validationSection);
+      if (Array.isArray(parsed)) {
+        const fromJson = extractSafeHintsFromIssues(parsed);
+        if (fromJson.length > 0) {
+          return fromJson;
+        }
+      }
+    } catch {
+      // Fall through to allowlisted regex extraction on validationSection only.
+    }
+  }
+
+  const hints: string[] = [];
+  const seen = new Set<string>();
+  const addHint = (hint: string) => {
+    if (!seen.has(hint) && hints.length < 4) {
+      seen.add(hint);
+      hints.push(hint);
+    }
+  };
+
   const reqRe = /required(?:\s+field)?\s+["']([a-zA-Z0-9_.-]{1,48})["']/gi;
-  let rm: RegExpExecArray | null = reqRe.exec(rawMessage);
+  let rm: RegExpExecArray | null = reqRe.exec(validationSection);
   while (rm !== null) {
     const field = rm[1]?.trim() ?? "";
     if (SAFE_FIELD_NAME_RE.test(field)) {
       addHint(`missing required field "${field}"`);
     }
-    rm = reqRe.exec(rawMessage);
+    rm = reqRe.exec(validationSection);
   }
 
-  // Allowlisted static constraint keywords (never echo raw received values)
-  const lower = rawMessage.toLowerCase();
+  const lower = validationSection.toLowerCase();
   if (
     lower.includes("too_big") ||
     lower.includes("too big") ||
-    lower.includes("<=") ||
     lower.includes("at most")
   ) {
     addHint("value exceeds maximum allowed size or count");
@@ -624,7 +697,6 @@ function extractSafeSchemaHints(rawMessage: string): string[] {
   if (
     lower.includes("too_small") ||
     lower.includes("too small") ||
-    lower.includes(">=") ||
     lower.includes("at least")
   ) {
     addHint("value is below minimum required size or count");
@@ -645,6 +717,12 @@ function extractSafeSchemaHints(rawMessage: string): string[] {
   return hints;
 }
 
+/**
+ * Formats AI SDK tool-validation / unknown-tool stream errors into concise,
+ * leak-proof UI stream diagnostics instead of collapsing them to a generic
+ * message. Strictly gated on AI SDK error names so runtime errors thrown by
+ * tool execute() implementations are never misclassified.
+ */
 export function formatActionableToolStreamError(error: unknown): string | null {
   if (!error || typeof error !== "object") {
     return null;
@@ -653,17 +731,27 @@ export function formatActionableToolStreamError(error: unknown): string | null {
     name?: unknown;
     message?: unknown;
     toolName?: unknown;
+    cause?: unknown;
   };
   const name = typeof err.name === "string" ? err.name : "";
   const message = typeof err.message === "string" ? err.message : "";
-  const combined = `${name} ${message}`.toLowerCase();
 
-  if (
-    name === "AI_NoSuchToolError" ||
-    combined.includes("ai_nosuchtoolerror") ||
-    combined.includes("tried to call unavailable tool") ||
-    combined.includes("no such tool")
-  ) {
+  // Check explicit AI SDK error names first (never misclassify AI_InvalidToolInputError
+  // whose arguments happen to contain "no such tool", and never rewrite regular tool errors).
+  if (name === "AI_InvalidToolInputError") {
+    const rawTool =
+      typeof err.toolName === "string" && err.toolName.trim()
+        ? err.toolName.trim()
+        : message.match(/Invalid input for tool\s+([a-zA-Z0-9_.:-]+)/i)?.[1];
+    const safeTool =
+      rawTool && SAFE_TOOL_NAME_RE.test(rawTool) ? rawTool : "tool";
+    const hints = extractSafeSchemaHints(message, err.cause);
+    return hints.length > 0
+      ? `Invalid arguments for ${safeTool}: ${hints.join("; ")}.`
+      : `Invalid arguments for ${safeTool}. Check required fields and parameter bounds.`;
+  }
+
+  if (name === "AI_NoSuchToolError") {
     const rawTool =
       typeof err.toolName === "string" && err.toolName.trim()
         ? err.toolName.trim()
@@ -677,21 +765,9 @@ export function formatActionableToolStreamError(error: unknown): string | null {
       : "Unknown tool name. Call one of the declared tools directly.";
   }
 
-  if (
-    name === "AI_InvalidToolInputError" ||
-    combined.includes("ai_invalidtoolinputerror") ||
-    combined.includes("invalid input for tool")
-  ) {
-    const rawTool =
-      typeof err.toolName === "string" && err.toolName.trim()
-        ? err.toolName.trim()
-        : message.match(/Invalid input for tool\s+([a-zA-Z0-9_.:-]+)/i)?.[1];
-    const safeTool =
-      rawTool && SAFE_TOOL_NAME_RE.test(rawTool) ? rawTool : "tool";
-    const hints = extractSafeSchemaHints(message);
-    return hints.length > 0
-      ? `Invalid arguments for ${safeTool}: ${hints.join("; ")}.`
-      : `Invalid arguments for ${safeTool}. Check required fields and parameter bounds.`;
+  // Handle wrapped AI_ToolCallRepairError by inspecting its underlying cause
+  if (name === "AI_ToolCallRepairError" && err.cause) {
+    return formatActionableToolStreamError(err.cause);
   }
 
   return null;

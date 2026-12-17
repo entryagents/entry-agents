@@ -49,33 +49,45 @@ export function repairMalformedToolCall(params: {
   let changed = false;
 
   // 1. Unwrap hallucinated `tool_call({ toolName, arguments | args | input })`
-  if (
-    !availableToolNames.has(targetName) &&
-    WRAPPER_TOOL_NAMES.has(targetName.toLowerCase())
-  ) {
-    const innerName =
-      typeof parsed.toolName === "string"
-        ? parsed.toolName.trim()
-        : typeof parsed.name === "string"
-          ? parsed.name.trim()
-          : typeof parsed.tool === "string"
-            ? parsed.tool.trim()
-            : "";
-
-    if (innerName && availableToolNames.has(innerName)) {
-      const innerRaw = parsed.arguments ?? parsed.args ?? parsed.input ?? {};
-      const innerObj =
-        typeof innerRaw === "string"
-          ? safeParseJsonObject(innerRaw)
-          : innerRaw && typeof innerRaw === "object" && !Array.isArray(innerRaw)
-            ? (innerRaw as Record<string, unknown>)
-            : null;
-      if (innerObj) {
-        targetName = innerName;
-        targetArgs = { ...innerObj };
-        changed = true;
-      }
+  //    (supports up to 2 nested wrapper layers).
+  for (let depth = 0; depth < 2; depth++) {
+    if (
+      availableToolNames.has(targetName) ||
+      !WRAPPER_TOOL_NAMES.has(targetName.toLowerCase())
+    ) {
+      break;
     }
+    const innerName =
+      typeof targetArgs.toolName === "string"
+        ? targetArgs.toolName.trim()
+        : typeof targetArgs.name === "string"
+          ? targetArgs.name.trim()
+          : typeof targetArgs.tool === "string"
+            ? targetArgs.tool.trim()
+            : "";
+    if (!innerName) {
+      break;
+    }
+    const canContinueUnwrap =
+      availableToolNames.has(innerName) ||
+      WRAPPER_TOOL_NAMES.has(innerName.toLowerCase());
+    if (!canContinueUnwrap) {
+      break;
+    }
+    const innerRaw =
+      targetArgs.arguments ?? targetArgs.args ?? targetArgs.input ?? {};
+    const innerObj =
+      typeof innerRaw === "string"
+        ? safeParseJsonObject(innerRaw)
+        : innerRaw && typeof innerRaw === "object" && !Array.isArray(innerRaw)
+          ? (innerRaw as Record<string, unknown>)
+          : null;
+    if (!innerObj) {
+      break;
+    }
+    targetName = innerName;
+    targetArgs = { ...innerObj };
+    changed = true;
   }
 
   if (!availableToolNames.has(targetName)) {

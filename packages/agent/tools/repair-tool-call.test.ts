@@ -159,4 +159,25 @@ describe("repairMalformedToolCall", () => {
       }),
     ).toBeNull();
   });
+  test("unwraps nested depth-2 hallucinated wrappers to a declared tool", () => {
+    const repaired = repairMalformedToolCall({
+      toolCall: {
+        type: "tool-call",
+        toolCallId: "tc-nested",
+        toolName: "tool_call",
+        input: JSON.stringify({
+          toolName: "call_tool",
+          arguments: JSON.stringify({
+            name: "web_search",
+            args: { query: "nested wrapper query" },
+          }),
+        }),
+      },
+      availableToolNames: new Set(["web_search"]),
+    });
+    expect(repaired?.toolName).toBe("web_search");
+    expect(JSON.parse(repaired!.input)).toEqual({
+      queries: ["nested wrapper query"],
+    });
+  });
 });
