@@ -76,6 +76,17 @@ function getToolName(part: { type?: string; toolName?: string }): string {
  * (`output-denied`), and incomplete streaming-input (`input-streaming`) tool
  * calls are excluded so broken/unapplied edits never spawn phantom versions.
  */
+function isStructuredToolFailureOutput(output: unknown): boolean {
+  if (!output || typeof output !== "object") {
+    return false;
+  }
+  const rec = output as Record<string, unknown>;
+  if (rec.success === false || rec.ok === false) {
+    return true;
+  }
+  return false;
+}
+
 export function extractChangedFilesFromParts(
   parts: readonly unknown[] | undefined,
   cwd = DEFAULT_SANDBOX_CWD,
@@ -92,12 +103,16 @@ export function extractChangedFilesFromParts(
       toolName?: string;
       state?: string;
       input?: Record<string, unknown>;
+      output?: unknown;
     };
 
     if (
       typeof part.state === "string" &&
       EXCLUDED_TOOL_STATES.has(part.state)
     ) {
+      continue;
+    }
+    if (isStructuredToolFailureOutput(part.output)) {
       continue;
     }
 
