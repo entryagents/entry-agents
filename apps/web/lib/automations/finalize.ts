@@ -257,6 +257,8 @@ export type BotInlineComment = {
   severity: string;
   title: string;
   key: string;
+  /** True when GitHub nulled `line` after a push — the anchored code changed. */
+  outdated: boolean;
 };
 
 /**
@@ -276,6 +278,21 @@ export function parseBotFindingHeader(
   return { severity: match[1].trim().toUpperCase(), title: match[2].trim() };
 }
 
+/** Body text after the header line (the finding's description), up to the
+ * *Suggestion:* / Fix-link parts, used only to disambiguate the finding key. */
+export function parseBotFindingDescription(body: string): string {
+  const lines = (body ?? "").split("\n");
+  const parts: string[] = [];
+  for (const line of lines.slice(1)) {
+    const t = line.trim();
+    if (!t) continue;
+    if (t.startsWith("*Suggestion:*") || t.startsWith("[Fix this in Entry"))
+      break;
+    parts.push(t);
+  }
+  return parts.join(" ").slice(0, 500);
+}
+
 /**
  * Stable identity for a finding across pushes. Line is deliberately NOT part
  * of the key — after a push GitHub shifts lines (and nulls `line` on outdated
@@ -287,13 +304,20 @@ export function findingKey(
   location: number,
   severity: string,
   title: string,
+  description?: string,
 ): string {
-  // Identity is path + title only — the same identity thread resolution uses.
-  // Severity can fluctuate between non-deterministic reviews and line numbers
-  // shift after a push, so neither belongs in the key.
+  // Stable across pushes (line shifts) and severity fluctuation, but distinct
+  // for two different findings that share path+title: fold in a short hash of
+  // the normalized description when present.
   void location;
   void severity;
-  return `${path}:${title}`;
+  const desc = (description ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+  if (!desc) return `${path}:${title}`;
+  let hash = 0;
+  for (let i = 0; i < desc.length; i++) {
+    hash = (hash * 31 + desc.charCodeAt(i)) | 0;
+  }
+  return `${path}:${title}:${(hash >>> 0).toString(36)}`;
 }
 
 /** Human-readable location for matching a comment to its thread. */
@@ -370,12 +394,28 @@ async function fetchExistingBotInlineComments(params: {
         body: row.body ?? "",
         severity: header.severity,
         title: header.title,
-        key: findingKey(row.path, line, header.severity, header.title),
+        key: findingKey(
+          row.path,
+          line,
+          header.severity,
+          header.title,
+          parseBotFindingDescription(row.body ?? ""),
+        ),
+        outdated: typeof row.line !== "number",
       });
     }
     if (rows.length < 100) {
       complete = true;
       break;
+    }
+    if (page === 10) {
+      // Hit the page cap: we have the newest 1000 comments, which is enough to
+      // dedupe realistically. Treat as complete so inline posting still works.
+      console.warn(
+        "[automations/finalize] Existing inline-comment scan hit page cap; deduping against first 1000",
+        { prNumber: params.prNumber },
+      );
+      complete = true;
     }
   }
   return { comments: out, complete };
@@ -409,8 +449,13 @@ async function resolveAddressedThreads(params: {
       .filter((f) => f.file)
       .map((f) => findingThreadKey(f.file as string, f.title)),
   );
+  // Evidence requirement (CodeRabbit-style): only call a finding addressed
+  // when the anchored code actually changed (GitHub marked the comment
+  // outdated after a push — `line` is null) AND the model no longer reports
+  // it. Pure omission on an untouched line (model variation / reworded
+  // title) leaves the thread open instead of falsely closing it.
   const addressed = params.existing.filter(
-    (c) => !current.has(findingThreadKey(c.path, c.title)),
+    (c) => c.outdated && !current.has(findingThreadKey(c.path, c.title)),
   );
   if (addressed.length === 0) return;
 
@@ -614,37 +659,47 @@ async function fetchBotReviewCount(params: {
 }
 
 /**
- * Best-effort per-PR posting lease. Two near-simultaneous webhook deliveries
- * for the same repo+PR+commit must not both post the same review/comments.
- * Uses a Postgres session advisory lock (non-blocking). Returns a release fn;
- * `acquired:false` means another run is already posting. If the database is
- * unavailable (tests/local), we proceed (acquired:true) rather than blocking.
+ * Best-effort per-PR posting lease using a short-lived row lease rather than
+ * a session advisory lock (a session lock acquired on one pooled connection
+ * and released on another can leak and permanently suppress posting).
+ *
+ * Rows live in a tiny unlogged-free table created on demand. Lease TTL 60s.
+ * Returns acquired:false only when another live lease exists; callers should
+ * still post the summary (inline dedupe guards duplicates).
  */
 async function acquirePostingLease(key: string): Promise<{
   acquired: boolean;
   release: () => Promise<void>;
 }> {
-  let lockId = 0;
-  for (let i = 0; i < key.length; i++) {
-    lockId = (lockId * 31 + key.charCodeAt(i)) | 0;
-  }
   try {
     const { db } = await import("@/lib/db/client");
     const { sql } = await import("drizzle-orm");
-    const rows = (await db.execute(
-      sql`select pg_try_advisory_lock(${lockId}) as ok`,
-    )) as Array<{ ok?: boolean }>;
-    const ok = rows?.[0]?.ok === true;
-    if (!ok) return { acquired: false, release: async () => {} };
+    await db.execute(sql`
+      create table if not exists review_post_leases (
+        key text primary key,
+        expires_at timestamptz not null
+      )
+    `);
+    // Steal expired leases, then try to claim.
+    const claimed = (await db.execute(sql`
+      insert into review_post_leases (key, expires_at)
+      values (${key}, now() + interval '60 seconds')
+      on conflict (key) do update
+        set expires_at = excluded.expires_at
+        where review_post_leases.expires_at < now()
+      returning key
+    `)) as Array<{ key?: string }>;
+    const acquired = Array.isArray(claimed) && claimed.length > 0;
     return {
-      acquired: true,
+      acquired,
       release: async () => {
         await db
-          .execute(sql`select pg_advisory_unlock(${lockId})`)
+          .execute(sql`delete from review_post_leases where key = ${key}`)
           .catch(() => {});
       },
     };
   } catch {
+    // No DB (tests/local): proceed without a lease.
     return { acquired: true, release: async () => {} };
   }
 }
@@ -691,9 +746,6 @@ async function postGithubReviewOrComment(params: {
   const lease = await acquirePostingLease(
     `pr-review-post:${params.repoOwner}/${params.repoName}#${params.prNumber}@${params.headSha}`,
   );
-  if (!lease.acquired) {
-    return {};
-  }
 
   try {
     // For custom "@entry-agents <anything>" mentions on PRs or Issues, post a clean issue comment reply
@@ -760,10 +812,16 @@ async function postGithubReviewOrComment(params: {
     const inlineRenderedIdx = new Set<number>();
     for (const [idx, f] of params.findings.entries()) {
       if (!f.file || typeof f.line !== "number") continue;
-      // Incomplete scan: don't risk re-posting duplicates — keep full detail
-      // in the body instead of posting inline comments.
-      if (!existingScan.complete) continue;
-      const key = findingKey(f.file, f.line, f.severity, f.title);
+      // Incomplete scan or a concurrently-held lease: don't risk re-posting
+      // duplicates — keep full detail in the body instead of inlines.
+      if (!existingScan.complete || !lease.acquired) continue;
+      const key = findingKey(
+        f.file,
+        f.line,
+        f.severity,
+        f.title,
+        f.description,
+      );
       if (existingKeys.has(key)) continue; // already commented on a past review
       inlineRenderedIdx.add(idx);
       inlineComments.push({

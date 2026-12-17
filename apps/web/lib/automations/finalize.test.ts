@@ -289,3 +289,35 @@ describe("round-4 findings", () => {
     expect(parsed).toEqual({ severity: "HIGH", title });
   });
 });
+
+describe("round-5 findings", () => {
+  test("findingKey disambiguates same path+title by description", async () => {
+    const { findingKey } = await finalizePromise;
+    const a = findingKey("a.ts", 1, "high", "Race", "First issue");
+    const b = findingKey("a.ts", 1, "high", "Race", "Second issue");
+    expect(a).not.toBe(b);
+    // same finding re-reported on a shifted line keeps the same key
+    expect(findingKey("a.ts", 99, "high", "Race", "First issue")).toBe(a);
+  });
+
+  test("parseBotFindingDescription stops before Suggestion and Fix link", async () => {
+    const { parseBotFindingDescription } = await finalizePromise;
+    const body =
+      "**[HIGH] T**\n\nDescription line.\n\n*Suggestion:* do x\n\n[Fix this in Entry →](u)";
+    expect(parseBotFindingDescription(body)).toBe("Description line.");
+  });
+
+  test("addressed-thread resolution requires an outdated comment (evidence), not pure omission", async () => {
+    const src = await Bun.file(new URL("finalize.ts", import.meta.url)).text();
+    expect(src).toContain(
+      "c.outdated && !current.has(findingThreadKey(c.path, c.title))",
+    );
+    expect(src).toContain('outdated: typeof row.line !== "number"');
+  });
+
+  test("posting lease is a row lease (no session advisory lock)", async () => {
+    const src = await Bun.file(new URL("finalize.ts", import.meta.url)).text();
+    expect(src).toContain("review_post_leases");
+    expect(src).not.toContain("pg_try_advisory_lock");
+  });
+});
