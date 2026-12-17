@@ -2,22 +2,55 @@ const MAX_LIFECYCLE_ERROR_CHARS = 500;
 
 export const DEFAULT_SESSION_FAILURE_REASON = "Chat run failed";
 
+const SECRET_REDACTION_PATTERNS: readonly [RegExp, string][] = [
+  [/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [REDACTED]"],
+  [
+    /\b(postgres(?:ql)?|mysql|redis|mongodb(?:\+srv)?):\/\/[^\s"'<>]+/gi,
+    "$1://[REDACTED]",
+  ],
+  [/\b(sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{12,})/g, "[REDACTED_KEY]"],
+  [
+    /\b(gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})/g,
+    "[REDACTED_TOKEN]",
+  ],
+  [/\b(vcp_[A-Za-z0-9_-]{16,})/g, "[REDACTED_TOKEN]"],
+  [
+    /\b(api[_-]?key|access[_-]?token|secret|password|authorization)\s*[:=]\s*["']?[^\s,;}"']{6,}["']?/gi,
+    "$1=[REDACTED]",
+  ],
+];
+
+function redactSecretsFromReason(input: string): string {
+  let out = input;
+  for (const [pattern, replacement] of SECRET_REDACTION_PATTERNS) {
+    out = out.replace(pattern, replacement);
+  }
+  return out;
+}
+
 /**
- * Sanitizes and bounds a failure reason before persisting it to
- * `sessions.lifecycle_error`. Strips NUL bytes and control characters,
- * collapses whitespace, and caps length to 500 characters.
+ * Sanitizes, redacts credentials from, and bounds a failure reason before
+ * persisting it to `sessions.lifecycle_error`.
  */
 export function sanitizeSessionFailureReason(
   reason: string | null | undefined,
 ): string | null {
-  if (typeof reason !== "string") return null;
-  const cleaned = reason
-    .replace(/\u0000/g, "")
-    .replace(/[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (cleaned.length === 0) return null;
-  if (cleaned.length <= MAX_LIFECYCLE_ERROR_CHARS) return cleaned;
+  if (typeof reason !== "string") {
+    return null;
+  }
+  const cleaned = redactSecretsFromReason(
+    reason
+      .replace(/\u0000/g, "")
+      .replace(/[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim(),
+  );
+  if (cleaned.length === 0) {
+    return null;
+  }
+  if (cleaned.length <= MAX_LIFECYCLE_ERROR_CHARS) {
+    return cleaned;
+  }
   return `${cleaned.slice(0, MAX_LIFECYCLE_ERROR_CHARS - 1)}…`;
 }
 
@@ -30,23 +63,30 @@ export function extractSessionFailureReason(
   workflowStatus?: string | null,
 ): string {
   if (error instanceof Error) {
+    const trimmedMessage = error.message?.trim() ?? "";
+    const hasSpecificName = Boolean(error.name && error.name !== "Error");
     const raw =
-      error.name &&
-      error.name !== "Error" &&
-      error.message &&
-      !error.message.startsWith(error.name)
-        ? `${error.name}: ${error.message}`
-        : error.message || error.name;
+      hasSpecificName &&
+      trimmedMessage &&
+      !trimmedMessage.startsWith(error.name)
+        ? `${error.name}: ${trimmedMessage}`
+        : trimmedMessage || (hasSpecificName ? error.name : "");
     const sanitized = sanitizeSessionFailureReason(raw);
-    if (sanitized) return sanitized;
+    if (sanitized) {
+      return sanitized;
+    }
   } else if (typeof error === "string") {
     const sanitized = sanitizeSessionFailureReason(error);
-    if (sanitized) return sanitized;
+    if (sanitized) {
+      return sanitized;
+    }
   } else if (error && typeof error === "object" && "message" in error) {
     const sanitized = sanitizeSessionFailureReason(
       String((error as { message?: unknown }).message ?? ""),
     );
-    if (sanitized) return sanitized;
+    if (sanitized) {
+      return sanitized;
+    }
   }
 
   if (workflowStatus === "timed_out") {
@@ -83,10 +123,24 @@ export function buildSessionStatusReconcilePatch(
       updatedAt: now,
     };
   }
-
   return {
     status: "completed",
     lifecycleError: null,
     updatedAt: now,
   };
+}
+
+/**
+ * When hibernating an already-failed session, omit `lifecycleError` from the
+ * hibernation patch rather than writing `null` (or re-writing a stale snapshot
+ * value) so the database retains the authoritative failure diagnostic.
+ */
+export function preserveFailedSessionLifecycleError<
+  T extends { lifecycleError?: string | null },
+>(hibernationUpdate: T, sessionStatus: string | null | undefined): T {
+  if (sessionStatus !== "failed") {
+    return hibernationUpdate;
+  }
+  const { lifecycleError: _omit, ...rest } = hibernationUpdate;
+  return rest as T;
 }

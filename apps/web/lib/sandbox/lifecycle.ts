@@ -1,3 +1,4 @@
+import { preserveFailedSessionLifecycleError } from "@/lib/db/session-status-reconcile";
 import "server-only";
 
 import {
@@ -551,12 +552,10 @@ export async function evaluateSandboxLifecycle(
       snapshotUrl: savedSnapshotUrl,
       snapshotCreatedAt: savedSnapshotCreatedAt,
       sandboxState: clearedState,
-      ...buildHibernatedLifecycleUpdate(),
-      // Keep the recorded failure diagnostic when hibernating an already-failed
-      // session so telemetry never shows status="failed" with lifecycle_error=NULL.
-      ...(session.status === "failed" && session.lifecycleError
-        ? { lifecycleError: session.lifecycleError }
-        : {}),
+      ...preserveFailedSessionLifecycleError(
+        buildHibernatedLifecycleUpdate(),
+        session.status,
+      ),
     });
 
     // Anti-waste backend guarantees on idle destroy/stop:
