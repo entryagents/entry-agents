@@ -143,15 +143,28 @@ export function WorkspaceReviewTab({
     null,
   );
 
-  // Reset stale selectedVersionNumber when switching chats or after message rewind
+  const chatIdentityKey = `${session.id}:${messages?.[0]?.id ?? ""}`;
+  const prevChatIdentityRef = useRef(chatIdentityKey);
+
+  // Reset selectedVersionNumber when switching sessions/chats even if the new chat also has vN
   useEffect(() => {
+    if (prevChatIdentityRef.current !== chatIdentityKey) {
+      prevChatIdentityRef.current = chatIdentityKey;
+      setSelectedVersionNumber(null);
+      return;
+    }
     if (
       selectedVersionNumber !== null &&
       !turnVersions.some((v) => v.versionNumber === selectedVersionNumber)
     ) {
       setSelectedVersionNumber(null);
     }
-  }, [selectedVersionNumber, turnVersions, setSelectedVersionNumber]);
+  }, [
+    chatIdentityKey,
+    selectedVersionNumber,
+    turnVersions,
+    setSelectedVersionNumber,
+  ]);
 
   const uncommittedFiles = useMemo(
     () => filterDiffFilesForVersion(diffFiles, activeVersion),
@@ -168,10 +181,10 @@ export function WorkspaceReviewTab({
     const expandKey =
       activeVersion !== null ? `v:${activeVersion.versionNumber}` : "all";
     if (uncommittedFiles.length === 0) {
-      if (lastExpandedKeyRef.current !== expandKey) {
-        lastExpandedKeyRef.current = expandKey;
-        setExpandedFiles(new Set());
+      if (lastExpandedKeyRef.current !== null) {
+        lastExpandedKeyRef.current = null;
       }
+      setExpandedFiles((prev) => (prev.size === 0 ? prev : new Set()));
       return;
     }
     if (lastExpandedKeyRef.current === expandKey) return;
@@ -590,7 +603,8 @@ export function WorkspaceReviewTab({
             </p>
             <p>
               The files changed in Version {activeVersion.versionNumber} were
-              already committed, discarded, or have no current diff against HEAD.
+              already committed, discarded, or have no current diff against
+              HEAD.
             </p>
             {activeVersion.fileList.length > 0 ? (
               <div className="mt-2 flex w-full max-w-xs flex-col gap-1 text-left">

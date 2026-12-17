@@ -9,11 +9,7 @@ import {
   normalizeVersionFilePath,
 } from "./turn-versions";
 
-function msg(
-  id: string,
-  role: "user" | "assistant",
-  parts: unknown[],
-) {
+function msg(id: string, role: "user" | "assistant", parts: unknown[]) {
   return { id, role, parts } as any;
 }
 
@@ -22,32 +18,69 @@ describe("turn-versions (shared file summary & workspace versioning)", () => {
     const messages = [
       msg("u1", "user", [{ type: "text", text: "Explain the architecture" }]),
       msg("a1", "assistant", [
-        { type: "tool-read", state: "output-available", input: { filePath: "src/index.ts" } },
+        {
+          type: "tool-read",
+          state: "output-available",
+          input: { filePath: "src/index.ts" },
+        },
         { type: "text", text: "Here is how it works." },
       ]),
       msg("u2", "user", [{ type: "text", text: "Search for login" }]),
       msg("a2", "assistant", [
-        { type: "tool-grep", state: "output-available", input: { pattern: "login" } },
+        {
+          type: "tool-grep",
+          state: "output-available",
+          input: { pattern: "login" },
+        },
         { type: "text", text: "Found in auth.ts" },
       ]),
       msg("u3", "user", [{ type: "text", text: "Add helper file" }]),
       msg("a3", "assistant", [
-        { type: "tool-write", state: "output-available", input: { filePath: "/vercel/sandbox/src/helper.ts", content: "export const x = 1;" } },
+        {
+          type: "tool-write",
+          state: "output-available",
+          input: {
+            filePath: "/vercel/sandbox/src/helper.ts",
+            content: "export const x = 1;",
+          },
+        },
       ]),
       msg("u4", "user", [{ type: "text", text: "Run tests" }]),
       msg("a4", "assistant", [
-        { type: "tool-bash", state: "output-available", input: { command: "bun test" } },
+        {
+          type: "tool-bash",
+          state: "output-available",
+          input: { command: "bun test" },
+        },
         { type: "text", text: "All tests pass." },
       ]),
       msg("u5", "user", [{ type: "text", text: "Update index and helper" }]),
       msg("a5", "assistant", [
-        { type: "tool-edit", state: "output-available", input: { filePath: "src/index.ts", oldString: "a", newString: "b" } },
-        { type: "tool-edit", state: "output-available", input: { filePath: "./src/helper.ts", oldString: "1", newString: "2" } },
+        {
+          type: "tool-edit",
+          state: "output-available",
+          input: { filePath: "src/index.ts", oldString: "a", newString: "b" },
+        },
+        {
+          type: "tool-edit",
+          state: "output-available",
+          input: {
+            filePath: "./src/helper.ts",
+            oldString: "1",
+            newString: "2",
+          },
+        },
       ]),
     ];
 
     const versions = extractTurnVersions(messages);
-    expect(versions.map((v) => ({ v: v.versionNumber, id: v.messageId, files: v.fileList }))).toEqual([
+    expect(
+      versions.map((v) => ({
+        v: v.versionNumber,
+        id: v.messageId,
+        files: v.fileList,
+      })),
+    ).toEqual([
       { v: 1, id: "a3", files: ["src/helper.ts"] },
       { v: 2, id: "a5", files: ["src/index.ts", "src/helper.ts"] },
     ]);
@@ -64,14 +97,34 @@ describe("turn-versions (shared file summary & workspace versioning)", () => {
     const messages = [
       msg("u1", "user", [{ type: "text", text: "Edit file" }]),
       msg("a1", "assistant", [
-        { type: "tool-edit", state: "output-error", input: { filePath: "src/broken.ts" } },
-        { type: "tool-write", state: "output-denied", input: { filePath: "src/denied.ts" } },
-        { type: "tool-write", state: "input-streaming", input: { filePath: "src/partial.ts" } },
+        {
+          type: "tool-edit",
+          state: "output-error",
+          input: { filePath: "src/broken.ts" },
+        },
+        {
+          type: "tool-write",
+          state: "output-denied",
+          input: { filePath: "src/denied.ts" },
+        },
+        {
+          type: "tool-write",
+          state: "input-streaming",
+          input: { filePath: "src/partial.ts" },
+        },
       ]),
       msg("u2", "user", [{ type: "text", text: "Try again" }]),
       msg("a2", "assistant", [
-        { type: "tool-edit", state: "output-error", input: { filePath: "src/first-try-failed.ts" } },
-        { type: "tool-edit", state: "output-available", input: { filePath: "src/succeeded.ts" } },
+        {
+          type: "tool-edit",
+          state: "output-error",
+          input: { filePath: "src/first-try-failed.ts" },
+        },
+        {
+          type: "tool-edit",
+          state: "output-available",
+          input: { filePath: "src/succeeded.ts" },
+        },
       ]),
     ];
 
@@ -84,8 +137,16 @@ describe("turn-versions (shared file summary & workspace versioning)", () => {
 
   test("handles apply_patch multi-file patches and alternate file_path / path keys", () => {
     const files = extractChangedFilesFromParts([
-      { type: "tool-write_file", state: "output-available", input: { file_path: "/vercel/sandbox/a.ts" } },
-      { type: "tool-delete_file", state: "output-available", input: { path: "./old.ts" } },
+      {
+        type: "tool-write_file",
+        state: "output-available",
+        input: { file_path: "/vercel/sandbox/a.ts" },
+      },
+      {
+        type: "tool-delete_file",
+        state: "output-available",
+        input: { path: "./old.ts" },
+      },
       {
         type: "tool-apply_patch",
         state: "output-available",
@@ -114,11 +175,19 @@ describe("turn-versions (shared file summary & workspace versioning)", () => {
     const messages = [
       msg("u1", "user", [{ type: "text", text: "v1" }]),
       msg("a1", "assistant", [
-        { type: "tool-write", state: "output-available", input: { filePath: "src/committed-already.ts" } },
+        {
+          type: "tool-write",
+          state: "output-available",
+          input: { filePath: "src/committed-already.ts" },
+        },
       ]),
       msg("u2", "user", [{ type: "text", text: "v2" }]),
       msg("a2", "assistant", [
-        { type: "tool-edit", state: "output-available", input: { filePath: "src/still-dirty.ts" } },
+        {
+          type: "tool-edit",
+          state: "output-available",
+          input: { filePath: "src/still-dirty.ts" },
+        },
       ]),
     ];
 
@@ -139,9 +208,11 @@ describe("turn-versions (shared file summary & workspace versioning)", () => {
   });
 
   test("normalizeVersionFilePath strips sandbox cwd, leading ./ and /", () => {
-    expect(normalizeVersionFilePath("/vercel/sandbox/src/app.ts")).toBe("src/app.ts");
+    expect(normalizeVersionFilePath("/vercel/sandbox/src/app.ts")).toBe(
+      "src/app.ts",
+    );
     expect(normalizeVersionFilePath("./src/app.ts")).toBe("src/app.ts");
-    expect(normalizeVersionFilePath("/src/app.ts")).toBe("src/app.ts");
+    expect(normalizeVersionFilePath("/src/app.ts")).toBe("/src/app.ts");
   });
 
   test("removes emerald green active dot from file summary panel and workspace version dropdown", () => {
@@ -160,5 +231,34 @@ describe("turn-versions (shared file summary & workspace versioning)", () => {
 
     expect(summarySrc).not.toContain("bg-emerald-500");
     expect(dropdownSrc).not.toContain("bg-emerald-500");
+  });
+  test("excludes approval-requested and approval-responded tool states until executed", () => {
+    const messages = [
+      {
+        id: "m-pending",
+        role: "assistant" as const,
+        parts: [
+          {
+            type: "tool-write_file",
+            state: "approval-requested",
+            input: { filePath: "src/pending.ts" },
+          },
+          {
+            type: "tool-edit_file",
+            state: "approval-responded",
+            input: { filePath: "src/pending2.ts" },
+          },
+        ],
+      },
+    ];
+    expect(extractTurnVersions(messages)).toEqual([]);
+  });
+
+  test("preserves leading slash on absolute paths outside sandbox cwd to avoid repo-relative collisions", () => {
+    expect(normalizeVersionFilePath("/vercel/sandbox/src/app.ts")).toBe(
+      "src/app.ts",
+    );
+    expect(normalizeVersionFilePath("./src/app.ts")).toBe("src/app.ts");
+    expect(normalizeVersionFilePath("/etc/hosts")).toBe("/etc/hosts");
   });
 });

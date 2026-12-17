@@ -20,6 +20,8 @@ const EXCLUDED_TOOL_STATES = new Set([
   "output-error",
   "output-denied",
   "input-streaming",
+  "approval-requested",
+  "approval-responded",
 ]);
 
 export interface TurnVersionEntry {
@@ -38,13 +40,10 @@ export function normalizeVersionFilePath(
   let rel = trimmed;
   if (normalizedCwd.length > 0 && rel === normalizedCwd) {
     rel = "";
-  } else if (
-    normalizedCwd.length > 0 &&
-    rel.startsWith(`${normalizedCwd}/`)
-  ) {
+  } else if (normalizedCwd.length > 0 && rel.startsWith(`${normalizedCwd}/`)) {
     rel = rel.slice(normalizedCwd.length + 1);
   }
-  return rel.replace(/^\.\/+/, "").replace(/^\/+/, "");
+  return rel.replace(/^\.\/+/, "");
 }
 
 function extractPatchFilePaths(patchText: string): string[] {
