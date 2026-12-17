@@ -56,7 +56,7 @@ function isTerminalReadyState(state: VercelReadyState): boolean {
 }
 
 function formatShortAgo(createdAt: number, nowMs: number | null): string {
-  if (nowMs === null) return "";
+  if (nowMs === null) return "—";
   const sec = Math.max(0, Math.floor((nowMs - createdAt) / 1000));
   if (sec < 45) return "Just now";
   const min = Math.floor(sec / 60);
@@ -888,7 +888,10 @@ export function WorkspaceDeployTab({
                 </span>
                 <span className="font-mono tabular-nums text-[#E3B341]">
                   {formatElapsed(
-                    deployStartedAt ?? currentDeployment?.createdAt ?? (nowMs ?? 0),
+                    deployStartedAt ??
+                      currentDeployment?.createdAt ??
+                      nowMs ??
+                      0,
                     nowMs,
                   )}
                 </span>

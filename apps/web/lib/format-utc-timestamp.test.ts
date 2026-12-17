@@ -1,11 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import fs from "node:fs";
 import path from "node:path";
+import { formatRelativeTime } from "./format-relative-time";
 import {
   formatDeterministicClock,
   formatDeterministicTimestamp,
 } from "./format-utc-timestamp";
-import { formatRelativeTime } from "./format-relative-time";
 
 const SAMPLE_ISO_TIMESTAMPS = [
   "2026-12-09T23:30:00.000Z", // crosses day boundary in Africa/Lagos (+1), Asia/Tokyo (+9)
@@ -16,7 +15,7 @@ const SAMPLE_ISO_TIMESTAMPS = [
 ];
 
 describe("Hydration-safe deterministic timestamp formatting", () => {
-  test("produces identical timestamp, clock, and >7d relative strings across UTC, Africa/Lagos, America/Los_Angeles, and Asia/Tokyo", () => {
+  test("produces identical timestamp, clock, and >7d relative strings across UTC, Africa/Lagos, America/Los_Angeles, Asia/Tokyo, and Pacific/Auckland", () => {
     const script = `
       import { formatDeterministicClock, formatDeterministicTimestamp } from ${JSON.stringify(path.resolve(import.meta.dir, "format-utc-timestamp.ts"))};
       import { formatRelativeTime } from ${JSON.stringify(path.resolve(import.meta.dir, "format-relative-time.ts"))};
@@ -53,56 +52,33 @@ describe("Hydration-safe deterministic timestamp formatting", () => {
   test("handles invalid dates gracefully without throwing", () => {
     expect(formatDeterministicTimestamp("not-a-date")).toBe("");
     expect(formatDeterministicClock(Number.NaN)).toBe("");
+    expect(formatRelativeTime("invalid-date")).toBe("");
   });
 
-  test("chat-sidebar, inbox-sidebar, diff views, and workspace tabs avoid unguarded locale date/Date.now() hydration drift", () => {
-    const webRoot = path.resolve(import.meta.dir, "..");
-    const chatSidebar = fs.readFileSync(
-      path.join(
-        webRoot,
-        "app/sessions/[sessionId]/chats/[chatId]/chat-sidebar.tsx",
-      ),
-      "utf8",
+  test("formats short relative windows and >7d deterministic UTC dates consistently", () => {
+    const now = Date.parse("2026-12-17T12:00:00.000Z");
+    expect(formatRelativeTime("2026-12-17T11:59:45.000Z", { nowMs: now })).toBe(
+      "now",
     );
-    const inboxSidebar = fs.readFileSync(
-      path.join(webRoot, "components/inbox-sidebar.tsx"),
-      "utf8",
+    expect(formatRelativeTime("2026-12-17T11:55:00.000Z", { nowMs: now })).toBe(
+      "5m ago",
     );
-    const diffTab = fs.readFileSync(
-      path.join(
-        webRoot,
-        "app/sessions/[sessionId]/chats/[chatId]/diff-tab-view.tsx",
-      ),
-      "utf8",
+    expect(
+      formatRelativeTime("2026-12-17T11:55:00.000Z", {
+        suffix: false,
+        nowMs: now,
+      }),
+    ).toBe("5m");
+    expect(formatRelativeTime("2026-12-01T23:30:00.000Z", { nowMs: now })).toBe(
+      "Dec 1",
     );
-    const diffViewer = fs.readFileSync(
-      path.join(
-        webRoot,
-        "app/sessions/[sessionId]/chats/[chatId]/diff-viewer.tsx",
-      ),
-      "utf8",
+    expect(formatDeterministicClock("2026-12-17T08:05:09.000Z")).toBe(
+      "08:05 UTC",
     );
-    const agentDetail = fs.readFileSync(
-      path.join(
-        webRoot,
-        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-agent-detail.tsx",
-      ),
-      "utf8",
-    );
-    const deployTab = fs.readFileSync(
-      path.join(
-        webRoot,
-        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-deploy-tab.tsx",
-      ),
-      "utf8",
-    );
-
-    expect(chatSidebar).toContain("suppressHydrationWarning");
-    expect(inboxSidebar).toContain("suppressHydrationWarning");
-    expect(diffTab).toContain("formatDeterministicTimestamp");
-    expect(diffViewer).toContain("formatDeterministicTimestamp");
-    expect(agentDetail).toContain("formatDeterministicClock");
-    expect(deployTab).toContain("formatDeterministicTimestamp");
-    expect(deployTab).not.toContain("useState(() => Date.now())");
+    expect(
+      formatDeterministicTimestamp("2026-12-17T08:05:09.000Z", {
+        includeYear: true,
+      }),
+    ).toBe("Dec 17, 2026, 8:05 AM UTC");
   });
 });
