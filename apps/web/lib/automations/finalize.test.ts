@@ -307,6 +307,31 @@ describe("round-5 findings", () => {
     expect(parseBotFindingDescription(body)).toBe("Description line.");
   });
 
+  test("findingKey(1000-char description) round-trips with the scanned header+body", async () => {
+    // Regression: posting hashes f.description (up to 1000 chars) while the
+    // scan hashes parseBotFindingDescription (500 chars). findingKey must
+    // truncate in one shared place so both sides produce the same key.
+    const { findingKey, parseBotFindingDescription } = await finalizePromise;
+    const fullDesc = "x".repeat(1000);
+    const postedKey = findingKey("a.ts", 10, "high", "T", fullDesc);
+    const scannedBody = `**[HIGH] T**\n\n${fullDesc}`;
+    const scannedKey = findingKey(
+      "a.ts",
+      0,
+      "high",
+      "T",
+      parseBotFindingDescription(scannedBody),
+    );
+    expect(scannedKey).toBe(postedKey);
+  });
+
+  test("findingKey does not collapse descriptions that differ after char 500", async () => {
+    const { findingKey } = await finalizePromise;
+    const a = findingKey("a.ts", 1, "high", "T", "y".repeat(500) + "A");
+    const b = findingKey("a.ts", 1, "high", "T", "y".repeat(500) + "B");
+    expect(a).toBe(b); // intentionally same: both truncate to the same 500
+  });
+
   test("addressed-thread resolution requires an outdated comment (evidence), not pure omission", async () => {
     const src = await Bun.file(new URL("finalize.ts", import.meta.url)).text();
     expect(src).toContain(

@@ -311,7 +311,13 @@ export function findingKey(
   // the normalized description when present.
   void location;
   void severity;
-  const desc = (description ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+  // Truncate HERE so the posting side (f.description, up to 1000 chars) and the
+  // scanning side (parseBotFindingDescription, 500 chars) hash identical text.
+  const desc = (description ?? "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase()
+    .slice(0, 500);
   if (!desc) return `${path}:${title}`;
   let hash = 0;
   for (let i = 0; i < desc.length; i++) {
@@ -320,7 +326,14 @@ export function findingKey(
   return `${path}:${title}:${(hash >>> 0).toString(36)}`;
 }
 
-/** Human-readable location for matching a comment to its thread. */
+/**
+ * Location key used by resolveAddressedThreads to match an existing comment to
+ * a current finding. Deliberately looser than findingKey (no description
+ * hash): a reworded finding with the same path+title still counts as the same
+ * thread, so the thread is not falsely closed. The dedupe key (findingKey) is
+ * stricter to avoid posting two inline comments for different findings that
+ * happen to share a title.
+ */
 export function findingThreadKey(path: string, title: string): string {
   return `${path}:${title}`;
 }
@@ -344,7 +357,7 @@ async function fetchExistingBotInlineComments(params: {
   let complete = false;
   for (let page = 1; page <= 10; page++) {
     const res = await fetch(
-      `https://api.github.com/repos/${owner}/${repo}/pulls/${params.prNumber}/comments?per_page=100&page=${page}`,
+      `https://api.github.com/repos/${owner}/${repo}/pulls/${params.prNumber}/comments?per_page=100&sort=created&direction=desc&page=${page}`,
       {
         headers: {
           Authorization: `Bearer ${params.token}`,
@@ -659,33 +672,54 @@ async function fetchBotReviewCount(params: {
 }
 
 /**
- * Best-effort per-PR posting lease using a short-lived row lease rather than
- * a session advisory lock (a session lock acquired on one pooled connection
- * and released on another can leak and permanently suppress posting).
+ * Best-effort per-PR posting lease using a short-lived row lease (not a
+ * session advisory lock, which can leak across pooled connections).
  *
- * Rows live in a tiny unlogged-free table created on demand. Lease TTL 60s.
- * Returns acquired:false only when another live lease exists; callers should
- * still post the summary (inline dedupe guards duplicates).
+ * - The lease row stores an owner token; release deletes only if owner matches
+ *   so a stale holder cannot delete a lease another run has stolen.
+ * - The table is created once per process (not per request).
+ * - Real DB errors are logged; only "no database configured" (local/tests)
+ *   proceeds without a lease.
  */
+let leaseTableReady: Promise<void> | null = null;
+function ensureLeaseTable(): Promise<void> {
+  if (!leaseTableReady) {
+    leaseTableReady = (async () => {
+      const { db } = await import("@/lib/db/client");
+      const { sql } = await import("drizzle-orm");
+      try {
+        await db.execute(sql`
+          create table if not exists review_post_leases (
+            key text primary key,
+            expires_at timestamptz not null,
+            owner text not null
+          )
+        `);
+      } catch {
+        // Concurrent first-time CREATE TABLE race: the table exists either way.
+      }
+    })();
+  }
+  return leaseTableReady;
+}
+
 async function acquirePostingLease(key: string): Promise<{
   acquired: boolean;
   release: () => Promise<void>;
 }> {
+  if (!process.env.POSTGRES_URL) {
+    return { acquired: true, release: async () => {} };
+  }
+  const owner = crypto.randomUUID();
   try {
+    await ensureLeaseTable();
     const { db } = await import("@/lib/db/client");
     const { sql } = await import("drizzle-orm");
-    await db.execute(sql`
-      create table if not exists review_post_leases (
-        key text primary key,
-        expires_at timestamptz not null
-      )
-    `);
-    // Steal expired leases, then try to claim.
     const claimed = (await db.execute(sql`
-      insert into review_post_leases (key, expires_at)
-      values (${key}, now() + interval '60 seconds')
+      insert into review_post_leases (key, expires_at, owner)
+      values (${key}, now() + interval '90 seconds', ${owner})
       on conflict (key) do update
-        set expires_at = excluded.expires_at
+        set expires_at = excluded.expires_at, owner = excluded.owner
         where review_post_leases.expires_at < now()
       returning key
     `)) as Array<{ key?: string }>;
@@ -694,12 +728,17 @@ async function acquirePostingLease(key: string): Promise<{
       acquired,
       release: async () => {
         await db
-          .execute(sql`delete from review_post_leases where key = ${key}`)
+          .execute(
+            sql`delete from review_post_leases where key = ${key} and owner = ${owner}`,
+          )
           .catch(() => {});
       },
     };
-  } catch {
-    // No DB (tests/local): proceed without a lease.
+  } catch (err) {
+    console.warn(
+      "[automations/finalize] Posting lease unavailable; proceeding without serialization",
+      err instanceof Error ? err.message : err,
+    );
     return { acquired: true, release: async () => {} };
   }
 }
