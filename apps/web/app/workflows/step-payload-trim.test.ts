@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { ModelMessage } from "ai";
 import {
   boundStepModelMessagesForSerialization,
+  measureUtf8JsonBytes,
   DEFAULT_SEGMENT_MAX_STEPS,
   MAX_SEGMENT_SERIALIZED_BYTES,
   RECENT_UNTOUCHED_MESSAGES,
@@ -13,8 +14,16 @@ function makeToolTurn(stepIdx: number, outputSize: number): ModelMessage[] {
     {
       role: "assistant",
       content: [
-        { type: "reasoning", text: `Thinking step ${stepIdx}: ` + "r".repeat(5000) },
-        { type: "tool-call", toolCallId, toolName: "read", input: { path: `src/file${stepIdx}.ts` } },
+        {
+          type: "reasoning",
+          text: `Thinking step ${stepIdx}: ` + "r".repeat(5000),
+        },
+        {
+          type: "tool-call",
+          toolCallId,
+          toolName: "read",
+          input: { path: `src/file${stepIdx}.ts` },
+        },
       ],
     } as unknown as ModelMessage,
     {
@@ -27,7 +36,10 @@ function makeToolTurn(stepIdx: number, outputSize: number): ModelMessage[] {
           output: {
             type: "json",
             value: {
-              content: `FILE_${stepIdx}_HEAD\n` + "x".repeat(outputSize) + `\nFILE_${stepIdx}_TAIL`,
+              content:
+                `FILE_${stepIdx}_HEAD\n` +
+                "x".repeat(outputSize) +
+                `\nFILE_${stepIdx}_TAIL`,
             },
           },
         },
@@ -62,7 +74,11 @@ describe("boundStepModelMessagesForSerialization", () => {
     expect(out.serializedBytes).toBeLessThan(rawBytes * 0.5);
 
     // Recent 6 messages are identical references
-    for (let i = msgs.length - RECENT_UNTOUCHED_MESSAGES; i < msgs.length; i++) {
+    for (
+      let i = msgs.length - RECENT_UNTOUCHED_MESSAGES;
+      i < msgs.length;
+      i++
+    ) {
       expect(out.messages[i]).toBe(msgs[i]);
     }
     // Older tool result preserves head & tail markers
@@ -112,5 +128,30 @@ describe("boundStepModelMessagesForSerialization", () => {
     expect(out.serializedBytes).toBeLessThan(550_000);
     expect(DEFAULT_SEGMENT_MAX_STEPS).toBe(25);
     expect(MAX_SEGMENT_SERIALIZED_BYTES).toBe(4 * 1024 * 1024);
+  });
+  test("measures real UTF-8 byte length for multibyte CJK/emoji payloads", () => {
+    const emojiPayload = "🚀".repeat(1000); // 2000 UTF-16 code units, 4000 UTF-8 bytes
+    expect(measureUtf8JsonBytes(emojiPayload)).toBe(4002);
+  });
+
+  test("caps pathological >200KB tool results even within the recent window", () => {
+    const huge = "x".repeat(300_000);
+    const msgs = [
+      { role: "user" as const, content: "inspect log" },
+      {
+        role: "tool" as const,
+        content: [
+          {
+            type: "tool-result" as const,
+            toolCallId: "tc-mega",
+            toolName: "bash",
+            output: { type: "text" as const, value: huge },
+          },
+        ],
+      },
+    ];
+    const res = boundStepModelMessagesForSerialization(msgs);
+    expect(res.wasTrimmed).toBe(true);
+    expect(res.serializedBytes).toBeLessThan(220_000);
   });
 });

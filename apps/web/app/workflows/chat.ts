@@ -3420,7 +3420,8 @@ export async function runAgentWorkflow(options: Options) {
         : (options.maxSteps ?? planLimits?.maxSteps);
     const segmentStartedAt = Date.now();
     const stepOffset = options.stepOffset ?? 0;
-    const segmentMaxSteps = options.segmentMaxSteps ?? DEFAULT_SEGMENT_MAX_STEPS;
+    const segmentMaxSteps =
+      options.segmentMaxSteps ?? DEFAULT_SEGMENT_MAX_STEPS;
     const segmentMaxDurationMs = options.segmentMaxDurationMs ?? 25 * 60 * 1000; // 25 min per segment
     const MAX_WORKFLOW_TURN_DURATION_MS =
       planLimits?.windowDurationMs ?? 4 * 60 * 60 * 1000;
@@ -3606,7 +3607,8 @@ export async function runAgentWorkflow(options: Options) {
           : {}),
       });
 
-      const boundedStepPayload = boundStepModelMessagesForSerialization(modelMessages);
+      const boundedStepPayload =
+        boundStepModelMessagesForSerialization(modelMessages);
       const stepModelMessages: ModelMessage[] = boundedStepPayload.messages;
 
       const toolResultsBeforeStep =
