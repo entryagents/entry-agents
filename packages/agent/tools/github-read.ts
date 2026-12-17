@@ -13,13 +13,30 @@ export const githubReadInputSchema = z.object({
     "list_releases",
     "list_pr_comments",
   ]),
-  owner: z.string().min(1).max(100),
-  repo: z.string().min(1).max(100),
+  owner: z
+    .string()
+    .max(100)
+    .optional()
+    .describe(
+      "GitHub owner/org. Defaults to the connected repository owner if omitted.",
+    ),
+  repo: z
+    .string()
+    .max(100)
+    .optional()
+    .describe(
+      "GitHub repository name. Defaults to the connected repository name if omitted.",
+    ),
   prNumber: z.number().int().positive().optional(),
   path: z.string().optional(),
   ref: z.string().optional(),
   state: z.enum(["open", "closed", "all"]).optional(),
-  limit: z.number().int().min(1).max(40).default(20),
+  limit: z
+    .number()
+    .optional()
+    .describe(
+      "Max list items per page (automatically clamped to 1..40; ignored for get_file).",
+    ),
 });
 
 export type GithubReadInput = z.infer<typeof githubReadInputSchema>;
@@ -35,8 +52,28 @@ export const githubReadTool = tool({
       (await ctx?.github?.getGitToken?.().catch(() => null)) ??
       null;
 
-    const owner = encodeURIComponent(input.owner);
-    const repo = encodeURIComponent(input.repo);
+    const resolvedOwner = input.owner?.trim() || ctx?.github?.repoOwner?.trim();
+    const resolvedRepo = input.repo?.trim() || ctx?.github?.repoName?.trim();
+    if (!resolvedOwner || !resolvedRepo) {
+      return {
+        ok: false,
+        error:
+          "Both owner and repo are required when no connected GitHub repository context is present.",
+      };
+    }
+    const clampedLimit = Math.min(
+      40,
+      Math.max(
+        1,
+        Math.trunc(
+          typeof input.limit === "number" && Number.isFinite(input.limit)
+            ? input.limit
+            : 20,
+        ),
+      ),
+    );
+    const owner = encodeURIComponent(resolvedOwner);
+    const repo = encodeURIComponent(resolvedRepo);
     const headers: Record<string, string> = {
       Accept:
         input.action === "get_pr_diff"
@@ -59,7 +96,7 @@ export const githubReadTool = tool({
       case "list_pr_files":
         if (!input.prNumber)
           return { ok: false, error: "prNumber is required" };
-        endpoint = `/repos/${owner}/${repo}/pulls/${input.prNumber}/files?per_page=${input.limit}`;
+        endpoint = `/repos/${owner}/${repo}/pulls/${input.prNumber}/files?per_page=${clampedLimit}`;
         break;
       case "get_pr_diff":
         if (!input.prNumber)
@@ -79,20 +116,20 @@ export const githubReadTool = tool({
         break;
       }
       case "list_issues":
-        endpoint = `/repos/${owner}/${repo}/issues?state=${input.state ?? "open"}&per_page=${input.limit}`;
+        endpoint = `/repos/${owner}/${repo}/issues?state=${input.state ?? "open"}&per_page=${clampedLimit}`;
         break;
       case "list_commits": {
         const shaQ = input.ref ? `&sha=${encodeURIComponent(input.ref)}` : "";
-        endpoint = `/repos/${owner}/${repo}/commits?per_page=${input.limit}${shaQ}`;
+        endpoint = `/repos/${owner}/${repo}/commits?per_page=${clampedLimit}${shaQ}`;
         break;
       }
       case "list_releases":
-        endpoint = `/repos/${owner}/${repo}/releases?per_page=${input.limit}`;
+        endpoint = `/repos/${owner}/${repo}/releases?per_page=${clampedLimit}`;
         break;
       case "list_pr_comments":
         if (!input.prNumber)
           return { ok: false, error: "prNumber is required" };
-        endpoint = `/repos/${owner}/${repo}/issues/${input.prNumber}/comments?per_page=${input.limit}`;
+        endpoint = `/repos/${owner}/${repo}/issues/${input.prNumber}/comments?per_page=${clampedLimit}`;
         break;
     }
 
