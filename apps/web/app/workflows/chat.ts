@@ -4766,11 +4766,7 @@ export async function runAgentWorkflow(options: Options) {
               modelId: modelId ?? selectedModelId ?? null,
               finishReason:
                 finalFinishReason ??
-                (workflowStatus === "timed_out"
-                  ? "timeout"
-                  : terminalState === "failed"
-                    ? "error"
-                    : "completed"),
+                (terminalState === "failed" ? "error" : "completed"),
             }),
           );
         }
