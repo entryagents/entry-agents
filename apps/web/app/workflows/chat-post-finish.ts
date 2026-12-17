@@ -10,7 +10,15 @@ import {
   buildLifecycleActivityUpdate,
 } from "@/lib/sandbox/lifecycle";
 import { dedupeMessageParts } from "@/lib/chat/dedupe-message-reasoning";
-import { sanitizeMessageForDatabase } from "@/lib/chat/sanitize-db-message";
+import {
+  buildScrubbedFallbackMessage,
+  extractPostgresErrorInfo,
+  isPostgresEncodingError,
+  sanitizeMessageForDatabase,
+  sanitizePostgresJsonValue,
+  stripPostgresUnsafeUnicode,
+} from "@/lib/chat/sanitize-db-message";
+
 import type {
   WorkflowRunStatus,
   WorkflowRunStepTiming,
@@ -80,6 +88,8 @@ function filterNewTaskUsageEvents<T extends { toolCallId?: string }>(
  * so a step never invokes another `"use step"` function (avoiding nested step
  * overhead in the Workflow DevKit runtime).
  */
+export { extractPostgresErrorInfo };
+
 export async function persistUserMessageInternal(
   chatId: string,
   message: WebAgentUIMessage,
@@ -114,20 +124,24 @@ export async function persistUserMessageInternal(
       return;
     }
 
-    const textContent = message.parts
-      .filter(
-        (part): part is { type: "text"; text: string } => part.type === "text",
-      )
-      .map((part) => part.text)
-      .join(" ")
-      .trim();
+    const textContent = stripPostgresUnsafeUnicode(
+      message.parts
+        .filter(
+          (part): part is { type: "text"; text: string } =>
+            part.type === "text",
+        )
+        .map((part) => part.text)
+        .join(" ")
+        .trim(),
+    ).trim();
 
     if (textContent.length === 0) {
       return;
     }
 
-    const title =
-      textContent.length > 80 ? `${textContent.slice(0, 80)}...` : textContent;
+    const title = stripPostgresUnsafeUnicode(
+      textContent.length > 80 ? `${textContent.slice(0, 80)}...` : textContent,
+    );
     await updateChat(chatId, { title });
   } catch (error) {
     console.error("[workflow] Failed to persist user message:", error);
@@ -172,8 +186,8 @@ export async function persistAssistantMessageWithToolResultsInternal(
       chatId,
       role: "assistant",
       parts: sanitized,
-      metadata: dedupedMessage.metadata
-        ? withoutUndefined(dedupedMessage.metadata)
+      metadata: sanitized.metadata
+        ? sanitizePostgresJsonValue(withoutUndefined(sanitized.metadata))
         : undefined,
     });
 
@@ -216,8 +230,8 @@ export async function persistAssistantMessageInternal(
       chatId,
       role: "assistant",
       parts: sanitized,
-      metadata: dedupedMessage.metadata
-        ? withoutUndefined(dedupedMessage.metadata)
+      metadata: sanitized.metadata
+        ? sanitizePostgresJsonValue(withoutUndefined(sanitized.metadata))
         : undefined,
     });
 
@@ -261,22 +275,22 @@ export async function persistFinalAssistantMessage(
 ): Promise<void> {
   "use step";
 
+  const { updateChatAssistantActivity, upsertChatMessageAndClearActiveStream } =
+    await import("@/lib/db/sessions");
+  const dedupedMessage = dedupeMessageParts(message);
+  const sanitized = sanitizeMessageForDatabase(dedupedMessage);
+  const safeMetadata = sanitized.metadata
+    ? sanitizePostgresJsonValue(withoutUndefined(sanitized.metadata))
+    : undefined;
+
   try {
-    const {
-      updateChatAssistantActivity,
-      upsertChatMessageAndClearActiveStream,
-    } = await import("@/lib/db/sessions");
-    const dedupedMessage = dedupeMessageParts(message);
-    const sanitized = sanitizeMessageForDatabase(dedupedMessage);
     const result = await upsertChatMessageAndClearActiveStream(
       {
         id: dedupedMessage.id,
         chatId,
         role: "assistant",
         parts: sanitized,
-        metadata: dedupedMessage.metadata
-          ? withoutUndefined(dedupedMessage.metadata)
-          : undefined,
+        metadata: safeMetadata,
       },
       workflowRunId,
       { finalizeStatus: "completed" },
@@ -300,10 +314,50 @@ export async function persistFinalAssistantMessage(
       );
     }
   } catch (error) {
+    const pgInfo = extractPostgresErrorInfo(error);
     console.error(
-      "[workflow] Failed to persist final assistant message; re-throwing for step retry:",
+      "[workflow] Failed to persist final assistant message:",
+      pgInfo,
       error,
     );
+
+    if (isPostgresEncodingError(pgInfo)) {
+      const fallbackMessage = buildScrubbedFallbackMessage(sanitized);
+      const fallbackMetadata = fallbackMessage.metadata
+        ? sanitizePostgresJsonValue(withoutUndefined(fallbackMessage.metadata))
+        : undefined;
+      const fallbackResult = await upsertChatMessageAndClearActiveStream(
+        {
+          id: fallbackMessage.id,
+          chatId,
+          role: "assistant",
+          parts: fallbackMessage,
+          metadata: fallbackMetadata,
+        },
+        workflowRunId,
+        { finalizeStatus: "completed" },
+      );
+      if (fallbackResult.status === "conflict") {
+        console.warn(
+          `[workflow] Fallback skipped assistant upsert due to ID scope conflict: ${message.id}`,
+        );
+      } else if (
+        fallbackResult.status === "inserted" ||
+        fallbackResult.status === "updated"
+      ) {
+        await updateChatAssistantActivity(chatId, new Date());
+      }
+      if (
+        fallbackResult.status !== "conflict" &&
+        !fallbackResult.chatFinalized
+      ) {
+        console.warn(
+          `[workflow] Fallback final persist skipped terminal status for chat ${chatId}: stream pointer moved to a newer run`,
+        );
+      }
+      return;
+    }
+
     throw error;
   }
 }
