@@ -241,14 +241,130 @@ describe("review body + inline finder helpers", () => {
 });
 
 describe("resolve addressed threads policy", () => {
-  test("does not resolve threads when the review was unstructured", async () => {
-    // Static guard on the source: resolution must be gated on `structured`
-    // so an unparseable review or an empty approve never marks old findings
-    // addressed.
-    const src = await Bun.file(new URL("finalize.ts", import.meta.url)).text();
-    expect(src).toContain("if (!params.structured) return;");
-    expect(src).toContain("structured: params.structured === true");
-    expect(src).toContain("structured: extracted.isStructuredReview");
+  test("selectAddressedComments: never resolves on an unstructured review", async () => {
+    const { selectAddressedComments } = await finalizePromise;
+    const c = {
+      id: 1,
+      path: "a.ts",
+      line: 0,
+      body: "",
+      severity: "HIGH",
+      title: "Race",
+      key: "a.ts:race",
+      outdated: true,
+    };
+    expect(
+      selectAddressedComments({
+        existing: [c],
+        currentFindings: [],
+        structured: false,
+        verdict: "comment",
+      }),
+    ).toEqual([]);
+  });
+
+  test("selectAddressedComments: approve/comment with zero findings resolves nothing", async () => {
+    const { selectAddressedComments } = await finalizePromise;
+    const c = {
+      id: 1,
+      path: "a.ts",
+      line: 0,
+      body: "",
+      severity: "HIGH",
+      title: "Race",
+      key: "a.ts:race",
+      outdated: true,
+    };
+    expect(
+      selectAddressedComments({
+        existing: [c],
+        currentFindings: [],
+        structured: true,
+        verdict: "approve",
+      }),
+    ).toEqual([]);
+    expect(
+      selectAddressedComments({
+        existing: [c],
+        currentFindings: [],
+        structured: true,
+        verdict: "comment",
+      }),
+    ).toEqual([]);
+  });
+
+  test("selectAddressedComments: resolves an outdated, no-longer-reported finding when the review has other findings", async () => {
+    const { selectAddressedComments } = await finalizePromise;
+    const c = {
+      id: 1,
+      path: "a.ts",
+      line: 0,
+      body: "",
+      severity: "HIGH",
+      title: "Race",
+      key: "a.ts:race",
+      outdated: true,
+    };
+    const other = {
+      severity: "medium" as const,
+      title: "Null check",
+      file: "b.ts",
+      line: 3,
+      description: "d",
+    };
+    const out = selectAddressedComments({
+      existing: [c],
+      currentFindings: [other],
+      structured: true,
+      verdict: "request_changes",
+    });
+    expect(out).toHaveLength(1);
+  });
+
+  test("selectAddressedComments: keeps thread open for a reworded finding or a non-outdated line", async () => {
+    const { selectAddressedComments } = await finalizePromise;
+    const c = {
+      id: 1,
+      path: "a.ts",
+      line: 0,
+      body: "",
+      severity: "HIGH",
+      title: "Race condition in token refresh",
+      key: "k",
+      outdated: true,
+    };
+    const reworded = {
+      severity: "high" as const,
+      title: "race condition in the token refresh path",
+      file: "a.ts",
+      line: 5,
+      description: "d",
+    };
+    expect(
+      selectAddressedComments({
+        existing: [c],
+        currentFindings: [reworded],
+        structured: true,
+        verdict: "request_changes",
+      }),
+    ).toEqual([]);
+    const notOutdated = { ...c, outdated: false };
+    expect(
+      selectAddressedComments({
+        existing: [notOutdated],
+        currentFindings: [
+          {
+            severity: "low",
+            title: "Other",
+            file: "b.ts",
+            line: 1,
+            description: "d",
+          },
+        ],
+        structured: true,
+        verdict: "request_changes",
+      }),
+    ).toEqual([]);
   });
 });
 

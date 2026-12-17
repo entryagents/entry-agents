@@ -36,7 +36,13 @@ export async function canTriggerReview(params: {
 
   const token = await mintReadOnlyInstallationToken(
     params.installationId,
-  ).catch(() => null);
+  ).catch((err) => {
+    console.warn(
+      "[github/review-permission] Could not mint read-only installation token",
+      err instanceof Error ? err.message : err,
+    );
+    return null;
+  });
   if (!token) return false;
 
   try {
@@ -54,7 +60,15 @@ export async function canTriggerReview(params: {
         signal: AbortSignal.timeout(10_000),
       },
     );
-    if (!res.ok) return false;
+    if (!res.ok) {
+      // Distinguish a transient verification failure from a real denial so
+      // production issues are diagnosable (no token values logged).
+      console.warn(
+        "[github/review-permission] collaborator permission check failed",
+        { status: res.status, repo: params.repoName, owner: params.repoOwner },
+      );
+      return false;
+    }
     const data = (await res.json()) as {
       permission?: string;
       role_name?: string;
@@ -79,7 +93,11 @@ export async function canTriggerReview(params: {
       perm === "write" ||
       perm === "triage"
     );
-  } catch {
+  } catch (err) {
+    console.warn(
+      "[github/review-permission] collaborator permission check threw",
+      err instanceof Error ? err.message : err,
+    );
     return false;
   } finally {
     await revokeInstallationToken(token).catch(() => {});

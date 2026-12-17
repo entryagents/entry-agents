@@ -452,6 +452,45 @@ async function fetchExistingBotInlineComments(params: {
  * in the current review — the CodeRabbit lifecycle ("Addressed in commit").
  * Best effort: never throws.
  */
+/**
+ * Pure predicate: which previously-posted bot comments are now considered
+ * addressed and should have their thread resolved?
+ *
+ * Guards (all required):
+ *  - the review was structured (parsed JSON, real verdict)
+ *  - not an approve-with-zero-findings (which would otherwise resolve every
+ *    outdated thread just because the model output no findings)
+ *  - the comment is outdated (anchored code actually changed)
+ *  - the finding is no longer reported (exact or fuzzy title match on the
+ *    same path keeps its thread open)
+ */
+export function selectAddressedComments(params: {
+  existing: BotInlineComment[];
+  currentFindings: PrReviewFinding[];
+  structured: boolean;
+  verdict?: string | null;
+}): BotInlineComment[] {
+  if (!params.structured) return [];
+  if (
+    params.currentFindings.length === 0 &&
+    (params.verdict === "approve" || params.verdict === "comment")
+  ) {
+    return [];
+  }
+  const currentFindings = params.currentFindings.filter((f) => f.file);
+  const current = new Set(
+    currentFindings.map((f) => findingThreadKey(f.file as string, f.title)),
+  );
+  return params.existing.filter((c) => {
+    if (!c.outdated) return false;
+    if (current.has(findingThreadKey(c.path, c.title))) return false;
+    const stillReported = currentFindings.some(
+      (f) => f.file === c.path && titlesSimilar(f.title, c.title),
+    );
+    return !stillReported;
+  });
+}
+
 async function resolveAddressedThreads(params: {
   token: string;
   repoOwner: string;
@@ -461,33 +500,16 @@ async function resolveAddressedThreads(params: {
   existing: BotInlineComment[];
   currentFindings: PrReviewFinding[];
   structured: boolean;
+  verdict?: string | null;
 }): Promise<void> {
-  // Only resolve when the review actually examined the PR and produced a
-  // structured verdict. An unstructured fallback (no parsed JSON) or an
-  // approve with no findings must NOT mark every old finding addressed.
-  if (!params.structured) return;
   if (!/^[0-9a-f]{7,40}$/i.test(params.headSha)) return;
   if (params.existing.length === 0) return;
 
-  const current = new Set(
-    params.currentFindings
-      .filter((f) => f.file)
-      .map((f) => findingThreadKey(f.file as string, f.title)),
-  );
-  // Evidence requirement (CodeRabbit-style): only call a finding addressed
-  // when the anchored code actually changed (GitHub marked the comment
-  // outdated after a push — `line` is null) AND the model no longer reports
-  // it. Pure omission on an untouched line (model variation / reworded
-  // title) leaves the thread open instead of falsely closing it.
-  const currentFindings = params.currentFindings.filter((f) => f.file);
-  const addressed = params.existing.filter((c) => {
-    if (!c.outdated) return false;
-    if (current.has(findingThreadKey(c.path, c.title))) return false;
-    // Fuzzy match: a reworded but still-present finding must keep its thread.
-    const stillReported = currentFindings.some(
-      (f) => f.file === c.path && titlesSimilar(f.title, c.title),
-    );
-    return !stillReported;
+  const addressed = selectAddressedComments({
+    existing: params.existing,
+    currentFindings: params.currentFindings,
+    structured: params.structured,
+    verdict: params.verdict,
   });
   if (addressed.length === 0) return;
 
@@ -714,8 +736,14 @@ function ensureLeaseTable(): Promise<void> {
             owner text not null
           )
         `);
-      } catch {
-        // Concurrent first-time CREATE TABLE race: the table exists either way.
+      } catch (err) {
+        // Do NOT cache a failed setup: it would disable inline comments for
+        // the rest of the process lifetime. Reset so the next call retries.
+        leaseTableReady = null;
+        const message = err instanceof Error ? err.message : String(err);
+        // Concurrent first-time CREATE TABLE race ("already exists") is fine;
+        // anything else is a real setup failure surfaced to the caller.
+        if (!/already exists/i.test(message)) throw err;
       }
     })();
   }
@@ -724,10 +752,15 @@ function ensureLeaseTable(): Promise<void> {
 
 async function acquirePostingLease(key: string): Promise<{
   acquired: boolean;
+  refresh: () => Promise<void>;
   release: () => Promise<void>;
 }> {
   if (!process.env.POSTGRES_URL) {
-    return { acquired: true, release: async () => {} };
+    return {
+      acquired: true,
+      refresh: async () => {},
+      release: async () => {},
+    };
   }
   const owner = crypto.randomUUID();
   try {
@@ -745,6 +778,14 @@ async function acquirePostingLease(key: string): Promise<{
     const acquired = Array.isArray(claimed) && claimed.length > 0;
     return {
       acquired,
+      refresh: async () => {
+        if (!acquired) return;
+        await db
+          .execute(
+            sql`update review_post_leases set expires_at = now() + interval '90 seconds' where key = ${key} and owner = ${owner}`,
+          )
+          .catch(() => {});
+      },
       release: async () => {
         await db
           .execute(
@@ -760,7 +801,11 @@ async function acquirePostingLease(key: string): Promise<{
       "[automations/finalize] Posting lease failed; skipping inline comments for this run",
       err instanceof Error ? err.message : err,
     );
-    return { acquired: false, release: async () => {} };
+    return {
+      acquired: false,
+      refresh: async () => {},
+      release: async () => {},
+    };
   }
 }
 
@@ -806,6 +851,19 @@ async function postGithubReviewOrComment(params: {
   const lease = await acquirePostingLease(
     `pr-review-post:${params.repoOwner}/${params.repoName}#${params.prNumber}@${params.headSha}`,
   );
+  if (!lease.acquired) {
+    // Another run is posting this exact PR+commit right now. Posting a full
+    // duplicate body would double the review; skip and let the holder finish.
+    console.warn(
+      "[automations/finalize] Another review post is in flight for this PR+commit; skipping duplicate",
+      {
+        repoOwner: params.repoOwner,
+        repoName: params.repoName,
+        prNumber: params.prNumber,
+      },
+    );
+    return {};
+  }
 
   try {
     // For custom "@entry-agents <anything>" mentions on PRs or Issues, post a clean issue comment reply
@@ -873,9 +931,9 @@ async function postGithubReviewOrComment(params: {
     const seenThisReview = new Set<string>();
     for (const [idx, f] of params.findings.entries()) {
       if (!f.file || typeof f.line !== "number") continue;
-      // Incomplete scan or a concurrently-held lease: don't risk re-posting
-      // duplicates — keep full detail in the body instead of inlines.
-      if (!existingScan.complete || !lease.acquired) continue;
+      // Incomplete scan: don't risk re-posting duplicates — keep full detail
+      // in the body instead of inlines.
+      if (!existingScan.complete) continue;
       const key = findingKey(
         f.file,
         f.line,
@@ -965,6 +1023,11 @@ async function postGithubReviewOrComment(params: {
         },
       );
 
+    // Refresh the lease right before the POST: the scans above may have taken
+    // long enough to approach the TTL, and a stolen lease would let a second
+    // run re-post the same inline comments.
+    await lease.refresh().catch(() => {});
+
     // Attempt PR review API with inline comments; if GitHub rejects a line
     // (stale/outside diff), retry summary-only WITH FULL DETAIL in the body.
     let reviewRes = await postReview(inlineComments, inlineRenderedIdx);
@@ -983,6 +1046,7 @@ async function postGithubReviewOrComment(params: {
         existing: existingInline,
         currentFindings: params.findings,
         structured: params.structured === true,
+        verdict: params.verdict,
       }).catch(() => {});
 
       const data = (await reviewRes.json()) as {
