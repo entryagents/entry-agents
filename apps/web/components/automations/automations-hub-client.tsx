@@ -172,7 +172,7 @@ function formatRelative(iso: string | null): string {
   return d.toLocaleDateString();
 }
 
-// Quiet status readout: a 6px dot + muted text. One accent (amber) for
+// Quiet status readout: a 6px dot + label. One accent (amber) for
 // in-flight work; red is reserved for failures. No tinted pill chrome.
 function statusDotClass(status: string | null = "idle"): string {
   const s = status;
@@ -224,9 +224,11 @@ function StatusReadout({ status }: { status: string | null }) {
 function fmtDuration(ms: number | null): string | null {
   if (ms == null) return null;
   if (ms < 1000) return `${ms}ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  if (ms < 3_600_000) {
-    const totalSec = Math.round(ms / 1000);
+  // Round before choosing the unit so 59_950ms becomes "1m" (not "60.0s")
+  // and 3_599_999ms becomes "1h" (not "60m").
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 60) return `${(ms / 1000).toFixed(1)}s`;
+  if (totalSec < 3600) {
     const m = Math.floor(totalSec / 60);
     const s = totalSec % 60;
     return s === 0 ? `${m}m` : `${m}m ${s}s`;
