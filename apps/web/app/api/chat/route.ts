@@ -149,13 +149,14 @@ export async function POST(req: Request) {
 
   // Run pre-stream lifecycle status update and message persistence concurrently
   // before calling start() so we save a full DB round-trip on every send.
-  await Promise.all([
+  const [, userPersisted, assistantPersisted] = await Promise.all([
     setChatRunStatus(chatId, "queued", {
       onlyIfActiveStreamId: null,
     }).catch(() => {}),
     persistLatestUserMessage(chatId, messages),
     persistAssistantMessagesWithToolResults(chatId, messages),
   ]);
+  const inputMessagesPersisted = Boolean(userPersisted && assistantPersisted);
 
   const rawRoleModels = parsedBody.body.teamRoleModels;
   const sanitizedTeamRoleModels: Record<string, string> | undefined =
@@ -197,9 +198,10 @@ export async function POST(req: Request) {
           authSession: session ?? null,
           assistantId: generateId(),
           maxSteps: 400,
-          // Messages were already persisted above; skip redundant workflow
-          // persistInputMessages step (saves 2 extra step invocations / 6 events).
-          inputMessagesPersisted: true,
+          // Skip redundant workflow persistInputMessages step ONLY when both
+          // ingress DB writes actually succeeded; on transient failure the
+          // durable workflow step retries persistence automatically.
+          inputMessagesPersisted,
           ...(sanitizedTeamRoleModels
             ? { teamRoleModels: sanitizedTeamRoleModels }
             : {}),
@@ -409,12 +411,13 @@ async function isAlreadyCompletedTurn(
 async function persistLatestUserMessage(
   chatId: string,
   messages: WebAgentUIMessage[],
-): Promise<void> {
+): Promise<boolean> {
   const latestMessage = messages[messages.length - 1];
   if (!latestMessage || latestMessage.role !== "user") {
-    return;
+    return true;
   }
 
+  let messageRowPersisted = false;
   try {
     const sanitized = sanitizeMessageForDatabase(latestMessage);
     const created = await createChatMessageIfNotExists({
@@ -423,9 +426,10 @@ async function persistLatestUserMessage(
       role: "user",
       parts: sanitized,
     });
+    messageRowPersisted = true;
 
     if (!created) {
-      return;
+      return true;
     }
 
     const [, shouldSetTitle] = await Promise.all([
@@ -433,7 +437,7 @@ async function persistLatestUserMessage(
       isFirstChatMessage(chatId, created.id),
     ]);
     if (!shouldSetTitle) {
-      return;
+      return true;
     }
 
     const textContent = latestMessage.parts
@@ -445,13 +449,15 @@ async function persistLatestUserMessage(
       .trim();
 
     if (textContent.length === 0) {
-      return;
+      return true;
     }
 
     const { sanitizePromptToTitle } = await import("@/lib/random-city");
     const title = sanitizePromptToTitle(textContent);
     await updateChat(chatId, { title });
+    return true;
   } catch (error) {
     console.error("Failed to persist user message:", error);
+    return messageRowPersisted;
   }
 }

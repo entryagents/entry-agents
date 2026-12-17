@@ -3051,7 +3051,6 @@ export async function runAgentWorkflow(options: Options) {
     // Start read-only bootstrap lookups (Vercel/GitHub links, compaction
     // checkpoint, model pricing catalog, user prefs) concurrently with
     // model/billing resolution instead of waiting until after it completes.
-    telemetry.recordStep("prepareTurnBootstrapStep");
     const turnBootstrapPromise = prepareTurnBootstrapStep({
       userId: options.userId,
       chatId: options.chatId,
@@ -3060,7 +3059,7 @@ export async function runAgentWorkflow(options: Options) {
     if ("blockedNotice" in modelRuntime) {
       const notice = modelRuntime.blockedNotice;
       skipSandboxLifecycle = true;
-      void turnBootstrapPromise.catch(() => {});
+      await turnBootstrapPromise.catch(() => {});
       await inputMessagesPersistPromise.catch(() => {});
       pendingAssistantResponse = {
         ...pendingAssistantResponse,
@@ -3092,6 +3091,7 @@ export async function runAgentWorkflow(options: Options) {
       sessionId: options.sessionId,
     });
     // turnBootstrapPromise already started in parallel with modelRuntimePromise above.
+    telemetry.recordStep("prepareTurnBootstrapStep");
     const vercelConnectedPromise = turnBootstrapPromise.then(
       (b) => b.vercelConnected,
     );
