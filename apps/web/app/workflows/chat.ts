@@ -8065,24 +8065,6 @@ async function checkChatCancelledStep(
   return checkChatCancelledInternal(chatId, workflowRunId);
 }
 
-async function setChatRunStatusStep(
-  chatId: string,
-  status: "running" | "sleeping",
-  workflowRunId?: string,
-): Promise<void> {
-  "use step";
-  try {
-    const { setChatRunStatus } = await import("@/lib/db/sessions");
-    await setChatRunStatus(
-      chatId,
-      status,
-      workflowRunId ? { onlyIfActiveStreamId: workflowRunId } : undefined,
-    );
-  } catch {
-    // Best-effort status update
-  }
-}
-
 function startStopMonitor(
   runId: string,
   abortController: AbortController,
