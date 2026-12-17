@@ -53,6 +53,11 @@ import {
   prepareTurnBootstrapStep,
 } from "./chat-batch-steps";
 import {
+  boundStepModelMessagesForSerialization,
+  DEFAULT_SEGMENT_MAX_STEPS,
+  MAX_SEGMENT_SERIALIZED_BYTES,
+} from "./step-payload-trim";
+import {
   resolveWorkflowStopCause,
   type WorkflowStopCause,
   WorkflowTelemetryTracker,
@@ -3415,7 +3420,7 @@ export async function runAgentWorkflow(options: Options) {
         : (options.maxSteps ?? planLimits?.maxSteps);
     const segmentStartedAt = Date.now();
     const stepOffset = options.stepOffset ?? 0;
-    const segmentMaxSteps = options.segmentMaxSteps ?? 50;
+    const segmentMaxSteps = options.segmentMaxSteps ?? DEFAULT_SEGMENT_MAX_STEPS;
     const segmentMaxDurationMs = options.segmentMaxDurationMs ?? 25 * 60 * 1000; // 25 min per segment
     const MAX_WORKFLOW_TURN_DURATION_MS =
       planLimits?.windowDurationMs ?? 4 * 60 * 60 * 1000;
@@ -3601,7 +3606,8 @@ export async function runAgentWorkflow(options: Options) {
           : {}),
       });
 
-      const stepModelMessages: ModelMessage[] = modelMessages;
+      const boundedStepPayload = boundStepModelMessagesForSerialization(modelMessages);
+      const stepModelMessages: ModelMessage[] = boundedStepPayload.messages;
 
       const toolResultsBeforeStep =
         countToolResultsInModelMessages(modelMessages);
@@ -3634,12 +3640,7 @@ export async function runAgentWorkflow(options: Options) {
           modelRuntime.enforceCreditBlock,
           remainingWindowBudgetCents,
         ]);
-        let estimatedInputBytes = 0;
-        try {
-          estimatedInputBytes = JSON.stringify(stepModelMessages).length;
-        } catch {
-          estimatedInputBytes = 0;
-        }
+        const estimatedInputBytes = boundedStepPayload.serializedBytes;
         telemetry.recordStep("runAgentStep", {
           isLlmStep: true,
           inputBytes: estimatedInputBytes,
@@ -4150,6 +4151,9 @@ export async function runAgentWorkflow(options: Options) {
       }
 
       const hitSegmentStepCap = step + 1 >= segmentMaxSteps;
+      const hitSegmentByteBudget =
+        telemetry.snapshot({ finishReason: "segment_handoff" })
+          .totalSerializedBytes >= MAX_SEGMENT_SERIALIZED_BYTES;
       const hitSegmentDurationCap =
         Date.now() - segmentStartedAt >= segmentMaxDurationMs;
       const hasRemainingTurnTime =
@@ -4158,7 +4162,7 @@ export async function runAgentWorkflow(options: Options) {
         !hasRemainingTurnTime && autoContinueCount < MAX_AUTO_CONTINUATIONS;
 
       if (
-        (hitSegmentStepCap || hitSegmentDurationCap) &&
+        (hitSegmentStepCap || hitSegmentByteBudget || hitSegmentDurationCap) &&
         (hasRemainingTurnTime || canAutoContinueAfterWindow)
       ) {
         telemetry.recordStep("continueAgentWorkflowSegmentStep");
