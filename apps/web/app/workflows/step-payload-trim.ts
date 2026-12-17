@@ -229,7 +229,7 @@ export function boundStepModelMessagesForSerialization(
     strict: boolean,
   ): { next: ModelMessage[]; changed: boolean } => {
     let changed = false;
-    const next = new Array<ModelMessage>(messages.length);
+    const next: ModelMessage[] = [];
     for (let i = 0; i < messages.length; i++) {
       const m = messages[i]!;
       const trimmed =
@@ -243,7 +243,7 @@ export function boundStepModelMessagesForSerialization(
       if (trimmed !== m) {
         changed = true;
       }
-      next[i] = trimmed;
+      next.push(trimmed);
     }
     return { next: changed ? next : (messages as ModelMessage[]), changed };
   };
