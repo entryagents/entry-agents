@@ -82,9 +82,12 @@ export function stripPostgresUnsafeUnicode(text: string): string {
  * arrays, nested plain objects) to strip PostgreSQL-invalid NUL bytes and
  * unpaired UTF-16 surrogates. Preserves object identity when nothing changes.
  */
+const MAX_SANITIZE_JSON_DEPTH = 128;
+
 export function sanitizePostgresJsonValue<V>(
   value: V,
   seen = new WeakSet<object>(),
+  depth = 0,
 ): V {
   if (typeof value === "string") {
     return stripPostgresUnsafeUnicode(value) as V;
@@ -95,6 +98,9 @@ export function sanitizePostgresJsonValue<V>(
   if (value instanceof Date) {
     return value;
   }
+  if (depth >= MAX_SANITIZE_JSON_DEPTH) {
+    return "[Max nesting depth exceeded]" as V;
+  }
   if (seen.has(value)) {
     return "[Circular]" as V;
   }
@@ -104,7 +110,7 @@ export function sanitizePostgresJsonValue<V>(
     let changed = false;
     const next: unknown[] = [];
     for (const orig of value) {
-      const cleaned = sanitizePostgresJsonValue(orig, seen);
+      const cleaned = sanitizePostgresJsonValue(orig, seen, depth + 1);
       next.push(cleaned);
       if (cleaned !== orig) {
         changed = true;
@@ -117,25 +123,33 @@ export function sanitizePostgresJsonValue<V>(
   seen.add(value);
   const record = value as Record<string, unknown>;
   const keys = Object.keys(record);
+  const reservedCleanKeys = new Set<string>();
+  for (const key of keys) {
+    if (stripPostgresUnsafeUnicode(key) === key) {
+      reservedCleanKeys.add(key);
+    }
+  }
   let changed = false;
   const next: Record<string, unknown> = {};
   for (const key of keys) {
     const baseCleanKey = stripPostgresUnsafeUnicode(key);
+    const isDirtyKey = baseCleanKey !== key;
     let cleanKey = baseCleanKey;
-    if (Object.prototype.hasOwnProperty.call(next, cleanKey)) {
+    if (
+      Object.hasOwn(next, cleanKey) ||
+      (isDirtyKey && reservedCleanKeys.has(cleanKey))
+    ) {
       let suffix = 1;
       while (
-        Object.prototype.hasOwnProperty.call(
-          next,
-          `${baseCleanKey}__dup${suffix}`,
-        )
+        Object.hasOwn(next, `${baseCleanKey}__dup${suffix}`) ||
+        reservedCleanKeys.has(`${baseCleanKey}__dup${suffix}`)
       ) {
         suffix += 1;
       }
       cleanKey = `${baseCleanKey}__dup${suffix}`;
     }
     const orig = record[key];
-    const cleaned = sanitizePostgresJsonValue(orig, seen);
+    const cleaned = sanitizePostgresJsonValue(orig, seen, depth + 1);
     if (cleanKey !== key || cleaned !== orig) {
       changed = true;
     }
@@ -277,17 +291,11 @@ export function sanitizeMessageForDatabase<T extends WebAgentUIMessage>(
   // Run PostgreSQL NUL / lone-surrogate sanitization AFTER truncation & redaction
   // so string slicing (which can bisect a surrogate pair) and binary tool outputs
   // can never cause JSONB SQLSTATE 22P05 / 22021 insert failures.
-  const pgSafeParts = sanitizePostgresJsonValue(redactedParts);
-  const pgSafeMetadata =
-    message.metadata !== undefined
-      ? sanitizePostgresJsonValue(message.metadata)
-      : undefined;
-
-  return {
+  const messageWithSanitizedParts = {
     ...message,
-    parts: pgSafeParts,
-    ...(pgSafeMetadata !== undefined ? { metadata: pgSafeMetadata } : {}),
-  };
+    parts: redactedParts,
+  } as T;
+  return sanitizePostgresJsonValue(messageWithSanitizedParts);
 }
 
 const PG_SQLSTATE_REGEX = /^[0-9A-Z]{5}$/;
@@ -393,7 +401,8 @@ export function isPostgresEncodingError(pgInfo: PostgresErrorInfo): boolean {
 export function buildScrubbedFallbackMessage<T extends WebAgentUIMessage>(
   message: T,
 ): T {
-  const rawParts = Array.isArray(message.parts) ? message.parts : [];
+  const preSanitized = sanitizeMessageForDatabase(message);
+  const rawParts = Array.isArray(preSanitized.parts) ? preSanitized.parts : [];
   const safeParts: unknown[] = [];
 
   for (let index = 0; index < rawParts.length; index++) {
@@ -468,15 +477,10 @@ export function buildScrubbedFallbackMessage<T extends WebAgentUIMessage>(
     });
   }
 
-  return {
-    ...message,
-    id: stripPostgresUnsafeUnicode(message.id),
-    role: message.role,
+  return sanitizePostgresJsonValue({
+    ...preSanitized,
+    id: stripPostgresUnsafeUnicode(preSanitized.id),
+    role: preSanitized.role,
     parts: safeParts as T["parts"],
-    ...(message.metadata !== undefined
-      ? {
-          metadata: sanitizePostgresJsonValue(message.metadata),
-        }
-      : {}),
-  };
+  } as T);
 }

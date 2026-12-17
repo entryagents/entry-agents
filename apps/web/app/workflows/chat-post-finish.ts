@@ -19,7 +19,6 @@ import {
   stripPostgresUnsafeUnicode,
 } from "@/lib/chat/sanitize-db-message";
 
-export { extractPostgresErrorInfo };
 import type {
   WorkflowRunStatus,
   WorkflowRunStepTiming,
@@ -89,6 +88,8 @@ function filterNewTaskUsageEvents<T extends { toolCallId?: string }>(
  * so a step never invokes another `"use step"` function (avoiding nested step
  * overhead in the Workflow DevKit runtime).
  */
+export { extractPostgresErrorInfo };
+
 export async function persistUserMessageInternal(
   chatId: string,
   message: WebAgentUIMessage,
@@ -321,7 +322,7 @@ export async function persistFinalAssistantMessage(
     );
 
     if (isPostgresEncodingError(pgInfo)) {
-      const fallbackMessage = buildScrubbedFallbackMessage(dedupedMessage);
+      const fallbackMessage = buildScrubbedFallbackMessage(sanitized);
       const fallbackMetadata = fallbackMessage.metadata
         ? sanitizePostgresJsonValue(withoutUndefined(fallbackMessage.metadata))
         : undefined;

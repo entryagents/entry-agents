@@ -273,4 +273,39 @@ describe("buildScrubbedFallbackMessage & key collision safety", () => {
     expect(p4.type).toBe("data-custom");
     expect((p4.data as Record<string, string>).note).toBe("keepme");
   });
+  test("preserves clean keys when a dirty key appears earlier in insertion order", () => {
+    const input = { "a\u0000": "dirty", a: "clean" };
+    const clean = sanitizePostgresJsonValue(input) as Record<string, string>;
+    expect(clean.a).toBe("clean");
+    expect(clean.a__dup1).toBe("dirty");
+  });
+
+  test("caps deep nesting without throwing RangeError on pathological payloads", () => {
+    let deep: Record<string, unknown> = { leaf: "ok\u0000" };
+    for (let i = 0; i < 200; i++) {
+      deep = { child: deep };
+    }
+    const clean = sanitizePostgresJsonValue(deep);
+    expect(JSON.stringify(clean)).toContain("[Max nesting depth exceeded]");
+  });
+
+  test("strips base64 binary images and scrubs top-level fields in buildScrubbedFallbackMessage", () => {
+    const rawMsg = {
+      id: "msg-fb",
+      role: "assistant" as const,
+      customField: "top\u0000level",
+      parts: [
+        { type: "image", image: "data:image/png;base64," + "A".repeat(4000) },
+        { type: "text", text: "ok" },
+      ],
+    } as unknown as WebAgentUIMessage;
+    const fb = buildScrubbedFallbackMessage(rawMsg) as unknown as {
+      customField: string;
+      parts: Array<{ type: string; image?: string }>;
+    };
+    expect(fb.customField).toBe("toplevel");
+    expect(fb.parts[0]?.image).toBe(
+      "[Media attached - binary omitted from db storage]",
+    );
+  });
 });
