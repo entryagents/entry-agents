@@ -177,7 +177,7 @@ function formatRelative(iso: string | null): string {
 function statusDotClass(status: string | null = "idle"): string {
   const s = status;
   if (s === "succeeded" || s === "completed" || s === "active")
-    return "bg-emerald-500";
+    return "bg-emerald-500 ring-1 ring-emerald-500/30";
   if (s === "running" || s === "queued") return "bg-amber-500";
   if (
     s === "failed" ||
@@ -222,7 +222,7 @@ function StatusReadout({ status }: { status: string | null }) {
 }
 
 function fmtDuration(ms: number | null): string | null {
-  if (ms == null) return null;
+  if (ms == null || ms < 0) return null;
   if (ms < 1000) return `${ms}ms`;
   // Round before choosing the unit so 59_950ms becomes "1m" (not "60.0s")
   // and 3_599_999ms becomes "1h" (not "60m").
@@ -533,6 +533,7 @@ export function AutomationsHubClient({
               onClick={() => void reload()}
               disabled={refreshing}
               aria-label="Refresh automations"
+              title="Refresh"
               className="h-8 w-8 p-0 text-muted-foreground hover:text-foreground"
             >
               <RefreshCw
