@@ -8,7 +8,7 @@ import {
   FolderInput,
   GitBranch,
   GitPullRequest,
-  Zap,
+  CalendarClock,
   Loader2,
   LogOut,
   Monitor,
@@ -982,7 +982,7 @@ export function InboxSidebar({
                   : "text-muted-foreground group-hover:text-foreground"
               }`}
             >
-              <Zap className="size-4" strokeWidth={1.6} />
+              <CalendarClock className="size-4" strokeWidth={1.6} />
             </span>
             <span className="truncate">Automations</span>
           </button>

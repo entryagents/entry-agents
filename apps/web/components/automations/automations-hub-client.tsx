@@ -2,6 +2,7 @@
 
 import {
   ArrowUpRight,
+  CalendarClock,
   Clock,
   Cpu,
   Mail,
@@ -12,7 +13,6 @@ import {
   RefreshCw,
   Square,
   Trash2,
-  Zap,
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useMemo, useState } from "react";
@@ -137,6 +137,8 @@ const WEEKDAYS = [
   { id: 6, label: "Sat" },
 ];
 
+const EASE = "ease-[cubic-bezier(0.22,1,0.36,1)]";
+
 function formatScheduleLabel(a: SerializedAutomation): string {
   const cfg = a.scheduleConfig ?? {};
   const pad = (n: number | undefined) => String(n ?? 0).padStart(2, "0");
@@ -170,25 +172,71 @@ function formatRelative(iso: string | null): string {
   return d.toLocaleDateString();
 }
 
-function StatusBadge({ status }: { status: string | null }) {
-  const s = status ?? "idle";
-  const tone =
-    s === "succeeded" || s === "completed" || s === "active"
-      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-      : s === "running" || s === "queued"
-        ? "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400"
-        : s === "failed" ||
-            s === "auto_paused" ||
-            s === "skipped_insufficient_credits"
-          ? "border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400"
-          : "border-border bg-muted/60 text-muted-foreground";
+// Quiet status readout: a 6px dot + label. One accent (amber) for
+// in-flight work; red is reserved for failures. No tinted pill chrome.
+function statusDotClass(status: string | null = "idle"): string {
+  const s = status;
+  if (s === "succeeded" || s === "completed" || s === "active")
+    return "bg-emerald-500 ring-1 ring-emerald-500/30";
+  if (s === "running" || s === "queued") return "bg-amber-500";
+  if (
+    s === "failed" ||
+    s === "auto_paused" ||
+    s === "skipped_insufficient_credits"
+  )
+    return "bg-red-500";
+  return "bg-muted-foreground/40";
+}
+
+function statusLabel(status: string | null = "idle"): string {
+  const s: string = status ?? "idle";
+  if (s === "auto_paused") return "Auto-paused";
+  if (s === "skipped_insufficient_credits") return "Skipped · no credits";
+  return s.charAt(0).toUpperCase() + s.slice(1).replaceAll("_", " ");
+}
+
+function isFailureStatus(status: string | null = "idle"): boolean {
+  return (
+    status === "failed" ||
+    status === "auto_paused" ||
+    status === "skipped_insufficient_credits"
+  );
+}
+
+function StatusReadout({ status }: { status: string | null }) {
   return (
     <span
-      className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-medium capitalize ${tone}`}
+      className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+        isFailureStatus(status)
+          ? "text-red-600 dark:text-red-400"
+          : "text-foreground"
+      }`}
     >
-      {s.replaceAll("_", " ")}
+      <span
+        className={`size-1.5 shrink-0 rounded-full ${statusDotClass(status)}`}
+        aria-hidden
+      />
+      {statusLabel(status)}
     </span>
   );
+}
+
+function fmtDuration(ms: number | null): string | null {
+  if (ms == null || ms < 0) return null;
+  if (ms < 1000) return `${ms}ms`;
+  // Round before choosing the unit so 59_950ms becomes "1m" (not "60.0s")
+  // and 3_599_999ms becomes "1h" (not "60m").
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  if (totalSec < 3600) {
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return s === 0 ? `${m}m` : `${m}m ${s}s`;
+  }
+  const totalMin = Math.round(ms / 60_000);
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return m === 0 ? `${h}h` : `${h}h ${m}m`;
 }
 
 interface FormState {
@@ -230,6 +278,10 @@ function defaultFormState(): FormState {
     notifyEmailOn: "always",
   };
 }
+
+// Field chrome shared by every input: one height, one border, one focus ring.
+const fieldClass =
+  "h-8 w-full rounded-lg border border-border bg-background px-2.5 text-xs text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] placeholder:text-muted-foreground/60 focus:border-foreground/30 focus:outline-none focus-visible:ring-1 focus-visible:ring-foreground/40";
 
 export function AutomationsHubClient({
   initialAutomations,
@@ -357,9 +409,7 @@ export function AutomationsHubClient({
       });
       const json = (await res.json().catch(() => ({}))) as { error?: string };
       if (!res.ok) {
-        throw new Error(
-          json.error ?? `Failed to save automation (HTTP ${res.status})`,
-        );
+        throw new Error(json.error ?? `Failed to save (HTTP ${res.status})`);
       }
       setDialogOpen(false);
       await reload();
@@ -406,15 +456,13 @@ export function AutomationsHubClient({
         });
         const json = (await res.json().catch(() => ({}))) as { error?: string };
         if (!res.ok) {
-          throw new Error(
-            json.error ?? `Failed to trigger run (HTTP ${res.status})`,
-          );
+          throw new Error(json.error ?? `Failed to start (HTTP ${res.status})`);
         }
         setActiveTab("runs");
         await reload();
       } catch (err) {
         setErrorBanner(
-          err instanceof Error ? err.message : "Failed to trigger automation",
+          err instanceof Error ? err.message : "Failed to start run",
         );
       } finally {
         setBusyId(null);
@@ -456,9 +504,7 @@ export function AutomationsHubClient({
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         await reload();
       } catch (err) {
-        setErrorBanner(
-          err instanceof Error ? err.message : "Failed to stop run",
-        );
+        setErrorBanner(err instanceof Error ? err.message : "Failed to stop");
       } finally {
         setBusyId(null);
       }
@@ -469,42 +515,39 @@ export function AutomationsHubClient({
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-x-hidden bg-background">
       {/* Header */}
-      <header className="border-b border-border/70 bg-background px-4 py-4 sm:px-6">
-        <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <div className="flex items-center gap-2">
-              <Zap className="size-4 text-foreground" strokeWidth={1.7} />
-              <h1 className="text-base font-semibold tracking-tight text-foreground">
-                Automations
-              </h1>
-            </div>
+      <header className="border-b border-border px-4 py-4 sm:px-6">
+        <div className="mx-auto flex w-full max-w-4xl flex-wrap items-end justify-between gap-4">
+          <div className="space-y-1">
+            <h1 className="text-base font-medium text-foreground">
+              Automations
+            </h1>
             <p className="text-xs text-muted-foreground">
-              Durable scheduled runs execute in isolated chats using your normal
-              plan limits and email you when finished.
+              Recurring tasks that run on a schedule, each in its own chat.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <Button
               type="button"
-              variant="outline"
+              variant="ghost"
               size="sm"
               onClick={() => void reload()}
               disabled={refreshing}
-              className="h-8 gap-1.5 text-xs"
+              aria-label="Refresh automations"
+              title="Refresh"
+              className="h-8 w-8 p-0 text-muted-foreground hover:text-foreground"
             >
               <RefreshCw
                 className={`size-3.5 ${refreshing ? "animate-spin" : ""}`}
-                strokeWidth={1.6}
+                strokeWidth={1.5}
               />
-              <span>Refresh</span>
             </Button>
             <Button
               type="button"
               size="sm"
               onClick={openCreateDialog}
-              className="h-8 gap-1.5 text-xs"
+              className="h-8 gap-1.5 rounded-lg px-3 text-xs"
             >
-              <Plus className="size-3.5" strokeWidth={1.7} />
+              <Plus className="size-3.5" strokeWidth={1.5} />
               <span>New automation</span>
             </Button>
           </div>
@@ -512,8 +555,8 @@ export function AutomationsHubClient({
       </header>
 
       {/* Tabs */}
-      <div className="border-b border-border/70 bg-background">
-        <div className="mx-auto flex w-full max-w-5xl items-center gap-1 px-4 sm:px-6">
+      <div className="border-b border-border">
+        <div className="mx-auto flex w-full max-w-4xl items-center gap-5 px-4 sm:px-6">
           {(
             [
               {
@@ -530,18 +573,18 @@ export function AutomationsHubClient({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`relative inline-flex h-10 cursor-pointer items-center gap-2 px-3 text-[13px] font-medium transition-colors ${
+                className={`relative inline-flex h-10 cursor-pointer items-center gap-1.5 text-xs font-medium transition-colors duration-150 ${EASE} ${
                   isActive
                     ? "text-foreground"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
                 <span>{tab.label}</span>
-                <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10.5px] leading-none tabular-nums text-muted-foreground">
+                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
                   {tab.count}
                 </span>
                 {isActive ? (
-                  <span className="absolute right-2 bottom-0 left-2 h-[2px] rounded-full bg-foreground" />
+                  <span className="absolute right-0 bottom-0 left-0 h-px bg-foreground" />
                 ) : null}
               </button>
             );
@@ -551,42 +594,46 @@ export function AutomationsHubClient({
 
       {/* Body */}
       <main className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-5xl space-y-4 px-4 py-5 sm:px-6">
+        <div className="mx-auto w-full max-w-4xl px-4 py-5 sm:px-6">
           {errorBanner ? (
-            <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-600 dark:text-red-400">
-              {errorBanner}
+            <div
+              role="alert"
+              className="mb-4 flex items-start gap-2 rounded-lg border border-red-500/25 bg-muted/40 px-3 py-2 text-xs text-red-600 dark:text-red-400"
+            >
+              <span
+                className="mt-1.5 size-1.5 shrink-0 rounded-full bg-red-500"
+                aria-hidden
+              />
+              <span>{errorBanner}</span>
             </div>
           ) : null}
 
           {activeTab === "automations" ? (
             automations.length === 0 ? (
-              <div className="rounded-xl border border-border/80 bg-card/30 px-6 py-10 text-center">
-                <Zap
+              <div className="rounded-xl border border-border bg-card px-6 py-12 text-center">
+                <CalendarClock
                   className="mx-auto size-5 text-muted-foreground"
-                  strokeWidth={1.6}
+                  strokeWidth={1.5}
                 />
                 <p className="mt-3 text-sm font-medium text-foreground">
                   No automations yet
                 </p>
-                <p className="mx-auto mt-1 max-w-md text-xs text-muted-foreground">
-                  Schedule recurring research, reports, spreadsheet exports, or
-                  repository audits. Each run gets its own dedicated chat so
-                  your main sidebar stays clean.
+                <p className="mx-auto mt-1 max-w-sm text-xs leading-relaxed text-muted-foreground">
+                  Schedule recurring research, reports, or repository audits.
+                  Each run gets its own chat.
                 </p>
-                <div className="mt-4 flex flex-wrap justify-center gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    onClick={openCreateDialog}
-                    className="h-8 gap-1.5 text-xs"
-                  >
-                    <Plus className="size-3.5" strokeWidth={1.7} />
-                    <span>Create automation</span>
-                  </Button>
-                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={openCreateDialog}
+                  className="mt-4 h-8 gap-1.5 rounded-lg px-3 text-xs"
+                >
+                  <Plus className="size-3.5" strokeWidth={1.5} />
+                  <span>Create automation</span>
+                </Button>
               </div>
             ) : (
-              <div className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border/80 bg-card/30">
+              <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
                 {automations.map((a) => {
                   const isBusy = busyId === a.id;
                   return (
@@ -599,18 +646,7 @@ export function AutomationsHubClient({
                           <span className="truncate text-sm font-medium text-foreground">
                             {a.name}
                           </span>
-                          <StatusBadge status={a.status} />
-                          <span className="inline-flex items-center gap-1 rounded bg-muted/70 px-1.5 py-0.5 text-[10.5px] text-muted-foreground">
-                            <Cpu className="size-3" strokeWidth={1.5} />
-                            {a.executionMode === "sandbox_free"
-                              ? "Sandbox-free"
-                              : "Sandbox"}
-                          </span>
-                          {a.repoOwner && a.repoName ? (
-                            <span className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">
-                              {a.repoOwner}/{a.repoName}
-                            </span>
-                          ) : null}
+                          <StatusReadout status={a.status} />
                         </div>
                         {a.description ? (
                           <p className="line-clamp-1 text-xs text-muted-foreground">
@@ -619,28 +655,49 @@ export function AutomationsHubClient({
                         ) : null}
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
                           <span className="inline-flex items-center gap-1">
-                            <Clock className="size-3" strokeWidth={1.6} />
-                            {formatScheduleLabel(a)}
+                            <Clock className="size-3" strokeWidth={1.5} />
+                            <span className="tabular-nums">
+                              {formatScheduleLabel(a)}
+                            </span>
                           </span>
-                          <span>Next: {formatRelative(a.nextRunAt)}</span>
-                          <span>Last: {formatRelative(a.lastRunAt)}</span>
+                          <span className="tabular-nums">
+                            Next {formatRelative(a.nextRunAt)}
+                          </span>
+                          <span className="tabular-nums">
+                            Last {formatRelative(a.lastRunAt)}
+                          </span>
                           <span className="inline-flex items-center gap-1">
-                            <Mail className="size-3" strokeWidth={1.6} />
-                            Email: {a.notifyEmailOn.replace("_", " ")}
+                            <Mail className="size-3" strokeWidth={1.5} />
+                            {a.notifyEmailOn === "always"
+                              ? "Email on"
+                              : a.notifyEmailOn === "failures_only"
+                                ? "Email on failure"
+                                : "No email"}
+                          </span>
+                          {a.repoOwner && a.repoName ? (
+                            <span className="font-mono">
+                              {a.repoOwner}/{a.repoName}
+                            </span>
+                          ) : null}
+                          <span className="inline-flex items-center gap-1">
+                            <Cpu className="size-3" strokeWidth={1.5} />
+                            {a.executionMode === "sandbox_free"
+                              ? "Sandbox-free"
+                              : "Sandbox"}
                           </span>
                         </div>
                       </div>
 
-                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      <div className="flex shrink-0 flex-wrap items-center gap-1">
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
                           disabled={isBusy}
                           onClick={() => void handleRunNow(a)}
-                          className="h-7 gap-1 px-2.5 text-xs"
+                          className="h-7 gap-1 rounded-lg px-2.5 text-xs"
                         >
-                          <Play className="size-3" strokeWidth={1.7} />
+                          <Play className="size-3" strokeWidth={1.5} />
                           <span>Run now</span>
                         </Button>
                         <Button
@@ -649,16 +706,16 @@ export function AutomationsHubClient({
                           size="sm"
                           disabled={isBusy}
                           onClick={() => void handleTogglePause(a)}
-                          className="h-7 gap-1 px-2.5 text-xs"
+                          className="h-7 gap-1 rounded-lg px-2.5 text-xs"
                         >
                           {a.status === "active" ? (
                             <>
-                              <Pause className="size-3" strokeWidth={1.7} />
+                              <Pause className="size-3" strokeWidth={1.5} />
                               <span>Pause</span>
                             </>
                           ) : (
                             <>
-                              <Play className="size-3" strokeWidth={1.7} />
+                              <Play className="size-3" strokeWidth={1.5} />
                               <span>Resume</span>
                             </>
                           )}
@@ -669,10 +726,11 @@ export function AutomationsHubClient({
                           size="sm"
                           disabled={isBusy}
                           onClick={() => openEditDialog(a)}
-                          className="h-7 w-7 p-0"
+                          className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
                           title="Edit automation"
+                          aria-label="Edit automation"
                         >
-                          <Pencil className="size-3.5" strokeWidth={1.6} />
+                          <Pencil className="size-3.5" strokeWidth={1.5} />
                         </Button>
                         <Button
                           type="button"
@@ -682,8 +740,9 @@ export function AutomationsHubClient({
                           onClick={() => void handleDelete(a)}
                           className="h-7 w-7 p-0 text-muted-foreground hover:text-red-500"
                           title="Delete automation"
+                          aria-label="Delete automation"
                         >
-                          <Trash2 className="size-3.5" strokeWidth={1.6} />
+                          <Trash2 className="size-3.5" strokeWidth={1.5} />
                         </Button>
                       </div>
                     </div>
@@ -692,16 +751,16 @@ export function AutomationsHubClient({
               </div>
             )
           ) : runs.length === 0 ? (
-            <div className="rounded-xl border border-border/80 bg-card/30 px-6 py-10 text-center text-xs text-muted-foreground">
-              No automation runs recorded yet. Trigger an automation to inspect
-              its isolated run chat here.
+            <div className="rounded-xl border border-border bg-card px-6 py-12 text-center text-xs text-muted-foreground">
+              No runs yet. Trigger an automation to see its chat here.
             </div>
           ) : (
-            <div className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border/80 bg-card/30">
+            <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
               {runs.map((run) => {
                 const isActive =
                   run.status === "running" || run.status === "queued";
                 const isBusy = busyId === run.id;
+                const duration = fmtDuration(run.durationMs);
                 return (
                   <div
                     key={run.id}
@@ -713,22 +772,24 @@ export function AutomationsHubClient({
                           {automationNameById.get(run.automationId) ??
                             "Automation"}
                         </span>
-                        <StatusBadge status={run.status} />
-                        <span className="rounded bg-muted px-1.5 py-0.5 text-[10.5px] text-muted-foreground">
-                          {run.triggerType}
+                        <StatusReadout status={run.status} />
+                        <span className="text-[11px] text-muted-foreground">
+                          {run.triggerType === "manual"
+                            ? "Manual"
+                            : "Scheduled"}
                         </span>
-                        <span className="rounded bg-muted/60 px-1.5 py-0.5 text-[10.5px] text-muted-foreground">
+                        <span className="text-[11px] text-muted-foreground">
                           {run.executionMode === "sandbox_free"
                             ? "Sandbox-free"
                             : "Sandbox"}
                         </span>
                       </div>
                       {run.summary || run.errorMessage ? (
-                        <p className="line-clamp-2 text-xs text-muted-foreground">
+                        <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
                           {run.errorMessage ?? run.summary}
                         </p>
                       ) : null}
-                      <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+                      <div className="flex flex-wrap items-center gap-x-3 text-[11px] tabular-nums text-muted-foreground">
                         <span>
                           Started{" "}
                           {formatRelative(run.startedAt ?? run.createdAt)}
@@ -738,16 +799,14 @@ export function AutomationsHubClient({
                             Finished {formatRelative(run.completedAt)}
                           </span>
                         ) : null}
-                        {run.durationMs != null ? (
-                          <span>{(run.durationMs / 1000).toFixed(1)}s</span>
-                        ) : null}
+                        {duration ? <span>{duration}</span> : null}
                         {Number(run.costUsd) > 0 ? (
-                          <span>Cost: ${Number(run.costUsd).toFixed(4)}</span>
+                          <span>${Number(run.costUsd).toFixed(4)}</span>
                         ) : null}
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex shrink-0 items-center gap-1.5">
                       {isActive ? (
                         <Button
                           type="button"
@@ -755,7 +814,7 @@ export function AutomationsHubClient({
                           size="sm"
                           disabled={isBusy}
                           onClick={() => void handleStopRun(run)}
-                          className="h-7 gap-1 px-2.5 text-xs text-red-600 hover:text-red-700 dark:text-red-400"
+                          className="h-7 gap-1 rounded-lg px-2.5 text-xs text-red-600 hover:text-red-700 dark:text-red-400"
                         >
                           <Square className="size-3 fill-current" />
                           <span>Stop</span>
@@ -764,12 +823,12 @@ export function AutomationsHubClient({
                       {run.chatId ? (
                         <Link
                           href={`/chats/${run.chatId}`}
-                          className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/70"
+                          className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-muted/60"
                         >
                           <span>Open chat</span>
                           <ArrowUpRight
                             className="size-3.5"
-                            strokeWidth={1.6}
+                            strokeWidth={1.5}
                           />
                         </Link>
                       ) : null}
@@ -784,15 +843,14 @@ export function AutomationsHubClient({
 
       {/* Create / Edit Dialog */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-h-[90vh] max-w-xl overflow-y-auto">
+        <DialogContent className="max-h-[90vh] max-w-xl overflow-y-auto rounded-xl">
           <DialogHeader>
-            <DialogTitle className="text-base">
+            <DialogTitle className="text-base font-medium">
               {editingId ? "Edit automation" : "Create automation"}
             </DialogTitle>
-            <DialogDescription className="text-xs">
-              Runs autonomously on Vercel Workflows using your normal chat plan
-              limits. Results appear in an isolated chat and optionally email
-              you.
+            <DialogDescription className="text-xs text-muted-foreground">
+              Runs on your plan limits. Each run gets its own chat, and you can
+              get emailed when it finishes.
             </DialogDescription>
           </DialogHeader>
 
@@ -800,7 +858,7 @@ export function AutomationsHubClient({
             {!editingId ? (
               <div className="space-y-1.5">
                 <span className="text-[11px] font-medium text-muted-foreground">
-                  Quick templates
+                  Templates
                 </span>
                 <div className="grid gap-2 sm:grid-cols-3">
                   {TEMPLATES.map((tpl) => (
@@ -824,12 +882,12 @@ export function AutomationsHubClient({
                           executionMode: tpl.executionMode,
                         }))
                       }
-                      className="cursor-pointer rounded-lg border border-border/80 bg-muted/20 p-2.5 text-left transition-colors hover:bg-muted/50"
+                      className="cursor-pointer rounded-lg border border-border bg-card p-3 text-left transition-colors duration-150 hover:bg-muted/50"
                     >
-                      <div className="font-medium text-foreground">
+                      <div className="text-xs font-medium text-foreground">
                         {tpl.name}
                       </div>
-                      <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">
+                      <div className="mt-1 line-clamp-2 text-[11px] leading-4 text-muted-foreground">
                         {tpl.description}
                       </div>
                     </button>
@@ -847,8 +905,8 @@ export function AutomationsHubClient({
                   onChange={(e) =>
                     setForm((prev) => ({ ...prev, name: e.target.value }))
                   }
-                  placeholder="Daily AI & Markets Digest"
-                  className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-foreground/30"
+                  placeholder="Daily AI & markets digest"
+                  className={fieldClass}
                 />
               </label>
 
@@ -866,30 +924,24 @@ export function AutomationsHubClient({
                         | "sandbox",
                     }))
                   }
-                  className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground focus:outline-none"
+                  className={fieldClass}
                 >
-                  <option value="sandbox_free">
-                    Sandbox-free (fast, zero sandbox cost)
-                  </option>
-                  <option value="sandbox">
-                    Sandbox (bash, git, tests, builds)
-                  </option>
+                  <option value="sandbox_free">Sandbox-free</option>
+                  <option value="sandbox">Sandbox</option>
                 </select>
               </label>
             </div>
 
             <label className="block space-y-1">
-              <span className="font-medium text-foreground">
-                Prompt instructions
-              </span>
+              <span className="font-medium text-foreground">Prompt</span>
               <textarea
                 rows={4}
                 value={form.prompt}
                 onChange={(e) =>
                   setForm((prev) => ({ ...prev, prompt: e.target.value }))
                 }
-                placeholder="Describe what Entry should research, compute, verify, or generate on every run..."
-                className="w-full rounded-md border border-border bg-background p-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-foreground/30"
+                placeholder="What should Entry do on every run?"
+                className="w-full rounded-lg border border-border bg-background p-2.5 text-xs leading-relaxed text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] placeholder:text-muted-foreground/60 focus:border-foreground/30 focus:outline-none focus-visible:ring-1 focus-visible:ring-foreground/40"
               />
             </label>
 
@@ -904,7 +956,7 @@ export function AutomationsHubClient({
                       scheduleType: e.target.value as FormState["scheduleType"],
                     }))
                   }
-                  className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground"
+                  className={fieldClass}
                 >
                   <option value="daily">Daily</option>
                   <option value="weekly">Weekly</option>
@@ -916,7 +968,7 @@ export function AutomationsHubClient({
               {form.scheduleType === "interval" ? (
                 <label className="space-y-1">
                   <span className="font-medium text-foreground">
-                    Every (minutes, min 15)
+                    Every (min 15)
                   </span>
                   <input
                     type="number"
@@ -929,14 +981,12 @@ export function AutomationsHubClient({
                         intervalMinutes: Number(e.target.value) || 60,
                       }))
                     }
-                    className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs"
+                    className={fieldClass}
                   />
                 </label>
               ) : form.scheduleType === "cron" ? (
                 <label className="space-y-1">
-                  <span className="font-medium text-foreground">
-                    Cron (5-field)
-                  </span>
+                  <span className="font-medium text-foreground">Cron</span>
                   <input
                     type="text"
                     value={form.cronExpression}
@@ -947,7 +997,7 @@ export function AutomationsHubClient({
                       }))
                     }
                     placeholder="0 9 * * 1-5"
-                    className="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono text-xs"
+                    className={`${fieldClass} font-mono`}
                   />
                 </label>
               ) : (
@@ -968,7 +1018,7 @@ export function AutomationsHubClient({
                           ),
                         }))
                       }
-                      className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs"
+                      className={`${fieldClass} tabular-nums`}
                     />
                   </label>
                   <label className="space-y-1">
@@ -987,7 +1037,7 @@ export function AutomationsHubClient({
                           ),
                         }))
                       }
-                      className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs"
+                      className={`${fieldClass} tabular-nums`}
                     />
                   </label>
                 </div>
@@ -1002,7 +1052,7 @@ export function AutomationsHubClient({
                     setForm((prev) => ({ ...prev, timezone: e.target.value }))
                   }
                   placeholder="UTC"
-                  className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs"
+                  className={fieldClass}
                 />
               </label>
             </div>
@@ -1027,7 +1077,7 @@ export function AutomationsHubClient({
                               : [...prev.daysOfWeek, d.id].sort(),
                           }))
                         }
-                        className={`h-7 cursor-pointer rounded-md border px-2.5 text-xs font-medium transition-colors ${
+                        className={`h-7 cursor-pointer rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150 ${
                           active
                             ? "border-foreground bg-foreground text-background"
                             : "border-border bg-background text-muted-foreground hover:text-foreground"
@@ -1043,9 +1093,7 @@ export function AutomationsHubClient({
 
             <div className="grid gap-3 sm:grid-cols-3">
               <label className="space-y-1">
-                <span className="font-medium text-foreground">
-                  Email notifications
-                </span>
+                <span className="font-medium text-foreground">Email</span>
                 <select
                   value={form.notifyEmailOn}
                   onChange={(e) =>
@@ -1055,18 +1103,16 @@ export function AutomationsHubClient({
                         .value as FormState["notifyEmailOn"],
                     }))
                   }
-                  className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs"
+                  className={fieldClass}
                 >
-                  <option value="always">Always email summary</option>
-                  <option value="failures_only">Failures only</option>
+                  <option value="always">On every run</option>
+                  <option value="failures_only">On failure</option>
                   <option value="never">Never</option>
                 </select>
               </label>
 
               <label className="space-y-1">
-                <span className="font-medium text-foreground">
-                  Optional repo
-                </span>
+                <span className="font-medium text-foreground">Repo</span>
                 <select
                   value={form.repoFullName}
                   onChange={(e) =>
@@ -1075,7 +1121,7 @@ export function AutomationsHubClient({
                       repoFullName: e.target.value,
                     }))
                   }
-                  className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs"
+                  className={fieldClass}
                 >
                   <option value="">None</option>
                   {connectedRepos.map((r) => (
@@ -1101,8 +1147,8 @@ export function AutomationsHubClient({
                       maxSpendCentsPerRun: e.target.value,
                     }))
                   }
-                  placeholder="Optional"
-                  className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs"
+                  placeholder="No cap"
+                  className={fieldClass}
                 />
               </label>
             </div>
@@ -1114,6 +1160,7 @@ export function AutomationsHubClient({
               variant="outline"
               size="sm"
               onClick={() => setDialogOpen(false)}
+              className="h-8 rounded-lg text-xs"
             >
               Cancel
             </Button>
@@ -1122,6 +1169,7 @@ export function AutomationsHubClient({
               size="sm"
               disabled={saving || !form.name.trim() || !form.prompt.trim()}
               onClick={() => void handleSave()}
+              className="h-8 rounded-lg text-xs"
             >
               {saving
                 ? "Saving..."
