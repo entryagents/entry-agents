@@ -25,10 +25,12 @@ describe("stripPostgresUnsafeUnicode", () => {
   });
 
   test("strips embedded NUL bytes (\\u0000) everywhere in string", () => {
-    expect(stripPostgresUnsafeUnicode("\u0000abc\u0000def\u0000")).toBe("abcdef");
-    expect(stripPostgresUnsafeUnicode("%PDF-1.4\u0000\x00stream\u0000end")).toBe(
-      "%PDF-1.4streamend",
+    expect(stripPostgresUnsafeUnicode("\u0000abc\u0000def\u0000")).toBe(
+      "abcdef",
     );
+    expect(
+      stripPostgresUnsafeUnicode("%PDF-1.4\u0000\x00stream\u0000end"),
+    ).toBe("%PDF-1.4streamend");
   });
 
   test("replaces lone high and lone low UTF-16 surrogates while preserving valid pairs", () => {
@@ -40,7 +42,9 @@ describe("stripPostgresUnsafeUnicode", () => {
 
     expect(stripPostgresUnsafeUnicode(loneHigh)).toBe("before\uFFFDafter");
     expect(stripPostgresUnsafeUnicode(loneLow)).toBe("before\uFFFDafter");
-    expect(stripPostgresUnsafeUnicode(reversed)).toBe("before\uFFFD\uFFFDafter");
+    expect(stripPostgresUnsafeUnicode(reversed)).toBe(
+      "before\uFFFD\uFFFDafter",
+    );
     expect(stripPostgresUnsafeUnicode(trailingHigh)).toBe("end\uFFFD");
     expect(stripPostgresUnsafeUnicode(validPair)).toBe(validPair);
   });
@@ -54,13 +58,19 @@ describe("stripPostgresUnsafeUnicode", () => {
 describe("sanitizePostgresJsonValue", () => {
   test("recursively scrubs nested objects, arrays, and object keys", () => {
     const input = {
-      "bad\u0000key": ["x\u0000y", { nested: "ok\uD83D", count: 42, flag: true }],
+      "bad\u0000key": [
+        "x\u0000y",
+        { nested: "ok\uD83D", count: 42, flag: true },
+      ],
       clean: "unchanged",
       date: new Date("2026-12-17T00:00:00Z"),
       nil: null,
     };
     const out = sanitizePostgresJsonValue(input) as Record<string, unknown>;
-    expect(out.badkey).toEqual(["xy", { nested: "ok\uFFFD", count: 42, flag: true }]);
+    expect(out.badkey).toEqual([
+      "xy",
+      { nested: "ok\uFFFD", count: 42, flag: true },
+    ]);
     expect(out.clean).toBe("unchanged");
     expect(out.date).toBeInstanceOf(Date);
     expect(out.nil).toBeNull();
@@ -103,10 +113,12 @@ describe("sanitizeMessageForDatabase", () => {
     const sanitized = sanitizeMessageForDatabase(msg);
     const json = JSON.stringify(sanitized);
     expect(json).not.toContain("\\u0000");
-    expect(json).not.toContain("\\ud83d\"");
+    expect(json).not.toContain('\\ud83d"');
     expect(json).not.toContain("\\ude00");
     expect(json).toContain("🚀");
-    expect((sanitized.metadata as Record<string, unknown>).model).toBe("testmodel");
+    expect((sanitized.metadata as Record<string, unknown>).model).toBe(
+      "testmodel",
+    );
   });
 
   test("repairs lone high surrogate created when 64KB truncation bisects an emoji", () => {
@@ -142,7 +154,9 @@ describe("sanitizeMessageForDatabase", () => {
     const fakeRedactor = {
       hasSecrets: () => true,
       redactUnknown: (val: unknown) =>
-        JSON.parse(JSON.stringify(val).replaceAll("SECRET_TOKEN_123", "[REDACTED]")),
+        JSON.parse(
+          JSON.stringify(val).replaceAll("SECRET_TOKEN_123", "[REDACTED]"),
+        ),
     };
     const msg = makeMessage([
       { type: "image", image: "data:image/png;base64," + "A".repeat(3000) },

@@ -258,6 +258,8 @@ export async function persistAssistantMessage(
  * overwrite a newer run's "queued"/"running" (or the stop route's
  * "cancelled").
  */
+const PG_SQLSTATE_REGEX = /^[0-9A-Z]{5}$/;
+
 export function extractPostgresErrorInfo(error: unknown): {
   code?: string;
   detail?: string;
@@ -265,7 +267,18 @@ export function extractPostgresErrorInfo(error: unknown): {
   message?: string;
 } {
   let cursor: unknown = error;
-  for (let depth = 0; depth < 5 && cursor && typeof cursor === "object"; depth++) {
+  let fallback: {
+    code?: string;
+    detail?: string;
+    constraint?: string;
+    message?: string;
+  } | null = null;
+
+  for (
+    let depth = 0;
+    depth < 8 && cursor && typeof cursor === "object";
+    depth++
+  ) {
     const rec = cursor as {
       code?: unknown;
       errno?: unknown;
@@ -280,22 +293,37 @@ export function extractPostgresErrorInfo(error: unknown): {
         : typeof rec.errno === "string"
           ? rec.errno
           : undefined;
-    if (code || typeof rec.detail === "string" || typeof rec.constraint === "string") {
-      return {
-        ...(code ? { code } : {}),
-        ...(typeof rec.detail === "string" ? { detail: rec.detail } : {}),
-        ...(typeof rec.constraint === "string"
-          ? { constraint: rec.constraint }
-          : {}),
-        ...(typeof rec.message === "string" ? { message: rec.message } : {}),
-      };
+    const info = {
+      ...(code ? { code } : {}),
+      ...(typeof rec.detail === "string" ? { detail: rec.detail } : {}),
+      ...(typeof rec.constraint === "string"
+        ? { constraint: rec.constraint }
+        : {}),
+      ...(typeof rec.message === "string" ? { message: rec.message } : {}),
+    };
+
+    if (code && PG_SQLSTATE_REGEX.test(code)) {
+      return info;
+    }
+    if (
+      !fallback &&
+      (code ||
+        typeof rec.detail === "string" ||
+        typeof rec.constraint === "string")
+    ) {
+      fallback = info;
     }
     cursor = rec.cause;
+  }
+  if (fallback) {
+    return fallback;
   }
   return error instanceof Error ? { message: error.message } : {};
 }
 
-const PG_NON_TRANSIENT_ENCODING_CODES = new Set(["22P05", "22021", "22P02"]);
+// Only PostgreSQL encoding/Unicode-escape SQLSTATE codes trigger payload scrub fallback:
+// 22P05 = untranslatable_character (e.g. \u0000 in JSONB), 22021 = character_not_in_repertoire.
+const PG_NON_TRANSIENT_ENCODING_CODES = new Set(["22P05", "22021"]);
 
 function buildScrubbedFallbackMessage(
   message: WebAgentUIMessage,
@@ -313,13 +341,23 @@ function buildScrubbedFallbackMessage(
         };
       }
       if (typeof part.type === "string" && part.type.startsWith("tool-")) {
+        const toolCallId =
+          typeof part.toolCallId === "string"
+            ? stripPostgresUnsafeUnicode(part.toolCallId)
+            : "scrubbed-tool-call";
+        if (part.state === "output-error") {
+          return {
+            type: part.type,
+            toolCallId,
+            state: "output-error",
+            input: {},
+            errorText: "[Tool error omitted due to unsupported encoding]",
+          };
+        }
         return {
           type: part.type,
-          ...(typeof part.toolCallId === "string"
-            ? { toolCallId: stripPostgresUnsafeUnicode(part.toolCallId) }
-            : {}),
-          state:
-            part.state === "output-error" ? "output-error" : "output-available",
+          toolCallId,
+          state: "output-available",
           input: {},
           output: "[Tool payload omitted due to unsupported encoding]",
         };
@@ -333,7 +371,11 @@ function buildScrubbedFallbackMessage(
     role: message.role,
     parts: safeParts,
     ...(message.metadata
-      ? { metadata: sanitizePostgresJsonValue(withoutUndefined(message.metadata)) }
+      ? {
+          metadata: sanitizePostgresJsonValue(
+            withoutUndefined(message.metadata),
+          ),
+        }
       : {}),
   };
 }
@@ -345,10 +387,8 @@ export async function persistFinalAssistantMessage(
 ): Promise<void> {
   "use step";
 
-  const {
-    updateChatAssistantActivity,
-    upsertChatMessageAndClearActiveStream,
-  } = await import("@/lib/db/sessions");
+  const { updateChatAssistantActivity, upsertChatMessageAndClearActiveStream } =
+    await import("@/lib/db/sessions");
   const dedupedMessage = dedupeMessageParts(message);
   const sanitized = sanitizeMessageForDatabase(dedupedMessage);
   const safeMetadata = sanitized.metadata
