@@ -178,6 +178,13 @@ export function validateSchedule(
         };
       }
     }
+    if (!findNextCronRunAt(expr, timezone)) {
+      return {
+        ok: false,
+        error:
+          "No upcoming run found for this cron expression (for example, a date that does not exist on the calendar).",
+      };
+    }
     return { ok: true };
   }
 
