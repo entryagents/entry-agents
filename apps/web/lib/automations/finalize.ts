@@ -306,24 +306,36 @@ export function findingKey(
   title: string,
   description?: string,
 ): string {
-  // Stable across pushes (line shifts) and severity fluctuation, but distinct
-  // for two different findings that share path+title: fold in a short hash of
-  // the normalized description when present.
+  // Cross-review identity is path + normalized title: the model rewords
+  // descriptions between reviews, so a description hash would re-post
+  // duplicates on every re-review. Line shifts and severity fluctuation are
+  // also ignored. `description` is accepted so callers need not care.
   void location;
   void severity;
-  // Truncate HERE so the posting side (f.description, up to 1000 chars) and the
-  // scanning side (parseBotFindingDescription, 500 chars) hash identical text.
-  const desc = (description ?? "")
-    .replace(/\s+/g, " ")
-    .trim()
+  void description;
+  return `${path}:${normalizeFindingTitle(title)}`;
+}
+
+/** Lowercase, collapse whitespace and drop punctuation for stable matching. */
+export function normalizeFindingTitle(title: string): string {
+  return (title ?? "")
     .toLowerCase()
-    .slice(0, 500);
-  if (!desc) return `${path}:${title}`;
-  let hash = 0;
-  for (let i = 0; i < desc.length; i++) {
-    hash = (hash * 31 + desc.charCodeAt(i)) | 0;
-  }
-  return `${path}:${title}:${(hash >>> 0).toString(36)}`;
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+/** Do two finding titles describe the same issue despite rewording? */
+export function titlesSimilar(a: string, b: string): boolean {
+  const na = normalizeFindingTitle(a);
+  const nb = normalizeFindingTitle(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const ta = new Set(na.split(" ").filter(Boolean));
+  const tb = new Set(nb.split(" ").filter(Boolean));
+  if (ta.size === 0 || tb.size === 0) return false;
+  let shared = 0;
+  for (const t of ta) if (tb.has(t)) shared += 1;
+  return shared / Math.min(ta.size, tb.size) >= 0.6;
 }
 
 /**
@@ -335,7 +347,7 @@ export function findingKey(
  * happen to share a title.
  */
 export function findingThreadKey(path: string, title: string): string {
-  return `${path}:${title}`;
+  return `${path}:${normalizeFindingTitle(title)}`;
 }
 
 /**
@@ -467,9 +479,16 @@ async function resolveAddressedThreads(params: {
   // outdated after a push — `line` is null) AND the model no longer reports
   // it. Pure omission on an untouched line (model variation / reworded
   // title) leaves the thread open instead of falsely closing it.
-  const addressed = params.existing.filter(
-    (c) => c.outdated && !current.has(findingThreadKey(c.path, c.title)),
-  );
+  const currentFindings = params.currentFindings.filter((f) => f.file);
+  const addressed = params.existing.filter((c) => {
+    if (!c.outdated) return false;
+    if (current.has(findingThreadKey(c.path, c.title))) return false;
+    // Fuzzy match: a reworded but still-present finding must keep its thread.
+    const stillReported = currentFindings.some(
+      (f) => f.file === c.path && titlesSimilar(f.title, c.title),
+    );
+    return !stillReported;
+  });
   if (addressed.length === 0) return;
 
   const owner = encodeURIComponent(params.repoOwner);
@@ -735,11 +754,13 @@ async function acquirePostingLease(key: string): Promise<{
       },
     };
   } catch (err) {
+    // Real DB error: fail closed for inline comments (acquired:false) so a
+    // concurrent run cannot also post them; the summary still posts.
     console.warn(
-      "[automations/finalize] Posting lease unavailable; proceeding without serialization",
+      "[automations/finalize] Posting lease failed; skipping inline comments for this run",
       err instanceof Error ? err.message : err,
     );
-    return { acquired: true, release: async () => {} };
+    return { acquired: false, release: async () => {} };
   }
 }
 
@@ -849,6 +870,7 @@ async function postGithubReviewOrComment(params: {
       body: string;
     }> = [];
     const inlineRenderedIdx = new Set<number>();
+    const seenThisReview = new Set<string>();
     for (const [idx, f] of params.findings.entries()) {
       if (!f.file || typeof f.line !== "number") continue;
       // Incomplete scan or a concurrently-held lease: don't risk re-posting
@@ -861,7 +883,12 @@ async function postGithubReviewOrComment(params: {
         f.title,
         f.description,
       );
+      // Same-review duplicate titles at the same path would produce one key
+      // for two distinct findings; only the first is posted inline, the rest
+      // stay in the body with full detail (disambiguated, never dropped).
       if (existingKeys.has(key)) continue; // already commented on a past review
+      if (seenThisReview.has(key)) continue;
+      seenThisReview.add(key);
       inlineRenderedIdx.add(idx);
       inlineComments.push({
         path: f.file,

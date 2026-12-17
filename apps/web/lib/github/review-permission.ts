@@ -73,7 +73,12 @@ export async function canTriggerReview(params: {
     if (role.length > 0) return false;
     // No role_name (custom/legacy response): fall back to base permissions.
     const perm = (data.permission ?? "").trim().toLowerCase();
-    return perm === "admin" || perm === "maintain" || perm === "write";
+    return (
+      perm === "admin" ||
+      perm === "maintain" ||
+      perm === "write" ||
+      perm === "triage"
+    );
   } catch {
     return false;
   } finally {

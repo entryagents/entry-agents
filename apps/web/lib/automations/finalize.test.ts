@@ -224,9 +224,9 @@ describe("review body + inline finder helpers", () => {
 
   test("findingKey matches thread identity across line and severity changes", async () => {
     const { findingKey, findingThreadKey } = await finalizePromise;
-    expect(findingKey("a.ts", 1, "high", "T")).toBe("a.ts:T");
-    expect(findingKey("a.ts", 99, "high", "T")).toBe("a.ts:T");
-    expect(findingKey("a.ts", 1, "low", "T")).toBe("a.ts:T");
+    expect(findingKey("a.ts", 1, "high", "T")).toBe("a.ts:t");
+    expect(findingKey("a.ts", 99, "high", "T")).toBe("a.ts:t");
+    expect(findingKey("a.ts", 1, "low", "T")).toBe("a.ts:t");
     expect(findingKey("a.ts", 1, "high", "T")).toBe(
       findingThreadKey("a.ts", "T"),
     );
@@ -291,13 +291,14 @@ describe("round-4 findings", () => {
 });
 
 describe("round-5 findings", () => {
-  test("findingKey disambiguates same path+title by description", async () => {
+  test("findingKey is stable across description rewording and line shifts", async () => {
     const { findingKey } = await finalizePromise;
-    const a = findingKey("a.ts", 1, "high", "Race", "First issue");
-    const b = findingKey("a.ts", 1, "high", "Race", "Second issue");
-    expect(a).not.toBe(b);
-    // same finding re-reported on a shifted line keeps the same key
-    expect(findingKey("a.ts", 99, "high", "Race", "First issue")).toBe(a);
+    const a = findingKey("a.ts", 1, "high", "Race condition", "First wording");
+    const b = findingKey("a.ts", 1, "high", "Race condition", "Reworded text");
+    expect(a).toBe(b); // rewording must NOT re-post a duplicate
+    expect(
+      findingKey("a.ts", 99, "high", "Race condition", "First wording"),
+    ).toBe(a);
   });
 
   test("parseBotFindingDescription stops before Suggestion and Fix link", async () => {
@@ -307,37 +308,35 @@ describe("round-5 findings", () => {
     expect(parseBotFindingDescription(body)).toBe("Description line.");
   });
 
-  test("findingKey(1000-char description) round-trips with the scanned header+body", async () => {
-    // Regression: posting hashes f.description (up to 1000 chars) while the
-    // scan hashes parseBotFindingDescription (500 chars). findingKey must
-    // truncate in one shared place so both sides produce the same key.
-    const { findingKey, parseBotFindingDescription } = await finalizePromise;
-    const fullDesc = "x".repeat(1000);
-    const postedKey = findingKey("a.ts", 10, "high", "T", fullDesc);
-    const scannedBody = `**[HIGH] T**\n\n${fullDesc}`;
-    const scannedKey = findingKey(
-      "a.ts",
-      0,
-      "high",
-      "T",
-      parseBotFindingDescription(scannedBody),
-    );
-    expect(scannedKey).toBe(postedKey);
-  });
-
-  test("findingKey does not collapse descriptions that differ after char 500", async () => {
+  test("long descriptions never affect the dedupe key (no 500-char mismatch)", async () => {
     const { findingKey } = await finalizePromise;
-    const a = findingKey("a.ts", 1, "high", "T", "y".repeat(500) + "A");
-    const b = findingKey("a.ts", 1, "high", "T", "y".repeat(500) + "B");
-    expect(a).toBe(b); // intentionally same: both truncate to the same 500
+    const fullDesc = "x".repeat(1000);
+    expect(findingKey("a.ts", 10, "high", "T", fullDesc)).toBe(
+      findingKey("a.ts", 10, "high", "T", fullDesc.slice(0, 500)),
+    );
   });
 
-  test("addressed-thread resolution requires an outdated comment (evidence), not pure omission", async () => {
+  test("addressed-thread resolution requires an outdated comment + fuzzy no-longer-reported", async () => {
     const src = await Bun.file(new URL("finalize.ts", import.meta.url)).text();
-    expect(src).toContain(
-      "c.outdated && !current.has(findingThreadKey(c.path, c.title))",
-    );
+    expect(src).toContain("if (!c.outdated) return false;");
+    expect(src).toContain("titlesSimilar(f.title, c.title)");
     expect(src).toContain('outdated: typeof row.line !== "number"');
+  });
+
+  test("titlesSimilar matches reworded titles but not unrelated ones", async () => {
+    const { titlesSimilar } = await finalizePromise;
+    expect(
+      titlesSimilar(
+        "Race condition in token refresh",
+        "race condition in the token refresh path",
+      ),
+    ).toBe(true);
+    expect(
+      titlesSimilar(
+        "Race condition in token refresh",
+        "Missing null check on user",
+      ),
+    ).toBe(false);
   });
 
   test("posting lease is a row lease (no session advisory lock)", async () => {
