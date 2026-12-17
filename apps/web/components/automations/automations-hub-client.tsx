@@ -227,7 +227,7 @@ function fmtDuration(ms: number | null): string | null {
   // Round before choosing the unit so 59_950ms becomes "1m" (not "60.0s")
   // and 3_599_999ms becomes "1h" (not "60m").
   const totalSec = Math.round(ms / 1000);
-  if (totalSec < 60) return `${(ms / 1000).toFixed(1)}s`;
+  if (totalSec < 60) return `${totalSec}s`;
   if (totalSec < 3600) {
     const m = Math.floor(totalSec / 60);
     const s = totalSec % 60;
@@ -940,7 +940,7 @@ export function AutomationsHubClient({
                   setForm((prev) => ({ ...prev, prompt: e.target.value }))
                 }
                 placeholder="What should Entry do on every run?"
-                className="w-full rounded-lg border border-border bg-background p-2.5 text-xs leading-relaxed text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] placeholder:text-muted-foreground/60 focus:border-foreground/30 focus:outline-none"
+                className="w-full rounded-lg border border-border bg-background p-2.5 text-xs leading-relaxed text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] placeholder:text-muted-foreground/60 focus:border-foreground/30 focus:outline-none focus-visible:ring-1 focus-visible:ring-foreground/40"
               />
             </label>
 
