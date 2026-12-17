@@ -102,12 +102,13 @@ export function sanitizePostgresJsonValue<V>(
   if (Array.isArray(value)) {
     seen.add(value);
     let changed = false;
-    const next = new Array<unknown>(value.length);
-    for (let i = 0; i < value.length; i++) {
-      const orig = value[i];
+    const next: unknown[] = [];
+    for (const orig of value) {
       const cleaned = sanitizePostgresJsonValue(orig, seen);
-      next[i] = cleaned;
-      if (cleaned !== orig) changed = true;
+      next.push(cleaned);
+      if (cleaned !== orig) {
+        changed = true;
+      }
     }
     seen.delete(value);
     return (changed ? next : value) as V;
@@ -118,8 +119,7 @@ export function sanitizePostgresJsonValue<V>(
   const keys = Object.keys(record);
   let changed = false;
   const next: Record<string, unknown> = {};
-  for (let i = 0; i < keys.length; i++) {
-    const key = keys[i]!;
+  for (const key of keys) {
     const cleanKey = stripPostgresUnsafeUnicode(key);
     const orig = record[key];
     const cleaned = sanitizePostgresJsonValue(orig, seen);
