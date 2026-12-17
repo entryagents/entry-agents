@@ -4765,7 +4765,12 @@ export async function runAgentWorkflow(options: Options) {
             telemetry.snapshot({
               modelId: modelId ?? selectedModelId ?? null,
               finishReason:
-                terminalState === "failed" ? "error" : "completed",
+                finalFinishReason ??
+                (workflowStatus === "timed_out"
+                  ? "timeout"
+                  : terminalState === "failed"
+                    ? "error"
+                    : "completed"),
             }),
           );
         }
