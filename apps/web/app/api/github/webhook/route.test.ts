@@ -304,6 +304,7 @@ describe("POST /api/github/webhook (issue_comment @mentions)", () => {
 
   test("ignores a mention from a sender without repo permission", async () => {
     reviewPermitted = false;
+    canTriggerReviewCalls.length = 0;
     const res = await postIssueCommentEvent(
       issueCommentPayload("@entry-agents review this"),
     );
@@ -312,6 +313,10 @@ describe("POST /api/github/webhook (issue_comment @mentions)", () => {
     expect(res.status).toBe(200);
     expect(json.reason).toBe("sender-not-permitted");
     expect(triggerPrReviewRunCalls).toHaveLength(0);
+    expect(canTriggerReviewCalls).toHaveLength(1);
+    expect(canTriggerReviewCalls[0]?.repoOwner).toBe("thirdbase1");
+    expect(canTriggerReviewCalls[0]?.repoName).toBe("entry-agents");
+    expect(canTriggerReviewCalls[0]?.authorAssociation).toBe("COLLABORATOR");
   });
 
   test.each([

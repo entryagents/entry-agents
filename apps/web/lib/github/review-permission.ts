@@ -54,13 +54,25 @@ export async function canTriggerReview(params: {
       },
     );
     if (!res.ok) return false;
-    const data = (await res.json()) as { permission?: string };
-    return (
-      data.permission === "admin" ||
-      data.permission === "maintain" ||
-      data.permission === "write" ||
-      data.permission === "triage"
-    );
+    const data = (await res.json()) as {
+      permission?: string;
+      role_name?: string;
+    };
+    // GitHub maps `maintain` -> write and `triage` -> read in the legacy
+    // `permission` field; `role_name` carries the actual assigned role.
+    const role = (data.role_name ?? "").trim().toLowerCase();
+    if (
+      role === "admin" ||
+      role === "maintain" ||
+      role === "write" ||
+      role === "triage"
+    ) {
+      return true;
+    }
+    if (role.length > 0) return false;
+    // No role_name (custom/legacy response): fall back to base permissions.
+    const perm = (data.permission ?? "").trim().toLowerCase();
+    return perm === "admin" || perm === "maintain" || perm === "write";
   } catch {
     return false;
   } finally {

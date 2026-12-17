@@ -222,11 +222,14 @@ describe("review body + inline finder helpers", () => {
     expect(parseBotFindingHeader("quote:\n> **[HIGH] quoted**\n")).toBeNull();
   });
 
-  test("findingKey ignores line so a shifted line does not re-post as duplicate", async () => {
-    const { findingKey } = await finalizePromise;
-    expect(findingKey("a.ts", 1, "high", "T")).toBe("a.ts:HIGH:T");
-    expect(findingKey("a.ts", 99, "high", "T")).toBe("a.ts:HIGH:T");
-    expect(findingKey("a.ts", 1, "low", "T")).toBe("a.ts:LOW:T");
+  test("findingKey matches thread identity across line and severity changes", async () => {
+    const { findingKey, findingThreadKey } = await finalizePromise;
+    expect(findingKey("a.ts", 1, "high", "T")).toBe("a.ts:T");
+    expect(findingKey("a.ts", 99, "high", "T")).toBe("a.ts:T");
+    expect(findingKey("a.ts", 1, "low", "T")).toBe("a.ts:T");
+    expect(findingKey("a.ts", 1, "high", "T")).toBe(
+      findingThreadKey("a.ts", "T"),
+    );
   });
 
   test("parseBotFindingHeader keeps a title containing markdown asterisks", async () => {

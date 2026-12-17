@@ -66,16 +66,31 @@ describe("canTriggerReview", () => {
     }
   });
 
-  test.each(["admin", "maintain", "write", "triage"])(
-    "triage+ permission %s passes",
-    async (permission) => {
-      fetchImpl = async () => Response.json({ permission });
-      expect(await canTriggerReview(base)).toBe(true);
-    },
-  );
+  // GitHub maps maintain->write and triage->read in the legacy "permission"
+  // field; "role_name" carries the real role. Tests use real API shapes.
+  test.each([
+    ["admin", "admin"],
+    ["write", "maintain"],
+    ["write", "write"],
+    ["read", "triage"], // triage appears as permission=read, role_name=triage
+  ])("role %s (%s) passes", async (permission, role_name) => {
+    fetchImpl = async () => Response.json({ permission, role_name });
+    expect(await canTriggerReview(base)).toBe(true);
+  });
 
-  test.each(["read", "none"])("permission %s is denied", async (permission) => {
-    fetchImpl = async () => Response.json({ permission });
+  test.each([
+    ["read", "read"],
+    ["none", "none"],
+    ["read", "custom-reader"],
+  ])("role %s (%s) is denied", async (permission, role_name) => {
+    fetchImpl = async () => Response.json({ permission, role_name });
+    expect(await canTriggerReview(base)).toBe(false);
+  });
+
+  test("legacy response without role_name uses base permission", async () => {
+    fetchImpl = async () => Response.json({ permission: "write" });
+    expect(await canTriggerReview(base)).toBe(true);
+    fetchImpl = async () => Response.json({ permission: "read" });
     expect(await canTriggerReview(base)).toBe(false);
   });
 

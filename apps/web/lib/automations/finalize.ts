@@ -285,8 +285,12 @@ export function findingKey(
   severity: string,
   title: string,
 ): string {
+  // Identity is path + title only — the same identity thread resolution uses.
+  // Severity can fluctuate between non-deterministic reviews and line numbers
+  // shift after a push, so neither belongs in the key.
   void location;
-  return `${path}:${severity.toUpperCase()}:${title}`;
+  void severity;
+  return `${path}:${title}`;
 }
 
 /** Human-readable location for matching a comment to its thread. */
@@ -306,10 +310,11 @@ async function fetchExistingBotInlineComments(params: {
   repoName: string;
   prNumber: number;
   botLogin: string;
-}): Promise<BotInlineComment[]> {
+}): Promise<{ comments: BotInlineComment[]; complete: boolean }> {
   const owner = encodeURIComponent(params.repoOwner);
   const repo = encodeURIComponent(params.repoName);
   const out: BotInlineComment[] = [];
+  let complete = false;
   for (let page = 1; page <= 10; page++) {
     const res = await fetch(
       `https://api.github.com/repos/${owner}/${repo}/pulls/${params.prNumber}/comments?per_page=100&page=${page}`,
@@ -322,7 +327,17 @@ async function fetchExistingBotInlineComments(params: {
         signal: AbortSignal.timeout(15_000),
       },
     ).catch(() => null);
-    if (!res?.ok) break;
+    if (!res?.ok) {
+      console.warn(
+        "[automations/finalize] Existing inline-comment scan incomplete; keeping full detail in body",
+        {
+          prNumber: params.prNumber,
+          page,
+          status: res?.status ?? "fetch-failed",
+        },
+      );
+      return { comments: out, complete: false };
+    }
     const rows = (await res.json().catch(() => [])) as Array<{
       id?: number;
       user?: { login?: string };
@@ -354,9 +369,12 @@ async function fetchExistingBotInlineComments(params: {
         key: findingKey(row.path, line, header.severity, header.title),
       });
     }
-    if (rows.length < 100) break;
+    if (rows.length < 100) {
+      complete = true;
+      break;
+    }
   }
-  return out;
+  return { comments: out, complete };
 }
 
 /**
@@ -401,9 +419,14 @@ async function resolveAddressedThreads(params: {
     "Content-Type": "application/json",
   };
 
-  // Map every comment databaseId -> thread id (paginated, all comments per
-  // thread) so replies work too. Best effort.
-  const threadByCommentId = new Map<number, string>();
+  // Map every comment databaseId -> { threadId, isResolved } (paginated, all
+  // comments per thread) so replies work too. Best effort. Resolved threads
+  // are skipped in the reply loop so we never re-post "Addressed in" on an
+  // already-closed thread.
+  const threadByCommentId = new Map<
+    number,
+    { threadId: string; isResolved: boolean }
+  >();
   let cursor: string | null = null;
   for (let page = 0; page < 10; page++) {
     const query = `query($owner:String!,$repo:String!,$number:Int!,$cursor:String){
@@ -450,10 +473,13 @@ async function resolveAddressedThreads(params: {
     const threads =
       json?.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
     for (const node of threads) {
-      if (!node.id || node.isResolved) continue;
+      if (!node.id) continue;
       for (const c of node.comments?.nodes ?? []) {
         if (typeof c.databaseId === "number") {
-          threadByCommentId.set(c.databaseId, node.id);
+          threadByCommentId.set(c.databaseId, {
+            threadId: node.id,
+            isResolved: node.isResolved === true,
+          });
         }
       }
     }
@@ -464,6 +490,9 @@ async function resolveAddressedThreads(params: {
   }
 
   for (const comment of addressed) {
+    const thread = threadByCommentId.get(comment.id);
+    // Already resolved: do not spam another "Addressed in" reply.
+    if (thread?.isResolved) continue;
     const shortSha = params.headSha.slice(0, 7);
     await fetch(
       `https://api.github.com/repos/${owner}/${repo}/pulls/${params.prNumber}/comments/${comment.id}/replies`,
@@ -474,14 +503,13 @@ async function resolveAddressedThreads(params: {
         signal: AbortSignal.timeout(15_000),
       },
     ).catch(() => null);
-    const threadId = threadByCommentId.get(comment.id);
-    if (threadId) {
+    if (thread) {
       await fetch("https://api.github.com/graphql", {
         method: "POST",
         headers,
         body: JSON.stringify({
           query: `mutation($threadId:ID!){ resolveReviewThread(input:{threadId:$threadId}){ thread{ isResolved } } }`,
-          variables: { threadId },
+          variables: { threadId: thread.threadId },
         }),
         signal: AbortSignal.timeout(15_000),
       }).catch(() => null);
@@ -701,13 +729,14 @@ async function postGithubReviewOrComment(params: {
     )
       .trim()
       .toLowerCase()}[bot]`;
-    const existingInline = await fetchExistingBotInlineComments({
+    const existingScan = await fetchExistingBotInlineComments({
       token: tokenInfo.token,
       repoOwner: params.repoOwner,
       repoName: params.repoName,
       prNumber: params.prNumber,
       botLogin,
     });
+    const existingInline = existingScan.comments;
     const existingKeys = new Set(existingInline.map((c) => c.key));
 
     // Idempotency guard: two near-simultaneous deliveries for the same
@@ -724,6 +753,9 @@ async function postGithubReviewOrComment(params: {
     const inlineRenderedIdx = new Set<number>();
     for (const [idx, f] of params.findings.entries()) {
       if (!f.file || typeof f.line !== "number") continue;
+      // Incomplete scan: don't risk re-posting duplicates — keep full detail
+      // in the body instead of posting inline comments.
+      if (!existingScan.complete) continue;
       const key = findingKey(f.file, f.line, f.severity, f.title);
       if (existingKeys.has(key)) continue; // already commented on a past review
       inlineRenderedIdx.add(idx);
