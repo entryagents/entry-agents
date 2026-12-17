@@ -11,6 +11,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { parseUtcTimestamp } from "@/lib/sessions/format-compact-age";
+import { buildSessionStatusReconcilePatch } from "./session-status-reconcile";
 import { db } from "./client";
 import {
   chatMessages,
@@ -783,10 +784,12 @@ export async function setChatRunStatus(
 export async function reconcileSessionStatus(
   sessionId: string,
   status: "completed" | "failed",
+  failureReason?: string | null,
 ): Promise<void> {
+  const patch = buildSessionStatusReconcilePatch(status, failureReason);
   await db
     .update(sessions)
-    .set({ status, updatedAt: new Date() })
+    .set(patch)
     .where(and(eq(sessions.id, sessionId), ne(sessions.status, "archived")));
 }
 

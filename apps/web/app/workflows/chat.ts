@@ -1,4 +1,5 @@
 import type {
+import { extractSessionFailureReason } from "@/lib/db/session-status-reconcile";
   FinishReason,
   LanguageModelUsage,
   ModelMessage,
@@ -4775,7 +4776,16 @@ export async function runAgentWorkflow(options: Options) {
         if (workflowStatus !== "aborted") {
           const terminalState =
             workflowStatus === "failed" || caughtError ? "failed" : "completed";
-          await reconcileSessionStatusStep(options.sessionId, terminalState);
+          const failureReason =
+            terminalState === "failed"
+              ? extractSessionFailureReason(caughtError, workflowStatus)
+              : undefined;
+          await reconcileSessionStatusStep(
+            options.sessionId,
+            terminalState,
+            undefined,
+            failureReason,
+          );
         }
         if (!skipSandboxLifecycle) {
           await kickSandboxLifecycleStep(options.sessionId);

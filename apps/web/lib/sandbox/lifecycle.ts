@@ -552,6 +552,11 @@ export async function evaluateSandboxLifecycle(
       snapshotCreatedAt: savedSnapshotCreatedAt,
       sandboxState: clearedState,
       ...buildHibernatedLifecycleUpdate(),
+      // Keep the recorded failure diagnostic when hibernating an already-failed
+      // session so telemetry never shows status="failed" with lifecycle_error=NULL.
+      ...(session.status === "failed" && session.lifecycleError
+        ? { lifecycleError: session.lifecycleError }
+        : {}),
     });
 
     // Anti-waste backend guarantees on idle destroy/stop:
