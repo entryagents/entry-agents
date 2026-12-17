@@ -164,7 +164,7 @@ describe("sanitizeMessageForDatabase", () => {
     ]);
 
     const sanitized = sanitizeMessageForDatabase(msg, fakeRedactor as never);
-    expect((sanitized.parts[0] as { image: string }).image).toBe(
+    expect((sanitized.parts[0] as unknown as { image: string }).image).toBe(
       "[Media attached - binary omitted from db storage]",
     );
     expect((sanitized.parts[1] as { text: string }).text).toBe(
