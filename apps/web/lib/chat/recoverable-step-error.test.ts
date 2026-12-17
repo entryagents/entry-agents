@@ -132,3 +132,18 @@ describe("isWorkflowStepAutoRecoverable", () => {
     expect(isWorkflowStepAutoRecoverable(overflowInvalidReq)).toBe(true);
   });
 });
+
+describe("workflow retry queue delivery budget", () => {
+  it("MAX_CONSECUTIVE_STEP_RECOVERIES stays strictly below Vercel Workflow 48-delivery ceiling", async () => {
+    const {
+      MAX_CONSECUTIVE_STEP_RECOVERIES,
+      MAX_WORKFLOW_QUEUE_DELIVERIES,
+      estimateRetryQueueDeliveries,
+    } = await import("./recoverable-step-error");
+
+    expect(MAX_CONSECUTIVE_STEP_RECOVERIES).toBeLessThanOrEqual(6);
+    const worstCaseDeliveries =
+      10 + estimateRetryQueueDeliveries(MAX_CONSECUTIVE_STEP_RECOVERIES, 3);
+    expect(worstCaseDeliveries).toBeLessThan(MAX_WORKFLOW_QUEUE_DELIVERIES);
+  });
+});

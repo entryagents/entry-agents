@@ -3044,6 +3044,7 @@ export async function runAgentWorkflow(options: Options) {
   let finalFinishReason: FinishReason | undefined;
   let streamClosed = false;
   let didPersistFinalCompletion = false;
+  let didReconcileSessionStatus = false;
   let skipSandboxLifecycle = false;
   let workflowStatus: WorkflowRunStatus = "completed";
   let caughtError: unknown;
@@ -3749,21 +3750,11 @@ export async function runAgentWorkflow(options: Options) {
           console.warn(
             `[chat-workflow] Recoverable step error (${errorCategory}) on step ${step + 1} for chat ${options.chatId}; sleeping ${backoffSeconds}s before retry (${consecutiveStepRecoveries}/${MAX_CONSECUTIVE_STEP_RECOVERIES})`,
           );
-          await setChatRunStatusStep(
-            options.chatId,
-            "sleeping",
-            workflowRunId,
-          ).catch(() => {});
           await sleep(`${backoffSeconds}s`);
           if (await checkChatCancelledStep(options.chatId, workflowRunId)) {
             wasAborted = true;
             break;
           }
-          await setChatRunStatusStep(
-            options.chatId,
-            "running",
-            workflowRunId,
-          ).catch(() => {});
           step--;
           continue;
         }
@@ -3900,21 +3891,11 @@ export async function runAgentWorkflow(options: Options) {
           console.warn(
             `[chat-workflow] Mid-stream recoverable error${recoveryAction ? ` (${recoveryAction})` : ""} on step ${step + 1} for chat ${options.chatId}; sleeping ${backoffSeconds}s before retry (${consecutiveStepRecoveries}/${MAX_CONSECUTIVE_STEP_RECOVERIES})`,
           );
-          await setChatRunStatusStep(
-            options.chatId,
-            "sleeping",
-            workflowRunId,
-          ).catch(() => {});
           await sleep(`${backoffSeconds}s`);
           if (await checkChatCancelledStep(options.chatId, workflowRunId)) {
             wasAborted = true;
             break;
           }
-          await setChatRunStatusStep(
-            options.chatId,
-            "running",
-            workflowRunId,
-          ).catch(() => {});
           step--;
           continue;
         }
@@ -4586,6 +4567,7 @@ export async function runAgentWorkflow(options: Options) {
           : []),
     ]);
 
+    didReconcileSessionStatus = true;
     telemetry.recordStep("reconcileSessionStatusStep");
     const hasPendingApproval = pendingAssistantResponse.parts.some(
       (part) => isToolUIPart(part) && part.state === "approval-requested",
@@ -4772,10 +4754,20 @@ export async function runAgentWorkflow(options: Options) {
         ]);
       }
       if (!continuedToNextSegment) {
-        if (workflowStatus !== "aborted") {
+        if (workflowStatus !== "aborted" && !didReconcileSessionStatus) {
+          didReconcileSessionStatus = true;
           const terminalState =
             workflowStatus === "failed" || caughtError ? "failed" : "completed";
-          await reconcileSessionStatusStep(options.sessionId, terminalState);
+          telemetry.recordStep("reconcileSessionStatusStep");
+          await reconcileSessionStatusStep(
+            options.sessionId,
+            terminalState,
+            telemetry.snapshot({
+              modelId: modelId ?? selectedModelId ?? null,
+              finishReason:
+                terminalState === "failed" ? "error" : "completed",
+            }),
+          );
         }
         if (!skipSandboxLifecycle) {
           await kickSandboxLifecycleStep(options.sessionId);
