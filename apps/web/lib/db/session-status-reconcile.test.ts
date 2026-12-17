@@ -76,10 +76,10 @@ describe("session status reconcile", () => {
       "AI_TimeoutError: Model timed out waiting for first token",
     );
 
-    expect(extractSessionFailureReason(new Error(""), "timed_out")).toBe(
+    expect(extractSessionFailureReason(new Error(), "timed_out")).toBe(
       "Workflow run timed out",
     );
-    expect(extractSessionFailureReason(new Error(""))).toBe(
+    expect(extractSessionFailureReason(new Error())).toBe(
       DEFAULT_SESSION_FAILURE_REASON,
     );
     expect(extractSessionFailureReason(null, "timed_out")).toBe(

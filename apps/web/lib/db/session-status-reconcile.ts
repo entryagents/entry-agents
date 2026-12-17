@@ -20,6 +20,28 @@ const SECRET_REDACTION_PATTERNS: readonly [RegExp, string][] = [
   ],
 ];
 
+function stripControlChars(input: string): string {
+  let out = "";
+  for (let i = 0; i < input.length; i++) {
+    const code = input.charCodeAt(i);
+    if (code === 0) {
+      continue;
+    }
+    if (
+      (code >= 1 && code <= 8) ||
+      code === 11 ||
+      code === 12 ||
+      (code >= 14 && code <= 31) ||
+      code === 127
+    ) {
+      out += " ";
+      continue;
+    }
+    out += input[i];
+  }
+  return out;
+}
+
 function redactSecretsFromReason(input: string): string {
   let out = input;
   for (const [pattern, replacement] of SECRET_REDACTION_PATTERNS) {
@@ -39,11 +61,7 @@ export function sanitizeSessionFailureReason(
     return null;
   }
   const cleaned = redactSecretsFromReason(
-    reason
-      .replace(/\u0000/g, "")
-      .replace(/[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim(),
+    stripControlChars(reason).replace(/\s+/g, " ").trim(),
   );
   if (cleaned.length === 0) {
     return null;
