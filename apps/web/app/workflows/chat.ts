@@ -4754,10 +4754,13 @@ export async function runAgentWorkflow(options: Options) {
         ]);
       }
       if (!continuedToNextSegment) {
-        if (workflowStatus !== "aborted" && !didReconcileSessionStatus) {
+        const terminalState =
+          workflowStatus === "failed" || caughtError ? "failed" : "completed";
+        if (
+          workflowStatus !== "aborted" &&
+          (!didReconcileSessionStatus || terminalState === "failed")
+        ) {
           didReconcileSessionStatus = true;
-          const terminalState =
-            workflowStatus === "failed" || caughtError ? "failed" : "completed";
           telemetry.recordStep("reconcileSessionStatusStep");
           await reconcileSessionStatusStep(
             options.sessionId,
