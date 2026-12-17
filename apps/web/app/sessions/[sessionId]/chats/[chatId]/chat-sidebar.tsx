@@ -243,6 +243,7 @@ export function ChatSidebar({
                   <MessageSquare className="h-4 w-4 shrink-0" />
                   <span className="min-w-0 flex-1 truncate">{c.title}</span>
                   <span
+                    suppressHydrationWarning
                     className={`shrink-0 text-[11px] transition-opacity group-hover:opacity-0 ${
                       c.id === activeChatId
                         ? "text-secondary-foreground/70"

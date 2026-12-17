@@ -31,13 +31,13 @@ function toDate(value: Date | string | number): Date {
  */
 export function formatRelativeTime(
   date: Date | string,
-  { suffix = true }: { suffix?: boolean } = {},
+  { suffix = true, nowMs }: { suffix?: boolean; nowMs?: number } = {},
 ): string {
   const d = toDate(date);
   const ts = d.getTime();
   if (Number.isNaN(ts)) return "";
 
-  const now = Date.now();
+  const now = nowMs ?? Date.now();
   const diffMs = now - ts;
 
   // Future dates (clock skew) → treat as just now
@@ -57,5 +57,6 @@ export function formatRelativeTime(
   return d.toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
+    timeZone: "UTC",
   });
 }

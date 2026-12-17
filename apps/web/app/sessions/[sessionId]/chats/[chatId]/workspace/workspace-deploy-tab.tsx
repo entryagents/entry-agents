@@ -1,4 +1,5 @@
 "use client";
+import { formatDeterministicTimestamp } from "@/lib/format-utc-timestamp";
 
 import type { UIMessage } from "ai";
 import {
@@ -54,7 +55,8 @@ function isTerminalReadyState(state: VercelReadyState): boolean {
   return state === "READY" || state === "ERROR" || state === "CANCELED";
 }
 
-function formatShortAgo(createdAt: number, nowMs: number): string {
+function formatShortAgo(createdAt: number, nowMs: number | null): string {
+  if (nowMs === null) return "";
   const sec = Math.max(0, Math.floor((nowMs - createdAt) / 1000));
   if (sec < 45) return "Just now";
   const min = Math.floor(sec / 60);
@@ -65,17 +67,11 @@ function formatShortAgo(createdAt: number, nowMs: number): string {
 }
 
 function formatExactTimestamp(createdAt: number): string {
-  try {
-    return new Date(createdAt).toLocaleString(undefined, {
-      dateStyle: "medium",
-      timeStyle: "short",
-    });
-  } catch {
-    return new Date(createdAt).toISOString();
-  }
+  return formatDeterministicTimestamp(createdAt, { includeYear: true });
 }
 
-function formatElapsed(startMs: number, nowMs: number): string {
+function formatElapsed(startMs: number, nowMs: number | null): string {
+  if (nowMs === null) return "00:00";
   const sec = Math.max(0, Math.floor((nowMs - startMs) / 1000));
   const min = Math.floor(sec / 60);
   const rem = sec % 60;
@@ -218,7 +214,10 @@ export function WorkspaceDeployTab({
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [showConfig, setShowConfig] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [nowMs, setNowMs] = useState<number | null>(null);
+  useEffect(() => {
+    setNowMs(Date.now());
+  }, []);
 
   const capturedKeyRef = useRef<Set<string>>(new Set());
   const lastSyncedAgentDeployUrlRef = useRef<string | null>(null);
@@ -889,7 +888,7 @@ export function WorkspaceDeployTab({
                 </span>
                 <span className="font-mono tabular-nums text-[#E3B341]">
                   {formatElapsed(
-                    deployStartedAt ?? currentDeployment?.createdAt ?? nowMs,
+                    deployStartedAt ?? currentDeployment?.createdAt ?? (nowMs ?? 0),
                     nowMs,
                   )}
                 </span>

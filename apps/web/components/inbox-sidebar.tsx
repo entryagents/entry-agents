@@ -497,7 +497,10 @@ const SessionRow = memo(function SessionRow({
             aria-label="Unread activity"
           />
         ) : ageLabel ? (
-          <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground/70">
+          <span
+            suppressHydrationWarning
+            className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground/70"
+          >
             {ageLabel}
           </span>
         ) : null

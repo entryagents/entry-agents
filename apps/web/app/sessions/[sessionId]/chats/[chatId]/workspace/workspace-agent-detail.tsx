@@ -1,4 +1,5 @@
 "use client";
+import { formatDeterministicClock } from "@/lib/format-utc-timestamp";
 
 import { formatTokens } from "@entry-agents/shared";
 import { isToolUIPart } from "ai";
@@ -25,10 +26,7 @@ const RECENT_STEPS = 6;
 const LONG_REPORT_CHARS = 520;
 
 function formatClock(ts: number): string {
-  return new Date(ts).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatDeterministicClock(ts);
 }
 
 function plural(n: number, noun: string): string {
