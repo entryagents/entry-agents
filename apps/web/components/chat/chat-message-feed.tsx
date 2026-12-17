@@ -1,4 +1,5 @@
 "use client";
+import { buildMessageVersionMap } from "@/lib/chat/turn-versions";
 
 import { isReasoningUIPart, isToolUIPart } from "ai";
 import { Check, Copy, FileText, GitBranch, Loader2 } from "lucide-react";
@@ -949,6 +950,11 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
     );
   }
 
+  const messageVersionMap = useMemo(
+    () => buildMessageVersionMap(messages, cwd),
+    [messages, cwd],
+  );
+
   const recentAssistantIds = new Set<string>();
   for (let i = groupedRenderMessages.length - 1; i >= 0; i--) {
     const item = groupedRenderMessages[i];
@@ -1030,7 +1036,7 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
                     message={m}
                     groups={groups}
                     isMessageStreaming={isMessageStreaming}
-                    versionNumber={Math.floor(index / 2) + 1}
+                    versionNumber={messageVersionMap.get(m.id)}
                     onOpenFile={onOpenFile}
                     activeApprovalId={activeApprovalId}
                     onApproveTool={onApproveTool}

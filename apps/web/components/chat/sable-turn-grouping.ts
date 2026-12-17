@@ -826,7 +826,12 @@ export function buildAssistantTurnFlow(
         part.input && typeof part.input === "object"
           ? (part.input as Record<string, unknown>)
           : undefined;
+      const isFailedOrIncompleteFileEdit =
+        part.state === "output-error" ||
+        part.state === "output-denied" ||
+        part.state === "input-streaming";
       if (
+        !isFailedOrIncompleteFileEdit &&
         FILE_MODIFYING_TOOLS.has(part.type) &&
         typeof input?.filePath === "string" &&
         input.filePath.length > 0

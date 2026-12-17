@@ -75,10 +75,6 @@ export function VersionSwitcherDropdown({
         />
         {activeEntry ? (
           <span className="inline-flex items-center gap-1.5 tabular-nums">
-            <span
-              className="size-1.5 rounded-full bg-emerald-500"
-              aria-hidden="true"
-            />
             <span>Version {activeEntry.versionNumber}</span>
           </span>
         ) : (
@@ -156,11 +152,7 @@ export function VersionSwitcherDropdown({
                       : "text-foreground/85 hover:bg-muted/60",
                   )}
                 >
-                  <span className="flex items-center gap-2 tabular-nums">
-                    <span
-                      className="size-1.5 rounded-full bg-emerald-500"
-                      aria-hidden="true"
-                    />
+                  <span className="flex items-center gap-1.5 tabular-nums">
                     <span>Version {ver.versionNumber}</span>
                     <span className="text-[11px] text-muted-foreground">
                       · {count === 1 ? "1 file" : `${count} files`}
