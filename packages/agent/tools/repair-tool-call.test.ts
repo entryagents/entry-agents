@@ -42,7 +42,9 @@ describe("repairMalformedToolCall", () => {
       availableToolNames: AVAILABLE,
     });
     expect(repaired?.toolName).toBe("web_search");
-    expect(JSON.parse(repaired!.input)).toEqual({ queries: ["q1", "q2", "q3"] });
+    expect(JSON.parse(repaired!.input)).toEqual({
+      queries: ["q1", "q2", "q3"],
+    });
   });
 
   test("rejects wrapper targeting an undeclared tool", () => {

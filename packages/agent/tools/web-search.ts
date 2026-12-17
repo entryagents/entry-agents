@@ -39,15 +39,16 @@ export function normalizeWebSearchQueries(input: {
   queries?: string[];
   query?: string;
 }): string[] {
-  const raw = Array.isArray(input.queries) && input.queries.length > 0
+  const cleanedArray = Array.isArray(input.queries)
     ? input.queries
-    : typeof input.query === "string" && input.query.trim().length > 0
-      ? [input.query]
-      : [];
-  return raw
-    .map((q) => (typeof q === "string" ? q.trim() : ""))
-    .filter((q) => q.length > 0)
-    .slice(0, MAX_QUERIES);
+        .map((q) => (typeof q === "string" ? q.trim() : ""))
+        .filter((q) => q.length > 0)
+    : [];
+  if (cleanedArray.length > 0) {
+    return cleanedArray.slice(0, MAX_QUERIES);
+  }
+  const single = typeof input.query === "string" ? input.query.trim() : "";
+  return single.length > 0 ? [single] : [];
 }
 
 const searchResultSchema = z.object({

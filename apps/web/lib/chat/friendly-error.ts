@@ -576,6 +576,75 @@ export function isFriendlyChatErrorText(text: string): boolean {
  * Returns `null` for all non-tool-schema errors so upstream/provider failures
  * continue going through `toFriendlyChatErrorText()`.
  */
+const SAFE_TOOL_NAME_RE = /^[a-zA-Z0-9_.:-]{1,64}$/;
+const SAFE_FIELD_NAME_RE = /^[a-zA-Z0-9_.[\]-]{1,48}$/;
+
+function extractSafeSchemaHints(rawMessage: string): string[] {
+  const hints: string[] = [];
+  const seen = new Set<string>();
+  const addHint = (hint: string) => {
+    if (!seen.has(hint) && hints.length < 4) {
+      seen.add(hint);
+      hints.push(hint);
+    }
+  };
+
+  // Match Zod JSON array issues: {"code":"...","path":["field"],"expected":"..."}
+  const pathRe = /"path"\s*:\s*\[\s*"([^"]+)"/g;
+  let m: RegExpExecArray | null = pathRe.exec(rawMessage);
+  while (m !== null) {
+    const field = m[1]?.trim() ?? "";
+    if (SAFE_FIELD_NAME_RE.test(field)) {
+      addHint(`invalid field "${field}"`);
+    }
+    m = pathRe.exec(rawMessage);
+  }
+
+  // Match explicit safe wording like: Required field "repo" missing
+  const reqRe = /required(?:\s+field)?\s+["']([a-zA-Z0-9_.-]{1,48})["']/gi;
+  let rm: RegExpExecArray | null = reqRe.exec(rawMessage);
+  while (rm !== null) {
+    const field = rm[1]?.trim() ?? "";
+    if (SAFE_FIELD_NAME_RE.test(field)) {
+      addHint(`missing required field "${field}"`);
+    }
+    rm = reqRe.exec(rawMessage);
+  }
+
+  // Allowlisted static constraint keywords (never echo raw received values)
+  const lower = rawMessage.toLowerCase();
+  if (
+    lower.includes("too_big") ||
+    lower.includes("too big") ||
+    lower.includes("<=") ||
+    lower.includes("at most")
+  ) {
+    addHint("value exceeds maximum allowed size or count");
+  }
+  if (
+    lower.includes("too_small") ||
+    lower.includes("too small") ||
+    lower.includes(">=") ||
+    lower.includes("at least")
+  ) {
+    addHint("value is below minimum required size or count");
+  }
+  if (lower.includes("invalid_enum") || lower.includes("invalid option")) {
+    addHint("unsupported enum option");
+  }
+  if (
+    lower.includes("expected string") ||
+    lower.includes("expected number") ||
+    lower.includes("expected array") ||
+    lower.includes("expected object") ||
+    lower.includes("invalid_type")
+  ) {
+    addHint("type mismatch on one or more fields");
+  }
+
+  return hints;
+}
+
 export function formatActionableToolStreamError(error: unknown): string | null {
   if (!error || typeof error !== "object") {
     return null;
@@ -595,12 +664,16 @@ export function formatActionableToolStreamError(error: unknown): string | null {
     combined.includes("tried to call unavailable tool") ||
     combined.includes("no such tool")
   ) {
-    const toolNameMatch =
+    const rawTool =
       typeof err.toolName === "string" && err.toolName.trim()
         ? err.toolName.trim()
-        : message.match(/(?:unavailable tool|no such tool)[:\s]+["'`]?([a-zA-Z0-9_.:-]+)["'`]?/i)?.[1];
-    return toolNameMatch
-      ? `Unknown tool "${toolNameMatch}". Call one of the declared tools directly instead of using a wrapper or undeclared name.`
+        : message.match(
+            /(?:unavailable tool|no such tool)[:\s]+["'`]?([a-zA-Z0-9_.:-]+)["'`]?/i,
+          )?.[1];
+    const safeTool =
+      rawTool && SAFE_TOOL_NAME_RE.test(rawTool) ? rawTool : null;
+    return safeTool
+      ? `Unknown tool "${safeTool}". Call one of the declared tools directly instead of using a wrapper or undeclared name.`
       : "Unknown tool name. Call one of the declared tools directly.";
   }
 
@@ -609,21 +682,16 @@ export function formatActionableToolStreamError(error: unknown): string | null {
     combined.includes("ai_invalidtoolinputerror") ||
     combined.includes("invalid input for tool")
   ) {
-    const toolName =
+    const rawTool =
       typeof err.toolName === "string" && err.toolName.trim()
         ? err.toolName.trim()
-        : message.match(/Invalid input for tool\s+([a-zA-Z0-9_.:-]+)/i)?.[1] ?? "tool";
-    const errorMsgPart =
-      message.match(/Error message:\s*([\s\S]+)/i)?.[1] ??
-      message.replace(/^AI_InvalidToolInputError:\s*/i, "");
-    const compactReason = errorMsgPart
-      .replace(/\s+/g, " ")
-      .replace(/Value:\s*\{[\s\S]*?\}\.\s*/g, "")
-      .trim()
-      .slice(0, 260);
-    return compactReason
-      ? `Invalid arguments for ${toolName}: ${compactReason}`
-      : `Invalid arguments for ${toolName}. Check required fields and parameter bounds.`;
+        : message.match(/Invalid input for tool\s+([a-zA-Z0-9_.:-]+)/i)?.[1];
+    const safeTool =
+      rawTool && SAFE_TOOL_NAME_RE.test(rawTool) ? rawTool : "tool";
+    const hints = extractSafeSchemaHints(message);
+    return hints.length > 0
+      ? `Invalid arguments for ${safeTool}: ${hints.join("; ")}.`
+      : `Invalid arguments for ${safeTool}. Check required fields and parameter bounds.`;
   }
 
   return null;

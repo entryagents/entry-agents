@@ -15,16 +15,18 @@ export const githubReadInputSchema = z.object({
   ]),
   owner: z
     .string()
-    .min(1)
     .max(100)
     .optional()
-    .describe("GitHub owner/org. Defaults to the connected repository owner if omitted."),
+    .describe(
+      "GitHub owner/org. Defaults to the connected repository owner if omitted.",
+    ),
   repo: z
     .string()
-    .min(1)
     .max(100)
     .optional()
-    .describe("GitHub repository name. Defaults to the connected repository name if omitted."),
+    .describe(
+      "GitHub repository name. Defaults to the connected repository name if omitted.",
+    ),
   prNumber: z.number().int().positive().optional(),
   path: z.string().optional(),
   ref: z.string().optional(),
@@ -32,7 +34,9 @@ export const githubReadInputSchema = z.object({
   limit: z
     .number()
     .optional()
-    .describe("Max list items per page (automatically clamped to 1..40; ignored for get_file)."),
+    .describe(
+      "Max list items per page (automatically clamped to 1..40; ignored for get_file).",
+    ),
 });
 
 export type GithubReadInput = z.infer<typeof githubReadInputSchema>;
@@ -59,7 +63,14 @@ export const githubReadTool = tool({
     }
     const clampedLimit = Math.min(
       40,
-      Math.max(1, Math.trunc(typeof input.limit === "number" && Number.isFinite(input.limit) ? input.limit : 20)),
+      Math.max(
+        1,
+        Math.trunc(
+          typeof input.limit === "number" && Number.isFinite(input.limit)
+            ? input.limit
+            : 20,
+        ),
+      ),
     );
     const owner = encodeURIComponent(resolvedOwner);
     const repo = encodeURIComponent(resolvedRepo);

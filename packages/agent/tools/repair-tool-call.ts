@@ -96,7 +96,9 @@ export function repairMalformedToolCall(params: {
     }
     if (Array.isArray(nextArgs.queries)) {
       const cleaned = nextArgs.queries
-        .filter((q): q is string => typeof q === "string" && q.trim().length > 0)
+        .filter(
+          (q): q is string => typeof q === "string" && q.trim().length > 0,
+        )
         .map((q) => q.trim())
         .slice(0, 3);
       if (
@@ -114,7 +116,10 @@ export function repairMalformedToolCall(params: {
   // 3. Repair `github_read` arguments (clamp `limit`, coerce numeric strings)
   if (targetName === "github_read") {
     const nextArgs = { ...targetArgs };
-    if (typeof nextArgs.limit === "string" && /^\d+$/.test(nextArgs.limit.trim())) {
+    if (
+      typeof nextArgs.limit === "string" &&
+      /^\d+$/.test(nextArgs.limit.trim())
+    ) {
       nextArgs.limit = Number(nextArgs.limit.trim());
       changed = true;
     }
