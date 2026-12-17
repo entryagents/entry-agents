@@ -461,3 +461,35 @@ describe("round-5 findings", () => {
     expect(src).not.toContain("pg_try_advisory_lock");
   });
 });
+
+describe("round-9 findings", () => {
+  test("non-Latin titles normalize to distinct stable hashes (not empty)", async () => {
+    const { normalizeFindingTitle, findingKey } = await finalizePromise;
+    const a = normalizeFindingTitle("修复认证竞态");
+    const b = normalizeFindingTitle("空指针检查");
+    expect(a.length).toBeGreaterThan(0);
+    expect(b.length).toBeGreaterThan(0);
+    expect(a).not.toBe(b);
+    expect(findingKey("a.ts", 1, "high", "修复认证竞态")).not.toBe(
+      findingKey("a.ts", 1, "high", "空指针检查"),
+    );
+  });
+
+  test("findings with empty/whitespace titles are dropped at extraction", async () => {
+    const { extractPrReviewPayload } = await finalizePromise;
+    const out = extractPrReviewPayload(
+      "```json\n" +
+        JSON.stringify({
+          verdict: "comment",
+          summary: "s",
+          findings: [
+            { severity: "high", title: "   ", description: "d" },
+            { severity: "high", title: "Real", description: "d" },
+          ],
+        }) +
+        "\n```",
+    );
+    expect(out.findings).toHaveLength(1);
+    expect(out.findings[0]?.title).toBe("Real");
+  });
+});

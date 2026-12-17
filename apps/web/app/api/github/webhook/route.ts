@@ -234,6 +234,25 @@ async function handleIssueCommentWebhook(
   const repoOwner = payload.repository.owner.login;
   const repoName = payload.repository.name;
 
+  // Cheap DB lookups first: if nothing can be triggered for this repo, do not
+  // burn a token mint + GitHub API call on the permission gate.
+  const configs = await listRepoReviewConfigsByRepo(repoOwner, repoName);
+  const mentionConfigs = configs.filter((c) => c.triggerOnMention);
+  const isPr = Boolean(payload.issue.pull_request);
+
+  const hasMentionOwner = mentionConfigs.length > 0;
+  const hasInstallationFallback =
+    configs.length === 0 && Boolean(payload.installation?.id);
+  if (!hasMentionOwner && !hasInstallationFallback) {
+    return Response.json({
+      ok: true,
+      event: "issue_comment",
+      triggered: 0,
+      reason:
+        configs.length > 0 ? "mentions-disabled" : "no-repo-mention-config",
+    });
+  }
+
   // Permission gate: a mention from a stranger on a public repo must not
   // spend the installation owner's credits or post unsolicited reviews.
   const permitted = await canTriggerReview({
@@ -250,11 +269,6 @@ async function handleIssueCommentWebhook(
       reason: "sender-not-permitted",
     });
   }
-
-  const configs = await listRepoReviewConfigsByRepo(repoOwner, repoName);
-  const mentionConfigs = configs.filter((c) => c.triggerOnMention);
-
-  const isPr = Boolean(payload.issue.pull_request);
   let triggered = 0;
 
   if (mentionConfigs.length > 0) {

@@ -57,7 +57,11 @@ export function extractPrReviewPayload(assistantText: string): {
         ? parsed.findings
             .slice(0, 30)
             .filter(
-              (f) => f && typeof f === "object" && typeof f.title === "string",
+              (f) =>
+                f &&
+                typeof f === "object" &&
+                typeof f.title === "string" &&
+                f.title.replace(/\s+/g, " ").trim().length > 0,
             )
             .map((f) => {
               const sev = String(f.severity ?? "medium").toLowerCase();
@@ -318,10 +322,17 @@ export function findingKey(
 
 /** Lowercase, collapse whitespace and drop punctuation for stable matching. */
 export function normalizeFindingTitle(title: string): string {
-  return (title ?? "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
+  const lowered = (title ?? "").trim().toLowerCase();
+  const ascii = lowered.replace(/[^a-z0-9]+/g, " ").trim();
+  if (ascii) return ascii;
+  if (!lowered) return "";
+  // Non-Latin / punctuation-only titles: keep a stable hash of the original
+  // instead of collapsing every such finding to an empty key.
+  let hash = 0;
+  for (let i = 0; i < lowered.length; i++) {
+    hash = (hash * 31 + lowered.charCodeAt(i)) | 0;
+  }
+  return `t${(hash >>> 0).toString(36)}`;
 }
 
 /** Do two finding titles describe the same issue despite rewording? */
@@ -398,7 +409,14 @@ async function fetchExistingBotInlineComments(params: {
       original_line?: number | null;
       body?: string;
     }>;
-    if (!Array.isArray(rows) || rows.length === 0) break;
+    if (!Array.isArray(rows)) break;
+    if (rows.length === 0) {
+      // Empty page = we've read everything (incl. the normal first-review
+      // case with zero existing inline comments). Must be complete=true or
+      // inline posting is disabled and dedupe never engages.
+      complete = true;
+      break;
+    }
     for (const row of rows) {
       if (row.user?.login !== params.botLogin) continue;
       if (typeof row.id !== "number" || !row.path) continue;
@@ -849,7 +867,10 @@ async function postGithubReviewOrComment(params: {
   // Serialize posting per repo+PR+commit so near-simultaneous deliveries
   // (a mention racing a push, or repeated mentions) don't double-post.
   const lease = await acquirePostingLease(
-    `pr-review-post:${params.repoOwner}/${params.repoName}#${params.prNumber}@${params.headSha}`,
+    // Key on repo+PR only: mention runs use headSha `mention-<ts>` (unique per
+    // delivery), which would never collide and would let concurrent mentions
+    // double-post. Serializing per PR covers both auto and mention runs.
+    `pr-review-post:${params.repoOwner}/${params.repoName}#${params.prNumber}`,
   );
   if (!lease.acquired) {
     // Another run is posting this exact PR+commit right now. Posting a full
