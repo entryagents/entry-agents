@@ -94,8 +94,9 @@ export function repairMalformedToolCall(params: {
       delete nextArgs.query;
       changed = true;
     }
-    if (Array.isArray(nextArgs.queries)) {
-      const cleaned = nextArgs.queries
+    const rawQueries = nextArgs.queries;
+    if (Array.isArray(rawQueries)) {
+      const cleaned = rawQueries
         .filter(
           (q): q is string => typeof q === "string" && q.trim().length > 0,
         )
@@ -103,8 +104,8 @@ export function repairMalformedToolCall(params: {
         .slice(0, 3);
       if (
         cleaned.length > 0 &&
-        (cleaned.length !== nextArgs.queries.length ||
-          cleaned.some((q, idx) => q !== nextArgs.queries[idx]))
+        (cleaned.length !== rawQueries.length ||
+          cleaned.some((q, idx) => q !== rawQueries[idx]))
       ) {
         nextArgs.queries = cleaned;
         changed = true;
