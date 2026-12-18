@@ -1,3 +1,5 @@
+import { describeCronExpression } from "./cron-describe";
+
 export type ScheduleType = "interval" | "daily" | "weekly" | "cron";
 
 export type ScheduleConfig = {
@@ -20,6 +22,30 @@ export function isValidTimezone(tz: string): boolean {
   }
 }
 
+const ZONED_FORMATTER_CACHE = new Map<string, Intl.DateTimeFormat>();
+
+function getZonedFormatter(timeZone: string): Intl.DateTimeFormat {
+  let fmt = ZONED_FORMATTER_CACHE.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    });
+    if (ZONED_FORMATTER_CACHE.size > 64) {
+      ZONED_FORMATTER_CACHE.clear();
+    }
+    ZONED_FORMATTER_CACHE.set(timeZone, fmt);
+  }
+  return fmt;
+}
+
 function getZonedParts(
   date: Date,
   timeZone: string,
@@ -30,17 +56,9 @@ function getZonedParts(
   weekday: number;
   hour: number;
   minute: number;
+  second: number;
 } {
-  const fmt = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    weekday: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  });
+  const fmt = getZonedFormatter(timeZone);
   const parts = fmt.formatToParts(date);
   const map: Record<string, string> = {};
   for (const p of parts) {
@@ -62,7 +80,49 @@ function getZonedParts(
     weekday: weekdayMap[map.weekday ?? "Sun"] ?? 0,
     hour: Number(map.hour) % 24,
     minute: Number(map.minute),
+    second: Number(map.second),
   };
+}
+
+/**
+ * Returns the smallest minute offset (> fromOffset) at which the local date
+ * in `tz` differs from the date at `fromOffset`. Exact for DST days because it
+ * probes real zoned parts: an exponential search bounds the jump, then a
+ * binary search lands on the first minute of the next local day.
+ */
+function findNextLocalDayStart(
+  startMs: number,
+  fromOffset: number,
+  tz: string,
+  maxMinutes: number,
+): number {
+  const dayKeyAt = (offset: number) => {
+    const q = getZonedParts(new Date(startMs + offset * 60_000), tz);
+    return `${q.year}-${q.month}-${q.day}`;
+  };
+  const currentKey = dayKeyAt(fromOffset);
+  const limit = Math.min(maxMinutes, fromOffset + 26 * 60);
+  let lo = fromOffset;
+  let hi = fromOffset;
+  let probe = 60;
+  while (hi < limit && dayKeyAt(hi) === currentKey) {
+    lo = hi;
+    hi = Math.min(limit, fromOffset + probe);
+    probe *= 2;
+  }
+  if (hi >= limit && dayKeyAt(hi) === currentKey) {
+    return limit;
+  }
+  // Binary search the first offset whose date differs.
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (dayKeyAt(mid) === currentKey) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return hi;
 }
 
 function parseCronField(
@@ -183,27 +243,137 @@ export function validateSchedule(
     if (!mins || !hours || !doms || !months || !dows) {
       return { ok: false, error: `Invalid cron expression: ${expr}` };
     }
-    // Enforce >= 15 minute minimum cadence to prevent runaway loops
+    // Enforce >= 15 minute minimum cadence to prevent runaway loops. Any
+    // multi-minute set that runs every hour of every day is checked -- not
+    // just sets larger than 4 -- and the wraparound gap (last -> first + 60)
+    // is included, so "0,10,20 * * * *" cannot bypass the guard.
     if (
-      mins.size > 4 &&
+      mins.size > 1 &&
       hours.size === 24 &&
       doms.size === 31 &&
       months.size === 12
     ) {
       const sorted = Array.from(mins).sort((a, b) => a - b);
+      const gaps: number[] = [];
       for (let i = 1; i < sorted.length; i++) {
-        if (sorted[i]! - sorted[i - 1]! < MIN_INTERVAL_MINUTES) {
-          return {
-            ok: false,
-            error: `Minimum automation cadence is every ${MIN_INTERVAL_MINUTES} minutes.`,
-          };
-        }
+        gaps.push(sorted[i]! - sorted[i - 1]!);
       }
+      gaps.push(sorted[0]! + 60 - sorted[sorted.length - 1]!);
+      if (gaps.some((gap) => gap < MIN_INTERVAL_MINUTES)) {
+        return {
+          ok: false,
+          error: `Minimum automation cadence is every ${MIN_INTERVAL_MINUTES} minutes.`,
+        };
+      }
+    }
+    // 28-year window: a full Gregorian leap cycle, so leap-day + weekday
+    // combinations whose next match is decades out (e.g. Feb 29 on a Monday,
+    // next in 2044) are never rejected as "no upcoming run". The day-skip
+    // scan makes this cheap; genuinely impossible dates (Feb 31) still fail.
+    if (!findNextCronRunAt(expr, timezone, new Date(), 366 * 28 + 2)) {
+      return {
+        ok: false,
+        error:
+          "No upcoming run found for this cron expression (for example, a date that does not exist on the calendar).",
+      };
     }
     return { ok: true };
   }
 
   return { ok: false, error: "Unsupported schedule type." };
+}
+
+/**
+ * Finds the next matching timestamp for a 5-field cron expression within the
+ * scan window (defaults to ~4 years so leap-day schedules like Feb 29 resolve),
+ * or returns null when the expression cannot match (e.g. Feb 31).
+ */
+export function findNextCronRunAt(
+  cronExpression: string,
+  timezone = "UTC",
+  fromDate: Date = new Date(),
+  maxDays = 366 * 4 + 2,
+): Date | null {
+  const tz = isValidTimezone(timezone) ? timezone : "UTC";
+  const expr = cronExpression.trim();
+  const parts = expr.split(/\s+/);
+  if (parts.length !== 5) {
+    return null;
+  }
+  const mins = parseCronField(parts[0] ?? "", 0, 59);
+  const hours = parseCronField(parts[1] ?? "", 0, 23);
+  const doms = parseCronField(parts[2] ?? "", 1, 31);
+  const months = parseCronField(parts[3] ?? "", 1, 12);
+  const rawDows = parseCronField(parts[4] ?? "", 0, 7);
+  if (!mins || !hours || !doms || !months || !rawDows) {
+    return null;
+  }
+  const dows = new Set(Array.from(rawDows).map((d) => (d === 7 ? 0 : d)));
+
+  // Cheap impossibility pre-check: if no day-of-month the expression allows
+  // can ever exist in an allowed month (e.g. Feb 31), give up immediately
+  // instead of scanning the whole window.
+  const maxDayByMonth: Record<number, number> = {
+    1: 31,
+    2: 29,
+    3: 31,
+    4: 30,
+    5: 31,
+    6: 30,
+    7: 31,
+    8: 31,
+    9: 30,
+    10: 31,
+    11: 30,
+    12: 31,
+  };
+  const anyPossibleDay = [...months].some((month) =>
+    [...doms].some((day) => day <= (maxDayByMonth[month] ?? 31)),
+  );
+  if (!anyPossibleDay) {
+    return null;
+  }
+
+  // Start at the next whole minute WITHOUT adding an extra minute: when
+  // fromDate has non-zero seconds (e.g. 10:14:30), the 10:15 run must still be
+  // a candidate. Adding 60s before rounding up would jump to 10:16 and skip it.
+  const startMs = Math.floor(fromDate.getTime() / 60_000) * 60_000 + 60_000;
+  const maxMinutes = maxDays * 24 * 60;
+  // Caches the local date of the day whose start we last located, so the
+  // midnight search runs once per day instead of once per candidate.
+  let locatedDayKey = "";
+  let nextDayStartOffset = 0;
+  for (let offsetMin = 0; offsetMin < maxMinutes; offsetMin++) {
+    const candidate = new Date(startMs + offsetMin * 60_000);
+    const p = getZonedParts(candidate, tz);
+    if (!months.has(p.month) || !doms.has(p.day) || !dows.has(p.weekday)) {
+      // Jump to the EXACT start of the next local day: elapsed-millisecond
+      // arithmetic assumes a fixed 24h day (DST days are 23h/25h), and a
+      // safety margin can overshoot a matching 00:xx run.
+      const dayKey = `${p.year}-${p.month}-${p.day}`;
+      if (dayKey !== locatedDayKey) {
+        locatedDayKey = dayKey;
+        nextDayStartOffset = findNextLocalDayStart(
+          startMs,
+          offsetMin,
+          tz,
+          maxMinutes,
+        );
+      }
+      offsetMin = Math.max(offsetMin, nextDayStartOffset - 1);
+      continue;
+    }
+    if (!hours.has(p.hour)) {
+      offsetMin += 59 - p.minute;
+      continue;
+    }
+    if (!mins.has(p.minute)) {
+      continue;
+    }
+    return candidate;
+  }
+
+  return null;
 }
 
 export function computeNextRunAt(
@@ -251,41 +421,12 @@ export function computeNextRunAt(
     return new Date(fromDate.getTime() + 24 * 60 * 60_000);
   }
 
-  // Cron schedule: scan up to 366 days ahead
-  const expr = (config.cronExpression ?? "0 9 * * *").trim();
-  const parts = expr.split(/\s+/);
-  const mins = parseCronField(parts[0] ?? "0", 0, 59) ?? new Set([0]);
-  const hours = parseCronField(parts[1] ?? "9", 0, 23) ?? new Set([9]);
-  const doms = parseCronField(parts[2] ?? "*", 1, 31) ?? new Set([1]);
-  const months = parseCronField(parts[3] ?? "*", 1, 12) ?? new Set([1]);
-  const rawDows =
-    parseCronField(parts[4] ?? "*", 0, 7) ?? new Set([0, 1, 2, 3, 4, 5, 6]);
-  const dows = new Set(Array.from(rawDows).map((d) => (d === 7 ? 0 : d)));
-
-  const startMs = Math.ceil((fromDate.getTime() + 60_000) / 60_000) * 60_000;
-  const maxMinutes = 366 * 24 * 60;
-  for (let offsetMin = 0; offsetMin < maxMinutes; offsetMin++) {
-    const candidate = new Date(startMs + offsetMin * 60_000);
-    const p = getZonedParts(candidate, tz);
-    if (!months.has(p.month)) {
-      offsetMin += 24 * 60 - 1;
-      continue;
-    }
-    if (!doms.has(p.day) || !dows.has(p.weekday)) {
-      offsetMin += (23 - p.hour) * 60 + (59 - p.minute);
-      continue;
-    }
-    if (!hours.has(p.hour)) {
-      offsetMin += 59 - p.minute;
-      continue;
-    }
-    if (!mins.has(p.minute)) {
-      continue;
-    }
-    return candidate;
-  }
-
-  return new Date(fromDate.getTime() + 24 * 60 * 60_000);
+  const found = findNextCronRunAt(
+    config.cronExpression ?? "0 9 * * *",
+    tz,
+    fromDate,
+  );
+  return found ?? new Date(fromDate.getTime() + 24 * 60 * 60_000);
 }
 
 export function describeSchedule(
@@ -314,5 +455,8 @@ export function describeSchedule(
       .join(", ");
     return `Weekly (${days}) at ${pad(config.hour ?? 9)}:${pad(config.minute ?? 0)} (${timezone})`;
   }
-  return `Cron "${config.cronExpression ?? "0 9 * * *"}" (${timezone})`;
+  const expr = config.cronExpression ?? "0 9 * * *";
+  return (
+    describeCronExpression(expr, timezone) ?? `Cron "${expr}" (${timezone})`
+  );
 }
