@@ -69,7 +69,9 @@ export function previewCronSchedule(
   const nextRuns: Date[] = [];
   let cursor = fromDate;
   for (let i = 0; i < count; i++) {
-    const next = findNextCronRunAt(expression, timezone, cursor);
+    // Same 28-year (full leap cycle) window validateSchedule uses, so a valid
+    // rare expression that validated is never dropped in the preview.
+    const next = findNextCronRunAt(expression, timezone, cursor, 366 * 28 + 2);
     if (!next) {
       if (nextRuns.length === 0) {
         return {

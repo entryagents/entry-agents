@@ -320,6 +320,16 @@ export function AutomationsHubClient({
     }, 180);
     return () => clearTimeout(timer);
   }, [form.scheduleType, form.cronExpression]);
+  // A minute tick so the "Next runs" preview rolls forward while the dialog
+  // stays open instead of showing runs whose time has already passed.
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  useEffect(() => {
+    if (!dialogOpen) {
+      return;
+    }
+    const timer = setInterval(() => setNowTick(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, [dialogOpen]);
   const safeCronTimezone = isValidTimezone(form.timezone)
     ? form.timezone
     : "UTC";
@@ -327,8 +337,26 @@ export function AutomationsHubClient({
     if (form.scheduleType !== "cron") {
       return null;
     }
-    return previewCronSchedule(debouncedCron, safeCronTimezone, 3);
-  }, [form.scheduleType, debouncedCron, safeCronTimezone]);
+    // Prefer the live value when the debounce has not caught up yet, so
+    // opening the dialog or switching back to cron never shows a previous
+    // expression's summary for 180ms.
+    const expression =
+      debouncedCron === form.cronExpression
+        ? debouncedCron
+        : form.cronExpression;
+    return previewCronSchedule(
+      expression,
+      safeCronTimezone,
+      3,
+      new Date(nowTick),
+    );
+  }, [
+    form.scheduleType,
+    form.cronExpression,
+    debouncedCron,
+    safeCronTimezone,
+    nowTick,
+  ]);
   const [saving, setSaving] = useState(false);
 
   const automationNameById = useMemo(() => {

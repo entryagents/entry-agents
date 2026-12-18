@@ -421,10 +421,18 @@ export function describeCronExpression(
   }
 
   if (!isAllDom && isAllMonth && isAllDow) {
+    const domStep = parseStep(domTok);
+    if (domStep) {
+      return `Every ${domStep === 1 ? "" : `${domStep} `}days at ${timePhrase.replace(/^at /, "")}${tzSuffix}`;
+    }
     return `On the ${describeDayOfMonth(domTok)} of every month ${timePhrase}${tzSuffix}`;
   }
 
   if (!isAllDom && !isAllMonth && isAllDow) {
+    const monthStep = parseStep(monthTok);
+    if (monthStep) {
+      return `Every ${monthStep === 1 ? "" : `${monthStep} `}months on the ${describeDayOfMonth(domTok)} ${timePhrase}${tzSuffix}`;
+    }
     return `On ${describeMonth(monthTok)} ${describeDayOfMonth(domTok)} ${timePhrase}${tzSuffix}`;
   }
 

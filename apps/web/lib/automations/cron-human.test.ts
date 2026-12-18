@@ -140,6 +140,59 @@ describe("cron-human (plain-English automation schedule helper)", () => {
     }
   });
 
+  test("does not skip the immediate next minute when fromDate has non-zero seconds", () => {
+    const res = previewCronSchedule(
+      "*/15 * * * *",
+      "UTC",
+      1,
+      new Date("2026-06-05T10:14:30.000Z"),
+    );
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.nextRuns[0]?.toISOString()).toBe("2026-06-05T10:15:00.000Z");
+    }
+  });
+
+  test("stays correct across a DST spring-forward day", () => {
+    // 2026-03-08 is a spring-forward day in America/New_York (23h day).
+    // Midnight Sunday must still be found, not skipped by day arithmetic.
+    const res = previewCronSchedule(
+      "0 0 * * 0",
+      "America/New_York",
+      1,
+      new Date("2026-03-07T12:00:00Z"),
+    );
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      // 00:00 local on the spring-forward day is still EST (the jump happens
+      // at 02:00), so it is 05:00Z -- and it must not be skipped.
+      expect(res.nextRuns[0]?.toISOString()).toBe("2026-03-08T05:00:00.000Z");
+    }
+  });
+
+  test("accepts rare-but-valid leap-day-on-Monday schedules", () => {
+    const res = previewCronSchedule(
+      "0 9 29 2 1",
+      "UTC",
+      1,
+      new Date("2026-01-01T00:00:00Z"),
+    );
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      // Feb 29 falling on a Monday -- the next one is in 2044.
+      expect(res.nextRuns[0]?.getUTCFullYear()).toBe(2044);
+    }
+  });
+
+  test("describes day-of-month and month steps grammatically", () => {
+    const dom = describeCronExpression("0 9 */2 * *");
+    expect(dom).toContain("Every 2 days");
+    expect(dom).not.toContain("On the Every");
+    const month = describeCronExpression("0 9 1 */2 *");
+    expect(month).toContain("Every 2 months on the 1st");
+    expect(month).not.toContain("On Every");
+  });
+
   test("returns ok: false for invalid timezones instead of silently coercing to UTC", () => {
     const res = previewCronSchedule(
       "0 9 * * *",

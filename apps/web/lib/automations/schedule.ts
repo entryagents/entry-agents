@@ -35,6 +35,7 @@ function getZonedFormatter(timeZone: string): Intl.DateTimeFormat {
       weekday: "short",
       hour: "2-digit",
       minute: "2-digit",
+      second: "2-digit",
       hourCycle: "h23",
     });
     if (ZONED_FORMATTER_CACHE.size > 64) {
@@ -55,6 +56,7 @@ function getZonedParts(
   weekday: number;
   hour: number;
   minute: number;
+  second: number;
 } {
   const fmt = getZonedFormatter(timeZone);
   const parts = fmt.formatToParts(date);
@@ -78,6 +80,7 @@ function getZonedParts(
     weekday: weekdayMap[map.weekday ?? "Sun"] ?? 0,
     hour: Number(map.hour) % 24,
     minute: Number(map.minute),
+    second: Number(map.second),
   };
 }
 
@@ -216,7 +219,11 @@ export function validateSchedule(
         }
       }
     }
-    if (!findNextCronRunAt(expr, timezone)) {
+    // 28-year window: a full Gregorian leap cycle, so leap-day + weekday
+    // combinations whose next match is decades out (e.g. Feb 29 on a Monday,
+    // next in 2044) are never rejected as "no upcoming run". The day-skip
+    // scan makes this cheap; genuinely impossible dates (Feb 31) still fail.
+    if (!findNextCronRunAt(expr, timezone, new Date(), 366 * 28 + 2)) {
       return {
         ok: false,
         error:
@@ -256,18 +263,23 @@ export function findNextCronRunAt(
   }
   const dows = new Set(Array.from(rawDows).map((d) => (d === 7 ? 0 : d)));
 
-  const startMs = Math.ceil((fromDate.getTime() + 60_000) / 60_000) * 60_000;
+  // Start at the next whole minute WITHOUT adding an extra minute: when
+  // fromDate has non-zero seconds (e.g. 10:14:30), the 10:15 run must still be
+  // a candidate. Adding 60s before rounding up would jump to 10:16 and skip it.
+  const startMs = Math.floor(fromDate.getTime() / 60_000) * 60_000 + 60_000;
   const maxMinutes = maxDays * 24 * 60;
   for (let offsetMin = 0; offsetMin < maxMinutes; offsetMin++) {
     const candidate = new Date(startMs + offsetMin * 60_000);
     const p = getZonedParts(candidate, tz);
-    if (!months.has(p.month)) {
-      // Jump to start of next day (and skip ahead safely across non-matching months)
-      offsetMin += (23 - p.hour) * 60 + (59 - p.minute);
-      continue;
-    }
-    if (!doms.has(p.day) || !dows.has(p.weekday)) {
-      offsetMin += (23 - p.hour) * 60 + (59 - p.minute);
+    if (!months.has(p.month) || !doms.has(p.day) || !dows.has(p.weekday)) {
+      // Jump to the START of the next local calendar day by probing real
+      // zoned parts -- never by assuming a fixed 24-hour day (DST days are
+      // 23 or 25 hours) and never past a day that could still match.
+      const msIntoDay = ((p.hour * 60 + p.minute) * 60 + p.second) * 1000;
+      offsetMin += Math.max(
+        0,
+        Math.ceil((86_400_000 - msIntoDay) / 60_000) - 1,
+      );
       continue;
     }
     if (!hours.has(p.hour)) {
