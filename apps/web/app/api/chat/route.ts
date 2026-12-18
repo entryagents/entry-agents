@@ -6,10 +6,9 @@ import {
 import { checkBotProtection } from "@/lib/botid";
 import { start } from "workflow/api";
 import type { WebAgentUIMessage } from "@/app/types";
-import * as sessionsDb from "@/lib/db/sessions";
 import {
   ACTIVE_CHAT_RUN_STATUSES,
-  claimChatActiveStreamId,
+  claimChatActiveStreamIdWithStatus,
   compareAndSetChatActiveStreamId,
   createChatMessageIfNotExists,
   getChatById,
@@ -147,12 +146,14 @@ export async function POST(req: Request) {
     }
   }
 
-  // Run pre-stream lifecycle status update and message persistence concurrently
-  // before calling start() so we save a full DB round-trip on every send.
-  const [, userPersisted, assistantPersisted] = await Promise.all([
-    setChatRunStatus(chatId, "queued", {
-      onlyIfActiveStreamId: null,
-    }).catch(() => {}),
+  // Mark the chat queued BEFORE persisting messages: it is one lightweight
+  // UPDATE, and running it first keeps concurrent stream probes from
+  // observing an idle window (activeStreamId null, status not queued) while
+  // persistence is still in flight.
+  await setChatRunStatus(chatId, "queued", {
+    onlyIfActiveStreamId: null,
+  }).catch(() => {});
+  const [userPersisted, assistantPersisted] = await Promise.all([
     persistLatestUserMessage(chatId, messages),
     persistAssistantMessagesWithToolResults(chatId, messages),
   ]);
@@ -223,24 +224,14 @@ export async function POST(req: Request) {
     throw error;
   }
 
-  // Idempotently claim the activeStreamId slot and fetch current status in one
-  // atomic SQL round-trip when available (saves an extra getChatById hop).
-  let claimed: boolean;
-  let claimedChatStatus: string | null = null;
-  if (typeof sessionsDb.claimChatActiveStreamIdWithStatus === "function") {
-    const claimResult = await sessionsDb.claimChatActiveStreamIdWithStatus(
-      chatId,
-      run.runId,
-    );
-    claimed = claimResult.claimed;
-    claimedChatStatus = claimResult.status;
-  } else {
-    claimed = await claimChatActiveStreamId(chatId, run.runId);
-    if (claimed) {
-      const latestChat = await getChatById(chatId).catch(() => null);
-      claimedChatStatus = latestChat?.status ?? null;
-    }
-  }
+  // Idempotently claim the activeStreamId slot and fetch the current status in
+  // one atomic SQL round-trip (saves an extra getChatById hop).
+  const claimResult = await claimChatActiveStreamIdWithStatus(
+    chatId,
+    run.runId,
+  );
+  const claimed = claimResult.claimed;
+  const claimedChatStatus: string | null = claimResult.status;
 
   if (!claimed) {
     // Another request or workflow run owns the slot — cancel our duplicate.

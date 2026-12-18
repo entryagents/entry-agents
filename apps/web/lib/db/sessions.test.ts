@@ -8,6 +8,10 @@ let upsertMode: UpsertMode = "inserted";
 // Rows returned by the fakeDb select() chain (used by getUsedSessionTitles)
 let fakeSelectRows: { title: string }[] = [];
 
+// Rows returned by the top-level update().set().where().returning() chain
+// (used by claimChatActiveStreamIdWithStatus).
+let fakeUpdateReturning: Array<{ id: string; status: string | null }> = [];
+
 const fakeInsertedMessage = {
   id: "message-1",
   chatId: "chat-1",
@@ -21,6 +25,15 @@ const fakeDb = {
   select: (_columns: unknown) => ({
     from: (_table: unknown) => ({
       where: async (_condition: unknown) => fakeSelectRows,
+    }),
+  }),
+
+  // Top-level update chain: db.update(table).set(…).where(…).returning()
+  update: (_table: unknown) => ({
+    set: (_input: unknown) => ({
+      where: (_condition: unknown) => ({
+        returning: async () => fakeUpdateReturning,
+      }),
     }),
   }),
 
@@ -233,5 +246,23 @@ describe("upsertChatMessageScoped", () => {
     });
 
     expect(result.status).toBe("conflict");
+  });
+});
+
+describe("claimChatActiveStreamIdWithStatus", () => {
+  test("claims the slot and returns the current chat status", async () => {
+    const { claimChatActiveStreamIdWithStatus } = await sessionsModulePromise;
+    fakeUpdateReturning = [{ id: "chat-1", status: "queued" }];
+
+    const result = await claimChatActiveStreamIdWithStatus("chat-1", "wrun_1");
+    expect(result).toEqual({ claimed: true, status: "queued" });
+  });
+
+  test("reports unclaimed with a null status when another run owns the slot", async () => {
+    const { claimChatActiveStreamIdWithStatus } = await sessionsModulePromise;
+    fakeUpdateReturning = [];
+
+    const result = await claimChatActiveStreamIdWithStatus("chat-1", "wrun_2");
+    expect(result).toEqual({ claimed: false, status: null });
   });
 });
