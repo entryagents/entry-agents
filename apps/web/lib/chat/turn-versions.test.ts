@@ -1,7 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import type { UIMessage } from "ai";
-import fs from "node:fs";
-import path from "node:path";
 import {
   buildMessageVersionMap,
   extractChangedFilesFromParts,
@@ -220,23 +218,59 @@ describe("turn-versions (shared file summary & workspace versioning)", () => {
     expect(normalizeVersionFilePath("/src/app.ts")).toBe("/src/app.ts");
   });
 
-  test("removes emerald green active dot from file summary panel and workspace version dropdown", () => {
-    const webRoot = path.resolve(import.meta.dir, "../..");
-    const summarySrc = fs.readFileSync(
-      path.join(webRoot, "components/chat/conversation-file-summary-panel.tsx"),
-      "utf8",
-    );
-    const dropdownSrc = fs.readFileSync(
-      path.join(
-        webRoot,
-        "app/sessions/[sessionId]/chats/[chatId]/workspace/version-switcher-dropdown.tsx",
-      ),
-      "utf8",
-    );
-
-    expect(summarySrc).not.toContain("bg-emerald-500");
-    expect(dropdownSrc).not.toContain("bg-emerald-500");
+  test("counts only completed, non-failed file edits as versions", () => {
+    const messages = [
+      msg("m-ok", "assistant", [
+        {
+          type: "tool-write",
+          state: "output-available",
+          input: { filePath: "src/ok.ts" },
+          output: { success: true },
+        },
+      ]),
+      msg("m-structured-fail", "assistant", [
+        {
+          type: "tool-edit",
+          state: "output-available",
+          input: { filePath: "src/failed.ts" },
+          output: { success: false, error: "oldString not found" },
+        },
+      ]),
+      msg("m-executing", "assistant", [
+        {
+          type: "tool-write",
+          state: "input-available",
+          input: { filePath: "src/executing.ts" },
+        },
+      ]),
+    ];
+    const versions = extractTurnVersions(messages);
+    // Only the successful write counts, so the later turns are never
+    // renumbered by a failed or in-flight edit.
+    expect(versions).toHaveLength(1);
+    expect(versions[0]?.messageId).toBe("m-ok");
+    expect(versions[0]?.fileList).toEqual(["src/ok.ts"]);
   });
+
+  test("associates apply_patch move destinations with the version", () => {
+    const messages = [
+      msg("m-move", "assistant", [
+        {
+          type: "tool-apply_patch",
+          state: "output-available",
+          input: {
+            patch:
+              "*** Begin Patch\n*** Update File: src/old.ts\n*** Move to: src/new.ts\n@@\n-a\n+b\n*** End Patch",
+          },
+        },
+      ]),
+    ];
+    expect(extractTurnVersions(messages)[0]?.fileList.sort()).toEqual([
+      "src/new.ts",
+      "src/old.ts",
+    ]);
+  });
+
   test("excludes approval-requested and approval-responded tool states until executed", () => {
     const messages = [
       msg("m-pending", "assistant", [

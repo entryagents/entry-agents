@@ -77,6 +77,7 @@ export type WorkspaceReviewTabProps = GitPanelProps & {
 
 export function WorkspaceReviewTab({
   session,
+  cwd,
   messages,
   hasRepo,
   hasExistingPr: _hasExistingPr,
@@ -102,7 +103,10 @@ export function WorkspaceReviewTab({
     selectedVersionNumber,
     setSelectedVersionNumber,
   } = useGitPanel();
-  const turnVersions = useMemo(() => extractTurnVersions(messages), [messages]);
+  const turnVersions = useMemo(
+    () => extractTurnVersions(messages, cwd),
+    [messages, cwd],
+  );
   const activeVersion = useMemo(
     () =>
       selectedVersionNumber === null
@@ -178,15 +182,21 @@ export function WorkspaceReviewTab({
   // Auto-expand small change sets on initial load AND whenever the user
   // switches versions so switching versions immediately reveals that version's diffs.
   useEffect(() => {
-    const expandKey =
-      activeVersion !== null ? `v:${activeVersion.versionNumber}` : "all";
+    // Diffs load asynchronously: while the list is empty, do NOT pin the guard
+    // key, or the auto-expand never runs once the diffs arrive.
     if (uncommittedFiles.length === 0) {
-      if (lastExpandedKeyRef.current !== null) {
-        lastExpandedKeyRef.current = null;
-      }
+      lastExpandedKeyRef.current = null;
       setExpandedFiles((prev) => (prev.size === 0 ? prev : new Set()));
       return;
     }
+    // Include the file set so newly arriving files for the same version (or
+    // "all") still trigger a re-evaluation.
+    const expandKey = `${
+      activeVersion !== null ? `v:${activeVersion.versionNumber}` : "all"
+    }|${uncommittedFiles
+      .map((f) => f.path)
+      .sort()
+      .join(",")}`;
     if (lastExpandedKeyRef.current === expandKey) return;
     lastExpandedKeyRef.current = expandKey;
     const totalPatchChars = uncommittedFiles.reduce(
@@ -608,17 +618,32 @@ export function WorkspaceReviewTab({
             </p>
             {activeVersion.fileList.length > 0 ? (
               <div className="mt-2 flex w-full max-w-xs flex-col gap-1 text-left">
-                {activeVersion.fileList.map((filePath) => (
-                  <button
-                    key={filePath}
-                    type="button"
-                    onClick={() => onOpenFile?.(filePath)}
-                    className="truncate rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5 font-mono text-[11px] text-foreground transition-colors hover:bg-muted"
-                    title={filePath}
-                  >
-                    {filePath}
-                  </button>
-                ))}
+                {activeVersion.fileList.map((filePath) => {
+                  // A path deleted by the turn no longer exists on disk, so
+                  // don't offer it as an open-in-editor button.
+                  const deleted =
+                    diffFiles?.find((f) => f.path === filePath)?.status ===
+                    "deleted";
+                  return deleted ? (
+                    <span
+                      key={filePath}
+                      className="truncate rounded-md border border-border/70 bg-muted/20 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground line-through"
+                      title={`${filePath} (deleted)`}
+                    >
+                      {filePath}
+                    </span>
+                  ) : (
+                    <button
+                      key={filePath}
+                      type="button"
+                      onClick={() => onOpenFile?.(filePath)}
+                      className="truncate rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5 font-mono text-[11px] text-foreground transition-colors hover:bg-muted"
+                      title={filePath}
+                    >
+                      {filePath}
+                    </button>
+                  );
+                })}
               </div>
             ) : null}
             <div className="flex flex-wrap items-center justify-center gap-2 pt-2">

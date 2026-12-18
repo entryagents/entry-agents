@@ -106,6 +106,8 @@ const mergeMethodDescriptions: Record<MergeMethod, string> = {
 
 export type GitPanelProps = {
   session: Session;
+  /** Workspace cwd, shared with the chat feed so version numbers agree. */
+  cwd?: string;
   // Git state
   hasRepo: boolean;
   hasExistingPr: boolean;

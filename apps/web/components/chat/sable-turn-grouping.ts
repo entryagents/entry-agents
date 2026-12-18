@@ -8,10 +8,10 @@ import {
   isGitDataPart,
   shouldRenderGitDataPart,
 } from "@/lib/chat-streaming-state";
+import { isAppliedFileChangePart } from "@/lib/chat/turn-versions";
 import { isLeadIn, leadTitle } from "./lead-in";
 import { plural, thinkingHeadline } from "./timeline-util";
 
-const FILE_MODIFYING_TOOLS = new Set(["tool-write", "tool-edit"]);
 const NON_STEP_TOOLS = new Set(["tool-todo_write"]);
 const EXPLORE_TOOL_TYPES = new Set([
   "tool-read",
@@ -826,13 +826,10 @@ export function buildAssistantTurnFlow(
         part.input && typeof part.input === "object"
           ? (part.input as Record<string, unknown>)
           : undefined;
-      const isFailedOrIncompleteFileEdit =
-        part.state === "output-error" ||
-        part.state === "output-denied" ||
-        part.state === "input-streaming";
+      // Same eligibility rules as the version map: completed, non-failed
+      // file-modifying calls only.
       if (
-        !isFailedOrIncompleteFileEdit &&
-        FILE_MODIFYING_TOOLS.has(part.type) &&
+        isAppliedFileChangePart(part) &&
         typeof input?.filePath === "string" &&
         input.filePath.length > 0
       ) {

@@ -16,13 +16,8 @@ export const FILE_MODIFYING_TOOL_NAMES = new Set([
   "apply_patch",
 ]);
 
-const EXCLUDED_TOOL_STATES = new Set([
-  "output-error",
-  "output-denied",
-  "input-streaming",
-  "approval-requested",
-  "approval-responded",
-]);
+/** Only a completed tool call can have actually modified the workspace. */
+const COMPLETED_TOOL_STATE = "output-available";
 
 export interface TurnVersionEntry {
   versionNumber: number;
@@ -31,24 +26,49 @@ export interface TurnVersionEntry {
   fileList: string[];
 }
 
+/** Collapses `.`/`..` segments in a POSIX path without touching the root. */
+function normalizePosixPath(input: string): string {
+  const isAbsolute = input.startsWith("/");
+  const stack: string[] = [];
+  for (const segment of input.split("/")) {
+    if (segment === "" || segment === ".") continue;
+    if (segment === "..") {
+      if (stack.length > 0 && stack[stack.length - 1] !== "..") stack.pop();
+      else if (!isAbsolute) stack.push("..");
+      continue;
+    }
+    stack.push(segment);
+  }
+  const joined = stack.join("/");
+  return isAbsolute ? `/${joined}` : joined;
+}
+
 export function normalizeVersionFilePath(
   filePath: string,
   cwd = DEFAULT_SANDBOX_CWD,
 ): string {
-  const trimmed = filePath.trim().replace(/\\/g, "/");
+  const trimmed = normalizePosixPath(filePath.trim().replace(/\\/g, "/"));
   const normalizedCwd = cwd.replace(/\\/g, "/").replace(/\/+$/, "");
-  let rel = trimmed;
-  if (normalizedCwd.length > 0 && rel === normalizedCwd) {
-    rel = "";
-  } else if (normalizedCwd.length > 0 && rel.startsWith(`${normalizedCwd}/`)) {
-    rel = rel.slice(normalizedCwd.length + 1);
+  if (normalizedCwd.length === 0) return trimmed;
+  // Resolve relative paths against cwd before comparing, so "../x" and
+  // absolute paths under cwd both map to the same repo-relative entry.
+  const absolute = trimmed.startsWith("/")
+    ? trimmed
+    : normalizePosixPath(`${normalizedCwd}/${trimmed}`);
+  if (absolute === normalizedCwd) return "";
+  if (absolute.startsWith(`${normalizedCwd}/`)) {
+    return absolute.slice(normalizedCwd.length + 1);
   }
-  return rel.replace(/^\.\/+/, "");
+  // Outside cwd: keep absolute paths absolute so they cannot collide with a
+  // genuinely repo-relative path of the same suffix.
+  return absolute;
 }
 
 function extractPatchFilePaths(patchText: string): string[] {
   const paths: string[] = [];
-  const regex = /^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+)$/gm;
+  // `Move to:` lines carry a rename's destination, which is also changed.
+  const regex =
+    /^\*\*\*\s+(?:(?:Update|Add|Delete)\s+File|Move\s+to):\s+(.+)$/gm;
   let match: RegExpExecArray | null = regex.exec(patchText);
   while (match !== null) {
     const candidate = match[1]?.trim();
@@ -76,6 +96,26 @@ function getToolName(part: { type?: string; toolName?: string }): string {
  * (`output-denied`), and incomplete streaming-input (`input-streaming`) tool
  * calls are excluded so broken/unapplied edits never spawn phantom versions.
  */
+/**
+ * Shared gate for "this tool part really changed a file": a completed call of
+ * a file-modifying tool whose output is not a structured failure. Both the
+ * version map and the turn file-summary panel use it so they never diverge.
+ */
+export function isAppliedFileChangePart(part: {
+  type?: string;
+  toolName?: string;
+  state?: string;
+  output?: unknown;
+}): boolean {
+  if (typeof part.state === "string" && part.state !== COMPLETED_TOOL_STATE) {
+    return false;
+  }
+  if (isStructuredToolFailureOutput(part.output)) {
+    return false;
+  }
+  return FILE_MODIFYING_TOOL_NAMES.has(getToolName(part));
+}
+
 function isStructuredToolFailureOutput(output: unknown): boolean {
   if (!output || typeof output !== "object") {
     return false;
@@ -106,20 +146,14 @@ export function extractChangedFilesFromParts(
       output?: unknown;
     };
 
-    if (
-      typeof part.state === "string" &&
-      EXCLUDED_TOOL_STATES.has(part.state)
-    ) {
-      continue;
-    }
-    if (isStructuredToolFailureOutput(part.output)) {
+    // Only a completed call can have touched the workspace: pending,
+    // interrupted (input-available), awaiting approval, failed and denied
+    // calls must never create a version.
+    if (!isAppliedFileChangePart(part)) {
       continue;
     }
 
     const name = getToolName(part);
-    if (!FILE_MODIFYING_TOOL_NAMES.has(name)) {
-      continue;
-    }
 
     const input =
       part.input && typeof part.input === "object" ? part.input : undefined;
