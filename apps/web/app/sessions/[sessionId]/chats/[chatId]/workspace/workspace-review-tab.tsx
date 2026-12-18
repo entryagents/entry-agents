@@ -60,76 +60,14 @@ import {
 import { extractPatchLines } from "@/lib/review/model";
 import { cn } from "@/lib/utils";
 import type { UIMessage } from "ai";
-import { toRelativePath } from "@entry-agents/shared";
-import { DEFAULT_WORKING_DIRECTORY } from "@/lib/sandbox/config";
+import {
+  extractTurnVersions,
+  filterDiffFilesForVersion,
+} from "@/lib/chat/turn-versions";
 import type { GitPanelProps } from "../git-panel";
 import { useGitPanel } from "../git-panel-context";
 import { useReview } from "../review-context";
 import { VersionSwitcherDropdown } from "./version-switcher-dropdown";
-
-type TurnVersionEntry = {
-  versionNumber: number;
-  files: Set<string>;
-};
-
-function extractTurnVersions(
-  messages: UIMessage[] | undefined,
-  cwd = DEFAULT_WORKING_DIRECTORY,
-): TurnVersionEntry[] {
-  if (!messages || messages.length === 0) return [];
-  const versions: TurnVersionEntry[] = [];
-  for (let i = 0; i < messages.length; i++) {
-    const msg = messages[i];
-    if (msg?.role !== "assistant" || !Array.isArray(msg.parts)) continue;
-    const files = new Set<string>();
-    for (const rawPart of msg.parts) {
-      const part = rawPart as {
-        type?: string;
-        toolName?: string;
-        input?: Record<string, unknown>;
-      };
-      const name =
-        part.toolName ??
-        (typeof part.type === "string" && part.type.startsWith("tool-")
-          ? part.type.slice(5)
-          : "");
-      if (
-        name !== "write" &&
-        name !== "write_file" &&
-        name !== "edit" &&
-        name !== "edit_file" &&
-        name !== "multi_edit" &&
-        name !== "str_replace" &&
-        name !== "delete" &&
-        name !== "delete_file" &&
-        name !== "remove_file" &&
-        name !== "rm" &&
-        name !== "apply_patch"
-      ) {
-        continue;
-      }
-      const input = part.input ?? {};
-      const filePath =
-        typeof input.file_path === "string"
-          ? input.file_path
-          : typeof input.filePath === "string"
-            ? input.filePath
-            : typeof input.path === "string"
-              ? input.path
-              : null;
-      if (filePath) {
-        files.add(toRelativePath(filePath, cwd).replace(/^\/+/, ""));
-      }
-    }
-    if (files.size > 0) {
-      versions.push({
-        versionNumber: Math.floor(i / 2) + 1,
-        files,
-      });
-    }
-  }
-  return versions;
-}
 
 export type WorkspaceReviewTabProps = GitPanelProps & {
   messages?: UIMessage[];
@@ -139,6 +77,7 @@ export type WorkspaceReviewTabProps = GitPanelProps & {
 
 export function WorkspaceReviewTab({
   session,
+  cwd,
   messages,
   hasRepo,
   hasExistingPr: _hasExistingPr,
@@ -164,7 +103,10 @@ export function WorkspaceReviewTab({
     selectedVersionNumber,
     setSelectedVersionNumber,
   } = useGitPanel();
-  const turnVersions = useMemo(() => extractTurnVersions(messages), [messages]);
+  const turnVersions = useMemo(
+    () => extractTurnVersions(messages, cwd),
+    [messages, cwd],
+  );
   const activeVersion = useMemo(
     () =>
       selectedVersionNumber === null
@@ -205,25 +147,58 @@ export function WorkspaceReviewTab({
     null,
   );
 
-  const uncommittedFiles = useMemo(() => {
-    const all = diffFiles ?? [];
-    if (!activeVersion) return all;
-    const filtered = all.filter((f) =>
-      activeVersion.files.has(f.path.replace(/^\/+/, "")),
-    );
-    return filtered.length > 0 ? filtered : all;
-  }, [diffFiles, activeVersion]);
+  const chatIdentityKey = `${session.id}:${messages?.[0]?.id ?? ""}`;
+  const prevChatIdentityRef = useRef(chatIdentityKey);
+
+  // Reset selectedVersionNumber when switching sessions/chats even if the new chat also has vN
+  useEffect(() => {
+    if (prevChatIdentityRef.current !== chatIdentityKey) {
+      prevChatIdentityRef.current = chatIdentityKey;
+      setSelectedVersionNumber(null);
+      return;
+    }
+    if (
+      selectedVersionNumber !== null &&
+      !turnVersions.some((v) => v.versionNumber === selectedVersionNumber)
+    ) {
+      setSelectedVersionNumber(null);
+    }
+  }, [
+    chatIdentityKey,
+    selectedVersionNumber,
+    turnVersions,
+    setSelectedVersionNumber,
+  ]);
+
+  const uncommittedFiles = useMemo(
+    () => filterDiffFilesForVersion(diffFiles, activeVersion),
+    [diffFiles, activeVersion],
+  );
   const [revealedLargeDiffs, setRevealedLargeDiffs] = useState<Set<string>>(
     () => new Set(),
   );
-  const didInitExpandRef = useRef(false);
+  const lastExpandedKeyRef = useRef<string | null>(null);
 
-  // Auto-expand only small change sets (<= 4 files and <= 40 KB total patch)
-  // so opening a large diff never mounts dozens of Shiki/Shadow-DOM PatchDiff
-  // instances simultaneously and crashes Chrome.
+  // Auto-expand small change sets on initial load AND whenever the user
+  // switches versions so switching versions immediately reveals that version's diffs.
   useEffect(() => {
-    if (didInitExpandRef.current || uncommittedFiles.length === 0) return;
-    didInitExpandRef.current = true;
+    // Diffs load asynchronously: while the list is empty, do NOT pin the guard
+    // key, or the auto-expand never runs once the diffs arrive.
+    if (uncommittedFiles.length === 0) {
+      lastExpandedKeyRef.current = null;
+      setExpandedFiles((prev) => (prev.size === 0 ? prev : new Set()));
+      return;
+    }
+    // Include the file set so newly arriving files for the same version (or
+    // "all") still trigger a re-evaluation.
+    const expandKey = `${
+      activeVersion !== null ? `v:${activeVersion.versionNumber}` : "all"
+    }|${uncommittedFiles
+      .map((f) => f.path)
+      .sort()
+      .join(",")}`;
+    if (lastExpandedKeyRef.current === expandKey) return;
+    lastExpandedKeyRef.current = expandKey;
     const totalPatchChars = uncommittedFiles.reduce(
       (sum, f) => sum + (f.diff?.length ?? 0),
       0,
@@ -236,9 +211,11 @@ export function WorkspaceReviewTab({
       );
       if (firstSmall) {
         setExpandedFiles(new Set([firstSmall.path]));
+      } else {
+        setExpandedFiles(new Set());
       }
     }
-  }, [uncommittedFiles]);
+  }, [uncommittedFiles, activeVersion]);
 
   // Auto-expand and scroll to focusedDiffFile when openDiffToFile is triggered
   useEffect(() => {
@@ -627,6 +604,57 @@ export function WorkspaceReviewTab({
               aria-hidden="true"
             />
             <span>Loading changes…</span>
+          </div>
+        ) : uncommittedFiles.length === 0 && activeVersion !== null ? (
+          <div className="rail-empty">
+            <p className="rail-empty-title">
+              No remaining uncommitted diffs in Version{" "}
+              {activeVersion.versionNumber}
+            </p>
+            <p>
+              The files changed in Version {activeVersion.versionNumber} were
+              already committed, discarded, or have no current diff against
+              HEAD.
+            </p>
+            {activeVersion.fileList.length > 0 ? (
+              <div className="mt-2 flex w-full max-w-xs flex-col gap-1 text-left">
+                {activeVersion.fileList.map((filePath) => {
+                  // A path deleted by the turn no longer exists on disk, so
+                  // don't offer it as an open-in-editor button.
+                  const deleted =
+                    diffFiles?.find((f) => f.path === filePath)?.status ===
+                    "deleted";
+                  return deleted ? (
+                    <span
+                      key={filePath}
+                      className="truncate rounded-md border border-border/70 bg-muted/20 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground line-through"
+                      title={`${filePath} (deleted)`}
+                    >
+                      {filePath}
+                    </span>
+                  ) : (
+                    <button
+                      key={filePath}
+                      type="button"
+                      onClick={() => onOpenFile?.(filePath)}
+                      className="truncate rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5 font-mono text-[11px] text-foreground transition-colors hover:bg-muted"
+                      title={filePath}
+                    >
+                      {filePath}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+            <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+              <button
+                type="button"
+                className="sable-btn-sm"
+                onClick={() => setSelectedVersionNumber(null)}
+              >
+                <span>Show all changes</span>
+              </button>
+            </div>
           </div>
         ) : uncommittedFiles.length === 0 ? (
           <div className="rail-empty">
