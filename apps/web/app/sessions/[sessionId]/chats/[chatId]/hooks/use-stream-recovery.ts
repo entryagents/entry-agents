@@ -64,6 +64,8 @@ export function useStreamRecovery({
   const divergenceTrackerRef = useRef(new StreamDivergenceTracker());
   const retryChatStreamRef = useRef(retryChatStream);
   retryChatStreamRef.current = retryChatStream;
+  const onReconcileSnapshotRef = useRef(onReconcileSnapshot);
+  onReconcileSnapshotRef.current = onReconcileSnapshot;
   const liveStateRef = useRef({
     status,
     isChatInFlight,
@@ -272,6 +274,11 @@ export function useStreamRecovery({
           isVisibilityRecovery: Boolean(opts?.isVisibilityRecovery),
         });
 
+        const serverAdvancedWhileHidden =
+          Boolean(opts?.isVisibilityRecovery) &&
+          previous !== null &&
+          previous.stamp !== serverStamp;
+
         if (divergence.kind === "reconnect") {
           inFlightStartedAtRef.current = nowAfterProbe;
           reportChatDiagnostic({
@@ -296,7 +303,15 @@ export function useStreamRecovery({
               isVisibilityRecovery: Boolean(opts?.isVisibilityRecovery),
             },
           });
+          // Reconcile persisted DB checkpoint immediately so returning users see
+          // the latest model progress right away while the SSE stream re-attaches.
+          void Promise.resolve(onReconcileSnapshot?.()).catch(() => {});
           retryChatStream({ auto: true, strategy: "reconnect" });
+        } else if (serverAdvancedWhileHidden) {
+          // Even if the SSE socket stayed alive across a tab switch, merge the
+          // latest Postgres checkpoint immediately so the UI catches up in <200ms
+          // instead of waiting for buffered/throttled browser frames.
+          void Promise.resolve(onReconcileSnapshot?.()).catch(() => {});
         }
       } catch {
         // Ignore transient probe failures and try again on next interval.
@@ -337,7 +352,7 @@ export function useStreamRecovery({
   // restored from bfcache), force an immediate reconnect/reconcile so Chrome's
   // buffered SSE chunks can never keep the UI stuck on stale progress.
   useEffect(() => {
-    const LONG_BACKGROUND_THRESHOLD_MS = 30_000;
+    const LONG_BACKGROUND_THRESHOLD_MS = 10_000;
     let hiddenAt: number | null =
       document.visibilityState === "hidden" ? Date.now() : null;
 
@@ -345,7 +360,13 @@ export function useStreamRecovery({
       lastStreamRecoveryAtRef.current = 0;
       hasAutoRetriedCurrentErrorRef.current = false;
       if (liveStateRef.current.isChatInFlight && !isChatStoppedByUser(chatId)) {
+        void Promise.resolve(onReconcileSnapshotRef.current?.()).catch(
+          () => {},
+        );
         retryChatStreamRef.current({ auto: true, strategy: "reconnect" });
+        // Record the recovery so the focus/visibility probe that usually
+        // follows a tab return does not reconnect a second time.
+        lastStreamRecoveryAtRef.current = Date.now();
       } else {
         maybeRecoverStreamOnVisibility();
       }
@@ -359,6 +380,8 @@ export function useStreamRecovery({
       if (document.visibilityState === "visible") {
         const hiddenDurationMs = hiddenAt !== null ? Date.now() - hiddenAt : 0;
         hiddenAt = null;
+        // Never let a background poll throttle swallow a real tab-return check.
+        lastStreamRecoveryAtRef.current = 0;
         if (hiddenDurationMs >= LONG_BACKGROUND_THRESHOLD_MS) {
           triggerLongBackgroundRecovery();
           return;

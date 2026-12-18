@@ -653,6 +653,10 @@ export class AbortableChatTransport<
     return this._state.activeWorkflowRunId;
   }
 
+  setActiveWorkflowRunId(runId: string | null): void {
+    this._state.activeWorkflowRunId = runId;
+  }
+
   hasActiveSendMessages(): boolean {
     return this._state.activeSendMessagesCount > 0;
   }
