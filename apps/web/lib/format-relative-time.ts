@@ -28,16 +28,25 @@ function toDate(value: Date | string | number): Date {
  * Accepts Date objects, ISO strings, and raw timestamp strings.
  *
  * @param suffix - Whether to append " ago" to relative labels (default: true)
+ * @param nowMs - Reference "now" for deterministic output. Intended for tests
+ *   and SSR callers that need a stable value; defaults to Date.now().
+ * @param timeZone - Timezone for the >7d calendar-date fallback. Defaults to
+ *   local time; pass "UTC" only where the label is server-rendered, so SSR and
+ *   hydration agree.
  */
 export function formatRelativeTime(
   date: Date | string,
-  { suffix = true }: { suffix?: boolean } = {},
+  {
+    suffix = true,
+    nowMs,
+    timeZone,
+  }: { suffix?: boolean; nowMs?: number; timeZone?: string } = {},
 ): string {
   const d = toDate(date);
   const ts = d.getTime();
   if (Number.isNaN(ts)) return "";
 
-  const now = Date.now();
+  const now = nowMs ?? Date.now();
   const diffMs = now - ts;
 
   // Future dates (clock skew) → treat as just now
@@ -57,5 +66,6 @@ export function formatRelativeTime(
   return d.toLocaleDateString("en-US", {
     month: "short",
     day: "numeric",
+    ...(timeZone ? { timeZone } : {}),
   });
 }
