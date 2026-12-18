@@ -4,6 +4,7 @@ import type {
   ModelMessage,
   UIMessageChunk,
 } from "ai";
+import { extractSessionFailureReason } from "@/lib/db/session-status-reconcile";
 import type { SandboxState } from "@entry-agents/sandbox";
 import {
   reportUndefined,
@@ -4775,7 +4776,16 @@ export async function runAgentWorkflow(options: Options) {
         if (workflowStatus !== "aborted") {
           const terminalState =
             workflowStatus === "failed" || caughtError ? "failed" : "completed";
-          await reconcileSessionStatusStep(options.sessionId, terminalState);
+          const failureReason =
+            terminalState === "failed"
+              ? extractSessionFailureReason(caughtError, workflowStatus)
+              : undefined;
+          await reconcileSessionStatusStep(
+            options.sessionId,
+            terminalState,
+            undefined,
+            failureReason,
+          );
         }
         if (!skipSandboxLifecycle) {
           await kickSandboxLifecycleStep(options.sessionId);

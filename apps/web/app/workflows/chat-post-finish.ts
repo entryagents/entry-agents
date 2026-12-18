@@ -464,12 +464,13 @@ export async function reconcileSessionStatusStep(
   sessionId: string,
   status: "completed" | "failed",
   telemetrySnapshot?: import("./workflow-telemetry-tracker").WorkflowTelemetrySnapshot,
+  failureReason?: string | null,
 ): Promise<void> {
   "use step";
   try {
     const tasks: Array<Promise<unknown>> = [
       import("@/lib/db/sessions").then(({ reconcileSessionStatus }) =>
-        reconcileSessionStatus(sessionId, status),
+        reconcileSessionStatus(sessionId, status, failureReason),
       ),
     ];
     if (telemetrySnapshot) {
