@@ -22,11 +22,14 @@ const RUN_ID_MISMATCH_COOLDOWN_MS = 3_000;
 const SERVER_AHEAD_RECONNECT_COOLDOWN_MS = 10_000;
 const SERVER_AHEAD_MAX_STALE_MS = 4_000;
 const SERVER_AHEAD_ADVANCE_THRESHOLD = 2;
-// Server SSE heartbeat emits `: keepalive\n\n` every 5_000ms (see sse-heartbeat.ts).
-// Visibility threshold MUST exceed one full 5s heartbeat interval + jitter so
-// healthy tabs returning 3.1-5.0s after a keepalive are never falsely killed.
+// Server SSE heartbeat emits `: keepalive\n\n` every 5_000ms, but the
+// heartbeat's elapsed-time check only runs on a 2.5s timer tick and browser
+// timers are clamped while a tab is hidden -- so the observed gap between
+// bytes can be far longer than 5s. The visibility threshold is therefore 3x
+// the heartbeat interval: healthy tabs are never falsely killed just because
+// they were hidden across a couple of ticks.
 export const DEAD_SOCKET_FOREGROUND_MS = 20_000;
-export const DEAD_SOCKET_VISIBILITY_MS = 10_000;
+export const DEAD_SOCKET_VISIBILITY_MS = 15_000;
 const DEAD_SOCKET_COOLDOWN_MS = 8_000;
 
 /**
@@ -49,7 +52,7 @@ const DEAD_SOCKET_COOLDOWN_MS = 8_000;
  * 3. Half-open / dead TCP socket:
  *    - Only evaluated while the server reports an active stream (`serverActiveStreamId`).
  *    - Both transport bytes (`clientLastTransportByteAt`) AND parsed UI chunks
- *      (`clientLastUiChunkAt`) stop arriving (> 20s foreground or > 10s (2x heartbeat) after
+ *      (`clientLastUiChunkAt`) stop arriving (> 20s foreground or > 15s (3x heartbeat) after
  *      returning to the tab — strictly above the 5s server keepalive interval).
  *    -> Returns `{ kind: "reconnect", reason: "dead-socket" }`.
  */
@@ -119,7 +122,11 @@ export class StreamDivergenceTracker {
       normalizedServerUpdatedAt !== null &&
       normalizedServerUpdatedAt !== this.lastSeenServerUpdatedAt
     ) {
-      if (this.lastSeenServerUpdatedAt !== null) {
+      // On a visibility return with no baseline yet, the first observed
+      // server checkpoint IS an unseen advance -- otherwise a tab that was
+      // hidden before any steady-state probe would never trigger immediate
+      // recovery.
+      if (this.lastSeenServerUpdatedAt !== null || isVisibilityRecovery) {
         this.unseenServerAdvanceCount += 1;
         if (this.firstUnseenAdvanceLocalAt === null) {
           this.firstUnseenAdvanceLocalAt = now;

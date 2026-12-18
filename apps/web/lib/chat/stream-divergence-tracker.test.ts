@@ -256,7 +256,7 @@ describe("StreamDivergenceTracker", () => {
     ).toEqual({ kind: "none" });
   });
 
-  test("triggers dead-socket when transport bytes stop arriving past 20s foreground or 5.5s visibility return", () => {
+  test("triggers dead-socket when transport bytes stop arriving past 20s foreground or 15s visibility return", () => {
     const tracker = new StreamDivergenceTracker();
 
     expect(
@@ -272,11 +272,13 @@ describe("StreamDivergenceTracker", () => {
       }),
     ).toEqual({ kind: "reconnect", reason: "dead-socket" });
 
-    tracker.reset();
+    // Fresh tracker: the visibility case must stand on its own, not inherit
+    // state from the foreground case above.
+    const visibilityTracker = new StreamDivergenceTracker();
 
     expect(
-      tracker.evaluate({
-        now: 111_000,
+      visibilityTracker.evaluate({
+        now: 116_000,
         serverUpdatedAt: "2026-11-25T10:00:00.000Z",
         serverActiveStreamId: "wrun_1",
         clientActiveWorkflowRunId: "wrun_1",

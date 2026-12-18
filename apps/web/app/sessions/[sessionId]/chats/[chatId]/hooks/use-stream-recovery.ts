@@ -364,6 +364,9 @@ export function useStreamRecovery({
           () => {},
         );
         retryChatStreamRef.current({ auto: true, strategy: "reconnect" });
+        // Record the recovery so the focus/visibility probe that usually
+        // follows a tab return does not reconnect a second time.
+        lastStreamRecoveryAtRef.current = Date.now();
       } else {
         maybeRecoverStreamOnVisibility();
       }
