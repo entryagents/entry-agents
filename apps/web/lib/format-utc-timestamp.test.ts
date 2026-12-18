@@ -25,7 +25,7 @@ describe("Hydration-safe deterministic timestamp formatting", () => {
         ts: formatDeterministicTimestamp(iso),
         full: formatDeterministicTimestamp(iso, { includeYear: true }),
         clock: formatDeterministicClock(iso),
-        rel: formatRelativeTime(iso, { suffix: false, nowMs: fixedNow }),
+        rel: formatRelativeTime(iso, { suffix: false, nowMs: fixedNow, timeZone: "UTC" }),
       }));
       console.log(JSON.stringify(out));
     `;
@@ -69,9 +69,14 @@ describe("Hydration-safe deterministic timestamp formatting", () => {
         nowMs: now,
       }),
     ).toBe("5m");
-    expect(formatRelativeTime("2026-12-01T23:30:00.000Z", { nowMs: now })).toBe(
-      "Dec 1",
-    );
+    // ISO strings carry their own offset, so the fallback day is the same in
+    // every zone; UTC is passed explicitly for the server-rendered sidebar.
+    expect(
+      formatRelativeTime("2026-12-01T23:30:00.000Z", {
+        nowMs: now,
+        timeZone: "UTC",
+      }),
+    ).toBe("Dec 1");
     expect(formatDeterministicClock("2026-12-17T08:05:09.000Z")).toBe(
       "08:05 UTC",
     );
@@ -80,5 +85,25 @@ describe("Hydration-safe deterministic timestamp formatting", () => {
         includeYear: true,
       }),
     ).toBe("Dec 17, 2026, 8:05 AM UTC");
+  });
+
+  test("renders midnight as 00:xx, not 24:xx", () => {
+    // en-US with hour12:false selects the h24 cycle, which prints "24:05".
+    expect(formatDeterministicClock("2026-12-17T00:05:09.000Z")).toBe(
+      "00:05 UTC",
+    );
+    expect(formatDeterministicClock("2026-12-17T00:00:00.000Z")).toBe(
+      "00:00 UTC",
+    );
+  });
+
+  test("parses timezone-less DB strings as UTC, matching SSR", () => {
+    // Browsers would parse this as local time and shift the value.
+    expect(formatDeterministicClock("2026-12-17 08:05:09")).toBe(
+      formatDeterministicClock("2026-12-17T08:05:09.000Z"),
+    );
+    expect(formatDeterministicTimestamp("2026-12-17T08:05:09")).toBe(
+      formatDeterministicTimestamp("2026-12-17T08:05:09Z"),
+    );
   });
 });

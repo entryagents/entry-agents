@@ -28,12 +28,22 @@ const FULL_TIMESTAMP_FORMATTER = new Intl.DateTimeFormat("en-US", {
 const CLOCK_FORMATTER = new Intl.DateTimeFormat("en-US", {
   hour: "2-digit",
   minute: "2-digit",
-  hour12: false,
+  // h23 (not hour12:false): with en-US, hour12:false selects the h24 cycle,
+  // which renders 00:05 as "24:05".
+  hourCycle: "h23",
   timeZone: "UTC",
 });
 
 function toValidDate(value: Date | number | string): Date | null {
-  const date = value instanceof Date ? value : new Date(value);
+  let source: Date | number | string = value;
+  if (typeof value === "string") {
+    // A timezone-less DB timestamp is parsed as LOCAL time by browsers and
+    // UTC on the server -- the exact mismatch this module exists to prevent.
+    const s = value.trim();
+    const hasTimezone = s.endsWith("Z") || /[+-]\d{2}:?\d{2}$/.test(s);
+    source = hasTimezone ? s : `${s.replace(" ", "T")}Z`;
+  }
+  const date = source instanceof Date ? source : new Date(source);
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
