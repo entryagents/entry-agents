@@ -423,7 +423,13 @@ export function describeCronExpression(
   if (!isAllDom && isAllMonth && isAllDow) {
     const domStep = parseStep(domTok);
     if (domStep) {
-      return `Every ${domStep === 1 ? "" : `${domStep} `}days at ${timePhrase.replace(/^at /, "")}${tzSuffix}`;
+      // Day-of-month resets each month, so this is not a continuous cadence
+      // across month boundaries -- say so instead of "Every N days".
+      const dayList =
+        domStep === 1
+          ? "every day"
+          : `days ${Array.from({ length: Math.ceil(31 / domStep) }, (_, i) => i * domStep + 1).join(", ")}`;
+      return `On ${dayList} of every month at ${timePhrase.replace(/^at /, "")}${tzSuffix}`;
     }
     return `On the ${describeDayOfMonth(domTok)} of every month ${timePhrase}${tzSuffix}`;
   }

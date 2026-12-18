@@ -84,6 +84,47 @@ function getZonedParts(
   };
 }
 
+/**
+ * Returns the smallest minute offset (> fromOffset) at which the local date
+ * in `tz` differs from the date at `fromOffset`. Exact for DST days because it
+ * probes real zoned parts: an exponential search bounds the jump, then a
+ * binary search lands on the first minute of the next local day.
+ */
+function findNextLocalDayStart(
+  startMs: number,
+  fromOffset: number,
+  tz: string,
+  maxMinutes: number,
+): number {
+  const dayKeyAt = (offset: number) => {
+    const q = getZonedParts(new Date(startMs + offset * 60_000), tz);
+    return `${q.year}-${q.month}-${q.day}`;
+  };
+  const currentKey = dayKeyAt(fromOffset);
+  const limit = Math.min(maxMinutes, fromOffset + 26 * 60);
+  let lo = fromOffset;
+  let hi = fromOffset;
+  let probe = 60;
+  while (hi < limit && dayKeyAt(hi) === currentKey) {
+    lo = hi;
+    hi = Math.min(limit, fromOffset + probe);
+    probe *= 2;
+  }
+  if (hi >= limit && dayKeyAt(hi) === currentKey) {
+    return limit;
+  }
+  // Binary search the first offset whose date differs.
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (dayKeyAt(mid) === currentKey) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return hi;
+}
+
 function parseCronField(
   field: string,
   min: number,
@@ -202,21 +243,27 @@ export function validateSchedule(
     if (!mins || !hours || !doms || !months || !dows) {
       return { ok: false, error: `Invalid cron expression: ${expr}` };
     }
-    // Enforce >= 15 minute minimum cadence to prevent runaway loops
+    // Enforce >= 15 minute minimum cadence to prevent runaway loops. Any
+    // multi-minute set that runs every hour of every day is checked -- not
+    // just sets larger than 4 -- and the wraparound gap (last -> first + 60)
+    // is included, so "0,10,20 * * * *" cannot bypass the guard.
     if (
-      mins.size > 4 &&
+      mins.size > 1 &&
       hours.size === 24 &&
       doms.size === 31 &&
       months.size === 12
     ) {
       const sorted = Array.from(mins).sort((a, b) => a - b);
+      const gaps: number[] = [];
       for (let i = 1; i < sorted.length; i++) {
-        if (sorted[i]! - sorted[i - 1]! < MIN_INTERVAL_MINUTES) {
-          return {
-            ok: false,
-            error: `Minimum automation cadence is every ${MIN_INTERVAL_MINUTES} minutes.`,
-          };
-        }
+        gaps.push(sorted[i]! - sorted[i - 1]!);
+      }
+      gaps.push(sorted[0]! + 60 - sorted[sorted.length - 1]!);
+      if (gaps.some((gap) => gap < MIN_INTERVAL_MINUTES)) {
+        return {
+          ok: false,
+          error: `Minimum automation cadence is every ${MIN_INTERVAL_MINUTES} minutes.`,
+        };
       }
     }
     // 28-year window: a full Gregorian leap cycle, so leap-day + weekday
@@ -263,23 +310,57 @@ export function findNextCronRunAt(
   }
   const dows = new Set(Array.from(rawDows).map((d) => (d === 7 ? 0 : d)));
 
+  // Cheap impossibility pre-check: if no day-of-month the expression allows
+  // can ever exist in an allowed month (e.g. Feb 31), give up immediately
+  // instead of scanning the whole window.
+  const maxDayByMonth: Record<number, number> = {
+    1: 31,
+    2: 29,
+    3: 31,
+    4: 30,
+    5: 31,
+    6: 30,
+    7: 31,
+    8: 31,
+    9: 30,
+    10: 31,
+    11: 30,
+    12: 31,
+  };
+  const anyPossibleDay = [...months].some((month) =>
+    [...doms].some((day) => day <= (maxDayByMonth[month] ?? 31)),
+  );
+  if (!anyPossibleDay) {
+    return null;
+  }
+
   // Start at the next whole minute WITHOUT adding an extra minute: when
   // fromDate has non-zero seconds (e.g. 10:14:30), the 10:15 run must still be
   // a candidate. Adding 60s before rounding up would jump to 10:16 and skip it.
   const startMs = Math.floor(fromDate.getTime() / 60_000) * 60_000 + 60_000;
   const maxMinutes = maxDays * 24 * 60;
+  // Caches the local date of the day whose start we last located, so the
+  // midnight search runs once per day instead of once per candidate.
+  let locatedDayKey = "";
+  let nextDayStartOffset = 0;
   for (let offsetMin = 0; offsetMin < maxMinutes; offsetMin++) {
     const candidate = new Date(startMs + offsetMin * 60_000);
     const p = getZonedParts(candidate, tz);
     if (!months.has(p.month) || !doms.has(p.day) || !dows.has(p.weekday)) {
-      // Jump to the START of the next local calendar day by probing real
-      // zoned parts -- never by assuming a fixed 24-hour day (DST days are
-      // 23 or 25 hours) and never past a day that could still match.
-      const msIntoDay = ((p.hour * 60 + p.minute) * 60 + p.second) * 1000;
-      offsetMin += Math.max(
-        0,
-        Math.ceil((86_400_000 - msIntoDay) / 60_000) - 1,
-      );
+      // Jump to the EXACT start of the next local day: elapsed-millisecond
+      // arithmetic assumes a fixed 24h day (DST days are 23h/25h), and a
+      // safety margin can overshoot a matching 00:xx run.
+      const dayKey = `${p.year}-${p.month}-${p.day}`;
+      if (dayKey !== locatedDayKey) {
+        locatedDayKey = dayKey;
+        nextDayStartOffset = findNextLocalDayStart(
+          startMs,
+          offsetMin,
+          tz,
+          maxMinutes,
+        );
+      }
+      offsetMin = Math.max(offsetMin, nextDayStartOffset - 1);
       continue;
     }
     if (!hours.has(p.hour)) {

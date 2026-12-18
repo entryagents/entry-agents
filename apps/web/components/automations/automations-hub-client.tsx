@@ -321,42 +321,32 @@ export function AutomationsHubClient({
     return () => clearTimeout(timer);
   }, [form.scheduleType, form.cronExpression]);
   // A minute tick so the "Next runs" preview rolls forward while the dialog
-  // stays open instead of showing runs whose time has already passed.
+  // stays open instead of showing runs whose time has already passed. Refresh
+  // immediately on open so a dialog opened long after mount never computes
+  // from a stale timestamp.
   const [nowTick, setNowTick] = useState(() => Date.now());
   useEffect(() => {
     if (!dialogOpen) {
       return;
     }
+    setNowTick(Date.now());
     const timer = setInterval(() => setNowTick(Date.now()), 60_000);
     return () => clearInterval(timer);
   }, [dialogOpen]);
-  const safeCronTimezone = isValidTimezone(form.timezone)
-    ? form.timezone
-    : "UTC";
   const cronPreview = useMemo(() => {
     if (form.scheduleType !== "cron") {
       return null;
     }
-    // Prefer the live value when the debounce has not caught up yet, so
-    // opening the dialog or switching back to cron never shows a previous
-    // expression's summary for 180ms.
-    const expression =
-      debouncedCron === form.cronExpression
-        ? debouncedCron
-        : form.cronExpression;
+    // Pass the raw timezone: previewCronSchedule returns an explicit
+    // invalid-timezone error, matching what saving will reject. Silently
+    // previewing in UTC would mislead the user.
     return previewCronSchedule(
-      expression,
-      safeCronTimezone,
+      debouncedCron,
+      form.timezone,
       3,
       new Date(nowTick),
     );
-  }, [
-    form.scheduleType,
-    form.cronExpression,
-    debouncedCron,
-    safeCronTimezone,
-    nowTick,
-  ]);
+  }, [form.scheduleType, form.timezone, debouncedCron, nowTick]);
   const [saving, setSaving] = useState(false);
 
   const automationNameById = useMemo(() => {
@@ -388,13 +378,17 @@ export function AutomationsHubClient({
 
   const openCreateDialog = useCallback(() => {
     setEditingId(null);
-    setForm(defaultFormState());
+    const next = defaultFormState();
+    setForm(next);
+    // Sync the debounced cron immediately so the preview never shows the
+    // previous automation's expression while the 180ms debounce catches up.
+    setDebouncedCron(next.cronExpression);
     setDialogOpen(true);
   }, []);
 
   const openEditDialog = useCallback((a: SerializedAutomation) => {
     setEditingId(a.id);
-    setForm({
+    const next = {
       name: a.name,
       description: a.description ?? "",
       prompt: a.prompt,
@@ -411,7 +405,9 @@ export function AutomationsHubClient({
       maxSpendCentsPerRun:
         a.maxSpendCentsPerRun != null ? String(a.maxSpendCentsPerRun) : "",
       notifyEmailOn: a.notifyEmailOn,
-    });
+    };
+    setForm(next);
+    setDebouncedCron(next.cronExpression);
     setDialogOpen(true);
   }, []);
 
@@ -1196,8 +1192,7 @@ export function AutomationsHubClient({
                 {cronPreview.ok && cronPreview.nextRuns.length > 0 ? (
                   <div className="space-y-1 border-t border-border/60 pt-2">
                     <span className="text-[11px] font-medium text-muted-foreground">
-                      Next {cronPreview.nextRuns.length} runs (
-                      {safeCronTimezone})
+                      Next {cronPreview.nextRuns.length} runs ({form.timezone})
                     </span>
                     <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums text-foreground/85">
                       {cronPreview.nextRuns.map((runDate) => (
@@ -1208,7 +1203,9 @@ export function AutomationsHubClient({
                             day: "numeric",
                             hour: "numeric",
                             minute: "2-digit",
-                            timeZone: safeCronTimezone,
+                            timeZone: isValidTimezone(form.timezone)
+                              ? form.timezone
+                              : "UTC",
                           }).format(runDate)}
                         </span>
                       ))}

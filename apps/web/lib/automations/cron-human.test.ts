@@ -153,6 +153,37 @@ describe("cron-human (plain-English automation schedule helper)", () => {
     }
   });
 
+  test("finds the next day's 00:00 after a DST spring-forward day", () => {
+    // Sunday 00:30 NY on the 23-hour spring-forward day: Monday 00:00
+    // (04:00Z, EDT) must be found, not skipped past by day arithmetic.
+    const res = previewCronSchedule(
+      "0 0 * * 1",
+      "America/New_York",
+      1,
+      new Date("2026-03-08T05:30:00Z"),
+    );
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.nextRuns[0]?.toISOString()).toBe("2026-03-09T04:00:00.000Z");
+    }
+  });
+
+  test("rejects sub-15-minute cadences even with a short minute list", () => {
+    const res = previewCronSchedule("0,10,20 * * * *", "UTC", 1);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error).toContain("15 minutes");
+    }
+  });
+
+  test("preview surfaces an invalid timezone instead of coercing to UTC", () => {
+    const res = previewCronSchedule("0 9 * * *", "Not/AZone", 1);
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error).toContain("Invalid IANA timezone");
+    }
+  });
+
   test("stays correct across a DST spring-forward day", () => {
     // 2026-03-08 is a spring-forward day in America/New_York (23h day).
     // Midnight Sunday must still be found, not skipped by day arithmetic.
@@ -186,7 +217,9 @@ describe("cron-human (plain-English automation schedule helper)", () => {
 
   test("describes day-of-month and month steps grammatically", () => {
     const dom = describeCronExpression("0 9 */2 * *");
-    expect(dom).toContain("Every 2 days");
+    // The day field resets monthly, so the wording lists the real days
+    // rather than claiming a continuous two-day cadence.
+    expect(dom).toContain("days 1, 3, 5");
     expect(dom).not.toContain("On the Every");
     const month = describeCronExpression("0 9 1 */2 *");
     expect(month).toContain("Every 2 months on the 1st");
