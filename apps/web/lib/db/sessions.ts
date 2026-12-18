@@ -835,6 +835,72 @@ export async function claimChatActiveStreamId(
   return Boolean(updated);
 }
 
+/**
+ * Atomic single-round-trip variant of claimChatActiveStreamId that also returns
+ * the chat row's current lifecycle status (e.g. "cancelled"), eliminating the
+ * extra post-claim getChatById round-trip on the POST /api/chat hot path.
+ */
+export async function claimChatActiveStreamIdWithStatus(
+  chatId: string,
+  workflowRunId: string,
+): Promise<{ claimed: boolean; status: string | null }> {
+  const [updated] = await db
+    .update(chats)
+    .set({ activeStreamId: workflowRunId })
+    .where(
+      and(
+        eq(chats.id, chatId),
+        or(
+          isNull(chats.activeStreamId),
+          eq(chats.activeStreamId, workflowRunId),
+        ),
+      ),
+    )
+    .returning({ id: chats.id, status: chats.status });
+
+  return {
+    claimed: Boolean(updated),
+    status: updated?.status ?? null,
+  };
+}
+
+/**
+ * Atomic single-round-trip workflow claim: rejects already-cancelled chats,
+ * claims an empty/same/previous-segment activeStreamId slot, and transitions
+ * status to "running" in ONE SQL UPDATE instead of 3 sequential queries.
+ */
+export async function claimChatActiveStreamAndMarkRunning(
+  chatId: string,
+  workflowRunId: string,
+  previousWorkflowRunId?: string,
+): Promise<boolean> {
+  const slotMatches = previousWorkflowRunId
+    ? or(
+        isNull(chats.activeStreamId),
+        eq(chats.activeStreamId, workflowRunId),
+        eq(chats.activeStreamId, previousWorkflowRunId),
+      )
+    : or(isNull(chats.activeStreamId), eq(chats.activeStreamId, workflowRunId));
+
+  const [updated] = await db
+    .update(chats)
+    .set({
+      activeStreamId: workflowRunId,
+      status: "running",
+      runStatusUpdatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(chats.id, chatId),
+        or(isNull(chats.status), ne(chats.status, "cancelled")),
+        slotMatches,
+      ),
+    )
+    .returning({ id: chats.id });
+
+  return Boolean(updated);
+}
+
 export async function deleteChat(chatId: string) {
   await db.delete(chats).where(eq(chats.id, chatId));
 }
