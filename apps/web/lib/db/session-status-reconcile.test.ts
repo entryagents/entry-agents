@@ -1,11 +1,15 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import {
   buildSessionStatusReconcilePatch,
   DEFAULT_SESSION_FAILURE_REASON,
   extractSessionFailureReason,
-  preserveFailedSessionLifecycleError,
   sanitizeSessionFailureReason,
 } from "./session-status-reconcile";
+
+// The lifecycle module is server-only; stub the guard for this unit test.
+mock.module("server-only", () => ({}));
+const { buildHibernatedLifecycleUpdate } =
+  await import("@/lib/sandbox/lifecycle");
 
 describe("session status reconcile", () => {
   test("never leaves lifecycleError null when marking a session failed", () => {
@@ -36,13 +40,12 @@ describe("session status reconcile", () => {
     });
   });
 
-  test("clears lifecycleError when reconciling a session back to completed", () => {
+  test("leaves lifecycleError untouched when reconciling back to completed", () => {
     const now = new Date("2026-12-17T00:00:00Z");
     expect(
       buildSessionStatusReconcilePatch("completed", "ignored", now),
     ).toEqual({
       status: "completed",
-      lifecycleError: null,
       updatedAt: now,
     });
   });
@@ -95,23 +98,46 @@ describe("session status reconcile", () => {
     );
   });
 
-  test("omits lifecycleError on hibernation for failed sessions so DB keeps authoritative error", () => {
-    const baseUpdate = {
-      lifecycleState: "hibernated" as const,
-      sandboxExpiresAt: null,
-      hibernateAfter: null,
-      lifecycleRunId: null,
-      lifecycleError: null as string | null,
-    };
+  test("hibernation patch never writes lifecycleError", () => {
+    // The evaluator read the session before several awaits, so writing any
+    // lifecycleError value (even one re-spread from the earlier read) races
+    // the reconcile path that records the real failure.
+    expect("lifecycleError" in buildHibernatedLifecycleUpdate()).toBe(false);
+    expect(buildHibernatedLifecycleUpdate().lifecycleState).toBe("hibernated");
+  });
 
-    const forFailed = preserveFailedSessionLifecycleError(baseUpdate, "failed");
-    expect("lifecycleError" in forFailed).toBe(false);
-    expect(forFailed.lifecycleState).toBe("hibernated");
-
-    const forCompleted = preserveFailedSessionLifecycleError(
-      baseUpdate,
-      "completed",
+  test("redacts AWS keys, Slack tokens, raw JWTs, and query-string secrets", () => {
+    const redacted = sanitizeSessionFailureReason(
+      "creds AKIAIOSFODNN7EXAMPLE slack xoxb-1234567890-abcdefghij jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U callback?token=abc123secret",
     );
-    expect(forCompleted.lifecycleError).toBeNull();
+    expect(redacted).not.toContain("AKIAIOSFODNN7EXAMPLE");
+    expect(redacted).not.toContain("xoxb-1234567890");
+    expect(redacted).not.toContain("eyJzdWIiOiIxMjM0NTY3ODkwIn0");
+    expect(redacted).not.toContain("abc123secret");
+    expect(redacted).toContain("[REDACTED_AWS_KEY]");
+    expect(redacted).toContain("[REDACTED_SLACK_TOKEN]");
+    expect(redacted).toContain("[REDACTED_JWT]");
+  });
+
+  test("detects a timeout from the error itself, not only the status string", () => {
+    // The runtime can report a timeout as status "failed" with a useless
+    // error: the timeout is then detected from the error itself.
+    const timeoutError = new Error("   ");
+    timeoutError.name = "TimeoutError";
+    expect(extractSessionFailureReason(timeoutError, "failed")).toBe(
+      "Workflow run timed out",
+    );
+    // A specific message is more useful than the generic timeout label.
+    expect(
+      extractSessionFailureReason(new Error("ETIMEDOUT waiting for gateway")),
+    ).toBe("ETIMEDOUT waiting for gateway");
+    const blank = new Error("   ");
+    expect(extractSessionFailureReason(blank, "timed_out")).toBe(
+      "Workflow run timed out",
+    );
+    // A plain empty Error with no timeout signal still gets the default.
+    expect(extractSessionFailureReason(new Error("   "))).toBe(
+      DEFAULT_SESSION_FAILURE_REASON,
+    );
   });
 });

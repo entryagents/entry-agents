@@ -2,6 +2,12 @@ const MAX_LIFECYCLE_ERROR_CHARS = 500;
 
 export const DEFAULT_SESSION_FAILURE_REASON = "Chat run failed";
 
+/**
+ * Best-effort defensive redaction only -- it is a denylist of common
+ * credential shapes, not a guarantee. New providers can always introduce a
+ * format that is not listed here, so never rely on it as the sole control
+ * when persisting arbitrary third-party error text.
+ */
 const SECRET_REDACTION_PATTERNS: readonly [RegExp, string][] = [
   [/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, "Bearer [REDACTED]"],
   [
@@ -14,6 +20,24 @@ const SECRET_REDACTION_PATTERNS: readonly [RegExp, string][] = [
     "[REDACTED_TOKEN]",
   ],
   [/\b(vcp_[A-Za-z0-9_-]{16,})/g, "[REDACTED_TOKEN]"],
+  // AWS access key ids and secret keys.
+  [/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED_AWS_KEY]"],
+  [
+    /\b(aws_secret_access_key|aws_access_key_id)\s*[:=]\s*["']?[A-Za-z0-9/+=]{16,}["']?/gi,
+    "$1=[REDACTED]",
+  ],
+  // Slack bot/user/app tokens.
+  [/\bxox[abposr]-[A-Za-z0-9-]{10,}/g, "[REDACTED_SLACK_TOKEN]"],
+  // Unprefixed JWTs (header.payload.signature, base64url segments).
+  [
+    /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+    "[REDACTED_JWT]",
+  ],
+  // Query-string style secrets (?token=..., &api_key=...).
+  [
+    /([?&](?:token|api[_-]?key|access[_-]?token|secret|password|signature)=)[^&\s"']+/gi,
+    "$1[REDACTED]",
+  ],
   [
     /\b(api[_-]?key|access[_-]?token|secret|password|authorization)\s*[:=]\s*["']?[^\s,;}"']{6,}["']?/gi,
     "$1=[REDACTED]",
@@ -83,6 +107,11 @@ export function extractSessionFailureReason(
   if (error instanceof Error) {
     const trimmedMessage = error.message?.trim() ?? "";
     const hasSpecificName = Boolean(error.name && error.name !== "Error");
+    // A timeout-named error with no message maps to the canonical timeout
+    // reason instead of the bare name, so the user sees what actually happened.
+    if (/timeout|timed out|etimedout/i.test(error.name) && !trimmedMessage) {
+      return "Workflow run timed out";
+    }
     const raw =
       hasSpecificName &&
       trimmedMessage &&
@@ -90,7 +119,9 @@ export function extractSessionFailureReason(
         ? `${error.name}: ${trimmedMessage}`
         : trimmedMessage || (hasSpecificName ? error.name : "");
     const sanitized = sanitizeSessionFailureReason(raw);
-    if (sanitized) {
+    // A bare `Error` with an empty (or control-chars-only) message must fall
+    // through to the timeout/default branches instead of recording "Error".
+    if (sanitized && (hasSpecificName || trimmedMessage)) {
       return sanitized;
     }
   } else if (typeof error === "string") {
@@ -107,7 +138,13 @@ export function extractSessionFailureReason(
     }
   }
 
-  if (workflowStatus === "timed_out") {
+  // The runtime can surface a timeout as status "failed" with an empty error,
+  // so also detect it from the error itself instead of only the status string.
+  if (
+    workflowStatus === "timed_out" ||
+    (error instanceof Error &&
+      /timeout|timed out|etimedout/i.test(`${error.name} ${error.message}`))
+  ) {
     return "Workflow run timed out";
   }
 
@@ -116,16 +153,19 @@ export function extractSessionFailureReason(
 
 export interface SessionStatusReconcilePatch {
   status: "completed" | "failed";
-  lifecycleError: string | null;
+  /** Only present for "failed": a completed reconcile leaves the value alone. */
+  lifecycleError?: string;
   updatedAt: Date;
 }
 
 /**
  * Builds the atomic DB patch for `reconcileSessionStatus`.
- * - `"failed"` ALWAYS sets a non-empty `lifecycleError` (falling back to
- *   `DEFAULT_SESSION_FAILURE_REASON`) so failed sessions never appear in
- *   telemetry with `lifecycle_error = NULL`.
- * - `"completed"` clears any prior `lifecycleError`.
+ * - `"failed"` sets a non-empty `lifecycleError` (falling back to
+ *   `DEFAULT_SESSION_FAILURE_REASON`) when no reason was supplied. The caller
+ *   applies it with SQL COALESCE so an already-recorded specific reason is
+ *   never overwritten by the generic default.
+ * - `"completed"` only changes the status: `lifecycleError` may belong to the
+ *   sandbox lifecycle evaluator and is not this path's to clear.
  */
 export function buildSessionStatusReconcilePatch(
   status: "completed" | "failed",
@@ -143,22 +183,6 @@ export function buildSessionStatusReconcilePatch(
   }
   return {
     status: "completed",
-    lifecycleError: null,
     updatedAt: now,
   };
-}
-
-/**
- * When hibernating an already-failed session, omit `lifecycleError` from the
- * hibernation patch rather than writing `null` (or re-writing a stale snapshot
- * value) so the database retains the authoritative failure diagnostic.
- */
-export function preserveFailedSessionLifecycleError<
-  T extends { lifecycleError?: string | null },
->(hibernationUpdate: T, sessionStatus: string | null | undefined): T {
-  if (sessionStatus !== "failed") {
-    return hibernationUpdate;
-  }
-  const { lifecycleError: _omit, ...rest } = hibernationUpdate;
-  return rest as T;
 }

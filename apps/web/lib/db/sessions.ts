@@ -789,7 +789,16 @@ export async function reconcileSessionStatus(
   const patch = buildSessionStatusReconcilePatch(status, failureReason);
   await db
     .update(sessions)
-    .set(patch)
+    .set({
+      ...patch,
+      // Keep an already-recorded specific failure reason: a later reconcile
+      // without a reason must not replace it with the generic default.
+      ...(status === "failed" && patch.lifecycleError !== undefined
+        ? {
+            lifecycleError: sql`coalesce(${sessions.lifecycleError}, ${patch.lifecycleError})`,
+          }
+        : {}),
+    })
     .where(and(eq(sessions.id, sessionId), ne(sessions.status, "archived")));
 }
 

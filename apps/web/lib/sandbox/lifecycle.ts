@@ -1,4 +1,3 @@
-import { preserveFailedSessionLifecycleError } from "@/lib/db/session-status-reconcile";
 import "server-only";
 
 import {
@@ -154,13 +153,21 @@ export function buildActiveLifecycleUpdate(
   };
 }
 
-export function buildHibernatedLifecycleUpdate(): LifecycleUpdate {
+/**
+ * Hibernation patch. Deliberately does NOT touch `lifecycleError`: the
+ * evaluator read the session before several awaits, so writing any value here
+ * (even a re-spread of the earlier read) can clobber a failure reason written
+ * concurrently by the reconcile path. Whoever owns the error clears it.
+ */
+export function buildHibernatedLifecycleUpdate(): Omit<
+  LifecycleUpdate,
+  "lifecycleError"
+> {
   return {
     lifecycleState: "hibernated",
     sandboxExpiresAt: null,
     hibernateAfter: null,
     lifecycleRunId: null,
-    lifecycleError: null,
   };
 }
 
@@ -548,14 +555,13 @@ export async function evaluateSandboxLifecycle(
     }
 
     const clearedState = clearSandboxState(sandboxState);
+    // No lifecycleError in this patch: writing a value read before several
+    // awaits would race the reconcile path that records the real failure.
     await updateSession(sessionId, {
       snapshotUrl: savedSnapshotUrl,
       snapshotCreatedAt: savedSnapshotCreatedAt,
       sandboxState: clearedState,
-      ...preserveFailedSessionLifecycleError(
-        buildHibernatedLifecycleUpdate(),
-        session.status,
-      ),
+      ...buildHibernatedLifecycleUpdate(),
     });
 
     // Anti-waste backend guarantees on idle destroy/stop:
