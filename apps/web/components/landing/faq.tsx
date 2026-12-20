@@ -5,12 +5,12 @@ const faqs: readonly { question: string; answer: string }[] = [
   {
     question: "What happens if I close my laptop or lose signal mid-turn",
     answer:
-      "Every turn runs on durable server checkpoints inside an isolated Ubuntu 24.04 VM (1–4 vCPU, 4–16 GB RAM, 100 GB persistent disk under /home/boxd) rather than your browser tab. If your Wi-Fi drops, your laptop sleeps, or you switch to your phone, the agent keeps running for up to 24 hours on Scale and reconciles every message and file diff when you return.",
+      "Every turn runs on durable server checkpoints while models are called via Entry's API gateway — not your browser tab or inside the VM. Commands, builds, files, and dev servers run inside an isolated Ubuntu 24.04 VM (1–4 vCPU, 4–16 GB RAM, 100 GB persistent disk under /home/boxd). If your Wi-Fi drops, your laptop sleeps, or you switch to your phone, the workflow keeps running for up to 24 hours on Scale and reconciles every message and file diff when you return.",
   },
   {
     question: "How is Entry different from OpenCode, Cursor, or Claude Code",
     answer:
-      "OpenCode and Claude Code run on your local machine — great if you already have a fast laptop, reliable power, and your own API keys. Entry runs inside durable cloud Linux VMs with HTTPS port previews, workspace snapshots, and one-time passes. If you want local BYOK coding in your terminal, use OpenCode; if you want drop-proof cloud runs with zero setup, use Entry.",
+      "OpenCode and Claude Code run on your local machine — great if you already have a fast laptop, reliable power, and your own API keys. Entry orchestrates agent turns on durable server workflows (calling models over API) and executes code, tests, and dev servers inside isolated cloud Linux VMs with HTTPS port previews, workspace snapshots, and one-time passes. If you want local BYOK coding in your terminal, use OpenCode; if you want drop-proof cloud runs with zero setup, use Entry.",
   },
   {
     question: "How do one-time passes, Naira bank transfers, and credits work",

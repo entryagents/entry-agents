@@ -109,7 +109,7 @@ const COMPARISON_ROWS: MatrixRow[] = [
 const HIGHLIGHTS = [
   {
     title: "Drop-proof background runs",
-    body: "Tasks run on durable server checkpoints inside isolated Ubuntu VMs — shut your laptop, lose Wi-Fi, or switch to your phone and return to finished diffs.",
+    body: "Agent turns run on durable server workflows while code, builds, and dev servers execute in isolated Ubuntu VMs — shut your laptop or lose Wi-Fi and return to finished diffs.",
   },
   {
     title: "Pay once, including in Naira",
