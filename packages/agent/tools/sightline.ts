@@ -14,7 +14,7 @@ import { resolveWorkspacePath } from "./path-security";
  *     because it is familiar. The negative cases matter more than the positive
  *     ones.
  *
- *  2. Results are FORMatted text, not JSON. `dir_list` returns an entries array
+ *  2. Results are formatted text, not JSON. `dir_list` returns an entries array
  *     plus a formatted string; the model receives both and pays for both,
  *     measured at 159 chars/entry versus 26 for a single formatted line.
  *
@@ -30,71 +30,264 @@ import { resolveWorkspacePath } from "./path-security";
  * contract is: `sightline map|list|file|find|callers` on stdout.
  */
 
-const CODEMAP_BIN = process.env.CODEMAP_BIN ?? "sightline";
-const CODEMAP_PYTHONPATH = process.env.CODEMAP_PYTHONPATH ?? "";
+type SandboxHandle = Awaited<ReturnType<typeof getSandbox>>;
 
-/** Run one sightline command in the sandbox and return stdout. */
-async function runSightline(
-  sandbox: Awaited<ReturnType<typeof getSandbox>>,
+const INSTALL_FAILURE_TTL_MS = 5 * 60_000;
+const PATH_PREFIX = 'export PATH="$HOME/.local/bin:$PATH"; ';
+const NO_INDEX_RE = /no index for |built for a different root/i;
+const MISSING_BIN_RE = /not found|no module named sightline|command not found/i;
+const NO_SYMBOL_MATCH_RE = /^no symbol matching /i;
+const NO_FILE_DEFINES_RE = /^no file defines /i;
+const DEFINING_HEADER_RE = /\bdefined in .+ \[[^\]]+\]\s*$/gm;
+
+const MAX_CACHE_ENTRIES = 500;
+/** Negative cache keyed by stable sandbox identity so failed bootstrap never stalls every call. */
+const failedInstallCache = new Map<string, number>();
+/** Single-flight index builds keyed by stable sandbox identity + workspace root. */
+const inFlightIndexCache = new Map<string, Promise<RunResult>>();
+
+function getSandboxCacheKey(sandbox: SandboxHandle): string {
+  const state = sandbox.getState?.();
+  if (state && typeof state === "object") {
+    const rec = state as Record<string, unknown>;
+    const id =
+      typeof rec.machineId === "string" && rec.machineId
+        ? rec.machineId
+        : typeof rec.sandboxId === "string" && rec.sandboxId
+          ? rec.sandboxId
+          : typeof rec.rootDir === "string" && rec.rootDir
+            ? rec.rootDir
+            : "";
+    if (id) return `${id}::${sandbox.workingDirectory}`;
+  }
+  return sandbox.workingDirectory;
+}
+
+type RunResult =
+  | { ok: true; stdout: string; stderr: string }
+  | {
+      ok: false;
+      error: string;
+      stdout: string;
+      stderr: string;
+      exitCode: number;
+    };
+
+function getCodemapConfig(): { bin: string; pythonPath: string } {
+  return {
+    bin: process.env.CODEMAP_BIN?.trim() || "sightline",
+    pythonPath: process.env.CODEMAP_PYTHONPATH?.trim() || "",
+  };
+}
+
+function shellQuote(s: string): string {
+  return `'${s.replaceAll("'", `'\\''`)}'`;
+}
+
+function buildSightlineCmd(
+  bin: string,
+  pythonPath: string,
+  cwd: string,
   args: string[],
-): Promise<{ ok: true; out: string } | { ok: false; error: string }> {
-  const cwd = sandbox.workingDirectory;
-  const env = CODEMAP_PYTHONPATH
-    ? `PYTHONPATH=${shellQuote(CODEMAP_PYTHONPATH)} `
-    : "";
+): string {
+  const env = pythonPath ? `PYTHONPATH=${shellQuote(pythonPath)} ` : "";
   const escapedArgs = args.map(shellQuote).join(" ");
-  const buildCmd = (bin: string) =>
-    `${env}${bin} --root ${shellQuote(cwd)} ${escapedArgs}`;
+  return `${PATH_PREFIX}${env}${shellQuote(bin)} --root ${shellQuote(cwd)} ${escapedArgs}`;
+}
+
+async function resolveSandbox(
+  experimentalContext: unknown,
+  toolName: string,
+  action: string,
+): Promise<{ ok: true; sandbox: SandboxHandle } | { ok: false; error: string }> {
+  try {
+    const sandbox = await getSandbox(experimentalContext, toolName);
+    return { ok: true, sandbox };
+  } catch (error) {
+    return {
+      ok: false,
+      error: `Sandbox is unavailable (${error instanceof Error ? error.message : String(error)}). Cannot ${action}.`,
+    };
+  }
+}
+
+function isInstallFailureCached(cacheKey: string): boolean {
+  const failedAt = failedInstallCache.get(cacheKey);
+  if (!failedAt) return false;
+  if (Date.now() - failedAt > INSTALL_FAILURE_TTL_MS) {
+    failedInstallCache.delete(cacheKey);
+    return false;
+  }
+  return true;
+}
+
+function recordInstallFailure(cacheKey: string): void {
+  if (failedInstallCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = failedInstallCache.keys().next().value;
+    if (oldestKey !== undefined) failedInstallCache.delete(oldestKey);
+  }
+  failedInstallCache.set(cacheKey, Date.now());
+}
+
+async function ensureIndexBuilt(
+  sandbox: SandboxHandle,
+  cacheKey: string,
+  bin: string,
+  pythonPath: string,
+  cwd: string,
+): Promise<RunResult> {
+  const existing = inFlightIndexCache.get(cacheKey);
+  if (existing) return existing;
+
+  const task = (async (): Promise<RunResult> => {
+    try {
+      const cmd = buildSightlineCmd(bin, pythonPath, cwd, ["index"]);
+      const result = await sandbox.exec(cmd, cwd, 120_000);
+      const stdout = result.stdout ?? "";
+      const stderr = result.stderr ?? "";
+      if (result.exitCode !== 0) {
+        return {
+          ok: false,
+          exitCode: result.exitCode,
+          stdout,
+          stderr,
+          error:
+            `sightline index exited ${result.exitCode}. ` +
+            ((stderr || stdout).trim() ||
+              "Could not build the codebase index. Use glob and grep instead."),
+        };
+      }
+      return { ok: true, stdout, stderr };
+    } catch (error) {
+      return {
+        ok: false,
+        exitCode: -1,
+        stdout: "",
+        stderr: "",
+        error: `sightline index failed (${error instanceof Error ? error.message : String(error)}).`,
+      };
+    } finally {
+      inFlightIndexCache.delete(cacheKey);
+    }
+  })();
+
+  inFlightIndexCache.set(cacheKey, task);
+  return task;
+}
+
+async function tryBootstrapSightline(
+  sandbox: SandboxHandle,
+  cacheKey: string,
+  cwd: string,
+): Promise<boolean> {
+  if (isInstallFailureCached(cacheKey)) return false;
+  const installCmd =
+    `${PATH_PREFIX}` +
+    "command -v sightline >/dev/null 2>&1 || " +
+    "python3 -m pip install -q --user --break-system-packages git+https://github.com/thirdbase1/sightline.git 2>/dev/null || " +
+    "python3 -m pip install -q --user git+https://github.com/thirdbase1/sightline.git";
+  const installRes = await sandbox.exec(installCmd, cwd, 60_000);
+  if (installRes.exitCode === 0) {
+    failedInstallCache.delete(cacheKey);
+    return true;
+  }
+  recordInstallFailure(cacheKey);
+  return false;
+}
+
+/** Run one sightline command in the sandbox and return separated stdout/stderr. */
+async function runSightline(
+  sandbox: SandboxHandle,
+  args: string[],
+  opts: { allowAutoIndex?: boolean; refresh?: boolean } = {},
+): Promise<RunResult> {
+  const cwd = sandbox.workingDirectory;
+  const cacheKey = getSandboxCacheKey(sandbox);
+  const { bin, pythonPath } = getCodemapConfig();
+  const cmd = buildSightlineCmd(bin, pythonPath, cwd, args);
 
   try {
-    let result = await sandbox.exec(buildCmd(CODEMAP_BIN), cwd, 120_000);
-
-    // Auto-bootstrap sightline into the sandbox once if not yet installed.
-    const missingBin =
-      result.exitCode === 127 ||
-      (result.exitCode !== 0 &&
-        !result.stdout &&
-        /not found|no module named sightline/i.test(result.stderr ?? ""));
-    if (missingBin && CODEMAP_BIN === "sightline") {
-      const installCmd =
-        'export PATH="$HOME/.local/bin:$PATH"; ' +
-        "command -v sightline >/dev/null 2>&1 || " +
-        "python3 -m pip install -q --user --break-system-packages git+https://github.com/thirdbase1/sightline.git 2>/dev/null || " +
-        "python3 -m pip install -q --user git+https://github.com/thirdbase1/sightline.git";
-      const installRes = await sandbox.exec(installCmd, cwd, 90_000);
-      if (installRes.exitCode === 0) {
-        result = await sandbox.exec(
-          `export PATH="$HOME/.local/bin:$PATH"; ${buildCmd("sightline")}`,
-          cwd,
-          120_000,
-        );
+    if (opts.refresh && opts.allowAutoIndex !== false) {
+      const idx = await ensureIndexBuilt(sandbox, cacheKey, bin, pythonPath, cwd);
+      if (!idx.ok) {
+        // Still attempt the command below only if the binary itself was missing
+        // so bootstrap handling can run cleanly.
+        const missingDuringRefresh =
+          idx.exitCode === 127 ||
+          (idx.exitCode !== 0 && MISSING_BIN_RE.test(idx.stderr));
+        if (!missingDuringRefresh) return idx;
       }
     }
 
-    const out = `${result.stdout ?? ""}${result.stderr ? `\n${result.stderr}` : ""}`;
-    if (result.exitCode !== 0 && !result.stdout) {
+    let result = await sandbox.exec(cmd, cwd, 120_000);
+    let stdout = result.stdout ?? "";
+    let stderr = result.stderr ?? "";
+
+    // Auto-bootstrap sightline once per sandbox if missing.
+    const missingBin =
+      result.exitCode === 127 ||
+      (result.exitCode !== 0 && !stdout.trim() && MISSING_BIN_RE.test(stderr));
+    if (missingBin && bin === "sightline") {
+      if (isInstallFailureCached(cacheKey)) {
+        return {
+          ok: false,
+          exitCode: result.exitCode,
+          stdout,
+          stderr,
+          error:
+            "sightline is not installed in this sandbox (previous auto-install failed). " +
+            "Use glob, grep, and read instead.",
+        };
+      }
+      const installed = await tryBootstrapSightline(sandbox, cacheKey, cwd);
+      if (installed) {
+        result = await sandbox.exec(cmd, cwd, 120_000);
+        stdout = result.stdout ?? "";
+        stderr = result.stderr ?? "";
+      }
+    }
+
+    // Auto-build the index once if the command requires one and it is missing
+    // or bound to a different repository root.
+    if (
+      opts.allowAutoIndex !== false &&
+      result.exitCode === 2 &&
+      NO_INDEX_RE.test(stderr)
+    ) {
+      const idx = await ensureIndexBuilt(sandbox, cacheKey, bin, pythonPath, cwd);
+      if (!idx.ok) return idx;
+      result = await sandbox.exec(cmd, cwd, 120_000);
+      stdout = result.stdout ?? "";
+      stderr = result.stderr ?? "";
+    }
+
+    if (result.exitCode !== 0) {
+      const detail = (stderr || stdout).trim();
       return {
         ok: false,
+        exitCode: result.exitCode,
+        stdout,
+        stderr,
         error:
           `sightline exited ${result.exitCode}. ` +
-          (out.trim() ||
+          (detail ||
             "No output. If sightline is not installed in this sandbox, use " +
               "glob and grep instead."),
       };
     }
-    return { ok: true, out };
+
+    return { ok: true, stdout, stderr };
   } catch (error) {
     return {
       ok: false,
+      exitCode: -1,
+      stdout: "",
+      stderr: "",
       error:
         `sightline is unavailable (${error instanceof Error ? error.message : String(error)}). ` +
         "Fall back to glob and grep.",
     };
   }
-}
-
-function shellQuote(s: string): string {
-  return `'${s.replaceAll("'", `'\\''`)}'`;
 }
 
 // ---------------------------------------------------------------- sightline_map
@@ -111,11 +304,31 @@ const sightlineMapInputSchema = z.object({
         "in one area, 25000 for a large repo. Default: 2000.",
     ),
   focus: z
-    .string()
+    .union([z.string(), z.array(z.string()).min(1)])
     .optional()
     .describe(
-      "Workspace-relative path to bias ranking toward, e.g. 'src/auth'. " +
-        "Re-ranks without increasing the budget - use this before raising it.",
+      "Workspace-relative path(s) to bias ranking toward, e.g. 'src/auth' or " +
+        "['src/auth', 'src/api']. Re-ranks without increasing the budget - use this before raising it.",
+    ),
+  maxFiles: z
+    .number()
+    .int()
+    .min(1)
+    .max(2000)
+    .optional()
+    .describe("Maximum files to render in the map."),
+  live: z
+    .boolean()
+    .optional()
+    .describe(
+      "Skip the index and parse the focus scope on demand (~100ms when scoped). " +
+        "Best for quick one-off questions in a subdirectory.",
+    ),
+  refresh: z
+    .boolean()
+    .optional()
+    .describe(
+      "Rebuild the index incrementally before rendering (use after editing files).",
     ),
 });
 
@@ -125,6 +338,7 @@ export interface SightlineMapResult {
   success: boolean;
   map?: string;
   truncated?: boolean;
+  warning?: string;
   error?: string;
 }
 
@@ -144,47 +358,61 @@ WHEN NOT TO USE:
 Budget 2000 to start. If output says "showing directories", pass focus.`,
     inputSchema: sightlineMapInputSchema,
     execute: async (
-      { budget = 2000, focus }: SightlineMapInput,
+      { budget = 2000, focus, maxFiles, live = false, refresh = false }: SightlineMapInput,
       { experimental_context },
     ): Promise<SightlineMapResult> => {
-      let sandbox;
-      try {
-        sandbox = await getSandbox(experimental_context, "sightline_map");
-      } catch (error) {
-        return {
-          success: false,
-          error: `Sandbox is unavailable (${error instanceof Error ? error.message : String(error)}). Cannot build a map.`,
-        };
-      }
+      const sb = await resolveSandbox(
+        experimental_context,
+        "sightline_map",
+        "build a map",
+      );
+      if (!sb.ok) return { success: false, error: sb.error };
+      const { sandbox } = sb;
 
-      if (focus) {
-        const abs = resolveWorkspacePath(focus, sandbox.workingDirectory);
+      const focusList = Array.isArray(focus) ? focus : focus ? [focus] : [];
+      const resolvedFocus: string[] = [];
+      for (const entry of focusList) {
+        const abs = resolveWorkspacePath(entry, sandbox.workingDirectory);
         if (!abs) {
           return {
             success: false,
-            error: `Focus '${focus}' is outside the workspace directory.`,
+            error: `Focus '${entry}' is outside the workspace directory.`,
           };
         }
+        resolvedFocus.push(
+          toDisplayPath(abs, sandbox.workingDirectory) || entry,
+        );
       }
 
       const args = ["map", "--budget", String(budget)];
-      if (focus)
-        args.push(
-          "--focus",
-          toDisplayPath(
-            resolveWorkspacePath(focus, sandbox.workingDirectory)!,
-            sandbox.workingDirectory,
-          ) || focus,
-        );
+      if (maxFiles !== undefined) args.push("--max-files", String(maxFiles));
+      if (live) args.push("--live");
+      for (const f of resolvedFocus) {
+        args.push("--focus", f);
+      }
 
-      const r = await runSightline(sandbox, args);
+      let r = await runSightline(sandbox, args, {
+        allowAutoIndex: !live,
+        refresh: !live && refresh,
+      });
+
+      // If indexed map failed after auto-indexing on a scoped request, fall
+      // back to --live mode so the agent still gets an immediate structural map.
+      if (!r.ok && !live && resolvedFocus.length > 0 && NO_INDEX_RE.test(r.stderr)) {
+        r = await runSightline(sandbox, [...args, "--live"], {
+          allowAutoIndex: false,
+        });
+      }
+
       if (!r.ok) return { success: false, error: r.error };
 
+      const warning = r.stderr.trim() || undefined;
       return {
         success: true,
-        map: r.out.trimEnd(),
+        map: r.stdout.trimEnd(),
         truncated:
-          r.out.includes("omitted by budget") || r.out.includes("narrow:"),
+          r.stdout.includes("omitted by budget") || r.stdout.includes("narrow:"),
+        ...(warning ? { warning } : {}),
       };
     },
   });
@@ -220,6 +448,7 @@ export interface SightlineListResult {
   success: boolean;
   listing?: string;
   truncated?: boolean;
+  warning?: string;
   error?: string;
 }
 
@@ -245,15 +474,13 @@ Lists every non-binary file, including configs and dotfiles. symbols:false is 4x
       }: SightlineListInput,
       { experimental_context },
     ): Promise<SightlineListResult> => {
-      let sandbox;
-      try {
-        sandbox = await getSandbox(experimental_context, "sightline_list");
-      } catch (error) {
-        return {
-          success: false,
-          error: `Sandbox is unavailable (${error instanceof Error ? error.message : String(error)}). Cannot list.`,
-        };
-      }
+      const sb = await resolveSandbox(
+        experimental_context,
+        "sightline_list",
+        "list",
+      );
+      if (!sb.ok) return { success: false, error: sb.error };
+      const { sandbox } = sb;
 
       const abs = resolveWorkspacePath(requested, sandbox.workingDirectory);
       if (!abs) {
@@ -264,16 +491,19 @@ Lists every non-binary file, including configs and dotfiles. symbols:false is 4x
       }
 
       const display = toDisplayPath(abs, sandbox.workingDirectory) || ".";
-      const args = ["list", display, "--budget", String(budget), "--direct"];
+      const args = ["list", "--budget", String(budget), "--direct"];
       if (!symbols) args.push("--no-symbols");
+      args.push("--", display);
 
-      const r = await runSightline(sandbox, args);
+      const r = await runSightline(sandbox, args, { allowAutoIndex: false });
       if (!r.ok) return { success: false, error: r.error };
 
+      const warning = r.stderr.trim() || undefined;
       return {
         success: true,
-        listing: r.out.trimEnd(),
-        truncated: r.out.includes("narrow:"),
+        listing: r.stdout.trimEnd(),
+        truncated: r.stdout.includes("narrow:"),
+        ...(warning ? { warning } : {}),
       };
     },
   });
@@ -286,6 +516,12 @@ const sightlineFileInputSchema = z.object({
     .describe(
       "Workspace-relative path to the file whose declarations you want.",
     ),
+  refresh: z
+    .boolean()
+    .optional()
+    .describe(
+      "Rebuild the index incrementally before reading (use after editing the file).",
+    ),
 });
 
 export type SightlineFileInput = z.infer<typeof sightlineFileInputSchema>;
@@ -293,6 +529,7 @@ export type SightlineFileInput = z.infer<typeof sightlineFileInputSchema>;
 export interface SightlineFileResult {
   success: boolean;
   outline?: string;
+  warning?: string;
   error?: string;
 }
 
@@ -311,18 +548,16 @@ WHEN NOT TO USE:
 ~40 tokens per file; reading a 50 KB file costs ~13,000.`,
     inputSchema: sightlineFileInputSchema,
     execute: async (
-      { path: requested }: SightlineFileInput,
+      { path: requested, refresh = false }: SightlineFileInput,
       { experimental_context },
     ): Promise<SightlineFileResult> => {
-      let sandbox;
-      try {
-        sandbox = await getSandbox(experimental_context, "sightline_file");
-      } catch (error) {
-        return {
-          success: false,
-          error: `Sandbox is unavailable (${error instanceof Error ? error.message : String(error)}).`,
-        };
-      }
+      const sb = await resolveSandbox(
+        experimental_context,
+        "sightline_file",
+        "inspect file",
+      );
+      if (!sb.ok) return { success: false, error: sb.error };
+      const { sandbox } = sb;
 
       const abs = resolveWorkspacePath(requested, sandbox.workingDirectory);
       if (!abs) {
@@ -333,19 +568,31 @@ WHEN NOT TO USE:
       }
 
       const display = toDisplayPath(abs, sandbox.workingDirectory) || requested;
-      const r = await runSightline(sandbox, ["file", display]);
-      if (!r.ok) return { success: false, error: r.error };
+      const r = await runSightline(sandbox, ["file", "--", display], {
+        refresh,
+      });
 
-      if (r.out.includes("not in index")) {
-        return {
-          success: false,
-          error:
-            `'${display}' is not in the index. It may be binary, generated, or ` +
-            "outside the indexed set. Use read instead.",
-        };
+      if (!r.ok) {
+        if (
+          r.stderr.includes("not in index") ||
+          r.stdout.includes("not in index")
+        ) {
+          return {
+            success: false,
+            error:
+              `'${display}' is not in the index. It may be binary, generated, or ` +
+              "outside the indexed set. Use read instead.",
+          };
+        }
+        return { success: false, error: r.error };
       }
 
-      return { success: true, outline: r.out.trimEnd() };
+      const warning = r.stderr.trim() || undefined;
+      return {
+        success: true,
+        outline: r.stdout.trimEnd(),
+        ...(warning ? { warning } : {}),
+      };
     },
   });
 
@@ -364,6 +611,12 @@ const sightlineFindInputSchema = z.object({
     .max(200)
     .optional()
     .describe("Maximum results. Default: 30."),
+  refresh: z
+    .boolean()
+    .optional()
+    .describe(
+      "Rebuild the index incrementally before searching (use after editing files).",
+    ),
 });
 
 export type SightlineFindInput = z.infer<typeof sightlineFindInputSchema>;
@@ -372,6 +625,7 @@ export interface SightlineFindResult {
   success: boolean;
   matches?: string;
   count?: number;
+  warning?: string;
   error?: string;
 }
 
@@ -391,32 +645,41 @@ WHEN NOT TO USE:
 One result per definition, ordered by importance.`,
     inputSchema: sightlineFindInputSchema,
     execute: async (
-      { query, limit = 30 }: SightlineFindInput,
+      { query, limit = 30, refresh = false }: SightlineFindInput,
       { experimental_context },
     ): Promise<SightlineFindResult> => {
-      let sandbox;
-      try {
-        sandbox = await getSandbox(experimental_context, "sightline_find");
-      } catch (error) {
+      const sb = await resolveSandbox(
+        experimental_context,
+        "sightline_find",
+        "search symbols",
+      );
+      if (!sb.ok) return { success: false, error: sb.error };
+      const { sandbox } = sb;
+
+      const r = await runSightline(
+        sandbox,
+        ["find", "--limit", String(limit), "--", query],
+        { refresh },
+      );
+      if (!r.ok) return { success: false, error: r.error };
+
+      const trimmed = r.stdout.trimEnd();
+      const warning = r.stderr.trim() || undefined;
+      if (!trimmed || NO_SYMBOL_MATCH_RE.test(trimmed.trim())) {
         return {
-          success: false,
-          error: `Sandbox is unavailable (${error instanceof Error ? error.message : String(error)}).`,
+          success: true,
+          matches: trimmed,
+          count: 0,
+          ...(warning ? { warning } : {}),
         };
       }
 
-      const r = await runSightline(sandbox, [
-        "find",
-        query,
-        "--limit",
-        String(limit),
-      ]);
-      if (!r.ok) return { success: false, error: r.error };
-
-      const lines = r.out.trim().split("\n").filter(Boolean);
+      const lines = trimmed.split("\n").filter(Boolean);
       return {
         success: true,
-        matches: r.out.trimEnd(),
+        matches: trimmed,
         count: lines.length,
+        ...(warning ? { warning } : {}),
       };
     },
   });
@@ -432,6 +695,12 @@ const sightlineCallersInputSchema = z.object({
     .max(200)
     .optional()
     .describe("Maximum files to list. Default: 20."),
+  refresh: z
+    .boolean()
+    .optional()
+    .describe(
+      "Rebuild the index incrementally before resolving callers (use after editing files).",
+    ),
 });
 
 export type SightlineCallersInput = z.infer<typeof sightlineCallersInputSchema>;
@@ -439,6 +708,10 @@ export type SightlineCallersInput = z.infer<typeof sightlineCallersInputSchema>;
 export interface SightlineCallersResult {
   success: boolean;
   report?: string;
+  notFound?: boolean;
+  definingCount?: number;
+  truncated?: boolean;
+  warning?: string;
   error?: string;
 }
 
@@ -457,26 +730,44 @@ WHEN NOT TO USE:
 Replaces a grep plus a read per hit.`,
     inputSchema: sightlineCallersInputSchema,
     execute: async (
-      { symbol, limit = 20 }: SightlineCallersInput,
+      { symbol, limit = 20, refresh = false }: SightlineCallersInput,
       { experimental_context },
     ): Promise<SightlineCallersResult> => {
-      let sandbox;
-      try {
-        sandbox = await getSandbox(experimental_context, "sightline_callers");
-      } catch (error) {
+      const sb = await resolveSandbox(
+        experimental_context,
+        "sightline_callers",
+        "resolve callers",
+      );
+      if (!sb.ok) return { success: false, error: sb.error };
+      const { sandbox } = sb;
+
+      const r = await runSightline(
+        sandbox,
+        ["callers", "--limit", String(limit), "--", symbol],
+        { refresh },
+      );
+      if (!r.ok) return { success: false, error: r.error };
+
+      const report = r.stdout.trimEnd();
+      const warning = r.stderr.trim() || undefined;
+      if (NO_FILE_DEFINES_RE.test(report.trim())) {
         return {
-          success: false,
-          error: `Sandbox is unavailable (${error instanceof Error ? error.message : String(error)}).`,
+          success: true,
+          report,
+          notFound: true,
+          definingCount: 0,
+          ...(warning ? { warning } : {}),
         };
       }
 
-      const r = await runSightline(sandbox, [
-        "callers",
-        symbol,
-        "--limit",
-        String(limit),
-      ]);
-      if (!r.ok) return { success: false, error: r.error };
-      return { success: true, report: r.out.trimEnd() };
+      const definingMatches = report.match(DEFINING_HEADER_RE) ?? [];
+      return {
+        success: true,
+        report,
+        notFound: false,
+        definingCount: definingMatches.length,
+        truncated: definingMatches.length >= 5,
+        ...(warning ? { warning } : {}),
+      };
     },
   });
