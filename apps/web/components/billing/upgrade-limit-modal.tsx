@@ -242,9 +242,9 @@ export function UpgradeLimitModal({
                 />
                 <span>
                   <strong className="font-medium text-foreground">
-                    All frontier models:
+                    All live gateway models:
                   </strong>{" "}
-                  Switch to any supported model anytime
+                  Switch to any model currently on /model anytime
                 </span>
               </li>
               <li className="flex items-start gap-2">

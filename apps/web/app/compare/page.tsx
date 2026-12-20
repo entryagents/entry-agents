@@ -9,110 +9,142 @@ import { SITE_URL } from "@/lib/site";
 export const metadata: Metadata = {
   title: "Compare Entry Agents",
   description:
-    "Side-by-side comparison of Entry Agents against Tembo, RepoBird, Kilo Code, and AWS Kiro on pricing, Linux workspaces, concurrency, and background runs.",
+    "Honest side-by-side comparison of Entry Agents against OpenCode, Cursor, Claude Code, Replit, and Devin across pricing, cloud VMs, offline durability, and local payment support.",
   alternates: {
     canonical: "/compare",
   },
   openGraph: {
     url: `${SITE_URL}/compare`,
-    title: "Compare Entry Agents vs. other cloud coding agents",
+    title: "Compare Entry Agents vs. OpenCode, Cursor, Claude Code, Replit & Devin",
     description:
-      "Compare Entry Agents, Tembo, RepoBird, Kilo Code, and AWS Kiro across pricing, VM compute billing, concurrency, and background runs.",
+      "See where Entry Agents wins — durable cloud Ubuntu VMs, one-time USD/NGN passes, drop-proof runs — and when OpenCode, Cursor, or Replit is the better pick.",
   },
 };
 
 interface MatrixRow {
   feature: string;
   entry: string;
-  tembo: string;
-  repobird: string;
-  kilo: string;
-  kiro: string;
+  opencode: string;
+  cursor: string;
+  claudeCode: string;
+  replit: string;
+  devin: string;
 }
 
 const COMPARISON_ROWS: MatrixRow[] = [
   {
-    feature: "Starting paid plan",
-    entry: "$1.50 / wk or $4 / mo",
-    tembo: "$60 / mo",
-    repobird: "$20 / mo",
-    kilo: "$19 / mo",
-    kiro: "$20 / mo",
+    feature: "Starting paid price",
+    entry: "$1.50 / 7d · $4 / 30d (one-time pass)",
+    opencode: "Free OSS + BYOK · $10/mo Go",
+    cursor: "$8/mo Plus · $30/mo Premium",
+    claudeCode: "$20/mo Pro · $100/mo Max",
+    replit: "$20/mo Core · $100/mo Pro",
+    devin: "$20/mo Pro · $200/mo Max",
   },
   {
-    feature: "Weekly plans",
-    entry: "7-day Sprint, Builder, Scale",
-    tembo: "Monthly only",
-    repobird: "Monthly only",
-    kilo: "Monthly / top-up",
-    kiro: "Monthly only",
+    feature: "Billing style",
+    entry: "One-time 7d / 30d pass · no auto-renew",
+    opencode: "BYOK or PAYG / monthly sub",
+    cursor: "Monthly subscription",
+    claudeCode: "Monthly sub (shared w/ chat)",
+    replit: "Monthly sub + effort credits",
+    devin: "Monthly sub / ACUs",
   },
   {
-    feature: "Workspace billing",
-    entry: "Included vCPU-hrs · extra from credit balance",
-    tembo: "Billed from minute 1 ($0.0378/vCPU-hr + RAM)",
-    repobird: "PR-runner container",
-    kilo: "Separate compute bill ($0.60–$1.20/hr)",
-    kiro: "Local IDE only",
+    feature: "Where code executes",
+    entry: "Isolated Ubuntu VM (1–4 vCPU · 4–16 GB · 100 GB)",
+    opencode: "Your local machine (CLI / desktop)",
+    cursor: "Local IDE (+ Cloud Agents on Premium+)",
+    claudeCode: "Your local terminal / IDE",
+    replit: "Hosted cloud container",
+    devin: "Cloud VM sandbox",
+  },
+  {
+    feature: "Laptop closed / Wi-Fi drop",
+    entry: "Keeps running (4h · 16h · 24h) & reconciles",
+    opencode: "Stops local session",
+    cursor: "Local stops; Cloud Agents continue",
+    claudeCode: "Stops local terminal session",
+    replit: "Continues in hosted workspace",
+    devin: "Async cloud execution",
+  },
+  {
+    feature: "Local currency (Nigeria)",
+    entry: "Native NGN bank transfer, card & USSD",
+    opencode: "USD cards only",
+    cursor: "USD cards only",
+    claudeCode: "USD cards only",
+    replit: "USD cards only",
+    devin: "USD cards only",
+  },
+  {
+    feature: "Model catalog",
+    entry: "Live gateway catalog (see /model)",
+    opencode: "200+ providers via BYOK + rotating free",
+    cursor: "Multi-model frontier + proprietary",
+    claudeCode: "Claude models only",
+    replit: "Managed model routing",
+    devin: "Managed model stack",
   },
   {
     feature: "Concurrent cloud VMs",
     entry: "Up to 3 (Builder) · 6 VMs / 8 vCPUs (Scale)",
-    tembo: "Queued tasks",
-    repobird: "Async PR runs",
-    kilo: "Cloud container per task",
-    kiro: "Local machine",
+    opencode: "Limited by your laptop",
+    cursor: "Cloud Agents on $30+ tier",
+    claudeCode: "Limited by your laptop",
+    replit: "Single project container",
+    devin: "Queued / plan-limited ACUs",
   },
   {
-    feature: "Heavy compute option",
-    entry: "1 / 2 / 4 vCPU up to 16 GB · Session Boost auto-revert",
-    tembo: "Fixed profile",
-    repobird: "Fixed profile",
-    kilo: "Separate hourly tier",
-    kiro: "Local machine",
-  },
-  {
-    feature: "Background runs",
-    entry: "4h · 16h · 24h",
-    tembo: "Async PR tasks",
-    repobird: "Per-PR runs",
-    kilo: "Session scoped",
-    kiro: "Foreground IDE",
-  },
-  {
-    feature: "Models & stretch",
-    entry: "All frontier + 2x–3x Flash stretch + :free",
-    tembo: "Selected models",
-    repobird: "Multi-model",
-    kilo: "BYO / list rates (5% top-up fee)",
-    kiro: "Claude tiers (opaque credits)",
-  },
-  {
-    feature: "Extra credits",
-    entry: "Never expire · 0% processing fee",
-    tembo: "Monthly reset",
-    repobird: "Monthly reset",
-    kilo: "5% processing fee",
-    kiro: "$0.04/credit (2x rate, 12-mo expiry)",
+    feature: "Source availability",
+    entry: "Public source on GitHub",
+    opencode: "Open source (Apache 2.0)",
+    cursor: "Closed source",
+    claudeCode: "Closed source",
+    replit: "Closed source",
+    devin: "Closed source",
   },
 ];
 
 const HIGHLIGHTS = [
   {
-    title: "$4–$25 plans plus weekly pay-as-you-ship",
-    body: "Start at $1.50/week or $4/month with 100% price-to-credit pass-through. Scale up for a sprint or stay on calendar-month billing.",
+    title: "Drop-proof background runs",
+    body: "Tasks run on durable server checkpoints inside isolated Ubuntu VMs — shut your laptop, lose Wi-Fi, or switch to your phone and return to finished diffs.",
   },
   {
-    title: "No separate sandbox bill",
-    body: "Every plan includes vCPU-hours (up to 60 vCPU-hrs on Scale). Extra compute draws automatically from your credit balance at $0.12 / $0.24 / $0.48 per hr.",
+    title: "Pay once, including in Naira",
+    body: "No surprise monthly auto-renewal and no failed dollar cards. Grab a 7-day or 30-day pass with USD card or Naira bank transfer, local card, or USSD.",
   },
   {
-    title: "Instant commands + fast cloud Linux workspaces",
-    body: "Read-only commands run instantly at zero VM cost. When real Linux compute is needed, boot 1–4 vCPU (up to 16 GB RAM) on demand.",
+    title: "Real Linux VMs included",
+    body: "Every workspace gets a 1 vCPU / 4 GB / 100 GB persistent Ubuntu VM (up to 4 vCPU / 16 GB on Scale) with live HTTPS port previews and snapshots.",
   },
   {
-    title: "Model Deals (2x–3x stretch) + Smart Auto-Route",
-    body: "Stretch your wallet up to 3x on Flash models, route automatically by task, and fall back to $0 :free models without losing your workspace.",
+    title: "Live gateway pricing, no black box",
+    body: "Check exact active models, context windows, and per-token prices on /model before you spend. Never-expiring Extra Credits carry forward anytime.",
+  },
+];
+
+const HONEST_ALTERNATIVES = [
+  {
+    tool: "Pick OpenCode when…",
+    reason:
+      "You already have a fast laptop, reliable internet, and your own API keys (BYOK), and want access to 200+ providers with zero platform markup.",
+  },
+  {
+    tool: "Pick Cursor when…",
+    reason:
+      "You want the fastest local tab-autocomplete and inline diff experience inside a desktop IDE alongside frontier models like Claude and GPT.",
+  },
+  {
+    tool: "Pick Claude Code when…",
+    reason:
+      "You live in your local terminal, want deep codebase edits directly from Claude models, and already pay for a Claude Pro or Max subscription.",
+  },
+  {
+    tool: "Pick Replit when…",
+    reason:
+      "You want an all-in-one browser builder with instant managed database provisioning, auth templates, and one-click consumer app hosting.",
   },
 ];
 
@@ -126,12 +158,13 @@ export default function ComparePage() {
         {/* Editorial Header */}
         <header className="max-w-2xl">
           <h1 className="font-display text-balance text-3xl font-semibold leading-[1.06] tracking-[-0.03em] text-(--l-fg) sm:text-5xl">
-            Cloud coding agents without the $20–$60 tax—or a separate VM bill
+            How Entry compares to OpenCode, Cursor, Claude Code, Replit, and
+            Devin
           </h1>
           <p className="mt-4 text-sm leading-relaxed text-(--l-fg-2) sm:text-base">
-            Start with one-time passes from $1.50/7d or $4/30d. Instant
-            commands, on-demand 1–4 vCPU cloud Linux workspaces, and 2x–3x Model
-            Deals in one transparent wallet.
+            We do not try to beat local BYOK tools on raw token count. Entry
+            wins when you want isolated 1–4 vCPU Ubuntu cloud VMs that keep
+            running after you close your laptop — paid once in USD or Naira.
           </p>
           <div className="mt-7 flex flex-wrap items-center gap-3">
             <Link
@@ -142,10 +175,10 @@ export default function ComparePage() {
               <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.6} />
             </Link>
             <Link
-              href="/pricing"
+              href="/model"
               className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-(--l-border) bg-(--l-surface) px-4 text-xs font-medium text-(--l-fg) transition-colors duration-150 hover:bg-(--l-surface-3)"
             >
-              <span>View pricing</span>
+              <span>See live models</span>
             </Link>
           </div>
         </header>
@@ -154,7 +187,7 @@ export default function ComparePage() {
         <section className="mt-12 sm:mt-16" aria-label="Comparison matrix">
           <div className="overflow-hidden rounded-2xl border border-(--l-border) bg-(--l-surface)">
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[720px] border-collapse text-left text-[13px]">
+              <table className="w-full min-w-[880px] border-collapse text-left text-[13px]">
                 <thead>
                   <tr className="border-b border-(--l-border) bg-(--l-surface-3)">
                     <th className="sticky left-0 z-10 bg-(--l-surface-2) px-4 py-3.5 text-xs font-medium text-(--l-fg-3) sm:px-6">
@@ -164,16 +197,19 @@ export default function ComparePage() {
                       Entry Agents
                     </th>
                     <th className="px-4 py-3.5 text-xs font-medium text-(--l-fg-3)">
-                      Tembo
+                      OpenCode
                     </th>
                     <th className="px-4 py-3.5 text-xs font-medium text-(--l-fg-3)">
-                      RepoBird
+                      Cursor
                     </th>
                     <th className="px-4 py-3.5 text-xs font-medium text-(--l-fg-3)">
-                      Kilo Code
+                      Claude Code
                     </th>
                     <th className="px-4 py-3.5 text-xs font-medium text-(--l-fg-3)">
-                      AWS Kiro
+                      Replit
+                    </th>
+                    <th className="px-4 py-3.5 text-xs font-medium text-(--l-fg-3)">
+                      Devin
                     </th>
                   </tr>
                 </thead>
@@ -196,16 +232,19 @@ export default function ComparePage() {
                         </span>
                       </td>
                       <td className="px-4 py-3.5 text-(--l-fg-2)">
-                        {row.tembo}
+                        {row.opencode}
                       </td>
                       <td className="px-4 py-3.5 text-(--l-fg-2)">
-                        {row.repobird}
+                        {row.cursor}
                       </td>
                       <td className="px-4 py-3.5 text-(--l-fg-2)">
-                        {row.kilo}
+                        {row.claudeCode}
                       </td>
                       <td className="px-4 py-3.5 text-(--l-fg-2)">
-                        {row.kiro}
+                        {row.replit}
+                      </td>
+                      <td className="px-4 py-3.5 text-(--l-fg-2)">
+                        {row.devin}
                       </td>
                     </tr>
                   ))}
@@ -214,7 +253,14 @@ export default function ComparePage() {
             </div>
             <div className="border-t border-(--l-border-subtle) px-4 py-3 text-xs text-(--l-fg-3) sm:px-6">
               Competitor pricing verified from public pricing pages as of
-              December 2026.
+              December 2026. Check{" "}
+              <Link
+                href="/model"
+                className="underline decoration-(--l-border) underline-offset-4 hover:text-(--l-fg)"
+              >
+                /model
+              </Link>{" "}
+              for Entry&apos;s current active model catalog.
             </div>
           </div>
         </section>
@@ -233,6 +279,29 @@ export default function ComparePage() {
           ))}
         </section>
 
+        {/* Honesty Grid: When to pick another tool */}
+        <section className="mt-16" aria-label="When to pick another tool">
+          <h2 className="font-display text-xl font-semibold tracking-[-0.02em] text-(--l-fg)">
+            When to pick another tool instead
+          </h2>
+          <p className="mt-2 max-w-2xl text-sm leading-relaxed text-(--l-fg-2)">
+            Different workflows deserve different tools. If one of these matches
+            your setup better today, use it.
+          </p>
+          <div className="mt-6 grid grid-cols-1 gap-px overflow-hidden rounded-2xl border border-(--l-border) bg-(--l-border) sm:grid-cols-2 lg:grid-cols-4">
+            {HONEST_ALTERNATIVES.map((item) => (
+              <div key={item.tool} className="bg-(--l-surface) p-6">
+                <h3 className="text-sm font-medium text-(--l-fg)">
+                  {item.tool}
+                </h3>
+                <p className="mt-2 text-[13px] leading-relaxed text-(--l-fg-2)">
+                  {item.reason}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
+
         {/* Quiet Bottom CTA */}
         <section className="mt-16 flex flex-col items-start justify-between gap-6 border-t border-(--l-border) pt-10 sm:flex-row sm:items-center">
           <div>
@@ -240,7 +309,7 @@ export default function ComparePage() {
               Try it on your own repository
             </h2>
             <p className="mt-1 text-sm text-(--l-fg-2)">
-              Start free, or pick a weekly or monthly plan anytime.
+              Start free, or grab a one-time 7-day or 30-day pass anytime.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">

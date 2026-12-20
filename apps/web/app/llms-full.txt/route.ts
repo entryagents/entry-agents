@@ -17,7 +17,7 @@ Entry Agents, also known as Entry or Entry Agents AI, (entry-agents.dev) is a cl
 Key properties:
 
 - Agents run in the cloud inside isolated Ubuntu 24.04 Linux workspaces. Nothing is installed locally; sessions start from any desktop or mobile browser after signing in with Vercel, Google, or GitHub.
-- Builders can run multiple independent repositories in parallel (up to 3 concurrent VMs on Builder, up to 6 on Scale), with an opt-in 2 vCPU / 4 GB Heavy VM toggle per project on Scale.
+- Builders can run multiple independent repositories in parallel (up to 3 concurrent VMs on Builder, up to 6 VMs / 8 vCPUs on Scale), with opt-in 2 vCPU / 8 GB and 4 vCPU / 16 GB VM sizes per project on Scale.
 - Durable server-checkpointed turns continue running even when you close your laptop or reload the page (up to 24 hours on Scale), with live voice dictation, context-window compaction (/compact), and automatic workspace snapshots.
 - Work ships through normal Git: branches, commits, diffs, and pull requests.
 
@@ -31,12 +31,12 @@ Key properties:
 
 ## Pricing and credits
 
-100% of every paid plan goes straight to your model credit balance, with cloud Linux workspace hours included. Cloud workspaces and models share one balance: extra VM hours past your included allowance draw from your existing credit balance ($0.12/hr on 1 vCPU / 2 GB, $0.24/hr on 2 vCPU / 4 GB Heavy). Never-expiring Extra Credits ($5 / $20) can be added anytime on paid plans.
+100% of every paid one-time pass goes straight to your model credit balance, with cloud Linux workspace hours included and no automatic renewal. Payments support USD cards and Naira bank transfer, local card, or USSD. Cloud workspaces and models share one balance: extra VM hours past your included allowance draw from your existing credit balance ($0.12/hr on 1 vCPU / 4 GB, $0.24/hr on 2 vCPU / 8 GB, $0.48/hr on 4 vCPU / 16 GB). Never-expiring Extra Credits ($5 / $20) can be added anytime on paid plans.
 
-- **Free ($0):** $0.50 starter credit, 5 prompts/day, starter and :free models ($0), 1 cloud Linux VM (1 vCPU / 2 GB), 2 hrs included VM compute, 30 min background runs, 7-day workspace snapshots.
-- **Sprint ($1.50/wk or $4/mo):** $1.50 (weekly) or $4 (monthly) model credit + Flash stretch deals, all frontier and :free models, 1 cloud Linux VM (1 vCPU / 2 GB), 6 hrs (weekly) or 12 hrs (monthly) VM included + balance-backed extra hours, 4h background runs, 14-day snapshots.
-- **Builder ($3.50/wk or $10/mo):** $3.50 (weekly) or $10 (monthly) model credit + higher Flash stretch deals, all models, 3 concurrent cloud Linux VMs (1 vCPU / 2 GB), 10 hrs (weekly) or 20 hrs (monthly) VM included + balance-backed extra hours, 16h background runs, 14-day snapshots.
-- **Scale ($8/wk or $25/mo):** $8 (weekly) or $25 (monthly) model credit + highest Flash stretch deals, all models, 6 concurrent cloud Linux VMs with opt-in 2 vCPU / 4 GB Heavy VM toggle per project, 20 hrs (weekly) or 50 hrs (monthly) VM included + balance-backed extra hours, 24h background runs, 30-day snapshots.
+- **Free ($0):** $0.50 starter credit, 5 prompts/day, starter models (see ${SITE_URL}/model), 1 cloud Linux VM (1 vCPU / 4 GB / 100 GB), 2 vCPU-hrs included VM compute, 30 min background runs, 7-day workspace snapshots.
+- **Sprint ($1.50/7d or $4/30d):** $1.50 (7-day) or $4 (30-day) model credit + active Flash stretch deals, all live gateway models (see ${SITE_URL}/model), 1 cloud Linux VM (1 vCPU / 4 GB / 100 GB), 6 vCPU-hrs (7-day) or 12 vCPU-hrs (30-day) VM included + balance-backed extra hours, 4h background runs, 7-day (7d) or 14-day (30d) snapshots.
+- **Builder ($3.50/7d or $10/30d):** $3.50 (7-day) or $10 (30-day) model credit + active Flash stretch deals, all live gateway models (see ${SITE_URL}/model), 3 concurrent cloud Linux VMs (1 vCPU / 4 GB / 100 GB), 10 vCPU-hrs (7-day) or 20 vCPU-hrs (30-day) VM included + balance-backed extra hours, 16h background runs, 14-day snapshots.
+- **Scale ($8/7d or $25/30d):** $8 (7-day) or $25 (30-day) model credit + active Flash stretch deals, all live gateway models (see ${SITE_URL}/model), 6 concurrent cloud Linux VMs (8 vCPUs total) with opt-in 2 vCPU / 8 GB and 4 vCPU / 16 GB sizes per project, 20 vCPU-hrs (7-day) or 60 vCPU-hrs (30-day) VM included + balance-backed extra hours, 24h background runs, 30-day snapshots.
 
 Current plans and checkout are at ${SITE_URL}/pricing. Side-by-side comparison against other cloud coding agents is at ${SITE_URL}/compare. Current model prices and context windows are at ${SITE_URL}/model.
 
@@ -46,7 +46,7 @@ Current plans and checkout are at ${SITE_URL}/pricing. Side-by-side comparison a
 - [Builder guide](${SITE_URL}/guide): Quickstart paths, copy-ready prompt recipes, workspace controls, compute sizing, and turn-saving habits.
 - [Architecture](${SITE_URL}/ai-coding-agent): Cloud workspace vs local IDE copilot comparison, turn execution lifecycle, and isolation boundaries.
 - [Pricing](${SITE_URL}/pricing): Weekly and monthly credit-backed plans.
-- [Compare](${SITE_URL}/compare): Side-by-side comparison vs. Tembo, RepoBird, Kilo Code, and AWS Kiro.
+- [Compare](${SITE_URL}/compare): Honest side-by-side comparison vs. OpenCode, Cursor, Claude Code, Replit, and Devin.
 - [Models](${SITE_URL}/model): Supported models, prices, and context windows.
 - [About](${SITE_URL}/about): Why Entry Agents exists and engineering commitments.
 - [Privacy Policy](${SITE_URL}/privacy): Data isolation, OAuth permissions, and billing practices.

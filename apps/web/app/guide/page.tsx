@@ -122,7 +122,7 @@ const WORKSPACE_CONTROLS = [
   {
     control: "Compute spec toggle",
     purpose:
-      "All workspaces default to 1 vCPU / 2 GB. On Scale, toggle 2 vCPU / 4 GB Heavy VMs per project directly from the workspace header with optional Snapshot & Restart Now.",
+      "All workspaces default to 1 vCPU / 4 GB (100 GB persistent disk). On Scale, switch to 2 vCPU / 8 GB or 4 vCPU / 16 GB per project directly from the workspace header with optional Snapshot & Restart Now.",
   },
   {
     control: "Context bar & /compact",
@@ -137,7 +137,7 @@ const WORKSPACE_CONTROLS = [
   {
     control: "Model, deals & effort picker",
     purpose:
-      "Switch models and reasoning depth mid-chat, use Smart Auto-Route or Flash stretch deals to extend your balance, or switch to :free models at $0.",
+      "Switch models and reasoning depth mid-chat, use Smart Auto-Route or active Flash stretch deals to extend your balance, or inspect live model pricing on /model.",
   },
   {
     control: "Fork turn",

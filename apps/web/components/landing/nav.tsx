@@ -11,6 +11,7 @@ import { Logo } from "./logo";
 
 const NAV_LINKS = [
   { href: "/guide", label: "Guide" },
+  { href: "/compare", label: "Compare" },
   { href: "/model", label: "Models" },
   { href: "/pricing", label: "Pricing" },
 ] as const;
