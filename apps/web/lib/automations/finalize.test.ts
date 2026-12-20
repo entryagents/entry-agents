@@ -543,3 +543,32 @@ describe("round-10 findings", () => {
     ).toEqual([]);
   });
 });
+
+describe("round-12 findings", () => {
+  test("busy lease skips structured review posting inside try/finally and gates thread replies on leaseHeld", async () => {
+    const src = await Bun.file(new URL("finalize.ts", import.meta.url)).text();
+    const tryIdx = src.indexOf("try {\n    if (!lease.acquired && !params.isMentionCustomTask");
+    expect(tryIdx).toBeGreaterThan(-1);
+    expect(src).toContain("if (leaseHeld) await resolveAddressedThreads({");
+    expect(src).toContain("delete from review_post_leases where expires_at < now()");
+    expect(src).toContain('code !== "42P07" && code !== "23505"');
+  });
+
+  test("0095_snapshot.json chains off 0094 and defines review_post_leases", async () => {
+    const s94 = JSON.parse(
+      await Bun.file(new URL("../db/migrations/meta/0094_snapshot.json", import.meta.url)).text(),
+    ) as { id: string };
+    const s95 = JSON.parse(
+      await Bun.file(new URL("../db/migrations/meta/0095_snapshot.json", import.meta.url)).text(),
+    ) as {
+      prevId: string;
+      tables: Record<string, { columns: Record<string, { type: string; notNull: boolean; primaryKey: boolean }> }>;
+    };
+    expect(s95.prevId).toBe(s94.id);
+    const tbl = s95.tables["public.review_post_leases"];
+    expect(tbl).toBeDefined();
+    expect(tbl?.columns.key).toMatchObject({ type: "text", primaryKey: true, notNull: true });
+    expect(tbl?.columns.expires_at).toMatchObject({ type: "timestamp with time zone", notNull: true });
+    expect(tbl?.columns.owner).toMatchObject({ type: "text", notNull: true });
+  });
+});

@@ -360,12 +360,12 @@ async function handlePullRequestReviewCommentWebhook(
   // permission gate's token mint + API call when nothing can be triggered.
   const configs = await listRepoReviewConfigsByRepo(repoOwner, repoName);
   const mentionConfigs = configs.filter((c) => c.triggerOnMention);
-  if (mentionConfigs.length === 0 && configs.length > 0) {
+  if (mentionConfigs.length === 0 && (configs.length > 0 || !payload.installation?.id)) {
     return Response.json({
       ok: true,
       event: "pull_request_review_comment",
       triggered: 0,
-      reason: "mentions-disabled",
+      reason: configs.length > 0 ? "mentions-disabled" : "no-repo-mention-config",
     });
   }
 

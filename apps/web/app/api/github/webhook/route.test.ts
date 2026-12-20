@@ -85,14 +85,15 @@ mock.module("@/lib/automations/runner", () => ({
     return { triggered: true };
   },
 }));
+let repoReviewConfigs: Array<{ userId: string; triggerOnMention: boolean }> = [
+  {
+    userId: "user-1",
+    triggerOnMention: true,
+  },
+];
 mock.module("@/lib/db/automations", () => ({
   listEnabledRepoReviewConfigs: async () => [],
-  listRepoReviewConfigsByRepo: async () => [
-    {
-      userId: "user-1",
-      triggerOnMention: true,
-    },
-  ],
+  listRepoReviewConfigsByRepo: async () => repoReviewConfigs,
 }));
 
 let installationsByInstallationId: Array<{ userId: string }> = [];
@@ -493,6 +494,103 @@ describe("POST /api/github/webhook (auto review without mention)", () => {
 
     expect(res.status).toBe(200);
     expect(json.reviewsTriggered).toBe(0);
+    expect(triggerPrReviewRunCalls).toHaveLength(0);
+  });
+});
+
+async function postPullRequestReviewCommentEvent(
+  body: unknown,
+): Promise<Response> {
+  const { POST } = await routeModulePromise;
+  const payloadText = JSON.stringify(body);
+  const req = new Request("https://example.com/api/github/webhook", {
+    method: "POST",
+    headers: {
+      "x-github-event": "pull_request_review_comment",
+      "x-hub-signature-256": signPayload(payloadText),
+      "content-type": "application/json",
+    },
+    body: payloadText,
+  });
+  return POST(req);
+}
+
+describe("POST /api/github/webhook (pull_request_review_comment @mentions)", () => {
+  beforeEach(() => {
+    process.env.GITHUB_WEBHOOK_SECRET = WEBHOOK_SECRET;
+    delete process.env.NEXT_PUBLIC_GITHUB_APP_SLUG;
+    reviewPermitted = true;
+    repoReviewConfigs = [{ userId: "user-1", triggerOnMention: true }];
+    canTriggerReviewCalls.length = 0;
+    triggerPrReviewRunCalls.length = 0;
+  });
+
+  test("returns no-repo-mention-config when no configs and no installation id", async () => {
+    repoReviewConfigs = [];
+    const res = await postPullRequestReviewCommentEvent({
+      action: "created",
+      repository: {
+        name: "entry-agents",
+        owner: { login: "entryagents" },
+      },
+      pull_request: {
+        number: 42,
+        title: "Test PR",
+        html_url: "https://github.com/entryagents/entry-agents/pull/42",
+        head: { sha: "abc1234", ref: "feature" },
+        base: { ref: "main" },
+      },
+      comment: {
+        id: 101,
+        body: "@entry-agents review this line",
+        html_url: "https://github.com/entryagents/entry-agents/pull/42#discussion_r101",
+        path: "apps/web/foo.ts",
+        line: 10,
+        author_association: "COLLABORATOR",
+        user: { login: "thirdbase1", type: "User" },
+      },
+      sender: { login: "thirdbase1", type: "User" },
+    });
+    const json = (await res.json()) as { triggered?: number; reason?: string };
+
+    expect(res.status).toBe(200);
+    expect(json.triggered).toBe(0);
+    expect(json.reason).toBe("no-repo-mention-config");
+    expect(canTriggerReviewCalls).toHaveLength(0);
+    expect(triggerPrReviewRunCalls).toHaveLength(0);
+  });
+
+  test("returns mentions-disabled when configs exist with triggerOnMention=false", async () => {
+    repoReviewConfigs = [{ userId: "user-1", triggerOnMention: false }];
+    const res = await postPullRequestReviewCommentEvent({
+      action: "created",
+      installation: { id: 9901 },
+      repository: {
+        name: "entry-agents",
+        owner: { login: "entryagents" },
+      },
+      pull_request: {
+        number: 42,
+        title: "Test PR",
+        html_url: "https://github.com/entryagents/entry-agents/pull/42",
+        head: { sha: "abc1234", ref: "feature" },
+        base: { ref: "main" },
+      },
+      comment: {
+        id: 102,
+        body: "@entry-agents review this line",
+        html_url: "https://github.com/entryagents/entry-agents/pull/42#discussion_r102",
+        author_association: "COLLABORATOR",
+        user: { login: "thirdbase1", type: "User" },
+      },
+      sender: { login: "thirdbase1", type: "User" },
+    });
+    const json = (await res.json()) as { triggered?: number; reason?: string };
+
+    expect(res.status).toBe(200);
+    expect(json.triggered).toBe(0);
+    expect(json.reason).toBe("mentions-disabled");
+    expect(canTriggerReviewCalls).toHaveLength(0);
     expect(triggerPrReviewRunCalls).toHaveLength(0);
   });
 });

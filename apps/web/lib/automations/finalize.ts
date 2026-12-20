@@ -783,15 +783,25 @@ function ensureLeaseTable(): Promise<void> {
         // Do NOT cache a failed setup: it would disable inline comments for
         // the rest of the process lifetime. Reset so the next call retries.
         leaseTableReady = null;
+        const errObj =
+          typeof err === "object" && err !== null
+            ? (err as { code?: unknown; cause?: { code?: unknown } })
+            : null;
+        const code = String(errObj?.code ?? errObj?.cause?.code ?? "");
         const message = err instanceof Error ? err.message : String(err);
-        // Concurrent first-time CREATE TABLE race ("already exists") is fine;
-        // anything else is a real setup failure surfaced to the caller.
-        if (!/already exists/i.test(message)) throw err;
+        // Concurrent first-time CREATE TABLE race: Postgres can raise 42P07
+        // (duplicate_table) or 23505 (unique_violation on pg_type_typname_nsp_index).
+        if (code !== "42P07" && code !== "23505" && !/already exists/i.test(message)) {
+          throw err;
+        }
       }
     })();
   }
   return leaseTableReady;
 }
+
+const LEASE_PRUNE_INTERVAL_MS = 10 * 60_000;
+let lastLeasePruneAt = 0;
 
 async function acquirePostingLease(key: string): Promise<{
   acquired: boolean;
@@ -818,6 +828,16 @@ async function acquirePostingLease(key: string): Promise<{
         where review_post_leases.expires_at < now()
       returning key
     `)) as Array<{ key?: string }>;
+    const nowMs = Date.now();
+    if (nowMs - lastLeasePruneAt >= LEASE_PRUNE_INTERVAL_MS) {
+      lastLeasePruneAt = nowMs;
+      // Fire-and-forget cleanup so crashed runs do not accumulate expired rows.
+      void db
+        .execute(sql`delete from review_post_leases where expires_at < now()`)
+        .catch(() => {
+          lastLeasePruneAt = 0;
+        });
+    }
     const acquired = Array.isArray(claimed) && claimed.length > 0;
     return {
       acquired,
@@ -839,10 +859,10 @@ async function acquirePostingLease(key: string): Promise<{
       },
     };
   } catch (err) {
-    // Real DB error: fail closed for inline comments (acquired:false) so a
-    // concurrent run cannot also post them; the summary still posts.
+    // Real DB error: fail closed (acquired:false) so structured PR reviews
+    // skip posting rather than risk duplicate reviews or thread replies.
     console.warn(
-      "[automations/finalize] Posting lease failed; skipping inline comments for this run",
+      "[automations/finalize] Posting lease failed; skipping structured review post for this run",
       err instanceof Error ? err.message : err,
     );
     return {
@@ -912,21 +932,21 @@ async function postGithubReviewOrComment(params: {
     // double-post. Serializing per PR covers both auto and mention runs.
     `pr-review-post:${params.repoOwner}/${params.repoName}#${params.prNumber}`,
   );
-  if (!lease.acquired) {
-    // Another run is posting for this PR right now. Still post a summary-only
-    // reply (the user expects an answer) but skip inline comments to avoid
-    // duplicating the holder's review.
-    console.warn(
-      "[automations/finalize] Another review post is in flight for this PR; posting summary-only",
-      {
-        repoOwner: params.repoOwner,
-        repoName: params.repoName,
-        prNumber: params.prNumber,
-      },
-    );
-  }
-
   try {
+    if (!lease.acquired && !params.isMentionCustomTask && params.headSha !== "issue") {
+      // Another run holds the posting lease for this PR (or lease acquisition
+      // failed closed). Skip posting a duplicate review and skip thread replies;
+      // the installation token is still revoked in finally.
+      console.warn(
+        "[automations/finalize] Posting lease unavailable for this PR; skipping duplicate review and thread replies",
+        {
+          repoOwner: params.repoOwner,
+          repoName: params.repoName,
+          prNumber: params.prNumber,
+        },
+      );
+      return {};
+    }
     // For custom "@entry-agents <anything>" mentions on PRs or Issues, post a clean issue comment reply
     if (params.isMentionCustomTask || params.headSha === "issue") {
       const cleanBody = params.rawAssistantText.trim().slice(0, 60_000);
@@ -1101,7 +1121,7 @@ async function postGithubReviewOrComment(params: {
     // Refresh the lease right before the POST: the scans above may have taken
     // long enough to approach the TTL, and a stolen lease would let a second
     // run re-post the same inline comments. If the lease is gone, drop inline
-    // comments (summary still posts).
+    // comments and skip thread replies.
     const leaseHeld = await lease.refresh().catch(() => false);
     if (!leaseHeld && inlineComments.length > 0) {
       inlineComments.length = 0;
@@ -1116,8 +1136,9 @@ async function postGithubReviewOrComment(params: {
     }
 
     if (reviewRes.ok) {
-      // Lifecycle: resolve threads for findings that are no longer present.
-      await resolveAddressedThreads({
+      // Lifecycle: reply "Addressed in <sha>" on outdated threads (no auto-resolve).
+      // Only the lease holder runs thread replies to prevent duplicate replies.
+      if (leaseHeld) await resolveAddressedThreads({
         token: tokenInfo.token,
         repoOwner: params.repoOwner,
         repoName: params.repoName,
