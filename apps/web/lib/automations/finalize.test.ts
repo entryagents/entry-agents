@@ -222,14 +222,41 @@ describe("review body + inline finder helpers", () => {
     expect(parseBotFindingHeader("quote:\n> **[HIGH] quoted**\n")).toBeNull();
   });
 
-  test("findingKey matches thread identity across line and severity changes", async () => {
+  test("findingKey includes line, ignores severity/description; threadKey is looser", async () => {
     const { findingKey, findingThreadKey } = await finalizePromise;
-    expect(findingKey("a.ts", 1, "high", "T")).toBe("a.ts:t");
-    expect(findingKey("a.ts", 99, "high", "T")).toBe("a.ts:t");
-    expect(findingKey("a.ts", 1, "low", "T")).toBe("a.ts:t");
-    expect(findingKey("a.ts", 1, "high", "T")).toBe(
-      findingThreadKey("a.ts", "T"),
+    expect(findingKey("a.ts", 1, "high", "T")).toBe("a.ts:t:1");
+    expect(findingKey("a.ts", 99, "high", "T")).toBe("a.ts:t:99");
+    expect(findingKey("a.ts", 1, "low", "T")).toBe("a.ts:t:1");
+    expect(findingKey("a.ts", 1, "high", "T")).not.toBe(
+      findingKey("a.ts", 2, "high", "T"),
     );
+    expect(findingThreadKey("a.ts", "T")).toBe("a.ts:t");
+  });
+
+  test("existingCommentMatchesFinding distinguishes same-title findings at different lines", async () => {
+    const { existingCommentMatchesFinding } = await finalizePromise;
+    const current = {
+      path: "a.ts",
+      line: 10,
+      title: "Missing error handling",
+      outdated: false,
+    };
+    const outdated = { ...current, outdated: true, line: 0 };
+    const finding = { file: "a.ts", line: 10, title: "Missing error handling" };
+    expect(existingCommentMatchesFinding(current, finding)).toBe(true);
+    expect(
+      existingCommentMatchesFinding(current, { ...finding, line: 25 }),
+    ).toBe(false);
+    // Outdated comments shifted lines, so path+title still dedupes.
+    expect(
+      existingCommentMatchesFinding(outdated, { ...finding, line: 25 }),
+    ).toBe(true);
+    expect(
+      existingCommentMatchesFinding(current, {
+        ...finding,
+        title: "Completely unrelated concern about auth tokens",
+      }),
+    ).toBe(false);
   });
 
   test("parseBotFindingHeader keeps a title containing markdown asterisks", async () => {
@@ -407,14 +434,17 @@ describe("round-4 findings", () => {
 });
 
 describe("round-5 findings", () => {
-  test("findingKey is stable across description rewording and line shifts", async () => {
+  test("findingKey is stable across description rewording and severity, distinct by line", async () => {
     const { findingKey } = await finalizePromise;
     const a = findingKey("a.ts", 1, "high", "Race condition", "First wording");
     const b = findingKey("a.ts", 1, "high", "Race condition", "Reworded text");
     expect(a).toBe(b); // rewording must NOT re-post a duplicate
     expect(
-      findingKey("a.ts", 99, "high", "Race condition", "First wording"),
+      findingKey("a.ts", 1, "low", "Race condition", "First wording"),
     ).toBe(a);
+    expect(
+      findingKey("a.ts", 99, "high", "Race condition", "First wording"),
+    ).not.toBe(a);
   });
 
   test("parseBotFindingDescription stops before Suggestion and Fix link", async () => {
@@ -545,30 +575,80 @@ describe("round-10 findings", () => {
 });
 
 describe("round-12 findings", () => {
-  test("busy lease skips structured review posting inside try/finally and gates thread replies on leaseHeld", async () => {
+  test("busy lease skips posting inside try/finally; lost lease aborts; prior Addressed replies are detected", async () => {
+    const { hasBotAddressedReply } = await finalizePromise;
+    expect(
+      hasBotAddressedReply(
+        [
+          {
+            author: { login: "entry-agents[bot]" },
+            body: "Addressed in abc1234",
+          },
+        ],
+        "entry-agents[bot]",
+      ),
+    ).toBe(true);
+    expect(
+      hasBotAddressedReply(
+        [{ author: { login: "entry-agents[bot]" }, body: "just a comment" }],
+        "entry-agents[bot]",
+      ),
+    ).toBe(false);
+    expect(
+      hasBotAddressedReply(
+        [{ author: { login: "someone" }, body: "Addressed in abc1234" }],
+        "entry-agents[bot]",
+      ),
+    ).toBe(false);
+    expect(hasBotAddressedReply([], undefined)).toBe(false);
+
     const src = await Bun.file(new URL("finalize.ts", import.meta.url)).text();
-    const tryIdx = src.indexOf("try {\n    if (!lease.acquired && !params.isMentionCustomTask");
-    expect(tryIdx).toBeGreaterThan(-1);
-    expect(src).toContain("if (leaseHeld) await resolveAddressedThreads({");
-    expect(src).toContain("delete from review_post_leases where expires_at < now()");
-    expect(src).toContain('code !== "42P07" && code !== "23505"');
+    expect(src).toContain("!lease.acquired &&");
+    expect(src).toContain("!params.isMentionCustomTask &&");
+    expect(src).toContain(
+      "delete from review_post_leases where expires_at < now()",
+    );
+    expect(src).toContain('code !== "42P07"');
+    expect(src).toContain('code !== "23505"');
+    expect(src).toContain(
+      "Posting lease lost before review POST; aborting post",
+    );
   });
 
   test("0095_snapshot.json chains off 0094 and defines review_post_leases", async () => {
     const s94 = JSON.parse(
-      await Bun.file(new URL("../db/migrations/meta/0094_snapshot.json", import.meta.url)).text(),
+      await Bun.file(
+        new URL("../db/migrations/meta/0094_snapshot.json", import.meta.url),
+      ).text(),
     ) as { id: string };
     const s95 = JSON.parse(
-      await Bun.file(new URL("../db/migrations/meta/0095_snapshot.json", import.meta.url)).text(),
+      await Bun.file(
+        new URL("../db/migrations/meta/0095_snapshot.json", import.meta.url),
+      ).text(),
     ) as {
       prevId: string;
-      tables: Record<string, { columns: Record<string, { type: string; notNull: boolean; primaryKey: boolean }> }>;
+      tables: Record<
+        string,
+        {
+          columns: Record<
+            string,
+            { type: string; notNull: boolean; primaryKey: boolean }
+          >;
+        }
+      >;
     };
     expect(s95.prevId).toBe(s94.id);
     const tbl = s95.tables["public.review_post_leases"];
     expect(tbl).toBeDefined();
-    expect(tbl?.columns.key).toMatchObject({ type: "text", primaryKey: true, notNull: true });
-    expect(tbl?.columns.expires_at).toMatchObject({ type: "timestamp with time zone", notNull: true });
+    expect(tbl?.columns.key).toMatchObject({
+      type: "text",
+      primaryKey: true,
+      notNull: true,
+    });
+    expect(tbl?.columns.expires_at).toMatchObject({
+      type: "timestamp with time zone",
+      notNull: true,
+    });
     expect(tbl?.columns.owner).toMatchObject({ type: "text", notNull: true });
   });
 });

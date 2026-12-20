@@ -298,10 +298,11 @@ export function parseBotFindingDescription(body: string): string {
 }
 
 /**
- * Stable identity for a finding across pushes. Line is deliberately NOT part
- * of the key — after a push GitHub shifts lines (and nulls `line` on outdated
- * comments), so keying on it would re-post the same finding as a duplicate.
- * Same identity is used for inline dedupe and for thread resolution.
+ * Stable identity for a finding. Line is part of the identity so two distinct
+ * findings at different lines that happen to share a title are not conflated.
+ * Outdated comments (where GitHub nulled `line` after a push) are matched by
+ * `findingThreadKey` (path + normalized title) instead, since the line may
+ * have shifted.
  */
 export function findingKey(
   path: string,
@@ -310,14 +311,11 @@ export function findingKey(
   title: string,
   description?: string,
 ): string {
-  // Cross-review identity is path + normalized title: the model rewords
-  // descriptions between reviews, so a description hash would re-post
-  // duplicates on every re-review. Line shifts and severity fluctuation are
-  // also ignored. `description` is accepted so callers need not care.
-  void location;
+  // Severity and description are intentionally ignored: severity fluctuates
+  // and the model rewords descriptions between reviews.
   void severity;
   void description;
-  return `${path}:${normalizeFindingTitle(title)}`;
+  return `${path}:${normalizeFindingTitle(title)}:${location}`;
 }
 
 /** Lowercase, collapse whitespace and drop punctuation for stable matching. */
@@ -353,15 +351,29 @@ export function titlesSimilar(a: string, b: string): boolean {
 }
 
 /**
- * Location key used by resolveAddressedThreads to match an existing comment to
- * a current finding. Deliberately looser than findingKey (no description
- * hash): a reworded finding with the same path+title still counts as the same
- * thread, so the thread is not falsely closed. The dedupe key (findingKey) is
- * stricter to avoid posting two inline comments for different findings that
- * happen to share a title.
+ * Looser identity (path + normalized title, drops line/severity/description)
+ * used to match outdated comments whose line shifted after a push and to keep
+ * a thread open for a reworded finding.
  */
 export function findingThreadKey(path: string, title: string): string {
   return `${path}:${normalizeFindingTitle(title)}`;
+}
+
+/**
+ * Does an existing bot comment already cover a finding?
+ * Current comments must match path + similar title + exact line so two
+ * distinct findings sharing a title at different lines are not conflated.
+ * Outdated comments (line nulled/shifted after a push) match on path + title.
+ */
+export function existingCommentMatchesFinding(
+  comment: { path: string; line: number; title: string; outdated: boolean },
+  finding: { file?: string; line?: number; title: string },
+): boolean {
+  if (!finding.file || typeof finding.line !== "number") return false;
+  if (comment.path !== finding.file) return false;
+  if (!titlesSimilar(comment.title, finding.title)) return false;
+  if (!comment.outdated) return comment.line === finding.line;
+  return true;
 }
 
 /**
@@ -516,6 +528,20 @@ export function selectAddressedComments(params: {
   });
 }
 
+/** True when a prior bot "Addressed in <sha>" reply already exists. */
+export function hasBotAddressedReply(
+  comments: Array<{ author?: { login?: string } | null; body?: string }>,
+  botLogin: string | undefined,
+): boolean {
+  if (!botLogin) return false;
+  return comments.some(
+    (c) =>
+      c.author?.login === botLogin &&
+      typeof c.body === "string" &&
+      /^Addressed in [0-9a-f]{7,40}\b/i.test(c.body.trim()),
+  );
+}
+
 /**
  * Map comment databaseId -> thread resolution state for this PR (paginated
  * GraphQL). Used both to exclude already-resolved threads from inline dedupe
@@ -527,8 +553,15 @@ async function fetchThreadResolutionByCommentId(params: {
   repoOwner: string;
   repoName: string;
   prNumber: number;
-}): Promise<Map<number, { threadId: string; isResolved: boolean }> | null> {
-  const map = new Map<number, { threadId: string; isResolved: boolean }>();
+  botLogin?: string;
+}): Promise<Map<
+  number,
+  { threadId: string; isResolved: boolean; hasAddressedReply: boolean }
+> | null> {
+  const map = new Map<
+    number,
+    { threadId: string; isResolved: boolean; hasAddressedReply: boolean }
+  >();
   const headers = {
     Authorization: `Bearer ${params.token}`,
     Accept: "application/vnd.github+json",
@@ -542,7 +575,7 @@ async function fetchThreadResolutionByCommentId(params: {
         pullRequest(number:$number){
           reviewThreads(first:100, after:$cursor){
             pageInfo{ hasNextPage endCursor }
-            nodes{ id isResolved comments(first:100){ nodes{ databaseId } } }
+            nodes{ id isResolved comments(first:100){ nodes{ databaseId author{ login } body } } }
           }
         }
       }
@@ -571,7 +604,13 @@ async function fetchThreadResolutionByCommentId(params: {
               nodes?: Array<{
                 id?: string;
                 isResolved?: boolean;
-                comments?: { nodes?: Array<{ databaseId?: number }> };
+                comments?: {
+                  nodes?: Array<{
+                    databaseId?: number;
+                    author?: { login?: string } | null;
+                    body?: string;
+                  }>;
+                };
               }>;
             };
           };
@@ -582,11 +621,16 @@ async function fetchThreadResolutionByCommentId(params: {
       json?.data?.repository?.pullRequest?.reviewThreads?.nodes ?? [];
     for (const node of threads) {
       if (!node.id) continue;
-      for (const c of node.comments?.nodes ?? []) {
+      const nodes = node.comments?.nodes ?? [];
+      // A prior "Addressed in <sha>" reply from the bot means this thread was
+      // already annotated on an earlier review; never reply again.
+      const hasAddressedReply = hasBotAddressedReply(nodes, params.botLogin);
+      for (const c of nodes) {
         if (typeof c.databaseId === "number") {
           map.set(c.databaseId, {
             threadId: node.id,
             isResolved: node.isResolved === true,
+            hasAddressedReply,
           });
         }
       }
@@ -605,6 +649,7 @@ async function resolveAddressedThreads(params: {
   repoName: string;
   prNumber: number;
   headSha: string;
+  botLogin: string;
   existing: BotInlineComment[];
   currentFindings: PrReviewFinding[];
   structured: boolean;
@@ -635,15 +680,21 @@ async function resolveAddressedThreads(params: {
     repoOwner: params.repoOwner,
     repoName: params.repoName,
     prNumber: params.prNumber,
+    botLogin: params.botLogin,
   }).catch(() => null);
   // Unknown thread state (GraphQL failed/rate-limited): do not post "Addressed"
   // replies blindly; leave everything for the next review.
   if (!threadByCommentId) return;
 
+  const repliedThreads = new Set<string>();
   for (const comment of addressed) {
     const thread = threadByCommentId.get(comment.id);
     // Already resolved: do not spam another "Addressed in" reply.
     if (thread?.isResolved) continue;
+    // Already annotated on an earlier review: never reply twice (threads stay
+    // open, so the resolved check alone would repeat this on every review).
+    if (thread?.hasAddressedReply) continue;
+    if (thread && repliedThreads.has(thread.threadId)) continue;
     const shortSha = params.headSha.slice(0, 7);
     const replyRes = await fetch(
       `https://api.github.com/repos/${owner}/${repo}/pulls/${params.prNumber}/comments/${comment.id}/replies`,
@@ -657,10 +708,10 @@ async function resolveAddressedThreads(params: {
     // Leave the thread open if the note could not be posted; it will be
     // retried on the next review rather than closing silently.
     if (!replyRes?.ok) continue;
+    if (thread) repliedThreads.add(thread.threadId);
     // Do not auto-resolve: an outdated line only means the code shifted, not
     // that the finding was fixed. The reply notes the commit; a human closes
     // the thread after confirming.
-    void thread;
   }
 }
 
@@ -791,7 +842,11 @@ function ensureLeaseTable(): Promise<void> {
         const message = err instanceof Error ? err.message : String(err);
         // Concurrent first-time CREATE TABLE race: Postgres can raise 42P07
         // (duplicate_table) or 23505 (unique_violation on pg_type_typname_nsp_index).
-        if (code !== "42P07" && code !== "23505" && !/already exists/i.test(message)) {
+        if (
+          code !== "42P07" &&
+          code !== "23505" &&
+          !/already exists/i.test(message)
+        ) {
           throw err;
         }
       }
@@ -926,19 +981,25 @@ async function postGithubReviewOrComment(params: {
 
   // Serialize posting per repo+PR+commit so near-simultaneous deliveries
   // (a mention racing a push, or repeated mentions) don't double-post.
-  const lease = await acquirePostingLease(
-    // Key on repo+PR only: mention runs use headSha `mention-<ts>` (unique per
-    // delivery), which would never collide and would let concurrent mentions
-    // double-post. Serializing per PR covers both auto and mention runs.
-    `pr-review-post:${params.repoOwner}/${params.repoName}#${params.prNumber}`,
-  );
+  const leaseKey = `pr-review-post:${params.repoOwner}/${params.repoName}#${params.prNumber}`;
+  let lease = await acquirePostingLease(leaseKey);
+  // A competing run usually holds the lease only briefly; retry a few times
+  // before giving up so a transient overlap does not silently drop a review.
+  for (let attempt = 0; !lease.acquired && attempt < 4; attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    lease = await acquirePostingLease(leaseKey);
+  }
   try {
-    if (!lease.acquired && !params.isMentionCustomTask && params.headSha !== "issue") {
+    if (
+      !lease.acquired &&
+      !params.isMentionCustomTask &&
+      params.headSha !== "issue"
+    ) {
       // Another run holds the posting lease for this PR (or lease acquisition
-      // failed closed). Skip posting a duplicate review and skip thread replies;
-      // the installation token is still revoked in finally.
+      // failed closed after retries). That run is responsible for posting the
+      // review; skip posting a duplicate here. Token is revoked in finally.
       console.warn(
-        "[automations/finalize] Posting lease unavailable for this PR; skipping duplicate review and thread replies",
+        "[automations/finalize] Posting lease held by another run; skipping duplicate review and thread replies",
         {
           repoOwner: params.repoOwner,
           repoName: params.repoName,
@@ -996,24 +1057,26 @@ async function postGithubReviewOrComment(params: {
     });
     const existingInline = existingScan.comments;
     // Thread resolution state: a resolved thread must no longer suppress a
-    // new inline comment for the same finding (fixed then reintroduced).
+    // new inline comment for the same finding (fixed then reintroduced). When
+    // GraphQL fails (null) fail OPEN: no thread-based suppression at all, so a
+    // fixed-then-reintroduced finding is never silently swallowed.
     const threadState = await fetchThreadResolutionByCommentId({
       token: tokenInfo.token,
       repoOwner: params.repoOwner,
       repoName: params.repoName,
       prNumber: params.prNumber,
+      botLogin,
     }).catch(() => null);
-    const existingKeys = new Set(
-      existingInline
-        .filter((c) => threadState?.get(c.id)?.isResolved !== true)
-        .map((c) => c.key),
-    );
+    const dedupeExisting = threadState
+      ? existingInline.filter((c) => threadState.get(c.id)?.isResolved !== true)
+      : // GraphQL unavailable: fail open on outdated comments (their line may
+        // have shifted; only current-line comments can safely suppress).
+        existingInline.filter((c) => !c.outdated);
 
-    // Idempotency guard: two near-simultaneous deliveries for the same
-    // PR+commit must not both post the same review/comments. A short-lived
-    // advisory lock on the PR run key serializes posting; if the lock is busy
-    // we still post the summary (dedupe below skips already-posted inline
-    // comments once the other run finishes) but never duplicate inlines.
+    // Idempotency guard: two near-simultaneous deliveries for the same PR
+    // must not both post the same review. The per-PR row lease serializes
+    // posting; when it is unavailable this run returns early above without
+    // posting (the holder posts), so only the lease holder reaches here.
     const inlineComments: Array<{
       path: string;
       line: number;
@@ -1024,9 +1087,9 @@ async function postGithubReviewOrComment(params: {
     const seenThisReview = new Set<string>();
     for (const [idx, f] of params.findings.entries()) {
       if (!f.file || typeof f.line !== "number") continue;
-      // Incomplete scan or a busy lease: don't risk re-posting duplicates —
-      // keep full detail in the body instead of inlines.
-      if (!existingScan.complete || !lease.acquired) continue;
+      // Incomplete scan: don't risk re-posting duplicates — keep full detail
+      // in the body instead of inlines.
+      if (!existingScan.complete) continue;
       const key = findingKey(
         f.file,
         f.line,
@@ -1034,10 +1097,13 @@ async function postGithubReviewOrComment(params: {
         f.title,
         f.description,
       );
-      // Same-review duplicate titles at the same path would produce one key
-      // for two distinct findings; only the first is posted inline, the rest
-      // stay in the body with full detail (disambiguated, never dropped).
-      if (existingKeys.has(key)) continue; // already commented on a past review
+      // Already commented on a past review (same line, or shifted/outdated).
+      if (dedupeExisting.some((c) => existingCommentMatchesFinding(c, f))) {
+        continue;
+      }
+      // Same-review duplicate titles at the same path+line would produce one
+      // key for two distinct findings; only the first is posted inline, the
+      // rest stay in the body with full detail (disambiguated, never dropped).
       if (seenThisReview.has(key)) continue;
       seenThisReview.add(key);
       inlineRenderedIdx.add(idx);
@@ -1118,14 +1184,20 @@ async function postGithubReviewOrComment(params: {
         },
       );
 
-    // Refresh the lease right before the POST: the scans above may have taken
-    // long enough to approach the TTL, and a stolen lease would let a second
-    // run re-post the same inline comments. If the lease is gone, drop inline
-    // comments and skip thread replies.
+    // Refresh the lease right before the POST. If the lease was lost (another
+    // run stole it, or the DB errored), abort posting entirely: falling through
+    // to a summary-only POST would race the new holder and duplicate the review.
     const leaseHeld = await lease.refresh().catch(() => false);
-    if (!leaseHeld && inlineComments.length > 0) {
-      inlineComments.length = 0;
-      inlineRenderedIdx.clear();
+    if (!leaseHeld) {
+      console.warn(
+        "[automations/finalize] Posting lease lost before review POST; aborting post",
+        {
+          repoOwner: params.repoOwner,
+          repoName: params.repoName,
+          prNumber: params.prNumber,
+        },
+      );
+      return {};
     }
 
     // Attempt PR review API with inline comments; if GitHub rejects a line
@@ -1137,13 +1209,13 @@ async function postGithubReviewOrComment(params: {
 
     if (reviewRes.ok) {
       // Lifecycle: reply "Addressed in <sha>" on outdated threads (no auto-resolve).
-      // Only the lease holder runs thread replies to prevent duplicate replies.
-      if (leaseHeld) await resolveAddressedThreads({
+      await resolveAddressedThreads({
         token: tokenInfo.token,
         repoOwner: params.repoOwner,
         repoName: params.repoName,
         prNumber: params.prNumber,
         headSha: params.headSha,
+        botLogin,
         existing: existingInline,
         currentFindings: params.findings,
         structured: params.structured === true,
