@@ -363,9 +363,8 @@ export function useStreamRecovery({
       lastStreamRecoveryAtRef.current = 0;
       hasAutoRetriedCurrentErrorRef.current = false;
       if (liveStateRef.current.isChatInFlight && !isChatStoppedByUser(chatId)) {
-        void Promise.resolve(onReconcileSnapshotRef.current?.()).catch(
-          () => {},
-        );
+        // retryChatStream (reconnect strategy) performs its own snapshot
+        // fetch/merge, so do not fire onReconcileSnapshot in parallel.
         retryChatStreamRef.current({ auto: true, strategy: "reconnect" });
         // Record the recovery so the focus/visibility probe that usually
         // follows a tab return does not reconnect a second time.
@@ -418,8 +417,8 @@ export function useStreamRecovery({
     // Poll every 2.5s across all open devices so any device viewing the same
     // chat attaches to a newly started stream in real time and reconciles
     // immediately when a stream completes. The mount probe is NOT a visibility
-    // recovery (no hidden period yet), so the tracker records its baseline
-    // instead of treating a first checkpoint as an unseen advance.
+    // recovery (no hidden period yet), so the first checkpoint never counts as
+    // an unseen advance; the baseline is recorded by the first poll.
     maybeRecoverStream();
     const recoveryPoll = window.setInterval(() => {
       if (

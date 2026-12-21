@@ -264,6 +264,10 @@ export function useSessionChatRuntime({
               activeController.getGeneration(),
             )
           ) {
+            // Abandoned/suppressed handoff: drop the refs so a later normal
+            // finish is never misread as a pending handoff.
+            pendingSegmentHandoffRef.current = false;
+            pendingNextRunIdRef.current = null;
             return;
           }
           if (
