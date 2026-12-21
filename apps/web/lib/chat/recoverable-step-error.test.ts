@@ -260,6 +260,48 @@ describe("workflow retry queue delivery budget", () => {
     );
   });
 
+  it("terminal reconcile/telemetry decisions retry any failed part", async () => {
+    const { decideTerminalReconcileNeeded, decideTerminalTelemetryNeeded } =
+      await import("./recoverable-step-error");
+    // Happy path persisted both -> no retry.
+    expect(
+      decideTerminalReconcileNeeded({ reconciled: true, failed: false }),
+    ).toBe(false);
+    expect(
+      decideTerminalTelemetryNeeded({
+        telemetryPersisted: true,
+        failed: false,
+      }),
+    ).toBe(false);
+    // Reconcile succeeded, telemetry failed -> retry telemetry only.
+    expect(
+      decideTerminalReconcileNeeded({ reconciled: true, failed: false }),
+    ).toBe(false);
+    expect(
+      decideTerminalTelemetryNeeded({
+        telemetryPersisted: false,
+        failed: false,
+      }),
+    ).toBe(true);
+    // Reconcile failed, telemetry succeeded -> retry reconcile only.
+    expect(
+      decideTerminalReconcileNeeded({ reconciled: false, failed: false }),
+    ).toBe(true);
+    expect(
+      decideTerminalTelemetryNeeded({
+        telemetryPersisted: true,
+        failed: false,
+      }),
+    ).toBe(false);
+    // Failed terminal state after happy path -> retry both.
+    expect(
+      decideTerminalReconcileNeeded({ reconciled: true, failed: true }),
+    ).toBe(true);
+    expect(
+      decideTerminalTelemetryNeeded({ telemetryPersisted: true, failed: true }),
+    ).toBe(true);
+  });
+
   it("charges the path-specific recovery cost in both chat.ts retry branches", async () => {
     const src = await Bun.file(
       new URL("../../app/workflows/chat.ts", import.meta.url),

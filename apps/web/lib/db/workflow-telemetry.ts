@@ -119,6 +119,13 @@ export async function recordWorkflowRunTelemetry(
       .set({
         finishReason: entry.finishReason,
         durationMs: entry.durationMs,
+        totalStepCalls: entry.totalStepCalls,
+        llmSteps: entry.llmSteps,
+        retryRecoveries: entry.retryRecoveries,
+        estimatedEvents: entry.estimatedEvents,
+        totalSerializedBytes: entry.totalSerializedBytes,
+        maxStepInputBytes: entry.maxStepInputBytes,
+        stepCountsJson: entry.stepCountsJson,
       })
       .where(eq(workflowRunTelemetry.workflowRunId, entry.workflowRunId))
       .returning({ id: workflowRunTelemetry.id });

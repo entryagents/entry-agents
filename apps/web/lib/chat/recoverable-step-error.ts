@@ -205,8 +205,9 @@ export const WORKFLOW_COMPACTION_RETRY_DELIVERIES = 7;
  * compact steps, and the terminal chain (reconcile, clearActiveStream,
  * releaseUserBillingTurn, kickSandboxLifecycle, finalize/pr-review, usage,
  * post-turn plugins). A realistic multi-step turn already spends well over 10
- * deliveries before any retry, so the reserve is set to 20 to keep the
- * cumulative cap honest; the affordable recovery count is derived from it.
+ * deliveries before any retry, so the reserve is set to 22 to keep the
+ * cumulative cap honest and leave headroom on the compaction path; the
+ * affordable recovery count is derived from it.
  */
 export const WORKFLOW_DELIVERY_BASELINE = 22;
 
@@ -236,4 +237,20 @@ export function canScheduleRetryRecovery(params: {
   );
   const projected = baseline + params.retryDeliveriesUsed + upcoming;
   return projected <= maxDeliveries;
+}
+
+/** Should the terminal finally block retry the session-status reconcile? */
+export function decideTerminalReconcileNeeded(params: {
+  reconciled: boolean;
+  failed: boolean;
+}): boolean {
+  return !params.reconciled || params.failed;
+}
+
+/** Should the terminal finally block write/update the telemetry row? */
+export function decideTerminalTelemetryNeeded(params: {
+  telemetryPersisted: boolean;
+  failed: boolean;
+}): boolean {
+  return !params.telemetryPersisted || params.failed;
 }

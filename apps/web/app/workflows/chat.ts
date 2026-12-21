@@ -37,6 +37,8 @@ import {
 import { FatalError, getWorkflowMetadata, getWritable, sleep } from "workflow";
 import {
   canScheduleRetryRecovery,
+  decideTerminalReconcileNeeded,
+  decideTerminalTelemetryNeeded,
   isRecoverableStepError,
   isWorkflowStepAutoRecoverable,
   MAX_CONSECUTIVE_STEP_RECOVERIES,
@@ -4831,7 +4833,18 @@ export async function runAgentWorkflow(options: Options) {
             !didRecordWorkflowTelemetry ||
             terminalState === "failed")
         ) {
+          // Capture prior flags before mutating so the task short-circuits
+          // below reflect what was actually persisted on the happy path.
+          const needsReconcile = decideTerminalReconcileNeeded({
+            reconciled: didReconcileSessionStatus,
+            failed: terminalState === "failed",
+          });
+          const needsTelemetry = decideTerminalTelemetryNeeded({
+            telemetryPersisted: didRecordWorkflowTelemetry,
+            failed: terminalState === "failed",
+          });
           didReconcileSessionStatus = true;
+          didRecordWorkflowTelemetry = true;
           telemetry.recordStep("reconcileSessionStatusStep");
           const finishReason =
             terminalState === "failed"
@@ -4843,38 +4856,35 @@ export async function runAgentWorkflow(options: Options) {
           });
           // Telemetry is recorded at most once per terminal state; a failed
           // terminal state after a completed happy-path row still writes an
-          // error row so the failure is observable. The session-status write is
-          // independent and guarded so a DB outage cannot mask the original
-          // error or skip the cleanup below.
-          const telemetryTask =
-            didRecordWorkflowTelemetry && terminalState !== "failed"
-              ? Promise.resolve()
-              : (async () => {
-                  try {
-                    didRecordWorkflowTelemetry = true;
-                    const { recordWorkflowRunTelemetry } =
-                      await import("@/lib/db/workflow-telemetry");
-                    await recordWorkflowRunTelemetry(snapshot);
-                  } catch (err) {
-                    didRecordWorkflowTelemetry = false;
-                    console.warn(
-                      "[workflow] Best-effort recordWorkflowRunTelemetry failed:",
-                      err,
-                    );
-                  }
-                })();
-          const reconcileTask =
-            didReconcileSessionStatus && terminalState !== "failed"
-              ? Promise.resolve()
-              : reconcileSessionStatusStep(
-                  options.sessionId,
-                  terminalState,
-                ).catch((err) => {
+          // error row (upsert) so the failure is observable. The session-status
+          // write is independent and guarded so a DB outage cannot mask the
+          // original error or skip the cleanup below.
+          const telemetryTask = !needsTelemetry
+            ? Promise.resolve()
+            : (async () => {
+                try {
+                  const { recordWorkflowRunTelemetry } =
+                    await import("@/lib/db/workflow-telemetry");
+                  await recordWorkflowRunTelemetry(snapshot);
+                } catch (err) {
+                  didRecordWorkflowTelemetry = false;
                   console.warn(
-                    "[workflow] Best-effort reconcileSessionStatusStep failed:",
+                    "[workflow] Best-effort recordWorkflowRunTelemetry failed:",
                     err,
                   );
-                });
+                }
+              })();
+          const reconcileTask = !needsReconcile
+            ? Promise.resolve()
+            : reconcileSessionStatusStep(
+                options.sessionId,
+                terminalState,
+              ).catch((err) => {
+                console.warn(
+                  "[workflow] Best-effort reconcileSessionStatusStep failed:",
+                  err,
+                );
+              });
           await Promise.all([telemetryTask, reconcileTask]);
         }
         if (!skipSandboxLifecycle) {
