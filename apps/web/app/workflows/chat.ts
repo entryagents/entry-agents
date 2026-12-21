@@ -40,6 +40,7 @@ import {
   isRecoverableStepError,
   isWorkflowStepAutoRecoverable,
   MAX_CONSECUTIVE_STEP_RECOVERIES,
+  WORKFLOW_COMPACTION_RETRY_DELIVERIES,
   WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,
   WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS,
 } from "@/lib/chat/recoverable-step-error";
@@ -3690,6 +3691,10 @@ export async function runAgentWorkflow(options: Options) {
           canScheduleRetryRecovery({
             consecutiveRecoveries: consecutiveStepRecoveries,
             retryDeliveriesUsed,
+            upcomingRecoveryDeliveries:
+              errorCategory === "context_overflow"
+                ? WORKFLOW_COMPACTION_RETRY_DELIVERIES
+                : WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,
           })
         ) {
           if (await checkChatCancelledStep(options.chatId, workflowRunId)) {
@@ -3846,10 +3851,15 @@ export async function runAgentWorkflow(options: Options) {
             pendingAssistantResponse,
           );
         }
+        const upcomingRecoveryCost =
+          "recoveryAction" in result && result.recoveryAction === "compact"
+            ? WORKFLOW_COMPACTION_RETRY_DELIVERIES
+            : WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY;
         if (
           canScheduleRetryRecovery({
             consecutiveRecoveries: consecutiveStepRecoveries,
             retryDeliveriesUsed,
+            upcomingRecoveryDeliveries: upcomingRecoveryCost,
           })
         ) {
           if (await checkChatCancelledStep(options.chatId, workflowRunId)) {
@@ -4647,9 +4657,10 @@ export async function runAgentWorkflow(options: Options) {
         );
         return false;
       });
-    didReconcileSessionStatus = true;
-    // Only treat telemetry as persisted when the reconcile step actually
-    // resolved; a failure lets the finally block record it for the run.
+    // Only treat the reconcile/telemetry as persisted when the reconcile step
+    // actually resolved; on failure the finally block retries the session
+    // status write and records telemetry for the run.
+    didReconcileSessionStatus = happyPathReconcileOk;
     didRecordWorkflowTelemetry = happyPathReconcileOk;
 
     const canChainNextQueuedTurn =

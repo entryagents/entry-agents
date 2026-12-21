@@ -191,11 +191,19 @@ export const MAX_WORKFLOW_QUEUE_DELIVERIES = 48;
  * 4. post-sleep cancellation check
  * 5. running status write (before the retried step)
  * 6. the retried step itself
- * (context_overflow recoveries additionally compact, so this is a floor.)
+ * (context_overflow recoveries additionally compact; callers pass the higher
+ * WORKFLOW_COMPACTION_RETRY_DELIVERIES via `upcomingRecoveryDeliveries`.)
  */
 export const WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY = 6;
 
-/** Deliveries always reserved for turn start/finish work outside retries. */
+/** Per-recovery cost on the context_overflow (compaction) path: 6 + compact. */
+export const WORKFLOW_COMPACTION_RETRY_DELIVERIES = 7;
+
+/**
+ * Deliveries always reserved for turn start/finish work outside retries
+ * (bootstrap, runAgentStep invocations, claim/reconcile/finalize/kick).
+ * Deliberately conservative so the budget keeps headroom.
+ */
 export const WORKFLOW_DELIVERY_BASELINE = 10;
 
 export function estimateRetryQueueDeliveries(
@@ -213,6 +221,8 @@ export function estimateRetryQueueDeliveries(
 export function canScheduleRetryRecovery(params: {
   consecutiveRecoveries: number;
   retryDeliveriesUsed: number;
+  /** Cost of the upcoming recovery (defaults to the normal 6-step path). */
+  upcomingRecoveryDeliveries?: number;
   maxConsecutive?: number;
   maxWorkflowDeliveries?: number;
   baselineDeliveries?: number;
@@ -223,7 +233,10 @@ export function canScheduleRetryRecovery(params: {
     params.maxWorkflowDeliveries ?? MAX_WORKFLOW_QUEUE_DELIVERIES;
   const baseline = params.baselineDeliveries ?? WORKFLOW_DELIVERY_BASELINE;
   if (params.consecutiveRecoveries >= maxConsecutive) return false;
-  const projected =
-    baseline + params.retryDeliveriesUsed + estimateRetryQueueDeliveries(1);
+  const upcoming = Math.max(
+    1,
+    params.upcomingRecoveryDeliveries ?? WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,
+  );
+  const projected = baseline + params.retryDeliveriesUsed + upcoming;
   return projected <= maxDeliveries;
 }
