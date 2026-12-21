@@ -652,3 +652,44 @@ describe("round-12 findings", () => {
     expect(tbl?.columns.owner).toMatchObject({ type: "text", notNull: true });
   });
 });
+
+describe("round-14 findings", () => {
+  test("buildReviewBodyLines sanitizes summary and file path markdown", async () => {
+    const { buildReviewBodyLines } = await finalizePromise;
+    const lines = buildReviewBodyLines({
+      verdictBadge: "Comment",
+      summary: "Injected <script>alert(1)</script> **bold** ](https://evil)",
+      findings: [
+        {
+          severity: "high",
+          title: "T",
+          file: "a`b\nc.ts",
+          line: 5,
+          description: "d",
+        },
+      ],
+      inlineRenderedIdx: new Set(),
+      fixUrl: "https://x/fix",
+      chatUrl: "https://x/chat",
+    }).join("\n");
+    expect(lines).not.toContain("<script>");
+    expect(lines).not.toContain("](https://evil)");
+    expect(lines).not.toContain("a`b");
+    expect(lines).toContain("abc.ts:5");
+  });
+
+  test("schema.ts defines reviewPostLeases matching migration 0095", async () => {
+    const schema = await Bun.file(
+      new URL("../db/schema.ts", import.meta.url),
+    ).text();
+    expect(schema).toContain('pgTable("review_post_leases"');
+    expect(schema).toContain('text("key").primaryKey()');
+    expect(schema).toContain('timestamp("expires_at", { withTimezone: true })');
+  });
+
+  test("posting lease key is commit-scoped", async () => {
+    const src = await Bun.file(new URL("finalize.ts", import.meta.url)).text();
+    expect(src).toContain(`:\${commitScope}`);
+    expect(src).toContain("shared");
+  });
+});

@@ -64,6 +64,7 @@ const pullRequestWebhookSchema = z.object({
     html_url: z.string().optional(),
     draft: z.boolean().optional(),
     merged: z.boolean().optional(),
+    author_association: z.string().optional(),
     head: z
       .object({
         sha: z.string(),
@@ -360,12 +361,16 @@ async function handlePullRequestReviewCommentWebhook(
   // permission gate's token mint + API call when nothing can be triggered.
   const configs = await listRepoReviewConfigsByRepo(repoOwner, repoName);
   const mentionConfigs = configs.filter((c) => c.triggerOnMention);
-  if (mentionConfigs.length === 0 && (configs.length > 0 || !payload.installation?.id)) {
+  if (
+    mentionConfigs.length === 0 &&
+    (configs.length > 0 || !payload.installation?.id)
+  ) {
     return Response.json({
       ok: true,
       event: "pull_request_review_comment",
       triggered: 0,
-      reason: configs.length > 0 ? "mentions-disabled" : "no-repo-mention-config",
+      reason:
+        configs.length > 0 ? "mentions-disabled" : "no-repo-mention-config",
     });
   }
 
@@ -503,6 +508,25 @@ async function handlePullRequestWebhook(
         action,
         reviewsTriggered: 0,
         reason: "bot-sender",
+      });
+    }
+
+    // Permission gate for auto reviews too: on a public repo a stranger who
+    // opens/pushes a PR must not burn the installation owner's credits.
+    const permitted = await canTriggerReview({
+      installationId: payload.installation?.id ?? null,
+      repoOwner,
+      repoName,
+      githubLogin: payload.sender?.login ?? null,
+      authorAssociation: payload.pull_request.author_association ?? null,
+    }).catch(() => false);
+    if (!permitted) {
+      return Response.json({
+        ok: true,
+        event: "pull_request",
+        action,
+        reviewsTriggered: 0,
+        reason: "sender-not-permitted",
       });
     }
 

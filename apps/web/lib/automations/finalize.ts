@@ -738,13 +738,18 @@ export function buildReviewBodyLines(args: {
   const lines: string[] = [
     `### Entry Automated Review — **${verdictBadge}**${typeof confidence === "number" ? ` · Confidence ${confidence}/5` : ""}`,
     "",
-    summary || "Review completed.",
+    summary ? sanitizeBotText(summary) : "Review completed.",
   ];
 
   if (findings.length > 0) {
     lines.push("", "#### Findings");
     findings.forEach((f, idx) => {
-      const loc = f.file ? ` \`${f.file}${f.line ? `:${f.line}` : ""}\`` : "";
+      // File paths are PR-controlled text; strip characters that could break
+      // out of the markdown code span (backticks, newlines).
+      const safeFile = f.file?.replace(/[`\r\n]/g, "");
+      const loc = safeFile
+        ? ` \`${safeFile}${f.line ? `:${f.line}` : ""}\``
+        : "";
       const severity = `**[${f.severity.toUpperCase()}]**`;
       const safeTitle = sanitizeBotText(f.title);
       if (inlineRenderedIdx.has(idx)) {
@@ -979,9 +984,12 @@ async function postGithubReviewOrComment(params: {
   const chatUrl = `${APP_URL}/chats/${encodeURIComponent(params.chatId)}`;
   const fixUrl = `${chatUrl}?fixPrReviewRunId=${encodeURIComponent(params.prReviewRunId)}`;
 
-  // Serialize posting per repo+PR+commit so near-simultaneous deliveries
-  // (a mention racing a push, or repeated mentions) don't double-post.
-  const leaseKey = `pr-review-post:${params.repoOwner}/${params.repoName}#${params.prNumber}`;
+  // Serialize posting per repo+PR+commit: a review for a new commit must not
+  // be dropped just because a review for an older commit is still posting.
+  const commitScope = /^[0-9a-f]{7,40}$/i.test(params.headSha)
+    ? params.headSha
+    : "shared";
+  const leaseKey = `pr-review-post:${params.repoOwner}/${params.repoName}#${params.prNumber}:${commitScope}`;
   let lease = await acquirePostingLease(leaseKey);
   // A competing run usually holds the lease only briefly; retry a few times
   // before giving up so a transient overlap does not silently drop a review.

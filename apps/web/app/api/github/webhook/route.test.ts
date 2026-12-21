@@ -451,6 +451,8 @@ describe("POST /api/github/webhook (auto review without mention)", () => {
     collaboratorUserIds = ["collab-user"];
     resolveCollaboratorCalls.length = 0;
     triggerPrReviewRunCalls.length = 0;
+    reviewPermitted = true;
+    canTriggerReviewCalls.length = 0;
   });
 
   test("opening a non-draft PR triggers a review with no config and no tag", async () => {
@@ -460,6 +462,22 @@ describe("POST /api/github/webhook (auto review without mention)", () => {
     expect(res.status).toBe(200);
     expect(json.reviewsTriggered).toBe(1);
     expect(triggerPrReviewRunCalls).toHaveLength(1);
+  });
+
+  test("unpermitted PR sender is rejected by the permission gate", async () => {
+    reviewPermitted = false;
+    canTriggerReviewCalls.length = 0;
+    const res = await postPullRequestEvent(openedPullRequestPayload(false));
+    const json = (await res.json()) as {
+      reviewsTriggered: number;
+      reason?: string;
+    };
+
+    expect(res.status).toBe(200);
+    expect(json.reviewsTriggered).toBe(0);
+    expect(json.reason).toBe("sender-not-permitted");
+    expect(canTriggerReviewCalls).toHaveLength(1);
+    expect(triggerPrReviewRunCalls).toHaveLength(0);
   });
 
   test("draft PRs are skipped", async () => {
@@ -543,7 +561,8 @@ describe("POST /api/github/webhook (pull_request_review_comment @mentions)", () 
       comment: {
         id: 101,
         body: "@entry-agents review this line",
-        html_url: "https://github.com/entryagents/entry-agents/pull/42#discussion_r101",
+        html_url:
+          "https://github.com/entryagents/entry-agents/pull/42#discussion_r101",
         path: "apps/web/foo.ts",
         line: 10,
         author_association: "COLLABORATOR",
@@ -579,7 +598,8 @@ describe("POST /api/github/webhook (pull_request_review_comment @mentions)", () 
       comment: {
         id: 102,
         body: "@entry-agents review this line",
-        html_url: "https://github.com/entryagents/entry-agents/pull/42#discussion_r102",
+        html_url:
+          "https://github.com/entryagents/entry-agents/pull/42#discussion_r102",
         author_association: "COLLABORATOR",
         user: { login: "thirdbase1", type: "User" },
       },
