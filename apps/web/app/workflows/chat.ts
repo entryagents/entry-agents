@@ -3775,6 +3775,14 @@ export async function runAgentWorkflow(options: Options) {
             wasAborted = true;
             break;
           }
+          if (chatMarkedSleeping) {
+            chatMarkedSleeping = false;
+            await setChatRunStatusStep(
+              options.chatId,
+              "running",
+              workflowRunId,
+            ).catch(() => {});
+          }
           step--;
           continue;
         }
@@ -3930,6 +3938,14 @@ export async function runAgentWorkflow(options: Options) {
             wasAborted = true;
             break;
           }
+          if (chatMarkedSleeping) {
+            chatMarkedSleeping = false;
+            await setChatRunStatusStep(
+              options.chatId,
+              "running",
+              workflowRunId,
+            ).catch(() => {});
+          }
           step--;
           continue;
         }
@@ -3937,14 +3953,6 @@ export async function runAgentWorkflow(options: Options) {
       }
 
       consecutiveStepRecoveries = 0;
-      if (chatMarkedSleeping) {
-        chatMarkedSleeping = false;
-        await setChatRunStatusStep(
-          options.chatId,
-          "running",
-          workflowRunId,
-        ).catch(() => {});
-      }
 
       // Durable mid-turn checkpoint.
       //

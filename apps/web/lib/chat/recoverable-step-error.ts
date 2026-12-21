@@ -168,16 +168,17 @@ function hasInvalidRequestErrorType(error: unknown, depth = 0): boolean {
 }
 
 export const WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS = [
-  1, 2, 3, 5, 8, 8,
+  1, 2, 3, 5, 8, 10, 15, 20,
 ] as const;
 
 /**
- * Capped at 6 consecutive workflow-level retries AND a cumulative 48-delivery
- * queue budget so a persistently failing step never exhausts Vercel Workflow's
- * `MAX_DELIVERIES_EXCEEDED` ceiling. Longer final backoffs keep the resilience
- * window (~27s) competitive without adding queue deliveries.
+ * Retry recoveries are bounded by the cumulative delivery budget below (48
+ * deliveries) rather than a tiny consecutive cap. This keeps a resilient
+ * backoff window (~64s across 8 consecutive retries) while the budget gate
+ * still guarantees the workflow cannot exhaust Vercel Workflow's
+ * `MAX_DELIVERIES_EXCEEDED` ceiling even across several separated storms.
  */
-export const MAX_CONSECUTIVE_STEP_RECOVERIES = 6;
+export const MAX_CONSECUTIVE_STEP_RECOVERIES = 8;
 
 export const MAX_WORKFLOW_QUEUE_DELIVERIES = 48;
 

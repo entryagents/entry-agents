@@ -67,7 +67,7 @@ describe("isWorkflowStepAutoRecoverable", () => {
   it("keeps backoff steps fast within seconds", () => {
     expect(
       Math.max(...WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS),
-    ).toBeLessThanOrEqual(8);
+    ).toBeLessThanOrEqual(20);
   });
 
   it("recovers from unknown, tool, quota, and mid-stream errors", () => {
@@ -140,10 +140,16 @@ describe("workflow retry queue delivery budget", () => {
       WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS,
     } = await import("./recoverable-step-error");
 
-    expect(MAX_CONSECUTIVE_STEP_RECOVERIES).toBeLessThanOrEqual(6);
-    expect(
-      Math.max(...WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS),
-    ).toBeLessThanOrEqual(8);
+    expect(MAX_CONSECUTIVE_STEP_RECOVERIES).toBeGreaterThanOrEqual(8);
+    // Resilience window >= 60s of cumulative backoff across consecutive retries.
+    const totalBackoff = Array.from(
+      { length: MAX_CONSECUTIVE_STEP_RECOVERIES },
+      (_, i) =>
+        WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS[
+          Math.min(i, WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS.length - 1)
+        ]!,
+    ).reduce((a, b) => a + b, 0);
+    expect(totalBackoff).toBeGreaterThanOrEqual(60);
   });
 
   it("canScheduleRetryRecovery stops at the per-storm cap", async () => {
