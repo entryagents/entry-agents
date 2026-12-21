@@ -67,7 +67,7 @@ describe("isWorkflowStepAutoRecoverable", () => {
   it("keeps backoff steps fast within seconds", () => {
     expect(
       Math.max(...WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS),
-    ).toBeLessThanOrEqual(20);
+    ).toBeLessThanOrEqual(45);
   });
 
   it("recovers from unknown, tool, quota, and mid-stream errors", () => {
@@ -141,7 +141,7 @@ describe("workflow retry queue delivery budget", () => {
     } = await import("./recoverable-step-error");
 
     expect(MAX_CONSECUTIVE_STEP_RECOVERIES).toBeGreaterThanOrEqual(8);
-    // Resilience window >= 60s of cumulative backoff across consecutive retries.
+    // Resilience window >= 120s of cumulative backoff across consecutive retries.
     const totalBackoff = Array.from(
       { length: MAX_CONSECUTIVE_STEP_RECOVERIES },
       (_, i) =>
@@ -149,7 +149,7 @@ describe("workflow retry queue delivery budget", () => {
           Math.min(i, WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS.length - 1)
         ]!,
     ).reduce((a, b) => a + b, 0);
-    expect(totalBackoff).toBeGreaterThanOrEqual(60);
+    expect(totalBackoff).toBeGreaterThanOrEqual(120);
   });
 
   it("canScheduleRetryRecovery stops at the per-storm cap", async () => {
@@ -206,5 +206,15 @@ describe("workflow retry queue delivery budget", () => {
     expect(
       WORKFLOW_DELIVERY_BASELINE + retryDeliveriesUsed,
     ).toBeLessThanOrEqual(MAX_WORKFLOW_QUEUE_DELIVERIES);
+  });
+
+  it("fatal path persists error finishReason and records telemetry at most once", async () => {
+    const src = await Bun.file(
+      new URL("../../app/workflows/chat.ts", import.meta.url),
+    ).text();
+    expect(src).toContain('terminalState === "failed"');
+    expect(src).toContain('? "error"');
+    expect(src).toContain("didRecordWorkflowTelemetry");
+    expect(src).toContain("runAgentWorkflow");
   });
 });

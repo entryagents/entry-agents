@@ -4617,13 +4617,11 @@ export async function runAgentWorkflow(options: Options) {
           : []),
     ]);
 
-    didReconcileSessionStatus = true;
-    didRecordWorkflowTelemetry = true;
     telemetry.recordStep("reconcileSessionStatusStep");
     const hasPendingApproval = pendingAssistantResponse.parts.some(
       (part) => isToolUIPart(part) && part.state === "approval-requested",
     );
-    await reconcileSessionStatusStep(
+    const happyPathReconcileOk = await reconcileSessionStatusStep(
       options.sessionId,
       "completed",
       telemetry.snapshot({
@@ -4640,12 +4638,19 @@ export async function runAgentWorkflow(options: Options) {
           finalFinishReason,
         }),
       }),
-    ).catch((err) => {
-      console.warn(
-        "[workflow] Best-effort reconcileSessionStatusStep failed after completion:",
-        err,
-      );
-    });
+    )
+      .then(() => true)
+      .catch((err) => {
+        console.warn(
+          "[workflow] Best-effort reconcileSessionStatusStep failed after completion:",
+          err,
+        );
+        return false;
+      });
+    didReconcileSessionStatus = true;
+    // Only treat telemetry as persisted when the reconcile step actually
+    // resolved; a failure lets the finally block record it for the run.
+    didRecordWorkflowTelemetry = happyPathReconcileOk;
 
     const canChainNextQueuedTurn =
       !wasAborted &&
@@ -4827,16 +4832,18 @@ export async function runAgentWorkflow(options: Options) {
           const telemetryTask = didRecordWorkflowTelemetry
             ? Promise.resolve()
             : (async () => {
-                didRecordWorkflowTelemetry = true;
-                const { recordWorkflowRunTelemetry } =
-                  await import("@/lib/db/workflow-telemetry");
-                await recordWorkflowRunTelemetry(snapshot).catch((err) => {
+                try {
+                  didRecordWorkflowTelemetry = true;
+                  const { recordWorkflowRunTelemetry } =
+                    await import("@/lib/db/workflow-telemetry");
+                  await recordWorkflowRunTelemetry(snapshot);
+                } catch (err) {
                   didRecordWorkflowTelemetry = false;
                   console.warn(
                     "[workflow] Best-effort recordWorkflowRunTelemetry failed:",
                     err,
                   );
-                });
+                }
               })();
           const reconcileTask = reconcileSessionStatusStep(
             options.sessionId,

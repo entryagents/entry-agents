@@ -168,22 +168,32 @@ function hasInvalidRequestErrorType(error: unknown, depth = 0): boolean {
 }
 
 export const WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS = [
-  1, 2, 3, 5, 8, 10, 15, 20,
+  1, 3, 5, 8, 13, 21, 30, 45,
 ] as const;
 
 /**
  * Retry recoveries are bounded by the cumulative delivery budget below (48
- * deliveries) rather than a tiny consecutive cap. This keeps a resilient
- * backoff window (~64s across 8 consecutive retries) while the budget gate
- * still guarantees the workflow cannot exhaust Vercel Workflow's
- * `MAX_DELIVERIES_EXCEEDED` ceiling even across several separated storms.
+ * deliveries) rather than this cap alone; the cap is a safety bound. The
+ * budget gate prices each recovery realistically (see
+ * WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY) so the workflow can never exhaust
+ * Vercel Workflow's `MAX_DELIVERIES_EXCEEDED` ceiling, even across several
+ * separated storms.
  */
 export const MAX_CONSECUTIVE_STEP_RECOVERIES = 8;
 
 export const MAX_WORKFLOW_QUEUE_DELIVERIES = 48;
 
-/** Deliveries consumed per retry (cancel check + sleep + retried step). */
-export const WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY = 3;
+/**
+ * Queue-consuming operations per retry recovery in chat.ts:
+ * 1. pre-sleep cancellation check
+ * 2. sleeping status write
+ * 3. backoff sleep
+ * 4. post-sleep cancellation check
+ * 5. running status write (before the retried step)
+ * 6. the retried step itself
+ * (context_overflow recoveries additionally compact, so this is a floor.)
+ */
+export const WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY = 6;
 
 /** Deliveries always reserved for turn start/finish work outside retries. */
 export const WORKFLOW_DELIVERY_BASELINE = 10;
@@ -214,8 +224,6 @@ export function canScheduleRetryRecovery(params: {
   const baseline = params.baselineDeliveries ?? WORKFLOW_DELIVERY_BASELINE;
   if (params.consecutiveRecoveries >= maxConsecutive) return false;
   const projected =
-    baseline +
-    params.retryDeliveriesUsed +
-    WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY;
+    baseline + params.retryDeliveriesUsed + estimateRetryQueueDeliveries(1);
   return projected <= maxDeliveries;
 }
