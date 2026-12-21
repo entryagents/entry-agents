@@ -2971,6 +2971,7 @@ export async function runAgentWorkflow(options: Options) {
     writable,
     assistantId,
     options.previousWorkflowRunId,
+    userMessageMarker,
   );
   const activeStreamClaim = await activeStreamClaimPromise;
   if (activeStreamClaim === "conflict") {
@@ -2985,25 +2986,6 @@ export async function runAgentWorkflow(options: Options) {
     ]);
     await closeStream(writable);
     return;
-  }
-
-  // Emit the user-message marker once, after the claim succeeded and outside
-  // the retryable claim step, so a step retry can never duplicate it.
-  if (userMessageMarker) {
-    try {
-      const writer = writable.getWriter();
-      try {
-        await writer.write({
-          type: "data-user-message",
-          data: userMessageMarker,
-          id: userMessageMarker.id,
-        } as UIMessageChunk);
-      } finally {
-        writer.releaseLock();
-      }
-    } catch {
-      // Best-effort marker emission.
-    }
   }
 
   let selectedModelId: string | undefined =

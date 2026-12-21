@@ -549,6 +549,7 @@ export async function claimActiveStream(
   writable?: WritableStream<UIMessageChunk>,
   messageId?: string,
   previousWorkflowRunId?: string,
+  userMessageMarker?: { id: string; text: string },
 ): Promise<ClaimActiveStreamResult> {
   "use step";
 
@@ -602,10 +603,19 @@ export async function claimActiveStream(
         );
         return "conflict";
       }
-      if (writable && messageId) {
+      if (writable && (messageId || userMessageMarker)) {
         const writer = writable.getWriter();
         try {
-          await writer.write({ type: "start", messageId });
+          if (messageId) {
+            await writer.write({ type: "start", messageId });
+          }
+          if (userMessageMarker) {
+            await writer.write({
+              type: "data-user-message",
+              data: userMessageMarker,
+              id: userMessageMarker.id,
+            } as UIMessageChunk);
+          }
         } finally {
           writer.releaseLock();
         }
