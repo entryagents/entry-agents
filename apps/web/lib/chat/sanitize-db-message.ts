@@ -456,6 +456,9 @@ export function buildScrubbedFallbackMessage<T extends WebAgentUIMessage>(
       };
       if (typeof part.toolName === "string") {
         baseToolPart.toolName = stripPostgresUnsafeUnicode(part.toolName);
+      } else if (safeType === "dynamic-tool") {
+        // Dynamic-tool UI parts require a string toolName.
+        baseToolPart.toolName = "unknown-tool";
       }
       if (safeState === "output-error") {
         baseToolPart.errorText =

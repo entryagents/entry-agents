@@ -308,4 +308,19 @@ describe("buildScrubbedFallbackMessage & key collision safety", () => {
       "[Media attached - binary omitted from db storage]",
     );
   });
+
+  test("buildScrubbedFallbackMessage defaults toolName for dynamic-tool parts", () => {
+    const rawMsg = {
+      id: "msg-dyn",
+      role: "assistant" as const,
+      parts: [
+        { type: "dynamic-tool", toolCallId: "c1", state: "input-available" },
+      ],
+    } as unknown as WebAgentUIMessage;
+    const fb = buildScrubbedFallbackMessage(rawMsg) as unknown as {
+      parts: Array<{ type: string; toolName?: string }>;
+    };
+    expect(fb.parts[0]?.type).toBe("dynamic-tool");
+    expect(fb.parts[0]?.toolName).toBe("unknown-tool");
+  });
 });

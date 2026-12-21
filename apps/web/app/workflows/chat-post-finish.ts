@@ -275,10 +275,23 @@ export async function persistFinalAssistantMessage(
 ): Promise<void> {
   "use step";
 
-  const { updateChatAssistantActivity, upsertChatMessageAndClearActiveStream } =
-    await import("@/lib/db/sessions");
   const dedupedMessage = dedupeMessageParts(message);
-  const sanitized = sanitizeMessageForDatabase(dedupedMessage);
+  let sanitized: ReturnType<typeof sanitizeMessageForDatabase>;
+  let upsertChatMessageAndClearActiveStream: (typeof import("@/lib/db/sessions"))["upsertChatMessageAndClearActiveStream"];
+  let updateChatAssistantActivity: (typeof import("@/lib/db/sessions"))["updateChatAssistantActivity"];
+  try {
+    const dbSessions = await import("@/lib/db/sessions");
+    upsertChatMessageAndClearActiveStream =
+      dbSessions.upsertChatMessageAndClearActiveStream;
+    updateChatAssistantActivity = dbSessions.updateChatAssistantActivity;
+    sanitized = sanitizeMessageForDatabase(dedupedMessage);
+  } catch (error) {
+    console.error(
+      "[workflow] Failed to persist final assistant message:",
+      error,
+    );
+    throw error;
+  }
   const safeMetadata = sanitized.metadata
     ? sanitizePostgresJsonValue(withoutUndefined(sanitized.metadata))
     : undefined;
