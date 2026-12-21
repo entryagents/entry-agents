@@ -181,3 +181,37 @@ describe("repairMalformedToolCall", () => {
     });
   });
 });
+
+describe("declared wrapper shape", () => {
+  test("unwraps a hallucinated toolName call even when tool_call is a declared bridge tool", () => {
+    const available = new Set(["tool_call", "read", "web_search"]);
+    const repaired = repairMalformedToolCall({
+      toolCall: {
+        type: "tool-call",
+        toolCallId: "tc-bridge",
+        toolName: "tool_call",
+        input: JSON.stringify({
+          toolName: "read",
+          arguments: { file: "a.ts" },
+        }),
+      },
+      availableToolNames: available,
+    });
+    expect(repaired?.toolName).toBe("read");
+    expect(JSON.parse(repaired!.input)).toEqual({ file: "a.ts" });
+  });
+
+  test("leaves a valid bridge tool_call({ tool, arguments }) untouched", () => {
+    const available = new Set(["tool_call", "read"]);
+    const repaired = repairMalformedToolCall({
+      toolCall: {
+        type: "tool-call",
+        toolCallId: "tc-bridge-ok",
+        toolName: "tool_call",
+        input: JSON.stringify({ tool: "read", arguments: { file: "a.ts" } }),
+      },
+      availableToolNames: available,
+    });
+    expect(repaired).toBeNull();
+  });
+});

@@ -352,8 +352,11 @@ export const openAgent = new ToolLoopAgent({
     model: defaultModel,
   }),
   tools,
-  experimental_repairToolCall: async ({ toolCall, tools: activeTools }) => {
-    const availableToolNames = new Set(Object.keys(activeTools));
+  // The AI SDK passes the full tool map here (not prepareStep's activeTools);
+  // restrictions are applied when the tool set is constructed, so the declared
+  // tool names are the authoritative allowlist.
+  experimental_repairToolCall: async ({ toolCall, tools: declaredTools }) => {
+    const availableToolNames = new Set(Object.keys(declaredTools));
     return repairMalformedToolCall({ toolCall, availableToolNames });
   },
   stopWhen: stepCountIs(1),

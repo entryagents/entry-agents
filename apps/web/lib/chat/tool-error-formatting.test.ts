@@ -72,4 +72,18 @@ describe("formatActionableToolStreamError", () => {
       ),
     ).toBeNull();
   });
+
+  test("falls back to originalError on AI_ToolCallRepairError when cause is unusable", () => {
+    const original = Object.assign(
+      new Error("Model tried to call unavailable tool 'tool_call'."),
+      { name: "AI_NoSuchToolError", toolName: "tool_call" },
+    );
+    const repairErr = Object.assign(new Error("repair failed"), {
+      name: "AI_ToolCallRepairError",
+      cause: new Error("unrelated"),
+      originalError: original,
+    });
+    const formatted = formatActionableToolStreamError(repairErr);
+    expect(formatted).toContain('Unknown tool "tool_call"');
+  });
 });

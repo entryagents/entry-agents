@@ -49,12 +49,19 @@ export function repairMalformedToolCall(params: {
   let changed = false;
 
   // 1. Unwrap hallucinated `tool_call({ toolName, arguments | args | input })`
-  //    (supports up to 2 nested wrapper layers).
+  //    (supports up to 2 nested wrapper layers). A declared wrapper tool (e.g.
+  //    the tool-bridge `tool_call({ tool, arguments })`) is left alone only
+  //    when its args actually match that wrapper's shape; a call using
+  //    `toolName`/`name` is still treated as a hallucinated wrapper.
   for (let depth = 0; depth < 2; depth++) {
-    if (
-      availableToolNames.has(targetName) ||
-      !WRAPPER_TOOL_NAMES.has(targetName.toLowerCase())
-    ) {
+    if (!WRAPPER_TOOL_NAMES.has(targetName.toLowerCase())) {
+      break;
+    }
+    const isDeclaredWrapper = availableToolNames.has(targetName);
+    const hasHallucinatedKey =
+      typeof targetArgs.toolName === "string" ||
+      typeof targetArgs.name === "string";
+    if (isDeclaredWrapper && !hasHallucinatedKey) {
       break;
     }
     const innerName =

@@ -766,8 +766,14 @@ export function formatActionableToolStreamError(error: unknown): string | null {
   }
 
   // Handle wrapped AI_ToolCallRepairError by inspecting its underlying cause
-  if (name === "AI_ToolCallRepairError" && err.cause) {
-    return formatActionableToolStreamError(err.cause);
+  // (or originalError when the repair error has no usable cause).
+  if (name === "AI_ToolCallRepairError") {
+    return (
+      formatActionableToolStreamError(err.cause) ??
+      formatActionableToolStreamError(
+        (err as { originalError?: unknown }).originalError,
+      )
+    );
   }
 
   return null;

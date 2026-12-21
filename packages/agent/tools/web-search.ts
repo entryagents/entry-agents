@@ -16,24 +16,35 @@ const MAX_RESULTS = 8;
 
 const MAX_QUERIES = 3;
 
-export const searchInputSchema = z.object({
-  queries: z
-    .array(z.string())
-    .optional()
-    .describe(
-      "1-3 concise keyword search queries (3-6 words each). Provide 2-3 for best results. Extra queries beyond 3 are automatically trimmed.",
-    ),
-  query: z
-    .string()
-    .optional()
-    .describe("Single search query alias if not passing queries[]."),
-  objective: z
-    .string()
-    .optional()
-    .describe(
-      "Natural-language description of what you're trying to find out. Helps the search engine focus on relevant content.",
-    ),
-});
+export const searchInputSchema = z
+  .object({
+    queries: z
+      .array(z.string())
+      .optional()
+      .describe(
+        "1-3 concise keyword search queries (3-6 words each). Provide 2-3 for best results. Extra queries beyond 3 are automatically trimmed.",
+      ),
+    query: z
+      .string()
+      .optional()
+      .describe("Single search query alias if not passing queries[]."),
+    objective: z
+      .string()
+      .optional()
+      .describe(
+        "Natural-language description of what you're trying to find out. Helps the search engine focus on relevant content.",
+      ),
+  })
+  .refine(
+    (value) =>
+      normalizeWebSearchQueries({ queries: value.queries, query: value.query })
+        .length > 0,
+    {
+      message:
+        "Provide at least one non-empty search query in queries[] (or a single query string).",
+      path: ["queries"],
+    },
+  );
 
 export function normalizeWebSearchQueries(input: {
   queries?: string[];
