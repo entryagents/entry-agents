@@ -167,21 +167,54 @@ function hasInvalidRequestErrorType(error: unknown, depth = 0): boolean {
   return false;
 }
 
-export const WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS = [1, 2, 3, 5] as const;
+export const WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS = [
+  1, 2, 3, 5, 8, 8,
+] as const;
 
 /**
- * Capped at 6 consecutive workflow-level retries so a persistently failing step
- * never exhausts Vercel Workflow's 48 queue delivery limit (`MAX_DELIVERIES_EXCEEDED`).
- * With 3 deliveries per retry (cancel check + sleep + retry step), 6 retries
- * consume at most 18 deliveries instead of 24 * 5 = 120.
+ * Capped at 6 consecutive workflow-level retries AND a cumulative 48-delivery
+ * queue budget so a persistently failing step never exhausts Vercel Workflow's
+ * `MAX_DELIVERIES_EXCEEDED` ceiling. Longer final backoffs keep the resilience
+ * window (~27s) competitive without adding queue deliveries.
  */
 export const MAX_CONSECUTIVE_STEP_RECOVERIES = 6;
 
 export const MAX_WORKFLOW_QUEUE_DELIVERIES = 48;
 
+/** Deliveries consumed per retry (cancel check + sleep + retried step). */
+export const WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY = 3;
+
+/** Deliveries always reserved for turn start/finish work outside retries. */
+export const WORKFLOW_DELIVERY_BASELINE = 10;
+
 export function estimateRetryQueueDeliveries(
   retries: number,
-  stepsPerRetry = 3,
+  stepsPerRetry = WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,
 ): number {
   return Math.max(0, retries) * Math.max(1, stepsPerRetry);
+}
+
+/**
+ * Pure budget gate used before scheduling another retry recovery. Enforces
+ * both the per-storm ceiling and the cumulative delivery budget across the
+ * whole workflow run (so several separated recovery windows cannot exceed it).
+ */
+export function canScheduleRetryRecovery(params: {
+  consecutiveRecoveries: number;
+  retryDeliveriesUsed: number;
+  maxConsecutive?: number;
+  maxWorkflowDeliveries?: number;
+  baselineDeliveries?: number;
+}): boolean {
+  const maxConsecutive =
+    params.maxConsecutive ?? MAX_CONSECUTIVE_STEP_RECOVERIES;
+  const maxDeliveries =
+    params.maxWorkflowDeliveries ?? MAX_WORKFLOW_QUEUE_DELIVERIES;
+  const baseline = params.baselineDeliveries ?? WORKFLOW_DELIVERY_BASELINE;
+  if (params.consecutiveRecoveries >= maxConsecutive) return false;
+  const projected =
+    baseline +
+    params.retryDeliveriesUsed +
+    WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY;
+  return projected <= maxDeliveries;
 }

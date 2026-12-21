@@ -67,7 +67,7 @@ describe("isWorkflowStepAutoRecoverable", () => {
   it("keeps backoff steps fast within seconds", () => {
     expect(
       Math.max(...WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS),
-    ).toBeLessThanOrEqual(5);
+    ).toBeLessThanOrEqual(8);
   });
 
   it("recovers from unknown, tool, quota, and mid-stream errors", () => {
@@ -134,16 +134,71 @@ describe("isWorkflowStepAutoRecoverable", () => {
 });
 
 describe("workflow retry queue delivery budget", () => {
-  it("MAX_CONSECUTIVE_STEP_RECOVERIES stays strictly below Vercel Workflow 48-delivery ceiling", async () => {
+  it("max consecutive recoveries and backoff stay within worker limits", async () => {
     const {
       MAX_CONSECUTIVE_STEP_RECOVERIES,
-      MAX_WORKFLOW_QUEUE_DELIVERIES,
-      estimateRetryQueueDeliveries,
+      WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS,
     } = await import("./recoverable-step-error");
 
     expect(MAX_CONSECUTIVE_STEP_RECOVERIES).toBeLessThanOrEqual(6);
-    const worstCaseDeliveries =
-      10 + estimateRetryQueueDeliveries(MAX_CONSECUTIVE_STEP_RECOVERIES, 3);
-    expect(worstCaseDeliveries).toBeLessThan(MAX_WORKFLOW_QUEUE_DELIVERIES);
+    expect(
+      Math.max(...WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS),
+    ).toBeLessThanOrEqual(8);
+  });
+
+  it("canScheduleRetryRecovery stops at the per-storm cap", async () => {
+    const { canScheduleRetryRecovery, MAX_CONSECUTIVE_STEP_RECOVERIES } =
+      await import("./recoverable-step-error");
+
+    expect(
+      canScheduleRetryRecovery({
+        consecutiveRecoveries: MAX_CONSECUTIVE_STEP_RECOVERIES,
+        retryDeliveriesUsed: 0,
+      }),
+    ).toBe(false);
+    expect(
+      canScheduleRetryRecovery({
+        consecutiveRecoveries: MAX_CONSECUTIVE_STEP_RECOVERIES - 1,
+        retryDeliveriesUsed: 0,
+      }),
+    ).toBe(true);
+  });
+
+  it("enforces the cumulative delivery budget across separated recovery windows", async () => {
+    const {
+      canScheduleRetryRecovery,
+      estimateRetryQueueDeliveries,
+      MAX_WORKFLOW_QUEUE_DELIVERIES,
+      WORKFLOW_DELIVERY_BASELINE,
+      WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,
+    } = await import("./recoverable-step-error");
+
+    // Simulate three separated storms of 6 recoveries each (consecutive
+    // counter resets between storms); the third storm must be cut off before
+    // the cumulative budget exceeds the 48-delivery ceiling.
+    let retryDeliveriesUsed = 0;
+    let scheduled = 0;
+    for (let storm = 0; storm < 3; storm++) {
+      let consecutive = 0;
+      while (
+        canScheduleRetryRecovery({
+          consecutiveRecoveries: consecutive,
+          retryDeliveriesUsed,
+        })
+      ) {
+        consecutive += 1;
+        retryDeliveriesUsed += WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY;
+        scheduled += 1;
+      }
+    }
+    const maxAffordableRetries = Math.floor(
+      (MAX_WORKFLOW_QUEUE_DELIVERIES - WORKFLOW_DELIVERY_BASELINE) /
+        WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,
+    );
+    expect(scheduled).toBe(maxAffordableRetries);
+    expect(estimateRetryQueueDeliveries(scheduled)).toBe(retryDeliveriesUsed);
+    expect(
+      WORKFLOW_DELIVERY_BASELINE + retryDeliveriesUsed,
+    ).toBeLessThanOrEqual(MAX_WORKFLOW_QUEUE_DELIVERIES);
   });
 });
