@@ -109,6 +109,10 @@ export class WorkflowTelemetryTracker {
     this.retryRecoveries += 1;
   }
 
+  getTotalSerializedBytes(): number {
+    return this.totalSerializedBytes;
+  }
+
   snapshot(params: {
     modelId?: string | null;
     finishReason: string;
