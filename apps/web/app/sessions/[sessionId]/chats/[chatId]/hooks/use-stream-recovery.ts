@@ -303,9 +303,9 @@ export function useStreamRecovery({
               isVisibilityRecovery: Boolean(opts?.isVisibilityRecovery),
             },
           });
-          // Reconcile persisted DB checkpoint immediately so returning users see
-          // the latest model progress right away while the SSE stream re-attaches.
-          void Promise.resolve(onReconcileSnapshot?.()).catch(() => {});
+          // retryChatStream performs its own snapshot fetch/merge (reconnect
+          // strategy); firing onReconcileSnapshot in parallel can interleave
+          // with its stream stop/replace. Let reconnect own the reconcile.
           retryChatStream({ auto: true, strategy: "reconnect" });
         } else if (serverAdvancedWhileHidden) {
           // Even if the SSE socket stayed alive across a tab switch, merge the
@@ -357,6 +357,9 @@ export function useStreamRecovery({
       document.visibilityState === "hidden" ? Date.now() : null;
 
     const triggerLongBackgroundRecovery = () => {
+      // Reset the baseline tracker: the panel is being forcibly reconnected
+      // and the stale baseline must not trigger a second divergence reconnect.
+      divergenceTrackerRef.current.reset();
       lastStreamRecoveryAtRef.current = 0;
       hasAutoRetriedCurrentErrorRef.current = false;
       if (liveStateRef.current.isChatInFlight && !isChatStoppedByUser(chatId)) {
@@ -380,12 +383,12 @@ export function useStreamRecovery({
       if (document.visibilityState === "visible") {
         const hiddenDurationMs = hiddenAt !== null ? Date.now() - hiddenAt : 0;
         hiddenAt = null;
-        // Never let a background poll throttle swallow a real tab-return check.
-        lastStreamRecoveryAtRef.current = 0;
         if (hiddenDurationMs >= LONG_BACKGROUND_THRESHOLD_MS) {
           triggerLongBackgroundRecovery();
           return;
         }
+        // Never let a background poll throttle swallow a real tab-return check.
+        lastStreamRecoveryAtRef.current = 0;
         maybeRecoverStreamOnVisibility();
       }
     };
@@ -414,8 +417,10 @@ export function useStreamRecovery({
 
     // Poll every 2.5s across all open devices so any device viewing the same
     // chat attaches to a newly started stream in real time and reconciles
-    // immediately when a stream completes.
-    maybeRecoverStreamOnVisibility();
+    // immediately when a stream completes. The mount probe is NOT a visibility
+    // recovery (no hidden period yet), so the tracker records its baseline
+    // instead of treating a first checkpoint as an unseen advance.
+    maybeRecoverStream();
     const recoveryPoll = window.setInterval(() => {
       if (
         typeof document === "undefined" ||

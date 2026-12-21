@@ -309,4 +309,20 @@ describe("StreamDivergenceTracker", () => {
       }),
     ).toEqual({ kind: "none" });
   });
+
+  test("first probe on a fresh mount (no baseline) does not trigger visibility reconnect", () => {
+    const tracker = new StreamDivergenceTracker();
+    expect(
+      tracker.evaluate({
+        now: 102_500,
+        serverUpdatedAt: "2026-12-17T10:00:00.000Z",
+        serverActiveStreamId: "wrun_1",
+        clientActiveWorkflowRunId: "wrun_1",
+        clientLastUiChunkAt: 0,
+        clientLastTransportByteAt: 102_000,
+        inFlightStartedAt: 95_000,
+        isVisibilityRecovery: true,
+      }),
+    ).toEqual({ kind: "none" });
+  });
 });

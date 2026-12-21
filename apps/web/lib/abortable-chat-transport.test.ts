@@ -578,3 +578,22 @@ describe("AbortableChatTransport durability", () => {
     }
   });
 });
+
+describe("active workflow run id across reconnects", () => {
+  test("reconnectToStream preserves a handoff run id instead of nulling it", async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(null, { status: 204 })) as unknown as typeof fetch;
+    try {
+      const transport = new AbortableChatTransport({
+        api: "/api/chat",
+        initialStartIndex: 0,
+      });
+      transport.setActiveWorkflowRunId("wrun_next");
+      await transport.reconnectToStream({ chatId: "chat_handoff" });
+      expect(transport.getActiveWorkflowRunId()).toBe("wrun_next");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});

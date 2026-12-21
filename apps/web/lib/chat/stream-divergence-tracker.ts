@@ -122,11 +122,11 @@ export class StreamDivergenceTracker {
       normalizedServerUpdatedAt !== null &&
       normalizedServerUpdatedAt !== this.lastSeenServerUpdatedAt
     ) {
-      // On a visibility return with no baseline yet, the first observed
-      // server checkpoint IS an unseen advance -- otherwise a tab that was
-      // hidden before any steady-state probe would never trigger immediate
-      // recovery.
-      if (this.lastSeenServerUpdatedAt !== null || isVisibilityRecovery) {
+      // Require a baseline: a missing baseline on a fresh mount/first probe
+      // must NOT be treated as an unseen advance, or a healthy streaming chat
+      // would reconnect immediately. The mount probe records the baseline
+      // before any visibility-return recovery can run.
+      if (this.lastSeenServerUpdatedAt !== null) {
         this.unseenServerAdvanceCount += 1;
         if (this.firstUnseenAdvanceLocalAt === null) {
           this.firstUnseenAdvanceLocalAt = now;

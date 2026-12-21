@@ -295,6 +295,7 @@ export function useSessionChatRuntime({
             return;
           }
           pendingSegmentHandoffRef.current = false;
+          pendingNextRunIdRef.current = null;
           setIsReconnecting(false);
           triggerBillingSync();
           const shouldReconcileAfterDrop = forceReconcileOnFinishRef.current;
