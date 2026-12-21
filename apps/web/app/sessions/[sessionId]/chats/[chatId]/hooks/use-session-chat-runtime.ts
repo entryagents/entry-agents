@@ -169,6 +169,14 @@ export function useSessionChatRuntime({
   }, []);
   const forceReconcileOnFinishRef = useRef(false);
   const pendingSegmentHandoffRef = useRef(false);
+  // Run id advertised by data-segment-handoff. Applied only when the new
+  // segment actually starts (see onFinish), so the divergence probe never
+  // compares a not-yet-committed client id against the old server id.
+  const pendingNextRunIdRef = useRef<string | null>(null);
+  // The transport that actually owns the live stream (set below, after it is
+  // resolved). Callbacks must mutate THIS one, not the memoized transport,
+  // which may be orphaned when an existing chat instance was reused.
+  const activeTransportRef = useRef<AbortableChatTransport | null>(null);
   const autoFailureRetriesRef = useRef(0);
   const streamController = useMemo(
     () => new SingleFlightStreamController(),
@@ -240,6 +248,11 @@ export function useSessionChatRuntime({
             (dataPart as { type?: string }).type === "data-segment-handoff"
           ) {
             pendingSegmentHandoffRef.current = true;
+            const nextRunId = (dataPart as { data?: { nextRunId?: unknown } })
+              .data?.nextRunId;
+            if (typeof nextRunId === "string" && nextRunId.length > 0) {
+              pendingNextRunIdRef.current = nextRunId;
+            }
           }
           triggerBillingSync();
         },
@@ -251,6 +264,10 @@ export function useSessionChatRuntime({
               activeController.getGeneration(),
             )
           ) {
+            // Abandoned/suppressed handoff: drop the refs so a later normal
+            // finish is never misread as a pending handoff.
+            pendingSegmentHandoffRef.current = false;
+            pendingNextRunIdRef.current = null;
             return;
           }
           if (
@@ -260,6 +277,16 @@ export function useSessionChatRuntime({
           ) {
             pendingSegmentHandoffRef.current = false;
             setIsReconnecting(true);
+            // The server has committed the handoff by the time this segment
+            // finishes, so switching the run id here is race-free and the
+            // resume below re-attaches to the right run.
+            const nextRunId = pendingNextRunIdRef.current;
+            pendingNextRunIdRef.current = null;
+            if (nextRunId) {
+              (activeTransportRef.current ?? transport).setActiveWorkflowRunId(
+                nextRunId,
+              );
+            }
             // Defer to next microtask so the current makeRequest() exits its
             // finally block before the next segment stream starts.
             queueMicrotask(() => {
@@ -272,6 +299,7 @@ export function useSessionChatRuntime({
             return;
           }
           pendingSegmentHandoffRef.current = false;
+          pendingNextRunIdRef.current = null;
           setIsReconnecting(false);
           triggerBillingSync();
           const shouldReconcileAfterDrop = forceReconcileOnFinishRef.current;
@@ -1117,6 +1145,10 @@ export function useSessionChatRuntime({
     managedTransport instanceof AbortableChatTransport
       ? managedTransport
       : transport;
+  // Keep the ref in sync after commit (never during render).
+  useEffect(() => {
+    activeTransportRef.current = activeTransport;
+  }, [activeTransport]);
 
   const getLastChunkReceivedAt = useCallback(
     () => activeTransport.getLastChunkReceivedAt(),
