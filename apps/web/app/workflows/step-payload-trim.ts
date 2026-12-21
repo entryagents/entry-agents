@@ -1,17 +1,25 @@
 import type { ModelMessage } from "ai";
 
 export const DEFAULT_SEGMENT_MAX_STEPS = 25;
-export const MAX_SEGMENT_SERIALIZED_BYTES = 4 * 1024 * 1024; // 4 MB cumulative per segment
+// 25 steps x ~700 KB bounded per-step payload ~= 17.5 MB; use 16 MB so the
+// byte budget hands off roughly in step with the 25-step cap instead of after
+// ~5 steps.
+export const MAX_SEGMENT_SERIALIZED_BYTES = 16 * 1024 * 1024;
 export const RECENT_UNTOUCHED_MESSAGES = 6;
 export const MAX_HISTORICAL_TOOL_RESULT_CHARS = 8_000;
 export const STRICT_HISTORICAL_TOOL_RESULT_CHARS = 2_000;
 export const MAX_RECENT_TOOL_RESULT_CHARS = 200_000;
 export const MAX_HISTORICAL_REASONING_CHARS = 3_000;
+export const STRICT_HISTORICAL_REASONING_CHARS = 800;
 export const STRICT_HISTORICAL_TEXT_CHARS = 12_000;
 export const STRICT_HISTORICAL_TOOL_INPUT_CHARS = 8_000;
 export const STEP_PAYLOAD_STRICT_THRESHOLD_BYTES = 750_000;
+// Hard cap applied to recent assistant text / user text / tool-call inputs
+// when the payload still exceeds the strict threshold after the main pass.
+export const HARD_CAP_RECENT_TEXT_CHARS = 100_000;
 
 const utf8Encoder = new TextEncoder();
+const TRIM_MARKER_RE = /\.\.\.\[trimmed \d+ chars of [^\]]+\]\.\.\./;
 
 export function measureUtf8JsonBytes(value: unknown): number {
   try {
@@ -27,13 +35,53 @@ export function measureUtf8JsonBytes(value: unknown): number {
   }
 }
 
+/** True when a code unit is a UTF-16 high surrogate. */
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff;
+}
+
+/** True when a code unit is a UTF-16 low surrogate. */
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff;
+}
+
+/**
+ * Deterministic, idempotent text trimmer. The marker length is accounted for
+ * in the budget (result never exceeds `maxChars`) and surrogate pairs are
+ * never split.
+ */
 function trimString(text: string, maxChars: number, label: string): string {
   if (text.length <= maxChars) {
     return text;
   }
-  const head = Math.floor(maxChars * 0.75);
-  const tail = Math.max(0, maxChars - head);
-  return `${text.slice(0, head)}\n...[trimmed ${text.length - maxChars} chars of ${label} to keep workflow step payload bounded]...\n${tail > 0 ? text.slice(-tail) : ""}`;
+  // Compute the omitted count against the FINAL kept chars so the message is
+  // exact, then shrink head/tail until result.length <= maxChars.
+  const sampleHead = Math.floor(maxChars * 0.75);
+  const sampleOmitted = text.length - sampleHead;
+  const marker = `\n...[trimmed ${sampleOmitted} chars of ${label} to keep workflow step payload bounded]...\n`;
+  // Already trimmed by an earlier pass with a marker of the same kind: do not
+  // re-trim (keeps the prompt prefix stable across steps).
+  if (TRIM_MARKER_RE.test(text)) {
+    return text;
+  }
+  const budget = Math.max(0, maxChars - marker.length);
+  if (budget === 0) {
+    return marker.slice(0, maxChars);
+  }
+  let head = Math.floor(budget * 0.75);
+  let tail = budget - head;
+  // Do not split a surrogate pair at the head boundary.
+  if (head > 0 && isHighSurrogate(text.charCodeAt(head - 1))) {
+    head = Math.max(0, head - 1);
+  }
+  // Do not split a surrogate pair at the tail boundary.
+  const tailStart = text.length - tail;
+  if (tail > 0 && tailStart > 0 && isLowSurrogate(text.charCodeAt(tailStart))) {
+    tail = Math.max(0, tail - 1);
+  }
+  const headText = text.slice(0, head);
+  const tailText = tail > 0 ? text.slice(text.length - tail) : "";
+  return `${headText}${marker}${tailText}`;
 }
 
 function scrubDataUrl(text: string): string {
@@ -42,8 +90,52 @@ function scrubDataUrl(text: string): string {
   }
   return text.replace(
     /data:[a-zA-Z0-9/+.-]+;base64,[A-Za-z0-9+/=]{256,}/g,
-    "[inline base64 omitted from historical step payload]",
+    "[inline base64 omitted from step payload]",
   );
+}
+
+/**
+ * Shape-preserving recursive trimmer for structured values. Any string leaf
+ * is trimmed in place; arrays and object keys keep their shape so tool-result
+ * and tool-input wire contracts are preserved.
+ */
+function trimStructuredValue(
+  value: unknown,
+  maxChars: number,
+  label: string,
+  depth = 0,
+): unknown {
+  if (typeof value === "string") {
+    return trimString(scrubDataUrl(value), maxChars, label);
+  }
+  if (value === null || value === undefined || typeof value !== "object") {
+    return value;
+  }
+  if (depth > 8) {
+    return trimString(
+      scrubDataUrl(JSON.stringify(value) ?? ""),
+      maxChars,
+      label,
+    );
+  }
+  if (Array.isArray(value)) {
+    let changed = false;
+    const next = value.map((item) => {
+      const trimmed = trimStructuredValue(item, maxChars, label, depth + 1);
+      if (trimmed !== item) changed = true;
+      return trimmed;
+    });
+    return changed ? next : value;
+  }
+  const record = value as Record<string, unknown>;
+  let changed = false;
+  const next: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(record)) {
+    const trimmed = trimStructuredValue(v, maxChars, label, depth + 1);
+    if (trimmed !== v) changed = true;
+    next[k] = trimmed;
+  }
+  return changed ? next : value;
 }
 
 function trimToolOutputValue(
@@ -57,6 +149,11 @@ function trimToolOutputValue(
   if (value === null || value === undefined || typeof value !== "object") {
     return value;
   }
+  // Preserve container shape: arrays stay arrays (content outputs), objects
+  // stay objects. Large strings are trimmed in place.
+  if (Array.isArray(value)) {
+    return trimStructuredValue(value, maxChars, label);
+  }
   try {
     const serialized = JSON.stringify(value);
     if (serialized.length <= maxChars && !serialized.includes(";base64,")) {
@@ -66,14 +163,26 @@ function trimToolOutputValue(
     if (scrubbed.length <= maxChars) {
       return JSON.parse(scrubbed);
     }
-    return {
-      trimmedForStepPayload: true,
-      originalChars: serialized.length,
-      preview: trimString(scrubbed, maxChars, label),
-    };
   } catch {
-    return value;
+    // fall through to recursive trim
   }
+  return trimStructuredValue(value, maxChars, label);
+}
+
+/**
+ * Trim a `ToolResultPart` honoring the AI SDK output union: for
+ * `type: "content"`, `value` must stay an array of content parts; for
+ * `text`/`json`, the trimmed value keeps its shape too.
+ */
+function trimToolResultOutput(
+  output: Record<string, unknown>,
+  maxChars: number,
+  label: string,
+): Record<string, unknown> {
+  if (!("value" in output)) return output;
+  const nextVal = trimToolOutputValue(output.value, maxChars, label);
+  if (nextVal === output.value) return output;
+  return { ...output, value: nextVal };
 }
 
 function trimToolMessage(
@@ -95,25 +204,44 @@ function trimToolMessage(
     }
     const output = p.output as Record<string, unknown> | undefined;
     if (output && typeof output === "object" && "value" in output) {
-      const nextVal = trimToolOutputValue(output.value, maxToolChars, label);
-      if (nextVal !== output.value) {
+      const nextOutput = trimToolResultOutput(output, maxToolChars, label);
+      if (nextOutput !== output) {
         changed = true;
-        return {
-          ...p,
-          output: {
-            ...output,
-            value: nextVal,
-          },
-        };
+        return { ...p, output: nextOutput };
       }
     } else if ("result" in p) {
       const nextVal = trimToolOutputValue(p.result, maxToolChars, label);
       if (nextVal !== p.result) {
         changed = true;
-        return {
-          ...p,
-          result: nextVal,
-        };
+        return { ...p, result: nextVal };
+      }
+    }
+    return part;
+  });
+  return changed ? ({ ...msg, content: nextContent } as ModelMessage) : msg;
+}
+
+function trimTextParts(
+  msg: ModelMessage,
+  maxChars: number,
+  label: string,
+): ModelMessage {
+  if (typeof msg.content === "string") {
+    const trimmed = trimString(scrubDataUrl(msg.content), maxChars, label);
+    return trimmed === msg.content
+      ? msg
+      : ({ ...msg, content: trimmed } as ModelMessage);
+  }
+  if (!Array.isArray(msg.content)) return msg;
+  let changed = false;
+  const nextContent = msg.content.map((part) => {
+    if (!part || typeof part !== "object") return part;
+    const p = part as Record<string, unknown>;
+    if (typeof p.text === "string") {
+      const trimmed = trimString(scrubDataUrl(p.text), maxChars, label);
+      if (trimmed !== p.text) {
+        changed = true;
+        return { ...p, text: trimmed };
       }
     }
     return part;
@@ -130,6 +258,13 @@ function trimSingleHistoricalMessage(
     return trimToolMessage(msg, maxToolChars, "older tool output");
   }
 
+  if (msg.role === "user") {
+    const limit = strict
+      ? Math.min(STRICT_HISTORICAL_TEXT_CHARS, maxToolChars)
+      : maxToolChars;
+    return trimTextParts(msg, limit, "older user message");
+  }
+
   if (msg.role === "assistant" && Array.isArray(msg.content)) {
     let changed = false;
     const nextContent = msg.content.map((part) => {
@@ -137,19 +272,18 @@ function trimSingleHistoricalMessage(
         return part;
       }
       const p = part as Record<string, unknown>;
+      const reasoningLimit = strict
+        ? STRICT_HISTORICAL_REASONING_CHARS
+        : MAX_HISTORICAL_REASONING_CHARS;
       if (
         p.type === "reasoning" &&
         typeof p.text === "string" &&
-        p.text.length > MAX_HISTORICAL_REASONING_CHARS
+        p.text.length > reasoningLimit
       ) {
         changed = true;
         return {
           ...p,
-          text: trimString(
-            p.text,
-            MAX_HISTORICAL_REASONING_CHARS,
-            "older reasoning",
-          ),
+          text: trimString(p.text, reasoningLimit, "older reasoning"),
         };
       }
       if (
@@ -191,16 +325,71 @@ function trimSingleHistoricalMessage(
 }
 
 /**
+ * Hard cap for recent messages when the payload is still over budget:
+ * trims large user/assistant text and tool-call inputs while leaving recent
+ * tool results to their 200 KB cap.
+ */
+function hardCapRecentMessage(msg: ModelMessage): ModelMessage {
+  if (msg.role === "user") {
+    return trimTextParts(
+      msg,
+      HARD_CAP_RECENT_TEXT_CHARS,
+      "recent user message",
+    );
+  }
+  if (msg.role === "assistant" && Array.isArray(msg.content)) {
+    let changed = false;
+    const nextContent = msg.content.map((part) => {
+      if (!part || typeof part !== "object") return part;
+      const p = part as Record<string, unknown>;
+      if (
+        (p.type === "text" || p.type === "reasoning") &&
+        typeof p.text === "string" &&
+        p.text.length > HARD_CAP_RECENT_TEXT_CHARS
+      ) {
+        changed = true;
+        return {
+          ...p,
+          text: trimString(
+            p.text,
+            HARD_CAP_RECENT_TEXT_CHARS,
+            "recent assistant text",
+          ),
+        };
+      }
+      if (p.type === "tool-call" && "input" in p) {
+        const nextInput = trimToolOutputValue(
+          p.input,
+          HARD_CAP_RECENT_TEXT_CHARS,
+          "recent tool-call input",
+        );
+        if (nextInput !== p.input) {
+          changed = true;
+          return { ...p, input: nextInput };
+        }
+      }
+      return part;
+    });
+    return changed ? ({ ...msg, content: nextContent } as ModelMessage) : msg;
+  }
+  return trimTextParts(msg, HARD_CAP_RECENT_TEXT_CHARS, "recent message");
+}
+
+/**
  * Bounds the serialized UTF-8 byte size of `ModelMessage[]` passed across
  * Vercel Workflow's `"use step"` boundary into `runAgentStep`.
  *
  * - Keeps normal recent messages (within `recentWindow`) intact while still
  *   capping pathological single tool outputs (>200 KB) so one dump cannot blow
  *   up step serialization.
- * - Preserves every `tool-call` / `tool-result` pairing (never drops messages).
- * - Trims oversized historical tool outputs & reasoning blocks, and falls back
- *   to a stricter pass (also capping historical text & tool-call inputs) if
- *   total UTF-8 bytes still exceed `strictThresholdBytes`.
+ * - Preserves every `tool-call` / `tool-result` pairing (never drops messages)
+ *   and preserves tool-result output shapes (content outputs stay arrays).
+ * - Trims oversized historical tool outputs, reasoning, user text, and (if a
+ *   strict pass is needed) assistant text & tool-call inputs. Trimming is
+ *   deterministic and idempotent: once a message is trimmed it stays at that
+ *   content on later steps (stable prompt prefix for KV caching).
+ * - If the payload still exceeds `strictThresholdBytes`, a hard-cap pass also
+ *   bounds recent user/assistant text & tool-call inputs.
  */
 export function boundStepModelMessagesForSerialization(
   messages: readonly ModelMessage[],
@@ -227,19 +416,25 @@ export function boundStepModelMessagesForSerialization(
   const applyPass = (
     limitChars: number,
     strict: boolean,
+    hardCapRecent: boolean,
   ): { next: ModelMessage[]; changed: boolean } => {
     let changed = false;
     const next: ModelMessage[] = [];
     for (let i = 0; i < messages.length; i++) {
       const m = messages[i]!;
-      const trimmed =
-        i < cutoff
-          ? trimSingleHistoricalMessage(m, limitChars, strict)
-          : trimToolMessage(
-              m,
-              MAX_RECENT_TOOL_RESULT_CHARS,
-              "oversized recent tool output",
-            );
+      let trimmed: ModelMessage;
+      if (i < cutoff) {
+        trimmed = trimSingleHistoricalMessage(m, limitChars, strict);
+      } else {
+        trimmed = trimToolMessage(
+          m,
+          MAX_RECENT_TOOL_RESULT_CHARS,
+          "oversized recent tool output",
+        );
+        if (hardCapRecent) {
+          trimmed = hardCapRecentMessage(trimmed);
+        }
+      }
       if (trimmed !== m) {
         changed = true;
       }
@@ -248,11 +443,11 @@ export function boundStepModelMessagesForSerialization(
     return { next: changed ? next : (messages as ModelMessage[]), changed };
   };
 
-  let pass = applyPass(maxToolChars, false);
+  let pass = applyPass(maxToolChars, false, false);
   let bytes = measureUtf8JsonBytes(pass.next);
 
   if (bytes > strictThresholdBytes && strictToolChars < maxToolChars) {
-    const strict = applyPass(strictToolChars, true);
+    const strict = applyPass(strictToolChars, true, true);
     pass = {
       next: strict.next,
       changed: pass.changed || strict.changed,

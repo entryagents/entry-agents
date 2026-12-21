@@ -4154,8 +4154,7 @@ export async function runAgentWorkflow(options: Options) {
 
       const hitSegmentStepCap = step + 1 >= segmentMaxSteps;
       const hitSegmentByteBudget =
-        telemetry.snapshot({ finishReason: "segment_handoff" })
-          .totalSerializedBytes >= MAX_SEGMENT_SERIALIZED_BYTES;
+        telemetry.getTotalSerializedBytes() >= MAX_SEGMENT_SERIALIZED_BYTES;
       const hitSegmentDurationCap =
         Date.now() - segmentStartedAt >= segmentMaxDurationMs;
       const hasRemainingTurnTime =
