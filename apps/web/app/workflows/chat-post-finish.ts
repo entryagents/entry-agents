@@ -464,13 +464,20 @@ export async function reconcileSessionStatusStep(
   sessionId: string,
   status: "completed" | "failed",
   telemetrySnapshot?: import("./workflow-telemetry-tracker").WorkflowTelemetrySnapshot,
-): Promise<void> {
+): Promise<boolean> {
   "use step";
+  let reconcileOk = true;
+  let telemetryOk = true;
   try {
     const tasks: Array<Promise<unknown>> = [
-      import("@/lib/db/sessions").then(({ reconcileSessionStatus }) =>
-        reconcileSessionStatus(sessionId, status),
-      ),
+      import("@/lib/db/sessions")
+        .then(({ reconcileSessionStatus }) =>
+          reconcileSessionStatus(sessionId, status),
+        )
+        .catch((err) => {
+          reconcileOk = false;
+          console.error("[workflow] Failed to reconcile session status:", err);
+        }),
     ];
     if (telemetrySnapshot) {
       tasks.push(
@@ -479,6 +486,7 @@ export async function reconcileSessionStatusStep(
             recordWorkflowRunTelemetry(telemetrySnapshot),
           )
           .catch((err) => {
+            telemetryOk = false;
             console.warn(
               "[workflow] Best-effort recordWorkflowRunTelemetry failed:",
               err,
@@ -488,8 +496,11 @@ export async function reconcileSessionStatusStep(
     }
     await Promise.all(tasks);
   } catch (error) {
+    reconcileOk = false;
+    telemetryOk = false;
     console.error("[workflow] Failed to reconcile session status:", error);
   }
+  return reconcileOk && telemetryOk;
 }
 
 export async function releaseUserBillingTurnStep(

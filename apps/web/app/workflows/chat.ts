@@ -3686,15 +3686,16 @@ export async function runAgentWorkflow(options: Options) {
           stepTimings.push(error.stepTiming);
         }
         const errorCategory = classifyChatError(error);
+        const upcomingRecoveryCost =
+          errorCategory === "context_overflow"
+            ? WORKFLOW_COMPACTION_RETRY_DELIVERIES
+            : WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY;
         if (
           isWorkflowStepAutoRecoverable(error) &&
           canScheduleRetryRecovery({
             consecutiveRecoveries: consecutiveStepRecoveries,
             retryDeliveriesUsed,
-            upcomingRecoveryDeliveries:
-              errorCategory === "context_overflow"
-                ? WORKFLOW_COMPACTION_RETRY_DELIVERIES
-                : WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,
+            upcomingRecoveryDeliveries: upcomingRecoveryCost,
           })
         ) {
           if (await checkChatCancelledStep(options.chatId, workflowRunId)) {
@@ -3762,7 +3763,7 @@ export async function runAgentWorkflow(options: Options) {
               )
             ] ?? 5;
           consecutiveStepRecoveries++;
-          retryDeliveriesUsed += WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY;
+          retryDeliveriesUsed += upcomingRecoveryCost;
           telemetry.recordRetryRecovery();
           console.warn(
             `[chat-workflow] Recoverable step error (${errorCategory}) on step ${step + 1} for chat ${options.chatId}; sleeping ${backoffSeconds}s before retry (${consecutiveStepRecoveries}/${MAX_CONSECUTIVE_STEP_RECOVERIES})`,
@@ -3930,7 +3931,7 @@ export async function runAgentWorkflow(options: Options) {
               )
             ] ?? 5;
           consecutiveStepRecoveries++;
-          retryDeliveriesUsed += WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY;
+          retryDeliveriesUsed += upcomingRecoveryCost;
           telemetry.recordRetryRecovery();
           console.warn(
             `[chat-workflow] Mid-stream recoverable error${recoveryAction ? ` (${recoveryAction})` : ""} on step ${step + 1} for chat ${options.chatId}; sleeping ${backoffSeconds}s before retry (${consecutiveStepRecoveries}/${MAX_CONSECUTIVE_STEP_RECOVERIES})`,
@@ -4631,6 +4632,9 @@ export async function runAgentWorkflow(options: Options) {
     const hasPendingApproval = pendingAssistantResponse.parts.some(
       (part) => isToolUIPart(part) && part.state === "approval-requested",
     );
+    // reconcileSessionStatusStep returns whether BOTH the session reconcile and
+    // the telemetry row persisted (internal failures are caught and reported as
+    // false), so the finally block retries whichever part failed.
     const happyPathReconcileOk = await reconcileSessionStatusStep(
       options.sessionId,
       "completed",
@@ -4648,15 +4652,13 @@ export async function runAgentWorkflow(options: Options) {
           finalFinishReason,
         }),
       }),
-    )
-      .then(() => true)
-      .catch((err) => {
-        console.warn(
-          "[workflow] Best-effort reconcileSessionStatusStep failed after completion:",
-          err,
-        );
-        return false;
-      });
+    ).catch((err) => {
+      console.warn(
+        "[workflow] Best-effort reconcileSessionStatusStep failed after completion:",
+        err,
+      );
+      return false;
+    });
     // Only treat the reconcile/telemetry as persisted when the reconcile step
     // actually resolved; on failure the finally block retries the session
     // status write and records telemetry for the run.

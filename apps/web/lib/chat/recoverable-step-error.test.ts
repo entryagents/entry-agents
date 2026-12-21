@@ -210,6 +210,68 @@ describe("workflow retry queue delivery budget", () => {
     ).toBeLessThanOrEqual(MAX_WORKFLOW_QUEUE_DELIVERIES);
   });
 
+  it("pins per-recovery delivery constants and compaction pricing", async () => {
+    const {
+      WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,
+      WORKFLOW_COMPACTION_RETRY_DELIVERIES,
+      MAX_WORKFLOW_QUEUE_DELIVERIES,
+      WORKFLOW_DELIVERY_BASELINE,
+      canScheduleRetryRecovery,
+    } = await import("./recoverable-step-error");
+
+    expect(WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY).toBe(6);
+    expect(WORKFLOW_COMPACTION_RETRY_DELIVERIES).toBe(7);
+
+    // Normal path: 6 recoveries of 6 = 36; 10 + 36 = 46 <= 48.
+    let used = 0;
+    let normalCount = 0;
+    while (
+      canScheduleRetryRecovery({
+        consecutiveRecoveries: normalCount,
+        retryDeliveriesUsed: used,
+        upcomingRecoveryDeliveries: WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,
+      })
+    ) {
+      used += WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY;
+      normalCount += 1;
+    }
+    expect(normalCount).toBe(6);
+    expect(used).toBe(36);
+    expect(WORKFLOW_DELIVERY_BASELINE + used).toBeLessThanOrEqual(
+      MAX_WORKFLOW_QUEUE_DELIVERIES,
+    );
+
+    // Compaction path: 5 recoveries of 7 = 35; 10 + 35 = 45 <= 48, and the
+    // 6th is rejected (10 + 35 + 7 = 52 > 48).
+    used = 0;
+    let compactionCount = 0;
+    while (
+      canScheduleRetryRecovery({
+        consecutiveRecoveries: compactionCount,
+        retryDeliveriesUsed: used,
+        upcomingRecoveryDeliveries: WORKFLOW_COMPACTION_RETRY_DELIVERIES,
+      })
+    ) {
+      used += WORKFLOW_COMPACTION_RETRY_DELIVERIES;
+      compactionCount += 1;
+    }
+    expect(compactionCount).toBe(5);
+    expect(used).toBe(35);
+    expect(WORKFLOW_DELIVERY_BASELINE + used).toBeLessThanOrEqual(
+      MAX_WORKFLOW_QUEUE_DELIVERIES,
+    );
+  });
+
+  it("charges the path-specific recovery cost in both chat.ts retry branches", async () => {
+    const src = await Bun.file(
+      new URL("../../app/workflows/chat.ts", import.meta.url),
+    ).text();
+    expect(src).not.toContain(
+      "retryDeliveriesUsed += WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY;",
+    );
+    expect(src).toContain("retryDeliveriesUsed += upcomingRecoveryCost;");
+  });
+
   it("fatal path persists error finishReason and records telemetry at most once", async () => {
     const src = await Bun.file(
       new URL("../../app/workflows/chat.ts", import.meta.url),
