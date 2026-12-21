@@ -94,7 +94,7 @@ const spies = {
       Promise.resolve(),
   ),
   reconcileSessionStatusStep: mock((_sessionId?: unknown, _reason?: unknown) =>
-    Promise.resolve(),
+    Promise.resolve({ reconciled: true, telemetryPersisted: true }),
   ),
   persistSandboxState: mock((_sessionId?: unknown, _sandboxState?: unknown) =>
     Promise.resolve(),

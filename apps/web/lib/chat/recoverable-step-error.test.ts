@@ -67,7 +67,7 @@ describe("isWorkflowStepAutoRecoverable", () => {
   it("keeps backoff steps fast within seconds", () => {
     expect(
       Math.max(...WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS),
-    ).toBeLessThanOrEqual(5);
+    ).toBeLessThanOrEqual(45);
   });
 
   it("recovers from unknown, tool, quota, and mid-stream errors", () => {
@@ -130,5 +130,195 @@ describe("isWorkflowStepAutoRecoverable", () => {
       },
     );
     expect(isWorkflowStepAutoRecoverable(overflowInvalidReq)).toBe(true);
+  });
+});
+
+describe("workflow retry queue delivery budget", () => {
+  it("max consecutive recoveries and backoff stay within worker limits", async () => {
+    const {
+      MAX_CONSECUTIVE_STEP_RECOVERIES,
+      WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS,
+    } = await import("./recoverable-step-error");
+
+    expect(MAX_CONSECUTIVE_STEP_RECOVERIES).toBeGreaterThanOrEqual(8);
+    // The cumulative delivery budget binds at 4 recoveries; the reachable
+    // backoff window over those 4 is 1+3+5+8 = 17s.
+    const affordableRecoveries = 4;
+    const reachableBackoff = Array.from(
+      { length: affordableRecoveries },
+      (_, i) =>
+        WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS[
+          Math.min(i, WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS.length - 1)
+        ]!,
+    ).reduce((a, b) => a + b, 0);
+    expect(reachableBackoff).toBeGreaterThanOrEqual(15);
+  });
+
+  it("canScheduleRetryRecovery stops at the per-storm cap", async () => {
+    const { canScheduleRetryRecovery, MAX_CONSECUTIVE_STEP_RECOVERIES } =
+      await import("./recoverable-step-error");
+
+    expect(
+      canScheduleRetryRecovery({
+        consecutiveRecoveries: MAX_CONSECUTIVE_STEP_RECOVERIES,
+        retryDeliveriesUsed: 0,
+      }),
+    ).toBe(false);
+    expect(
+      canScheduleRetryRecovery({
+        consecutiveRecoveries: MAX_CONSECUTIVE_STEP_RECOVERIES - 1,
+        retryDeliveriesUsed: 0,
+      }),
+    ).toBe(true);
+  });
+
+  it("enforces the cumulative delivery budget across separated recovery windows", async () => {
+    const {
+      canScheduleRetryRecovery,
+      MAX_WORKFLOW_QUEUE_DELIVERIES,
+      WORKFLOW_DELIVERY_BASELINE,
+      WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,
+    } = await import("./recoverable-step-error");
+
+    // Simulate three separated storms (consecutive counter resets between
+    // storms); the cumulative budget must cut off retries so the total stays
+    // within the 48-delivery ceiling.
+    let retryDeliveriesUsed = 0;
+    let scheduled = 0;
+    for (let storm = 0; storm < 3; storm++) {
+      let consecutive = 0;
+      while (
+        canScheduleRetryRecovery({
+          consecutiveRecoveries: consecutive,
+          retryDeliveriesUsed,
+        })
+      ) {
+        consecutive += 1;
+        retryDeliveriesUsed += WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY;
+        scheduled += 1;
+      }
+    }
+    const maxAffordableRetries = Math.floor(
+      (MAX_WORKFLOW_QUEUE_DELIVERIES - WORKFLOW_DELIVERY_BASELINE) /
+        WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,
+    );
+    expect(scheduled).toBe(maxAffordableRetries);
+    expect(
+      WORKFLOW_DELIVERY_BASELINE + retryDeliveriesUsed,
+    ).toBeLessThanOrEqual(MAX_WORKFLOW_QUEUE_DELIVERIES);
+  });
+
+  it("pins per-recovery delivery constants and compaction pricing", async () => {
+    const {
+      WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,
+      WORKFLOW_COMPACTION_RETRY_DELIVERIES,
+      MAX_WORKFLOW_QUEUE_DELIVERIES,
+      WORKFLOW_DELIVERY_BASELINE,
+      canScheduleRetryRecovery,
+    } = await import("./recoverable-step-error");
+
+    expect(WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY).toBe(6);
+    expect(WORKFLOW_COMPACTION_RETRY_DELIVERIES).toBe(7);
+
+    // Normal path: 4 recoveries of 6 = 24; 22 + 24 = 46 <= 48.
+    let used = 0;
+    let normalCount = 0;
+    while (
+      canScheduleRetryRecovery({
+        consecutiveRecoveries: normalCount,
+        retryDeliveriesUsed: used,
+        upcomingRecoveryDeliveries: WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,
+      })
+    ) {
+      used += WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY;
+      normalCount += 1;
+    }
+    expect(normalCount).toBe(4);
+    expect(used).toBe(24);
+    expect(WORKFLOW_DELIVERY_BASELINE + used).toBeLessThanOrEqual(
+      MAX_WORKFLOW_QUEUE_DELIVERIES,
+    );
+
+    // Compaction path: 3 recoveries of 7 = 21; 22 + 21 = 43 <= 48, and the
+    // 4th is rejected (22 + 21 + 7 = 50 > 48).
+    used = 0;
+    let compactionCount = 0;
+    while (
+      canScheduleRetryRecovery({
+        consecutiveRecoveries: compactionCount,
+        retryDeliveriesUsed: used,
+        upcomingRecoveryDeliveries: WORKFLOW_COMPACTION_RETRY_DELIVERIES,
+      })
+    ) {
+      used += WORKFLOW_COMPACTION_RETRY_DELIVERIES;
+      compactionCount += 1;
+    }
+    expect(compactionCount).toBe(3);
+    expect(used).toBe(21);
+    expect(WORKFLOW_DELIVERY_BASELINE + used).toBeLessThanOrEqual(
+      MAX_WORKFLOW_QUEUE_DELIVERIES,
+    );
+  });
+
+  it("terminal reconcile/telemetry decisions retry any failed part", async () => {
+    const { decideTerminalReconcileNeeded, decideTerminalTelemetryNeeded } =
+      await import("./recoverable-step-error");
+    // Happy path persisted both -> no retry.
+    expect(
+      decideTerminalReconcileNeeded({ reconciled: true, failed: false }),
+    ).toBe(false);
+    expect(
+      decideTerminalTelemetryNeeded({
+        telemetryPersisted: true,
+        failed: false,
+      }),
+    ).toBe(false);
+    // Reconcile succeeded, telemetry failed -> retry telemetry only.
+    expect(
+      decideTerminalReconcileNeeded({ reconciled: true, failed: false }),
+    ).toBe(false);
+    expect(
+      decideTerminalTelemetryNeeded({
+        telemetryPersisted: false,
+        failed: false,
+      }),
+    ).toBe(true);
+    // Reconcile failed, telemetry succeeded -> retry reconcile only.
+    expect(
+      decideTerminalReconcileNeeded({ reconciled: false, failed: false }),
+    ).toBe(true);
+    expect(
+      decideTerminalTelemetryNeeded({
+        telemetryPersisted: true,
+        failed: false,
+      }),
+    ).toBe(false);
+    // Failed terminal state after happy path -> retry both.
+    expect(
+      decideTerminalReconcileNeeded({ reconciled: true, failed: true }),
+    ).toBe(true);
+    expect(
+      decideTerminalTelemetryNeeded({ telemetryPersisted: true, failed: true }),
+    ).toBe(true);
+  });
+
+  it("charges the path-specific recovery cost in both chat.ts retry branches", async () => {
+    const src = await Bun.file(
+      new URL("../../app/workflows/chat.ts", import.meta.url),
+    ).text();
+    expect(src).not.toContain(
+      "retryDeliveriesUsed += WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY;",
+    );
+    expect(src).toContain("retryDeliveriesUsed += upcomingRecoveryCost;");
+  });
+
+  it("fatal path persists error finishReason and records telemetry at most once", async () => {
+    const src = await Bun.file(
+      new URL("../../app/workflows/chat.ts", import.meta.url),
+    ).text();
+    expect(src).toContain('terminalState === "failed"');
+    expect(src).toContain('? "error"');
+    expect(src).toContain("didRecordWorkflowTelemetry");
+    expect(src).toContain("runAgentWorkflow");
   });
 });

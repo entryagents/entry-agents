@@ -167,6 +167,90 @@ function hasInvalidRequestErrorType(error: unknown, depth = 0): boolean {
   return false;
 }
 
-export const WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS = [1, 2, 3, 5] as const;
+export const WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS = [
+  1, 3, 5, 8, 13, 21, 30, 45,
+] as const;
 
-export const MAX_CONSECUTIVE_STEP_RECOVERIES = 24;
+/**
+ * Retry recoveries are bounded by the cumulative delivery budget below (48
+ * deliveries) rather than this cap alone; the cap is a safety bound. The
+ * budget gate prices each recovery realistically (see
+ * WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY) so the workflow can never exhaust
+ * Vercel Workflow's `MAX_DELIVERIES_EXCEEDED` ceiling, even across several
+ * separated storms.
+ */
+export const MAX_CONSECUTIVE_STEP_RECOVERIES = 8;
+
+export const MAX_WORKFLOW_QUEUE_DELIVERIES = 48;
+
+/**
+ * Queue-consuming operations per retry recovery in chat.ts:
+ * 1. pre-sleep cancellation check
+ * 2. sleeping status write
+ * 3. backoff sleep
+ * 4. post-sleep cancellation check
+ * 5. running status write (before the retried step)
+ * 6. the retried step itself
+ * (context_overflow recoveries additionally compact; callers pass the higher
+ * WORKFLOW_COMPACTION_RETRY_DELIVERIES via `upcomingRecoveryDeliveries`.)
+ */
+export const WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY = 6;
+
+/** Per-recovery cost on the context_overflow (compaction) path: 6 + compact. */
+export const WORKFLOW_COMPACTION_RETRY_DELIVERIES = 7;
+
+/**
+ * Deliveries reserved for non-retry turn work: turn bootstrap, the
+ * runAgentStep invocations of a normal multi-step turn plus its tool/persist/
+ * compact steps, and the terminal chain (reconcile, clearActiveStream,
+ * releaseUserBillingTurn, kickSandboxLifecycle, finalize/pr-review, usage,
+ * post-turn plugins). A realistic multi-step turn already spends well over 10
+ * deliveries before any retry, so the reserve is set to 22 to keep the
+ * cumulative cap honest and leave headroom on the compaction path; the
+ * affordable recovery count is derived from it.
+ */
+export const WORKFLOW_DELIVERY_BASELINE = 22;
+
+/**
+ * Pure budget gate used before scheduling another retry recovery. Enforces
+ * both the per-storm ceiling and the cumulative delivery budget across the
+ * whole workflow run (so several separated recovery windows cannot exceed it).
+ */
+export function canScheduleRetryRecovery(params: {
+  consecutiveRecoveries: number;
+  retryDeliveriesUsed: number;
+  /** Cost of the upcoming recovery (defaults to the normal 6-step path). */
+  upcomingRecoveryDeliveries?: number;
+  maxConsecutive?: number;
+  maxWorkflowDeliveries?: number;
+  baselineDeliveries?: number;
+}): boolean {
+  const maxConsecutive =
+    params.maxConsecutive ?? MAX_CONSECUTIVE_STEP_RECOVERIES;
+  const maxDeliveries =
+    params.maxWorkflowDeliveries ?? MAX_WORKFLOW_QUEUE_DELIVERIES;
+  const baseline = params.baselineDeliveries ?? WORKFLOW_DELIVERY_BASELINE;
+  if (params.consecutiveRecoveries >= maxConsecutive) return false;
+  const upcoming = Math.max(
+    1,
+    params.upcomingRecoveryDeliveries ?? WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,
+  );
+  const projected = baseline + params.retryDeliveriesUsed + upcoming;
+  return projected <= maxDeliveries;
+}
+
+/** Should the terminal finally block retry the session-status reconcile? */
+export function decideTerminalReconcileNeeded(params: {
+  reconciled: boolean;
+  failed: boolean;
+}): boolean {
+  return !params.reconciled || params.failed;
+}
+
+/** Should the terminal finally block write/update the telemetry row? */
+export function decideTerminalTelemetryNeeded(params: {
+  telemetryPersisted: boolean;
+  failed: boolean;
+}): boolean {
+  return !params.telemetryPersisted || params.failed;
+}
