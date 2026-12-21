@@ -215,3 +215,49 @@ describe("declared wrapper shape", () => {
     expect(repaired).toBeNull();
   });
 });
+
+describe("tool schema provider compatibility", () => {
+  test("web_search input schema is a top-level object (no anyOf at root)", async () => {
+    const { z } = await import("zod");
+    const { searchInputSchema } = await import("./web-search");
+    const json = z.toJSONSchema(searchInputSchema) as Record<string, unknown>;
+    expect(json.type).toBe("object");
+    expect(json.anyOf).toBeUndefined();
+    expect(json.oneOf).toBeUndefined();
+  });
+
+  test("github_read clamps limit, resolves owner/repo from context, and errors without context", async () => {
+    const { githubReadTool } = await import("./github-read");
+    const exec = githubReadTool.execute!;
+    const noCtx = await exec({ action: "get_pr", prNumber: 1 }, {
+      experimental_context: undefined,
+      messages: [],
+      toolCallId: "t1",
+    } as never);
+    expect((noCtx as { ok: boolean }).ok).toBe(false);
+
+    const urls: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+      urls.push(String(input));
+      return new Response("[]", {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    try {
+      await exec({ action: "list_pr_files", prNumber: 7, limit: 500 }, {
+        experimental_context: {
+          github: { repoOwner: "acme", repoName: "widgets" },
+        },
+        messages: [],
+        toolCallId: "t2",
+      } as never);
+      expect(urls[0]).toContain(
+        "/repos/acme/widgets/pulls/7/files?per_page=40",
+      );
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
