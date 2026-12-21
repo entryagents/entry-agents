@@ -86,4 +86,13 @@ describe("formatActionableToolStreamError", () => {
     const formatted = formatActionableToolStreamError(repairErr);
     expect(formatted).toContain('Unknown tool "tool_call"');
   });
+
+  test("formats AI SDK string tool-error payloads with safe hints", () => {
+    const str =
+      'AI_InvalidToolInputError: Invalid input for tool web_search: Error message: [{"code":"too_big","maximum":3,"path":["queries"],"message":"Array must contain at most 3 element(s)"}]';
+    const formatted = formatActionableToolStreamError(str);
+    expect(formatted).toContain("Invalid arguments for web_search:");
+    expect(formatted).toContain('invalid field "queries"');
+    expect(formatActionableToolStreamError("plain runtime error")).toBeNull();
+  });
 });

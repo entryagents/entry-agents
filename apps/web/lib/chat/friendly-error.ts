@@ -723,7 +723,27 @@ function extractSafeSchemaHints(rawMessage: string, cause: unknown): string[] {
  * message. Strictly gated on AI SDK error names so runtime errors thrown by
  * tool execute() implementations are never misclassified.
  */
+const AI_TOOL_ERROR_STRING_PREFIXES = [
+  "AI_InvalidToolInputError",
+  "AI_NoSuchToolError",
+  "AI_ToolCallRepairError",
+] as const;
+
 export function formatActionableToolStreamError(error: unknown): string | null {
+  // AI SDK streams can deliver tool errors as plain strings (e.g.
+  // "AI_InvalidToolInputError: Invalid input for tool ..."). Accept those when
+  // they carry an AI SDK tool-error prefix so the same safe hints are shown.
+  if (typeof error === "string") {
+    const trimmed = error.trim();
+    const prefix = AI_TOOL_ERROR_STRING_PREFIXES.find(
+      (p) => trimmed.startsWith(`${p}:`) || trimmed.startsWith(p),
+    );
+    if (!prefix || trimmed.length > 4_000) return null;
+    return formatActionableToolStreamError({
+      name: prefix,
+      message: trimmed,
+    });
+  }
   if (!error || typeof error !== "object") {
     return null;
   }
