@@ -339,17 +339,31 @@ export async function persistFinalAssistantMessage(
       const fallbackMetadata = fallbackMessage.metadata
         ? sanitizePostgresJsonValue(withoutUndefined(fallbackMessage.metadata))
         : undefined;
-      const fallbackResult = await upsertChatMessageAndClearActiveStream(
-        {
-          id: fallbackMessage.id,
-          chatId,
-          role: "assistant",
-          parts: fallbackMessage,
-          metadata: fallbackMetadata,
-        },
-        workflowRunId,
-        { finalizeStatus: "completed" },
-      );
+      let fallbackResult: Awaited<
+        ReturnType<typeof upsertChatMessageAndClearActiveStream>
+      >;
+      try {
+        fallbackResult = await upsertChatMessageAndClearActiveStream(
+          {
+            id: fallbackMessage.id,
+            chatId,
+            role: "assistant",
+            parts: fallbackMessage.parts,
+            metadata: fallbackMetadata,
+          },
+          workflowRunId,
+          { finalizeStatus: "completed" },
+        );
+      } catch (fallbackError) {
+        // The fallback itself failed; log it and rethrow the original encoding
+        // error so the caller still sees the root cause.
+        console.error(
+          "[workflow] Fallback persist of final assistant message failed:",
+          extractPostgresErrorInfo(fallbackError),
+          fallbackError,
+        );
+        throw error;
+      }
       if (fallbackResult.status === "conflict") {
         console.warn(
           `[workflow] Fallback skipped assistant upsert due to ID scope conflict: ${message.id}`,
@@ -358,7 +372,14 @@ export async function persistFinalAssistantMessage(
         fallbackResult.status === "inserted" ||
         fallbackResult.status === "updated"
       ) {
-        await updateChatAssistantActivity(chatId, new Date());
+        try {
+          await updateChatAssistantActivity(chatId, new Date());
+        } catch (activityError) {
+          console.warn(
+            "[workflow] Fallback activity update failed:",
+            activityError,
+          );
+        }
       }
       if (
         fallbackResult.status !== "conflict" &&
