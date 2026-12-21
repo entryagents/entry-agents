@@ -382,6 +382,7 @@ describe("boundStepModelMessagesForSerialization", () => {
       content: Array<Record<string, unknown>>;
     };
     const reasoning = first.content[0] as Record<string, unknown>;
+    expect(reasoning.type).toBe("text");
     expect(reasoning.signature).toBeUndefined();
     expect(reasoning.providerOptions).toBeUndefined();
   });

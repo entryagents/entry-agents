@@ -242,25 +242,6 @@ function trimToolResultOutput(
   return { ...output, value: nextVal };
 }
 
-const REASONING_SIGNATURE_METADATA_KEYS = new Set([
-  "providerOptions",
-  "signature",
-  "redactedData",
-]);
-
-/** Copy a message part without reasoning-signature metadata. */
-function stripReasoningSignatureMetadata(
-  part: Record<string, unknown>,
-): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(part)) {
-    if (!REASONING_SIGNATURE_METADATA_KEYS.has(key)) {
-      out[key] = value;
-    }
-  }
-  return out;
-}
-
 function trimToolMessage(
   msg: ModelMessage,
   maxToolChars: number,
@@ -364,12 +345,11 @@ function trimSingleHistoricalMessage(
         p.text.length > reasoningLimit
       ) {
         changed = true;
-        // Providers bind reasoning signatures (providerOptions/signature) to
-        // the exact thinking text; drop the signature metadata when trimming
-        // so the mutated block is not rejected with a 400.
-        const rest = stripReasoningSignatureMetadata(p);
+        // Trimmed reasoning can no longer carry a valid provider signature;
+        // downgrade it to a plain text part so signed-thinking providers
+        // (Anthropic/Google) never reject an unsigned/mismatched block.
         return {
-          ...rest,
+          type: "text",
           text: trimString(p.text, reasoningLimit, "older reasoning"),
         };
       }
@@ -441,10 +421,7 @@ function hardCapRecentMessage(msg: ModelMessage): ModelMessage {
           "recent assistant text",
         );
         if (p.type === "reasoning") {
-          return {
-            ...stripReasoningSignatureMetadata(p),
-            text: trimmedText,
-          };
+          return { type: "text", text: trimmedText };
         }
         return { ...p, text: trimmedText };
       }
@@ -517,11 +494,22 @@ export function boundStepModelMessagesForSerialization(
       if (i < cutoff) {
         trimmed = trimSingleHistoricalMessage(m, limitChars, strict);
       } else {
+        // In the strict pass, tighten older recent tool results, but keep the
+        // very latest tool output (the one the model just received) at the
+        // normal cap so a fresh read stays actionable. Respect an explicit
+        // caller limit via `limitChars`.
+        const strictRecentCap = Math.max(
+          1,
+          Math.min(STRICT_RECENT_TOOL_RESULT_CHARS, limitChars),
+        );
+        const recentToolCap = strict
+          ? i === messages.length - 1
+            ? MAX_RECENT_TOOL_RESULT_CHARS
+            : strictRecentCap
+          : MAX_RECENT_TOOL_RESULT_CHARS;
         trimmed = trimToolMessage(
           m,
-          strict
-            ? STRICT_RECENT_TOOL_RESULT_CHARS
-            : MAX_RECENT_TOOL_RESULT_CHARS,
+          recentToolCap,
           "oversized recent tool output",
         );
         if (hardCapRecent) {
