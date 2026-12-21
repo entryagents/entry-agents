@@ -260,7 +260,6 @@ export type BotInlineComment = {
   body: string;
   severity: string;
   title: string;
-  key: string;
   /** True when GitHub nulled `line` after a push — the anchored code changed. */
   outdated: boolean;
 };
@@ -452,13 +451,6 @@ async function fetchExistingBotInlineComments(params: {
         body: row.body ?? "",
         severity: header.severity,
         title: header.title,
-        key: findingKey(
-          row.path,
-          line,
-          header.severity,
-          header.title,
-          parseBotFindingDescription(row.body ?? ""),
-        ),
         outdated: typeof row.line !== "number",
       });
     }
@@ -643,6 +635,11 @@ async function fetchThreadResolutionByCommentId(params: {
   return map;
 }
 
+type ThreadStateMap = Map<
+  number,
+  { threadId: string; isResolved: boolean; hasAddressedReply: boolean }
+>;
+
 async function resolveAddressedThreads(params: {
   token: string;
   repoOwner: string;
@@ -654,6 +651,7 @@ async function resolveAddressedThreads(params: {
   currentFindings: PrReviewFinding[];
   structured: boolean;
   verdict?: string | null;
+  threadByCommentId?: ThreadStateMap | null;
 }): Promise<void> {
   if (!/^[0-9a-f]{7,40}$/i.test(params.headSha)) return;
   if (params.existing.length === 0) return;
@@ -675,13 +673,16 @@ async function resolveAddressedThreads(params: {
     "Content-Type": "application/json",
   };
 
-  const threadByCommentId = await fetchThreadResolutionByCommentId({
-    token: params.token,
-    repoOwner: params.repoOwner,
-    repoName: params.repoName,
-    prNumber: params.prNumber,
-    botLogin: params.botLogin,
-  }).catch(() => null);
+  const threadByCommentId =
+    params.threadByCommentId !== undefined
+      ? params.threadByCommentId
+      : await fetchThreadResolutionByCommentId({
+          token: params.token,
+          repoOwner: params.repoOwner,
+          repoName: params.repoName,
+          prNumber: params.prNumber,
+          botLogin: params.botLogin,
+        }).catch(() => null);
   // Unknown thread state (GraphQL failed/rate-limited): do not post "Addressed"
   // replies blindly; leave everything for the next review.
   if (!threadByCommentId) return;
@@ -984,16 +985,14 @@ async function postGithubReviewOrComment(params: {
   const chatUrl = `${APP_URL}/chats/${encodeURIComponent(params.chatId)}`;
   const fixUrl = `${chatUrl}?fixPrReviewRunId=${encodeURIComponent(params.prReviewRunId)}`;
 
-  // Serialize posting per repo+PR+commit: a review for a new commit must not
-  // be dropped just because a review for an older commit is still posting.
-  const commitScope = /^[0-9a-f]{7,40}$/i.test(params.headSha)
-    ? params.headSha
-    : "shared";
-  const leaseKey = `pr-review-post:${params.repoOwner}/${params.repoName}#${params.prNumber}:${commitScope}`;
+  // Serialize posting per repo+PR. Different commits must share one lock:
+  // overlapping reviews for the same PR (rapid pushes, or a mention racing an
+  // auto review) all read the same pre-post snapshot, so splitting the lock by
+  // commit would let both POST duplicate findings. Wait up to ~10s for the
+  // holder to finish before giving up.
+  const leaseKey = `pr-review-post:${params.repoOwner}/${params.repoName}#${params.prNumber}`;
   let lease = await acquirePostingLease(leaseKey);
-  // A competing run usually holds the lease only briefly; retry a few times
-  // before giving up so a transient overlap does not silently drop a review.
-  for (let attempt = 0; !lease.acquired && attempt < 4; attempt++) {
+  for (let attempt = 0; !lease.acquired && attempt < 20; attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 500));
     lease = await acquirePostingLease(leaseKey);
   }
@@ -1192,16 +1191,10 @@ async function postGithubReviewOrComment(params: {
         },
       );
 
-    // Custom mention/issue replies are independent replies, not the single
-    // structured review per commit, so they never abort on lease loss.
-    const isCustomReply =
-      params.isMentionCustomTask || params.headSha === "issue";
     // Refresh the lease right before the POST. If the lease was lost (another
     // run stole it, or the DB errored), abort posting entirely: falling through
     // to a summary-only POST would race the new holder and duplicate the review.
-    const leaseHeld = isCustomReply
-      ? true
-      : await lease.refresh().catch(() => false);
+    const leaseHeld = await lease.refresh().catch(() => false);
     if (!leaseHeld) {
       console.warn(
         "[automations/finalize] Posting lease lost before review POST; aborting post",
@@ -1234,6 +1227,7 @@ async function postGithubReviewOrComment(params: {
         currentFindings: params.findings,
         structured: params.structured === true,
         verdict: params.verdict,
+        threadByCommentId: threadState,
       }).catch(() => {});
 
       const data = (await reviewRes.json()) as {

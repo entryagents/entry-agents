@@ -277,7 +277,6 @@ describe("resolve addressed threads policy", () => {
       body: "",
       severity: "HIGH",
       title: "Race",
-      key: "a.ts:race",
       outdated: true,
     };
     expect(
@@ -299,7 +298,6 @@ describe("resolve addressed threads policy", () => {
       body: "",
       severity: "HIGH",
       title: "Race",
-      key: "a.ts:race",
       outdated: true,
     };
     expect(
@@ -329,7 +327,6 @@ describe("resolve addressed threads policy", () => {
       body: "",
       severity: "HIGH",
       title: "Race",
-      key: "a.ts:race",
       outdated: true,
     };
     const other = {
@@ -357,7 +354,6 @@ describe("resolve addressed threads policy", () => {
       body: "",
       severity: "HIGH",
       title: "Race condition in token refresh",
-      key: "k",
       outdated: true,
     };
     const reworded = {
@@ -555,7 +551,6 @@ describe("round-10 findings", () => {
       body: "",
       severity: "HIGH",
       title: "Race",
-      key: "k",
       outdated: true,
     };
     const unanchored = {
@@ -687,9 +682,10 @@ describe("round-14 findings", () => {
     expect(schema).toContain('timestamp("expires_at", { withTimezone: true })');
   });
 
-  test("posting lease key is commit-scoped", async () => {
+  test("posting lease is per repo+PR (shared across commits)", async () => {
     const src = await Bun.file(new URL("finalize.ts", import.meta.url)).text();
-    expect(src).toContain(`:\${commitScope}`);
-    expect(src).toContain("shared");
+    expect(src).toContain("pr-review-post:");
+    expect(src).toContain("params.prNumber}`;");
+    expect(src).not.toContain("commitScope");
   });
 });

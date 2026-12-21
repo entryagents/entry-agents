@@ -317,6 +317,7 @@ describe("POST /api/github/webhook (issue_comment @mentions)", () => {
     expect(canTriggerReviewCalls).toHaveLength(1);
     expect(canTriggerReviewCalls[0]?.repoOwner).toBe("thirdbase1");
     expect(canTriggerReviewCalls[0]?.repoName).toBe("entry-agents");
+    expect(canTriggerReviewCalls[0]?.githubLogin).toBe("someone");
     expect(canTriggerReviewCalls[0]?.authorAssociation).toBe("COLLABORATOR");
   });
 
