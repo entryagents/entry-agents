@@ -205,8 +205,9 @@ describe("boundStepModelMessagesForSerialization", () => {
       ...makeToolTurn(3, 500),
       ...makeToolTurn(4, 500),
     ];
+    // Historical user messages are only bounded in the strict pass.
     const out = boundStepModelMessagesForSerialization(msgs, {
-      maxToolChars: 5_000,
+      strictThresholdBytes: 1,
     });
     const first = JSON.stringify(out.messages[0]);
     expect(first).toContain("trimmed");
@@ -214,7 +215,7 @@ describe("boundStepModelMessagesForSerialization", () => {
   });
 
   test("trimString stays within maxChars and does not split surrogate pairs", () => {
-    const emoji = "🚀".repeat(5000);
+    const emoji = "🚀".repeat(7000);
     const msgs = [
       { role: "user" as const, content: emoji },
       ...makeToolTurn(1, 500),
@@ -223,11 +224,13 @@ describe("boundStepModelMessagesForSerialization", () => {
       ...makeToolTurn(4, 500),
     ];
     const out = boundStepModelMessagesForSerialization(msgs, {
-      maxToolChars: 1_001,
+      strictThresholdBytes: 1,
     });
     const user = out.messages[0] as { content: string };
-    expect(user.content.length).toBeLessThanOrEqual(1_001);
+    expect(user.content.length).toBeLessThanOrEqual(12_000);
+    expect(user.content).toContain("trimmed");
     expect(user.content).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(user.content).not.toMatch(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
   });
 
   test("re-trimming is idempotent so the prompt prefix stays stable", () => {
@@ -250,5 +253,108 @@ describe("boundStepModelMessagesForSerialization", () => {
     expect(second.serializedBytes).toBe(firstNonStrict.serializedBytes);
     expect(second.messages).toEqual(first.messages);
     expect(second.serializedBytes).toBe(first.serializedBytes);
+  });
+
+  test("bounds a multi-part content output under one aggregate budget", () => {
+    const parts = Array.from({ length: 40 }, (_, i) => ({
+      type: "text",
+      text: `PART_${i}_` + "z".repeat(190_000),
+    }));
+    const msgs = [
+      { role: "user" as const, content: "inspect" },
+      {
+        role: "tool" as const,
+        content: [
+          {
+            type: "tool-result" as const,
+            toolCallId: "tc-multi",
+            toolName: "read",
+            output: { type: "content" as const, value: parts },
+          },
+        ],
+      } as unknown as ModelMessage,
+      ...makeToolTurn(1, 500),
+      ...makeToolTurn(2, 500),
+      ...makeToolTurn(3, 500),
+    ];
+    const out = boundStepModelMessagesForSerialization(msgs, {
+      maxToolChars: 10_000,
+    });
+    const first = out.messages[1] as unknown as {
+      content: Array<{ output: { type: string; value: unknown } }>;
+    };
+    expect(Array.isArray(first.content[0]?.output.value)).toBe(true);
+    expect(JSON.stringify(out.messages[1]).length).toBeLessThan(30_000);
+  });
+
+  test("an oversized string containing a trim marker is still trimmed to maxChars", () => {
+    const marker = "...[trimmed 5 chars of older tool output]...";
+    const msgs = [
+      { role: "user" as const, content: "x" },
+      {
+        role: "tool" as const,
+        content: [
+          {
+            type: "tool-result" as const,
+            toolCallId: "tc-marker",
+            toolName: "read",
+            output: {
+              type: "text" as const,
+              value: "HEAD\n" + marker + "y".repeat(30_000),
+            },
+          },
+        ],
+      } as unknown as ModelMessage,
+      ...makeToolTurn(1, 500),
+      ...makeToolTurn(2, 500),
+      ...makeToolTurn(3, 500),
+    ];
+    const out = boundStepModelMessagesForSerialization(msgs, {
+      maxToolChars: 2_000,
+    });
+    const serialized = JSON.stringify(out.messages[1]);
+    expect(serialized.length).toBeLessThan(3_000);
+    expect(serialized).toContain("trimmed");
+  });
+
+  test("strict pass still runs when maxToolChars is below the default strict limit", () => {
+    const huge = Array.from({ length: 30 }, (_, i) => ({
+      type: "text",
+      text: `P${i}:` + "q".repeat(30_000),
+    }));
+    const msgs = [
+      { role: "user" as const, content: "u" },
+      {
+        role: "tool" as const,
+        content: [
+          {
+            type: "tool-result" as const,
+            toolCallId: "tc-strict",
+            toolName: "read",
+            output: { type: "content" as const, value: huge },
+          },
+        ],
+      } as unknown as ModelMessage,
+    ];
+    const out = boundStepModelMessagesForSerialization(msgs, {
+      maxToolChars: 1_000,
+    });
+    expect(out.serializedBytes).toBeLessThan(800_000);
+  });
+
+  test("normal pass leaves short historical user messages untouched", () => {
+    const msgs = [
+      { role: "user" as const, content: "A".repeat(9_000) },
+      ...makeToolTurn(1, 500),
+      ...makeToolTurn(2, 500),
+      ...makeToolTurn(3, 500),
+      ...makeToolTurn(4, 500),
+    ];
+    const out = boundStepModelMessagesForSerialization(msgs, {
+      strictThresholdBytes: Number.MAX_SAFE_INTEGER,
+    });
+    expect((out.messages[0] as { content: string }).content).toBe(
+      "A".repeat(9_000),
+    );
   });
 });

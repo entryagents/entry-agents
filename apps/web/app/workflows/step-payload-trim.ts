@@ -54,16 +54,19 @@ function trimString(text: string, maxChars: number, label: string): string {
   if (text.length <= maxChars) {
     return text;
   }
+  // Idempotence: strip any existing trim marker from the source before
+  // re-applying head/tail so only the kept content is re-budgeted and the
+  // marker can never bypass the maxChars contract.
+  const markerMatch = TRIM_MARKER_RE.exec(text);
+  const source = markerMatch ? text.replace(markerMatch[0], "") : text;
+  if (source.length <= maxChars) {
+    return text;
+  }
   // Compute the omitted count against the FINAL kept chars so the message is
   // exact, then shrink head/tail until result.length <= maxChars.
   const sampleHead = Math.floor(maxChars * 0.75);
-  const sampleOmitted = text.length - sampleHead;
+  const sampleOmitted = source.length - sampleHead;
   const marker = `\n...[trimmed ${sampleOmitted} chars of ${label} to keep workflow step payload bounded]...\n`;
-  // Already trimmed by an earlier pass with a marker of the same kind: do not
-  // re-trim (keeps the prompt prefix stable across steps).
-  if (TRIM_MARKER_RE.test(text)) {
-    return text;
-  }
   const budget = Math.max(0, maxChars - marker.length);
   if (budget === 0) {
     return marker.slice(0, maxChars);
@@ -75,12 +78,16 @@ function trimString(text: string, maxChars: number, label: string): string {
     head = Math.max(0, head - 1);
   }
   // Do not split a surrogate pair at the tail boundary.
-  const tailStart = text.length - tail;
-  if (tail > 0 && tailStart > 0 && isLowSurrogate(text.charCodeAt(tailStart))) {
+  const tailStart = source.length - tail;
+  if (
+    tail > 0 &&
+    tailStart > 0 &&
+    isLowSurrogate(source.charCodeAt(tailStart))
+  ) {
     tail = Math.max(0, tail - 1);
   }
-  const headText = text.slice(0, head);
-  const tailText = tail > 0 ? text.slice(text.length - tail) : "";
+  const headText = source.slice(0, head);
+  const tailText = tail > 0 ? source.slice(source.length - tail) : "";
   return `${headText}${marker}${tailText}`;
 }
 
@@ -99,39 +106,90 @@ function scrubDataUrl(text: string): string {
  * is trimmed in place; arrays and object keys keep their shape so tool-result
  * and tool-input wire contracts are preserved.
  */
+type TrimBudget = { remaining: number };
+
+function spendBudgetForString(
+  text: string,
+  budget: TrimBudget,
+  maxChars: number,
+  label: string,
+): string {
+  const scrubbed = scrubDataUrl(text);
+  if (scrubbed.length <= maxChars && scrubbed.length <= budget.remaining) {
+    budget.remaining -= scrubbed.length;
+    return scrubbed === text ? text : scrubbed;
+  }
+  const limit = Math.max(0, Math.min(maxChars, budget.remaining));
+  const trimmed = trimString(scrubbed, limit, label);
+  budget.remaining = Math.max(0, budget.remaining - trimmed.length);
+  return trimmed;
+}
+
+/**
+ * Shape-preserving recursive trimmer for structured values. The `budget`
+ * bounds the TOTAL characters across the whole value (not per leaf), so a
+ * multi-part content array or many-key object cannot stay multi-megabyte.
+ */
 function trimStructuredValue(
   value: unknown,
   maxChars: number,
   label: string,
+  budget?: TrimBudget,
   depth = 0,
 ): unknown {
+  const activeBudget = budget ?? { remaining: maxChars };
   if (typeof value === "string") {
-    return trimString(scrubDataUrl(value), maxChars, label);
+    return spendBudgetForString(value, activeBudget, maxChars, label);
   }
   if (value === null || value === undefined || typeof value !== "object") {
     return value;
   }
   if (depth > 8) {
-    return trimString(
-      scrubDataUrl(JSON.stringify(value) ?? ""),
-      maxChars,
-      label,
-    );
+    const serialized = JSON.stringify(value) ?? "";
+    return spendBudgetForString(serialized, activeBudget, maxChars, label);
+  }
+  if (activeBudget.remaining <= 0) {
+    // Out of budget: collapse remaining leaves to an empty/truncated marker
+    // while keeping the container shape.
+    if (Array.isArray(value)) return [];
+    return {};
   }
   if (Array.isArray(value)) {
     let changed = false;
-    const next = value.map((item) => {
-      const trimmed = trimStructuredValue(item, maxChars, label, depth + 1);
+    const next: unknown[] = [];
+    for (const item of value) {
+      if (activeBudget.remaining <= 0) {
+        changed = true;
+        break;
+      }
+      const trimmed = trimStructuredValue(
+        item,
+        maxChars,
+        label,
+        activeBudget,
+        depth + 1,
+      );
       if (trimmed !== item) changed = true;
-      return trimmed;
-    });
+      next.push(trimmed);
+    }
     return changed ? next : value;
   }
   const record = value as Record<string, unknown>;
   let changed = false;
   const next: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(record)) {
-    const trimmed = trimStructuredValue(v, maxChars, label, depth + 1);
+    if (activeBudget.remaining <= 0) {
+      changed = true;
+      // drop remaining keys entirely (still a plain object)
+      continue;
+    }
+    const trimmed = trimStructuredValue(
+      v,
+      maxChars,
+      label,
+      activeBudget,
+      depth + 1,
+    );
     if (trimmed !== v) changed = true;
     next[k] = trimmed;
   }
@@ -150,10 +208,8 @@ function trimToolOutputValue(
     return value;
   }
   // Preserve container shape: arrays stay arrays (content outputs), objects
-  // stay objects. Large strings are trimmed in place.
-  if (Array.isArray(value)) {
-    return trimStructuredValue(value, maxChars, label);
-  }
+  // stay objects. Large strings are trimmed in place under ONE aggregate
+  // budget for the entire value.
   try {
     const serialized = JSON.stringify(value);
     if (serialized.length <= maxChars && !serialized.includes(";base64,")) {
@@ -166,7 +222,7 @@ function trimToolOutputValue(
   } catch {
     // fall through to recursive trim
   }
-  return trimStructuredValue(value, maxChars, label);
+  return trimStructuredValue(value, maxChars, label, { remaining: maxChars });
 }
 
 /**
@@ -259,10 +315,17 @@ function trimSingleHistoricalMessage(
   }
 
   if (msg.role === "user") {
-    const limit = strict
-      ? Math.min(STRICT_HISTORICAL_TEXT_CHARS, maxToolChars)
-      : maxToolChars;
-    return trimTextParts(msg, limit, "older user message");
+    // Leave historical user messages intact in the normal pass; only bound
+    // them in the strict pass when the payload is still over threshold, using
+    // the dedicated user-text limit (not the tool-result limit).
+    if (!strict) {
+      return msg;
+    }
+    return trimTextParts(
+      msg,
+      STRICT_HISTORICAL_TEXT_CHARS,
+      "older user message",
+    );
   }
 
   if (msg.role === "assistant" && Array.isArray(msg.content)) {
@@ -446,8 +509,12 @@ export function boundStepModelMessagesForSerialization(
   let pass = applyPass(maxToolChars, false, false);
   let bytes = measureUtf8JsonBytes(pass.next);
 
-  if (bytes > strictThresholdBytes && strictToolChars < maxToolChars) {
-    const strict = applyPass(strictToolChars, true, true);
+  if (bytes > strictThresholdBytes) {
+    const strict = applyPass(
+      Math.min(strictToolChars, maxToolChars),
+      true,
+      true,
+    );
     pass = {
       next: strict.next,
       changed: pass.changed || strict.changed,
