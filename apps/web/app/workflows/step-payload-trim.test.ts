@@ -317,6 +317,104 @@ describe("boundStepModelMessagesForSerialization", () => {
     expect(serialized).toContain("trimmed");
   });
 
+  test("marker-strip re-trim never returns more than maxChars", () => {
+    const marker =
+      "...[trimmed 100 chars of older tool output to keep workflow step payload bounded]...";
+    const markerBody = "x".repeat(200);
+    const msgs = [
+      { role: "user" as const, content: "u" },
+      {
+        role: "tool" as const,
+        content: [
+          {
+            type: "tool-result" as const,
+            toolCallId: "tc-m",
+            toolName: "read",
+            output: {
+              type: "text" as const,
+              value: `HEAD${marker}${markerBody}TAIL`,
+            },
+          },
+        ],
+      } as unknown as ModelMessage,
+    ];
+    const out = boundStepModelMessagesForSerialization(msgs, {
+      recentWindow: 0,
+      maxToolChars: 120,
+      strictThresholdBytes: Number.MAX_SAFE_INTEGER,
+    });
+    const result = out.messages[1] as unknown as {
+      content: Array<{ output: { value: string } }>;
+    };
+    const value = result.content[0]?.output.value ?? "";
+    expect(value.length).toBeLessThanOrEqual(120);
+  });
+
+  test("trimmed reasoning parts drop signature/providerOptions", () => {
+    const reasoningText = "thinking ".repeat(1000);
+    const msgs = [
+      {
+        role: "assistant" as const,
+        content: [
+          {
+            type: "reasoning" as const,
+            text: reasoningText,
+            providerOptions: { anthropic: { signature: "sig-1" } },
+            signature: "sig-1",
+          },
+          ...Array.from({ length: 6 }, (_, i) => ({
+            type: "text" as const,
+            text: `recent ${i}`,
+          })),
+        ],
+      } as unknown as ModelMessage,
+      { role: "user" as const, content: "recent" },
+      ...Array.from({ length: 6 }, (_, i) => ({
+        role: "user" as const,
+        content: `tail ${i}`,
+      })),
+    ];
+    const out = boundStepModelMessagesForSerialization(msgs, {
+      maxToolChars: 200,
+      strictThresholdBytes: Number.MAX_SAFE_INTEGER,
+    });
+    const first = out.messages[0] as unknown as {
+      content: Array<Record<string, unknown>>;
+    };
+    const reasoning = first.content[0] as Record<string, unknown>;
+    expect(reasoning.signature).toBeUndefined();
+    expect(reasoning.providerOptions).toBeUndefined();
+  });
+
+  test("depth > 8 preserves container shapes instead of stringifying", () => {
+    let nested: unknown = "leaf";
+    for (let i = 0; i < 10; i++) {
+      nested = { level: i, child: nested };
+    }
+    const msgs = [
+      { role: "user" as const, content: "u" },
+      {
+        role: "tool" as const,
+        content: [
+          {
+            type: "tool-result" as const,
+            toolCallId: "tc-d",
+            toolName: "read",
+            output: { type: "json" as const, value: nested },
+          },
+        ],
+      } as unknown as ModelMessage,
+    ];
+    const out = boundStepModelMessagesForSerialization(msgs, {
+      maxToolChars: 100_000,
+      strictThresholdBytes: Number.MAX_SAFE_INTEGER,
+    });
+    const first = out.messages[1] as unknown as {
+      content: Array<{ output: { value: unknown } }>;
+    };
+    expect(typeof first.content[0]?.output.value).toBe("object");
+  });
+
   test("strict pass still runs when maxToolChars is below the default strict limit", () => {
     const huge = Array.from({ length: 30 }, (_, i) => ({
       type: "text",

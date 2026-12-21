@@ -9,6 +9,7 @@ export const RECENT_UNTOUCHED_MESSAGES = 6;
 export const MAX_HISTORICAL_TOOL_RESULT_CHARS = 8_000;
 export const STRICT_HISTORICAL_TOOL_RESULT_CHARS = 2_000;
 export const MAX_RECENT_TOOL_RESULT_CHARS = 200_000;
+export const STRICT_RECENT_TOOL_RESULT_CHARS = 25_000;
 export const MAX_HISTORICAL_REASONING_CHARS = 3_000;
 export const STRICT_HISTORICAL_REASONING_CHARS = 800;
 export const STRICT_HISTORICAL_TEXT_CHARS = 12_000;
@@ -60,7 +61,7 @@ function trimString(text: string, maxChars: number, label: string): string {
   const markerMatch = TRIM_MARKER_RE.exec(text);
   const source = markerMatch ? text.replace(markerMatch[0], "") : text;
   if (source.length <= maxChars) {
-    return text;
+    return source;
   }
   // Compute the omitted count against the FINAL kept chars so the message is
   // exact, then shrink head/tail until result.length <= maxChars.
@@ -74,7 +75,7 @@ function trimString(text: string, maxChars: number, label: string): string {
   let head = Math.floor(budget * 0.75);
   let tail = budget - head;
   // Do not split a surrogate pair at the head boundary.
-  if (head > 0 && isHighSurrogate(text.charCodeAt(head - 1))) {
+  if (head > 0 && isHighSurrogate(source.charCodeAt(head - 1))) {
     head = Math.max(0, head - 1);
   }
   // Do not split a surrogate pair at the tail boundary.
@@ -145,8 +146,8 @@ function trimStructuredValue(
     return value;
   }
   if (depth > 8) {
-    const serialized = JSON.stringify(value) ?? "";
-    return spendBudgetForString(serialized, activeBudget, maxChars, label);
+    // Preserve container shape at extreme depth instead of stringifying.
+    return Array.isArray(value) ? [] : {};
   }
   if (activeBudget.remaining <= 0) {
     // Out of budget: collapse remaining leaves to an empty/truncated marker
@@ -239,6 +240,25 @@ function trimToolResultOutput(
   const nextVal = trimToolOutputValue(output.value, maxChars, label);
   if (nextVal === output.value) return output;
   return { ...output, value: nextVal };
+}
+
+const REASONING_SIGNATURE_METADATA_KEYS = new Set([
+  "providerOptions",
+  "signature",
+  "redactedData",
+]);
+
+/** Copy a message part without reasoning-signature metadata. */
+function stripReasoningSignatureMetadata(
+  part: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(part)) {
+    if (!REASONING_SIGNATURE_METADATA_KEYS.has(key)) {
+      out[key] = value;
+    }
+  }
+  return out;
 }
 
 function trimToolMessage(
@@ -344,8 +364,12 @@ function trimSingleHistoricalMessage(
         p.text.length > reasoningLimit
       ) {
         changed = true;
+        // Providers bind reasoning signatures (providerOptions/signature) to
+        // the exact thinking text; drop the signature metadata when trimming
+        // so the mutated block is not rejected with a 400.
+        const rest = stripReasoningSignatureMetadata(p);
         return {
-          ...p,
+          ...rest,
           text: trimString(p.text, reasoningLimit, "older reasoning"),
         };
       }
@@ -411,14 +435,18 @@ function hardCapRecentMessage(msg: ModelMessage): ModelMessage {
         p.text.length > HARD_CAP_RECENT_TEXT_CHARS
       ) {
         changed = true;
-        return {
-          ...p,
-          text: trimString(
-            p.text,
-            HARD_CAP_RECENT_TEXT_CHARS,
-            "recent assistant text",
-          ),
-        };
+        const trimmedText = trimString(
+          p.text,
+          HARD_CAP_RECENT_TEXT_CHARS,
+          "recent assistant text",
+        );
+        if (p.type === "reasoning") {
+          return {
+            ...stripReasoningSignatureMetadata(p),
+            text: trimmedText,
+          };
+        }
+        return { ...p, text: trimmedText };
       }
       if (p.type === "tool-call" && "input" in p) {
         const nextInput = trimToolOutputValue(
@@ -491,7 +519,9 @@ export function boundStepModelMessagesForSerialization(
       } else {
         trimmed = trimToolMessage(
           m,
-          MAX_RECENT_TOOL_RESULT_CHARS,
+          strict
+            ? STRICT_RECENT_TOOL_RESULT_CHARS
+            : MAX_RECENT_TOOL_RESULT_CHARS,
           "oversized recent tool output",
         );
         if (hardCapRecent) {
