@@ -1790,3 +1790,11 @@ export const prReviewRuns = pgTable(
 
 export type PrReviewRunRow = typeof prReviewRuns.$inferSelect;
 export type NewPrReviewRunRow = typeof prReviewRuns.$inferInsert;
+
+// Short-lived per-PR posting leases that serialize bot review posting across
+// concurrent webhook deliveries. Matches migration 0095_review_post_leases.sql.
+export const reviewPostLeases = pgTable("review_post_leases", {
+  key: text("key").primaryKey(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  owner: text("owner").notNull(),
+});
