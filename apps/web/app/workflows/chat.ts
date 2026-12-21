@@ -4827,7 +4827,9 @@ export async function runAgentWorkflow(options: Options) {
           workflowStatus === "failed" || caughtError ? "failed" : "completed";
         if (
           workflowStatus !== "aborted" &&
-          (!didReconcileSessionStatus || terminalState === "failed")
+          (!didReconcileSessionStatus ||
+            !didRecordWorkflowTelemetry ||
+            terminalState === "failed")
         ) {
           didReconcileSessionStatus = true;
           telemetry.recordStep("reconcileSessionStatusStep");
@@ -4861,15 +4863,18 @@ export async function runAgentWorkflow(options: Options) {
                     );
                   }
                 })();
-          const reconcileTask = reconcileSessionStatusStep(
-            options.sessionId,
-            terminalState,
-          ).catch((err) => {
-            console.warn(
-              "[workflow] Best-effort reconcileSessionStatusStep failed:",
-              err,
-            );
-          });
+          const reconcileTask =
+            didReconcileSessionStatus && terminalState !== "failed"
+              ? Promise.resolve()
+              : reconcileSessionStatusStep(
+                  options.sessionId,
+                  terminalState,
+                ).catch((err) => {
+                  console.warn(
+                    "[workflow] Best-effort reconcileSessionStatusStep failed:",
+                    err,
+                  );
+                });
           await Promise.all([telemetryTask, reconcileTask]);
         }
         if (!skipSandboxLifecycle) {

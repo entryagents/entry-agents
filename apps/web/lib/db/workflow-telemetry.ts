@@ -110,6 +110,20 @@ export interface WorkflowRunLifecycleDetail {
 export async function recordWorkflowRunTelemetry(
   entry: Omit<NewWorkflowRunTelemetryRow, "id" | "createdAt">,
 ): Promise<void> {
+  // One aggregate row per workflow run: when the happy path wrote a row and the
+  // run later terminates in failure, update that row's terminal fields instead
+  // of inserting a second aggregate row that would double-count in summaries.
+  if (entry.finishReason === "error") {
+    const updated = await db
+      .update(workflowRunTelemetry)
+      .set({
+        finishReason: entry.finishReason,
+        durationMs: entry.durationMs,
+      })
+      .where(eq(workflowRunTelemetry.workflowRunId, entry.workflowRunId))
+      .returning({ id: workflowRunTelemetry.id });
+    if (updated.length > 0) return;
+  }
   await db.insert(workflowRunTelemetry).values({
     id: crypto.randomUUID(),
     ...entry,

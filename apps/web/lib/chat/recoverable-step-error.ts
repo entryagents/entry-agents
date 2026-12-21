@@ -208,7 +208,7 @@ export const WORKFLOW_COMPACTION_RETRY_DELIVERIES = 7;
  * deliveries before any retry, so the reserve is set to 20 to keep the
  * cumulative cap honest; the affordable recovery count is derived from it.
  */
-export const WORKFLOW_DELIVERY_BASELINE = 20;
+export const WORKFLOW_DELIVERY_BASELINE = 22;
 
 /**
  * Pure budget gate used before scheduling another retry recovery. Enforces

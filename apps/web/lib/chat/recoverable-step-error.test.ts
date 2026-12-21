@@ -220,7 +220,7 @@ describe("workflow retry queue delivery budget", () => {
     expect(WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY).toBe(6);
     expect(WORKFLOW_COMPACTION_RETRY_DELIVERIES).toBe(7);
 
-    // Normal path: 6 recoveries of 6 = 36; 10 + 36 = 46 <= 48.
+    // Normal path: 4 recoveries of 6 = 24; 22 + 24 = 46 <= 48.
     let used = 0;
     let normalCount = 0;
     while (
@@ -239,8 +239,8 @@ describe("workflow retry queue delivery budget", () => {
       MAX_WORKFLOW_QUEUE_DELIVERIES,
     );
 
-    // Compaction path: 4 recoveries of 7 = 28; 20 + 28 = 48 <= 48, and the
-    // 5th is rejected (20 + 28 + 7 = 55 > 48).
+    // Compaction path: 3 recoveries of 7 = 21; 22 + 21 = 43 <= 48, and the
+    // 4th is rejected (22 + 21 + 7 = 50 > 48).
     used = 0;
     let compactionCount = 0;
     while (
@@ -253,8 +253,8 @@ describe("workflow retry queue delivery budget", () => {
       used += WORKFLOW_COMPACTION_RETRY_DELIVERIES;
       compactionCount += 1;
     }
-    expect(compactionCount).toBe(4);
-    expect(used).toBe(28);
+    expect(compactionCount).toBe(3);
+    expect(used).toBe(21);
     expect(WORKFLOW_DELIVERY_BASELINE + used).toBeLessThanOrEqual(
       MAX_WORKFLOW_QUEUE_DELIVERIES,
     );
