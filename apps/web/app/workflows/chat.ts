@@ -114,6 +114,7 @@ import {
   classifyChatError,
   isFriendlyChatErrorText,
   serializeErrorForDiagnostics,
+  formatActionableToolStreamError,
   toFriendlyChatErrorText,
 } from "@/lib/chat/friendly-error";
 import {
@@ -6715,10 +6716,12 @@ const runAgentStep = async (
           // route it through the same sanitizer used for setup/transport
           // failures below.
           onError: (err) => {
-            const friendly = toFriendlyChatErrorText(err);
+            const formatted =
+              formatActionableToolStreamError(err) ??
+              toFriendlyChatErrorText(err);
             return stepSecretRedactor?.hasSecrets()
-              ? stepSecretRedactor.redact(friendly)
-              : friendly;
+              ? stepSecretRedactor.redact(formatted)
+              : formatted;
           },
           messageMetadata: ({ part: streamPart }) => {
             speedTracker.onStreamChunk(streamPart);
