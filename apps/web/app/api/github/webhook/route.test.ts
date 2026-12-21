@@ -397,6 +397,8 @@ function openedPullRequestPayload(draft = false) {
       title: "Test PR",
       html_url: "https://github.com/entryagents/entry-agents/pull/42",
       draft,
+      author_association: "COLLABORATOR",
+      user: { login: "thirdbase1" },
       head: { sha: "abc1234", ref: "feature" },
       base: { ref: "main" },
     },
@@ -464,6 +466,23 @@ describe("POST /api/github/webhook (auto review without mention)", () => {
     expect(triggerPrReviewRunCalls).toHaveLength(1);
   });
 
+  test("synchronize from a maintainer on a contributor PR is gated on the PR author", async () => {
+    const payload = openedPullRequestPayload(false);
+    payload.action = "synchronize";
+    payload.sender = { login: "maintainer", type: "User" };
+    payload.pull_request.author_association = "CONTRIBUTOR";
+    payload.pull_request.user = { login: "contributor" };
+    const res = await postPullRequestEvent(payload);
+    const json = (await res.json()) as { reviewsTriggered: number };
+
+    expect(res.status).toBe(200);
+    expect(json.reviewsTriggered).toBe(1);
+    // gated on the author login + association, so canTriggerReview denies the
+    // contributor's own PR regardless of who pushed.
+    expect(canTriggerReviewCalls[0]?.githubLogin).toBe("contributor");
+    expect(canTriggerReviewCalls[0]?.authorAssociation).toBe("CONTRIBUTOR");
+  });
+
   test("unpermitted PR sender is rejected by the permission gate", async () => {
     reviewPermitted = false;
     canTriggerReviewCalls.length = 0;
@@ -480,12 +499,13 @@ describe("POST /api/github/webhook (auto review without mention)", () => {
     expect(triggerPrReviewRunCalls).toHaveLength(0);
   });
 
-  test("draft PRs are skipped", async () => {
+  test("draft PRs are skipped before the permission check", async () => {
     const res = await postPullRequestEvent(openedPullRequestPayload(true));
     const json = (await res.json()) as { reviewsTriggered: number };
 
     expect(res.status).toBe(200);
     expect(json.reviewsTriggered).toBe(0);
+    expect(canTriggerReviewCalls).toHaveLength(0);
     expect(triggerPrReviewRunCalls).toHaveLength(0);
   });
 

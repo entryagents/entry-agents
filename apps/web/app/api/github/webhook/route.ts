@@ -65,6 +65,7 @@ const pullRequestWebhookSchema = z.object({
     draft: z.boolean().optional(),
     merged: z.boolean().optional(),
     author_association: z.string().optional(),
+    user: z.object({ login: z.string().optional() }).optional(),
     head: z
       .object({
         sha: z.string(),
@@ -511,13 +512,32 @@ async function handlePullRequestWebhook(
       });
     }
 
+    // Skip draft PRs before any permission check (drafts are only reviewed
+    // when a config opts in).
+    const draftSkipped =
+      payload.pull_request.draft === true &&
+      !configs.some((cfg) => cfg.autoReviewDrafts);
+    if (draftSkipped) {
+      return Response.json({
+        ok: true,
+        event: "pull_request",
+        action,
+        reviewsTriggered: 0,
+        reason: "draft-pr",
+      });
+    }
+
     // Permission gate for auto reviews too: on a public repo a stranger who
     // opens/pushes a PR must not burn the installation owner's credits.
+    // The PR author is gated (not the sender), so a maintainer pushing to a
+    // contributor's PR still gets re-reviewed while the contributor's own PR
+    // is checked against the repo permission endpoint.
     const permitted = await canTriggerReview({
       installationId: payload.installation?.id ?? null,
       repoOwner,
       repoName,
-      githubLogin: payload.sender?.login ?? null,
+      githubLogin:
+        payload.pull_request.user?.login ?? payload.sender?.login ?? null,
       authorAssociation: payload.pull_request.author_association ?? null,
     }).catch(() => false);
     if (!permitted) {
