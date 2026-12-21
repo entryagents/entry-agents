@@ -64,8 +64,6 @@ export function useStreamRecovery({
   const divergenceTrackerRef = useRef(new StreamDivergenceTracker());
   const retryChatStreamRef = useRef(retryChatStream);
   retryChatStreamRef.current = retryChatStream;
-  const onReconcileSnapshotRef = useRef(onReconcileSnapshot);
-  onReconcileSnapshotRef.current = onReconcileSnapshot;
   const liveStateRef = useRef({
     status,
     isChatInFlight,
