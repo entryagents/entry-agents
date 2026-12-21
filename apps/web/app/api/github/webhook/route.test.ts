@@ -466,7 +466,7 @@ describe("POST /api/github/webhook (auto review without mention)", () => {
     expect(triggerPrReviewRunCalls).toHaveLength(1);
   });
 
-  test("synchronize from a maintainer on a contributor PR is gated on the PR author", async () => {
+  test("synchronize from a maintainer on a contributor PR gates the sender without the author's association", async () => {
     const payload = openedPullRequestPayload(false);
     payload.action = "synchronize";
     payload.sender = { login: "maintainer", type: "User" };
@@ -477,10 +477,21 @@ describe("POST /api/github/webhook (auto review without mention)", () => {
 
     expect(res.status).toBe(200);
     expect(json.reviewsTriggered).toBe(1);
-    // gated on the author login + association, so canTriggerReview denies the
-    // contributor's own PR regardless of who pushed.
-    expect(canTriggerReviewCalls[0]?.githubLogin).toBe("contributor");
-    expect(canTriggerReviewCalls[0]?.authorAssociation).toBe("CONTRIBUTOR");
+    // gated on the acting sender, with the author's association dropped so the
+    // authoritative permission endpoint decides for the maintainer pushing.
+    expect(canTriggerReviewCalls[0]?.githubLogin).toBe("maintainer");
+    expect(canTriggerReviewCalls[0]?.authorAssociation).toBeNull();
+  });
+
+  test("opened PR by its author still passes the author's association to the gate", async () => {
+    const payload = openedPullRequestPayload(false);
+    payload.sender = { login: "thirdbase1", type: "User" };
+    payload.pull_request.author_association = "COLLABORATOR";
+    payload.pull_request.user = { login: "thirdbase1" };
+    await postPullRequestEvent(payload);
+
+    expect(canTriggerReviewCalls[0]?.githubLogin).toBe("thirdbase1");
+    expect(canTriggerReviewCalls[0]?.authorAssociation).toBe("COLLABORATOR");
   });
 
   test("unpermitted PR sender is rejected by the permission gate", async () => {

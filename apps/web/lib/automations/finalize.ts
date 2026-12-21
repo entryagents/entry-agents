@@ -1192,10 +1192,16 @@ async function postGithubReviewOrComment(params: {
         },
       );
 
+    // Custom mention/issue replies are independent replies, not the single
+    // structured review per commit, so they never abort on lease loss.
+    const isCustomReply =
+      params.isMentionCustomTask || params.headSha === "issue";
     // Refresh the lease right before the POST. If the lease was lost (another
     // run stole it, or the DB errored), abort posting entirely: falling through
     // to a summary-only POST would race the new holder and duplicate the review.
-    const leaseHeld = await lease.refresh().catch(() => false);
+    const leaseHeld = isCustomReply
+      ? true
+      : await lease.refresh().catch(() => false);
     if (!leaseHeld) {
       console.warn(
         "[automations/finalize] Posting lease lost before review POST; aborting post",

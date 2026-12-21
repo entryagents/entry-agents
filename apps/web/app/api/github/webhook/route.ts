@@ -529,16 +529,23 @@ async function handlePullRequestWebhook(
 
     // Permission gate for auto reviews too: on a public repo a stranger who
     // opens/pushes a PR must not burn the installation owner's credits.
-    // The PR author is gated (not the sender), so a maintainer pushing to a
-    // contributor's PR still gets re-reviewed while the contributor's own PR
-    // is checked against the repo permission endpoint.
+    // Gate on the acting sender; unless the sender IS the PR author, drop the
+    // author's author_association so canTriggerReview runs the authoritative
+    // permission check for the sender (e.g. a maintainer pushing to a
+    // contributor's PR) instead of cheap-rejecting on the author's association.
+    const authorLogin = payload.pull_request.user?.login ?? null;
+    const senderLogin = payload.sender?.login ?? null;
+    const actorIsAuthor = Boolean(
+      authorLogin && senderLogin && authorLogin === senderLogin,
+    );
     const permitted = await canTriggerReview({
       installationId: payload.installation?.id ?? null,
       repoOwner,
       repoName,
-      githubLogin:
-        payload.pull_request.user?.login ?? payload.sender?.login ?? null,
-      authorAssociation: payload.pull_request.author_association ?? null,
+      githubLogin: senderLogin ?? authorLogin,
+      authorAssociation: actorIsAuthor
+        ? (payload.pull_request.author_association ?? null)
+        : null,
     }).catch(() => false);
     if (!permitted) {
       return Response.json({
