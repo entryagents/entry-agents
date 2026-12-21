@@ -464,7 +464,7 @@ export async function reconcileSessionStatusStep(
   sessionId: string,
   status: "completed" | "failed",
   telemetrySnapshot?: import("./workflow-telemetry-tracker").WorkflowTelemetrySnapshot,
-): Promise<boolean> {
+): Promise<{ reconciled: boolean; telemetryPersisted: boolean }> {
   "use step";
   let reconcileOk = true;
   let telemetryOk = true;
@@ -500,7 +500,10 @@ export async function reconcileSessionStatusStep(
     telemetryOk = false;
     console.error("[workflow] Failed to reconcile session status:", error);
   }
-  return reconcileOk && telemetryOk;
+  return {
+    reconciled: reconcileOk,
+    telemetryPersisted: telemetryOk,
+  };
 }
 
 export async function releaseUserBillingTurnStep(

@@ -200,18 +200,15 @@ export const WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY = 6;
 export const WORKFLOW_COMPACTION_RETRY_DELIVERIES = 7;
 
 /**
- * Deliveries always reserved for turn start/finish work outside retries
- * (bootstrap, runAgentStep invocations, claim/reconcile/finalize/kick).
- * Deliberately conservative so the budget keeps headroom.
+ * Deliveries reserved for non-retry turn work: turn bootstrap, the
+ * runAgentStep invocations of a normal multi-step turn plus its tool/persist/
+ * compact steps, and the terminal chain (reconcile, clearActiveStream,
+ * releaseUserBillingTurn, kickSandboxLifecycle, finalize/pr-review, usage,
+ * post-turn plugins). A realistic multi-step turn already spends well over 10
+ * deliveries before any retry, so the reserve is set to 20 to keep the
+ * cumulative cap honest; the affordable recovery count is derived from it.
  */
-export const WORKFLOW_DELIVERY_BASELINE = 10;
-
-export function estimateRetryQueueDeliveries(
-  retries: number,
-  stepsPerRetry = WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,
-): number {
-  return Math.max(0, retries) * Math.max(1, stepsPerRetry);
-}
+export const WORKFLOW_DELIVERY_BASELINE = 20;
 
 /**
  * Pure budget gate used before scheduling another retry recovery. Enforces

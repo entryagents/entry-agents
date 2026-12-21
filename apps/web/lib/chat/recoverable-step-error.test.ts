@@ -141,9 +141,9 @@ describe("workflow retry queue delivery budget", () => {
     } = await import("./recoverable-step-error");
 
     expect(MAX_CONSECUTIVE_STEP_RECOVERIES).toBeGreaterThanOrEqual(8);
-    // The cumulative delivery budget binds at 6 recoveries; the reachable
-    // backoff window over those 6 is 1+3+5+8+13+21 = 51s.
-    const affordableRecoveries = 6;
+    // The cumulative delivery budget binds at 4 recoveries; the reachable
+    // backoff window over those 4 is 1+3+5+8 = 17s.
+    const affordableRecoveries = 4;
     const reachableBackoff = Array.from(
       { length: affordableRecoveries },
       (_, i) =>
@@ -151,7 +151,7 @@ describe("workflow retry queue delivery budget", () => {
           Math.min(i, WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS.length - 1)
         ]!,
     ).reduce((a, b) => a + b, 0);
-    expect(reachableBackoff).toBeGreaterThanOrEqual(50);
+    expect(reachableBackoff).toBeGreaterThanOrEqual(15);
   });
 
   it("canScheduleRetryRecovery stops at the per-storm cap", async () => {
@@ -175,15 +175,14 @@ describe("workflow retry queue delivery budget", () => {
   it("enforces the cumulative delivery budget across separated recovery windows", async () => {
     const {
       canScheduleRetryRecovery,
-      estimateRetryQueueDeliveries,
       MAX_WORKFLOW_QUEUE_DELIVERIES,
       WORKFLOW_DELIVERY_BASELINE,
       WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,
     } = await import("./recoverable-step-error");
 
-    // Simulate three separated storms of 6 recoveries each (consecutive
-    // counter resets between storms); the third storm must be cut off before
-    // the cumulative budget exceeds the 48-delivery ceiling.
+    // Simulate three separated storms (consecutive counter resets between
+    // storms); the cumulative budget must cut off retries so the total stays
+    // within the 48-delivery ceiling.
     let retryDeliveriesUsed = 0;
     let scheduled = 0;
     for (let storm = 0; storm < 3; storm++) {
@@ -204,7 +203,6 @@ describe("workflow retry queue delivery budget", () => {
         WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,
     );
     expect(scheduled).toBe(maxAffordableRetries);
-    expect(estimateRetryQueueDeliveries(scheduled)).toBe(retryDeliveriesUsed);
     expect(
       WORKFLOW_DELIVERY_BASELINE + retryDeliveriesUsed,
     ).toBeLessThanOrEqual(MAX_WORKFLOW_QUEUE_DELIVERIES);
@@ -235,14 +233,14 @@ describe("workflow retry queue delivery budget", () => {
       used += WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY;
       normalCount += 1;
     }
-    expect(normalCount).toBe(6);
-    expect(used).toBe(36);
+    expect(normalCount).toBe(4);
+    expect(used).toBe(24);
     expect(WORKFLOW_DELIVERY_BASELINE + used).toBeLessThanOrEqual(
       MAX_WORKFLOW_QUEUE_DELIVERIES,
     );
 
-    // Compaction path: 5 recoveries of 7 = 35; 10 + 35 = 45 <= 48, and the
-    // 6th is rejected (10 + 35 + 7 = 52 > 48).
+    // Compaction path: 4 recoveries of 7 = 28; 20 + 28 = 48 <= 48, and the
+    // 5th is rejected (20 + 28 + 7 = 55 > 48).
     used = 0;
     let compactionCount = 0;
     while (
@@ -255,8 +253,8 @@ describe("workflow retry queue delivery budget", () => {
       used += WORKFLOW_COMPACTION_RETRY_DELIVERIES;
       compactionCount += 1;
     }
-    expect(compactionCount).toBe(5);
-    expect(used).toBe(35);
+    expect(compactionCount).toBe(4);
+    expect(used).toBe(28);
     expect(WORKFLOW_DELIVERY_BASELINE + used).toBeLessThanOrEqual(
       MAX_WORKFLOW_QUEUE_DELIVERIES,
     );

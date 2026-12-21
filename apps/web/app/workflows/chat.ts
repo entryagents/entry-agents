@@ -4632,10 +4632,10 @@ export async function runAgentWorkflow(options: Options) {
     const hasPendingApproval = pendingAssistantResponse.parts.some(
       (part) => isToolUIPart(part) && part.state === "approval-requested",
     );
-    // reconcileSessionStatusStep returns whether BOTH the session reconcile and
-    // the telemetry row persisted (internal failures are caught and reported as
-    // false), so the finally block retries whichever part failed.
-    const happyPathReconcileOk = await reconcileSessionStatusStep(
+    // reconcileSessionStatusStep returns whether the session reconcile and the
+    // telemetry row persisted (internal failures are caught and reported as
+    // false), so the finally block retries only whichever part failed.
+    const happyPathResult = await reconcileSessionStatusStep(
       options.sessionId,
       "completed",
       telemetry.snapshot({
@@ -4657,13 +4657,13 @@ export async function runAgentWorkflow(options: Options) {
         "[workflow] Best-effort reconcileSessionStatusStep failed after completion:",
         err,
       );
-      return false;
+      return { reconciled: false, telemetryPersisted: false };
     });
-    // Only treat the reconcile/telemetry as persisted when the reconcile step
-    // actually resolved; on failure the finally block retries the session
-    // status write and records telemetry for the run.
-    didReconcileSessionStatus = happyPathReconcileOk;
-    didRecordWorkflowTelemetry = happyPathReconcileOk;
+    // Track the reconcile and telemetry outcomes separately so a silent failure
+    // of one (e.g. the telemetry insert failing while the session status write
+    // succeeded) retries only the part that did not persist.
+    didReconcileSessionStatus = happyPathResult.reconciled;
+    didRecordWorkflowTelemetry = happyPathResult.telemetryPersisted;
 
     const canChainNextQueuedTurn =
       !wasAborted &&
@@ -4839,25 +4839,28 @@ export async function runAgentWorkflow(options: Options) {
             modelId: modelId ?? selectedModelId ?? null,
             finishReason,
           });
-          // Telemetry is recorded at most once per workflow run; the
-          // session-status write is independent and guarded so a DB outage
-          // cannot mask the original error or skip the cleanup below.
-          const telemetryTask = didRecordWorkflowTelemetry
-            ? Promise.resolve()
-            : (async () => {
-                try {
-                  didRecordWorkflowTelemetry = true;
-                  const { recordWorkflowRunTelemetry } =
-                    await import("@/lib/db/workflow-telemetry");
-                  await recordWorkflowRunTelemetry(snapshot);
-                } catch (err) {
-                  didRecordWorkflowTelemetry = false;
-                  console.warn(
-                    "[workflow] Best-effort recordWorkflowRunTelemetry failed:",
-                    err,
-                  );
-                }
-              })();
+          // Telemetry is recorded at most once per terminal state; a failed
+          // terminal state after a completed happy-path row still writes an
+          // error row so the failure is observable. The session-status write is
+          // independent and guarded so a DB outage cannot mask the original
+          // error or skip the cleanup below.
+          const telemetryTask =
+            didRecordWorkflowTelemetry && terminalState !== "failed"
+              ? Promise.resolve()
+              : (async () => {
+                  try {
+                    didRecordWorkflowTelemetry = true;
+                    const { recordWorkflowRunTelemetry } =
+                      await import("@/lib/db/workflow-telemetry");
+                    await recordWorkflowRunTelemetry(snapshot);
+                  } catch (err) {
+                    didRecordWorkflowTelemetry = false;
+                    console.warn(
+                      "[workflow] Best-effort recordWorkflowRunTelemetry failed:",
+                      err,
+                    );
+                  }
+                })();
           const reconcileTask = reconcileSessionStatusStep(
             options.sessionId,
             terminalState,
