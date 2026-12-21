@@ -22,7 +22,6 @@ import { createCancelableReadableStream } from "@/lib/chat/create-cancelable-rea
 import { withSseHeartbeat } from "@/lib/chat/sse-heartbeat";
 import { verifyRunState } from "@/lib/workflow-run-recovery";
 import { sanitizeMessageForDatabase } from "@/lib/chat/sanitize-db-message";
-import { getServerSession } from "@/lib/session/get-server-session";
 import {
   requireAuthenticatedUser,
   requireOwnedSessionChat,
@@ -39,19 +38,19 @@ export async function POST(req: Request) {
   // 1. Run independent ingress checks in parallel (auth, bot check, JSON parse)
   //    and reuse the session already loaded by requireAuthenticatedUser instead
   //    of calling getServerSession() a second time serially.
-  const [authResult, botVerification, parsedBody] = await Promise.all([
-    requireAuthenticatedUser(),
-    checkBotProtection(),
-    parseChatRequestBody(req),
-  ]);
+  // Authenticate first: unauthenticated requests must not burn CPU on full
+  // body parsing or bot verification. Only authenticated requests run the bot
+  // check and body parse in parallel.
+  const authResult = await requireAuthenticatedUser();
   if (!authResult.ok) {
     return authResult.response;
   }
   const userId = authResult.userId;
-  const session =
-    authResult.session !== undefined
-      ? authResult.session
-      : await getServerSession();
+  const [botVerification, parsedBody, session] = await Promise.all([
+    checkBotProtection(),
+    parseChatRequestBody(req),
+    Promise.resolve(authResult.session),
+  ]);
 
   if (botVerification.isBot) {
     return Response.json({ error: "Access denied" }, { status: 403 });
@@ -153,10 +152,12 @@ export async function POST(req: Request) {
   await setChatRunStatus(chatId, "queued", {
     onlyIfActiveStreamId: null,
   }).catch(() => {});
-  const [userPersisted, assistantPersisted] = await Promise.all([
-    persistLatestUserMessage(chatId, messages),
-    persistAssistantMessagesWithToolResults(chatId, messages),
-  ]);
+  // Serialize the two writes: both insert into the same chat and rely on
+  // message ordering/timestamps, so running them concurrently could race.
+  const userPersisted = await persistLatestUserMessage(chatId, messages);
+  const assistantPersisted = userPersisted
+    ? await persistAssistantMessagesWithToolResults(chatId, messages)
+    : false;
   const inputMessagesPersisted = Boolean(userPersisted && assistantPersisted);
 
   const rawRoleModels = parsedBody.body.teamRoleModels;
@@ -408,7 +409,6 @@ async function persistLatestUserMessage(
     return true;
   }
 
-  let messageRowPersisted = false;
   try {
     const sanitized = sanitizeMessageForDatabase(latestMessage);
     const created = await createChatMessageIfNotExists({
@@ -417,8 +417,6 @@ async function persistLatestUserMessage(
       role: "user",
       parts: sanitized,
     });
-    messageRowPersisted = true;
-
     if (!created) {
       return true;
     }
@@ -449,6 +447,10 @@ async function persistLatestUserMessage(
     return true;
   } catch (error) {
     console.error("Failed to persist user message:", error);
-    return messageRowPersisted;
+    // Only report success when the FULL path (row + touch + title) completed.
+    // A partial failure must return false so the workflow's durable
+    // persistUserMessage step retries the remaining side effects (the row
+    // insert itself is idempotent via createChatMessageIfNotExists).
+    return false;
   }
 }

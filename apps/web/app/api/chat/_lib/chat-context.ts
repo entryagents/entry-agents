@@ -13,7 +13,7 @@ type AuthenticatedUserResult =
   | {
       ok: true;
       userId: string;
-      session?: Awaited<ReturnType<typeof getServerSession>>;
+      session: Awaited<ReturnType<typeof getServerSession>>;
     }
   | {
       ok: false;
