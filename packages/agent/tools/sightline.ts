@@ -33,9 +33,13 @@ import { resolveWorkspacePath } from "./path-security";
 type SandboxHandle = Awaited<ReturnType<typeof getSandbox>>;
 
 const INSTALL_FAILURE_TTL_MS = 5 * 60_000;
+const BOOTSTRAP_INSTALL_TIMEOUT_MS = 90_000;
+const SIGHTLINE_INSTALL_SOURCE =
+  "git+https://github.com/thirdbase1/sightline.git@244abc110ecccf89d54e3bc52a121bca9fe51b59";
 const PATH_PREFIX = 'export PATH="$HOME/.local/bin:$PATH"; ';
 const NO_INDEX_RE = /no index for |built for a different root/i;
-const MISSING_BIN_RE = /not found|no module named sightline|command not found/i;
+const MISSING_BIN_RE =
+  /(?:^|\n)\s*(?:sightline(?:\.exe)?:\s*(?:command not found|not found)|command not found:\s*sightline|no module named ["']?sightline|executable file not found:\s*sightline)\b/i;
 const NO_SYMBOL_MATCH_RE = /^no symbol matching /i;
 const NO_FILE_DEFINES_RE = /^no file defines /i;
 const DEFINING_HEADER_RE = /\bdefined in .+ \[[^\]]+\]\s*$/gm;
@@ -45,8 +49,13 @@ const MAX_CACHE_ENTRIES = 500;
 const failedInstallCache = new Map<string, number>();
 /** Single-flight index builds keyed by stable sandbox identity + workspace root. */
 const inFlightIndexCache = new Map<string, Promise<RunResult>>();
+const sandboxInstanceIds = new WeakMap<object, string>();
+let nextSandboxInstanceId = 1;
 
-function getSandboxCacheKey(sandbox: SandboxHandle): string {
+function getSandboxCacheKey(sandbox: SandboxHandle): {
+  key: string;
+  stable: boolean;
+} {
   const state = sandbox.getState?.();
   if (state && typeof state === "object") {
     const rec = state as Record<string, unknown>;
@@ -58,9 +67,15 @@ function getSandboxCacheKey(sandbox: SandboxHandle): string {
           : typeof rec.rootDir === "string" && rec.rootDir
             ? rec.rootDir
             : "";
-    if (id) return `${id}::${sandbox.workingDirectory}`;
+    if (id) return { key: `${id}::${sandbox.workingDirectory}`, stable: true };
   }
-  return sandbox.workingDirectory;
+  let id = sandboxInstanceIds.get(sandbox as object);
+  if (!id) {
+    id = `instance-${nextSandboxInstanceId++}`;
+    sandboxInstanceIds.set(sandbox as object, id);
+  }
+  // Without a provider identity cache only by wrapper instance; never by cwd.
+  return { key: `${id}::${sandbox.workingDirectory}`, stable: false };
 }
 
 type RunResult =
@@ -71,6 +86,7 @@ type RunResult =
       stdout: string;
       stderr: string;
       exitCode: number;
+      indexBuildFailed?: boolean;
     };
 
 function getCodemapConfig(): { bin: string; pythonPath: string } {
@@ -99,7 +115,9 @@ async function resolveSandbox(
   experimentalContext: unknown,
   toolName: string,
   action: string,
-): Promise<{ ok: true; sandbox: SandboxHandle } | { ok: false; error: string }> {
+): Promise<
+  { ok: true; sandbox: SandboxHandle } | { ok: false; error: string }
+> {
   try {
     const sandbox = await getSandbox(experimentalContext, toolName);
     return { ok: true, sandbox };
@@ -139,7 +157,8 @@ async function ensureIndexBuilt(
   const existing = inFlightIndexCache.get(cacheKey);
   if (existing) return existing;
 
-  const task = (async (): Promise<RunResult> => {
+  let task: Promise<RunResult>;
+  task = Promise.resolve().then(async (): Promise<RunResult> => {
     try {
       const cmd = buildSightlineCmd(bin, pythonPath, cwd, ["index"]);
       const result = await sandbox.exec(cmd, cwd, 120_000);
@@ -148,7 +167,7 @@ async function ensureIndexBuilt(
       if (result.exitCode !== 0) {
         return {
           ok: false,
-          exitCode: result.exitCode,
+          exitCode: result.exitCode ?? -1,
           stdout,
           stderr,
           error:
@@ -167,9 +186,11 @@ async function ensureIndexBuilt(
         error: `sightline index failed (${error instanceof Error ? error.message : String(error)}).`,
       };
     } finally {
-      inFlightIndexCache.delete(cacheKey);
+      if (inFlightIndexCache.get(cacheKey) === task) {
+        inFlightIndexCache.delete(cacheKey);
+      }
     }
-  })();
+  });
 
   inFlightIndexCache.set(cacheKey, task);
   return task;
@@ -179,19 +200,30 @@ async function tryBootstrapSightline(
   sandbox: SandboxHandle,
   cacheKey: string,
   cwd: string,
+  hasStableSandboxIdentity: boolean,
 ): Promise<boolean> {
-  if (isInstallFailureCached(cacheKey)) return false;
+  if (hasStableSandboxIdentity && isInstallFailureCached(cacheKey))
+    return false;
   const installCmd =
     `${PATH_PREFIX}` +
     "command -v sightline >/dev/null 2>&1 || " +
-    "python3 -m pip install -q --user --break-system-packages git+https://github.com/thirdbase1/sightline.git 2>/dev/null || " +
-    "python3 -m pip install -q --user git+https://github.com/thirdbase1/sightline.git";
-  const installRes = await sandbox.exec(installCmd, cwd, 60_000);
+    `python3 -m pip install -q --user --break-system-packages ${SIGHTLINE_INSTALL_SOURCE} 2>/dev/null || ` +
+    `python3 -m pip install -q --user ${SIGHTLINE_INSTALL_SOURCE}`;
+  const installRes = await sandbox.exec(
+    installCmd,
+    cwd,
+    BOOTSTRAP_INSTALL_TIMEOUT_MS,
+  );
   if (installRes.exitCode === 0) {
-    failedInstallCache.delete(cacheKey);
-    return true;
+    const verify = await sandbox
+      .exec(`${PATH_PREFIX}command -v sightline >/dev/null 2>&1`, cwd, 10_000)
+      .catch(() => ({ exitCode: 1, stdout: "", stderr: "" }));
+    if (verify.exitCode === 0) {
+      failedInstallCache.delete(cacheKey);
+      return true;
+    }
   }
-  recordInstallFailure(cacheKey);
+  if (hasStableSandboxIdentity) recordInstallFailure(cacheKey);
   return false;
 }
 
@@ -202,20 +234,27 @@ async function runSightline(
   opts: { allowAutoIndex?: boolean; refresh?: boolean } = {},
 ): Promise<RunResult> {
   const cwd = sandbox.workingDirectory;
-  const cacheKey = getSandboxCacheKey(sandbox);
+  const { key: cacheKey, stable: hasStableSandboxIdentity } =
+    getSandboxCacheKey(sandbox);
   const { bin, pythonPath } = getCodemapConfig();
   const cmd = buildSightlineCmd(bin, pythonPath, cwd, args);
 
   try {
     if (opts.refresh && opts.allowAutoIndex !== false) {
-      const idx = await ensureIndexBuilt(sandbox, cacheKey, bin, pythonPath, cwd);
+      const idx = await ensureIndexBuilt(
+        sandbox,
+        cacheKey,
+        bin,
+        pythonPath,
+        cwd,
+      );
       if (!idx.ok) {
         // Still attempt the command below only if the binary itself was missing
         // so bootstrap handling can run cleanly.
         const missingDuringRefresh =
           idx.exitCode === 127 ||
           (idx.exitCode !== 0 && MISSING_BIN_RE.test(idx.stderr));
-        if (!missingDuringRefresh) return idx;
+        if (!missingDuringRefresh) return { ...idx, indexBuildFailed: true };
       }
     }
 
@@ -226,12 +265,13 @@ async function runSightline(
     // Auto-bootstrap sightline once per sandbox if missing.
     const missingBin =
       result.exitCode === 127 ||
+      result.exitCode === 126 ||
       (result.exitCode !== 0 && !stdout.trim() && MISSING_BIN_RE.test(stderr));
     if (missingBin && bin === "sightline") {
-      if (isInstallFailureCached(cacheKey)) {
+      if (hasStableSandboxIdentity && isInstallFailureCached(cacheKey)) {
         return {
           ok: false,
-          exitCode: result.exitCode,
+          exitCode: result.exitCode ?? -1,
           stdout,
           stderr,
           error:
@@ -239,7 +279,12 @@ async function runSightline(
             "Use glob, grep, and read instead.",
         };
       }
-      const installed = await tryBootstrapSightline(sandbox, cacheKey, cwd);
+      const installed = await tryBootstrapSightline(
+        sandbox,
+        cacheKey,
+        cwd,
+        hasStableSandboxIdentity,
+      );
       if (installed) {
         result = await sandbox.exec(cmd, cwd, 120_000);
         stdout = result.stdout ?? "";
@@ -254,8 +299,20 @@ async function runSightline(
       result.exitCode === 2 &&
       NO_INDEX_RE.test(stderr)
     ) {
-      const idx = await ensureIndexBuilt(sandbox, cacheKey, bin, pythonPath, cwd);
-      if (!idx.ok) return idx;
+      const idx = await ensureIndexBuilt(
+        sandbox,
+        cacheKey,
+        bin,
+        pythonPath,
+        cwd,
+      );
+      if (!idx.ok) {
+        return {
+          ...idx,
+          indexBuildFailed: true,
+          stderr: `${stderr}\n${idx.stderr}`.trim(),
+        };
+      }
       result = await sandbox.exec(cmd, cwd, 120_000);
       stdout = result.stdout ?? "";
       stderr = result.stderr ?? "";
@@ -265,7 +322,7 @@ async function runSightline(
       const detail = (stderr || stdout).trim();
       return {
         ok: false,
-        exitCode: result.exitCode,
+        exitCode: result.exitCode ?? -1,
         stdout,
         stderr,
         error:
@@ -358,7 +415,13 @@ WHEN NOT TO USE:
 Budget 2000 to start. If output says "showing directories", pass focus.`,
     inputSchema: sightlineMapInputSchema,
     execute: async (
-      { budget = 2000, focus, maxFiles, live = false, refresh = false }: SightlineMapInput,
+      {
+        budget = 2000,
+        focus,
+        maxFiles,
+        live = false,
+        refresh = false,
+      }: SightlineMapInput,
       { experimental_context },
     ): Promise<SightlineMapResult> => {
       const sb = await resolveSandbox(
@@ -398,7 +461,12 @@ Budget 2000 to start. If output says "showing directories", pass focus.`,
 
       // If indexed map failed after auto-indexing on a scoped request, fall
       // back to --live mode so the agent still gets an immediate structural map.
-      if (!r.ok && !live && resolvedFocus.length > 0 && NO_INDEX_RE.test(r.stderr)) {
+      const initialNoIndex =
+        !r.ok &&
+        !live &&
+        resolvedFocus.length > 0 &&
+        (r.indexBuildFailed === true || NO_INDEX_RE.test(r.stderr));
+      if (initialNoIndex) {
         r = await runSightline(sandbox, [...args, "--live"], {
           allowAutoIndex: false,
         });
@@ -411,7 +479,8 @@ Budget 2000 to start. If output says "showing directories", pass focus.`,
         success: true,
         map: r.stdout.trimEnd(),
         truncated:
-          r.stdout.includes("omitted by budget") || r.stdout.includes("narrow:"),
+          r.stdout.includes("omitted by budget") ||
+          r.stdout.includes("narrow:"),
         ...(warning ? { warning } : {}),
       };
     },
@@ -761,12 +830,18 @@ Replaces a grep plus a read per hit.`,
       }
 
       const definingMatches = report.match(DEFINING_HEADER_RE) ?? [];
+      const explicitTruncation =
+        /(?:\btruncated\b|\bomitted\b|\bshowing\s+\d+\s+of\s+\d+)/i.test(
+          report,
+        );
+      const listedCallerFiles = (report.match(/^\s{4,}[^\s].*$/gm) ?? [])
+        .length;
       return {
         success: true,
         report,
         notFound: false,
         definingCount: definingMatches.length,
-        truncated: definingMatches.length >= 5,
+        truncated: explicitTruncation || listedCallerFiles >= limit,
         ...(warning ? { warning } : {}),
       };
     },

@@ -42,7 +42,10 @@ export const SableExploreRun = memo(function SableExploreRun({
   let activeNow = "";
 
   for (const item of items) {
-    if (item.part.type === "tool-read") {
+    if (
+      item.part.type === "tool-read" ||
+      item.part.type === "tool-sightline_file"
+    ) {
       files += 1;
     } else if (item.part.type === "tool-web_fetch") {
       pages += 1;
@@ -79,7 +82,11 @@ export const SableExploreRun = memo(function SableExploreRun({
         {active ? (
           <>
             <span className="sable-tool-title shimmer">
-              {searches > 0 && files === 0 ? "Searching" : "Reading"}
+              {active.startsWith("Inspecting")
+                ? "Inspecting"
+                : searches > 0 && files === 0
+                  ? "Searching"
+                  : "Reading"}
             </span>
             <span className="sable-tool-sub truncate">{active}</span>
           </>

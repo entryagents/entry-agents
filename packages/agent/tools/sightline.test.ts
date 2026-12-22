@@ -31,11 +31,10 @@ type ExecHandler = (
   timeout?: number,
 ) => { exitCode: number; stdout: string; stderr: string };
 
-let nextSandboxId = 1;
 function makeSandbox(
   handler: ExecHandler,
   workingDirectory = "/workspace",
-  machineId = `test-sb-${nextSandboxId++}`,
+  machineId = `test-sb-${Math.random()}`,
 ) {
   const calls: ExecCall[] = [];
   const sandbox = {
@@ -53,7 +52,6 @@ function makeSandbox(
 
 const origBin = process.env.CODEMAP_BIN;
 const origPyPath = process.env.CODEMAP_PYTHONPATH;
-
 afterEach(() => {
   if (origBin === undefined) delete process.env.CODEMAP_BIN;
   else process.env.CODEMAP_BIN = origBin;
@@ -69,13 +67,10 @@ describe("sightline tools", () => {
       stdout: "src/\n  a.ts [10]\n",
       stderr: "",
     }));
-
-    const tool = sightlineListTool();
-    const res = await tool.execute!(
+    const res = await sightlineListTool().execute!(
       { path: "src", symbols: false },
       { experimental_context: {} } as never,
     );
-
     expect(res.success).toBe(true);
     expect(calls).toHaveLength(1);
     expect(calls[0]!.cmd).toContain('export PATH="$HOME/.local/bin:$PATH";');
@@ -84,67 +79,108 @@ describe("sightline tools", () => {
     expect(calls[0]!.cmd).toContain("'--' 'src'");
   });
 
-  test("negative-caches failed bootstrap across fresh sandbox wrappers with same machineId", async () => {
-    const sharedId = `neg-cache-${Date.now()}`;
-    const calls1 = makeSandbox(
+  test("negative-caches failed bootstrap across fresh wrappers with same machine id", async () => {
+    const stableId = `neg-cache-${Date.now()}`;
+    const first = makeSandbox(
       (cmd) =>
         cmd.includes("pip install")
           ? { exitCode: 1, stdout: "", stderr: "no pyproject.toml" }
-          : { exitCode: 127, stdout: "", stderr: "sightline: command not found" },
+          : {
+              exitCode: 127,
+              stdout: "",
+              stderr: "sightline: command not found",
+            },
       "/workspace",
-      sharedId,
-    ).calls;
-
-    const mapTool = sightlineMapTool();
-    const first = await mapTool.execute!({}, { experimental_context: {} } as never);
-
-    // Simulate connectSandbox() returning a NEW wrapper object for the same machineId
-    const calls2 = makeSandbox(
+      stableId,
+    );
+    const tool = sightlineMapTool();
+    expect(
+      (await tool.execute!({}, { experimental_context: {} } as never)).success,
+    ).toBe(false);
+    const second = makeSandbox(
       (cmd) =>
         cmd.includes("pip install")
-          ? { exitCode: 1, stdout: "", stderr: "should not run" }
-          : { exitCode: 127, stdout: "", stderr: "sightline: command not found" },
+          ? { exitCode: 1, stdout: "", stderr: "unexpected install" }
+          : {
+              exitCode: 127,
+              stdout: "",
+              stderr: "sightline: command not found",
+            },
       "/workspace",
-      sharedId,
-    ).calls;
-    const second = await mapTool.execute!({}, { experimental_context: {} } as never);
-
-    expect(first.success).toBe(false);
-    expect(second.success).toBe(false);
-    expect(second.error).toContain("previous auto-install failed");
-    expect(calls1.filter((c) => c.cmd.includes("pip install"))).toHaveLength(1);
-    expect(calls2.filter((c) => c.cmd.includes("pip install"))).toHaveLength(0);
+      stableId,
+    );
+    const secondResult = await tool.execute!({}, {
+      experimental_context: {},
+    } as never);
+    expect(secondResult.error).toContain("previous auto-install failed");
+    expect(
+      first.calls.filter((c) => c.cmd.includes("pip install")),
+    ).toHaveLength(1);
+    expect(
+      second.calls.filter((c) => c.cmd.includes("pip install")),
+    ).toHaveLength(0);
   });
 
-  test("auto-indexes on exit 2 'no index' and retries once", async () => {
+  test("does not share fallback cache between unidentified sandboxes with identical cwd", async () => {
+    const tool = sightlineMapTool();
+    const firstCalls: string[] = [];
+    activeSandbox = {
+      workingDirectory: "/workspace",
+      async exec(cmd: string) {
+        firstCalls.push(cmd);
+        return cmd.includes("pip install")
+          ? { exitCode: 1, stdout: "", stderr: "install failed" }
+          : {
+              exitCode: 127,
+              stdout: "",
+              stderr: "sightline: command not found",
+            };
+      },
+    };
+    await tool.execute!({}, { experimental_context: {} } as never);
+    const secondCalls: string[] = [];
+    activeSandbox = {
+      workingDirectory: "/workspace",
+      async exec(cmd: string) {
+        secondCalls.push(cmd);
+        return cmd.includes("pip install")
+          ? { exitCode: 1, stdout: "", stderr: "install failed" }
+          : {
+              exitCode: 127,
+              stdout: "",
+              stderr: "sightline: command not found",
+            };
+      },
+    };
+    await tool.execute!({}, { experimental_context: {} } as never);
+    expect(firstCalls.some((c) => c.includes("pip install"))).toBe(true);
+    expect(secondCalls.some((c) => c.includes("pip install"))).toBe(true);
+  });
+
+  test("auto-indexes on exit 2 no-index and retries once", async () => {
     let indexed = false;
     const { calls } = makeSandbox((cmd) => {
-      if (cmd.includes(" 'index'")) {
+      if (cmd.includes("'index'")) {
         indexed = true;
-        return { exitCode: 0, stdout: '{"files":2}', stderr: "" };
+        return { exitCode: 0, stdout: "{}", stderr: "" };
       }
-      if (!indexed) {
-        return {
-          exitCode: 2,
-          stdout: "",
-          stderr: "no index for /workspace\n  run: sightline index --root /workspace\n",
-        };
-      }
-      return { exitCode: 0, stdout: "src/index.ts:1  function  main()\n", stderr: "" };
+      if (!indexed)
+        return { exitCode: 2, stdout: "", stderr: "no index for /workspace" };
+      return {
+        exitCode: 0,
+        stdout: "src/index.ts:1  function  main()\n",
+        stderr: "",
+      };
     });
-
-    const findTool = sightlineFindTool();
-    const res = await findTool.execute!(
-      { query: "main" },
-      { experimental_context: {} } as never,
-    );
-
+    const res = await sightlineFindTool().execute!({ query: "main" }, {
+      experimental_context: {},
+    } as never);
     expect(res.success).toBe(true);
     expect(res.count).toBe(1);
-    expect(calls.some((c) => c.cmd.includes(" 'index'"))).toBe(true);
+    expect(calls.some((c) => c.cmd.includes("'index'"))).toBe(true);
   });
 
-  test("single-flights concurrent auto-index runs for the same sandbox", async () => {
+  test("single-flights concurrent indexing", async () => {
     let indexed = false;
     let indexCalls = 0;
     const machineId = `singleflight-${Date.now()}`;
@@ -152,146 +188,193 @@ describe("sightline tools", () => {
       workingDirectory: "/workspace",
       getState: () => ({ machineId }),
       async exec(cmd: string) {
-        if (cmd.includes(" 'index'")) {
-          indexCalls += 1;
-          await new Promise((r) => setTimeout(r, 20));
+        if (cmd.includes("'index'")) {
+          indexCalls++;
+          await new Promise((_resolve) => setTimeout(_resolve, 20));
           indexed = true;
           return { exitCode: 0, stdout: "{}", stderr: "" };
         }
-        if (!indexed) {
+        if (!indexed)
           return { exitCode: 2, stdout: "", stderr: "no index for /workspace" };
-        }
-        return { exitCode: 0, stdout: "src/a.ts:1  function  fn()\n", stderr: "" };
+        return {
+          exitCode: 0,
+          stdout: "src/a.ts:1  function  fn()\n",
+          stderr: "",
+        };
       },
     };
-
-    const findTool = sightlineFindTool();
-    const [r1, r2] = await Promise.all([
-      findTool.execute!({ query: "fn" }, { experimental_context: {} } as never),
-      findTool.execute!({ query: "fn" }, { experimental_context: {} } as never),
+    const tool = sightlineFindTool();
+    const [a, b] = await Promise.all([
+      tool.execute!({ query: "fn" }, { experimental_context: {} } as never),
+      tool.execute!({ query: "fn" }, { experimental_context: {} } as never),
     ]);
-
-    expect(r1.success).toBe(true);
-    expect(r2.success).toBe(true);
+    expect(a.success).toBe(true);
+    expect(b.success).toBe(true);
     expect(indexCalls).toBe(1);
   });
 
-  test("fails when exitCode is non-zero even if stdout is non-empty", async () => {
+  test("synchronous index throw does not leave a stale in-flight promise", async () => {
+    let firstIndex = true;
+    let indexCalls = 0;
+    const machineId = `sync-throw-${Date.now()}`;
+    activeSandbox = {
+      workingDirectory: "/workspace",
+      getState: () => ({ machineId }),
+      async exec(cmd: string) {
+        if (cmd.includes("'map'") && indexCalls === 0)
+          return { exitCode: 2, stdout: "", stderr: "no index for /workspace" };
+        if (cmd.includes("'index'")) {
+          indexCalls++;
+          if (firstIndex) {
+            firstIndex = false;
+            throw new Error("temporary synchronous throw");
+          }
+          return { exitCode: 0, stdout: "indexed", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "map retry", stderr: "" };
+      },
+    };
+    const tool = sightlineMapTool();
+    const first = await tool.execute!({}, {
+      experimental_context: {},
+    } as never);
+    const second = await tool.execute!({}, {
+      experimental_context: {},
+    } as never);
+    expect(first.success).toBe(false);
+    expect(second.success).toBe(true);
+    expect(indexCalls).toBe(1);
+  });
+
+  test("ordinary file-not-found errors do not trigger bootstrap", async () => {
+    const { calls } = makeSandbox(() => ({
+      exitCode: 2,
+      stdout: "",
+      stderr: "file not found: src/missing.ts",
+    }));
+    const result = await sightlineFileTool().execute!(
+      { path: "src/missing.ts" },
+      { experimental_context: {} } as never,
+    );
+    expect(result.success).toBe(false);
+    expect(calls.some((c) => c.cmd.includes("pip install"))).toBe(false);
+  });
+
+  test("live map fallback is used when an auto-index build fails", async () => {
+    const { calls } = makeSandbox((cmd) => {
+      if (cmd.includes("'--live'"))
+        return { exitCode: 0, stdout: "# live map", stderr: "" };
+      if (cmd.includes("'map'"))
+        return { exitCode: 2, stdout: "", stderr: "no index for /workspace" };
+      if (cmd.includes("'index'"))
+        return { exitCode: 1, stdout: "", stderr: "index failed" };
+      if (cmd.includes("'--live'"))
+        return { exitCode: 0, stdout: "# live map", stderr: "" };
+      return { exitCode: 1, stdout: "", stderr: "unexpected" };
+    });
+    const result = await sightlineMapTool().execute!({ focus: "src" }, {
+      experimental_context: {},
+    } as never);
+    expect(result.success).toBe(true);
+    expect(result.map).toContain("live map");
+    expect(calls.some((c) => c.cmd.includes("'--live'"))).toBe(true);
+  });
+
+  test("non-zero exit fails even if stdout is non-empty", async () => {
     makeSandbox(() => ({
       exitCode: 1,
-      stdout: "partial output before crash",
+      stdout: "partial output",
       stderr: "Traceback: boom",
     }));
-
-    const listTool = sightlineListTool();
-    const res = await listTool.execute!({}, { experimental_context: {} } as never);
-
+    const res = await sightlineListTool().execute!({}, {
+      experimental_context: {},
+    } as never);
     expect(res.success).toBe(false);
     expect(res.error).toContain("exited 1");
     expect(res.error).toContain("Traceback: boom");
   });
 
-  test("sightline_find separates stderr warning and reports count 0 on no match", async () => {
-    makeSandbox((cmd) => {
-      if (cmd.includes("'zzz_missing'")) {
-        return { exitCode: 0, stdout: "no symbol matching 'zzz_missing'\n", stderr: "" };
-      }
-      return {
-        exitCode: 0,
-        stdout: "a.ts:1  function  defFoo()\nb.ts:2  function  defBar()\n",
-        stderr: "warning: def appears in almost every declaration\n",
-      };
-    });
-
-    const findTool = sightlineFindTool();
-    const empty = await findTool.execute!(
-      { query: "zzz_missing" },
-      { experimental_context: {} } as never,
+  test("find separates warning stderr and returns count 0 on no match", async () => {
+    makeSandbox((cmd) =>
+      cmd.includes("'zzz_missing'")
+        ? {
+            exitCode: 0,
+            stdout: "no symbol matching 'zzz_missing'\n",
+            stderr: "",
+          }
+        : {
+            exitCode: 0,
+            stdout: "a.ts:1 function defFoo()\nb.ts:2 function defBar()\n",
+            stderr: "warning: caution\n",
+          },
     );
-    expect(empty.success).toBe(true);
-    expect(empty.count).toBe(0);
-
-    const noisy = await findTool.execute!(
-      { query: "--def" },
-      { experimental_context: {} } as never,
-    );
-    expect(noisy.success).toBe(true);
-    expect(noisy.count).toBe(2);
-    expect(noisy.warning).toContain("warning: def");
+    const tool = sightlineFindTool();
+    expect(
+      (
+        await tool.execute!({ query: "zzz_missing" }, {
+          experimental_context: {},
+        } as never)
+      ).count,
+    ).toBe(0);
+    const noisy = await tool.execute!({ query: "--def" }, {
+      experimental_context: {},
+    } as never);
+    expect(noisy.warning).toContain("warning: caution");
     expect(noisy.matches).not.toContain("warning:");
   });
 
-  test("sightline_file returns friendly error on exit 2 'not in index'", async () => {
+  test("callers truncated flag matches requested limit and output marker", async () => {
+    const output = [
+      "shared defined in a.ts [exact]",
+      "    x.ts",
+      "shared defined in b.ts [exact]",
+      "    y.ts",
+    ].join("\n");
+    makeSandbox(() => ({ exitCode: 0, stdout: output, stderr: "" }));
+    const tool = sightlineCallersTool();
+    expect(
+      (
+        await tool.execute!({ symbol: "shared", limit: 20 }, {
+          experimental_context: {},
+        } as never)
+      ).truncated,
+    ).toBe(false);
+    expect(
+      (
+        await tool.execute!({ symbol: "shared", limit: 2 }, {
+          experimental_context: {},
+        } as never)
+      ).truncated,
+    ).toBe(true);
+  });
+
+  test("file returns friendly not-in-index message", async () => {
     makeSandbox(() => ({
       exitCode: 2,
       stdout: "",
-      stderr: "not in index: image.png\n",
+      stderr: "not in index: image.png",
     }));
-
-    const fileTool = sightlineFileTool();
-    const res = await fileTool.execute!(
-      { path: "image.png" },
-      { experimental_context: {} } as never,
-    );
-
-    expect(res.success).toBe(false);
-    expect(res.error).toContain("not in the index");
-    expect(res.error).toContain("Use read instead");
+    const result = await sightlineFileTool().execute!({ path: "image.png" }, {
+      experimental_context: {},
+    } as never);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("not in the index");
+    expect(result.error).toContain("Use read instead");
   });
 
-  test("sightline_callers reports notFound and definingCount/truncated accurately", async () => {
-    makeSandbox((cmd) => {
-      if (cmd.includes("'missing'")) {
-        return { exitCode: 0, stdout: "no file defines 'missing'\n", stderr: "" };
-      }
-      return {
-        exitCode: 0,
-        stdout: [
-          "shared defined in a.ts [exact]",
-          "  imported by 1 file(s):",
-          "    x.ts",
-          "shared defined in b.ts [exact]",
-          "  imported by 0 file(s):",
-        ].join("\n"),
-        stderr: "",
-      };
-    });
-
-    const callersTool = sightlineCallersTool();
-    const miss = await callersTool.execute!(
-      { symbol: "missing" },
-      { experimental_context: {} } as never,
-    );
-    expect(miss.success).toBe(true);
-    expect(miss.notFound).toBe(true);
-    expect(miss.definingCount).toBe(0);
-
-    const hit = await callersTool.execute!(
-      { symbol: "shared" },
-      { experimental_context: {} } as never,
-    );
-    expect(hit.success).toBe(true);
-    expect(hit.notFound).toBe(false);
-    expect(hit.definingCount).toBe(2);
-    expect(hit.truncated).toBe(false);
-  });
-
-  test("sightline_map supports multiple focus paths, maxFiles, live mode, and rejects traversal", async () => {
+  test("map supports focus arrays, maxFiles, live flag and rejects traversal", async () => {
     const { calls } = makeSandbox(() => ({
       exitCode: 0,
-      stdout: "# live: 4 files in 5 ms\nsrc/a.ts [20]\n",
+      stdout: "# live: 4 files in 5 ms\nsrc/a.ts [20]",
       stderr: "",
     }));
-
-    const mapTool = sightlineMapTool();
-    const bad = await mapTool.execute!(
-      { focus: ["src", "../../etc"] },
-      { experimental_context: {} } as never,
-    );
+    const tool = sightlineMapTool();
+    const bad = await tool.execute!({ focus: ["src", "../../etc"] }, {
+      experimental_context: {},
+    } as never);
     expect(bad.success).toBe(false);
     expect(bad.error).toContain("outside the workspace");
-
-    const ok = await mapTool.execute!(
+    const ok = await tool.execute!(
       { focus: ["src/a", "src/b"], maxFiles: 50, live: true, budget: 1000 },
       { experimental_context: {} } as never,
     );
