@@ -355,12 +355,17 @@ export function describeCronExpression(
     isAllDom &&
     isAllMonth
   ) {
-    const base = minStep === 1 ? "Every minute" : `Every ${minStep} minutes`;
-    if (isAllDow) {
-      return `${base}${tzSuffix}`;
+    // "Every N minutes" is only accurate when the step is uniform from the
+    // start of the hour. A single-value step like "5/15" produces gaps that
+    // reset each hour, so fall through to the explicit minute-list phrasing.
+    if (minTok === "*" || /^\*\/\d+$/.test(minTok)) {
+      const base = minStep === 1 ? "Every minute" : `Every ${minStep} minutes`;
+      if (isAllDow) {
+        return `${base}${tzSuffix}`;
+      }
+      const dowLabel = describeDayOfWeek(dowTok);
+      return `${base} on ${dowLabel.toLowerCase()}${tzSuffix}`;
     }
-    const dowLabel = describeDayOfWeek(dowTok);
-    return `${base} on ${dowLabel.toLowerCase()}${tzSuffix}`;
   }
 
   // 2. Hourly / multi-hour step (e.g. "0 * * * *", "0 */6 * * *", "30 */4 * * *")

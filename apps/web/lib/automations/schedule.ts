@@ -244,6 +244,15 @@ export function validateSchedule(
     if (!mins || !hours || !doms || !months || !dows) {
       return { ok: false, error: `Invalid cron expression: ${expr}` };
     }
+    // An explicit sub-15-minute step is always rejected, even on restricted
+    // weekdays, because it violates the minimum cadence by definition.
+    const minuteStepMatch = parts[0]!.match(/^\*\/(\d+)$/);
+    if (minuteStepMatch && Number(minuteStepMatch[1]) < MIN_INTERVAL_MINUTES) {
+      return {
+        ok: false,
+        error: `Minimum automation cadence is every ${MIN_INTERVAL_MINUTES} minutes.`,
+      };
+    }
     // Enforce >= 15 minute minimum cadence to prevent runaway loops. Any
     // multi-minute set that runs every hour of every day is checked -- not
     // just sets larger than 4 -- and the wraparound gap (last -> first + 60)
