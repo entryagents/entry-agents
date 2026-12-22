@@ -436,10 +436,16 @@ export function describeCronExpression(
 
   if (!isAllDom && !isAllMonth && isAllDow) {
     const monthStep = parseStep(monthTok);
+    const dayStep = parseStep(domTok);
+    const dayPhrase = dayStep
+      ? dayStep === 1
+        ? "every day"
+        : `days ${Array.from({ length: Math.ceil(31 / dayStep) }, (_, i) => i * dayStep + 1).join(", ")}`
+      : describeDayOfMonth(domTok);
     if (monthStep) {
-      return `Every ${monthStep === 1 ? "" : `${monthStep} `}months on the ${describeDayOfMonth(domTok)} ${timePhrase}${tzSuffix}`;
+      return `Every ${monthStep === 1 ? "" : `${monthStep} `}months on ${dayStep ? dayPhrase : `the ${dayPhrase}`} ${timePhrase}${tzSuffix}`;
     }
-    return `On ${describeMonth(monthTok)} ${describeDayOfMonth(domTok)} ${timePhrase}${tzSuffix}`;
+    return `On ${describeMonth(monthTok)} ${dayPhrase} ${timePhrase}${tzSuffix}`;
   }
 
   // Note: the scheduler intersects day-of-month AND day-of-week when both are set.

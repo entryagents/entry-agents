@@ -50,17 +50,15 @@ export function previewCronSchedule(
     };
   }
 
+  // Cadence/syntax validation (includes the 28-year findability check) must
+  // agree with what saving accepts; the preview below reuses its scan window.
   const validation = validateSchedule(
     "cron",
     { cronExpression: expression },
     timezone,
   );
   if (!validation.ok) {
-    return {
-      ok: false,
-      error: validation.error,
-      fields,
-    };
+    return { ok: false, error: validation.error, fields };
   }
 
   const summary =

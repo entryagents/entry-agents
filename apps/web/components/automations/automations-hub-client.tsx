@@ -329,7 +329,6 @@ export function AutomationsHubClient({
     if (!dialogOpen) {
       return;
     }
-    setNowTick(Date.now());
     const timer = setInterval(() => setNowTick(Date.now()), 60_000);
     return () => clearInterval(timer);
   }, [dialogOpen]);
@@ -383,6 +382,7 @@ export function AutomationsHubClient({
     // Sync the debounced cron immediately so the preview never shows the
     // previous automation's expression while the 180ms debounce catches up.
     setDebouncedCron(next.cronExpression);
+    setNowTick(Date.now());
     setDialogOpen(true);
   }, []);
 
@@ -408,6 +408,7 @@ export function AutomationsHubClient({
     };
     setForm(next);
     setDebouncedCron(next.cronExpression);
+    setNowTick(Date.now());
     setDialogOpen(true);
   }, []);
 
