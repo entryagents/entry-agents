@@ -11,6 +11,10 @@ import {
   sql,
 } from "drizzle-orm";
 import { parseUtcTimestamp } from "@/lib/sessions/format-compact-age";
+import {
+  buildSessionStatusReconcilePatch,
+  DEFAULT_SESSION_FAILURE_REASON,
+} from "./session-status-reconcile";
 import { db } from "./client";
 import {
   chatMessages,
@@ -783,10 +787,27 @@ export async function setChatRunStatus(
 export async function reconcileSessionStatus(
   sessionId: string,
   status: "completed" | "failed",
+  failureReason?: string | null,
 ): Promise<void> {
+  const patch = buildSessionStatusReconcilePatch(status, failureReason);
   await db
     .update(sessions)
-    .set({ status, updatedAt: new Date() })
+    .set({
+      ...patch,
+      // Keep an already-recorded specific failure reason: a later reconcile
+      // without a reason must not replace it with the generic default.
+      ...(status === "failed" && patch.lifecycleError !== undefined
+        ? {
+            // Keep an existing specific reason, but let a later specific
+            // reason replace NULL or the generic fallback so better
+            // diagnostics are not silently discarded.
+            lifecycleError:
+              patch.lifecycleError === DEFAULT_SESSION_FAILURE_REASON
+                ? sql`coalesce(${sessions.lifecycleError}, ${patch.lifecycleError})`
+                : sql`case when ${sessions.lifecycleError} is null or ${sessions.lifecycleError} = ${DEFAULT_SESSION_FAILURE_REASON} then ${patch.lifecycleError} else ${sessions.lifecycleError} end`,
+          }
+        : {}),
+    })
     .where(and(eq(sessions.id, sessionId), ne(sessions.status, "archived")));
 }
 

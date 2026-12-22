@@ -4,6 +4,7 @@ import type {
   ModelMessage,
   UIMessageChunk,
 } from "ai";
+import { extractSessionFailureReason } from "@/lib/db/session-status-reconcile";
 import type { SandboxState } from "@entry-agents/sandbox";
 import {
   reportUndefined,
@@ -4864,11 +4865,17 @@ export async function runAgentWorkflow(options: Options) {
                   );
                 }
               })();
+          const failureReason =
+            terminalState === "failed"
+              ? extractSessionFailureReason(caughtError, workflowStatus)
+              : undefined;
           const reconcileTask = !needsReconcile
             ? Promise.resolve()
             : reconcileSessionStatusStep(
                 options.sessionId,
                 terminalState,
+                undefined,
+                failureReason,
               ).catch((err) => {
                 console.warn(
                   "[workflow] Best-effort reconcileSessionStatusStep failed:",
