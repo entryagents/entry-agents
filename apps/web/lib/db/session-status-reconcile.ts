@@ -165,7 +165,9 @@ export interface SessionStatusReconcilePatch {
  *   applies it with SQL COALESCE so an already-recorded specific reason is
  *   never overwritten by the generic default.
  * - `"completed"` only changes the status: `lifecycleError` may belong to the
- *   sandbox lifecycle evaluator and is not this path's to clear.
+ *   sandbox lifecycle evaluator and is not this path's to clear. Callers that
+ *   intentionally resume/complete a previously failed chat should clear the
+ *   stale chat failure reason through the lifecycle update path.
  */
 export function buildSessionStatusReconcilePatch(
   status: "completed" | "failed",

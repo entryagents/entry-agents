@@ -11,7 +11,10 @@ import {
   sql,
 } from "drizzle-orm";
 import { parseUtcTimestamp } from "@/lib/sessions/format-compact-age";
-import { buildSessionStatusReconcilePatch } from "./session-status-reconcile";
+import {
+  buildSessionStatusReconcilePatch,
+  DEFAULT_SESSION_FAILURE_REASON,
+} from "./session-status-reconcile";
 import { db } from "./client";
 import {
   chatMessages,
@@ -795,7 +798,13 @@ export async function reconcileSessionStatus(
       // without a reason must not replace it with the generic default.
       ...(status === "failed" && patch.lifecycleError !== undefined
         ? {
-            lifecycleError: sql`coalesce(${sessions.lifecycleError}, ${patch.lifecycleError})`,
+            // Keep an existing specific reason, but let a later specific
+            // reason replace NULL or the generic fallback so better
+            // diagnostics are not silently discarded.
+            lifecycleError:
+              patch.lifecycleError === DEFAULT_SESSION_FAILURE_REASON
+                ? sql`coalesce(${sessions.lifecycleError}, ${patch.lifecycleError})`
+                : sql`case when ${sessions.lifecycleError} is null or ${sessions.lifecycleError} = ${DEFAULT_SESSION_FAILURE_REASON} then ${patch.lifecycleError} else ${sessions.lifecycleError} end`,
           }
         : {}),
     })
