@@ -63,6 +63,7 @@ import type { UIMessage } from "ai";
 import {
   extractTurnVersions,
   filterDiffFilesForVersion,
+  normalizeVersionFilePath,
 } from "@/lib/chat/turn-versions";
 import type { GitPanelProps } from "../git-panel";
 import { useGitPanel } from "../git-panel-context";
@@ -192,6 +193,7 @@ export function WorkspaceReviewTab({
   useEffect(() => {
     // Diffs load asynchronously: while the list is empty, do NOT pin the guard
     // key, or the auto-expand never runs once the diffs arrive.
+    if (uncommittedFiles.length === 0) return;
     // Keep user expansion sticky while diffs stream in for the same version;
     // only re-evaluate when the version selection changes.
     const expandKey =
@@ -621,8 +623,9 @@ export function WorkspaceReviewTab({
                   // A path deleted by the turn no longer exists on disk, so
                   // don't offer it as an open-in-editor button.
                   const deleted =
-                    diffFiles?.find((f) => f.path === filePath)?.status ===
-                    "deleted";
+                    diffFiles?.find(
+                      (f) => normalizeVersionFilePath(f.path, cwd) === filePath,
+                    )?.status === "deleted";
                   return deleted ? (
                     <span
                       key={filePath}
