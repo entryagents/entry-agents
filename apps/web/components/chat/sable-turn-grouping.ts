@@ -248,7 +248,9 @@ export function describeExploreTarget(part: WebAgentUIToolPart): string {
         : "files";
     case "tool-sightline_map": {
       const focus = Array.isArray(input?.focus)
-        ? input.focus.filter((x): x is string => typeof x === "string").join(", ")
+        ? input.focus
+            .filter((x): x is string => typeof x === "string")
+            .join(", ")
         : typeof input?.focus === "string"
           ? input.focus
           : "";

@@ -40,7 +40,7 @@ const PATH_PREFIX = 'export PATH="$HOME/.local/bin:$PATH"; ';
 const NO_INDEX_RE = /no index for |built for a different root/i;
 const MISSING_BIN_RE =
   /(?:^|\n)\s*(?:sightline(?:\.exe)?:\s*(?:command not found|not found)|command not found:\s*sightline|no module named ["']?sightline|executable file not found:\s*sightline)\b/i;
-const NO_SYMBOL_MATCH_RE = /^no symbol matching /i;
+const NO_SYMBOL_MATCH_RE = /^\s*no symbol matching /im;
 const NO_FILE_DEFINES_RE = /^no file defines /i;
 const DEFINING_HEADER_RE = /\bdefined in .+ \[[^\]]+\]\s*$/gm;
 
@@ -59,14 +59,15 @@ function getSandboxCacheKey(sandbox: SandboxHandle): {
   const state = sandbox.getState?.();
   if (state && typeof state === "object") {
     const rec = state as Record<string, unknown>;
+    // Only provider-issued, per-sandbox identities are safe to share across
+    // wrapper objects. `rootDir` describes a path, not a sandbox instance, so it
+    // is deliberately NOT used here (different sandboxes share the same root).
     const id =
       typeof rec.machineId === "string" && rec.machineId
         ? rec.machineId
         : typeof rec.sandboxId === "string" && rec.sandboxId
           ? rec.sandboxId
-          : typeof rec.rootDir === "string" && rec.rootDir
-            ? rec.rootDir
-            : "";
+          : "";
     if (id) return { key: `${id}::${sandbox.workingDirectory}`, stable: true };
   }
   let id = sandboxInstanceIds.get(sandbox as object);
@@ -108,7 +109,10 @@ function buildSightlineCmd(
 ): string {
   const env = pythonPath ? `PYTHONPATH=${shellQuote(pythonPath)} ` : "";
   const escapedArgs = args.map(shellQuote).join(" ");
-  return `${PATH_PREFIX}${env}${shellQuote(bin)} --root ${shellQuote(cwd)} ${escapedArgs}`;
+  // A bare command name (no path separator) is left unquoted so the shell
+  // resolves it via PATH; explicit paths with spaces are still quoted.
+  const binToken = /^[A-Za-z0-9._-]+$/.test(bin) ? bin : shellQuote(bin);
+  return `${PATH_PREFIX}${env}${binToken} --root ${shellQuote(cwd)} ${escapedArgs}`;
 }
 
 async function resolveSandbox(
@@ -154,7 +158,10 @@ async function ensureIndexBuilt(
   pythonPath: string,
   cwd: string,
 ): Promise<RunResult> {
-  const existing = inFlightIndexCache.get(cacheKey);
+  // Include the effective runtime config so builds are only shared between
+  // calls that will run the exact same binary with the same PYTHONPATH.
+  const flightKey = `${cacheKey}::${bin}::${pythonPath}`;
+  const existing = inFlightIndexCache.get(flightKey);
   if (existing) return existing;
 
   let task: Promise<RunResult>;
@@ -186,13 +193,13 @@ async function ensureIndexBuilt(
         error: `sightline index failed (${error instanceof Error ? error.message : String(error)}).`,
       };
     } finally {
-      if (inFlightIndexCache.get(cacheKey) === task) {
-        inFlightIndexCache.delete(cacheKey);
+      if (inFlightIndexCache.get(flightKey) === task) {
+        inFlightIndexCache.delete(flightKey);
       }
     }
   });
 
-  inFlightIndexCache.set(cacheKey, task);
+  inFlightIndexCache.set(flightKey, task);
   return task;
 }
 
@@ -743,7 +750,23 @@ One result per definition, ordered by importance.`,
         };
       }
 
-      const lines = trimmed.split("\n").filter(Boolean);
+      const lines = trimmed
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(
+          (line) =>
+            line.length > 0 &&
+            !/^no symbol matching /i.test(line) &&
+            !/^warning:/i.test(line),
+        );
+      if (lines.length === 0) {
+        return {
+          success: true,
+          matches: trimmed,
+          count: 0,
+          ...(warning ? { warning } : {}),
+        };
+      }
       return {
         success: true,
         matches: trimmed,

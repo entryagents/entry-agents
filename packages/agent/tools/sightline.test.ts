@@ -280,6 +280,73 @@ describe("sightline tools", () => {
     expect(calls.some((c) => c.cmd.includes("'--live'"))).toBe(true);
   });
 
+  test("find treats no-match message anywhere and warning-only lines as zero results", async () => {
+    makeSandbox((cmd) =>
+      cmd.includes("'zzz_missing'")
+        ? {
+            exitCode: 0,
+            stdout: "\nno symbol matching 'zzz_missing'\n",
+            stderr: "",
+          }
+        : {
+            exitCode: 0,
+            stdout: "warning: def appears in almost every declaration\n",
+            stderr: "",
+          },
+    );
+    const tool = sightlineFindTool();
+    const noMatch = await tool.execute!({ query: "zzz_missing" }, {
+      experimental_context: {},
+    } as never);
+    expect(noMatch.success).toBe(true);
+    expect(noMatch.count).toBe(0);
+    const warnOnly = await tool.execute!({ query: "def" }, {
+      experimental_context: {},
+    } as never);
+    expect(warnOnly.success).toBe(true);
+    expect(warnOnly.count).toBe(0);
+  });
+
+  test("single-flight cache key includes CODEMAP_BIN and PYTHONPATH", async () => {
+    const machineId = `cfg-key-${Date.now()}`;
+    let indexCalls = 0;
+    const seenCmds: string[] = [];
+    let indexed = false;
+    activeSandbox = {
+      workingDirectory: "/workspace",
+      getState: () => ({ machineId }),
+      async exec(cmd: string) {
+        if (cmd.includes("'index'")) {
+          indexCalls += 1;
+          seenCmds.push(cmd);
+          await new Promise((_resolve) => setTimeout(_resolve, 20));
+          indexed = true;
+          return { exitCode: 0, stdout: "indexed", stderr: "" };
+        }
+        if (!indexed) {
+          return { exitCode: 2, stdout: "", stderr: "no index for /workspace" };
+        }
+        return { exitCode: 0, stdout: "src/a.ts [1]", stderr: "" };
+      },
+    };
+    const tool = sightlineMapTool();
+    process.env.CODEMAP_BIN = "/opt/a/sightline";
+    const first = tool.execute!({ refresh: true }, {
+      experimental_context: {},
+    } as never);
+    while (seenCmds.length === 0) {
+      await new Promise((_resolve) => setTimeout(_resolve, 1));
+    }
+    process.env.CODEMAP_BIN = "/opt/b/sightline";
+    const second = tool.execute!({ refresh: true }, {
+      experimental_context: {},
+    } as never);
+    await Promise.all([first, second]);
+    expect(indexCalls).toBe(2);
+    expect(seenCmds.some((c) => c.includes("/opt/a/sightline"))).toBe(true);
+    expect(seenCmds.some((c) => c.includes("/opt/b/sightline"))).toBe(true);
+  });
+
   test("non-zero exit fails even if stdout is non-empty", async () => {
     makeSandbox(() => ({
       exitCode: 1,
