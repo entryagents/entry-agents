@@ -653,6 +653,10 @@ export class AbortableChatTransport<
     return this._state.activeWorkflowRunId;
   }
 
+  setActiveWorkflowRunId(runId: string | null): void {
+    this._state.activeWorkflowRunId = runId;
+  }
+
   hasActiveSendMessages(): boolean {
     return this._state.activeSendMessagesCount > 0;
   }
@@ -745,7 +749,10 @@ export class AbortableChatTransport<
   ) {
     const state = this._state;
     const myGeneration = ++state.streamGeneration;
-    state.activeWorkflowRunId = null;
+    // Preserve activeWorkflowRunId across reconnects: a segment handoff sets
+    // it before resuming, and clearing it here left probes with a null run id
+    // (disabling mismatch detection). A new sendMessages() clears it instead,
+    // and a successful response overwrites it with the server's run id.
     state.lastChunkAt = 0;
     // Supersede any prior SSE reader so two streams can never ping-pong messages.
     state.readController.abort();

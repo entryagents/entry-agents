@@ -19,10 +19,10 @@ import { upsertChatMessageScoped } from "@/lib/db/sessions";
 export async function persistAssistantMessagesWithToolResults(
   chatId: string,
   messages: WebAgentUIMessage[],
-): Promise<void> {
+): Promise<boolean> {
   const latestMessage = messages[messages.length - 1];
   if (!latestMessage || latestMessage.role !== "assistant") {
-    return;
+    return true;
   }
 
   // Only persist if this assistant message actually has tool parts with
@@ -36,7 +36,7 @@ export async function persistAssistantMessagesWithToolResults(
   );
 
   if (!hasToolResults) {
-    return;
+    return true;
   }
 
   try {
@@ -52,11 +52,16 @@ export async function persistAssistantMessagesWithToolResults(
       console.warn(
         `Skipped assistant tool-result upsert due to ID scope conflict: ${latestMessage.id}`,
       );
+      // The assistant message was NOT written, so the workflow must keep its
+      // durable persistInputMessages fallback (the insert is idempotent).
+      return false;
     }
+    return true;
   } catch (error) {
     console.error(
       "Failed to persist assistant message with tool results:",
       error,
     );
+    return false;
   }
 }

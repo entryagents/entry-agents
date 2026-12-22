@@ -492,6 +492,46 @@ describe("persistFinalAssistantMessage", () => {
     expect(spies.updateChatAssistantActivity).not.toHaveBeenCalled();
   });
 
+  test("encoding error retries with scrubbed fallback parts array and preserves original error on fallback failure", async () => {
+    const encodingErr = Object.assign(new Error("invalid byte sequence"), {
+      code: "22P05",
+    });
+    spies.upsertChatMessageAndClearActiveStream
+      .mockImplementationOnce(() => Promise.reject(encodingErr))
+      .mockImplementationOnce(() =>
+        Promise.resolve({ status: "updated", chatFinalized: true }),
+      );
+
+    await persistFinalAssistantMessage(
+      "chat-1",
+      makeAssistantMessage(),
+      "wrun_abc",
+    );
+
+    const calls = spies.upsertChatMessageAndClearActiveStream.mock
+      .calls as unknown[][];
+    expect(calls).toHaveLength(2);
+    const fallbackData = calls[1]?.[0] as Record<string, unknown>;
+    expect(Array.isArray(fallbackData.parts)).toBe(true);
+  });
+
+  test("rethrows the original encoding error when the fallback upsert also fails", async () => {
+    const encodingErr = Object.assign(new Error("invalid byte sequence"), {
+      code: "22P05",
+    });
+    spies.upsertChatMessageAndClearActiveStream
+      .mockImplementationOnce(() => Promise.reject(encodingErr))
+      .mockImplementationOnce(() => Promise.reject(new Error("DB down")));
+
+    await expect(
+      persistFinalAssistantMessage(
+        "chat-1",
+        makeAssistantMessage(),
+        "wrun_abc",
+      ),
+    ).rejects.toThrow("invalid byte sequence");
+  });
+
   test("re-throws on db error so Workflow retries the step", async () => {
     spies.upsertChatMessageAndClearActiveStream.mockImplementationOnce(() =>
       Promise.reject(new Error("DB down")),

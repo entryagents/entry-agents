@@ -100,12 +100,13 @@ describe("persistAssistantMessagesWithToolResults", () => {
   test("logs warning on conflict", async () => {
     upsertResult = { status: "conflict" };
 
-    await persistAssistantMessagesWithToolResults(
+    const persisted = await persistAssistantMessagesWithToolResults(
       "chat-1",
       assistantWithToolResult(),
     );
 
     expect(upsertSpy).toHaveBeenCalledTimes(1);
+    expect(persisted).toBe(false);
   });
 
   test("does not throw on db error", async () => {

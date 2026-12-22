@@ -55,7 +55,11 @@ export const ConversationFileSummaryPanel = memo(
 
     const handleReviewFile = (relativePath: string) => {
       if (!gitPanel) return;
-      gitPanel.openDiffToFile(relativePath);
+      if (versionNumber) {
+        gitPanel.openVersionReview(versionNumber, relativePath);
+      } else {
+        gitPanel.openDiffToFile(relativePath);
+      }
     };
 
     const firstRelativePath = toRelativePath(files[0].path, cwd);
@@ -83,12 +87,8 @@ export const ConversationFileSummaryPanel = memo(
               )}
             />
             {versionNumber ? (
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/80 bg-muted/70 px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-foreground">
-                <span
-                  className="size-1.5 rounded-full bg-emerald-500"
-                  aria-hidden="true"
-                />
-                <span>v{versionNumber}</span>
+              <span className="inline-flex shrink-0 items-center rounded-md border border-border/80 bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-foreground">
+                v{versionNumber}
               </span>
             ) : null}
             <span className="min-w-0 truncate font-medium">

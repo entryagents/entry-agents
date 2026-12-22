@@ -272,6 +272,11 @@ export function useStreamRecovery({
           isVisibilityRecovery: Boolean(opts?.isVisibilityRecovery),
         });
 
+        const serverAdvancedWhileHidden =
+          Boolean(opts?.isVisibilityRecovery) &&
+          previous !== null &&
+          previous.stamp !== serverStamp;
+
         if (divergence.kind === "reconnect") {
           inFlightStartedAtRef.current = nowAfterProbe;
           reportChatDiagnostic({
@@ -296,7 +301,15 @@ export function useStreamRecovery({
               isVisibilityRecovery: Boolean(opts?.isVisibilityRecovery),
             },
           });
+          // retryChatStream performs its own snapshot fetch/merge (reconnect
+          // strategy); firing onReconcileSnapshot in parallel can interleave
+          // with its stream stop/replace. Let reconnect own the reconcile.
           retryChatStream({ auto: true, strategy: "reconnect" });
+        } else if (serverAdvancedWhileHidden) {
+          // Even if the SSE socket stayed alive across a tab switch, merge the
+          // latest Postgres checkpoint immediately so the UI catches up in <200ms
+          // instead of waiting for buffered/throttled browser frames.
+          void Promise.resolve(onReconcileSnapshot?.()).catch(() => {});
         }
       } catch {
         // Ignore transient probe failures and try again on next interval.
@@ -337,15 +350,23 @@ export function useStreamRecovery({
   // restored from bfcache), force an immediate reconnect/reconcile so Chrome's
   // buffered SSE chunks can never keep the UI stuck on stale progress.
   useEffect(() => {
-    const LONG_BACKGROUND_THRESHOLD_MS = 30_000;
+    const LONG_BACKGROUND_THRESHOLD_MS = 10_000;
     let hiddenAt: number | null =
       document.visibilityState === "hidden" ? Date.now() : null;
 
     const triggerLongBackgroundRecovery = () => {
+      // Reset the baseline tracker: the panel is being forcibly reconnected
+      // and the stale baseline must not trigger a second divergence reconnect.
+      divergenceTrackerRef.current.reset();
       lastStreamRecoveryAtRef.current = 0;
       hasAutoRetriedCurrentErrorRef.current = false;
       if (liveStateRef.current.isChatInFlight && !isChatStoppedByUser(chatId)) {
+        // retryChatStream (reconnect strategy) performs its own snapshot
+        // fetch/merge, so do not fire onReconcileSnapshot in parallel.
         retryChatStreamRef.current({ auto: true, strategy: "reconnect" });
+        // Record the recovery so the focus/visibility probe that usually
+        // follows a tab return does not reconnect a second time.
+        lastStreamRecoveryAtRef.current = Date.now();
       } else {
         maybeRecoverStreamOnVisibility();
       }
@@ -363,6 +384,8 @@ export function useStreamRecovery({
           triggerLongBackgroundRecovery();
           return;
         }
+        // Never let a background poll throttle swallow a real tab-return check.
+        lastStreamRecoveryAtRef.current = 0;
         maybeRecoverStreamOnVisibility();
       }
     };
@@ -391,8 +414,10 @@ export function useStreamRecovery({
 
     // Poll every 2.5s across all open devices so any device viewing the same
     // chat attaches to a newly started stream in real time and reconciles
-    // immediately when a stream completes.
-    maybeRecoverStreamOnVisibility();
+    // immediately when a stream completes. The mount probe is NOT a visibility
+    // recovery (no hidden period yet), so the first checkpoint never counts as
+    // an unseen advance; the baseline is recorded by the first poll.
+    maybeRecoverStream();
     const recoveryPoll = window.setInterval(() => {
       if (
         typeof document === "undefined" ||

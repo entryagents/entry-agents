@@ -18,6 +18,7 @@ import {
 import { archiveSession } from "@/lib/sandbox/archive-session";
 import { findUserIdByGitHubAccount } from "@/lib/db/users";
 import { resolveEntryUsersForRepoInstallation } from "@/lib/github/installation-users";
+import { canTriggerReview } from "@/lib/github/review-permission";
 
 const installationWebhookSchema = z.object({
   action: z.string(),
@@ -63,6 +64,8 @@ const pullRequestWebhookSchema = z.object({
     html_url: z.string().optional(),
     draft: z.boolean().optional(),
     merged: z.boolean().optional(),
+    author_association: z.string().optional(),
+    user: z.object({ login: z.string().optional() }).optional(),
     head: z
       .object({
         sha: z.string(),
@@ -104,6 +107,7 @@ const issueCommentWebhookSchema = z.object({
   }),
   comment: z.object({
     body: z.string(),
+    author_association: z.string().optional(),
   }),
 });
 
@@ -144,6 +148,7 @@ const pullRequestReviewCommentWebhookSchema = z.object({
   }),
   comment: z.object({
     body: z.string(),
+    author_association: z.string().optional(),
     path: z.string().optional(),
     line: z.number().nullable().optional(),
     diff_hunk: z.string().optional(),
@@ -230,10 +235,42 @@ async function handleIssueCommentWebhook(
 
   const repoOwner = payload.repository.owner.login;
   const repoName = payload.repository.name;
+
+  // Cheap DB lookups first: if nothing can be triggered for this repo, do not
+  // burn a token mint + GitHub API call on the permission gate.
   const configs = await listRepoReviewConfigsByRepo(repoOwner, repoName);
   const mentionConfigs = configs.filter((c) => c.triggerOnMention);
-
   const isPr = Boolean(payload.issue.pull_request);
+
+  const hasMentionOwner = mentionConfigs.length > 0;
+  const hasInstallationFallback =
+    configs.length === 0 && Boolean(payload.installation?.id);
+  if (!hasMentionOwner && !hasInstallationFallback) {
+    return Response.json({
+      ok: true,
+      event: "issue_comment",
+      triggered: 0,
+      reason:
+        configs.length > 0 ? "mentions-disabled" : "no-repo-mention-config",
+    });
+  }
+
+  // Permission gate: a mention from a stranger on a public repo must not
+  // spend the installation owner's credits or post unsolicited reviews.
+  const permitted = await canTriggerReview({
+    installationId: payload.installation?.id ?? null,
+    repoOwner,
+    repoName,
+    githubLogin: payload.sender?.login ?? null,
+    authorAssociation: payload.comment.author_association ?? null,
+  }).catch(() => false);
+  if (!permitted) {
+    return Response.json({
+      ok: true,
+      ignored: true,
+      reason: "sender-not-permitted",
+    });
+  }
   let triggered = 0;
 
   if (mentionConfigs.length > 0) {
@@ -320,6 +357,39 @@ async function handlePullRequestReviewCommentWebhook(
 
   const repoOwner = payload.repository.owner.login;
   const repoName = payload.repository.name;
+
+  // Cheap config lookup first (matches handleIssueCommentWebhook): skip the
+  // permission gate's token mint + API call when nothing can be triggered.
+  const configs = await listRepoReviewConfigsByRepo(repoOwner, repoName);
+  const mentionConfigs = configs.filter((c) => c.triggerOnMention);
+  if (
+    mentionConfigs.length === 0 &&
+    (configs.length > 0 || !payload.installation?.id)
+  ) {
+    return Response.json({
+      ok: true,
+      event: "pull_request_review_comment",
+      triggered: 0,
+      reason:
+        configs.length > 0 ? "mentions-disabled" : "no-repo-mention-config",
+    });
+  }
+
+  const permitted = await canTriggerReview({
+    installationId: payload.installation?.id ?? null,
+    repoOwner,
+    repoName,
+    githubLogin: payload.sender?.login ?? null,
+    authorAssociation: payload.comment.author_association ?? null,
+  }).catch(() => false);
+  if (!permitted) {
+    return Response.json({
+      ok: true,
+      ignored: true,
+      reason: "sender-not-permitted",
+    });
+  }
+
   const fileContext = payload.comment.path
     ? `\n\nInline comment location: \`${payload.comment.path}${payload.comment.line ? `:${payload.comment.line}` : ""}\``
     : "";
@@ -328,8 +398,6 @@ async function handlePullRequestReviewCommentWebhook(
     : "";
   const enrichedInstruction = `${instruction || "Review and explain this diff line"}${fileContext}${hunkContext}`;
 
-  const configs = await listRepoReviewConfigsByRepo(repoOwner, repoName);
-  const mentionConfigs = configs.filter((c) => c.triggerOnMention);
   let triggered = 0;
 
   if (mentionConfigs.length > 0) {
@@ -441,6 +509,51 @@ async function handlePullRequestWebhook(
         action,
         reviewsTriggered: 0,
         reason: "bot-sender",
+      });
+    }
+
+    // Skip draft PRs before any permission check (drafts are only reviewed
+    // when a config opts in).
+    const draftSkipped =
+      payload.pull_request.draft === true &&
+      !configs.some((cfg) => cfg.autoReviewDrafts);
+    if (draftSkipped) {
+      return Response.json({
+        ok: true,
+        event: "pull_request",
+        action,
+        reviewsTriggered: 0,
+        reason: "draft-pr",
+      });
+    }
+
+    // Permission gate for auto reviews too: on a public repo a stranger who
+    // opens/pushes a PR must not burn the installation owner's credits.
+    // Gate on the acting sender; unless the sender IS the PR author, drop the
+    // author's author_association so canTriggerReview runs the authoritative
+    // permission check for the sender (e.g. a maintainer pushing to a
+    // contributor's PR) instead of cheap-rejecting on the author's association.
+    const authorLogin = payload.pull_request.user?.login ?? null;
+    const senderLogin = payload.sender?.login ?? null;
+    const actorIsAuthor = Boolean(
+      authorLogin && senderLogin && authorLogin === senderLogin,
+    );
+    const permitted = await canTriggerReview({
+      installationId: payload.installation?.id ?? null,
+      repoOwner,
+      repoName,
+      githubLogin: senderLogin ?? authorLogin,
+      authorAssociation: actorIsAuthor
+        ? (payload.pull_request.author_association ?? null)
+        : null,
+    }).catch(() => false);
+    if (!permitted) {
+      return Response.json({
+        ok: true,
+        event: "pull_request",
+        action,
+        reviewsTriggered: 0,
+        reason: "sender-not-permitted",
       });
     }
 

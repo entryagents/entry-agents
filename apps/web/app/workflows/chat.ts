@@ -37,9 +37,14 @@ import {
 } from "@/lib/chat/ui-part-guards";
 import { FatalError, getWorkflowMetadata, getWritable, sleep } from "workflow";
 import {
+  canScheduleRetryRecovery,
+  decideTerminalReconcileNeeded,
+  decideTerminalTelemetryNeeded,
   isRecoverableStepError,
   isWorkflowStepAutoRecoverable,
   MAX_CONSECUTIVE_STEP_RECOVERIES,
+  WORKFLOW_COMPACTION_RETRY_DELIVERIES,
+  WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,
   WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS,
 } from "@/lib/chat/recoverable-step-error";
 
@@ -53,6 +58,11 @@ import {
   type PermissionMode,
   prepareTurnBootstrapStep,
 } from "./chat-batch-steps";
+import {
+  boundStepModelMessagesForSerialization,
+  DEFAULT_SEGMENT_MAX_STEPS,
+  MAX_SEGMENT_SERIALIZED_BYTES,
+} from "./step-payload-trim";
 import {
   resolveWorkflowStopCause,
   type WorkflowStopCause,
@@ -115,6 +125,7 @@ import {
   classifyChatError,
   isFriendlyChatErrorText,
   serializeErrorForDiagnostics,
+  formatActionableToolStreamError,
   toFriendlyChatErrorText,
 } from "@/lib/chat/friendly-error";
 import {
@@ -1660,23 +1671,6 @@ async function sendDataPart(
  * even when its SSR transcript is stale, instead of depending on a merge
  * that only the client can perform.
  */
-async function sendUserMessageMarker(
-  writable: Writable,
-  marker: { id: string; text: string },
-) {
-  "use step";
-  const writer = writable.getWriter();
-  try {
-    await writer.write({
-      type: "data-user-message",
-      data: marker,
-      id: marker.id,
-    } as UIMessageChunk);
-  } finally {
-    writer.releaseLock();
-  }
-}
-
 async function sendSegmentHandoffMarker(writable: Writable, nextRunId: string) {
   "use step";
   const writer = writable.getWriter();
@@ -2969,12 +2963,27 @@ export async function runAgentWorkflow(options: Options) {
   // it runs. Persisting from inside the workflow guarantees that as long as
   // the workflow is running, the chat row points at it and the client can
   // resume on refresh.
+  const userMessageMarker =
+    latestMessage.role === "user"
+      ? {
+          id: latestMessage.id,
+          text: (latestMessage.parts ?? [])
+            .map((part) =>
+              part.type === "text" && "text" in part ? String(part.text) : "",
+            )
+            .filter(Boolean)
+            .join("\n")
+            .slice(0, 4000),
+        }
+      : undefined;
+
   const activeStreamClaimPromise = claimActiveStream(
     options.chatId,
     workflowRunId,
     writable,
     assistantId,
     options.previousWorkflowRunId,
+    userMessageMarker ?? null,
   );
   const activeStreamClaim = await activeStreamClaimPromise;
   if (activeStreamClaim === "conflict") {
@@ -2989,24 +2998,6 @@ export async function runAgentWorkflow(options: Options) {
     ]);
     await closeStream(writable);
     return;
-  }
-
-  // Phase 2b: put the user's message into the run stream after claiming the
-  // stream slot (so conflicting runs emit zero chunks and `start` is chunk 0),
-  // so a viewer replaying the stream sees the turn's user prompt alongside the
-  // assistant response.
-  if (latestMessage.role === "user") {
-    const userText = (latestMessage.parts ?? [])
-      .map((part) =>
-        part.type === "text" && "text" in part ? String(part.text) : "",
-      )
-      .filter(Boolean)
-      .join("\n")
-      .slice(0, 4000);
-    await sendUserMessageMarker(writable, {
-      id: latestMessage.id,
-      text: userText,
-    });
   }
 
   let selectedModelId: string | undefined =
@@ -3045,6 +3036,8 @@ export async function runAgentWorkflow(options: Options) {
   let finalFinishReason: FinishReason | undefined;
   let streamClosed = false;
   let didPersistFinalCompletion = false;
+  let didReconcileSessionStatus = false;
+  let didRecordWorkflowTelemetry = false;
   let skipSandboxLifecycle = false;
   let workflowStatus: WorkflowRunStatus = "completed";
   let caughtError: unknown;
@@ -3069,10 +3062,18 @@ export async function runAgentWorkflow(options: Options) {
     // user sending to a paid model, exhausted credits, or capacity gate), stop
     // immediately with the notice as the assistant's reply instead of waiting on
     // sandbox startup.
+    // Start read-only bootstrap lookups (Vercel/GitHub links, compaction
+    // checkpoint, model pricing catalog, user prefs) concurrently with
+    // model/billing resolution instead of waiting until after it completes.
+    const turnBootstrapPromise = prepareTurnBootstrapStep({
+      userId: options.userId,
+      chatId: options.chatId,
+    });
     const modelRuntime = await modelRuntimePromise;
     if ("blockedNotice" in modelRuntime) {
       const notice = modelRuntime.blockedNotice;
       skipSandboxLifecycle = true;
+      await turnBootstrapPromise.catch(() => {});
       await inputMessagesPersistPromise.catch(() => {});
       pendingAssistantResponse = {
         ...pendingAssistantResponse,
@@ -3103,14 +3104,7 @@ export async function runAgentWorkflow(options: Options) {
       userId: options.userId,
       sessionId: options.sessionId,
     });
-    // Single composite startup step: fetches Vercel connected, GitHub connected,
-    // compaction checkpoint, and model cost catalog in ONE `"use step"` call
-    // (3 Workflow Events instead of 12).
-    telemetry.recordStep("prepareTurnBootstrapStep");
-    const turnBootstrapPromise = prepareTurnBootstrapStep({
-      userId: options.userId,
-      chatId: options.chatId,
-    });
+    // turnBootstrapPromise already started in parallel with modelRuntimePromise above.
     const vercelConnectedPromise = turnBootstrapPromise.then(
       (b) => b.vercelConnected,
     );
@@ -3234,6 +3228,9 @@ export async function runAgentWorkflow(options: Options) {
       vercelConnectedPromise,
       githubConnectedPromise,
     ]);
+    // Count the bootstrap step when its result is consumed, not when the
+    // parallel promise was created (which also spanned model/billing wait).
+    telemetry.recordStep("prepareTurnBootstrapStep");
     const { modelCostCatalog, compactionThreshold: userCompactionThreshold } =
       turnBootstrap;
 
@@ -3416,7 +3413,8 @@ export async function runAgentWorkflow(options: Options) {
         : (options.maxSteps ?? planLimits?.maxSteps);
     const segmentStartedAt = Date.now();
     const stepOffset = options.stepOffset ?? 0;
-    const segmentMaxSteps = options.segmentMaxSteps ?? 50;
+    const segmentMaxSteps =
+      options.segmentMaxSteps ?? DEFAULT_SEGMENT_MAX_STEPS;
     const segmentMaxDurationMs = options.segmentMaxDurationMs ?? 25 * 60 * 1000; // 25 min per segment
     const MAX_WORKFLOW_TURN_DURATION_MS =
       planLimits?.windowDurationMs ?? 4 * 60 * 60 * 1000;
@@ -3426,6 +3424,11 @@ export async function runAgentWorkflow(options: Options) {
     const MAX_CONSECUTIVE_ZERO_PROGRESS_TOOL_STEPS = 2;
     const loopGuard = new TurnLoopGuard();
     let consecutiveStepRecoveries = 0;
+    let chatMarkedSleeping = false;
+    // Cumulative retry deliveries across this workflow run; guards against
+    // several separated recovery storms collectively exhausting the queue
+    // delivery ceiling even though consecutiveStepRecoveries resets on success.
+    let retryDeliveriesUsed = 0;
     let consecutiveZeroProgressToolSteps = 0;
     let explicitStopCause: WorkflowStopCause | null = null;
 
@@ -3602,7 +3605,9 @@ export async function runAgentWorkflow(options: Options) {
           : {}),
       });
 
-      const stepModelMessages: ModelMessage[] = modelMessages;
+      const boundedStepPayload =
+        boundStepModelMessagesForSerialization(modelMessages);
+      const stepModelMessages: ModelMessage[] = boundedStepPayload.messages;
 
       const toolResultsBeforeStep =
         countToolResultsInModelMessages(modelMessages);
@@ -3635,12 +3640,7 @@ export async function runAgentWorkflow(options: Options) {
           modelRuntime.enforceCreditBlock,
           remainingWindowBudgetCents,
         ]);
-        let estimatedInputBytes = 0;
-        try {
-          estimatedInputBytes = JSON.stringify(stepModelMessages).length;
-        } catch {
-          estimatedInputBytes = 0;
-        }
+        const estimatedInputBytes = boundedStepPayload.serializedBytes;
         telemetry.recordStep("runAgentStep", {
           isLlmStep: true,
           inputBytes: estimatedInputBytes,
@@ -3677,9 +3677,17 @@ export async function runAgentWorkflow(options: Options) {
           stepTimings.push(error.stepTiming);
         }
         const errorCategory = classifyChatError(error);
+        const upcomingRecoveryCost =
+          errorCategory === "context_overflow"
+            ? WORKFLOW_COMPACTION_RETRY_DELIVERIES
+            : WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY;
         if (
           isWorkflowStepAutoRecoverable(error) &&
-          consecutiveStepRecoveries < MAX_CONSECUTIVE_STEP_RECOVERIES
+          canScheduleRetryRecovery({
+            consecutiveRecoveries: consecutiveStepRecoveries,
+            retryDeliveriesUsed,
+            upcomingRecoveryDeliveries: upcomingRecoveryCost,
+          })
         ) {
           if (await checkChatCancelledStep(options.chatId, workflowRunId)) {
             wasAborted = true;
@@ -3746,25 +3754,32 @@ export async function runAgentWorkflow(options: Options) {
               )
             ] ?? 5;
           consecutiveStepRecoveries++;
+          retryDeliveriesUsed += upcomingRecoveryCost;
           telemetry.recordRetryRecovery();
           console.warn(
             `[chat-workflow] Recoverable step error (${errorCategory}) on step ${step + 1} for chat ${options.chatId}; sleeping ${backoffSeconds}s before retry (${consecutiveStepRecoveries}/${MAX_CONSECUTIVE_STEP_RECOVERIES})`,
           );
-          await setChatRunStatusStep(
-            options.chatId,
-            "sleeping",
-            workflowRunId,
-          ).catch(() => {});
+          if (!chatMarkedSleeping) {
+            chatMarkedSleeping = true;
+            await setChatRunStatusStep(
+              options.chatId,
+              "sleeping",
+              workflowRunId,
+            ).catch(() => {});
+          }
           await sleep(`${backoffSeconds}s`);
           if (await checkChatCancelledStep(options.chatId, workflowRunId)) {
             wasAborted = true;
             break;
           }
-          await setChatRunStatusStep(
-            options.chatId,
-            "running",
-            workflowRunId,
-          ).catch(() => {});
+          if (chatMarkedSleeping) {
+            chatMarkedSleeping = false;
+            await setChatRunStatusStep(
+              options.chatId,
+              "running",
+              workflowRunId,
+            ).catch(() => {});
+          }
           step--;
           continue;
         }
@@ -3828,7 +3843,17 @@ export async function runAgentWorkflow(options: Options) {
             pendingAssistantResponse,
           );
         }
-        if (consecutiveStepRecoveries < MAX_CONSECUTIVE_STEP_RECOVERIES) {
+        const upcomingRecoveryCost =
+          "recoveryAction" in result && result.recoveryAction === "compact"
+            ? WORKFLOW_COMPACTION_RETRY_DELIVERIES
+            : WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY;
+        if (
+          canScheduleRetryRecovery({
+            consecutiveRecoveries: consecutiveStepRecoveries,
+            retryDeliveriesUsed,
+            upcomingRecoveryDeliveries: upcomingRecoveryCost,
+          })
+        ) {
           if (await checkChatCancelledStep(options.chatId, workflowRunId)) {
             wasAborted = true;
             break;
@@ -3897,25 +3922,32 @@ export async function runAgentWorkflow(options: Options) {
               )
             ] ?? 5;
           consecutiveStepRecoveries++;
+          retryDeliveriesUsed += upcomingRecoveryCost;
           telemetry.recordRetryRecovery();
           console.warn(
             `[chat-workflow] Mid-stream recoverable error${recoveryAction ? ` (${recoveryAction})` : ""} on step ${step + 1} for chat ${options.chatId}; sleeping ${backoffSeconds}s before retry (${consecutiveStepRecoveries}/${MAX_CONSECUTIVE_STEP_RECOVERIES})`,
           );
-          await setChatRunStatusStep(
-            options.chatId,
-            "sleeping",
-            workflowRunId,
-          ).catch(() => {});
+          if (!chatMarkedSleeping) {
+            chatMarkedSleeping = true;
+            await setChatRunStatusStep(
+              options.chatId,
+              "sleeping",
+              workflowRunId,
+            ).catch(() => {});
+          }
           await sleep(`${backoffSeconds}s`);
           if (await checkChatCancelledStep(options.chatId, workflowRunId)) {
             wasAborted = true;
             break;
           }
-          await setChatRunStatusStep(
-            options.chatId,
-            "running",
-            workflowRunId,
-          ).catch(() => {});
+          if (chatMarkedSleeping) {
+            chatMarkedSleeping = false;
+            await setChatRunStatusStep(
+              options.chatId,
+              "running",
+              workflowRunId,
+            ).catch(() => {});
+          }
           step--;
           continue;
         }
@@ -4151,6 +4183,8 @@ export async function runAgentWorkflow(options: Options) {
       }
 
       const hitSegmentStepCap = step + 1 >= segmentMaxSteps;
+      const hitSegmentByteBudget =
+        telemetry.getTotalSerializedBytes() >= MAX_SEGMENT_SERIALIZED_BYTES;
       const hitSegmentDurationCap =
         Date.now() - segmentStartedAt >= segmentMaxDurationMs;
       const hasRemainingTurnTime =
@@ -4159,7 +4193,7 @@ export async function runAgentWorkflow(options: Options) {
         !hasRemainingTurnTime && autoContinueCount < MAX_AUTO_CONTINUATIONS;
 
       if (
-        (hitSegmentStepCap || hitSegmentDurationCap) &&
+        (hitSegmentStepCap || hitSegmentByteBudget || hitSegmentDurationCap) &&
         (hasRemainingTurnTime || canAutoContinueAfterWindow)
       ) {
         telemetry.recordStep("continueAgentWorkflowSegmentStep");
@@ -4591,7 +4625,10 @@ export async function runAgentWorkflow(options: Options) {
     const hasPendingApproval = pendingAssistantResponse.parts.some(
       (part) => isToolUIPart(part) && part.state === "approval-requested",
     );
-    await reconcileSessionStatusStep(
+    // reconcileSessionStatusStep returns whether the session reconcile and the
+    // telemetry row persisted (internal failures are caught and reported as
+    // false), so the finally block retries only whichever part failed.
+    const happyPathResult = await reconcileSessionStatusStep(
       options.sessionId,
       "completed",
       telemetry.snapshot({
@@ -4613,7 +4650,13 @@ export async function runAgentWorkflow(options: Options) {
         "[workflow] Best-effort reconcileSessionStatusStep failed after completion:",
         err,
       );
+      return { reconciled: false, telemetryPersisted: false };
     });
+    // Track the reconcile and telemetry outcomes separately so a silent failure
+    // of one (e.g. the telemetry insert failing while the session status write
+    // succeeded) retries only the part that did not persist.
+    didReconcileSessionStatus = happyPathResult.reconciled;
+    didRecordWorkflowTelemetry = happyPathResult.telemetryPersisted;
 
     const canChainNextQueuedTurn =
       !wasAborted &&
@@ -4773,19 +4816,73 @@ export async function runAgentWorkflow(options: Options) {
         ]);
       }
       if (!continuedToNextSegment) {
-        if (workflowStatus !== "aborted") {
-          const terminalState =
-            workflowStatus === "failed" || caughtError ? "failed" : "completed";
+        const terminalState =
+          workflowStatus === "failed" || caughtError ? "failed" : "completed";
+        if (
+          workflowStatus !== "aborted" &&
+          (!didReconcileSessionStatus ||
+            !didRecordWorkflowTelemetry ||
+            terminalState === "failed")
+        ) {
+          // Capture prior flags before mutating so the task short-circuits
+          // below reflect what was actually persisted on the happy path.
+          const needsReconcile = decideTerminalReconcileNeeded({
+            reconciled: didReconcileSessionStatus,
+            failed: terminalState === "failed",
+          });
+          const needsTelemetry = decideTerminalTelemetryNeeded({
+            telemetryPersisted: didRecordWorkflowTelemetry,
+            failed: terminalState === "failed",
+          });
+          didReconcileSessionStatus = true;
+          didRecordWorkflowTelemetry = true;
+          telemetry.recordStep("reconcileSessionStatusStep");
+          const finishReason =
+            terminalState === "failed"
+              ? "error"
+              : (finalFinishReason ?? "completed");
+          const snapshot = telemetry.snapshot({
+            modelId: modelId ?? selectedModelId ?? null,
+            finishReason,
+          });
+          // Telemetry is recorded at most once per terminal state; a failed
+          // terminal state after a completed happy-path row still writes an
+          // error row (upsert) so the failure is observable. The session-status
+          // write is independent and guarded so a DB outage cannot mask the
+          // original error or skip the cleanup below.
+          const telemetryTask = !needsTelemetry
+            ? Promise.resolve()
+            : (async () => {
+                try {
+                  const { recordWorkflowRunTelemetry } =
+                    await import("@/lib/db/workflow-telemetry");
+                  await recordWorkflowRunTelemetry(snapshot);
+                } catch (err) {
+                  didRecordWorkflowTelemetry = false;
+                  console.warn(
+                    "[workflow] Best-effort recordWorkflowRunTelemetry failed:",
+                    err,
+                  );
+                }
+              })();
           const failureReason =
             terminalState === "failed"
               ? extractSessionFailureReason(caughtError, workflowStatus)
               : undefined;
-          await reconcileSessionStatusStep(
-            options.sessionId,
-            terminalState,
-            undefined,
-            failureReason,
-          );
+          const reconcileTask = !needsReconcile
+            ? Promise.resolve()
+            : reconcileSessionStatusStep(
+                options.sessionId,
+                terminalState,
+                undefined,
+                failureReason,
+              ).catch((err) => {
+                console.warn(
+                  "[workflow] Best-effort reconcileSessionStatusStep failed:",
+                  err,
+                );
+              });
+          await Promise.all([telemetryTask, reconcileTask]);
         }
         if (!skipSandboxLifecycle) {
           await kickSandboxLifecycleStep(options.sessionId);
@@ -6725,10 +6822,12 @@ const runAgentStep = async (
           // route it through the same sanitizer used for setup/transport
           // failures below.
           onError: (err) => {
-            const friendly = toFriendlyChatErrorText(err);
+            const formatted =
+              formatActionableToolStreamError(err) ??
+              toFriendlyChatErrorText(err);
             return stepSecretRedactor?.hasSecrets()
-              ? stepSecretRedactor.redact(friendly)
-              : friendly;
+              ? stepSecretRedactor.redact(formatted)
+              : formatted;
           },
           messageMetadata: ({ part: streamPart }) => {
             speedTracker.onStreamChunk(streamPart);
@@ -8068,16 +8167,6 @@ async function getPersistedAssistantMessageStep(
   }
 }
 
-async function checkChatCancelledStep(
-  chatId: string,
-  workflowRunId: string,
-): Promise<boolean> {
-  "use step";
-
-  const { checkChatCancelledInternal } = await import("./chat-batch-steps");
-  return checkChatCancelledInternal(chatId, workflowRunId);
-}
-
 async function setChatRunStatusStep(
   chatId: string,
   status: "running" | "sleeping",
@@ -8094,6 +8183,16 @@ async function setChatRunStatusStep(
   } catch {
     // Best-effort status update
   }
+}
+
+async function checkChatCancelledStep(
+  chatId: string,
+  workflowRunId: string,
+): Promise<boolean> {
+  "use step";
+
+  const { checkChatCancelledInternal } = await import("./chat-batch-steps");
+  return checkChatCancelledInternal(chatId, workflowRunId);
 }
 
 function startStopMonitor(

@@ -8,10 +8,10 @@ import {
   isGitDataPart,
   shouldRenderGitDataPart,
 } from "@/lib/chat-streaming-state";
+import { getAppliedChangedFilePaths } from "@/lib/chat/turn-versions";
 import { isLeadIn, leadTitle } from "./lead-in";
 import { plural, thinkingHeadline } from "./timeline-util";
 
-const FILE_MODIFYING_TOOLS = new Set(["tool-write", "tool-edit"]);
 const NON_STEP_TOOLS = new Set(["tool-todo_write"]);
 const EXPLORE_TOOL_TYPES = new Set([
   "tool-read",
@@ -826,20 +826,21 @@ export function buildAssistantTurnFlow(
         part.input && typeof part.input === "object"
           ? (part.input as Record<string, unknown>)
           : undefined;
-      if (
-        FILE_MODIFYING_TOOLS.has(part.type) &&
-        typeof input?.filePath === "string" &&
-        input.filePath.length > 0
-      ) {
-        const fileStats = changedFileMap.get(input.filePath) ?? {
+      // Same eligibility rules as the version map: completed, non-failed
+      // file-modifying calls only.
+      const changedPaths = getAppliedChangedFilePaths(
+        part as Record<string, unknown>,
+      );
+      for (const changedPath of changedPaths) {
+        const fileStats = changedFileMap.get(changedPath) ?? {
           added: 0,
           removed: 0,
         };
-        if (part.type === "tool-write" && typeof input.content === "string") {
+        if (part.type === "tool-write" && typeof input?.content === "string") {
           const written = countLines(input.content);
           add += written;
           fileStats.added += written;
-        } else if (part.type === "tool-edit") {
+        } else if (part.type === "tool-edit" && input) {
           const oldStr =
             typeof input.oldString === "string" ? input.oldString : "";
           const newStr =
@@ -875,7 +876,7 @@ export function buildAssistantTurnFlow(
             fileStats.removed += removedLines;
           }
         }
-        changedFileMap.set(input.filePath, fileStats);
+        changedFileMap.set(changedPath, fileStats);
       }
 
       currentRunItems.push({

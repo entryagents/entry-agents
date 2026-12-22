@@ -85,14 +85,15 @@ mock.module("@/lib/automations/runner", () => ({
     return { triggered: true };
   },
 }));
+let repoReviewConfigs: Array<{ userId: string; triggerOnMention: boolean }> = [
+  {
+    userId: "user-1",
+    triggerOnMention: true,
+  },
+];
 mock.module("@/lib/db/automations", () => ({
   listEnabledRepoReviewConfigs: async () => [],
-  listRepoReviewConfigsByRepo: async () => [
-    {
-      userId: "user-1",
-      triggerOnMention: true,
-    },
-  ],
+  listRepoReviewConfigsByRepo: async () => repoReviewConfigs,
 }));
 
 let installationsByInstallationId: Array<{ userId: string }> = [];
@@ -114,6 +115,15 @@ mock.module("@/lib/github/installation-users", () => ({
   ) => {
     resolveCollaboratorCalls.push(params);
     return collaboratorUserIds;
+  },
+}));
+
+let reviewPermitted = true;
+const canTriggerReviewCalls: Array<Record<string, unknown>> = [];
+mock.module("@/lib/github/review-permission", () => ({
+  canTriggerReview: async (params: Record<string, unknown>) => {
+    canTriggerReviewCalls.push(params);
+    return reviewPermitted;
   },
 }));
 
@@ -182,7 +192,7 @@ function issueCommentPayload(commentBody: string) {
       html_url: "https://github.com/thirdbase1/entry-agents/pull/42",
       pull_request: {},
     },
-    comment: { body: commentBody },
+    comment: { body: commentBody, author_association: "COLLABORATOR" },
     sender: { login: "someone", type: "User" },
   };
 }
@@ -289,7 +299,26 @@ describe("POST /api/github/webhook (issue_comment @mentions)", () => {
   beforeEach(() => {
     process.env.GITHUB_WEBHOOK_SECRET = WEBHOOK_SECRET;
     delete process.env.NEXT_PUBLIC_GITHUB_APP_SLUG;
+    reviewPermitted = true;
     triggerPrReviewRunCalls.length = 0;
+  });
+
+  test("ignores a mention from a sender without repo permission", async () => {
+    reviewPermitted = false;
+    canTriggerReviewCalls.length = 0;
+    const res = await postIssueCommentEvent(
+      issueCommentPayload("@entry-agents review this"),
+    );
+    const json = (await res.json()) as { reason?: string };
+
+    expect(res.status).toBe(200);
+    expect(json.reason).toBe("sender-not-permitted");
+    expect(triggerPrReviewRunCalls).toHaveLength(0);
+    expect(canTriggerReviewCalls).toHaveLength(1);
+    expect(canTriggerReviewCalls[0]?.repoOwner).toBe("thirdbase1");
+    expect(canTriggerReviewCalls[0]?.repoName).toBe("entry-agents");
+    expect(canTriggerReviewCalls[0]?.githubLogin).toBe("someone");
+    expect(canTriggerReviewCalls[0]?.authorAssociation).toBe("COLLABORATOR");
   });
 
   test.each([
@@ -369,6 +398,8 @@ function openedPullRequestPayload(draft = false) {
       title: "Test PR",
       html_url: "https://github.com/entryagents/entry-agents/pull/42",
       draft,
+      author_association: "COLLABORATOR",
+      user: { login: "thirdbase1" },
       head: { sha: "abc1234", ref: "feature" },
       base: { ref: "main" },
     },
@@ -423,6 +454,8 @@ describe("POST /api/github/webhook (auto review without mention)", () => {
     collaboratorUserIds = ["collab-user"];
     resolveCollaboratorCalls.length = 0;
     triggerPrReviewRunCalls.length = 0;
+    reviewPermitted = true;
+    canTriggerReviewCalls.length = 0;
   });
 
   test("opening a non-draft PR triggers a review with no config and no tag", async () => {
@@ -434,12 +467,57 @@ describe("POST /api/github/webhook (auto review without mention)", () => {
     expect(triggerPrReviewRunCalls).toHaveLength(1);
   });
 
-  test("draft PRs are skipped", async () => {
+  test("synchronize from a maintainer on a contributor PR gates the sender without the author's association", async () => {
+    const payload = openedPullRequestPayload(false);
+    payload.action = "synchronize";
+    payload.sender = { login: "maintainer", type: "User" };
+    payload.pull_request.author_association = "CONTRIBUTOR";
+    payload.pull_request.user = { login: "contributor" };
+    const res = await postPullRequestEvent(payload);
+    const json = (await res.json()) as { reviewsTriggered: number };
+
+    expect(res.status).toBe(200);
+    expect(json.reviewsTriggered).toBe(1);
+    // gated on the acting sender, with the author's association dropped so the
+    // authoritative permission endpoint decides for the maintainer pushing.
+    expect(canTriggerReviewCalls[0]?.githubLogin).toBe("maintainer");
+    expect(canTriggerReviewCalls[0]?.authorAssociation).toBeNull();
+  });
+
+  test("opened PR by its author still passes the author's association to the gate", async () => {
+    const payload = openedPullRequestPayload(false);
+    payload.sender = { login: "thirdbase1", type: "User" };
+    payload.pull_request.author_association = "COLLABORATOR";
+    payload.pull_request.user = { login: "thirdbase1" };
+    await postPullRequestEvent(payload);
+
+    expect(canTriggerReviewCalls[0]?.githubLogin).toBe("thirdbase1");
+    expect(canTriggerReviewCalls[0]?.authorAssociation).toBe("COLLABORATOR");
+  });
+
+  test("unpermitted PR sender is rejected by the permission gate", async () => {
+    reviewPermitted = false;
+    canTriggerReviewCalls.length = 0;
+    const res = await postPullRequestEvent(openedPullRequestPayload(false));
+    const json = (await res.json()) as {
+      reviewsTriggered: number;
+      reason?: string;
+    };
+
+    expect(res.status).toBe(200);
+    expect(json.reviewsTriggered).toBe(0);
+    expect(json.reason).toBe("sender-not-permitted");
+    expect(canTriggerReviewCalls).toHaveLength(1);
+    expect(triggerPrReviewRunCalls).toHaveLength(0);
+  });
+
+  test("draft PRs are skipped before the permission check", async () => {
     const res = await postPullRequestEvent(openedPullRequestPayload(true));
     const json = (await res.json()) as { reviewsTriggered: number };
 
     expect(res.status).toBe(200);
     expect(json.reviewsTriggered).toBe(0);
+    expect(canTriggerReviewCalls).toHaveLength(0);
     expect(triggerPrReviewRunCalls).toHaveLength(0);
   });
 
@@ -466,6 +544,105 @@ describe("POST /api/github/webhook (auto review without mention)", () => {
 
     expect(res.status).toBe(200);
     expect(json.reviewsTriggered).toBe(0);
+    expect(triggerPrReviewRunCalls).toHaveLength(0);
+  });
+});
+
+async function postPullRequestReviewCommentEvent(
+  body: unknown,
+): Promise<Response> {
+  const { POST } = await routeModulePromise;
+  const payloadText = JSON.stringify(body);
+  const req = new Request("https://example.com/api/github/webhook", {
+    method: "POST",
+    headers: {
+      "x-github-event": "pull_request_review_comment",
+      "x-hub-signature-256": signPayload(payloadText),
+      "content-type": "application/json",
+    },
+    body: payloadText,
+  });
+  return POST(req);
+}
+
+describe("POST /api/github/webhook (pull_request_review_comment @mentions)", () => {
+  beforeEach(() => {
+    process.env.GITHUB_WEBHOOK_SECRET = WEBHOOK_SECRET;
+    delete process.env.NEXT_PUBLIC_GITHUB_APP_SLUG;
+    reviewPermitted = true;
+    repoReviewConfigs = [{ userId: "user-1", triggerOnMention: true }];
+    canTriggerReviewCalls.length = 0;
+    triggerPrReviewRunCalls.length = 0;
+  });
+
+  test("returns no-repo-mention-config when no configs and no installation id", async () => {
+    repoReviewConfigs = [];
+    const res = await postPullRequestReviewCommentEvent({
+      action: "created",
+      repository: {
+        name: "entry-agents",
+        owner: { login: "entryagents" },
+      },
+      pull_request: {
+        number: 42,
+        title: "Test PR",
+        html_url: "https://github.com/entryagents/entry-agents/pull/42",
+        head: { sha: "abc1234", ref: "feature" },
+        base: { ref: "main" },
+      },
+      comment: {
+        id: 101,
+        body: "@entry-agents review this line",
+        html_url:
+          "https://github.com/entryagents/entry-agents/pull/42#discussion_r101",
+        path: "apps/web/foo.ts",
+        line: 10,
+        author_association: "COLLABORATOR",
+        user: { login: "thirdbase1", type: "User" },
+      },
+      sender: { login: "thirdbase1", type: "User" },
+    });
+    const json = (await res.json()) as { triggered?: number; reason?: string };
+
+    expect(res.status).toBe(200);
+    expect(json.triggered).toBe(0);
+    expect(json.reason).toBe("no-repo-mention-config");
+    expect(canTriggerReviewCalls).toHaveLength(0);
+    expect(triggerPrReviewRunCalls).toHaveLength(0);
+  });
+
+  test("returns mentions-disabled when configs exist with triggerOnMention=false", async () => {
+    repoReviewConfigs = [{ userId: "user-1", triggerOnMention: false }];
+    const res = await postPullRequestReviewCommentEvent({
+      action: "created",
+      installation: { id: 9901 },
+      repository: {
+        name: "entry-agents",
+        owner: { login: "entryagents" },
+      },
+      pull_request: {
+        number: 42,
+        title: "Test PR",
+        html_url: "https://github.com/entryagents/entry-agents/pull/42",
+        head: { sha: "abc1234", ref: "feature" },
+        base: { ref: "main" },
+      },
+      comment: {
+        id: 102,
+        body: "@entry-agents review this line",
+        html_url:
+          "https://github.com/entryagents/entry-agents/pull/42#discussion_r102",
+        author_association: "COLLABORATOR",
+        user: { login: "thirdbase1", type: "User" },
+      },
+      sender: { login: "thirdbase1", type: "User" },
+    });
+    const json = (await res.json()) as { triggered?: number; reason?: string };
+
+    expect(res.status).toBe(200);
+    expect(json.triggered).toBe(0);
+    expect(json.reason).toBe("mentions-disabled");
+    expect(canTriggerReviewCalls).toHaveLength(0);
     expect(triggerPrReviewRunCalls).toHaveLength(0);
   });
 });

@@ -10,7 +10,15 @@ import {
   buildLifecycleActivityUpdate,
 } from "@/lib/sandbox/lifecycle";
 import { dedupeMessageParts } from "@/lib/chat/dedupe-message-reasoning";
-import { sanitizeMessageForDatabase } from "@/lib/chat/sanitize-db-message";
+import {
+  buildScrubbedFallbackMessage,
+  extractPostgresErrorInfo,
+  isPostgresEncodingError,
+  sanitizeMessageForDatabase,
+  sanitizePostgresJsonValue,
+  stripPostgresUnsafeUnicode,
+} from "@/lib/chat/sanitize-db-message";
+
 import type {
   WorkflowRunStatus,
   WorkflowRunStepTiming,
@@ -80,6 +88,8 @@ function filterNewTaskUsageEvents<T extends { toolCallId?: string }>(
  * so a step never invokes another `"use step"` function (avoiding nested step
  * overhead in the Workflow DevKit runtime).
  */
+export { extractPostgresErrorInfo };
+
 export async function persistUserMessageInternal(
   chatId: string,
   message: WebAgentUIMessage,
@@ -114,20 +124,24 @@ export async function persistUserMessageInternal(
       return;
     }
 
-    const textContent = message.parts
-      .filter(
-        (part): part is { type: "text"; text: string } => part.type === "text",
-      )
-      .map((part) => part.text)
-      .join(" ")
-      .trim();
+    const textContent = stripPostgresUnsafeUnicode(
+      message.parts
+        .filter(
+          (part): part is { type: "text"; text: string } =>
+            part.type === "text",
+        )
+        .map((part) => part.text)
+        .join(" ")
+        .trim(),
+    ).trim();
 
     if (textContent.length === 0) {
       return;
     }
 
-    const title =
-      textContent.length > 80 ? `${textContent.slice(0, 80)}...` : textContent;
+    const title = stripPostgresUnsafeUnicode(
+      textContent.length > 80 ? `${textContent.slice(0, 80)}...` : textContent,
+    );
     await updateChat(chatId, { title });
   } catch (error) {
     console.error("[workflow] Failed to persist user message:", error);
@@ -172,8 +186,8 @@ export async function persistAssistantMessageWithToolResultsInternal(
       chatId,
       role: "assistant",
       parts: sanitized,
-      metadata: dedupedMessage.metadata
-        ? withoutUndefined(dedupedMessage.metadata)
+      metadata: sanitized.metadata
+        ? sanitizePostgresJsonValue(withoutUndefined(sanitized.metadata))
         : undefined,
     });
 
@@ -216,8 +230,8 @@ export async function persistAssistantMessageInternal(
       chatId,
       role: "assistant",
       parts: sanitized,
-      metadata: dedupedMessage.metadata
-        ? withoutUndefined(dedupedMessage.metadata)
+      metadata: sanitized.metadata
+        ? sanitizePostgresJsonValue(withoutUndefined(sanitized.metadata))
         : undefined,
     });
 
@@ -261,22 +275,35 @@ export async function persistFinalAssistantMessage(
 ): Promise<void> {
   "use step";
 
+  const dedupedMessage = dedupeMessageParts(message);
+  let sanitized: ReturnType<typeof sanitizeMessageForDatabase>;
+  let upsertChatMessageAndClearActiveStream: (typeof import("@/lib/db/sessions"))["upsertChatMessageAndClearActiveStream"];
+  let updateChatAssistantActivity: (typeof import("@/lib/db/sessions"))["updateChatAssistantActivity"];
   try {
-    const {
-      updateChatAssistantActivity,
-      upsertChatMessageAndClearActiveStream,
-    } = await import("@/lib/db/sessions");
-    const dedupedMessage = dedupeMessageParts(message);
-    const sanitized = sanitizeMessageForDatabase(dedupedMessage);
+    const dbSessions = await import("@/lib/db/sessions");
+    upsertChatMessageAndClearActiveStream =
+      dbSessions.upsertChatMessageAndClearActiveStream;
+    updateChatAssistantActivity = dbSessions.updateChatAssistantActivity;
+    sanitized = sanitizeMessageForDatabase(dedupedMessage);
+  } catch (error) {
+    console.error(
+      "[workflow] Failed to persist final assistant message:",
+      error,
+    );
+    throw error;
+  }
+  const safeMetadata = sanitized.metadata
+    ? sanitizePostgresJsonValue(withoutUndefined(sanitized.metadata))
+    : undefined;
+
+  try {
     const result = await upsertChatMessageAndClearActiveStream(
       {
         id: dedupedMessage.id,
         chatId,
         role: "assistant",
         parts: sanitized,
-        metadata: dedupedMessage.metadata
-          ? withoutUndefined(dedupedMessage.metadata)
-          : undefined,
+        metadata: safeMetadata,
       },
       workflowRunId,
       { finalizeStatus: "completed" },
@@ -300,10 +327,71 @@ export async function persistFinalAssistantMessage(
       );
     }
   } catch (error) {
+    const pgInfo = extractPostgresErrorInfo(error);
     console.error(
-      "[workflow] Failed to persist final assistant message; re-throwing for step retry:",
+      "[workflow] Failed to persist final assistant message:",
+      pgInfo,
       error,
     );
+
+    if (isPostgresEncodingError(pgInfo)) {
+      const fallbackMessage = buildScrubbedFallbackMessage(sanitized);
+      const fallbackMetadata = fallbackMessage.metadata
+        ? sanitizePostgresJsonValue(withoutUndefined(fallbackMessage.metadata))
+        : undefined;
+      let fallbackResult: Awaited<
+        ReturnType<typeof upsertChatMessageAndClearActiveStream>
+      >;
+      try {
+        fallbackResult = await upsertChatMessageAndClearActiveStream(
+          {
+            id: fallbackMessage.id,
+            chatId,
+            role: "assistant",
+            parts: fallbackMessage.parts,
+            metadata: fallbackMetadata,
+          },
+          workflowRunId,
+          { finalizeStatus: "completed" },
+        );
+      } catch (fallbackError) {
+        // The fallback itself failed; log it and rethrow the original encoding
+        // error so the caller still sees the root cause.
+        console.error(
+          "[workflow] Fallback persist of final assistant message failed:",
+          extractPostgresErrorInfo(fallbackError),
+          fallbackError,
+        );
+        throw error;
+      }
+      if (fallbackResult.status === "conflict") {
+        console.warn(
+          `[workflow] Fallback skipped assistant upsert due to ID scope conflict: ${message.id}`,
+        );
+      } else if (
+        fallbackResult.status === "inserted" ||
+        fallbackResult.status === "updated"
+      ) {
+        try {
+          await updateChatAssistantActivity(chatId, new Date());
+        } catch (activityError) {
+          console.warn(
+            "[workflow] Fallback activity update failed:",
+            activityError,
+          );
+        }
+      }
+      if (
+        fallbackResult.status !== "conflict" &&
+        !fallbackResult.chatFinalized
+      ) {
+        console.warn(
+          `[workflow] Fallback final persist skipped terminal status for chat ${chatId}: stream pointer moved to a newer run`,
+        );
+      }
+      return;
+    }
+
     throw error;
   }
 }
@@ -465,13 +553,20 @@ export async function reconcileSessionStatusStep(
   status: "completed" | "failed",
   telemetrySnapshot?: import("./workflow-telemetry-tracker").WorkflowTelemetrySnapshot,
   failureReason?: string | null,
-): Promise<void> {
+): Promise<{ reconciled: boolean; telemetryPersisted: boolean }> {
   "use step";
+  let reconcileOk = true;
+  let telemetryOk = true;
   try {
     const tasks: Array<Promise<unknown>> = [
-      import("@/lib/db/sessions").then(({ reconcileSessionStatus }) =>
-        reconcileSessionStatus(sessionId, status, failureReason),
-      ),
+      import("@/lib/db/sessions")
+        .then(({ reconcileSessionStatus }) =>
+          reconcileSessionStatus(sessionId, status, failureReason),
+        )
+        .catch((err) => {
+          reconcileOk = false;
+          console.error("[workflow] Failed to reconcile session status:", err);
+        }),
     ];
     if (telemetrySnapshot) {
       tasks.push(
@@ -480,6 +575,7 @@ export async function reconcileSessionStatusStep(
             recordWorkflowRunTelemetry(telemetrySnapshot),
           )
           .catch((err) => {
+            telemetryOk = false;
             console.warn(
               "[workflow] Best-effort recordWorkflowRunTelemetry failed:",
               err,
@@ -489,8 +585,14 @@ export async function reconcileSessionStatusStep(
     }
     await Promise.all(tasks);
   } catch (error) {
+    reconcileOk = false;
+    telemetryOk = false;
     console.error("[workflow] Failed to reconcile session status:", error);
   }
+  return {
+    reconciled: reconcileOk,
+    telemetryPersisted: telemetryOk,
+  };
 }
 
 export async function releaseUserBillingTurnStep(
@@ -547,11 +649,31 @@ export type ClaimActiveStreamResult = "claimed" | "conflict" | "error";
 export async function claimActiveStream(
   chatId: string,
   workflowRunId: string,
-  writable?: WritableStream<UIMessageChunk>,
-  messageId?: string,
-  previousWorkflowRunId?: string,
+  writable: WritableStream<UIMessageChunk> | undefined,
+  messageId: string | undefined,
+  previousWorkflowRunId: string | undefined,
+  userMessageMarker: { id: string; text: string } | null,
 ): Promise<ClaimActiveStreamResult> {
   "use step";
+
+  const emitStartChunks = async (): Promise<void> => {
+    if (!writable || (!messageId && !userMessageMarker)) return;
+    const writer = writable.getWriter();
+    try {
+      if (messageId) {
+        await writer.write({ type: "start", messageId });
+      }
+      if (userMessageMarker) {
+        await writer.write({
+          type: "data-user-message",
+          data: userMessageMarker,
+          id: userMessageMarker.id,
+        } as UIMessageChunk);
+      }
+    } finally {
+      writer.releaseLock();
+    }
+  };
 
   for (
     let attempt = 1;
@@ -559,63 +681,28 @@ export async function claimActiveStream(
     attempt++
   ) {
     try {
-      const {
-        claimChatActiveStreamId,
-        compareAndSetChatActiveStreamId,
-        getChatById,
-        setChatRunStatus,
-      } = await import("@/lib/db/sessions");
-      const currentChat = await getChatById(chatId).catch(() => null);
-      if (currentChat?.status === "cancelled") {
-        console.warn(
-          "[workflow] Chat was cancelled before workflow claimed activeStreamId; aborting startup:",
-          { chatId, workflowRunId },
-        );
-        return "conflict";
-      }
-      let ok = await claimChatActiveStreamId(chatId, workflowRunId);
-      if (!ok && previousWorkflowRunId) {
-        ok = await compareAndSetChatActiveStreamId(
-          chatId,
-          previousWorkflowRunId,
-          workflowRunId,
-        );
-      }
-      if (ok) {
-        // The run owns this chat from here on. Committing "running"
-        // alongside activeStreamId means a viewer never sees a claimed
-        // stream with no lifecycle state.
-        await setChatRunStatus(chatId, "running", {
-          onlyIfActiveStreamId: workflowRunId,
-        }).catch(() => {});
-      }
+      const { claimChatActiveStreamAndMarkRunning } =
+        await import("@/lib/db/sessions");
+      const ok = await claimChatActiveStreamAndMarkRunning(
+        chatId,
+        workflowRunId,
+        previousWorkflowRunId,
+      );
       if (!ok) {
         console.warn(
-          "[workflow] activeStreamId slot owned by a different run:",
+          "[workflow] activeStreamId slot owned by a different run or chat was cancelled:",
           { chatId, workflowRunId },
         );
         return "conflict";
       }
-      if (writable && messageId) {
-        const writer = writable.getWriter();
-        try {
-          await writer.write({ type: "start", messageId });
-        } finally {
-          writer.releaseLock();
-        }
-      }
+      await emitStartChunks();
       return "claimed";
     } catch (error) {
       if (attempt === ACTIVE_STREAM_CLAIM_MAX_ATTEMPTS) {
         console.error("[workflow] Failed to claim activeStreamId:", error);
-        if (writable && messageId) {
-          const writer = writable.getWriter();
-          try {
-            await writer.write({ type: "start", messageId });
-          } finally {
-            writer.releaseLock();
-          }
-        }
+        // Preserve the previous behavior: still emit start/marker chunks on the
+        // non-fatal claim-error path so the client can render the turn.
+        await emitStartChunks().catch(() => {});
         // Non-fatal: workflow can still run, just won't be resumable.
         return "error";
       }
