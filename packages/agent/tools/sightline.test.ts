@@ -347,6 +347,25 @@ describe("sightline tools", () => {
     expect(seenCmds.some((c) => c.includes("/opt/b/sightline"))).toBe(true);
   });
 
+  test("persistent no-index after a build returns an actionable stale-index error", async () => {
+    let indexCalls = 0;
+    const { calls } = makeSandbox((cmd) => {
+      if (cmd.includes("'index'")) {
+        indexCalls += 1;
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      }
+      return { exitCode: 2, stdout: "", stderr: "no index for /workspace" };
+    });
+    const tool = sightlineFindTool();
+    const res = await tool.execute!({ query: "x" }, {
+      experimental_context: {},
+    } as never);
+    expect(res.success).toBe(false);
+    expect(res.error).toContain("stale");
+    expect(indexCalls).toBe(2);
+    expect(calls.filter((c) => c.cmd.includes("'index'")).length).toBe(2);
+  });
+
   test("non-zero exit fails even if stdout is non-empty", async () => {
     makeSandbox(() => ({
       exitCode: 1,

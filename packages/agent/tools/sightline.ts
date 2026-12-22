@@ -323,6 +323,39 @@ async function runSightline(
       result = await sandbox.exec(cmd, cwd, 120_000);
       stdout = result.stdout ?? "";
       stderr = result.stderr ?? "";
+      // One bounded re-build if the index still reports missing/different-root
+      // (e.g. a concurrent build raced a repository edit). If it still fails,
+      // surface an actionable stale-index message instead of looping.
+      if (result.exitCode === 2 && NO_INDEX_RE.test(stderr)) {
+        const retry = await ensureIndexBuilt(
+          sandbox,
+          cacheKey,
+          bin,
+          pythonPath,
+          cwd,
+        );
+        let finalErr = "";
+        if (retry.ok) {
+          result = await sandbox.exec(cmd, cwd, 120_000);
+          stdout = result.stdout ?? "";
+          stderr = result.stderr ?? "";
+          finalErr = stderr;
+        } else {
+          finalErr = `${stderr}\n${retry.stderr}`.trim();
+        }
+        if (!retry.ok || (result.exitCode === 2 && NO_INDEX_RE.test(stderr))) {
+          return {
+            ok: false,
+            exitCode: 2,
+            stdout,
+            stderr: finalErr,
+            indexBuildFailed: true,
+            error:
+              "sightline index is stale or could not be rebuilt for this repository. " +
+              "Use sightline_map with live: true, or glob, grep, and read instead.",
+          };
+        }
+      }
     }
 
     if (result.exitCode !== 0) {
