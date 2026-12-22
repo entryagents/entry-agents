@@ -8,7 +8,7 @@ import {
   isGitDataPart,
   shouldRenderGitDataPart,
 } from "@/lib/chat-streaming-state";
-import { isAppliedFileChangePart } from "@/lib/chat/turn-versions";
+import { getAppliedChangedFilePaths } from "@/lib/chat/turn-versions";
 import { isLeadIn, leadTitle } from "./lead-in";
 import { plural, thinkingHeadline } from "./timeline-util";
 
@@ -828,20 +828,19 @@ export function buildAssistantTurnFlow(
           : undefined;
       // Same eligibility rules as the version map: completed, non-failed
       // file-modifying calls only.
-      if (
-        isAppliedFileChangePart(part) &&
-        typeof input?.filePath === "string" &&
-        input.filePath.length > 0
-      ) {
-        const fileStats = changedFileMap.get(input.filePath) ?? {
+      const changedPaths = getAppliedChangedFilePaths(
+        part as Record<string, unknown>,
+      );
+      for (const changedPath of changedPaths) {
+        const fileStats = changedFileMap.get(changedPath) ?? {
           added: 0,
           removed: 0,
         };
-        if (part.type === "tool-write" && typeof input.content === "string") {
+        if (part.type === "tool-write" && typeof input?.content === "string") {
           const written = countLines(input.content);
           add += written;
           fileStats.added += written;
-        } else if (part.type === "tool-edit") {
+        } else if (part.type === "tool-edit" && input) {
           const oldStr =
             typeof input.oldString === "string" ? input.oldString : "";
           const newStr =
@@ -877,7 +876,7 @@ export function buildAssistantTurnFlow(
             fileStats.removed += removedLines;
           }
         }
-        changedFileMap.set(input.filePath, fileStats);
+        changedFileMap.set(changedPath, fileStats);
       }
 
       currentRunItems.push({

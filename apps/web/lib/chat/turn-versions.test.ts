@@ -210,6 +210,35 @@ describe("turn-versions (shared file summary & workspace versioning)", () => {
     expect(filterDiffFilesForVersion(diffFiles, versions[0]!)).toEqual([]);
   });
 
+  test("state-less, preliminary and pending tool parts never create versions", async () => {
+    const { isAppliedFileChangePart } = await import("./turn-versions");
+    const base = { type: "tool-write", toolName: "write", output: {} };
+    expect(
+      isAppliedFileChangePart({ ...base, state: "output-available" }),
+    ).toBe(true);
+    expect(isAppliedFileChangePart(base)).toBe(false);
+    expect(
+      isAppliedFileChangePart({
+        ...base,
+        state: "output-available",
+        preliminary: true,
+      }),
+    ).toBe(false);
+    expect(
+      isAppliedFileChangePart({ ...base, state: "approval-requested" }),
+    ).toBe(false);
+    expect(isAppliedFileChangePart({ ...base, state: "input-available" })).toBe(
+      false,
+    );
+    expect(
+      isAppliedFileChangePart({
+        ...base,
+        state: "output-available",
+        output: { success: false },
+      }),
+    ).toBe(false);
+  });
+
   test("normalizeVersionFilePath strips sandbox cwd, leading ./ and /", () => {
     expect(normalizeVersionFilePath("/vercel/sandbox/src/app.ts")).toBe(
       "src/app.ts",

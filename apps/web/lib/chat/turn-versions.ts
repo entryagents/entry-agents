@@ -19,6 +19,66 @@ export const FILE_MODIFYING_TOOL_NAMES = new Set([
 /** Only a completed tool call can have actually modified the workspace. */
 const COMPLETED_TOOL_STATE = "output-available";
 
+/**
+ * A file-change part only counts as applied when its state is explicitly the
+ * completed state. Missing/undefined states, pending approvals, streaming
+ * input, and preliminary (progressive) output must never create a version.
+ */
+export function isAppliedFileChangePart(part: {
+  type?: string;
+  toolName?: string;
+  state?: string;
+  preliminary?: boolean;
+  output?: unknown;
+}): boolean {
+  if (part.state !== COMPLETED_TOOL_STATE) return false;
+  if (part.preliminary === true) return false;
+  if (isStructuredToolFailureOutput(part.output)) return false;
+  return FILE_MODIFYING_TOOL_NAMES.has(getToolName(part));
+}
+
+/** Normalized path(s) actually changed by an applied file-change part. */
+export function getAppliedChangedFilePaths(
+  part: {
+    type?: string;
+    toolName?: string;
+    state?: string;
+    preliminary?: boolean;
+    output?: unknown;
+    input?: Record<string, unknown>;
+  },
+  cwd = DEFAULT_SANDBOX_CWD,
+): string[] {
+  if (!isAppliedFileChangePart(part)) return [];
+  const input = part.input && typeof part.input === "object" ? part.input : {};
+  const rawPath =
+    typeof input.filePath === "string" && input.filePath.trim().length > 0
+      ? input.filePath
+      : typeof input.file_path === "string" && input.file_path.trim().length > 0
+        ? input.file_path
+        : typeof input.path === "string" && input.path.trim().length > 0
+          ? input.path
+          : null;
+  if (rawPath) {
+    const normalized = normalizeVersionFilePath(rawPath, cwd);
+    return normalized.length > 0 ? [normalized] : [];
+  }
+  if (getToolName(part) === "apply_patch") {
+    const patchText =
+      typeof input.patch === "string"
+        ? input.patch
+        : typeof input.input === "string"
+          ? input.input
+          : null;
+    if (patchText) {
+      return extractPatchFilePaths(patchText)
+        .map((p) => normalizeVersionFilePath(p, cwd))
+        .filter((p) => p.length > 0);
+    }
+  }
+  return [];
+}
+
 export interface TurnVersionEntry {
   versionNumber: number;
   messageId: string;
@@ -101,21 +161,6 @@ function getToolName(part: { type?: string; toolName?: string }): string {
  * a file-modifying tool whose output is not a structured failure. Both the
  * version map and the turn file-summary panel use it so they never diverge.
  */
-export function isAppliedFileChangePart(part: {
-  type?: string;
-  toolName?: string;
-  state?: string;
-  output?: unknown;
-}): boolean {
-  if (typeof part.state === "string" && part.state !== COMPLETED_TOOL_STATE) {
-    return false;
-  }
-  if (isStructuredToolFailureOutput(part.output)) {
-    return false;
-  }
-  return FILE_MODIFYING_TOOL_NAMES.has(getToolName(part));
-}
-
 function isStructuredToolFailureOutput(output: unknown): boolean {
   if (!output || typeof output !== "object") {
     return false;
@@ -132,69 +177,16 @@ export function extractChangedFilesFromParts(
   cwd = DEFAULT_SANDBOX_CWD,
 ): Set<string> {
   const files = new Set<string>();
-  if (!Array.isArray(parts) || parts.length === 0) {
-    return files;
-  }
-
+  if (!Array.isArray(parts)) return files;
   for (const rawPart of parts) {
     if (!rawPart || typeof rawPart !== "object") continue;
-    const part = rawPart as {
-      type?: string;
-      toolName?: string;
-      state?: string;
-      input?: Record<string, unknown>;
-      output?: unknown;
-    };
-
-    // Only a completed call can have touched the workspace: pending,
-    // interrupted (input-available), awaiting approval, failed and denied
-    // calls must never create a version.
-    if (!isAppliedFileChangePart(part)) {
-      continue;
-    }
-
-    const name = getToolName(part);
-
-    const input =
-      part.input && typeof part.input === "object" ? part.input : undefined;
-    if (!input) continue;
-
-    const rawPath =
-      typeof input.filePath === "string" && input.filePath.trim().length > 0
-        ? input.filePath
-        : typeof input.file_path === "string" &&
-            input.file_path.trim().length > 0
-          ? input.file_path
-          : typeof input.path === "string" && input.path.trim().length > 0
-            ? input.path
-            : null;
-
-    if (rawPath) {
-      const normalized = normalizeVersionFilePath(rawPath, cwd);
-      if (normalized.length > 0) {
-        files.add(normalized);
-      }
-      continue;
-    }
-
-    if (name === "apply_patch") {
-      const patchText =
-        typeof input.patch === "string"
-          ? input.patch
-          : typeof input.input === "string"
-            ? input.input
-            : null;
-      if (patchText) {
-        for (const patchPath of extractPatchFilePaths(patchText)) {
-          const normalized = normalizeVersionFilePath(patchPath, cwd);
-          if (normalized.length > 0) {
-            files.add(normalized);
-          }
-        }
-      }
+    for (const path of getAppliedChangedFilePaths(
+      rawPart as Parameters<typeof getAppliedChangedFilePaths>[0],
+      cwd,
+    )) {
+      files.add(path);
     }
   }
-
   return files;
 }
 

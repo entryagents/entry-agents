@@ -107,14 +107,22 @@ export function WorkspaceReviewTab({
     () => extractTurnVersions(messages, cwd),
     [messages, cwd],
   );
+  const selectedVersionExists =
+    selectedVersionNumber !== null &&
+    turnVersions.some((v) => v.versionNumber === selectedVersionNumber);
+  // Ignore a stale selection (chat switch / rewind) during render instead of
+  // briefly showing all files before the reset effect runs.
+  const effectiveSelectedVersion = selectedVersionExists
+    ? selectedVersionNumber
+    : null;
   const activeVersion = useMemo(
     () =>
-      selectedVersionNumber === null
+      effectiveSelectedVersion === null
         ? null
         : (turnVersions.find(
-            (v) => v.versionNumber === selectedVersionNumber,
+            (v) => v.versionNumber === effectiveSelectedVersion,
           ) ?? null),
-    [selectedVersionNumber, turnVersions],
+    [effectiveSelectedVersion, turnVersions],
   );
   const {
     comments: reviewComments,
@@ -171,8 +179,8 @@ export function WorkspaceReviewTab({
   ]);
 
   const uncommittedFiles = useMemo(
-    () => filterDiffFilesForVersion(diffFiles, activeVersion),
-    [diffFiles, activeVersion],
+    () => filterDiffFilesForVersion(diffFiles, activeVersion, cwd),
+    [diffFiles, activeVersion, cwd],
   );
   const [revealedLargeDiffs, setRevealedLargeDiffs] = useState<Set<string>>(
     () => new Set(),
@@ -184,19 +192,10 @@ export function WorkspaceReviewTab({
   useEffect(() => {
     // Diffs load asynchronously: while the list is empty, do NOT pin the guard
     // key, or the auto-expand never runs once the diffs arrive.
-    if (uncommittedFiles.length === 0) {
-      lastExpandedKeyRef.current = null;
-      setExpandedFiles((prev) => (prev.size === 0 ? prev : new Set()));
-      return;
-    }
-    // Include the file set so newly arriving files for the same version (or
-    // "all") still trigger a re-evaluation.
-    const expandKey = `${
-      activeVersion !== null ? `v:${activeVersion.versionNumber}` : "all"
-    }|${uncommittedFiles
-      .map((f) => f.path)
-      .sort()
-      .join(",")}`;
+    // Keep user expansion sticky while diffs stream in for the same version;
+    // only re-evaluate when the version selection changes.
+    const expandKey =
+      activeVersion !== null ? `v:${activeVersion.versionNumber}` : "all";
     if (lastExpandedKeyRef.current === expandKey) return;
     lastExpandedKeyRef.current = expandKey;
     const totalPatchChars = uncommittedFiles.reduce(
@@ -587,7 +586,7 @@ export function WorkspaceReviewTab({
       {turnVersions.length > 0 ? (
         <VersionSwitcherDropdown
           versions={turnVersions}
-          selectedVersionNumber={activeVersion?.versionNumber ?? null}
+          selectedVersionNumber={effectiveSelectedVersion}
           totalFilesCount={(diffFiles ?? []).length}
           onSelect={setSelectedVersionNumber}
         />
