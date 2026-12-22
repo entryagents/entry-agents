@@ -34,6 +34,21 @@ mock.module("@/lib/db/sessions", () => ({
   setChatRunStatus: mock(async (_chatId: string, status: string) => {
     chatRow.status = status;
   }),
+  claimChatActiveStreamAndMarkRunning: mock(
+    async (_chatId: string, runId: string, previousRunId?: string | null) => {
+      if (chatRow.status === "cancelled") return false;
+      if (
+        chatRow.activeStreamId === null ||
+        chatRow.activeStreamId === runId ||
+        (previousRunId && chatRow.activeStreamId === previousRunId)
+      ) {
+        chatRow.activeStreamId = runId;
+        chatRow.status = "running";
+        return true;
+      }
+      return false;
+    },
+  ),
   claimChatActiveStreamId: mock(async (_chatId: string, runId: string) => {
     if (chatRow.activeStreamId === null || chatRow.activeStreamId === runId) {
       chatRow.activeStreamId = runId;
@@ -111,6 +126,7 @@ describe("Vercel Workflow background segment chaining", () => {
       undefined,
       "asst-1",
       "wrun_seg_1",
+      null,
     );
 
     expect(result).toBe("claimed");
@@ -127,6 +143,7 @@ describe("Vercel Workflow background segment chaining", () => {
       undefined,
       "asst-1",
       "wrun_seg_1",
+      null,
     );
 
     expect(result).toBe("conflict");
@@ -142,6 +159,7 @@ describe("Vercel Workflow background segment chaining", () => {
       undefined,
       "asst-1",
       "wrun_seg_1",
+      null,
     );
 
     expect(result).toBe("conflict");

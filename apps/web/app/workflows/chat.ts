@@ -1670,23 +1670,6 @@ async function sendDataPart(
  * even when its SSR transcript is stale, instead of depending on a merge
  * that only the client can perform.
  */
-async function sendUserMessageMarker(
-  writable: Writable,
-  marker: { id: string; text: string },
-) {
-  "use step";
-  const writer = writable.getWriter();
-  try {
-    await writer.write({
-      type: "data-user-message",
-      data: marker,
-      id: marker.id,
-    } as UIMessageChunk);
-  } finally {
-    writer.releaseLock();
-  }
-}
-
 async function sendSegmentHandoffMarker(writable: Writable, nextRunId: string) {
   "use step";
   const writer = writable.getWriter();
@@ -2979,12 +2962,27 @@ export async function runAgentWorkflow(options: Options) {
   // it runs. Persisting from inside the workflow guarantees that as long as
   // the workflow is running, the chat row points at it and the client can
   // resume on refresh.
+  const userMessageMarker =
+    latestMessage.role === "user"
+      ? {
+          id: latestMessage.id,
+          text: (latestMessage.parts ?? [])
+            .map((part) =>
+              part.type === "text" && "text" in part ? String(part.text) : "",
+            )
+            .filter(Boolean)
+            .join("\n")
+            .slice(0, 4000),
+        }
+      : undefined;
+
   const activeStreamClaimPromise = claimActiveStream(
     options.chatId,
     workflowRunId,
     writable,
     assistantId,
     options.previousWorkflowRunId,
+    userMessageMarker ?? null,
   );
   const activeStreamClaim = await activeStreamClaimPromise;
   if (activeStreamClaim === "conflict") {
@@ -2999,24 +2997,6 @@ export async function runAgentWorkflow(options: Options) {
     ]);
     await closeStream(writable);
     return;
-  }
-
-  // Phase 2b: put the user's message into the run stream after claiming the
-  // stream slot (so conflicting runs emit zero chunks and `start` is chunk 0),
-  // so a viewer replaying the stream sees the turn's user prompt alongside the
-  // assistant response.
-  if (latestMessage.role === "user") {
-    const userText = (latestMessage.parts ?? [])
-      .map((part) =>
-        part.type === "text" && "text" in part ? String(part.text) : "",
-      )
-      .filter(Boolean)
-      .join("\n")
-      .slice(0, 4000);
-    await sendUserMessageMarker(writable, {
-      id: latestMessage.id,
-      text: userText,
-    });
   }
 
   let selectedModelId: string | undefined =
@@ -3081,10 +3061,18 @@ export async function runAgentWorkflow(options: Options) {
     // user sending to a paid model, exhausted credits, or capacity gate), stop
     // immediately with the notice as the assistant's reply instead of waiting on
     // sandbox startup.
+    // Start read-only bootstrap lookups (Vercel/GitHub links, compaction
+    // checkpoint, model pricing catalog, user prefs) concurrently with
+    // model/billing resolution instead of waiting until after it completes.
+    const turnBootstrapPromise = prepareTurnBootstrapStep({
+      userId: options.userId,
+      chatId: options.chatId,
+    });
     const modelRuntime = await modelRuntimePromise;
     if ("blockedNotice" in modelRuntime) {
       const notice = modelRuntime.blockedNotice;
       skipSandboxLifecycle = true;
+      await turnBootstrapPromise.catch(() => {});
       await inputMessagesPersistPromise.catch(() => {});
       pendingAssistantResponse = {
         ...pendingAssistantResponse,
@@ -3115,14 +3103,7 @@ export async function runAgentWorkflow(options: Options) {
       userId: options.userId,
       sessionId: options.sessionId,
     });
-    // Single composite startup step: fetches Vercel connected, GitHub connected,
-    // compaction checkpoint, and model cost catalog in ONE `"use step"` call
-    // (3 Workflow Events instead of 12).
-    telemetry.recordStep("prepareTurnBootstrapStep");
-    const turnBootstrapPromise = prepareTurnBootstrapStep({
-      userId: options.userId,
-      chatId: options.chatId,
-    });
+    // turnBootstrapPromise already started in parallel with modelRuntimePromise above.
     const vercelConnectedPromise = turnBootstrapPromise.then(
       (b) => b.vercelConnected,
     );
@@ -3246,6 +3227,9 @@ export async function runAgentWorkflow(options: Options) {
       vercelConnectedPromise,
       githubConnectedPromise,
     ]);
+    // Count the bootstrap step when its result is consumed, not when the
+    // parallel promise was created (which also spanned model/billing wait).
+    telemetry.recordStep("prepareTurnBootstrapStep");
     const { modelCostCatalog, compactionThreshold: userCompactionThreshold } =
       turnBootstrap;
 
