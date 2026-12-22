@@ -1,4 +1,5 @@
 "use client";
+import { formatDeterministicTimestamp } from "@/lib/format-utc-timestamp";
 
 import { PatchDiff } from "@pierre/diffs/react";
 import {
@@ -58,12 +59,7 @@ function isUncommittedFile(file: DiffFile): boolean {
 }
 
 function formatTimestamp(date: Date) {
-  return date.toLocaleString("en-US", {
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  return formatDeterministicTimestamp(date);
 }
 
 function StaleBanner({ cachedAt }: { cachedAt: Date | null }) {
