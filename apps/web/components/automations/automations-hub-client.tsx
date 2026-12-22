@@ -15,7 +15,7 @@ import {
   Trash2,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -25,6 +25,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  CRON_PRESETS,
+  describeCronExpression,
+  previewCronSchedule,
+} from "@/lib/automations/cron-human";
+import { isValidTimezone } from "@/lib/automations/schedule";
 import type { ConnectedRepoItem } from "@/lib/github/repo-overview";
 
 export interface AutomationScheduleConfig {
@@ -156,7 +162,10 @@ function formatScheduleLabel(a: SerializedAutomation): string {
       .join(", ");
     return `Weekly (${days || "Mon"}) at ${pad(cfg.hour)}:${pad(cfg.minute)} (${a.timezone})`;
   }
-  return `Cron: ${cfg.cronExpression ?? "0 9 * * *"} (${a.timezone})`;
+  const expr = cfg.cronExpression ?? "0 9 * * *";
+  return (
+    describeCronExpression(expr, a.timezone) ?? `Cron: ${expr} (${a.timezone})`
+  );
 }
 
 function formatRelative(iso: string | null): string {
@@ -301,6 +310,42 @@ export function AutomationsHubClient({
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(defaultFormState);
+  const [debouncedCron, setDebouncedCron] = useState(form.cronExpression);
+  useEffect(() => {
+    if (form.scheduleType !== "cron") {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDebouncedCron(form.cronExpression);
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [form.scheduleType, form.cronExpression]);
+  // A minute tick so the "Next runs" preview rolls forward while the dialog
+  // stays open instead of showing runs whose time has already passed. Refresh
+  // immediately on open so a dialog opened long after mount never computes
+  // from a stale timestamp.
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  useEffect(() => {
+    if (!dialogOpen) {
+      return;
+    }
+    const timer = setInterval(() => setNowTick(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, [dialogOpen]);
+  const cronPreview = useMemo(() => {
+    if (form.scheduleType !== "cron") {
+      return null;
+    }
+    // Pass the raw timezone: previewCronSchedule returns an explicit
+    // invalid-timezone error, matching what saving will reject. Silently
+    // previewing in UTC would mislead the user.
+    return previewCronSchedule(
+      debouncedCron,
+      form.timezone,
+      3,
+      new Date(nowTick),
+    );
+  }, [form.scheduleType, form.timezone, debouncedCron, nowTick]);
   const [saving, setSaving] = useState(false);
 
   const automationNameById = useMemo(() => {
@@ -332,13 +377,18 @@ export function AutomationsHubClient({
 
   const openCreateDialog = useCallback(() => {
     setEditingId(null);
-    setForm(defaultFormState());
+    const next = defaultFormState();
+    setForm(next);
+    // Sync the debounced cron immediately so the preview never shows the
+    // previous automation's expression while the 180ms debounce catches up.
+    setDebouncedCron(next.cronExpression);
+    setNowTick(Date.now());
     setDialogOpen(true);
   }, []);
 
   const openEditDialog = useCallback((a: SerializedAutomation) => {
     setEditingId(a.id);
-    setForm({
+    const next = {
       name: a.name,
       description: a.description ?? "",
       prompt: a.prompt,
@@ -355,7 +405,10 @@ export function AutomationsHubClient({
       maxSpendCentsPerRun:
         a.maxSpendCentsPerRun != null ? String(a.maxSpendCentsPerRun) : "",
       notifyEmailOn: a.notifyEmailOn,
-    });
+    };
+    setForm(next);
+    setDebouncedCron(next.cronExpression);
+    setNowTick(Date.now());
     setDialogOpen(true);
   }, []);
 
@@ -961,7 +1014,7 @@ export function AutomationsHubClient({
                   <option value="daily">Daily</option>
                   <option value="weekly">Weekly</option>
                   <option value="interval">Interval</option>
-                  <option value="cron">Cron expression</option>
+                  <option value="cron">Custom (Cron)</option>
                 </select>
               </label>
 
@@ -1056,6 +1109,112 @@ export function AutomationsHubClient({
                 />
               </label>
             </div>
+
+            {form.scheduleType === "cron" && cronPreview ? (
+              <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-3">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      Plain-English summary
+                    </span>
+                    <span className="font-mono text-[10px] text-muted-foreground">
+                      min · hour · day · month · weekday
+                    </span>
+                  </div>
+                  {cronPreview.ok ? (
+                    <p className="text-xs font-medium text-foreground">
+                      {cronPreview.summary}
+                    </p>
+                  ) : (
+                    <p className="text-xs font-medium text-destructive">
+                      {cronPreview.error}
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-medium text-muted-foreground">
+                    Quick presets
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {CRON_PRESETS.map((preset) => {
+                      const active =
+                        form.cronExpression.trim() === preset.expression;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() =>
+                            setForm((prev) => ({
+                              ...prev,
+                              cronExpression: preset.expression,
+                            }))
+                          }
+                          title={`${preset.label} (${preset.expression})`}
+                          className={`h-6 cursor-pointer rounded-md border px-2 text-[11px] font-medium transition-colors duration-150 ${
+                            active
+                              ? "border-foreground bg-foreground text-background"
+                              : "border-border bg-background text-muted-foreground hover:text-foreground"
+                          }`}
+                        >
+                          {preset.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-5 gap-1.5">
+                  {cronPreview.fields.map((field) => (
+                    <div
+                      key={field.key}
+                      className={`rounded-md border px-2 py-1.5 ${
+                        field.valid
+                          ? "border-border/80 bg-background"
+                          : "border-destructive/50 bg-destructive/5"
+                      }`}
+                    >
+                      <div className="text-[10px] font-medium text-muted-foreground">
+                        {field.label}
+                      </div>
+                      <div className="font-mono text-xs font-semibold text-foreground">
+                        {field.token}
+                      </div>
+                      <div
+                        className="truncate text-[10px] text-muted-foreground"
+                        title={`${field.meaning} (${field.rangeHint})`}
+                      >
+                        {field.meaning}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {cronPreview.ok && cronPreview.nextRuns.length > 0 ? (
+                  <div className="space-y-1 border-t border-border/60 pt-2">
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      Next {cronPreview.nextRuns.length} runs ({form.timezone})
+                    </span>
+                    <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums text-foreground/85">
+                      {cronPreview.nextRuns.map((runDate) => (
+                        <span key={runDate.toISOString()}>
+                          {new Intl.DateTimeFormat("en-US", {
+                            weekday: "short",
+                            month: "short",
+                            day: "numeric",
+                            hour: "numeric",
+                            minute: "2-digit",
+                            timeZone: isValidTimezone(form.timezone)
+                              ? form.timezone
+                              : "UTC",
+                          }).format(runDate)}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             {form.scheduleType === "weekly" ? (
               <div className="space-y-1">
