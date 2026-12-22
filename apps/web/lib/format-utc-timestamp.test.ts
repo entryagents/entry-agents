@@ -49,6 +49,13 @@ describe("Hydration-safe deterministic timestamp formatting", () => {
     }
   });
 
+  test("date-only and short-offset strings stay valid", () => {
+    expect(formatDeterministicTimestamp("2026-12-17")).toContain("Dec 17,");
+    expect(formatDeterministicTimestamp("2026-12-17T08:05:09+05")).toBe(
+      formatDeterministicTimestamp("2026-12-17T03:05:09Z"),
+    );
+  });
+
   test("handles invalid dates gracefully without throwing", () => {
     expect(formatDeterministicTimestamp("not-a-date")).toBe("");
     expect(formatDeterministicClock(Number.NaN)).toBe("");
@@ -84,7 +91,7 @@ describe("Hydration-safe deterministic timestamp formatting", () => {
       formatDeterministicTimestamp("2026-12-17T08:05:09.000Z", {
         includeYear: true,
       }),
-    ).toBe("Dec 17, 2026, 8:05 AM UTC");
+    ).toBe("Dec 17, 2026, 8:05 AM UTC".replace(/\u202F/g, " "));
   });
 
   test("renders midnight as 00:xx, not 24:xx", () => {

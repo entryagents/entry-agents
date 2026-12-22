@@ -214,10 +214,9 @@ export function WorkspaceDeployTab({
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [showConfig, setShowConfig] = useState(false);
-  const [nowMs, setNowMs] = useState<number | null>(null);
-  useEffect(() => {
-    setNowMs(Date.now());
-  }, []);
+  // This tab is loaded via next/dynamic({ ssr: false }) — it has no SSR
+  // hydration path, so initializing from Date.now() avoids placeholder flicker.
+  const [nowMs, setNowMs] = useState<number | null>(() => Date.now());
 
   const capturedKeyRef = useRef<Set<string>>(new Set());
   const lastSyncedAgentDeployUrlRef = useRef<string | null>(null);

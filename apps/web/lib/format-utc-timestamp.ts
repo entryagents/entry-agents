@@ -40,8 +40,17 @@ function toValidDate(value: Date | number | string): Date | null {
     // A timezone-less DB timestamp is parsed as LOCAL time by browsers and
     // UTC on the server -- the exact mismatch this module exists to prevent.
     const s = value.trim();
-    const hasTimezone = s.endsWith("Z") || /[+-]\d{2}:?\d{2}$/.test(s);
-    source = hasTimezone ? s : `${s.replace(" ", "T")}Z`;
+    const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(s);
+    const hasTimezone =
+      !isDateOnly &&
+      (s.endsWith("Z") || /[+-]\d{2}:\d{2}$/.test(s) || /[+-]\d{2}$/.test(s));
+    // Date-only strings are already parsed as UTC by `new Date`; naive
+    // date-times get an explicit Z so browsers never treat them as local.
+    source = hasTimezone
+      ? s.replace(/([+-]\d{2})$/, "$1:00")
+      : isDateOnly
+        ? s
+        : `${s.replace(" ", "T")}Z`;
   }
   const date = source instanceof Date ? source : new Date(source);
   return Number.isNaN(date.getTime()) ? null : date;
