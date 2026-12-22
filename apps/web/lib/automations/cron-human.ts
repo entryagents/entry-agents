@@ -52,10 +52,13 @@ export function previewCronSchedule(
 
   // Cadence/syntax validation (includes the 28-year findability check) must
   // agree with what saving accepts; the preview below reuses its scan window.
+  // Syntax/cadence only here: the preview's own scans below determine
+  // findability, so validateSchedule must not repeat a 28-year scan.
   const validation = validateSchedule(
     "cron",
     { cronExpression: expression },
     timezone,
+    { skipFindability: true },
   );
   if (!validation.ok) {
     return { ok: false, error: validation.error, fields };

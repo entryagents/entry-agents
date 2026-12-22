@@ -176,6 +176,7 @@ export function validateSchedule(
   scheduleType: ScheduleType,
   config: ScheduleConfig,
   timezone = "UTC",
+  options?: { skipFindability?: boolean },
 ): { ok: true } | { ok: false; error: string } {
   if (!isValidTimezone(timezone)) {
     return { ok: false, error: `Invalid IANA timezone: ${timezone}` };
@@ -270,7 +271,10 @@ export function validateSchedule(
     // combinations whose next match is decades out (e.g. Feb 29 on a Monday,
     // next in 2044) are never rejected as "no upcoming run". The day-skip
     // scan makes this cheap; genuinely impossible dates (Feb 31) still fail.
-    if (!findNextCronRunAt(expr, timezone, new Date(), 366 * 28 + 2)) {
+    if (
+      !options?.skipFindability &&
+      !findNextCronRunAt(expr, timezone, new Date(), 366 * 28 + 2)
+    ) {
       return {
         ok: false,
         error:
