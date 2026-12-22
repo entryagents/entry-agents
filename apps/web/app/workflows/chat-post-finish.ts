@@ -546,12 +546,31 @@ export type ClaimActiveStreamResult = "claimed" | "conflict" | "error";
 export async function claimActiveStream(
   chatId: string,
   workflowRunId: string,
-  writable?: WritableStream<UIMessageChunk>,
-  messageId?: string,
-  previousWorkflowRunId?: string,
-  userMessageMarker?: { id: string; text: string },
+  writable: WritableStream<UIMessageChunk> | undefined,
+  messageId: string | undefined,
+  previousWorkflowRunId: string | undefined,
+  userMessageMarker: { id: string; text: string } | null,
 ): Promise<ClaimActiveStreamResult> {
   "use step";
+
+  const emitStartChunks = async (): Promise<void> => {
+    if (!writable || (!messageId && !userMessageMarker)) return;
+    const writer = writable.getWriter();
+    try {
+      if (messageId) {
+        await writer.write({ type: "start", messageId });
+      }
+      if (userMessageMarker) {
+        await writer.write({
+          type: "data-user-message",
+          data: userMessageMarker,
+          id: userMessageMarker.id,
+        } as UIMessageChunk);
+      }
+    } finally {
+      writer.releaseLock();
+    }
+  };
 
   for (
     let attempt = 1;
@@ -559,43 +578,13 @@ export async function claimActiveStream(
     attempt++
   ) {
     try {
-      const sessionsDb = await import("@/lib/db/sessions");
-      let ok: boolean;
-      if (
-        typeof sessionsDb.claimChatActiveStreamAndMarkRunning === "function"
-      ) {
-        ok = await sessionsDb.claimChatActiveStreamAndMarkRunning(
-          chatId,
-          workflowRunId,
-          previousWorkflowRunId,
-        );
-      } else {
-        const currentChat = await sessionsDb
-          .getChatById(chatId)
-          .catch(() => null);
-        if (currentChat?.status === "cancelled") {
-          console.warn(
-            "[workflow] Chat was cancelled before workflow claimed activeStreamId; aborting startup:",
-            { chatId, workflowRunId },
-          );
-          return "conflict";
-        }
-        ok = await sessionsDb.claimChatActiveStreamId(chatId, workflowRunId);
-        if (!ok && previousWorkflowRunId) {
-          ok = await sessionsDb.compareAndSetChatActiveStreamId(
-            chatId,
-            previousWorkflowRunId,
-            workflowRunId,
-          );
-        }
-        if (ok) {
-          await sessionsDb
-            .setChatRunStatus(chatId, "running", {
-              onlyIfActiveStreamId: workflowRunId,
-            })
-            .catch(() => {});
-        }
-      }
+      const { claimChatActiveStreamAndMarkRunning } =
+        await import("@/lib/db/sessions");
+      const ok = await claimChatActiveStreamAndMarkRunning(
+        chatId,
+        workflowRunId,
+        previousWorkflowRunId,
+      );
       if (!ok) {
         console.warn(
           "[workflow] activeStreamId slot owned by a different run or chat was cancelled:",
@@ -603,35 +592,14 @@ export async function claimActiveStream(
         );
         return "conflict";
       }
-      if (writable && (messageId || userMessageMarker)) {
-        const writer = writable.getWriter();
-        try {
-          if (messageId) {
-            await writer.write({ type: "start", messageId });
-          }
-          if (userMessageMarker) {
-            await writer.write({
-              type: "data-user-message",
-              data: userMessageMarker,
-              id: userMessageMarker.id,
-            } as UIMessageChunk);
-          }
-        } finally {
-          writer.releaseLock();
-        }
-      }
+      await emitStartChunks();
       return "claimed";
     } catch (error) {
       if (attempt === ACTIVE_STREAM_CLAIM_MAX_ATTEMPTS) {
         console.error("[workflow] Failed to claim activeStreamId:", error);
-        if (writable && messageId) {
-          const writer = writable.getWriter();
-          try {
-            await writer.write({ type: "start", messageId });
-          } finally {
-            writer.releaseLock();
-          }
-        }
+        // Preserve the previous behavior: still emit start/marker chunks on the
+        // non-fatal claim-error path so the client can render the turn.
+        await emitStartChunks().catch(() => {});
         // Non-fatal: workflow can still run, just won't be resumable.
         return "error";
       }

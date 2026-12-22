@@ -2971,7 +2971,7 @@ export async function runAgentWorkflow(options: Options) {
     writable,
     assistantId,
     options.previousWorkflowRunId,
-    userMessageMarker,
+    userMessageMarker ?? null,
   );
   const activeStreamClaim = await activeStreamClaimPromise;
   if (activeStreamClaim === "conflict") {
@@ -3091,7 +3091,6 @@ export async function runAgentWorkflow(options: Options) {
       sessionId: options.sessionId,
     });
     // turnBootstrapPromise already started in parallel with modelRuntimePromise above.
-    telemetry.recordStep("prepareTurnBootstrapStep");
     const vercelConnectedPromise = turnBootstrapPromise.then(
       (b) => b.vercelConnected,
     );
@@ -3215,6 +3214,9 @@ export async function runAgentWorkflow(options: Options) {
       vercelConnectedPromise,
       githubConnectedPromise,
     ]);
+    // Count the bootstrap step when its result is consumed, not when the
+    // parallel promise was created (which also spanned model/billing wait).
+    telemetry.recordStep("prepareTurnBootstrapStep");
     const { modelCostCatalog, compactionThreshold: userCompactionThreshold } =
       turnBootstrap;
 

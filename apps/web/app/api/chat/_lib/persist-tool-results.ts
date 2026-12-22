@@ -52,6 +52,9 @@ export async function persistAssistantMessagesWithToolResults(
       console.warn(
         `Skipped assistant tool-result upsert due to ID scope conflict: ${latestMessage.id}`,
       );
+      // The assistant message was NOT written, so the workflow must keep its
+      // durable persistInputMessages fallback (the insert is idempotent).
+      return false;
     }
     return true;
   } catch (error) {

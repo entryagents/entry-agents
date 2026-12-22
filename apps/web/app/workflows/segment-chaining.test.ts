@@ -126,6 +126,7 @@ describe("Vercel Workflow background segment chaining", () => {
       undefined,
       "asst-1",
       "wrun_seg_1",
+      null,
     );
 
     expect(result).toBe("claimed");
@@ -142,6 +143,7 @@ describe("Vercel Workflow background segment chaining", () => {
       undefined,
       "asst-1",
       "wrun_seg_1",
+      null,
     );
 
     expect(result).toBe("conflict");
@@ -157,6 +159,7 @@ describe("Vercel Workflow background segment chaining", () => {
       undefined,
       "asst-1",
       "wrun_seg_1",
+      null,
     );
 
     expect(result).toBe("conflict");
