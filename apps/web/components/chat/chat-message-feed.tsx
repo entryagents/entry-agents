@@ -1,4 +1,5 @@
 "use client";
+import { buildMessageVersionMap } from "@/lib/chat/turn-versions";
 
 import { isReasoningUIPart, isToolUIPart } from "ai";
 import { Check, Copy, FileText, GitBranch, Loader2 } from "lucide-react";
@@ -941,6 +942,11 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
     !hasRunningAssistantTurn &&
     (isAwaitingInput || showThinkingIndicator || isStreaming);
 
+  const messageVersionMap = useMemo(
+    () => buildMessageVersionMap(messages, cwd),
+    [messages, cwd],
+  );
+
   if (groupedRenderMessages.length === 0 && !showTail) {
     return (
       <div className="flex h-full min-h-[40vh] items-center justify-center">
@@ -961,7 +967,7 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
   return (
     <div className="space-y-4">
       {groupedRenderMessages.map(
-        ({ message: m, groups, isStreaming: isMessageStreaming }, index) => {
+        ({ message: m, groups, isStreaming: isMessageStreaming }) => {
           const modelSwitch = modelSwitches.get(m.id);
           const isOlderHeavyAssistant =
             !isMessageStreaming &&
@@ -1030,7 +1036,7 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
                     message={m}
                     groups={groups}
                     isMessageStreaming={isMessageStreaming}
-                    versionNumber={Math.floor(index / 2) + 1}
+                    versionNumber={messageVersionMap.get(m.id)}
                     onOpenFile={onOpenFile}
                     activeApprovalId={activeApprovalId}
                     onApproveTool={onApproveTool}

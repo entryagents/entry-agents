@@ -3739,9 +3739,17 @@ export function SessionChatContent({
     isBusy: isChatInFlight,
   });
 
+  // Default matches turn-versions.ts; the real workspace cwd comes from the
+  // active sandbox provider (boxd uses /home/boxd/workspace).
+  const sandboxCwd =
+    (session.sandboxState?.type ?? preferredSandboxType) === "boxd"
+      ? "/home/boxd/workspace"
+      : "/vercel/sandbox";
+
   const workspaceElement = gitPanelOpen ? (
     <WorkspacePanel
       session={session}
+      cwd={sandboxCwd}
       devServer={devServer}
       messages={messages}
       hasRepo={hasRepo}
@@ -3991,6 +3999,7 @@ export function SessionChatContent({
                     <OpenFileProvider onOpenFile={handleOpenFileTab}>
                       <div className="space-y-6">
                         <ChatMessageFeed
+                          cwd={sandboxCwd}
                           messages={renderMessages}
                           isStreaming={effectiveStatus === "streaming"}
                           onOpenFile={openFileTab}
