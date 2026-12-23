@@ -18,6 +18,11 @@ const EXPLORE_TOOL_TYPES = new Set([
   "tool-grep",
   "tool-glob",
   "tool-web_fetch",
+  "tool-sightline_map",
+  "tool-sightline_list",
+  "tool-sightline_file",
+  "tool-sightline_find",
+  "tool-sightline_callers",
 ]);
 
 export type ReasoningMessagePart = Extract<
@@ -195,6 +200,22 @@ export function describeToolActivity(
       return "Searching the web";
     case "tool-web_fetch":
       return "Fetching page";
+    case "tool-sightline_map":
+      return "Mapping codebase";
+    case "tool-sightline_list":
+      return "Listing files";
+    case "tool-sightline_file":
+      return typeof input?.path === "string" && input.path.trim()
+        ? `Inspecting ${basename(input.path.trim())}`
+        : "Inspecting file API";
+    case "tool-sightline_find":
+      return typeof input?.query === "string" && input.query.trim()
+        ? `Finding symbol "${input.query.trim().slice(0, 40)}"`
+        : "Finding symbol";
+    case "tool-sightline_callers":
+      return typeof input?.symbol === "string" && input.symbol.trim()
+        ? `Tracing callers of ${input.symbol.trim().slice(0, 40)}`
+        : "Tracing callers";
     case "tool-task":
       return typeof input?.task === "string" && input.task.trim()
         ? input.task.trim().slice(0, 64)
@@ -225,6 +246,32 @@ export function describeExploreTarget(part: WebAgentUIToolPart): string {
       return typeof input?.pattern === "string" && input.pattern.trim()
         ? input.pattern.trim()
         : "files";
+    case "tool-sightline_map": {
+      const focus = Array.isArray(input?.focus)
+        ? input.focus
+            .filter((x): x is string => typeof x === "string")
+            .join(", ")
+        : typeof input?.focus === "string"
+          ? input.focus
+          : "";
+      return focus ? focus.slice(0, 48) : "repo map";
+    }
+    case "tool-sightline_list":
+      return typeof input?.path === "string" && input.path.trim()
+        ? input.path.trim().slice(0, 48)
+        : ".";
+    case "tool-sightline_file":
+      return typeof input?.path === "string" && input.path.trim()
+        ? basename(input.path.trim())
+        : "file";
+    case "tool-sightline_find":
+      return typeof input?.query === "string" && input.query.trim()
+        ? input.query.trim().slice(0, 48)
+        : "symbol";
+    case "tool-sightline_callers":
+      return typeof input?.symbol === "string" && input.symbol.trim()
+        ? input.symbol.trim().slice(0, 48)
+        : "symbol";
     case "tool-web_fetch": {
       const url = typeof input?.url === "string" ? input.url : "";
       if (!url) return "page";
