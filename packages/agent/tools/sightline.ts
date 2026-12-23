@@ -247,7 +247,10 @@ async function runSightline(
   const cmd = buildSightlineCmd(bin, pythonPath, cwd, args);
 
   try {
-    if (opts.refresh && opts.allowAutoIndex !== false) {
+    let refreshIndexPending = Boolean(
+      opts.refresh && opts.allowAutoIndex !== false,
+    );
+    if (refreshIndexPending) {
       const idx = await ensureIndexBuilt(
         sandbox,
         cacheKey,
@@ -262,6 +265,8 @@ async function runSightline(
           idx.exitCode === 127 ||
           (idx.exitCode !== 0 && MISSING_BIN_RE.test(idx.stderr));
         if (!missingDuringRefresh) return { ...idx, indexBuildFailed: true };
+      } else {
+        refreshIndexPending = false;
       }
     }
 
@@ -293,6 +298,20 @@ async function runSightline(
         hasStableSandboxIdentity,
       );
       if (installed) {
+        // The bootstrap just installed the binary; if a refresh was requested
+        // but its pre-build ran before the install existed, rebuild the index
+        // now so the explicit refresh request is honored.
+        if (refreshIndexPending) {
+          const idx = await ensureIndexBuilt(
+            sandbox,
+            cacheKey,
+            bin,
+            pythonPath,
+            cwd,
+          );
+          if (!idx.ok) return { ...idx, indexBuildFailed: true };
+          refreshIndexPending = false;
+        }
         result = await sandbox.exec(cmd, cwd, 120_000);
         stdout = result.stdout ?? "";
         stderr = result.stderr ?? "";
@@ -501,9 +520,12 @@ Budget 2000 to start. If output says "showing directories", pass focus.`,
 
       // If indexed map failed after auto-indexing on a scoped request, fall
       // back to --live mode so the agent still gets an immediate structural map.
+      // Do NOT fall back when the caller explicitly asked to refresh the index:
+      // a live map on a stale index would hide that the requested rebuild failed.
       const initialNoIndex =
         !r.ok &&
         !live &&
+        !refresh &&
         resolvedFocus.length > 0 &&
         (r.indexBuildFailed === true || NO_INDEX_RE.test(r.stderr));
       if (initialNoIndex) {

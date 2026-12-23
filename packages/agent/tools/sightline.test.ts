@@ -366,6 +366,72 @@ describe("sightline tools", () => {
     expect(calls.filter((c) => c.cmd.includes("'index'")).length).toBe(2);
   });
 
+  test("refresh after bootstrap rebuilds the index before running the command", async () => {
+    let installed = false;
+    const { calls } = makeSandbox((cmd) => {
+      if (cmd.includes("pip install")) {
+        installed = true;
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      if (cmd.includes("command -v sightline")) {
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+      if (!installed) {
+        return {
+          exitCode: 127,
+          stdout: "",
+          stderr: "sightline: command not found",
+        };
+      }
+      if (cmd.includes("'index'")) {
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "src/a.ts [1]", stderr: "" };
+    });
+    const tool = sightlineMapTool();
+    const result = await tool.execute!({ refresh: true }, {
+      experimental_context: {},
+    } as never);
+    expect(result.success).toBe(true);
+    const indexCallsAfterInstall = calls.filter((c) =>
+      c.cmd.includes("'index'"),
+    );
+    // one failed attempt before install, one successful rebuild after bootstrap
+    expect(indexCallsAfterInstall.length).toBe(2);
+    expect(installed).toBe(true);
+  });
+
+  test("refresh does not fall back to live when the index rebuild fails", async () => {
+    const { calls } = makeSandbox((cmd) => {
+      if (cmd.includes("'index'")) {
+        return { exitCode: 1, stdout: "", stderr: "index failed" };
+      }
+      if (cmd.includes("'--live'")) {
+        return { exitCode: 0, stdout: "# live", stderr: "" };
+      }
+      return { exitCode: 2, stdout: "", stderr: "no index for /workspace" };
+    });
+    const tool = sightlineMapTool();
+    const result = await tool.execute!({ focus: "src", refresh: true }, {
+      experimental_context: {},
+    } as never);
+    expect(result.success).toBe(false);
+    expect(calls.some((c) => c.cmd.includes("'--live'"))).toBe(false);
+  });
+
+  test("sightline_list honors the requested budget", async () => {
+    const { calls } = makeSandbox(() => ({
+      exitCode: 0,
+      stdout: "src/",
+      stderr: "",
+    }));
+    const tool = sightlineListTool();
+    await tool.execute!({ path: "src", budget: 16000 }, {
+      experimental_context: {},
+    } as never);
+    expect(calls[0]!.cmd).toContain("'--budget' '16000'");
+  });
+
   test("non-zero exit fails even if stdout is non-empty", async () => {
     makeSandbox(() => ({
       exitCode: 1,
