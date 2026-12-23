@@ -52,7 +52,9 @@ export function LandingFaq() {
     <section aria-label="Frequently asked questions">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: JSON.stringify(faqStructuredData) }}
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(faqStructuredData).replace(/</g, "\u003C"),
+        }}
       />
       <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-10">
         <div className="grid gap-10 border-t border-(--l-border) py-16 sm:py-24 lg:grid-cols-[minmax(240px,360px)_1fr]">

@@ -15,7 +15,8 @@ export const metadata: Metadata = {
   },
   openGraph: {
     url: `${SITE_URL}/compare`,
-    title: "Compare Entry Agents vs. OpenCode, Cursor, Claude Code, Replit & Devin",
+    title:
+      "Compare Entry Agents vs. OpenCode, Cursor, Claude Code, Replit & Devin",
     description:
       "See where Entry Agents wins — durable cloud Ubuntu VMs, one-time USD/NGN passes, drop-proof runs — and when OpenCode, Cursor, or Replit is the better pick.",
   },
@@ -52,7 +53,8 @@ const COMPARISON_ROWS: MatrixRow[] = [
   },
   {
     feature: "Where code executes",
-    entry: "Isolated Ubuntu VM (1–4 vCPU · 4–16 GB · 100 GB)",
+    entry:
+      "Isolated Ubuntu VM (1 vCPU / 4 GB default; up to 4 vCPU / 16 GB on Scale · 100 GB)",
     opencode: "Your local machine (CLI / desktop)",
     cursor: "Local IDE (+ Cloud Agents on Premium+)",
     claudeCode: "Your local terminal / IDE",
@@ -163,8 +165,9 @@ export default function ComparePage() {
           </h1>
           <p className="mt-4 text-sm leading-relaxed text-(--l-fg-2) sm:text-base">
             We do not try to beat local BYOK tools on raw token count. Entry
-            wins when you want isolated 1–4 vCPU Ubuntu cloud VMs that keep
-            running after you close your laptop — paid once in USD or Naira.
+            wins when you want isolated Ubuntu cloud VMs (1 vCPU / 4 GB default,
+            up to 4 vCPU / 16 GB on Scale) that keep running after you close
+            your laptop — paid once in USD or Naira.
           </p>
           <div className="mt-7 flex flex-wrap items-center gap-3">
             <Link
@@ -252,8 +255,8 @@ export default function ComparePage() {
               </table>
             </div>
             <div className="border-t border-(--l-border-subtle) px-4 py-3 text-xs text-(--l-fg-3) sm:px-6">
-              Competitor pricing verified from public pricing pages as of
-              December 2026. Check{" "}
+              Competitor pricing reflects public pricing pages as of December
+              2026 — check each provider&apos;s site for current pricing. See{" "}
               <Link
                 href="/model"
                 className="underline decoration-(--l-border) underline-offset-4 hover:text-(--l-fg)"

@@ -45,7 +45,7 @@ Current plans and checkout are at ${SITE_URL}/pricing. Side-by-side comparison a
 - [Entry Agents](${SITE_URL}/): Product overview and sign-in.
 - [Builder guide](${SITE_URL}/guide): Quickstart paths, copy-ready prompt recipes, workspace controls, compute sizing, and turn-saving habits.
 - [Architecture](${SITE_URL}/ai-coding-agent): Cloud workspace vs local IDE copilot comparison, turn execution lifecycle, and isolation boundaries.
-- [Pricing](${SITE_URL}/pricing): Weekly and monthly credit-backed plans.
+- [Pricing](${SITE_URL}/pricing): One-time 7-day and 30-day passes (credit-backed, no auto-renew).
 - [Compare](${SITE_URL}/compare): Honest side-by-side comparison vs. OpenCode, Cursor, Claude Code, Replit, and Devin.
 - [Models](${SITE_URL}/model): Supported models, prices, and context windows.
 - [About](${SITE_URL}/about): Why Entry Agents exists and engineering commitments.
@@ -58,7 +58,7 @@ Current plans and checkout are at ${SITE_URL}/pricing. Side-by-side comparison a
 - [llms.txt standard](https://llmstxt.org/): the convention this file and ${SITE_URL}/llms.txt follow.
 - [Schema.org](https://schema.org/): the vocabulary used by this site's structured data.
 - [Model prices and context windows](${SITE_URL}/model): current model choices, prices, and context windows.
-- [Pricing](${SITE_URL}/pricing): weekly and monthly plans and subscription details.
+- [Pricing](${SITE_URL}/pricing): one-time 7-day and 30-day passes and included VM/credit details.
 - [Compare](${SITE_URL}/compare): cloud coding agent comparison.
 
 Canonical site: ${SITE_URL}

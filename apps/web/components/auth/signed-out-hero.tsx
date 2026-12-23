@@ -95,10 +95,10 @@ export function SignedOutHero({
                 </h1>
 
                 <p className="mt-4 max-w-[54ch] text-pretty text-base leading-relaxed text-(--l-fg-2) sm:mt-5 sm:text-[17px]">
-                  Isolated 1–4 vCPU Ubuntu VMs that survive closed tabs and
-                  dropped connections, with direct GitHub PRs and live HTTPS
-                  previews. One-time passes from {startingPrice} — no forced
-                  monthly subscription.
+                  Isolated Ubuntu VMs (1 vCPU / 4 GB default, up to 4 vCPU / 16
+                  GB on Scale) that survive closed tabs and dropped connections,
+                  with direct GitHub PRs and live HTTPS previews. One-time
+                  passes from {startingPrice} — no forced monthly subscription.
                 </p>
 
                 <div className="mt-6 flex flex-wrap items-center gap-3 sm:mt-7">
