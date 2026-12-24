@@ -242,7 +242,7 @@ export function UpgradeLimitModal({
                 />
                 <span>
                   <strong className="font-medium text-foreground">
-                    All live gateway models:
+                    20+ models including frontier models:
                   </strong>{" "}
                   Switch to any model currently on /model anytime
                 </span>
