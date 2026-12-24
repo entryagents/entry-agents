@@ -10,8 +10,8 @@ Entry Agents, also known as Entry, helps you build software by describing what y
 
 Key facts:
 
-- Every session runs in an isolated Linux cloud workspace (1 vCPU / 2 GB default, with opt-in 2 vCPU / 4 GB Heavy VMs on Scale). Builder supports up to 3 concurrent VMs and Scale supports up to 6.
-- Plans are available weekly ($1.50 Sprint, $3.50 Builder, $8 Scale) or monthly ($4 Sprint, $10 Builder, $25 Scale), plus Free ($0) and never-expiring Extra Credits. 100% of every paid plan goes to model credit, with cloud workspace hours included and extra VM hours drawing from your balance ($0.12/hr · $0.24/hr on 2 vCPU).
+- Every session runs in an isolated Ubuntu 24.04 Linux cloud workspace (1 vCPU / 4 GB / 100 GB default, with opt-in 2 vCPU / 8 GB and 4 vCPU / 16 GB sizes on Scale). Builder supports up to 3 concurrent VMs and Scale supports up to 6 (8 vCPUs total).
+- Plans are one-time 7-day ($1.50 Sprint, $3.50 Builder, $8 Scale) or 30-day ($4 Sprint, $10 Builder, $25 Scale) passes with no auto-renew (payable in USD or via Naira bank transfer, local card, or USSD), plus Free ($0) and never-expiring Extra Credits. 100% of every paid pass goes to model credit, with cloud workspace hours included and extra VM hours drawing from your balance ($0.12/hr on 1x4 · $0.24/hr on 2x8 · $0.48/hr on 4x16).
 - Current model prices and context windows are published at ${SITE_URL}/model.
 - Durable server workflows run up to 24 hours in the background with automatic workspace snapshots (7 to 30 days).
 
@@ -23,7 +23,7 @@ The extended version of this file, including full plan details and capabilities,
 - [Builder guide](${SITE_URL}/guide): Hands-on playbook with quickstart paths, copy-ready prompt recipes, workspace controls, compute sizing, and turn-saving habits.
 - [Architecture](${SITE_URL}/ai-coding-agent): Cloud workspace vs local IDE copilot comparison, turn execution lifecycle, and VM/credential isolation boundaries.
 - [Pricing](${SITE_URL}/pricing): Weekly and monthly plans for Entry Agents.
-- [Compare](${SITE_URL}/compare): Side-by-side comparison of Entry Agents vs. Tembo, RepoBird, Kilo Code, and AWS Kiro.
+- [Compare](${SITE_URL}/compare): Honest side-by-side comparison of Entry Agents vs. OpenCode, Cursor, Claude Code, Replit, and Devin.
 - [Models](${SITE_URL}/model): Supported model prices and context windows.
 - [About](${SITE_URL}/about): Why Entry Agents exists and core engineering commitments.
 - [Privacy Policy](${SITE_URL}/privacy): Account, workspace, integration, and billing data practices.
@@ -32,7 +32,7 @@ The extended version of this file, including full plan details and capabilities,
 ## Product capabilities
 
 - Autonomous coding agents, Team Wave parallel refactors, and live voice dictation.
-- Isolated Linux cloud workspaces with HTTPS port previews, workspace snapshots, and opt-in Heavy 2 vCPU / 4 GB compute on Scale.
+- Isolated Ubuntu 24.04 cloud workspaces (1 vCPU / 4 GB / 100 GB persistent disk under /home/boxd) with HTTPS port previews, workspace snapshots, and opt-in 2 vCPU / 8 GB and 4 vCPU / 16 GB compute on Scale.
 - Optional Git branches, commits, and pull requests (plus GITHUB_PAT secret support for external upstream repos).
 - Durable, resumable agent workflows with background runs up to 24 hours.
 

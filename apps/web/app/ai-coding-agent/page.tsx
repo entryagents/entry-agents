@@ -45,7 +45,7 @@ const COMPARISON_ROWS = [
     dimension: "Where code runs",
     localCopilot: "Shares your laptop CPU, local ports, and dirty working tree",
     entryCloud:
-      "Dedicated isolated Ubuntu 24.04 VM per project — up to 3 concurrent VMs on Builder or 6 on Scale (with opt-in 2 vCPU / 4 GB Heavy VMs)",
+      "Dedicated isolated Ubuntu 24.04 VM per project (1 vCPU / 4 GB / 100 GB default) — up to 3 concurrent VMs on Builder or 6 VMs / 8 vCPUs on Scale (with opt-in 2 vCPU / 8 GB and 4 vCPU / 16 GB sizes)",
   },
   {
     dimension: "Closing your laptop",

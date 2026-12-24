@@ -122,7 +122,7 @@ const WORKSPACE_CONTROLS = [
   {
     control: "Compute spec toggle",
     purpose:
-      "All workspaces default to 1 vCPU / 2 GB. On Scale, toggle 2 vCPU / 4 GB Heavy VMs per project directly from the workspace header with optional Snapshot & Restart Now.",
+      "All workspaces default to 1 vCPU / 4 GB (100 GB persistent disk). On Scale, switch to 2 vCPU / 8 GB or 4 vCPU / 16 GB per project directly from the workspace header with optional Snapshot & Restart Now.",
   },
   {
     control: "Context bar & /compact",
@@ -137,7 +137,7 @@ const WORKSPACE_CONTROLS = [
   {
     control: "Model, deals & effort picker",
     purpose:
-      "Switch models and reasoning depth mid-chat, use Smart Auto-Route or Flash stretch deals to extend your balance, or switch to :free models at $0.",
+      "Switch models and reasoning depth mid-chat, use Smart Auto-Route or active Flash stretch deals to extend your balance, or inspect live model pricing on /model.",
   },
   {
     control: "Fork turn",
@@ -159,7 +159,7 @@ const WORKSPACE_CONTROLS = [
 const WORKSPACE_BILLING_BASICS = [
   {
     title: "One balance for models and workspaces",
-    body: "100% of every paid plan goes straight to your model credit balance, with cloud Linux VM hours included. If you use more VM hours than your plan includes, extra compute draws from your existing balance at $0.12/hr ($0.24/hr on 2 vCPU).",
+    body: "100% of every paid plan goes straight to your model credit balance, with cloud Linux VM hours included. If you use more VM hours than your plan includes, extra compute draws from your existing balance at $0.12/hr (1x4) · $0.24/hr (2x8) · $0.48/hr (4x16).",
   },
   {
     title: "Parallel VMs across projects",
@@ -170,8 +170,8 @@ const WORKSPACE_BILLING_BASICS = [
     body: "Long installs, builds, and test suites keep running on server checkpoints for up to 4h (Sprint), 16h (Builder), or 24h (Scale). Workspaces snapshot automatically (up to 30 days on Scale) and tool timers resume accurately after page reloads.",
   },
   {
-    title: "Weekly plans & Extra Credits",
-    body: "Start with a weekly plan ($1.50 Sprint, $3.50 Builder, $8 Scale) or save 33% on monthly billing ($4, $10, $25). Add never-expiring Extra Credits anytime from Settings → Billing.",
+    title: "One-time passes & Extra Credits",
+    body: "Start with a 7-day pass ($1.50 Sprint, $3.50 Builder, $8 Scale) or save 33% with a 30-day pass ($4, $10, $25). Passes do not auto-renew. Add never-expiring Extra Credits anytime from Settings → Billing.",
   },
 ] as const;
 

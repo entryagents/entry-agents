@@ -91,13 +91,14 @@ export function SignedOutHero({
                 className="max-w-2xl"
               >
                 <h1 className="font-display text-balance text-4xl font-semibold leading-[1.03] tracking-[-0.035em] text-(--l-fg) sm:text-5xl lg:text-[3.75rem]">
-                  Cloud coding agents that finish the work
+                  Close your laptop. The agent keeps shipping.
                 </h1>
 
-                <p className="mt-4 max-w-[52ch] text-pretty text-base leading-relaxed text-(--l-fg-2) sm:mt-5 sm:text-[17px]">
-                  An isolated Ubuntu VM per session, durable background runs
-                  that outlive your tab, and direct GitHub and Vercel delivery —
-                  free to start, passes from {startingPrice}.
+                <p className="mt-4 max-w-[54ch] text-pretty text-base leading-relaxed text-(--l-fg-2) sm:mt-5 sm:text-[17px]">
+                  Isolated Ubuntu VMs (1 vCPU / 4 GB default, up to 4 vCPU / 16
+                  GB on Scale) that survive closed tabs and dropped connections,
+                  with direct GitHub PRs and live HTTPS previews. One-time
+                  passes from {startingPrice} — no forced monthly subscription.
                 </p>
 
                 <div className="mt-6 flex flex-wrap items-center gap-3 sm:mt-7">
@@ -105,14 +106,14 @@ export function SignedOutHero({
                     href="/login"
                     className="inline-flex h-10 items-center gap-2 rounded-xl bg-(--l-btn-bg) px-5 text-sm font-medium text-(--l-btn-fg) shadow-xs transition-[opacity,transform] duration-150 hover:opacity-90 active:scale-[0.98]"
                   >
-                    <span>Start building</span>
+                    <span>Start building free</span>
                     <ArrowRight className="size-4" strokeWidth={1.5} />
                   </Link>
                   <Link
-                    href="/pricing"
+                    href="/compare"
                     className="inline-flex h-10 items-center rounded-xl border border-(--l-border) bg-(--l-surface)/85 px-5 text-sm font-medium text-(--l-fg) backdrop-blur-sm transition-[border-color,background-color,transform] duration-150 hover:border-(--l-fg-4) hover:bg-(--l-surface) active:scale-[0.98]"
                   >
-                    View pricing
+                    Compare vs OpenCode &amp; Cursor
                   </Link>
                 </div>
               </motion.div>

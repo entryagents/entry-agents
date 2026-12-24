@@ -52,7 +52,7 @@ interface BillingMeResponse {
 
 const TIER_SUBTITLE: Record<PlanRow["tier"], string> = {
   free: "Try Entry with starter credit and a 1 vCPU · 4 GB workspace",
-  sprint: "All frontier models with Flash stretch and 4h runs",
+  sprint: "All live gateway models (see /model) and 4h background runs",
   builder: "3 concurrent Linux VMs and 16h background runs",
   scale: "6 concurrent VMs (8 vCPUs), 1 / 2 / 4 vCPU sizes, and 24h runs",
 };
@@ -157,9 +157,9 @@ function getPlanBullets(plan: PlanRow, currency: DisplayCurrency): string[] {
       : `${credit} model credit included`,
     plan.modelAccess === "all"
       ? stretch !== "Standard rate"
-        ? `All models · ${stretch}`
-        : "All frontier and :free models"
-      : "Starter and :free models",
+        ? `All live models (see /model) · ${stretch}`
+        : "All live gateway models (see /model)"
+      : "Starter models (see /model)",
     plan.tier === "scale"
       ? `${plan.maxConcurrentVms} concurrent VMs (${plan.maxConcurrentVcpus ?? 8} vCPUs) · 1 / 2 / 4 vCPU up to 16 GB`
       : plan.maxConcurrentVms === 1

@@ -72,7 +72,7 @@ export function PricingMatrix({
         {
           label: "Model access",
           render: (p) =>
-            p.modelAccess === "all" ? "All models" : "Starter & :free",
+            p.modelAccess === "all" ? "All live models (/model)" : "Starter models (/model)",
         },
         {
           label: "Flash model stretch",

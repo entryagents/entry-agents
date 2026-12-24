@@ -37,6 +37,12 @@ export function LandingFooter() {
                   Architecture
                 </Link>
                 <Link
+                  href="/compare"
+                  className="text-sm text-(--l-fg-2) transition-colors duration-150 hover:text-(--l-fg)"
+                >
+                  Compare
+                </Link>
+                <Link
                   href="/pricing"
                   className="text-sm text-(--l-fg-2) transition-colors duration-150 hover:text-(--l-fg)"
                 >
@@ -72,6 +78,14 @@ export function LandingFooter() {
                 >
                   Sign in
                 </Link>
+                <a
+                  href="https://github.com/entryagents/entry-agents"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-sm text-(--l-fg-2) transition-colors duration-150 hover:text-(--l-fg)"
+                >
+                  GitHub
+                </a>
                 <a
                   href="https://ai-sdk.dev/"
                   target="_blank"
