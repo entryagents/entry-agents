@@ -8410,12 +8410,15 @@ function isNonRetryableApiCallError(error: unknown): boolean {
   if (error.isRetryable === false) {
     return true;
   }
-  if (error.statusCode !== 400) {
-    return false;
-  }
-  const data = error.data;
-  if (isObjectRecord(data) && isObjectRecord(data.error)) {
-    return data.error.type === "invalid_request_error";
+  const status = error.statusCode;
+  if (
+    status === 400 ||
+    status === 401 ||
+    status === 403 ||
+    status === 404 ||
+    status === 422
+  ) {
+    return true;
   }
   return false;
 }
