@@ -152,9 +152,19 @@ export function compactMessagesWithStats({
       : SYSTEM_AND_TOOLS_OVERHEAD_TOKENS;
 
   const estimatedFromChars = estimateMessagesTokens(messages) + overheadTokens;
+  // Guard against callers accidentally passing cumulative multi-step input
+  // tokens (e.g. 6.9M on a 1M model). A real single-step prompt count tracks
+  // close to the serialized message size.
+  const plausibleLastKnown =
+    typeof lastKnownInputTokens === "number" &&
+    lastKnownInputTokens > 0 &&
+    lastKnownInputTokens <=
+      Math.max(estimatedFromChars * 2, contextWindow * 1.25)
+      ? lastKnownInputTokens
+      : 0;
   const estimatedTokens =
-    typeof lastKnownInputTokens === "number" && lastKnownInputTokens > 0
-      ? Math.max(estimatedFromChars, lastKnownInputTokens)
+    plausibleLastKnown > 0
+      ? Math.max(estimatedFromChars, plausibleLastKnown)
       : estimatedFromChars;
 
   const thresholdRatio =
