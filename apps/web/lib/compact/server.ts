@@ -103,10 +103,11 @@ function getLastKnownContextTokens(messages: WebAgentUIMessage[]): number {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
     if (!m || m.role !== "assistant") continue;
+    // Only use single-step usage (lastStepUsage or the last entry of
+    // stepBreakdown). Never fall back to totalMessageUsage — that's the
+    // cumulative sum across every step in the turn (can be 6M+ on a 1M model).
     const usage =
-      m.metadata?.lastStepUsage ??
-      m.metadata?.stepBreakdown?.at(-1)?.usage ??
-      m.metadata?.totalMessageUsage;
+      m.metadata?.lastStepUsage ?? m.metadata?.stepBreakdown?.at(-1)?.usage;
     const inp = usage?.inputTokens ?? 0;
     const out = usage?.outputTokens ?? 0;
     if (inp + out > 0) {
