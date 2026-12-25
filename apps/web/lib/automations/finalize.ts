@@ -717,12 +717,14 @@ let lastLeasePruneAt = 0;
 
 async function acquirePostingLease(key: string): Promise<{
   acquired: boolean;
+  unavailable?: boolean;
   refresh: () => Promise<boolean>;
   release: () => Promise<void>;
 }> {
   if (!process.env.POSTGRES_URL) {
     return {
       acquired: false,
+      unavailable: true,
       refresh: async () => false,
       release: async () => {},
     };
@@ -779,6 +781,7 @@ async function acquirePostingLease(key: string): Promise<{
     );
     return {
       acquired: false,
+      unavailable: true,
       refresh: async () => false,
       release: async () => {},
     };
@@ -835,6 +838,7 @@ async function postGithubReviewOrComment(params: {
   confidence?: number | null;
   structured?: boolean;
   mentionReply?: string;
+  refreshRunLease: () => Promise<boolean>;
 }): Promise<{ reviewId?: string; commentUrl?: string }> {
   const tokenInfo = await resolveGithubBotToken({
     userId: params.userId,
@@ -907,10 +911,19 @@ async function postGithubReviewOrComment(params: {
     if (scan.post) return scan.post;
     if (!scan.complete) return {};
 
+    const mayPublish = async () => {
+      const current = await getPrReviewRunById(params.prReviewRunId);
+      return Boolean(
+        current &&
+        (current.status === "queued" || current.status === "running") &&
+        (await lease.refresh().catch(() => false)) &&
+        (await params.refreshRunLease().catch(() => false)),
+      );
+    };
+
     // For custom "@entry-agents <anything>" mentions on PRs or Issues, post a clean issue comment reply
     if (params.isMentionCustomTask || params.headSha === "issue") {
-      if (!params.mentionReply || !(await lease.refresh().catch(() => false)))
-        return {};
+      if (!params.mentionReply || !(await mayPublish())) return {};
       const commentBody = [
         params.mentionReply,
         "",
@@ -1062,10 +1075,7 @@ async function postGithubReviewOrComment(params: {
         repoName: params.repoName,
         prNumber: params.prNumber,
       });
-      if (
-        latestHead !== params.headSha ||
-        !(await lease.refresh().catch(() => false))
-      ) {
+      if (latestHead !== params.headSha || !(await mayPublish())) {
         return new Response(null, { status: 409 });
       }
       return fetch(
@@ -1238,6 +1248,7 @@ export async function finalizeAutomationOrPrReviewRun(params: {
       if (params.workflowStatus === "aborted") {
         await finalizePrReviewRunRecord({
           runId: params.prReviewRunId,
+          onlyIfActive: true,
           status: "cancelled",
           costUsd: params.costUsd,
           durationMs: params.durationMs,
@@ -1248,6 +1259,7 @@ export async function finalizeAutomationOrPrReviewRun(params: {
       if (params.workflowStatus === "failed") {
         await finalizePrReviewRunRecord({
           runId: params.prReviewRunId,
+          onlyIfActive: true,
           status: "failed",
           errorMessage: params.errorMessage ?? "PR review run failed.",
           costUsd: params.costUsd,
@@ -1274,6 +1286,7 @@ export async function finalizeAutomationOrPrReviewRun(params: {
       if (isCustom ? !mentionReply : !extracted.isStructuredReview) {
         await finalizePrReviewRunRecord({
           runId: existingReview.id,
+          onlyIfActive: true,
           status: "failed",
           errorMessage:
             "No valid final publishable review output. Nothing was posted to GitHub.",
@@ -1283,59 +1296,92 @@ export async function finalizeAutomationOrPrReviewRun(params: {
         return;
       }
 
-      const posted = await postGithubReviewOrComment({
-        userId: params.userId,
-        repoOwner: existingReview.repoOwner,
-        repoName: existingReview.repoName,
-        prNumber: existingReview.prNumber,
-        headSha: existingReview.headSha,
-        chatId: params.chatId,
-        prReviewRunId: existingReview.id,
-        isMentionCustomTask: isCustom,
-        verdict: extracted.verdict,
-        summary: extracted.summary,
-        findings: extracted.findings,
-        confidence: extracted.confidence,
-        structured: extracted.isStructuredReview,
-        ...(mentionReply ? { mentionReply } : {}),
-      });
-
-      await finalizePrReviewRunRecord({
-        runId: existingReview.id,
-        status: posted.reviewId ? "completed" : "failed",
-        ...(!posted.reviewId
-          ? {
-              errorMessage:
-                "GitHub publication could not be confirmed. Review retained in Entry.",
-            }
-          : {}),
-        verdict: extracted.verdict,
-        summary: extracted.summary,
-        findings: extracted.findings,
-        githubReviewId: posted.reviewId ?? null,
-        githubCommentUrl: posted.commentUrl ?? null,
-        costUsd: params.costUsd,
-        durationMs: params.durationMs,
-      });
-
-      const cfg = await getRepoReviewConfig(
-        params.userId,
-        existingReview.repoOwner,
-        existingReview.repoName,
-      ).catch(() => undefined);
-
-      if (posted.reviewId && cfg?.notifyEmail !== false) {
-        await sendPrReviewCompletedEmail({
+      // Per-run lease covers the external publication and DB completion.
+      // A duplicate finalizer must never mark an in-flight or completed run failed.
+      const runLease = await acquirePostingLease(
+        `pr-review-finalize:${existingReview.id}`,
+      );
+      if (!runLease.acquired) {
+        if (runLease.unavailable) {
+          await finalizePrReviewRunRecord({
+            runId: existingReview.id,
+            onlyIfActive: true,
+            status: "failed",
+            errorMessage: "Review publication lock unavailable.",
+            costUsd: params.costUsd,
+            durationMs: params.durationMs,
+          });
+        }
+        return;
+      }
+      try {
+        const current = await getPrReviewRunById(existingReview.id);
+        if (
+          !current ||
+          (current.status !== "queued" && current.status !== "running")
+        )
+          return;
+        const posted = await postGithubReviewOrComment({
           userId: params.userId,
-          prReviewRunId: existingReview.id,
-          repoFullName: `${existingReview.repoOwner}/${existingReview.repoName}`,
+          repoOwner: existingReview.repoOwner,
+          repoName: existingReview.repoName,
           prNumber: existingReview.prNumber,
-          prTitle: existingReview.prTitle,
-          verdict: extracted.verdict,
-          findingsCount: extracted.findings.length,
-          summary: extracted.summary,
+          headSha: existingReview.headSha,
           chatId: params.chatId,
-        }).catch(() => {});
+          prReviewRunId: existingReview.id,
+          isMentionCustomTask: isCustom,
+          verdict: extracted.verdict,
+          summary: extracted.summary,
+          findings: extracted.findings,
+          confidence: extracted.confidence,
+          structured: extracted.isStructuredReview,
+          refreshRunLease: runLease.refresh,
+          ...(mentionReply ? { mentionReply } : {}),
+        });
+
+        // A stale lease holder must not overwrite a newer finalizer.
+        if (!(await runLease.refresh().catch(() => false))) return;
+        const committed = await finalizePrReviewRunRecord({
+          runId: existingReview.id,
+          onlyIfActive: true,
+          status: posted.reviewId ? "completed" : "failed",
+          ...(!posted.reviewId
+            ? {
+                errorMessage:
+                  "GitHub publication could not be confirmed. Review retained in Entry.",
+              }
+            : {}),
+          verdict: extracted.verdict,
+          summary: extracted.summary,
+          findings: extracted.findings,
+          githubReviewId: posted.reviewId ?? null,
+          githubCommentUrl: posted.commentUrl ?? null,
+          costUsd: params.costUsd,
+          durationMs: params.durationMs,
+        });
+
+        if (!committed) return;
+        const cfg = await getRepoReviewConfig(
+          params.userId,
+          existingReview.repoOwner,
+          existingReview.repoName,
+        ).catch(() => undefined);
+
+        if (posted.reviewId && cfg?.notifyEmail !== false) {
+          await sendPrReviewCompletedEmail({
+            userId: params.userId,
+            prReviewRunId: existingReview.id,
+            repoFullName: `${existingReview.repoOwner}/${existingReview.repoName}`,
+            prNumber: existingReview.prNumber,
+            prTitle: existingReview.prTitle,
+            verdict: extracted.verdict,
+            findingsCount: extracted.findings.length,
+            summary: extracted.summary,
+            chatId: params.chatId,
+          }).catch(() => {});
+        }
+      } finally {
+        await runLease.release().catch(() => {});
       }
     }
   }

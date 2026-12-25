@@ -517,10 +517,14 @@ export async function triggerPrReviewRun(request: {
   }
 
   await claimChatActiveStreamId(chatRecord.id, wfRun.runId).catch(() => {});
-  await updatePrReviewRun(runRecord.id, {
-    workflowRunId: wfRun.runId,
-    status: "running",
-  }).catch(() => {});
+  await updatePrReviewRun(
+    runRecord.id,
+    {
+      workflowRunId: wfRun.runId,
+      status: "running",
+    },
+    true,
+  ).catch(() => {});
 
   return {
     triggered: true,

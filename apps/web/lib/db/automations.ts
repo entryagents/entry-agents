@@ -1,4 +1,4 @@
-import { and, desc, eq, lt, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, ne, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { db } from "./client";
 import {
@@ -447,17 +447,26 @@ export async function listPrReviewRunsForRepo(params: {
 export async function updatePrReviewRun(
   runId: string,
   data: Partial<Omit<NewPrReviewRunRow, "id" | "userId" | "createdAt">>,
+  onlyIfActive = false,
 ): Promise<PrReviewRunRow | undefined> {
   const [row] = await db
     .update(prReviewRuns)
     .set(data)
-    .where(eq(prReviewRuns.id, runId))
+    .where(
+      and(
+        eq(prReviewRuns.id, runId),
+        onlyIfActive
+          ? inArray(prReviewRuns.status, ["queued", "running"])
+          : undefined,
+      ),
+    )
     .returning();
   return row;
 }
 
 export async function finalizePrReviewRunRecord(params: {
   runId: string;
+  onlyIfActive?: boolean;
   status: "completed" | "failed" | "cancelled" | "skipped_insufficient_credits";
   verdict?: "approve" | "comment" | "request_changes" | null;
   summary?: string | null;
@@ -497,7 +506,14 @@ export async function finalizePrReviewRunRecord(params: {
         : {}),
       completedAt: new Date(),
     })
-    .where(eq(prReviewRuns.id, params.runId))
+    .where(
+      and(
+        eq(prReviewRuns.id, params.runId),
+        params.onlyIfActive
+          ? inArray(prReviewRuns.status, ["queued", "running"])
+          : undefined,
+      ),
+    )
     .returning();
   return row;
 }

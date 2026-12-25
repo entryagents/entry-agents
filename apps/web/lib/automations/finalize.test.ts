@@ -12,12 +12,16 @@ let mockReviewRun: Record<string, unknown> | null = null;
 let completedEmailCalls = 0;
 const finalized: Array<Record<string, unknown>> = [];
 let repoAccessAllowed = true;
+let leaseBusy = false;
+let loseCompletionCas = false;
 
 mock.module("server-only", () => ({}));
 mock.module("@/lib/db/automations", () => ({
   finalizeAutomationRunRecord: async () => ({}),
   finalizePrReviewRunRecord: async (data: Record<string, unknown>) => {
+    if (loseCompletionCas) return undefined;
     finalized.push(data);
+    return data;
   },
   getAutomationById: async () => null,
   getAutomationRunById: async () => null,
@@ -60,7 +64,7 @@ mock.module("@/lib/github/token", () => ({
 }));
 
 mock.module("@/lib/db/client", () => ({
-  db: { execute: async () => [{ key: "stub" }] },
+  db: { execute: async () => (leaseBusy ? [] : [{ key: "stub" }]) },
 }));
 
 const finalizePromise = import("./finalize");
@@ -741,6 +745,8 @@ describe("mocked publication workflow", () => {
     completedEmailCalls = 0;
     finalized.length = 0;
     repoAccessAllowed = true;
+    leaseBusy = false;
+    loseCompletionCas = false;
     requests = [];
     previousPost = null;
     responseStatus = 201;
@@ -896,6 +902,30 @@ describe("mocked publication workflow", () => {
     expect(publicPosts()[0]?.url).toContain("/issues/1/comments");
     expect(publicPosts()[0]?.body).toContain("Use a transaction.");
     expect(publicPosts()[0]?.body).not.toContain("Thinking aloud");
+  });
+
+  test("duplicate finalizer cannot mark the currently publishing run failed", async () => {
+    const { finalizeAutomationOrPrReviewRun } = await finalizePromise;
+    leaseBusy = true;
+    await finalizeAutomationOrPrReviewRun({
+      ...input,
+      assistantText: structuredReview(4),
+    });
+    expect(requests).toHaveLength(0);
+    expect(finalized).toHaveLength(0);
+    expect(completedEmailCalls).toBe(0);
+  });
+
+  test("a lost completion CAS cannot send a duplicate success email", async () => {
+    const { finalizeAutomationOrPrReviewRun } = await finalizePromise;
+    loseCompletionCas = true;
+    await finalizeAutomationOrPrReviewRun({
+      ...input,
+      assistantText: structuredReview(4),
+    });
+    expect(publicPosts()).toHaveLength(1);
+    expect(finalized).toHaveLength(0);
+    expect(completedEmailCalls).toBe(0);
   });
 
   test("only explicit anchor validation is eligible for summary-only retry", async () => {
