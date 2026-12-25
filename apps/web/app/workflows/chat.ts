@@ -76,6 +76,8 @@ import {
   boundStepModelMessagesForSerialization,
   DEFAULT_SEGMENT_MAX_STEPS,
   MAX_SEGMENT_SERIALIZED_BYTES,
+  measureUtf8JsonBytes,
+  STEP_PAYLOAD_STRICT_THRESHOLD_BYTES,
 } from "./step-payload-trim";
 import {
   resolveWorkflowStopCause,
@@ -192,7 +194,10 @@ type Options = {
   overrideModelId?: string | null;
   overrideReasoningEffort?: string | null;
   teamRoleModels?: Record<string, string>;
-  agentOptions?: Omit<OpenAgentCallOptions, "sandbox" | "skills">;
+  agentOptions?: Omit<
+    OpenAgentCallOptions,
+    "sandbox" | "skills" | "preparedContextGuard"
+  >;
   assistantId?: string;
   inputMessagesPersisted?: boolean;
   isContinuationSegment?: boolean;
@@ -234,7 +239,10 @@ type UsageBlocked = { blockedNotice: string };
 type ChatModelRuntime = {
   selectedModelId: string;
   modelId: string;
-  agentOptions: Omit<OpenAgentCallOptions, "sandbox" | "skills">;
+  agentOptions: Omit<
+    OpenAgentCallOptions,
+    "sandbox" | "skills" | "preparedContextGuard"
+  >;
   autoCommitEnabled: boolean;
   autoCreatePrEnabled: boolean;
   /** From user_preferences -- see hasGuidedFrontendWorkflowTrigger below
@@ -335,7 +343,11 @@ type SerializableSandboxControlContext = {
 
 type WorkflowAgentOptions = Omit<
   OpenAgentCallOptions,
-  "github" | "vercel" | "sandboxControl" | "automationMemory"
+  | "github"
+  | "vercel"
+  | "sandboxControl"
+  | "automationMemory"
+  | "preparedContextGuard"
 > & {
   github?: SerializableGithubContext;
   vercel?: SerializableVercelContext;
@@ -344,6 +356,10 @@ type WorkflowAgentOptions = Omit<
   maxTurnSpendCents?: number;
   /** Explicit caller override; when omitted, runAgentStep resolves live permissionMode from DB. */
   permissionModeOverride?: PermissionMode;
+  continuationCandidate?: {
+    fingerprint: string;
+    modelMessages: ModelMessage[];
+  };
 };
 
 /**
@@ -3145,21 +3161,24 @@ export async function runAgentWorkflow(options: Options) {
       (b) => b.githubConnected,
     );
     const checkpointPromise = turnBootstrapPromise.then((b) => b.checkpoint);
+    const verifiedProjectionHistory =
+      options.isContinuationSegment && options.previousWorkflowRunId
+        ? restoreContinuationModelProjection({
+            projection: options.continuationModelProjection,
+            history: effectiveMessages,
+            assistantId: options.assistantId,
+          })
+        : undefined;
+    let pendingContinuationCandidate =
+      verifiedProjectionHistory && options.continuationModelProjection
+        ? {
+            fingerprint: options.continuationModelProjection.contextFingerprint,
+            modelMessages: verifiedProjectionHistory,
+          }
+        : undefined;
+    // Reconstruct the normal context even if a candidate exists. Only the
+    // actual prepared provider/system/tool configuration can adopt it.
     const modelMessagesPromise: Promise<ModelMessage[]> = (async () => {
-      if (options.isContinuationSegment && options.previousWorkflowRunId) {
-        const projected = restoreContinuationModelProjection({
-          projection: options.continuationModelProjection,
-          history: effectiveMessages,
-          assistantId: options.assistantId,
-        });
-        if (projected) {
-          // Same discrete model history, no lossy reconstruction and no
-          // duplicate summarization on a routine segment handoff.
-          const restoredProjection = [...projected];
-          stripDanglingToolCalls(restoredProjection);
-          return restoredProjection;
-        }
-      }
       const checkpoint = await checkpointPromise;
       const restored = restoreCheckpointHistory(effectiveMessages, checkpoint);
       const uiMessagesForConversion = restored.messages;
@@ -3408,6 +3427,7 @@ export async function runAgentWorkflow(options: Options) {
     const resolvedContextWindow =
       modelMeta?.contextWindow ?? catalogModelMeta?.context_window;
     let lastKnownInputTokens: number | undefined;
+    let lastPreparedContextFingerprint: string | undefined;
     let checkedUnmeasuredCompaction = false;
     const turnStartedAt = options.turnStartedAt ?? Date.now();
     const originTurnStartedAt = options.originTurnStartedAt ?? turnStartedAt;
@@ -3454,6 +3474,7 @@ export async function runAgentWorkflow(options: Options) {
             modelMessages,
             history: effectiveMessages,
             assistant: pendingAssistantResponse,
+            contextFingerprint: lastPreparedContextFingerprint,
           });
           const handoff = await continueAgentWorkflowSegmentStep({
             ...(continuationModelProjection
@@ -3668,6 +3689,21 @@ export async function runAgentWorkflow(options: Options) {
       const boundedStepPayload =
         boundStepModelMessagesForSerialization(modelMessages);
       const stepModelMessages: ModelMessage[] = boundedStepPayload.messages;
+      // Both fallback and candidate cross the Workflow step boundary.
+      // Never turn an optional cache optimization into an oversized payload.
+      const candidateBytes = pendingContinuationCandidate
+        ? measureUtf8JsonBytes(pendingContinuationCandidate)
+        : 0;
+      if (
+        pendingContinuationCandidate &&
+        !justCompactedBeforeStep &&
+        boundedStepPayload.serializedBytes + candidateBytes <=
+          STEP_PAYLOAD_STRICT_THRESHOLD_BYTES
+      ) {
+        stepAgentOptions.continuationCandidate = withoutUndefined(
+          pendingContinuationCandidate,
+        );
+      }
 
       const toolResultsBeforeStep =
         countToolResultsInModelMessages(modelMessages);
@@ -3700,7 +3736,9 @@ export async function runAgentWorkflow(options: Options) {
           modelRuntime.enforceCreditBlock,
           remainingWindowBudgetCents,
         ]);
-        const estimatedInputBytes = boundedStepPayload.serializedBytes;
+        const estimatedInputBytes =
+          boundedStepPayload.serializedBytes +
+          (stepAgentOptions.continuationCandidate ? candidateBytes : 0);
         telemetry.recordStep("runAgentStep", {
           isLlmStep: true,
           inputBytes: estimatedInputBytes,
@@ -3733,6 +3771,8 @@ export async function runAgentWorkflow(options: Options) {
           remainingWindowBudgetCents,
         );
       } catch (error) {
+        pendingContinuationCandidate = undefined;
+        lastPreparedContextFingerprint = undefined;
         if (isStepTimingError(error)) {
           stepTimings.push(error.stepTiming);
         }
@@ -3846,6 +3886,25 @@ export async function runAgentWorkflow(options: Options) {
         throw error;
       }
 
+      if (
+        pendingContinuationCandidate &&
+        "usedContinuationCandidate" in result &&
+        result.usedContinuationCandidate
+      ) {
+        modelMessages.splice(
+          0,
+          modelMessages.length,
+          ...pendingContinuationCandidate.modelMessages,
+        );
+        stripDanglingToolCalls(modelMessages);
+      }
+      // Only one opportunity for a handoff projection. On rejection, continue
+      // with the reconstructed history and never try it again.
+      pendingContinuationCandidate = undefined;
+      lastPreparedContextFingerprint =
+        "preparedContextFingerprint" in result
+          ? result.preparedContextFingerprint
+          : undefined;
       stepTimings.push(result.stepTiming);
       if (
         "injectedSteeringMessage" in result &&
@@ -4286,6 +4345,7 @@ export async function runAgentWorkflow(options: Options) {
           modelMessages,
           history: effectiveMessages,
           assistant: pendingAssistantResponse,
+          contextFingerprint: lastPreparedContextFingerprint,
         });
         const handoff = await continueAgentWorkflowSegmentStep({
           ...(continuationModelProjection
@@ -5396,6 +5456,8 @@ const runAgentStep = async (
     }
   };
   let injectedSteeringMessage: ModelMessage | undefined;
+  let preparedContextFingerprint: string | undefined;
+  let usedContinuationCandidate = false;
 
   try {
     const {
@@ -5408,6 +5470,7 @@ const runAgentStep = async (
       permissionModeOverride,
       automationId: _stepAutoId,
       maxTurnSpendCents: _stepMaxTurnSpend,
+      continuationCandidate,
       ...restAgentOptions
     } = agentOptions;
     const preflight = await runStepPreflightChecks({
@@ -6648,6 +6711,30 @@ const runAgentStep = async (
               maxOutputTokens: spendCap.maxOutputTokens,
             }
           : fullAgentOptions;
+        const candidateMessages =
+          continuationCandidate &&
+          !injectedSteeringMessage &&
+          estimatedHistoryTokens(continuationCandidate.modelMessages) <=
+            estimatedHistoryTokens(stepMessagesWithSteering)
+            ? appendTurnDirectiveToUserMessage(
+                compactImageVisionContext(continuationCandidate.modelMessages),
+                turnDirectives.join("\n\n"),
+              )
+            : undefined;
+        const onPreparedContext: NonNullable<
+          OpenAgentCallOptions["preparedContextGuard"]
+        >["onPrepared"] = ({ fingerprint, usedCandidate }) => {
+          preparedContextFingerprint = fingerprint;
+          usedContinuationCandidate = usedCandidate;
+        };
+        currentStreamOptions = {
+          ...currentStreamOptions,
+          preparedContextGuard: {
+            expectedFingerprint: continuationCandidate?.fingerprint,
+            candidateMessages,
+            onPrepared: onPreparedContext,
+          },
+        };
         let contextRecoveryTriggered = false;
         const MAX_TRANSIENT_ATTEMPTS = 4;
 
@@ -6661,6 +6748,16 @@ const runAgentStep = async (
             });
             break;
           } catch (streamErr: unknown) {
+            // A failed candidate attempt must never be replayed into a
+            // context-overflow recovery or an ordinary transport retry.
+            preparedContextFingerprint = undefined;
+            usedContinuationCandidate = false;
+            currentStreamOptions = {
+              ...currentStreamOptions,
+              preparedContextGuard: {
+                onPrepared: onPreparedContext,
+              },
+            };
             streamAttempts++;
             if (abortController.signal.aborted) {
               throw streamErr;
@@ -7860,6 +7957,8 @@ const runAgentStep = async (
     return withoutUndefined({
       responseMessage,
       responseMessages: safeResponseMessages,
+      ...(preparedContextFingerprint ? { preparedContextFingerprint } : {}),
+      ...(usedContinuationCandidate ? { usedContinuationCandidate: true } : {}),
       ...(injectedSteeringMessage ? { injectedSteeringMessage } : {}),
       finishReason,
       rawFinishReason,

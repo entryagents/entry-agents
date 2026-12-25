@@ -1,3 +1,8 @@
+import {
+  buildPreparedContextFingerprint,
+  selectPreparedContinuation,
+  type PreparedContextGuard,
+} from "./context-management/context-identity";
 import type { Sandbox, SandboxState } from "@entry-agents/sandbox";
 import { stepCountIs, ToolLoopAgent, type ToolSet } from "ai";
 import { z } from "zod";
@@ -19,6 +24,7 @@ import {
   type GatewayConfig,
   createInertPlaceholderModel,
   sharedProvider,
+  getProviderOptionsForModel,
   type ProviderOptionsByProvider,
 } from "./models";
 import { defaultModelLabel } from "./default-model";
@@ -227,6 +233,9 @@ const callOptionsSchema = z.object({
     .optional(),
   subagentMessageHistory: z.record(z.string(), z.array(z.unknown())).optional(),
   promptCacheKey: z.string().optional(),
+  // Only server-side invocation code supplies this callback. It is never
+  // serialized as a workflow argument or exposed as a user tool.
+  preparedContextGuard: z.custom<PreparedContextGuard>().optional(),
   lastKnownInputTokens: z.number().int().nonnegative().optional(),
   skipCompaction: z.boolean().optional(),
   unattended: z.boolean().optional(),
@@ -465,7 +474,7 @@ export const openAgent = new ToolLoopAgent({
       },
     };
   },
-  prepareCall: ({ options, ...settings }) => {
+  prepareCall: async ({ options, ...settings }) => {
     if (!options) {
       throw new Error("Entry Agent requires call options with sandbox.");
     }
@@ -672,18 +681,76 @@ export const openAgent = new ToolLoopAgent({
         (promptParts.staticCore.length + promptParts.dynamicContext.length) / 4,
       ) + estimateToolSetTokens(resolvedTools as ToolSet);
 
+    const preparedTools = addCacheControl({
+      tools: resolvedTools,
+      model: callModel,
+    });
+    const preparedInstructions = addCacheControl({
+      instructions: [promptParts.staticCore, promptParts.dynamicContext],
+      model: callModel,
+    });
+    let continuationMessages;
+    if (options.preparedContextGuard) {
+      const fingerprint = await buildPreparedContextFingerprint({
+        gatewayBaseUrl:
+          mainSelection.gatewayConfig?.baseURL ?? process.env.GATEWAY_BASE_URL,
+        // Per-call alternative gateways have no independently verified
+        // continuation identity; never reuse their opaque projection.
+        routeIdentity: mainSelection.gatewayConfig
+          ? undefined
+          : process.env.GATEWAY_CONTEXT_ROUTE_REVISION,
+        deploymentRevision:
+          process.env.VERCEL_GIT_COMMIT_SHA ??
+          process.env.ENTRY_CONTEXT_BUILD_REVISION,
+        modelId: typeof callModel === "object" ? callModel.modelId : undefined,
+        provider:
+          typeof callModel === "object" ? callModel.provider : undefined,
+        modelSpecificationVersion:
+          typeof callModel === "object"
+            ? callModel.specificationVersion
+            : undefined,
+        providerOptions: {
+          middleware: getProviderOptionsForModel(
+            mainSelection.id,
+            mainSelection.providerOptionsOverrides,
+            options.promptCacheKey,
+          ),
+          call: settings.providerOptions ?? null,
+        },
+        samplingOptions: {
+          temperature: settings.temperature,
+          topP: settings.topP,
+          topK: settings.topK,
+          presencePenalty: settings.presencePenalty,
+          frequencyPenalty: settings.frequencyPenalty,
+          stopSequences: settings.stopSequences,
+          seed: settings.seed,
+          activeTools: settings.activeTools,
+        },
+        policyOptions: {
+          permissionMode: options.permissionMode ?? "ask",
+          planMode: Boolean(options.planMode),
+          unattended: Boolean(options.unattended),
+          sandboxFreeOnly: Boolean(options.sandboxFreeOnly),
+        },
+        system: preparedInstructions,
+        tools: preparedTools,
+        maxOutputTokens:
+          options.maxOutputTokens ?? mainSelection.maxOutputTokens,
+      });
+      continuationMessages = selectPreparedContinuation(
+        options.preparedContextGuard,
+        fingerprint,
+      );
+    }
+
     return {
       ...settings,
       model: callModel,
       maxOutputTokens: options.maxOutputTokens ?? mainSelection.maxOutputTokens,
-      tools: addCacheControl({
-        tools: resolvedTools,
-        model: callModel,
-      }),
-      instructions: addCacheControl({
-        instructions: [promptParts.staticCore, promptParts.dynamicContext],
-        model: callModel,
-      }),
+      tools: preparedTools,
+      instructions: preparedInstructions,
+      ...(continuationMessages ? { messages: continuationMessages } : {}),
       experimental_context: {
         // Key omitted entirely when there is no workspace yet: an
         // explicitly-undefined sandbox would make `"sandbox" in context`

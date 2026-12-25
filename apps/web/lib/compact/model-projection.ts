@@ -15,7 +15,8 @@ type UiHistoryMessage = {
 };
 
 export type ContinuationModelProjection = {
-  version: 1;
+  version: 2;
+  contextFingerprint: string;
   assistantId: string;
   history: Array<{ id: string; role: string; fingerprint?: string }>;
   modelMessages: ModelMessage[];
@@ -73,8 +74,13 @@ export function makeContinuationModelProjection(params: {
   modelMessages: ModelMessage[];
   history: UiHistoryMessage[];
   assistant: UiHistoryMessage;
+  contextFingerprint?: string;
 }): ContinuationModelProjection | undefined {
-  if (!params.modelMessages.length || params.assistant.role !== "assistant") {
+  if (
+    !params.modelMessages.length ||
+    params.assistant.role !== "assistant" ||
+    !/^[a-f0-9]{64}$/.test(params.contextFingerprint ?? "")
+  ) {
     return undefined;
   }
   try {
@@ -101,7 +107,8 @@ export function makeContinuationModelProjection(params: {
   const expected = manifest(known);
   if (!expected) return undefined;
   const candidate: ContinuationModelProjection = {
-    version: 1,
+    version: 2,
+    contextFingerprint: params.contextFingerprint!,
     assistantId,
     history: expected,
     modelMessages: params.modelMessages,
@@ -127,7 +134,8 @@ export function restoreContinuationModelProjection(params: {
   const projection = params.projection;
   if (
     !projection ||
-    projection.version !== 1 ||
+    projection.version !== 2 ||
+    !/^[a-f0-9]{64}$/.test(projection.contextFingerprint ?? "") ||
     projection.assistantId !== params.assistantId ||
     projection.modelMessages.length === 0
   ) {

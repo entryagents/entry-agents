@@ -69,6 +69,7 @@ function fixture(i: number) {
     },
   ];
   const projection = makeContinuationModelProjection({
+    contextFingerprint: "a".repeat(64),
     modelMessages: messages,
     history,
     assistant,
@@ -175,6 +176,7 @@ describe("1000 deterministic offline context continuity scenarios (10 cohorts x 
       ];
       expect(
         makeContinuationModelProjection({
+          contextFingerprint: "a".repeat(64),
           modelMessages: oversized,
           history: f.history,
           assistant: f.assistant,

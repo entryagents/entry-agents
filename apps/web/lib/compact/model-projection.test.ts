@@ -52,6 +52,7 @@ const modelMessages: ModelMessage[] = [
 describe("durable continuation model projection", () => {
   function create() {
     return makeContinuationModelProjection({
+      contextFingerprint: "a".repeat(64),
       modelMessages,
       history: [user],
       assistant,
@@ -130,9 +131,20 @@ describe("durable continuation model projection", () => {
   test("does not silently trim an oversized or unicode-heavy projection", () => {
     expect(
       makeContinuationModelProjection({
+        contextFingerprint: "a".repeat(64),
         history: [user],
         assistant,
         modelMessages: [{ role: "user", content: "💡".repeat(160_000) }],
+      }),
+    ).toBeUndefined();
+  });
+
+  test("unknown prepared provider identity cannot create a reusable snapshot", () => {
+    expect(
+      makeContinuationModelProjection({
+        modelMessages,
+        history: [user],
+        assistant,
       }),
     ).toBeUndefined();
   });
