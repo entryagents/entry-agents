@@ -1,3 +1,7 @@
+import {
+  acquireWorkspaceOperation,
+  WorkspaceOperationBusyError,
+} from "@/lib/sandbox/workspace-operation-lease";
 import path from "node:path";
 import { connectSandbox } from "@entry-agents/sandbox";
 import {
@@ -1016,7 +1020,12 @@ async function connectDevServerSandboxForSession(
     };
   }
 
+  let release: (() => Promise<void>) | undefined;
   try {
+    release = await acquireWorkspaceOperation(
+      sessionContext.sessionRecord,
+      "dev-server",
+    );
     sandbox = await connectSandbox(
       activeSandboxState,
       autoStart
@@ -1031,6 +1040,12 @@ async function connectDevServerSandboxForSession(
           },
     );
   } catch (error) {
+    await release?.();
+    if (error instanceof WorkspaceOperationBusyError)
+      return {
+        ok: false as const,
+        response: Response.json({ error: error.message }, { status: 409 }),
+      };
     const message = error instanceof Error ? error.message : String(error);
     if (!isSandboxUnavailableError(message)) {
       throw error;
@@ -1063,6 +1078,7 @@ async function connectDevServerSandboxForSession(
   return {
     ok: true as const,
     sandbox,
+    release: release!,
   };
 }
 
@@ -1179,6 +1195,7 @@ export async function GET(req: Request, context: RouteContext) {
   const reqUrl = new URL(req.url);
   const autoStart = reqUrl.searchParams.get("autoStart") !== "false";
 
+  let release: (() => Promise<void>) | undefined;
   try {
     const sandboxResult = await connectDevServerSandboxForSession(
       sessionId,
@@ -1190,6 +1207,7 @@ export async function GET(req: Request, context: RouteContext) {
     }
 
     const { sandbox } = sandboxResult;
+    release = sandboxResult.release;
 
     const persistedTarget = await readPersistedDevServerTarget(sandbox);
     if (persistedTarget) {
@@ -1258,6 +1276,8 @@ export async function GET(req: Request, context: RouteContext) {
       } satisfies DevServerStatusResponse,
       { status: 200 },
     );
+  } finally {
+    await release?.();
   }
 }
 
@@ -1269,6 +1289,7 @@ export async function POST(_req: Request, context: RouteContext) {
 
   const { sessionId } = await context.params;
 
+  let release: (() => Promise<void>) | undefined;
   try {
     const sandboxResult = await connectDevServerSandboxForSession(
       sessionId,
@@ -1279,6 +1300,7 @@ export async function POST(_req: Request, context: RouteContext) {
     }
 
     const { sandbox } = sandboxResult;
+    release = sandboxResult.release;
     if (!sandbox.execDetached) {
       return Response.json(
         { error: "Sandbox does not support background commands" },
@@ -1333,6 +1355,8 @@ export async function POST(_req: Request, context: RouteContext) {
         ? error.message.trim()
         : "Failed to launch dev server";
     return Response.json({ error: message }, { status: 500 });
+  } finally {
+    await release?.();
   }
 }
 
@@ -1344,6 +1368,7 @@ export async function DELETE(_req: Request, context: RouteContext) {
 
   const { sessionId } = await context.params;
 
+  let release: (() => Promise<void>) | undefined;
   try {
     const sandboxResult = await connectDevServerSandboxForSession(
       sessionId,
@@ -1354,6 +1379,7 @@ export async function DELETE(_req: Request, context: RouteContext) {
     }
 
     const { sandbox } = sandboxResult;
+    release = sandboxResult.release;
     const persistedTarget = await readPersistedDevServerTarget(sandbox);
     if (persistedTarget) {
       const stopped = await stopDevServer({
@@ -1401,5 +1427,7 @@ export async function DELETE(_req: Request, context: RouteContext) {
         ? error.message.trim()
         : "Failed to stop dev server";
     return Response.json({ error: message }, { status: 500 });
+  } finally {
+    await release?.();
   }
 }

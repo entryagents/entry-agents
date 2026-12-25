@@ -1,3 +1,7 @@
+import {
+  acquireWorkspaceOperation,
+  WorkspaceOperationBusyError,
+} from "@/lib/sandbox/workspace-operation-lease";
 import { connectSandbox } from "@entry-agents/sandbox";
 import { performAutoCommit } from "@/lib/chat/auto-commit-direct";
 import { getSessionById, updateSession } from "@/lib/db/sessions";
@@ -153,68 +157,83 @@ export async function POST(req: Request) {
         isNewBranch: false,
       };
 
-  // Link first so a crash after this point still leaves the session
-  // pointed at the repo (surfaced to the user, retryable), rather than
-  // silently doing nothing.
-  await updateSession(sessionId, {
-    repoOwner: owner,
-    repoName: repo,
-    cloneUrl,
-    branch,
-    isNewBranch: true,
-  });
-
+  let release: (() => Promise<void>) | undefined;
   try {
-    const sandbox = await connectSandbox(sessionRecord.sandboxState);
-    const checkoutResult = await sandbox.exec(
-      `git checkout -b ${branch}`,
-      sandbox.workingDirectory,
-      10_000,
+    release = await acquireWorkspaceOperation(
+      sessionRecord,
+      "git-connect-repo",
     );
-    if (!checkoutResult.success) {
-      await updateSession(sessionId, previousRepoState);
+  } catch (error) {
+    if (error instanceof WorkspaceOperationBusyError)
+      return Response.json({ error: error.message }, { status: 409 });
+    throw error;
+  }
+  try {
+    // Link first so a crash after this point still leaves the session
+    // pointed at the repo (surfaced to the user, retryable), rather than
+    // silently doing nothing.
+    await updateSession(sessionId, {
+      repoOwner: owner,
+      repoName: repo,
+      cloneUrl,
+      branch,
+      isNewBranch: true,
+    });
+
+    try {
+      const sandbox = await connectSandbox(sessionRecord.sandboxState);
+      const checkoutResult = await sandbox.exec(
+        `git checkout -b ${branch}`,
+        sandbox.workingDirectory,
+        10_000,
+      );
+      if (!checkoutResult.success) {
+        await updateSession(sessionId, previousRepoState);
+        return Response.json(
+          { error: `Failed to create branch: ${checkoutResult.stdout}` },
+          { status: 500 },
+        );
+      }
+
+      const result = await performAutoCommit({
+        sandbox,
+        userId: session.user.id,
+        sessionId,
+        sessionTitle: sessionRecord.title,
+        repoOwner: owner,
+        repoName: repo,
+        baseBranch: access.defaultBranch,
+        commitMessage: `chore: connect "${sessionRecord.title}" to ${owner}/${repo}`,
+      });
+
+      if (result.error) {
+        await updateSession(sessionId, previousRepoState);
+        return Response.json({ error: result.error }, { status: 500 });
+      }
+
+      return Response.json({
+        repoOwner: owner,
+        repoName: repo,
+        branch,
+        cloneUrl,
+        committed: result.committed,
+        pushed: result.pushed,
+        commitSha: result.commitSha,
+        commitUrl: result.commitUrl,
+      });
+    } catch (error) {
+      await updateSession(sessionId, previousRepoState).catch(() => {});
       return Response.json(
-        { error: `Failed to create branch: ${checkoutResult.stdout}` },
+        {
+          error:
+            error instanceof Error
+              ? error.message
+              : "Failed to connect repository",
+        },
         { status: 500 },
       );
     }
-
-    const result = await performAutoCommit({
-      sandbox,
-      userId: session.user.id,
-      sessionId,
-      sessionTitle: sessionRecord.title,
-      repoOwner: owner,
-      repoName: repo,
-      baseBranch: access.defaultBranch,
-      commitMessage: `chore: connect "${sessionRecord.title}" to ${owner}/${repo}`,
-    });
-
-    if (result.error) {
-      await updateSession(sessionId, previousRepoState);
-      return Response.json({ error: result.error }, { status: 500 });
-    }
-
-    return Response.json({
-      repoOwner: owner,
-      repoName: repo,
-      branch,
-      cloneUrl,
-      committed: result.committed,
-      pushed: result.pushed,
-      commitSha: result.commitSha,
-      commitUrl: result.commitUrl,
-    });
-  } catch (error) {
-    await updateSession(sessionId, previousRepoState).catch(() => {});
-    return Response.json(
-      {
-        error:
-          error instanceof Error
-            ? error.message
-            : "Failed to connect repository",
-      },
-      { status: 500 },
-    );
+  } finally {
+    await release?.();
   }
 }

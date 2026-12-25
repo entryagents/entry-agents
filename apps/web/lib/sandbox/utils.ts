@@ -297,6 +297,7 @@ export function clearUnavailableSandboxState(
   state: SandboxState | null | undefined,
   message: string,
 ): SandboxState | null {
+  if (state?.type === "boxd") return clearSandboxState(state);
   return isSandboxNotFoundError(message)
     ? clearSandboxResumeState(state)
     : clearSandboxState(state);

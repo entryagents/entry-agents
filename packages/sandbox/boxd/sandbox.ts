@@ -1,3 +1,4 @@
+import { deleteAndConfirmBoxdMachine } from "./machine-identity.ts";
 import type {
   Boxd,
   DirEntry,
@@ -575,26 +576,16 @@ export class BoxdSandbox implements Sandbox {
   }
 
   async destroy(): Promise<void> {
-    if (this.stopped) return;
     await this.hooks?.beforeStop?.(this);
-    await this.client.machines.delete(this.machineId);
+    await deleteAndConfirmBoxdMachine(this.client, this.machineId);
     this.stopped = true;
   }
 
   async stop(): Promise<void> {
     if (this.stopped) return;
     await this.hooks?.beforeStop?.(this);
-    // Workspaces are archived to Cloudflare R2 before stop; delete the Boxd
-    // machine cleanly instead of hibernating so orphaned VMs do not accumulate.
-    try {
-      await this.client.machines.delete(this.machineId);
-    } catch (err) {
-      console.warn(
-        `[boxd] machines.delete failed during stop for ${this.machineId}, falling back to stop:`,
-        err,
-      );
-      await this.client.machines.stop(this.machineId).catch(() => {});
-    }
+    // A plain stop preserves the disk. Only verified lifecycle cleanup may destroy.
+    await this.client.machines.stop(this.machineId);
     this.stopped = true;
   }
 

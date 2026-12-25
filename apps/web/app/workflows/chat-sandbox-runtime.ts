@@ -74,6 +74,9 @@ async function getReadySessionSandbox(params: {
     throw new Error("Session is archived");
   }
 
+  if (session.lifecycleState === "hibernating")
+    throw new Error("Workspace backup in progress; retry shortly");
+
   let activeSession = session;
   if (isSandboxActive(activeSession.sandboxState)) {
     const [

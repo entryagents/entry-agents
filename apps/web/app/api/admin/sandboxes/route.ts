@@ -1,10 +1,7 @@
 import { NextResponse } from "next/server";
 import { getServerSession } from "@/lib/session/get-server-session";
 import { isUserAdmin } from "@/lib/db/users";
-import {
-  listAllBoxdMachines,
-  deleteAllBoxdMachines,
-} from "@entry-agents/sandbox";
+import { listAllBoxdMachines } from "@entry-agents/sandbox";
 
 async function isAuthorized(req: Request): Promise<boolean> {
   const suppliedSecret = req.headers.get("x-audit-secret");
@@ -60,25 +57,11 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  try {
-    const result = await deleteAllBoxdMachines();
-    return NextResponse.json({
-      success: true,
-      message: `Deleted ${result.deletedCount} Boxd machines. Remaining: ${result.remainingCount}.`,
-      ...result,
-    });
-  } catch (error) {
-    console.error("[admin/sandboxes] Failed to purge machines:", error);
-    return NextResponse.json(
-      {
-        error:
-          error instanceof Error ? error.message : "Failed to purge sandboxes",
-      },
-      { status: 500 },
-    );
-  }
-}
-
-export async function DELETE(req: Request) {
-  return POST(req);
+  return NextResponse.json(
+    {
+      error:
+        "Bulk deletion disabled: verify each workspace backup before deleting a machine",
+    },
+    { status: 409 },
+  );
 }

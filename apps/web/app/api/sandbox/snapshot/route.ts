@@ -83,6 +83,27 @@ export async function POST(req: Request) {
     return Response.json({ error: "Sandbox not initialized" }, { status: 400 });
   }
 
+  if (sandboxState.type === "boxd") {
+    const { cleanupBoxdWorkspace } =
+      await import("@/lib/sandbox/verified-boxd-cleanup");
+    try {
+      if (!(await cleanupBoxdWorkspace(sessionId)))
+        return Response.json(
+          { error: "Workspace busy; retry later" },
+          { status: 409 },
+        );
+      const { getSessionById } = await import("@/lib/db/sessions");
+      return Response.json({
+        snapshotId: (await getSessionById(sessionId))?.snapshotUrl,
+        createdAt: Date.now(),
+      });
+    } catch {
+      return Response.json(
+        { error: "Workspace backup or deletion failed; handle retained" },
+        { status: 503 },
+      );
+    }
+  }
   try {
     const sandbox = await connectSandbox(sandboxState);
     await sandbox.stop();
@@ -144,6 +165,25 @@ export async function PUT(req: Request) {
   }
 
   const { sessionRecord } = sessionContext;
+  if (
+    sessionRecord.sandboxState?.type === "boxd" &&
+    sessionRecord.snapshotUrl?.includes("/verified/")
+  ) {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    try {
+      await provisionSessionSandbox({ sessionId, userId: authResult.userId });
+      return Response.json({
+        success: true,
+        restoredFrom: sessionRecord.snapshotUrl,
+      });
+    } catch {
+      return Response.json(
+        { error: "Verified workspace restoration failed; backup retained" },
+        { status: 503 },
+      );
+    }
+  }
   const sandboxType =
     sessionRecord.sandboxState &&
     isKnownSandboxType(sessionRecord.sandboxState.type)

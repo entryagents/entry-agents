@@ -1,11 +1,10 @@
 import { NextResponse } from "next/server";
 import {
-  deleteBoxdMachine,
   deleteBoxdSnapshot,
   listAllBoxdMachines,
   listAllBoxdSnapshots,
 } from "@entry-agents/sandbox";
-import { eq, isNotNull, ne, or } from "drizzle-orm";
+import { eq, isNotNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import {
   BUILDER_SNAPSHOT_RETENTION_DAYS,
@@ -438,37 +437,28 @@ export async function POST(req: Request) {
       await db
         .update(sessions)
         .set({ snapshotUrl: null, snapshotCreatedAt: null })
-        .where(isNotNull(sessions.snapshotUrl));
+        .where(
+          sql`${sessions.snapshotUrl} IS NOT NULL AND ${sessions.snapshotUrl} NOT LIKE 'r2:%/verified/%'`,
+        );
       return NextResponse.json({ success: true, deletedCount });
     }
 
     if (parsed.data.action === "purge_orphaned_machines") {
-      const [liveMachines, dbSessions] = await Promise.all([
-        listAllBoxdMachines(),
-        db
-          .select({ sandboxState: sessions.sandboxState })
-          .from(sessions)
-          .where(ne(sessions.status, "archived")),
-      ]);
-      const knownHandles = new Set<string>();
-      for (const row of dbSessions) {
-        const handle = getSandboxRuntimeHandle(row.sandboxState);
-        if (handle) knownHandles.add(handle);
-      }
-      const orphaned = liveMachines.filter(
-        (m) => !knownHandles.has(m.id) && !knownHandles.has(m.name),
+      return NextResponse.json(
+        {
+          error:
+            "Orphan deletion disabled until a workspace backup can be verified",
+        },
+        { status: 409 },
       );
-      let deletedCount = 0;
-      await Promise.allSettled(
-        orphaned.map(async (m) => {
-          await deleteBoxdMachine(m.id);
-          deletedCount += 1;
-        }),
-      );
-      return NextResponse.json({ success: true, deletedCount });
     }
 
     if (parsed.data.action === "delete_r2_object") {
+      if (parsed.data.key.includes("/verified/"))
+        return NextResponse.json(
+          { error: "Verified workspace archive is protected" },
+          { status: 409 },
+        );
       const r2Config = getR2Config();
       if (!r2Config) {
         return NextResponse.json(
@@ -493,7 +483,27 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: true, deleted: parsed.data.name });
     }
 
-    await deleteBoxdMachine(parsed.data.machineId);
+    const [tracked] = await db
+      .select({ id: sessions.id })
+      .from(sessions)
+      .where(
+        sql`${sessions.sandboxState}->>'type' = 'boxd' AND ${sessions.sandboxState}->>'machineId' = ${parsed.data.machineId}`,
+      )
+      .limit(1);
+    if (!tracked)
+      return NextResponse.json(
+        {
+          error: "Machine has no tracked workspace; automatic deletion blocked",
+        },
+        { status: 409 },
+      );
+    const { cleanupBoxdWorkspace } =
+      await import("@/lib/sandbox/verified-boxd-cleanup");
+    if (!(await cleanupBoxdWorkspace(tracked.id)))
+      return NextResponse.json(
+        { error: "Workspace busy; deletion blocked" },
+        { status: 409 },
+      );
     return NextResponse.json({
       success: true,
       deleted: parsed.data.machineId,

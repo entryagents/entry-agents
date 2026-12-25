@@ -445,88 +445,94 @@ export async function evaluateSandboxLifecycle(
   }
 
   try {
-    await updateSession(sessionId, {
-      lifecycleState: "hibernating",
-      lifecycleError: null,
-    });
-
-    const sandbox = await connectSandbox(sandboxState);
-
-    if (await hasActiveStreamForSession(sessionId)) {
-      await restoreActiveLifecycleState(sessionId, sandboxState);
-      return { action: "skipped", reason: "active-workflow" };
-    }
-
-    const refreshedSession = await getSessionById(sessionId);
-    if (
-      refreshedSession?.sandboxState &&
-      canOperateOnSandbox(refreshedSession.sandboxState)
-    ) {
-      const lifecycleTimingChanged =
-        refreshedSession.lastActivityAt?.getTime() !==
-          session.lastActivityAt?.getTime() ||
-        refreshedSession.hibernateAfter?.getTime() !==
-          session.hibernateAfter?.getTime() ||
-        refreshedSession.sandboxExpiresAt?.getTime() !==
-          session.sandboxExpiresAt?.getTime();
-
-      if (
-        lifecycleTimingChanged &&
-        Date.now() < getLifecycleDueAtMs(refreshedSession)
-      ) {
-        await restoreActiveLifecycleState(
-          sessionId,
-          refreshedSession.sandboxState,
-        );
-        return { action: "skipped", reason: "not-due-yet" };
-      }
-    }
-
     let savedSnapshotUrl: string | null = session.snapshotUrl ?? null;
     let savedSnapshotCreatedAt: Date | null = session.snapshotCreatedAt ?? null;
-    let r2ArchiveSucceeded = false;
-    try {
-      const { saveSandboxWorkspaceToR2 } = await import("./r2-sandbox-io");
-      const archived = await saveSandboxWorkspaceToR2({
-        sandbox,
-        userId: session.userId,
-        sessionId,
-        projectId: session.projectId,
+    if (sandboxState.type === "boxd") {
+      const { cleanupBoxdWorkspace } = await import("./verified-boxd-cleanup");
+      if (!(await cleanupBoxdWorkspace(sessionId)))
+        return { action: "skipped", reason: "workspace-busy" };
+    } else {
+      await updateSession(sessionId, {
+        lifecycleState: "hibernating",
+        lifecycleError: null,
       });
-      if (archived?.snapshotUrl) {
-        savedSnapshotUrl = archived.snapshotUrl;
-        savedSnapshotCreatedAt = new Date();
-        r2ArchiveSucceeded = true;
-      }
-    } catch (r2Err) {
-      console.warn(
-        `[Lifecycle] R2 workspace backup before hibernation failed for session ${sessionId}:`,
-        r2Err,
-      );
-    }
 
-    // Safety net: if R2 backup failed (e.g. R2 403/outage or oversized archive),
-    // fall back to a native Boxd snapshot before destroying the VM so user files
-    // are never silently wiped.
-    if (!r2ArchiveSucceeded && typeof sandbox.snapshot === "function") {
-      try {
-        const nativeSnap = await sandbox.snapshot();
-        if (nativeSnap?.snapshotId) {
-          savedSnapshotUrl = nativeSnap.snapshotId;
-          savedSnapshotCreatedAt = new Date();
+      const sandbox = await connectSandbox(sandboxState);
+
+      if (await hasActiveStreamForSession(sessionId)) {
+        await restoreActiveLifecycleState(sessionId, sandboxState);
+        return { action: "skipped", reason: "active-workflow" };
+      }
+
+      const refreshedSession = await getSessionById(sessionId);
+      if (
+        refreshedSession?.sandboxState &&
+        canOperateOnSandbox(refreshedSession.sandboxState)
+      ) {
+        const lifecycleTimingChanged =
+          refreshedSession.lastActivityAt?.getTime() !==
+            session.lastActivityAt?.getTime() ||
+          refreshedSession.hibernateAfter?.getTime() !==
+            session.hibernateAfter?.getTime() ||
+          refreshedSession.sandboxExpiresAt?.getTime() !==
+            session.sandboxExpiresAt?.getTime();
+
+        if (
+          lifecycleTimingChanged &&
+          Date.now() < getLifecycleDueAtMs(refreshedSession)
+        ) {
+          await restoreActiveLifecycleState(
+            sessionId,
+            refreshedSession.sandboxState,
+          );
+          return { action: "skipped", reason: "not-due-yet" };
         }
-      } catch (snapErr) {
+      }
+
+      let r2ArchiveSucceeded = false;
+      try {
+        const { saveSandboxWorkspaceToR2 } = await import("./r2-sandbox-io");
+        const archived = await saveSandboxWorkspaceToR2({
+          sandbox,
+          userId: session.userId,
+          sessionId,
+          projectId: session.projectId,
+        });
+        if (archived?.snapshotUrl) {
+          savedSnapshotUrl = archived.snapshotUrl;
+          savedSnapshotCreatedAt = new Date();
+          r2ArchiveSucceeded = true;
+        }
+      } catch (r2Err) {
         console.warn(
-          `[Lifecycle] Native Boxd snapshot fallback also failed for session ${sessionId}:`,
-          snapErr,
+          `[Lifecycle] R2 workspace backup before hibernation failed for session ${sessionId}:`,
+          r2Err,
         );
       }
-    }
 
-    if (typeof sandbox.destroy === "function") {
-      await sandbox.destroy();
-    } else {
-      await sandbox.stop();
+      // Safety net: if R2 backup failed (e.g. R2 403/outage or oversized archive),
+      // fall back to a native Boxd snapshot before destroying the VM so user files
+      // are never silently wiped.
+      if (!r2ArchiveSucceeded && typeof sandbox.snapshot === "function") {
+        try {
+          const nativeSnap = await sandbox.snapshot();
+          if (nativeSnap?.snapshotId) {
+            savedSnapshotUrl = nativeSnap.snapshotId;
+            savedSnapshotCreatedAt = new Date();
+          }
+        } catch (snapErr) {
+          console.warn(
+            `[Lifecycle] Native Boxd snapshot fallback also failed for session ${sessionId}:`,
+            snapErr,
+          );
+        }
+      }
+
+      if (typeof sandbox.destroy === "function") {
+        await sandbox.destroy();
+      } else {
+        await sandbox.stop();
+      }
     }
 
     if (
@@ -557,12 +563,13 @@ export async function evaluateSandboxLifecycle(
     const clearedState = clearSandboxState(sandboxState);
     // No lifecycleError in this patch: writing a value read before several
     // awaits would race the reconcile path that records the real failure.
-    await updateSession(sessionId, {
-      snapshotUrl: savedSnapshotUrl,
-      snapshotCreatedAt: savedSnapshotCreatedAt,
-      sandboxState: clearedState,
-      ...buildHibernatedLifecycleUpdate(),
-    });
+    if (sandboxState.type !== "boxd")
+      await updateSession(sessionId, {
+        snapshotUrl: savedSnapshotUrl,
+        snapshotCreatedAt: savedSnapshotCreatedAt,
+        sandboxState: clearedState,
+        ...buildHibernatedLifecycleUpdate(),
+      });
 
     // Anti-waste backend guarantees on idle destroy/stop:
     // 1. Session Boost auto-revert: if project is in `session_boost` mode and on
@@ -630,11 +637,12 @@ export async function evaluateSandboxLifecycle(
     return { action: "hibernated" };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    await updateSession(sessionId, {
-      lifecycleState: "failed",
-      lifecycleRunId: null,
-      lifecycleError: message,
-    });
+    if (sandboxState.type !== "boxd")
+      await updateSession(sessionId, {
+        lifecycleState: "failed",
+        lifecycleRunId: null,
+        lifecycleError: message,
+      });
     console.error(
       `[Lifecycle] Failed to evaluate sandbox lifecycle for session ${sessionId}:`,
       error,

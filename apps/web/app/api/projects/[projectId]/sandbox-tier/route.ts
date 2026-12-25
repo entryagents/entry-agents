@@ -154,6 +154,17 @@ export async function PATCH(
       const handle = getSandboxRuntimeHandle(s.sandboxState);
       if (!handle || !s.sandboxState || seenHandles.has(handle)) continue;
       seenHandles.add(handle);
+      if (s.sandboxState.type === "boxd") {
+        const { cleanupBoxdWorkspace } =
+          await import("@/lib/sandbox/verified-boxd-cleanup");
+        if (!(await cleanupBoxdWorkspace(s.id)))
+          return Response.json(
+            { error: "Workspace busy; restart deferred", restarted: false },
+            { status: 409 },
+          );
+        restarted = true;
+        continue;
+      }
 
       let savedSnapshotUrl = s.snapshotUrl ?? null;
       let savedSnapshotCreatedAt = s.snapshotCreatedAt ?? null;

@@ -4,7 +4,7 @@ import {
   deleteBoxdSnapshot,
   listAllBoxdSnapshots,
 } from "@entry-agents/sandbox";
-import { and, desc, eq, isNotNull, lt, ne } from "drizzle-orm";
+import { and, desc, eq, isNotNull, lt, ne, notLike } from "drizzle-orm";
 import {
   BUILDER_SNAPSHOT_RETENTION_DAYS,
   BUILDER_SNAPSHOT_RETENTION_MS,
@@ -123,6 +123,7 @@ export async function enforceUserSnapshotCap(
         eq(sessions.userId, userId),
         ne(sessions.status, "archived"),
         isNotNull(sessions.snapshotUrl),
+        notLike(sessions.snapshotUrl, "r2:%/verified/%"),
       ),
     )
     .orderBy(desc(sessions.snapshotCreatedAt));
@@ -135,7 +136,7 @@ export async function enforceUserSnapshotCap(
   }> = [];
 
   for (const row of rows) {
-    if (!row.snapshotUrl) continue;
+    if (!row.snapshotUrl || row.snapshotUrl.includes("/verified/")) continue;
     if (!seenSnapshots.has(row.snapshotUrl)) {
       seenSnapshots.add(row.snapshotUrl);
       orderedUniqueSnapshots.push({
@@ -208,6 +209,7 @@ export async function reapExpiredBoxdSnapshots(
     .where(
       and(
         isNotNull(sessions.snapshotUrl),
+        notLike(sessions.snapshotUrl, "r2:%/verified/%"),
         lt(sessions.snapshotCreatedAt, cutoff),
       ),
     );
@@ -232,6 +234,7 @@ export async function reapExpiredBoxdSnapshots(
       .where(
         and(
           isNotNull(sessions.snapshotUrl),
+          notLike(sessions.snapshotUrl, "r2:%/verified/%"),
           lt(sessions.snapshotCreatedAt, cutoff),
         ),
       );

@@ -181,6 +181,23 @@ export async function DELETE(req: Request) {
     return Response.json({ success: true, alreadyStopped: true });
   }
 
+  if (sessionRecord.sandboxState.type === "boxd") {
+    const { cleanupBoxdWorkspace } =
+      await import("@/lib/sandbox/verified-boxd-cleanup");
+    try {
+      if (!(await cleanupBoxdWorkspace(sessionId)))
+        return Response.json(
+          { error: "Workspace busy; retry later" },
+          { status: 409 },
+        );
+    } catch {
+      return Response.json(
+        { error: "Workspace backup or deletion failed; handle retained" },
+        { status: 503 },
+      );
+    }
+    return Response.json({ success: true });
+  }
   const sandbox = await connectSandbox(sessionRecord.sandboxState);
   await sandbox.stop();
 

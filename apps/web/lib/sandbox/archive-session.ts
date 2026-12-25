@@ -162,6 +162,12 @@ export async function finalizeArchivedSessionSandboxInline(
       return;
     }
 
+    if (archivedSession.sandboxState.type === "boxd") {
+      const { cleanupBoxdWorkspace } = await import("./verified-boxd-cleanup");
+      await cleanupBoxdWorkspace(sessionId);
+      return;
+    }
+
     const [
       { getSessionsByUserId },
       { isUserAdmin },

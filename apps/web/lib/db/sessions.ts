@@ -520,6 +520,10 @@ export async function claimSessionSandboxProvisioningRunId(
       and(
         eq(sessions.id, sessionId),
         isNull(sessions.sandboxProvisioningRunId),
+        or(
+          isNull(sessions.lifecycleState),
+          ne(sessions.lifecycleState, "hibernating"),
+        ),
       ),
     )
     .returning({ id: sessions.id });

@@ -40,7 +40,10 @@ export async function kickSandboxProvisioningWorkflow(
   if (!session) {
     return { status: "skipped" };
   }
-  if (session.status === "archived") {
+  if (
+    session.status === "archived" ||
+    session.lifecycleState === "hibernating"
+  ) {
     return { status: "skipped" };
   }
   if (isSandboxActive(session.sandboxState)) {

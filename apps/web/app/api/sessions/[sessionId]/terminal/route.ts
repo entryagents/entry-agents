@@ -1,3 +1,7 @@
+import {
+  acquireWorkspaceOperation,
+  WorkspaceOperationBusyError,
+} from "@/lib/sandbox/workspace-operation-lease";
 import { connectSandbox } from "@entry-agents/sandbox";
 import {
   requireAuthenticatedUser,
@@ -61,7 +65,9 @@ export async function POST(req: Request, context: RouteContext) {
     return Response.json({ error: "Sandbox state missing" }, { status: 400 });
   }
 
+  let release: (() => Promise<void>) | undefined;
   try {
+    release = await acquireWorkspaceOperation(sessionRecord, "terminal");
     const sandbox = await connectSandbox(sessionRecord.sandboxState, {
       lightweight: true,
     });
@@ -82,6 +88,8 @@ export async function POST(req: Request, context: RouteContext) {
       truncated: Boolean(result.truncated),
     } satisfies TerminalExecResponse);
   } catch (error) {
+    if (error instanceof WorkspaceOperationBusyError)
+      return Response.json({ error: error.message }, { status: 409 });
     console.error("Failed to execute terminal command:", error);
     return Response.json(
       {
@@ -90,5 +98,7 @@ export async function POST(req: Request, context: RouteContext) {
       },
       { status: 500 },
     );
+  } finally {
+    await release?.();
   }
 }

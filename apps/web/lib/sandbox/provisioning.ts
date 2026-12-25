@@ -276,6 +276,9 @@ export async function provisionSessionSandbox(params: {
     throw new Error("Session is archived");
   }
 
+  if (session.lifecycleState === "hibernating")
+    throw new Error("Workspace backup in progress; retry shortly");
+
   const didSetupWorkspace = !isSandboxActive(session.sandboxState);
   const [user, isAdmin, userSessions] = await Promise.all([
     getUserById(session.userId),
@@ -420,12 +423,13 @@ export async function provisionSessionSandbox(params: {
     sandboxPolicy.snapshotRetentionDays * 24 * 60 * 60 * 1000;
   const restorableR2SnapshotUrl =
     isR2SnapshotUrl(session.snapshotUrl) &&
-    isSnapshotRestorable(
-      session.snapshotUrl,
-      session.snapshotCreatedAt,
-      Date.now(),
-      snapshotRetentionMs,
-    )
+    (session.snapshotUrl?.includes("/verified/") ||
+      isSnapshotRestorable(
+        session.snapshotUrl,
+        session.snapshotCreatedAt,
+        Date.now(),
+        snapshotRetentionMs,
+      ))
       ? (session.snapshotUrl ?? undefined)
       : undefined;
 
@@ -552,8 +556,20 @@ export async function provisionSessionSandbox(params: {
       });
 
       const EVICTION_TIMEOUT_MS = 20_000;
-      await Promise.allSettled(
+      await Promise.all(
         evictions.map(async (candidate) => {
+          if (candidate.state.type === "boxd") {
+            const { cleanupBoxdWorkspace } =
+              await import("./verified-boxd-cleanup");
+            if (
+              !candidate.sessionIds[0] ||
+              !(await cleanupBoxdWorkspace(candidate.sessionIds[0]))
+            )
+              throw new Error(
+                "Idle Boxd workspace is busy; cannot reclaim safely",
+              );
+            return;
+          }
           let savedSnapshotUrl: string | null = null;
           const primaryEvictedSession = userSessions.find((s) =>
             candidate.sessionIds.includes(s.id),
@@ -625,6 +641,7 @@ export async function provisionSessionSandbox(params: {
         );
       }
     } catch (reclaimError) {
+      if (provider.id === "boxd") throw reclaimError;
       console.warn(
         "[sandbox] Best-effort idle sandbox reclamation failed:",
         reclaimError instanceof Error ? reclaimError.message : reclaimError,
@@ -641,6 +658,7 @@ export async function provisionSessionSandbox(params: {
         sandbox = await connectWithOptions(reuseDecision.targetState, false);
         stateOverrideForFallback = reuseDecision.targetState;
       } catch (attachError) {
+        if (reuseDecision.targetState.type === "boxd") throw attachError;
         console.warn(
           `[sandbox] Failed to attach reusable sandbox from session ${reuseDecision.sourceSessionId}; clearing stale state and provisioning fresh:`,
           attachError instanceof Error ? attachError.message : attachError,
@@ -676,7 +694,10 @@ export async function provisionSessionSandbox(params: {
   }
 
   let restoredFromR2 = false;
-  if (effectiveR2SnapshotUrl) {
+  if (
+    effectiveR2SnapshotUrl &&
+    (didSetupWorkspace || !effectiveR2SnapshotUrl.includes("/verified/"))
+  ) {
     const restoreResult = await restoreSandboxWorkspaceFromR2({
       sandbox,
       snapshotUrl: effectiveR2SnapshotUrl,
@@ -686,8 +707,14 @@ export async function provisionSessionSandbox(params: {
         `[sandbox] Failed to restore R2 workspace ${effectiveR2SnapshotUrl} for session ${session.id}:`,
         restoreErr instanceof Error ? restoreErr.message : restoreErr,
       );
+      if (effectiveR2SnapshotUrl?.includes("/verified/")) throw restoreErr;
       return { restored: false, bytes: 0 };
     });
+    if (
+      effectiveR2SnapshotUrl.includes("/verified/") &&
+      !restoreResult.restored
+    )
+      throw new Error("Verified workspace archive could not be restored");
     restoredFromR2 = restoreResult.restored;
   }
 
