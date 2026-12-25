@@ -3163,6 +3163,7 @@ export async function runAgentWorkflow(options: Options) {
     const runtimePromise = resolveChatSandboxRuntime({
       userId: options.userId,
       sessionId: options.sessionId,
+      ...(options.sandboxFreeOnly ? { sandboxFreeOnly: true } : {}),
     });
     // turnBootstrapPromise already started in parallel with modelRuntimePromise above.
     const vercelConnectedPromise = turnBootstrapPromise.then(
@@ -3212,7 +3213,7 @@ export async function runAgentWorkflow(options: Options) {
         converted = await convertMessages(uiMessagesForConversion);
       } else {
         const runtime = await runtimePromise;
-        if (!runtime?.workingDirectory) {
+        if (!runtime?.workingDirectory || !runtime.sandboxState) {
           converted = await convertMessages(uiMessagesForConversion);
         } else {
           try {
@@ -3360,7 +3361,7 @@ export async function runAgentWorkflow(options: Options) {
       // object becomes a `runAgentStep` argument, and the Workflow SDK
       // fails the run with a non-retryable SerializationError on an
       // `undefined` step argument value.
-      ...(runtime?.workingDirectory
+      ...(runtime?.workingDirectory && runtime.sandboxState
         ? {
             sandbox: {
               state: runtime.sandboxState,
@@ -4626,6 +4627,8 @@ export async function runAgentWorkflow(options: Options) {
 
     const canAutoCommit =
       finishedNaturally &&
+      !options.readOnlyGithub &&
+      !options.sandboxFreeOnly &&
       (options.autoCommitEnabled ?? modelRuntime.autoCommitEnabled) &&
       sandboxState != null &&
       repoOwner != null &&

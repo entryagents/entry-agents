@@ -1605,6 +1605,36 @@ describe("runAgentWorkflow", () => {
     );
   });
 
+  test("forwards sandbox-free mode to runtime and blocks automatic commits even with an existing sandbox", async () => {
+    await runAgentWorkflow(
+      makeOptions({
+        sandboxFreeOnly: true,
+        autoCommitEnabled: true,
+        autoCreatePrEnabled: true,
+      }),
+    );
+    expect(spies.resolveChatSandboxRuntime).toHaveBeenCalledWith({
+      userId: "user-1",
+      sessionId: "session-1",
+      sandboxFreeOnly: true,
+    });
+    expect(spies.hasAutoCommitChangesStep).not.toHaveBeenCalled();
+    expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+    expect(spies.runAutoCreatePrStep).not.toHaveBeenCalled();
+  });
+
+  test("read-only review does not auto-commit or push even with enabled user settings", async () => {
+    await runAgentWorkflow(
+      makeOptions({
+        readOnlyGithub: true,
+        autoCommitEnabled: true,
+        autoCreatePrEnabled: true,
+      }),
+    );
+    expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+    expect(spies.runAutoCreatePrStep).not.toHaveBeenCalled();
+  });
+
   test("runs auto PR creation when enabled and not aborted", async () => {
     await runAgentWorkflow(
       makeOptions({
