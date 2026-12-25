@@ -153,6 +153,35 @@ describe("ensureBoxdMachineAgentReady", () => {
     ]);
   });
 
+  test("preserveDisk retains the VM when both in-place recovery attempts fail", async () => {
+    const calls: string[] = [];
+    const original = new Error("exec timed out after 12000ms");
+    await expect(
+      ensureBoxdMachineAgentReady(baseMachine, {
+        preserveDisk: true,
+        execProbe: async () => {
+          throw original;
+        },
+        reboot: async () => {
+          throw new Error("reboot failed");
+        },
+        stop: async () => {
+          throw new Error("stop failed");
+        },
+        start: async () => {},
+        waitUntilReady: async () => {},
+        deleteMachine: async () => {
+          calls.push("delete");
+        },
+        createReplacement: async () => {
+          calls.push("replace");
+          return baseMachine;
+        },
+      }),
+    ).rejects.toThrow("machine retained");
+    expect(calls).toEqual([]);
+  });
+
   test("reprovisions a fresh VM when reboot and stop both fail on a zombie node", async () => {
     const calls: string[] = [];
     const res = await ensureBoxdMachineAgentReady(baseMachine, {
