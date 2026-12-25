@@ -247,7 +247,7 @@ export default function SettingsBillingPage() {
                 </div>
                 <p className="text-xs text-muted-foreground">
                   {window.resetsAt
-                    ? `Next reset: ${new Date(window.resetsAt).toLocaleString()}`
+                    ? `${label === "Pass window" ? "Pass ends" : "Next reset"}: ${new Date(window.resetsAt).toLocaleString()}`
                     : "No reset time currently recorded"}
                 </p>
               </div>
