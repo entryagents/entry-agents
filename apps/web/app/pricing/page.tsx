@@ -11,12 +11,16 @@ import { getSandboxPlanPolicy } from "@/lib/billing/sandbox-limits";
 import { getIncludedSandboxSecondsForPlan } from "@/lib/billing/sandbox-metering";
 import { getSandboxPolicyConfig } from "@/lib/billing/sandbox-policy-store";
 import { SITE_URL } from "@/lib/site";
-import { PlansCatalog, type PlanRow } from "./plans-catalog";
+import {
+  PlansCatalog,
+  type PlanRow,
+  type OverflowRates,
+} from "./plans-catalog";
 
 export const metadata: Metadata = {
   title: "Pricing",
   description:
-    "Entry one-time passes — Free ($0), Sprint ($1.50/7d or $4/30d), Builder ($3.50/7d or $10/30d), and Scale ($8/7d or $25/30d) with included cloud Linux workspaces and never-expiring Extra Credits.",
+    "Entry one-time passes — Free ($0), Sprint ($1.50/7d or $4/month), Builder ($3.50/7d or $10/month), and Scale ($8/7d or $25/month) with included cloud Linux workspaces and never-expiring Extra Credits.",
   alternates: {
     canonical: "/pricing",
   },
@@ -24,23 +28,26 @@ export const metadata: Metadata = {
     url: "/pricing",
     title: "Entry Agents pricing — Weekly and Monthly coding agent passes",
     description:
-      "Free ($0), Sprint ($1.50/7d or $4/30d), Builder ($3.50/7d or $10/30d), and Scale ($8/7d or $25/30d) with Flash credit stretch and included Linux VM hours.",
+      "Free ($0), Sprint ($1.50/7d or $4/month), Builder ($3.50/7d or $10/month), and Scale ($8/7d or $25/month) with Flash credit stretch and included Linux VM hours.",
   },
   twitter: {
     title: "Entry Agents pricing — Weekly and Monthly coding agent passes",
     description:
-      "Free ($0), Sprint ($1.50/7d or $4/30d), Builder ($3.50/7d or $10/30d), and Scale ($8/7d or $25/30d) with Flash credit stretch and included Linux VM hours.",
+      "Free ($0), Sprint ($1.50/7d or $4/month), Builder ($3.50/7d or $10/month), and Scale ($8/7d or $25/month) with Flash credit stretch and included Linux VM hours.",
   },
 };
 
 export const dynamic = "force-dynamic";
 
-async function getInitialPlans(): Promise<PlanRow[]> {
+async function getInitialPlans(): Promise<{
+  plans: PlanRow[];
+  overflowRates: OverflowRates;
+}> {
   const [dealsConfig, sandboxPolicyConfig] = await Promise.all([
     getModelDealsConfig(),
     getSandboxPolicyConfig(),
   ]);
-  return ACTIVE_PLAN_IDS.map((id) => {
+  const plans: PlanRow[] = ACTIVE_PLAN_IDS.map((id) => {
     const plan = PLAN_CATALOG[id];
     const sandboxPolicy = getSandboxPlanPolicy(plan.id, false);
     const includedHours = Number(
@@ -57,6 +64,7 @@ async function getInitialPlans(): Promise<PlanRow[]> {
       priceUsdCents: plan.priceUsdCents,
       priceNgn: resolvePlanNairaPrice(plan.id, plan.priceUsdCents),
       creditGrantCents: plan.creditGrantCents,
+      usageWindows: plan.usageWindows ?? null,
       modelAccess: plan.modelAccess,
       dailyPromptLimit: plan.dailyPromptLimit ?? null,
       backgroundRunLabel: plan.backgroundRunLabel,
@@ -69,13 +77,19 @@ async function getInitialPlans(): Promise<PlanRow[]> {
       deals: getActiveDealsSummaryForPlan(plan.id, dealsConfig),
     };
   });
+  return {
+    plans,
+    overflowRates: {
+      standardCentsPerHour: sandboxPolicyConfig.standardOverflowCentsPerHour,
+      heavyCentsPerHour: sandboxPolicyConfig.heavyOverflowCentsPerHour,
+      ultraCentsPerHour: sandboxPolicyConfig.ultraOverflowCentsPerHour ?? 48,
+    },
+  };
 }
 
 export default async function PricingPage() {
-  const [initialPlans, reqHeaders] = await Promise.all([
-    getInitialPlans(),
-    headers(),
-  ]);
+  const [{ plans: initialPlans, overflowRates }, reqHeaders] =
+    await Promise.all([getInitialPlans(), headers()]);
   const country = reqHeaders.get("x-vercel-ip-country")?.trim().toUpperCase();
   const initialCurrency: "NGN" | "USD" = country === "NG" ? "NGN" : "USD";
 
@@ -88,7 +102,7 @@ export default async function PricingPage() {
     url: `${SITE_URL}/pricing`,
     offers: initialPlans.map((plan) => ({
       "@type": "Offer",
-      name: `Entry ${plan.name}${plan.cadence === "weekly" ? " 7-Day Pass" : plan.cadence === "monthly" ? " 30-Day Pass" : ""}`,
+      name: `Entry ${plan.name}${plan.cadence === "weekly" ? " 7-Day Pass" : plan.cadence === "monthly" ? " Monthly Pass" : ""}`,
       price: (plan.priceUsdCents / 100).toFixed(2),
       priceCurrency: "USD",
       availability: "https://schema.org/InStock",
@@ -106,6 +120,7 @@ export default async function PricingPage() {
       <PlansCatalog
         initialPlans={initialPlans}
         initialCurrency={initialCurrency}
+        initialOverflowRates={overflowRates}
       />
     </>
   );

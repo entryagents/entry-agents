@@ -122,7 +122,7 @@ const WORKSPACE_CONTROLS = [
   {
     control: "Compute spec toggle",
     purpose:
-      "All workspaces default to 1 vCPU / 4 GB (100 GB persistent disk). On Scale, switch to 2 vCPU / 8 GB or 4 vCPU / 16 GB per project directly from the workspace header with optional Snapshot & Restart Now.",
+      "Workspaces default to 1 vCPU / 4 GB (100 GB disk). On Scale, switch to 2 vCPU / 8 GB or 4 vCPU / 16 GB per project directly from the workspace header with optional Snapshot & Restart Now.",
   },
   {
     control: "Context bar & /compact",
@@ -167,11 +167,15 @@ const WORKSPACE_BILLING_BASICS = [
   },
   {
     title: "Durable background runs & snapshots",
-    body: "Long installs, builds, and test suites keep running on server checkpoints for up to 4h (Sprint), 16h (Builder), or 24h (Scale). Workspaces snapshot automatically (up to 30 days on Scale) and tool timers resume accurately after page reloads.",
+    body: "Long installs, builds, and test suites keep running on server checkpoints for up to 4h (Sprint), 16h (Builder), or 24h (Scale). Workspace snapshots have plan-dependent retention (up to 30 days on Scale). Check the latest saved state in the workspace before relying on a backup.",
+  },
+  {
+    title: "Model credit pacing",
+    body: "Paid passes have 5-hour, 7-day and pass-wide usage caps. View the actual caps for each plan on Pricing and your remaining credit and reset timestamps in Settings → Billing.",
   },
   {
     title: "One-time passes & Extra Credits",
-    body: "Start with a 7-day pass ($1.50 Sprint, $3.50 Builder, $8 Scale) or save 33% with a 30-day pass ($4, $10, $25). Passes do not auto-renew. Add never-expiring Extra Credits anytime from Settings → Billing.",
+    body: "Start with a 7-day pass ($1.50 Sprint, $3.50 Builder, $8 Scale) or choose a calendar-month pass ($4, $10, $25). Savings vary by plan. Passes do not auto-renew, and unused included model credit expires at the end of the pass. Add never-expiring Extra Credits anytime from Settings → Billing.",
   },
 ] as const;
 

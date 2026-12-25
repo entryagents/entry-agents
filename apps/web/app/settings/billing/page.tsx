@@ -2,12 +2,13 @@
 
 import { ExternalLink, Info, Loader2, Plus } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { EntryMark } from "@/components/entry-mark";
 import {
   formatExpirationDate,
   useBillingMe,
+  triggerBillingSync,
 } from "@/components/sidebar-billing-widget";
 import { Button } from "@/components/ui/button";
 import { useSession } from "@/hooks/use-session";
@@ -42,22 +43,35 @@ function getDaysUntil(isoString: string | null | undefined): number | null {
 }
 
 export default function SettingsBillingPage() {
-  const { data: billing, isLoading: isBillingLoading } = useBillingMe();
+  const {
+    data: billing,
+    isLoading: isBillingLoading,
+    error: billingError,
+    mutate: refreshBilling,
+  } = useBillingMe();
   const { session } = useSession();
   const [isCheckingOut, setIsCheckingOut] = useState<number | null>(null);
   const [showTopupPicker, setShowTopupPicker] = useState(false);
-
+  const [topupCurrency, setTopupCurrency] = useState<"NGN" | "USD" | null>(
+    null,
+  );
+  const [savingPreference, setSavingPreference] = useState(false);
+  const checkoutInFlight = useRef(false);
   const isNgn = billing?.detectedCurrency === "NGN";
+  const selectedTopupCurrency = topupCurrency ?? (isNgn ? "NGN" : "USD");
 
   const handleTopup = async (amountCents: number) => {
+    if (checkoutInFlight.current || billingError || !billing) return;
+    checkoutInFlight.current = true;
     setIsCheckingOut(amountCents);
+    let redirecting = false;
     try {
       const res = await fetch("/api/billing/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           topupAmountCents: amountCents,
-          currency: isNgn ? "NGN" : "USD",
+          currency: selectedTopupCurrency,
         }),
       });
       const data = (await res.json().catch(() => null)) as {
@@ -68,23 +82,44 @@ export default function SettingsBillingPage() {
         toast.error(data?.error ?? "Failed to create top-up checkout");
         return;
       }
-      if (data?.checkoutUrl) {
-        window.location.href = data.checkoutUrl;
-      }
+      if (!data?.checkoutUrl) throw new Error("No checkout link returned");
+      window.location.href = data.checkoutUrl;
+      redirecting = true;
     } catch {
       toast.error("An unexpected error occurred starting checkout");
     } finally {
-      setIsCheckingOut(null);
+      if (!redirecting) {
+        checkoutInFlight.current = false;
+        setIsCheckingOut(null);
+      }
     }
   };
 
-  if (isBillingLoading || !billing) {
-    return <div className="py-8 text-sm text-muted-foreground">Loading…</div>;
+  if (!billing && billingError) {
+    return (
+      <div
+        role="alert"
+        className="space-y-3 py-8 text-sm text-muted-foreground"
+      >
+        <p>Billing could not be loaded. Your balance has not been verified.</p>
+        <Button type="button" onClick={() => void refreshBilling()}>
+          Retry billing
+        </Button>
+      </div>
+    );
   }
+  if (isBillingLoading && !billing)
+    return <div className="py-8 text-sm text-muted-foreground">Loading…</div>;
+  if (!billing)
+    return (
+      <div className="py-8 text-sm text-muted-foreground">
+        Billing information unavailable.
+      </div>
+    );
 
   const isPaidPlan = billing.plan !== "free";
   const isWeeklyPass = billing.plan.endsWith("_weekly");
-  const passCycleLabel = isWeeklyPass ? "7-day pass" : "30-day pass";
+  const passCycleLabel = isWeeklyPass ? "7-day pass" : "monthly pass";
   const priceCents = PLAN_PRICE_CENTS[billing.plan] ?? 0;
   const planPriceLabel = isNgn
     ? `₦${resolvePlanNairaPrice(billing.plan, priceCents).toLocaleString("en-NG")}`
@@ -124,6 +159,23 @@ export default function SettingsBillingPage() {
         Billing
       </h1>
 
+      {billingError ? (
+        <div
+          role="alert"
+          className="rounded-lg border border-destructive/30 p-3 text-sm"
+        >
+          Showing last-known billing data. Checkout and preference changes are
+          paused until it refreshes.{" "}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void refreshBilling()}
+          >
+            Retry
+          </Button>
+        </div>
+      ) : null}
       {/* Current Plan Section */}
       <section className="space-y-2.5">
         <h2 className="text-sm font-medium text-muted-foreground">
@@ -164,6 +216,45 @@ export default function SettingsBillingPage() {
         </div>
       </section>
 
+      {billing.usageWindows && !billing.isAdmin ? (
+        <section
+          className="rounded-xl border border-border bg-card p-5 space-y-3"
+          aria-label="Model credit usage limits"
+        >
+          <h2 className="text-base font-semibold">Model credit usage limits</h2>
+          <p className="text-sm text-muted-foreground">
+            Window availability is separate from your credit balance. A request
+            can be blocked when a limit is reached even if credit remains.
+          </p>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {(
+              [
+                ["5-hour window", billing.usageWindows.fiveHour],
+                ["7-day window", billing.usageWindows.weekly],
+                ["Pass window", billing.usageWindows.monthly],
+              ] as const
+            ).map(([label, window]) => (
+              <div
+                key={label}
+                className="rounded-lg border border-border p-3 space-y-1"
+              >
+                <div className="text-sm font-medium">{label}</div>
+                <div className="text-sm tabular-nums">
+                  {formatUsdCents(
+                    Math.max(0, window.limitCents - window.usedCents),
+                  )}{" "}
+                  of {formatUsdCents(window.limitCents)} remaining
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {window.resetsAt
+                    ? `Next reset: ${new Date(window.resetsAt).toLocaleString()}`
+                    : "No reset time currently recorded"}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
       {/* Workspace Compute Section */}
       {billing.sandboxUsage ? (
         <section className="rounded-xl border border-border bg-card p-5">
@@ -314,29 +405,48 @@ export default function SettingsBillingPage() {
                     Auto-step down to 1 vCPU before overflow
                   </div>
                   <div className="text-muted-foreground">
-                    Automatically drops 2x8 and 4x16 workspaces back to 1x4
-                    ($0.12/hr) when included vCPU-hours run out.
+                    Automatically drops 2x8 and 4x16 workspaces back to 1x4 (
+                    {formatUsdCents(
+                      billing.sandboxUsage.standardOverflowCentsPerHour,
+                    )}
+                    /hr) when included vCPU-hours run out.
                   </div>
                 </div>
                 <input
                   id="auto-step-down-overflow"
                   type="checkbox"
-                  defaultChecked={billing.autoStepDownOnOverflow ?? true}
+                  checked={billing.autoStepDownOnOverflow ?? true}
+                  disabled={savingPreference || Boolean(billingError)}
                   onChange={async (e) => {
                     const checked = e.target.checked;
-                    const res = await fetch("/api/billing/me", {
-                      method: "PATCH",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ autoStepDownOnOverflow: checked }),
-                    });
-                    if (res.ok) {
+                    setSavingPreference(true);
+                    try {
+                      const res = await fetch("/api/billing/me", {
+                        method: "PATCH",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                          autoStepDownOnOverflow: checked,
+                        }),
+                      });
+                      if (!res.ok) throw new Error("Preference not saved");
+                      await refreshBilling(
+                        (current) =>
+                          current
+                            ? { ...current, autoStepDownOnOverflow: checked }
+                            : current,
+                        { revalidate: false },
+                      );
+                      triggerBillingSync();
                       toast.success(
                         checked
                           ? "Auto-step down enabled before paid overflow"
                           : "Auto-step down disabled",
                       );
-                    } else {
+                    } catch {
                       toast.error("Could not update preference");
+                      void refreshBilling();
+                    } finally {
+                      setSavingPreference(false);
                     }
                   }}
                   className="size-4 shrink-0 rounded border-border"
@@ -409,6 +519,21 @@ export default function SettingsBillingPage() {
             <span className="mr-1 text-xs font-medium text-muted-foreground">
               Select top-up amount
             </span>
+            <label className="flex items-center gap-2 text-xs">
+              Checkout currency
+              <select
+                aria-label="Checkout currency"
+                value={selectedTopupCurrency}
+                disabled={isCheckingOut !== null}
+                onChange={(event) =>
+                  setTopupCurrency(event.target.value === "NGN" ? "NGN" : "USD")
+                }
+                className="rounded border border-border bg-background p-1"
+              >
+                <option value="USD">USD ($)</option>
+                <option value="NGN">NGN (₦)</option>
+              </select>
+            </label>
             {[500, 1000, 2500, 5000].map((amount) => {
               const ngnApprox = resolveTopupNairaPrice(amount);
               return (
@@ -417,13 +542,13 @@ export default function SettingsBillingPage() {
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={isCheckingOut !== null}
+                  disabled={isCheckingOut !== null || Boolean(billingError)}
                   onClick={() => void handleTopup(amount)}
                   className="h-7 cursor-pointer rounded-md bg-background px-2.5 font-mono text-xs font-medium tabular-nums"
                 >
                   {isCheckingOut === amount ? (
                     <Loader2 className="size-3 animate-spin" />
-                  ) : isNgn ? (
+                  ) : selectedTopupCurrency === "NGN" ? (
                     `+$${amount / 100} (₦${ngnApprox.toLocaleString("en-NG")})`
                   ) : (
                     `+$${amount / 100}`
@@ -575,7 +700,7 @@ export default function SettingsBillingPage() {
               {isPaidPlan ? (
                 <tr>
                   <td className="py-3 md:py-2 font-medium text-foreground">
-                    {isWeeklyPass ? "7-day pass" : "30-day pass"}
+                    {isWeeklyPass ? "7-day pass" : "monthly pass"}
                   </td>
                   <td className="py-3 md:py-2 font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
                     {planCreditCents > grantCents

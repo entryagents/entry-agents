@@ -3,6 +3,7 @@ import { getServerSession } from "@/lib/session/get-server-session";
 import { createCheckoutSession } from "@/lib/billing/bachs";
 import {
   PLAN_CATALOG,
+  ACTIVE_PLAN_IDS,
   normalizePlanId,
   localCurrencyOptionsFor,
   localCurrencyOptionsForPlan,
@@ -28,8 +29,8 @@ interface CheckoutRequest {
 function resolveCheckoutBillingCurrency(
   requested: string | undefined,
   countryHeader: string | null,
-): "NGN" | "GHS" | "KES" | undefined {
-  if (requested === "USD") return undefined;
+): SupportedBillingCurrency | undefined {
+  if (requested === "USD") return "USD";
   if (requested === "NGN" || requested === "GHS" || requested === "KES") {
     return requested;
   }
@@ -54,6 +55,17 @@ export async function POST(req: Request) {
   }
 
   const body = (await req.json().catch(() => ({}))) as CheckoutRequest;
+  if (
+    !body ||
+    typeof body !== "object" ||
+    (body.currency !== undefined &&
+      !["NGN", "USD", "GHS", "KES"].includes(body.currency))
+  ) {
+    return Response.json(
+      { error: "Unsupported checkout currency or request" },
+      { status: 400 },
+    );
+  }
   const origin = new URL(req.url).origin;
   const successUrl = `${origin}/billing/callback`;
   const cancelUrl = `${origin}/pricing`;
@@ -103,7 +115,11 @@ export async function POST(req: Request) {
     }
 
     const normalizedPlanId = normalizePlanId(body.planId);
-    if (!normalizedPlanId || normalizedPlanId === "free") {
+    if (
+      !normalizedPlanId ||
+      normalizedPlanId === "free" ||
+      !ACTIVE_PLAN_IDS.includes(normalizedPlanId)
+    ) {
       return Response.json(
         {
           error:
@@ -115,19 +131,12 @@ export async function POST(req: Request) {
 
     const plan = PLAN_CATALOG[normalizedPlanId];
     const reference = `pass_${plan.id}_${session.user.id}_${nanoid()}`;
-    const chosenWindowMode =
-      plan.id === "entry" &&
-      (body.windowMode === "rolling" || body.windowMode === "fixed")
-        ? body.windowMode
-        : undefined;
-
     const passMetadata: Record<string, string> = {
       userId: session.user.id,
       kind: "plan_pass",
       planId: plan.id,
       usdAmountCents: String(plan.priceUsdCents),
       billingCurrency: billingCurrency ?? "USD",
-      ...(chosenWindowMode ? { windowMode: chosenWindowMode } : {}),
     };
 
     const result = await createCheckoutSession({

@@ -7,9 +7,14 @@ import { LandingFooter } from "@/components/landing/footer";
 import { LandingNav } from "@/components/landing/nav";
 import {
   buildPricingLoginRedirectUrl,
+  classifyBillingAuthResponse,
+  isPaidPricingPlanId,
   parsePricingSubscribeIntent,
 } from "./pricing-auth-redirect";
-import { resolveTopupNairaPrice } from "@/lib/billing/plans";
+import {
+  resolveTopupNairaPrice,
+  type PlanUsageWindows,
+} from "@/lib/billing/plans";
 import { PricingMatrix } from "./pricing-matrix";
 
 export interface PlanDealBadge {
@@ -39,9 +44,15 @@ export interface PlanRow {
   heavyVmAllowed?: boolean;
   overflowAllowed?: boolean;
   deals?: PlanDealBadge[];
+  usageWindows?: PlanUsageWindows | null;
 }
 
 export type DisplayCurrency = "USD" | "NGN";
+export interface OverflowRates {
+  standardCentsPerHour: number;
+  heavyCentsPerHour: number;
+  ultraCentsPerHour: number;
+}
 
 interface BillingMeResponse {
   plan: string;
@@ -169,23 +180,42 @@ function getPlanBullets(plan: PlanRow, currency: DisplayCurrency): string[] {
       ? `${plan.sandboxHoursCap} vCPU-hrs included (${plan.sandboxHoursCap}h @ 1x4 · ${Math.floor(plan.sandboxHoursCap / 2)}h @ 2x8 · ${Math.floor(plan.sandboxHoursCap / 4)}h @ 4x16)`
       : `${plan.sandboxHoursCap} vCPU-hrs cloud VM included`,
     `Up to ${plan.backgroundRunLabel} background runs · ${plan.snapshotRetentionDays}d snapshots`,
+    ...(plan.usageWindows
+      ? [
+          `${formatCleanPrice(plan.usageWindows.fiveHourLimitCents)} / 5h USD credit cap`,
+          `${formatCleanPrice(plan.usageWindows.weeklyLimitCents)} / 7d cap · ${formatCleanPrice(plan.usageWindows.monthlyLimitCents)} / pass cap`,
+        ]
+      : []),
   ];
 }
 
 export function PlansCatalog({
   initialPlans,
   initialCurrency = "USD",
+  initialOverflowRates,
 }: {
   initialPlans: PlanRow[];
   initialCurrency?: DisplayCurrency;
+  initialOverflowRates: OverflowRates;
 }) {
   const [plans, setPlans] = useState<PlanRow[]>(initialPlans);
+  const [overflowRates, setOverflowRates] = useState(initialOverflowRates);
   const [cadence, setCadence] = useState<"weekly" | "monthly">("monthly");
   const [currency, setCurrency] = useState<DisplayCurrency>(initialCurrency);
   const [pendingPlan, setPendingPlan] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [me, setMe] = useState<BillingMeResponse | null | undefined>(undefined);
-  const handledReturnIntentRef = useRef(false);
+  const [authError, setAuthError] = useState(false);
+  const [authRetry, setAuthRetry] = useState(0);
+  const [confirmation, setConfirmation] = useState<{
+    planId: string;
+    currency: DisplayCurrency;
+  } | null>(null);
+  const checkoutInFlight = useRef(false);
+  const confirmationRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (confirmation) confirmationRef.current?.focus();
+  }, [confirmation]);
 
   useEffect(() => {
     fetch("/api/billing/plans", { cache: "no-store" })
@@ -194,18 +224,78 @@ export function PlansCatalog({
         if (Array.isArray(data?.plans) && data.plans.length > 0) {
           setPlans(data.plans);
         }
+        const rates = data?.overflowRates;
+        if (
+          rates &&
+          [
+            rates.standardCentsPerHour,
+            rates.heavyCentsPerHour,
+            rates.ultraCentsPerHour,
+          ].every(
+            (rate) =>
+              typeof rate === "number" && Number.isFinite(rate) && rate >= 0,
+          )
+        )
+          setOverflowRates(rates);
       })
       .catch(() => {});
 
-    fetch("/api/billing/me")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => setMe(data))
-      .catch(() => setMe(null));
+    // Restore selection, not payment. A fresh explicit click is required after login.
+    const intent = parsePricingSubscribeIntent(window.location.search);
+    if (intent.cadence) setCadence(intent.cadence);
+    if (intent.currency) setCurrency(intent.currency);
+    if (intent.planId && intent.currency) {
+      setConfirmation({ planId: intent.planId, currency: intent.currency });
+    }
   }, []);
 
-  const startCheckout = async (planId: string) => {
+  useEffect(() => {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => {
+      if (!controller.signal.aborted) setAuthError(true);
+      controller.abort();
+    }, 10_000);
+    fetch("/api/billing/me", { cache: "no-store", signal: controller.signal })
+      .then(async (res) => {
+        const state = classifyBillingAuthResponse(res.status);
+        if (state === "signed-out") return null;
+        if (state !== "authenticated")
+          throw new Error("Billing account unavailable");
+        const data: BillingMeResponse = await res.json();
+        if (typeof data?.plan !== "string")
+          throw new Error("Billing account unavailable");
+        return data;
+      })
+      .then((data) => {
+        if (!controller.signal.aborted) setMe(data);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setAuthError(true);
+      })
+      .finally(() => window.clearTimeout(timeout));
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [authRetry]);
+
+  const startCheckout = async (
+    planId: string,
+    selectedCurrency: DisplayCurrency,
+  ) => {
+    if (
+      checkoutInFlight.current ||
+      authError ||
+      me === undefined ||
+      !isPaidPricingPlanId(planId)
+    )
+      return;
+    checkoutInFlight.current = true;
     if (me === null) {
-      window.location.href = buildPricingLoginRedirectUrl(planId);
+      window.location.href = buildPricingLoginRedirectUrl(
+        planId,
+        selectedCurrency,
+      );
       return;
     }
     setPendingPlan(planId);
@@ -214,12 +304,19 @@ export function PlansCatalog({
       const res = await fetch("/api/billing/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ planId, currency }),
+        body: JSON.stringify({ planId, currency: selectedCurrency }),
       });
       const json = (await res.json().catch(() => ({}))) as {
         checkoutUrl?: string;
         error?: string;
       };
+      if (res.status === 401) {
+        window.location.href = buildPricingLoginRedirectUrl(
+          planId,
+          selectedCurrency,
+        );
+        return;
+      }
       if (!res.ok || !json.checkoutUrl) {
         throw new Error(json.error ?? `Checkout failed (HTTP ${res.status})`);
       }
@@ -229,24 +326,19 @@ export function PlansCatalog({
         err instanceof Error ? err.message : "Could not start checkout",
       );
       setPendingPlan(null);
+      checkoutInFlight.current = false;
     }
   };
 
-  useEffect(() => {
-    if (handledReturnIntentRef.current || me === undefined || me === null) {
-      return;
-    }
-    const intent = parsePricingSubscribeIntent(window.location.search);
-    if (!intent.planId) return;
-    handledReturnIntentRef.current = true;
-    void startCheckout(intent.planId);
-  });
+  const selectedPlan = plans.find((plan) => plan.id === confirmation?.planId);
+  const checkoutDisabled =
+    me === undefined || authError || pendingPlan !== null;
 
   const visiblePlans = plans.filter(
     (p) => p.cadence === "free" || p.cadence === cadence,
   );
   const liveDealsText = getLiveDealsStripSummary(plans);
-  const cycleLabel = cadence === "weekly" ? "/ 7-day pass" : "/ 30-day pass";
+  const cycleLabel = cadence === "weekly" ? "/ 7-day pass" : "/ monthly pass";
 
   return (
     <div className="landing min-h-screen bg-(--l-bg) text-(--l-fg)">
@@ -272,9 +364,13 @@ export function PlansCatalog({
               >
                 <button
                   type="button"
+                  disabled={pendingPlan !== null}
                   role="tab"
                   aria-selected={cadence === "weekly"}
-                  onClick={() => setCadence("weekly")}
+                  onClick={() => {
+                    setCadence("weekly");
+                    setConfirmation(null);
+                  }}
                   className={`cursor-pointer rounded-md px-4 py-1.5 text-xs font-medium transition-colors duration-150 ${
                     cadence === "weekly"
                       ? "bg-(--l-btn-bg) text-(--l-btn-fg)"
@@ -285,22 +381,26 @@ export function PlansCatalog({
                 </button>
                 <button
                   type="button"
+                  disabled={pendingPlan !== null}
                   role="tab"
                   aria-selected={cadence === "monthly"}
-                  onClick={() => setCadence("monthly")}
+                  onClick={() => {
+                    setCadence("monthly");
+                    setConfirmation(null);
+                  }}
                   className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-4 py-1.5 text-xs font-medium transition-colors duration-150 ${
                     cadence === "monthly"
                       ? "bg-(--l-btn-bg) text-(--l-btn-fg)"
                       : "text-(--l-fg-2) hover:text-(--l-fg)"
                   }`}
                 >
-                  <span>30-day pass</span>
+                  <span>Monthly pass</span>
                   <span
                     className={`font-mono text-[11px] ${
                       cadence === "monthly" ? "opacity-75" : "text-(--l-fg-3)"
                     }`}
                   >
-                    Save 33%
+                    Save up to 33%*
                   </span>
                 </button>
               </div>
@@ -312,9 +412,13 @@ export function PlansCatalog({
               >
                 <button
                   type="button"
+                  disabled={pendingPlan !== null}
                   role="tab"
                   aria-selected={currency === "NGN"}
-                  onClick={() => setCurrency("NGN")}
+                  onClick={() => {
+                    setCurrency("NGN");
+                    setConfirmation(null);
+                  }}
                   className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium tabular-nums transition-colors duration-150 ${
                     currency === "NGN"
                       ? "bg-(--l-btn-bg) text-(--l-btn-fg)"
@@ -325,9 +429,13 @@ export function PlansCatalog({
                 </button>
                 <button
                   type="button"
+                  disabled={pendingPlan !== null}
                   role="tab"
                   aria-selected={currency === "USD"}
-                  onClick={() => setCurrency("USD")}
+                  onClick={() => {
+                    setCurrency("USD");
+                    setConfirmation(null);
+                  }}
                   className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium tabular-nums transition-colors duration-150 ${
                     currency === "USD"
                       ? "bg-(--l-btn-bg) text-(--l-btn-fg)"
@@ -353,6 +461,81 @@ export function PlansCatalog({
           </div>
         </header>
 
+        <p className="mx-auto mt-4 max-w-2xl text-center text-xs text-(--l-fg-3)">
+          *Monthly prices compared with four weekly passes; savings vary by
+          plan. Weekly passes last 7 days and monthly passes last one calendar
+          month from activation. Unused pass credits expire; purchased extra
+          credits do not. Credit caps are denominated in USD and reset as usage
+          ages out; your current reset times appear in Billing.
+        </p>
+        {authError ? (
+          <div
+            role="alert"
+            className="mx-auto mt-6 max-w-lg rounded-lg border border-destructive/30 p-4 text-center text-sm"
+          >
+            Unable to verify your account. Checkout is paused.
+            <button
+              type="button"
+              className="ml-2 underline"
+              onClick={() => {
+                setAuthError(false);
+                setMe(undefined);
+                setAuthRetry((prev) => prev + 1);
+              }}
+            >
+              Retry
+            </button>
+          </div>
+        ) : null}
+        {confirmation && selectedPlan ? (
+          <section
+            ref={confirmationRef}
+            tabIndex={-1}
+            aria-label="Confirm pass selection"
+            className="mx-auto mt-6 max-w-lg space-y-3 rounded-lg border border-(--l-border) bg-(--l-surface) p-4 text-sm"
+          >
+            <h2 className="font-semibold">
+              Confirm {selectedPlan.name}{" "}
+              {selectedPlan.cadence === "weekly" ? "7-day" : "monthly"} pass
+            </h2>
+            <p>
+              One-time price:{" "}
+              {formatPlanDisplayPrice(selectedPlan, confirmation.currency)} (
+              {confirmation.currency}). No auto-charge. You will confirm payment
+              with the payment provider.
+            </p>
+            <p>
+              New passes replace unused existing pass credit. Extra credits are
+              kept.
+            </p>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={checkoutDisabled}
+                className="rounded-lg bg-(--l-btn-bg) px-4 py-2 font-medium text-(--l-btn-fg) disabled:opacity-50"
+                onClick={() =>
+                  void startCheckout(selectedPlan.id, confirmation.currency)
+                }
+              >
+                {pendingPlan
+                  ? "Redirecting…"
+                  : me === undefined
+                    ? "Checking account…"
+                    : me === null
+                      ? "Sign in to continue"
+                      : "Continue to checkout"}
+              </button>
+              <button
+                type="button"
+                disabled={pendingPlan !== null}
+                className="underline"
+                onClick={() => setConfirmation(null)}
+              >
+                Cancel
+              </button>
+            </div>
+          </section>
+        ) : null}
         {errorMessage ? (
           <div className="mx-auto mt-6 max-w-md rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-2.5 text-center text-xs text-destructive">
             {errorMessage}
@@ -425,8 +608,11 @@ export function PlansCatalog({
                       ) : isCurrent ? (
                         <button
                           type="button"
-                          disabled={pendingPlan !== null}
-                          onClick={() => void startCheckout(plan.id)}
+                          disabled={checkoutDisabled}
+                          onClick={() => {
+                            setErrorMessage(null);
+                            setConfirmation({ planId: plan.id, currency });
+                          }}
                           className="flex h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-(--l-border) bg-(--l-surface-3) px-3 text-xs font-medium text-(--l-fg) transition-colors duration-150 hover:bg-(--l-surface) disabled:opacity-50"
                         >
                           <span>
@@ -442,8 +628,11 @@ export function PlansCatalog({
                       ) : (
                         <button
                           type="button"
-                          disabled={pendingPlan !== null}
-                          onClick={() => void startCheckout(plan.id)}
+                          disabled={checkoutDisabled}
+                          onClick={() => {
+                            setErrorMessage(null);
+                            setConfirmation({ planId: plan.id, currency });
+                          }}
                           className={`flex h-10 w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-opacity duration-150 disabled:opacity-50 ${
                             isBuilder
                               ? "bg-(--l-btn-bg) text-(--l-btn-fg) hover:opacity-90"
@@ -486,8 +675,11 @@ export function PlansCatalog({
           <div className="flex flex-col items-start justify-between gap-3 border-t border-(--l-border) bg-(--l-surface-3) px-6 py-4 text-xs text-(--l-fg-2) sm:flex-row sm:items-center">
             <span>
               Cloud workspaces and models share one balance. Extra VM hours draw
-              from your credit at {formatMoney(12, currency)}/hr (
-              {formatMoney(24, currency)}/hr on 2 vCPU).
+              from your credit at{" "}
+              {formatMoney(overflowRates.standardCentsPerHour, currency)}/hr (
+              {formatMoney(overflowRates.heavyCentsPerHour, currency)}/hr on 2
+              vCPU, {formatMoney(overflowRates.ultraCentsPerHour, currency)}/hr
+              on 4 vCPU).
             </span>
             <Link
               href="/compare"
@@ -507,6 +699,7 @@ export function PlansCatalog({
           formatPlanPrice={(plan) => formatPlanDisplayPrice(plan, currency)}
           formatPrice={(cents) => formatMoney(cents, currency)}
           getFlashStretchLabel={getFlashStretchLabel}
+          overflowRates={overflowRates}
         />
       </main>
 

@@ -62,7 +62,7 @@ export function GetStartedFlow() {
   };
 
   const steps: { id: StepId; title: string }[] = [
-    { id: 1, title: "Vercel Account" },
+    { id: 1, title: "Entry Account" },
     { id: 2, title: "Connect GitHub" },
   ];
 
@@ -77,8 +77,8 @@ export function GetStartedFlow() {
           </span>
         </div>
         <p className="hidden max-w-sm text-sm leading-relaxed text-zinc-600 md:block">
-          Spawn coding agents that run infinitely in the cloud. Powered by AI
-          SDK, Gateway, Sandbox, and Workflow SDK.
+          Start coding agents in cloud workspaces. Background work can continue
+          when you close your tab, subject to your pass and available credits.
         </p>
       </div>
 
@@ -145,7 +145,7 @@ export function GetStartedFlow() {
                     <div className="overflow-hidden">
                       <div className="pb-5">
                         {step.id === 1 && (
-                          <VercelAccountStep
+                          <EntryAccountStep
                             session={session}
                             loading={sessionLoading}
                             onComplete={() => markComplete(1)}
@@ -179,9 +179,9 @@ export function GetStartedFlow() {
   );
 }
 
-// step 1: vercel account (display only)
+// step 1: entry account (display only)
 
-function VercelAccountStep({
+function EntryAccountStep({
   session,
   loading,
   onComplete,
@@ -197,7 +197,8 @@ function VercelAccountStep({
   return (
     <div className="space-y-3">
       <p className="text-xs text-zinc-500">
-        Signed in via Vercel. This account is used for authentication.
+        This account signs you in to Entry. Connecting GitHub repositories is a
+        separate, optional step.
       </p>
       <div className="flex items-center justify-between rounded-lg border border-white/10 px-3 py-2.5">
         <div className="flex items-center gap-3">
@@ -214,7 +215,9 @@ function VercelAccountStep({
           )}
           <div>
             <p className="text-sm font-medium text-zinc-200">
-              {session?.user?.name ?? session?.user?.username ?? "Vercel"}
+              {session?.user?.name ??
+                session?.user?.username ??
+                "Entry account"}
             </p>
             {session?.user?.email && (
               <p className="text-xs text-zinc-600">{session.user.email}</p>

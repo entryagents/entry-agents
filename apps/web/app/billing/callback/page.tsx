@@ -9,63 +9,92 @@ import { EntryMark } from "@/components/entry-mark";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { formatUsdCents } from "@/lib/format-usd";
+import { triggerBillingSync } from "@/components/sidebar-billing-widget";
 
-type VerifyResult =
-  | { phase: "loading" }
-  | { phase: "error"; message: string }
-  | { phase: "pending"; status: string }
-  | {
-      phase: "success";
-      kind: "topup" | "subscription" | string;
-      amountCents: number | null;
-      creditBalanceCents: number | null;
-      plan: string | null;
-    };
+import {
+  parseVerificationResponse,
+  verifyWithBoundedRechecks,
+  type VerificationResult,
+} from "./payment-verification";
 
 function BillingCallbackInner() {
   const searchParams = useSearchParams();
   const router = useRouter();
-  const [result, setResult] = useState<VerifyResult>({ phase: "loading" });
+  const [result, setResult] = useState<VerificationResult>({
+    phase: "loading",
+  });
   const [countdown, setCountdown] = useState(3);
 
-  useEffect(() => {
-    const checkoutId = searchParams.get("checkout_id");
+  const checkoutId = searchParams.get("checkout_id");
+  const [retry, setRetry] = useState(0);
+  const [checking, setChecking] = useState(true);
 
+  useEffect(() => {
     if (!checkoutId) {
       setResult({
         phase: "error",
         message: "No checkout session found.",
+        retryable: false,
       });
+      setChecking(false);
       return;
     }
 
-    fetch(`/api/billing/verify?checkout_id=${encodeURIComponent(checkoutId)}`)
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.error) {
-          setResult({ phase: "error", message: data.error });
-        } else if (data.status === "success") {
-          setResult({
-            phase: "success",
-            kind: data.kind ?? "topup",
-            amountCents: data.amountCents ?? null,
-            creditBalanceCents: data.creditBalanceCents ?? null,
-            plan: data.plan ?? null,
-          });
-        } else {
-          setResult({ phase: "pending", status: data.status ?? "unknown" });
-        }
-      })
-      .catch((err) => {
-        setResult({
+    const controller = new AbortController();
+    let delayTimer: number | undefined;
+    let resolveDelay: (() => void) | undefined;
+    const check = async (): Promise<VerificationResult> => {
+      const requestController = new AbortController();
+      const abort = () => requestController.abort();
+      controller.signal.addEventListener("abort", abort, { once: true });
+      const timeout = window.setTimeout(abort, 10_000);
+      try {
+        const response = await fetch(
+          `/api/billing/verify?checkout_id=${encodeURIComponent(checkoutId)}`,
+          { cache: "no-store", signal: requestController.signal },
+        );
+        return parseVerificationResponse(
+          response.status,
+          await response.json().catch(() => null),
+        );
+      } catch {
+        return {
           phase: "error",
-          message: err instanceof Error ? err.message : "Verification failed",
-        });
-      });
-  }, [searchParams]);
+          message: "Payment verification is temporarily unavailable.",
+          retryable: true,
+        };
+      } finally {
+        window.clearTimeout(timeout);
+        controller.signal.removeEventListener("abort", abort);
+      }
+    };
+    void verifyWithBoundedRechecks({
+      check,
+      wait: (ms) =>
+        new Promise<void>((resolve) => {
+          resolveDelay = resolve;
+          delayTimer = window.setTimeout(resolve, ms);
+        }),
+      publish: setResult,
+      signal: controller.signal,
+    }).finally(() => {
+      if (!controller.signal.aborted) setChecking(false);
+    });
+    return () => {
+      controller.abort();
+      if (delayTimer !== undefined) window.clearTimeout(delayTimer);
+      resolveDelay?.();
+    };
+  }, [checkoutId, retry]);
+
+  const recheck = () => {
+    setChecking(true);
+    setRetry((prev) => prev + 1);
+  };
 
   useEffect(() => {
     if (result.phase !== "success") return;
+    triggerBillingSync();
     setCountdown(3);
     const interval = window.setInterval(() => {
       setCountdown((prev) => (prev > 1 ? prev - 1 : 0));
@@ -129,16 +158,29 @@ function BillingCallbackInner() {
 
           {result.phase === "pending" && (
             <div className="space-y-4">
-              <Loader2 className="mx-auto size-5 animate-spin text-muted-foreground" />
+              {checking ? (
+                <Loader2 className="mx-auto size-5 animate-spin text-muted-foreground" />
+              ) : null}
               <div className="space-y-1.5">
                 <h1 className="text-lg font-semibold tracking-tight">
-                  Payment {result.status}
+                  Payment not yet confirmed
                 </h1>
                 <p className="text-xs text-muted-foreground">
-                  Your payment is processing and usually confirms within a
-                  minute.
+                  {checking
+                    ? "Checking your original checkout. Transfers may take longer to confirm."
+                    : "Automatic checks have paused. Check this payment again when ready."}{" "}
+                  Do not pay again if you already submitted a payment.
                 </p>
               </div>
+              <Button
+                type="button"
+                size="sm"
+                className="w-full rounded-lg"
+                disabled={checking}
+                onClick={recheck}
+              >
+                Check payment again
+              </Button>
               <Button
                 asChild
                 variant="outline"
@@ -146,6 +188,37 @@ function BillingCallbackInner() {
                 className="w-full rounded-lg"
               >
                 <Link href="/settings/billing">Go to Billing</Link>
+              </Button>
+            </div>
+          )}
+
+          {result.phase === "failed" && (
+            <div className="space-y-4">
+              <AlertCircle className="mx-auto size-5 text-destructive" />
+              <h1 className="text-lg font-semibold">
+                Checkout {result.status.replaceAll("_", " ")}
+              </h1>
+              <p className="text-xs text-muted-foreground">
+                This checkout did not confirm a successful credit grant. Review
+                your billing or contact support if you believe you paid. Do not
+                pay again while the original payment is unresolved.
+              </p>
+              <Button
+                type="button"
+                disabled={checking}
+                onClick={recheck}
+                size="sm"
+                className="w-full rounded-lg"
+              >
+                Check payment again
+              </Button>
+              <Button
+                asChild
+                variant="outline"
+                size="sm"
+                className="w-full rounded-lg"
+              >
+                <Link href="/settings/billing">Return to Billing</Link>
               </Button>
             </div>
           )}
@@ -161,9 +234,35 @@ function BillingCallbackInner() {
                   Payment issue
                 </h1>
                 <p className="text-xs text-muted-foreground">
-                  {result.message}
+                  {result.message} Do not pay again while the original payment
+                  is unresolved.
                 </p>
               </div>
+              {checkoutId && !result.retryable ? (
+                <Button
+                  asChild
+                  variant="outline"
+                  size="sm"
+                  className="w-full rounded-lg"
+                >
+                  <Link
+                    href={`/login?next=${encodeURIComponent(`/billing/callback?checkout_id=${encodeURIComponent(checkoutId)}`)}`}
+                  >
+                    Sign in and verify
+                  </Link>
+                </Button>
+              ) : null}
+              {checkoutId ? (
+                <Button
+                  type="button"
+                  disabled={checking}
+                  onClick={recheck}
+                  size="sm"
+                  className="w-full rounded-lg"
+                >
+                  Check payment again
+                </Button>
+              ) : null}
               <Button
                 asChild
                 variant="outline"
@@ -174,6 +273,11 @@ function BillingCallbackInner() {
               </Button>
             </div>
           )}
+          {checkoutId && result.phase !== "success" ? (
+            <p className="mt-6 break-all text-xs text-muted-foreground">
+              Checkout reference for support: {checkoutId}
+            </p>
+          ) : null}
         </CardContent>
       </Card>
     </div>
