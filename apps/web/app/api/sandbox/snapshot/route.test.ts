@@ -32,6 +32,22 @@ const updateCalls: Array<Record<string, unknown>> = [];
 const kickCalls: Array<{ sessionId: string; reason: string }> = [];
 
 let stopCallCount = 0;
+let cleanupResult: boolean | Error = true;
+const cleanupCalls: string[] = [];
+mock.module("@/lib/sandbox/verified-boxd-cleanup", () => ({
+  cleanupBoxdWorkspace: async (sessionId: string) => {
+    cleanupCalls.push(sessionId);
+    if (cleanupResult instanceof Error) throw cleanupResult;
+    if (cleanupResult)
+      sessionRecord = {
+        ...sessionRecord,
+        sandboxState: { type: "boxd" },
+        snapshotUrl: "r2:workspace/verified/archive.tar.gz",
+        lifecycleState: "hibernated",
+      };
+    return cleanupResult;
+  },
+}));
 let connectSandboxResumeError: Error | null = null;
 let sessionRecord: TestSessionRecord;
 
@@ -151,13 +167,14 @@ describe("/api/sandbox/snapshot", () => {
     updateCalls.length = 0;
     kickCalls.length = 0;
     stopCallCount = 0;
+    cleanupCalls.length = 0;
+    cleanupResult = true;
     connectSandboxResumeError = null;
     sessionRecord = makeSessionRecord();
   });
 
-  test("POST pauses a named persistent sandbox without writing a legacy snapshot", async () => {
+  test("POST returns the verified backup and never stops Boxd directly", async () => {
     const { POST } = await routeModulePromise;
-
     const response = await POST(
       new Request("http://localhost/api/sandbox/snapshot", {
         method: "POST",
@@ -165,33 +182,39 @@ describe("/api/sandbox/snapshot", () => {
         body: JSON.stringify({ sessionId: "session-1" }),
       }),
     );
-    const payload = (await response.json()) as {
-      snapshotId: string | null;
-    };
-
     expect(response.ok).toBe(true);
-    expect(stopCallCount).toBe(1);
-    expect(payload.snapshotId).toBe("bx_123");
-    expect(connectCalls[0]).toMatchObject({
-      state: {
-        type: "boxd",
-        machineId: "bx_123",
-      },
+    expect(await response.json()).toMatchObject({
+      snapshotId: "r2:workspace/verified/archive.tar.gz",
     });
-    expect(updateCalls[0]).toEqual(
-      expect.objectContaining({
-        snapshotUrl: null,
-        snapshotCreatedAt: null,
-        sandboxState: {
-          type: "boxd",
-          machineId: "bx_123",
-          machineName: "entry-session-1",
-        },
-        lifecycleVersion: 3,
-        lifecycleState: "hibernated",
-      }),
-    );
+    expect(cleanupCalls).toEqual(["session-1"]);
+    expect(connectCalls).toHaveLength(0);
+    expect(stopCallCount).toBe(0);
+    expect(updateCalls).toHaveLength(0);
   });
+
+  test.each([
+    [false, 409],
+    [new Error("Backup verification failed"), 503],
+  ] as const)(
+    "POST retains workspace handle on cleanup %p",
+    async (failure, status) => {
+      cleanupResult = failure;
+      const { POST } = await routeModulePromise;
+      const response = await POST(
+        new Request("http://localhost/api/sandbox/snapshot", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionId: "session-1" }),
+        }),
+      );
+      expect(response.status).toBe(status);
+      expect(cleanupCalls).toEqual(["session-1"]);
+      expect(connectCalls).toHaveLength(0);
+      expect(stopCallCount).toBe(0);
+      expect(updateCalls).toHaveLength(0);
+      expect(sessionRecord.sandboxState).toMatchObject({ machineId: "bx_123" });
+    },
+  );
 
   test("PUT resumes an existing named persistent sandbox", async () => {
     const { PUT } = await routeModulePromise;

@@ -2,13 +2,19 @@ import { beforeEach, describe, expect, mock, test } from "bun:test";
 import * as realSessionGetServerSession from "@/lib/session/get-server-session";
 import * as realGithubUrls from "@/lib/github/urls";
 import * as realGithubApp from "@/lib/github/app";
+import * as realR2Workspace from "@/lib/sandbox/r2-workspace";
+import * as realCreditLedger from "@/lib/billing/credit-ledger";
+import * as realDbUsers from "@/lib/db/users";
+import * as realSandbox from "@entry-agents/sandbox";
 import * as realDbSessions from "@/lib/db/sessions";
-import {
-  DEFAULT_SANDBOX_TIMEOUT_MS,
-  DEFAULT_SANDBOX_VCPUS,
-} from "@/lib/sandbox/config";
+import { DEFAULT_SANDBOX_TIMEOUT_MS } from "@/lib/sandbox/config";
 
 mock.module("server-only", () => ({}));
+
+mock.module("@/lib/rate-limit", () => ({
+  checkRateLimit: async () => null,
+  rateLimitKey: (parts: string[]) => parts.join(":"),
+}));
 
 mock.module("botid/server", () => ({
   checkBotId: async () => ({ isBot: false }),
@@ -18,6 +24,10 @@ interface TestSessionRecord {
   id: string;
   userId: string;
   lifecycleVersion: number;
+  cloneUrl?: string;
+  repoOwner?: string;
+  repoName?: string;
+  branch?: string;
   sandboxState: { type: "boxd"; machineName?: string } | null;
   vercelProjectId: string | null;
   vercelProjectName: string | null;
@@ -60,6 +70,7 @@ interface ConnectConfig {
 }
 
 const kickCalls: KickCall[] = [];
+const revokedTokens: string[] = [];
 const updateCalls: Array<{
   sessionId: string;
   patch: Record<string, unknown>;
@@ -133,7 +144,9 @@ mock.module("@/lib/github/app", () => ({
     repositoryIds: [123],
     permissions: { contents: "read" },
   }),
-  revokeInstallationToken: async () => {},
+  revokeInstallationToken: async (token: string) => {
+    revokedTokens.push(token);
+  },
 }));
 
 mock.module("@/lib/vercel/token", () => ({
@@ -153,9 +166,54 @@ mock.module("@/lib/vercel/projects", () => ({
   },
 }));
 
+// Exercise the real provisionSessionSandbox with a fake database and provider,
+// not the retired in-route provisioning implementation.
+mock.module("@/lib/db/client", () => ({
+  db: {
+    select: () => {
+      const query = Object.assign(Promise.resolve([]), {
+        from: () => query,
+        innerJoin: () => query,
+        where: () => query,
+        limit: async () => [
+          {
+            id: "user-1",
+            username: "nico",
+            name: "Nico",
+            email: "nico@example.com",
+          },
+        ],
+      });
+      return query;
+    },
+  },
+}));
+mock.module("@/lib/db/users", () => ({
+  ...realDbUsers,
+  isUserAdmin: async () => true,
+}));
+mock.module("@/lib/billing/credit-ledger", () => ({
+  ...realCreditLedger,
+  getUserBillingState: async () => null,
+}));
+mock.module("@/lib/sandbox/r2-workspace", () => ({
+  ...realR2Workspace,
+  isR2WorkspaceConfigured: () => false,
+  buildWorkspaceArchiveKey: () => {
+    throw new Error("Unexpected R2 key");
+  },
+}));
 mock.module("@/lib/db/sessions", () => ({
   ...realDbSessions,
   getChatsBySessionId: async () => [],
+  getSessionsByUserId: async () => [],
+  updateSessionIfNotArchived: async (
+    sessionId: string,
+    patch: Record<string, unknown>,
+  ) => {
+    updateCalls.push({ sessionId, patch });
+    return { ...sessionRecord, ...patch };
+  },
   getSessionById: async () => sessionRecord,
   updateSession: async (sessionId: string, patch: Record<string, unknown>) => {
     updateCalls.push({ sessionId, patch });
@@ -208,6 +266,7 @@ mock.module("@/lib/skills/global-skill-installer", () => ({
 }));
 
 mock.module("@entry-agents/sandbox", () => ({
+  ...realSandbox,
   connectSandbox: async (config: ConnectConfig) => {
     connectConfigs.push(config);
 
@@ -251,6 +310,7 @@ const routeModulePromise = import("./route");
 
 describe("/api/sandbox lifecycle kicks", () => {
   beforeEach(() => {
+    revokedTokens.length = 0;
     kickCalls.length = 0;
     updateCalls.length = 0;
     connectConfigs.length = 0;
@@ -268,7 +328,7 @@ describe("/api/sandbox lifecycle kicks", () => {
       id: "session-1",
       userId: "user-1",
       lifecycleVersion: 3,
-      sandboxState: null,
+      sandboxState: { type: "boxd" },
       vercelProjectId: "project-1",
       vercelProjectName: "entry-agents-web",
       vercelTeamId: "team-1",
@@ -295,6 +355,7 @@ describe("/api/sandbox lifecycle kicks", () => {
 
     const response = await POST(request);
 
+    if (!response.ok) throw new Error(await response.text());
     expect(response.ok).toBe(true);
     expect(kickCalls).toEqual([
       {
@@ -305,12 +366,12 @@ describe("/api/sandbox lifecycle kicks", () => {
     expect(connectConfigs[0]).toMatchObject({
       state: {
         type: "boxd",
-        machineName: expect.any(String),
+        machineName: "entry-84097828fc31a8c8d29210df",
       },
       options: {
         timeout: DEFAULT_SANDBOX_TIMEOUT_MS,
-        vcpus: DEFAULT_SANDBOX_VCPUS,
-        persistent: true,
+        vcpus: 1,
+        persistent: false,
         resume: true,
         createIfMissing: true,
       },
@@ -325,6 +386,11 @@ describe("/api/sandbox lifecycle kicks", () => {
     sessionRecord.vercelProjectName = null;
     sessionRecord.vercelTeamId = null;
 
+    sessionRecord.cloneUrl = "https://github.com/acme/private-repo";
+    sessionRecord.repoOwner = "acme";
+    sessionRecord.repoName = "private-repo";
+    sessionRecord.branch = "main";
+
     const response = await POST(
       new Request("http://localhost/api/sandbox", {
         method: "POST",
@@ -338,6 +404,7 @@ describe("/api/sandbox lifecycle kicks", () => {
       }),
     );
 
+    if (!response.ok) throw new Error(await response.text());
     expect(response.ok).toBe(true);
     expect(connectConfigs[0]).toMatchObject({
       state: {
@@ -353,9 +420,10 @@ describe("/api/sandbox lifecycle kicks", () => {
       },
     });
     expect(connectConfigs[0]?.state.source).not.toHaveProperty("token");
+    expect(revokedTokens).toEqual(["installation-token-mock"]);
   });
 
-  test("rejects repo URLs that only contain github.com in the path", async () => {
+  test("never provisions a repo URL supplied only in the request body", async () => {
     const { POST } = await routeModulePromise;
 
     const response = await POST(
@@ -371,10 +439,11 @@ describe("/api/sandbox lifecycle kicks", () => {
       }),
     );
 
-    const payload = (await response.json()) as { error: string };
-    expect(response.status).toBe(400);
-    expect(payload.error).toBe("Invalid GitHub repository URL");
-    expect(connectConfigs).toHaveLength(0);
+    if (!response.ok) throw new Error(await response.text());
+    expect(response.ok).toBe(true);
+    expect(connectConfigs).toHaveLength(1);
+    expect(connectConfigs[0]?.state.source).toBeUndefined();
+    expect(connectConfigs[0]?.options?.githubToken).toBeUndefined();
   });
 
   test("new boxd sandbox does not sync linked Development env vars while code is commented out", async () => {
@@ -391,6 +460,7 @@ describe("/api/sandbox lifecycle kicks", () => {
 
     const response = await POST(request);
 
+    if (!response.ok) throw new Error(await response.text());
     expect(response.ok).toBe(true);
     expect(kickCalls).toEqual([
       {
@@ -429,6 +499,7 @@ describe("/api/sandbox lifecycle kicks", () => {
       }),
     );
 
+    if (!response.ok) throw new Error(await response.text());
     expect(response.ok).toBe(true);
     expect(kickCalls).toEqual([
       {
@@ -458,6 +529,7 @@ describe("/api/sandbox lifecycle kicks", () => {
       }),
     );
 
+    if (!response.ok) throw new Error(await response.text());
     expect(response.ok).toBe(true);
     expect(execCalls).toEqual(
       expect.arrayContaining([

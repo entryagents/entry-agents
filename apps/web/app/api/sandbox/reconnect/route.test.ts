@@ -169,7 +169,7 @@ describe("/api/sandbox/reconnect", () => {
     });
   });
 
-  test("drops a missing sandbox resume handle when the reconnect probe hits a 404", async () => {
+  test("retains a Boxd machine handle pending verified cleanup when the reconnect probe hits a 404", async () => {
     const { GET } = await routeModulePromise;
 
     sessionRecord.snapshotUrl = null;
@@ -194,7 +194,7 @@ describe("/api/sandbox/reconnect", () => {
 
     expect(response.ok).toBe(true);
     expect(payload.status).toBe("expired");
-    expect(payload.hasSnapshot).toBe(false);
+    expect(payload.hasSnapshot).toBe(true);
     expect(payload.lifecycle.state).toBe("hibernated");
 
     expect(updateCalls).toHaveLength(1);
@@ -203,6 +203,7 @@ describe("/api/sandbox/reconnect", () => {
     expect(updateCalls[0]?.patch.lifecycleError).toBeNull();
     expect(updateCalls[0]?.patch.sandboxState).toEqual({
       type: "boxd",
+      machineId: "entry-machine-1",
     });
   });
 });

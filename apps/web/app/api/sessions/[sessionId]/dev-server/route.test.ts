@@ -218,6 +218,12 @@ function buildMockConnectedSandbox() {
 }
 
 const connectSandboxMock = mock(async () => buildMockConnectedSandbox());
+const releaseWorkspaceOperation = mock(async () => {});
+const acquireWorkspaceOperation = mock(async () => releaseWorkspaceOperation);
+mock.module("@/lib/sandbox/workspace-operation-lease", () => ({
+  acquireWorkspaceOperation,
+  WorkspaceOperationBusyError: class extends Error {},
+}));
 
 mock.module("@/app/api/sessions/_lib/session-context", () => ({
   ...realLibSessionContext,
@@ -270,6 +276,8 @@ describe("/api/sessions/[sessionId]/dev-server", () => {
     requireOwnedSessionMock.mockClear();
     kickSandboxProvisioningWorkflowMock.mockClear();
     connectSandboxMock.mockClear();
+    acquireWorkspaceOperation.mockClear();
+    releaseWorkspaceOperation.mockClear();
     execMock.mockClear();
     readFileMock.mockClear();
     writeFileMock.mockClear();
@@ -602,6 +610,8 @@ describe("/api/sessions/[sessionId]/dev-server", () => {
       );
       expect(activeResponse.status).toBe(200);
       expect(connectSandboxMock).toHaveBeenCalledTimes(1);
+      expect(acquireWorkspaceOperation).toHaveBeenCalledTimes(1);
+      expect(releaseWorkspaceOperation).toHaveBeenCalledTimes(1);
       const calls = connectSandboxMock.mock.calls as unknown[][];
       expect(calls[0]?.[1]).toMatchObject({
         lightweight: true,
