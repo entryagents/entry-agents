@@ -78,7 +78,8 @@ export function sanitizeVercelProjectName(input: string): string {
     .replace(/[^a-z0-9-]+/g, "-")
     .replace(/-{2,}/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 63);
+    .slice(0, 63)
+    .replace(/-+$/g, "");
   return slug || "entry-app";
 }
 

@@ -181,7 +181,19 @@ describe("closures never cross the workflow -> step boundary", () => {
 
   test("WorkflowAgentOptions omits every field that holds functions", async () => {
     const source = await readChatSource();
-    expect(source).toContain('"github" | "vercel" | "sandboxControl"');
+    const omitted = source.match(
+      /type WorkflowAgentOptions = Omit<[\s\S]*?>/u,
+    )?.[0];
+    expect(omitted).toBeDefined();
+    for (const field of [
+      "github",
+      "vercel",
+      "sandboxControl",
+      "automationMemory",
+      "preparedContextGuard",
+    ]) {
+      expect(omitted).toContain(`"${field}"`);
+    }
   });
 
   test("the closures are rebuilt inside runAgentStep", async () => {

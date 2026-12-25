@@ -29,7 +29,7 @@ async function runTestsIndividually(files: string[]): Promise<void> {
     const exitCode = await new Promise<number | null>((resolve, reject) => {
       const childProcess = spawn(
         process.env.BUN_PATH || "bun",
-        ["test", file],
+        ["test", "--preload", "./scripts/test-server-only-preload.ts", file],
         {
           stdio: "inherit",
         },

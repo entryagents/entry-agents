@@ -10,9 +10,13 @@ describe("Vercel 1-click deploy helpers", () => {
   test("sanitizes arbitrary project names into valid Vercel slugs", () => {
     expect(sanitizeVercelProjectName("My Cool App!!")).toBe("my-cool-app");
     expect(sanitizeVercelProjectName("  Entry_Agents / Landing ")).toBe(
-      "entry_agents-landing",
+      "entry-agents-landing",
     );
     expect(sanitizeVercelProjectName("///")).toBe("entry-app");
+    expect(sanitizeVercelProjectName("a".repeat(62) + "-tail")).toBe(
+      "a".repeat(62),
+    );
+    expect(sanitizeVercelProjectName("a".repeat(100))).toHaveLength(63);
   });
 
   test("normalizes Vercel readyState values with QUEUED fallback", () => {
