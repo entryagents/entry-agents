@@ -1,12 +1,30 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import type { VercelProjectSelection } from "@/lib/vercel/types";
-import * as realSessionGetServerSession from "@/lib/session/get-server-session";
-import * as realLibRandomCity from "@/lib/random-city";
-import * as realDbUserPreferences from "@/lib/db/user-preferences";
-import * as realDbVercelProjectLinks from "@/lib/db/vercel-project-links";
-import * as realDbSessions from "@/lib/db/sessions";
-
+// Bun evaluates static imports before mock.module registrations. Mock the
+// server-only marker before loading the actual server modules for spreading.
 mock.module("server-only", () => ({}));
+const realSessionGetServerSession =
+  await import("@/lib/session/get-server-session");
+const realLibRandomCity = await import("@/lib/random-city");
+const realDbUserPreferences = await import("@/lib/db/user-preferences");
+const realDbVercelProjectLinks = await import("@/lib/db/vercel-project-links");
+const realDbSessions = await import("@/lib/db/sessions");
+const realNextServer = await import("next/server");
+
+const backgroundTasks: Array<() => Promise<void>> = [];
+// Emulate Next's after-response execution explicitly; never rely on a fixed
+// timeout while cold dynamic imports or background work are still pending.
+mock.module("next/server", () => ({
+  ...realNextServer,
+  after: (task: () => Promise<void>) => {
+    backgroundTasks.push(task);
+  },
+}));
+
+async function drainBackgroundTasks(): Promise<void> {
+  const tasks = backgroundTasks.splice(0);
+  for (const task of tasks) await task();
+}
 
 let currentSession: {
   authProvider?: "vercel" | "github";
@@ -29,6 +47,8 @@ let currentVercelToken: string | null = "vercel-token";
 let matchingProjects: VercelProjectSelection[] = [];
 let matchingProjectsError: Error | null = null;
 let startWorkflowGate: Promise<void> | null = null;
+let releaseWorkflowStart: (() => void) | null = null;
+let notifyWorkflowStartEntered: (() => void) | null = null;
 const createCalls: Array<Record<string, unknown>> = [];
 const createChatCalls: Array<Record<string, unknown>> = [];
 const upsertCalls: Array<Record<string, unknown>> = [];
@@ -41,6 +61,7 @@ const originalNodeEnv = process.env.NODE_ENV;
 
 mock.module("workflow/api", () => ({
   start: async (_fn: unknown, args: Array<Record<string, unknown>>) => {
+    notifyWorkflowStartEntered?.();
     if (startWorkflowGate) {
       await startWorkflowGate;
     }
@@ -212,7 +233,9 @@ function createJsonRequest(
 }
 
 describe("/api/sessions POST vercel project linking", () => {
-  afterEach(() => {
+  afterEach(async () => {
+    releaseWorkflowStart?.();
+    await drainBackgroundTasks();
     Object.assign(process.env, { NODE_ENV: originalNodeEnv });
   });
 
@@ -230,6 +253,9 @@ describe("/api/sessions POST vercel project linking", () => {
     matchingProjects = [];
     matchingProjectsError = null;
     startWorkflowGate = null;
+    releaseWorkflowStart = null;
+    notifyWorkflowStartEntered = null;
+    backgroundTasks.length = 0;
     createCalls.length = 0;
     createChatCalls.length = 0;
     upsertCalls.length = 0;
@@ -291,6 +317,8 @@ describe("/api/sessions POST vercel project linking", () => {
     });
     expect(body.session.vercelProjectId).toBe("project-1");
     expect(body.session.vercelProjectName).toBe("app");
+    expect(backgroundTasks).toHaveLength(1);
+    await drainBackgroundTasks();
     expect(provisioningKickCalls).toEqual([String(body.session.id)]);
   });
 
@@ -492,9 +520,11 @@ describe("/api/sessions POST vercel project linking", () => {
   test("atomically persists initialMessage in transaction and returns immediately while starting runAgentWorkflow in background", async () => {
     const { POST } = await routeModulePromise;
 
-    let releaseWorkflowStart!: () => void;
     startWorkflowGate = new Promise<void>((resolve) => {
       releaseWorkflowStart = resolve;
+    });
+    const startEntered = new Promise<void>((resolve) => {
+      notifyWorkflowStartEntered = resolve;
     });
 
     const response = await POST(
@@ -527,10 +557,17 @@ describe("/api/sessions POST vercel project linking", () => {
       role: "user",
     });
     expect(startedWorkflowArgs).toHaveLength(0);
+    expect(backgroundTasks).toHaveLength(1);
 
-    // Release the background workflow start and verify it runs & claims stream
-    releaseWorkflowStart();
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    // Execute the actual callback registered through Next.after, then wait for
+    // the workflow mock to enter its gate. The response and persisted message
+    // already exist while the workflow handshake remains unresolved.
+    const background = drainBackgroundTasks();
+    await startEntered;
+    expect(startedWorkflowArgs).toHaveLength(0);
+    expect(claimedStreamCalls).toHaveLength(0);
+    releaseWorkflowStart?.();
+    await background;
 
     expect(startedWorkflowArgs).toHaveLength(1);
     expect(startedWorkflowArgs[0]).toMatchObject({
