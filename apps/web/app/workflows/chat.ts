@@ -4,6 +4,7 @@ import {
   getBillingMonitorStopReason,
   classifyProviderAbort,
   canRetryInterruptedStep,
+  observeNewUiStepEvidence,
   type MonitorStopReason,
 } from "@/lib/chat/background-runtime-policy";
 import {
@@ -6773,7 +6774,12 @@ const runAgentStep = async (
               },
             };
             streamAttempts++;
-            if (abortController.signal.aborted) {
+            if (
+              abortController.signal.aborted ||
+              (isAbortError(streamErr) &&
+                (await checkChatCancelledInternal(chatId, workflowRunId)))
+            ) {
+              if (!abortController.signal.aborted) abortController.abort();
               throw streamErr;
             }
 
@@ -7910,7 +7916,15 @@ const runAgentStep = async (
     // Only inspect this invocation's output, not an earlier textual preamble
     // already in the accumulated assistant response. Empty/analysis-only model
     // turns need recovery, not a false successful final answer.
+    const priorUi = originalMessages.at(-1);
+    const freshUiEvidence = observeNewUiStepEvidence(
+      priorUi?.role === "assistant" && priorUi.id === responseMessage.id
+        ? priorUi.parts
+        : [],
+      responseMessage.parts,
+    );
     const hasCompletedTextReply =
+      freshUiEvidence.visibleText ||
       [...streamedTextById.values()].some((text) => text.trim().length > 0) ||
       safeResponseMessages.some(
         (message) =>
@@ -7925,6 +7939,7 @@ const runAgentStep = async (
     const safeToRetryEmptyStep = canRetryInterruptedStep({
       visibleText: hasCompletedTextReply,
       toolStarted:
+        freshUiEvidence.toolStarted ||
         liveStepToolParts.size > 0 ||
         safeResponseMessages.some((message) => message.role === "tool"),
     });

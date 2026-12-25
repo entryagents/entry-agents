@@ -52,3 +52,43 @@ export function canRetryInterruptedStep(input: {
 }): boolean {
   return !input.visibleText && !input.toolStarted;
 }
+
+/** Some provider adapters complete via onFinish even when individual UI chunks
+ * are omitted. Detect only evidence introduced by this step, never earlier
+ * accumulated assistant text or tool results, so metadata-only responses still retry. */
+export function observeNewUiStepEvidence(
+  previous: readonly unknown[],
+  next: readonly unknown[],
+): { visibleText: boolean; toolStarted: boolean } {
+  const records = (parts: readonly unknown[]) =>
+    parts.filter((p): p is Record<string, unknown> =>
+      Boolean(p && typeof p === "object"),
+    );
+  const after = records(next);
+  const before = records(previous);
+  const text = (parts: Record<string, unknown>[]) =>
+    parts
+      .filter((p) => p.type === "text" && typeof p.text === "string")
+      .map((p) => p.text as string)
+      .join("");
+  const afterText = text(after);
+  const beforeText = text(before);
+  const visibleText =
+    afterText.trim().length > 0 &&
+    afterText !== beforeText &&
+    !beforeText.startsWith(afterText);
+  const priorTools = new Map(
+    before
+      .filter((p) => typeof p.toolCallId === "string")
+      .map((p) => [p.toolCallId, p.state]),
+  );
+  const toolStarted = after.some(
+    (p) =>
+      typeof p.toolCallId === "string" &&
+      typeof p.type === "string" &&
+      (p.type.startsWith("tool-") || p.type === "dynamic-tool") &&
+      (!priorTools.has(p.toolCallId) ||
+        priorTools.get(p.toolCallId) !== p.state),
+  );
+  return { visibleText, toolStarted };
+}

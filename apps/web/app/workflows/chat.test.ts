@@ -35,6 +35,8 @@ const realResolveMcpServerConfig =
 
 const writtenChunks: UIMessageChunk[] = [];
 let runStatus: string = "running";
+const sleepCalls: unknown[] = [];
+let onDurableSleep: (() => void) | undefined;
 
 type TestResolvedChatSandboxRuntime = {
   sandboxState: {
@@ -282,6 +284,10 @@ function buildAgentSteps() {
 mock.module("workflow", () => ({
   ...realWorkflowModule,
   getWorkflowMetadata: () => ({ workflowRunId: "wrun_test-123" }),
+  sleep: async (duration: unknown) => {
+    sleepCalls.push(duration);
+    onDurableSleep?.();
+  },
   getWritable: () => {
     const writable = new WritableStream<UIMessageChunk>({
       write(chunk) {
@@ -314,7 +320,7 @@ mock.module("@/app/config", () => ({
   webAgent: {
     tools: {},
     stream: async ({ messages }: { messages: unknown }) => {
-      agentInputMessages = messages;
+      agentInputMessages = structuredClone(messages);
       return {
         toUIMessageStream: (opts: {
           sendStart?: boolean;
@@ -659,13 +665,21 @@ const spyDefaults = new Map(
 beforeEach(() => {
   writtenChunks.length = 0;
   runStatus = "running";
-  agentStreamParts = [{ type: "text-delta", textDelta: "Hi" }];
+  sleepCalls.length = 0;
+  onDurableSleep = undefined;
+  agentStreamParts = [
+    { type: "text-start", id: "test-text" },
+    { type: "text-delta", id: "test-text", delta: "Hello!" },
+    { type: "text-end", id: "test-text" },
+  ];
   agentAssistantParts = undefined;
   agentFinishReason = "stop";
   agentRawFinishReason = "provider_stop";
   agentTotalUsage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
   mockModelCostCatalog = [];
-  agentResponseMessages = [];
+  agentResponseMessages = [
+    { role: "assistant", content: [{ type: "text", text: "Hello!" }] },
+  ];
   agentResponse = { messages: agentResponseMessages };
   agentWarnings = undefined;
   agentRequestBody = undefined;
@@ -763,8 +777,42 @@ describe("runAgentWorkflow", () => {
     const types = writtenChunks.map((chunk) => chunk.type);
     expect(types[0]).toBe("start");
     expect(types[types.length - 1]).toBe("finish");
-    expect(spies.persistAssistantMessageInternal).toHaveBeenCalledTimes(1);
+    expect(spies.persistAssistantMessageInternal).toHaveBeenCalledTimes(2);
     expect(spies.persistAssistantMessage).not.toHaveBeenCalled();
+  });
+
+  test("empty provider stop does not end a background turn; durable retry produces the missing reply", async () => {
+    agentStreamParts = [
+      { type: "start-step" },
+      { type: "finish-step", finishReason: "stop", usage: agentTotalUsage },
+    ];
+    agentAssistantParts = [];
+    agentResponseMessages = [];
+    agentResponse = { messages: agentResponseMessages };
+    onDurableSleep = () => {
+      agentStreamParts = [
+        { type: "text-start", id: "retry-text" },
+        { type: "text-delta", id: "retry-text", delta: "Recovered reply" },
+        { type: "text-end", id: "retry-text" },
+      ];
+      agentAssistantParts = [{ type: "text", text: "Recovered reply" }];
+      agentResponseMessages = [
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "Recovered reply" }],
+        },
+      ];
+      agentResponse = { messages: agentResponseMessages };
+    };
+    await runAgentWorkflow(makeOptions());
+    expect(sleepCalls.length).toBe(1);
+    expect(
+      writtenChunks.some(
+        (chunk) =>
+          chunk.type === "text-delta" && chunk.delta === "Recovered reply",
+      ),
+    ).toBe(true);
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalledTimes(1);
   });
 
   test("sends start and finish chunks to writable", async () => {
@@ -901,7 +949,7 @@ describe("runAgentWorkflow", () => {
   test("persists assistant message after run", async () => {
     await runAgentWorkflow(makeOptions());
 
-    expect(spies.persistAssistantMessageInternal).toHaveBeenCalledTimes(1);
+    expect(spies.persistAssistantMessageInternal).toHaveBeenCalledTimes(2);
     expect(spies.persistAssistantMessage).not.toHaveBeenCalled();
     const paCalls = spies.persistAssistantMessageInternal.mock
       .calls as unknown[][];
@@ -2013,7 +2061,9 @@ describe("runAgentWorkflow", () => {
       webAgent: {
         tools: {},
         stream: async () => {
-          throw new Error("Agent failed");
+          throw Object.assign(new Error("Session is archived"), {
+            name: "FatalError",
+          });
         },
       },
     }));
@@ -2052,6 +2102,7 @@ describe("runAgentWorkflow", () => {
       webAgent: {
         tools: {},
         stream: async () => {
+          runStatus = "cancelled";
           throw Object.assign(new Error("The operation was aborted"), {
             name: "AbortError",
           });

@@ -5,6 +5,7 @@ import {
   getBillingMonitorStopReason,
   classifyProviderAbort,
   canRetryInterruptedStep,
+  observeNewUiStepEvidence,
 } from "./background-runtime-policy";
 test("verified admin exempt from plan windows and monitor cannot downgrade admin", () => {
   expect(shouldApplyPlanWindows(true)).toBe(false);
@@ -89,4 +90,27 @@ test("reasoning-only no-output steps can recover, but visible text or tool start
   expect(
     canRetryInterruptedStep({ visibleText: false, toolStarted: true }),
   ).toBe(false);
+});
+
+test("completed UI evidence indicates new output, not stale text from earlier step", () => {
+  const old = [
+    { type: "text", text: "Earlier preamble" },
+    { type: "tool-write", toolCallId: "t1", state: "output-available" },
+  ];
+  expect(observeNewUiStepEvidence(old, old)).toEqual({
+    visibleText: false,
+    toolStarted: false,
+  });
+  expect(
+    observeNewUiStepEvidence(old, [
+      ...old,
+      { type: "text", text: "New answer" },
+    ]),
+  ).toEqual({ visibleText: true, toolStarted: false });
+  expect(
+    observeNewUiStepEvidence(old, [
+      ...old,
+      { type: "tool-edit", toolCallId: "t2", state: "output-available" },
+    ]),
+  ).toEqual({ visibleText: false, toolStarted: true });
 });
