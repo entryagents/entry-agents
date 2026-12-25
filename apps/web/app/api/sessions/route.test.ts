@@ -165,6 +165,39 @@ mock.module("@/lib/sandbox/provisioning-kick", () => ({
   },
 }));
 
+const reviewSha = "a".repeat(40);
+let fixVerificationOk = true;
+const markedFixRuns: string[] = [];
+mock.module("@/lib/review/verify-fix-draft", () => ({
+  verifyReviewFixDraft: async (
+    _userId: string,
+    selection: Record<string, unknown>,
+  ) =>
+    fixVerificationOk
+      ? {
+          ok: true,
+          draft: {
+            selection,
+            repoOwner: "owner",
+            repoName: "repo",
+            branch: "fix",
+            prNumber: 42,
+            findings: [],
+            prompt: "Fix race",
+          },
+        }
+      : { ok: false, status: 409, error: "Stale review" },
+}));
+mock.module("@/lib/db/automations", () => ({
+  markPrReviewFixTriggered: async (runId: string) => {
+    markedFixRuns.push(runId);
+    return { alreadyTriggered: false };
+  },
+}));
+mock.module("@/app/api/generate-title/route", () => ({
+  generateSessionTitle: async () => "Mock title",
+}));
+
 const routeModulePromise = import("./route");
 
 function createJsonRequest(
@@ -204,6 +237,8 @@ describe("/api/sessions POST vercel project linking", () => {
     persistedMessages.length = 0;
     claimedStreamCalls.length = 0;
     startedWorkflowArgs.length = 0;
+    fixVerificationOk = true;
+    markedFixRuns.length = 0;
   });
 
   test("explicit Vercel project is validated against live repo matches before it is persisted", async () => {
@@ -535,5 +570,93 @@ describe("/api/sessions POST vercel project linking", () => {
     expect(body.error).toBe("Maximum 5 attachments allowed per message");
     expect(createCalls).toHaveLength(0);
     expect(persistedMessages).toHaveLength(0);
+  });
+  const fixDraftRequest = {
+    repoOwner: "owner",
+    repoName: "repo",
+    branch: "fix",
+    cloneUrl: "https://github.com/owner/repo",
+    reviewFix: {
+      runId: "review-1",
+      chatId: "review-chat",
+      expectedHeadSha: reviewSha,
+      findingIndex: 0,
+    },
+    title: "Fix review",
+    initialMessage: {
+      id: "mess-fix-1",
+      role: "user",
+      parts: [{ type: "text", text: "Fix the race" }],
+    },
+  };
+
+  test("review fix Send rejects stale scope or a changed branch before creating a session", async () => {
+    const { POST } = await routeModulePromise;
+    fixVerificationOk = false;
+    expect((await POST(createJsonRequest(fixDraftRequest))).status).toBe(409);
+    fixVerificationOk = true;
+    expect(
+      (await POST(createJsonRequest({ ...fixDraftRequest, branch: "main" })))
+        .status,
+    ).toBe(409);
+    expect(
+      (await POST(createJsonRequest({ ...fixDraftRequest, repoName: "other" })))
+        .status,
+    ).toBe(409);
+    expect(
+      (await POST(createJsonRequest({ ...fixDraftRequest, isNewBranch: true })))
+        .status,
+    ).toBe(409);
+    expect(createCalls).toHaveLength(0);
+    expect(markedFixRuns).toHaveLength(0);
+  });
+
+  test("review fix Send requires actual user prompt and a verified SHA", async () => {
+    const { POST } = await routeModulePromise;
+    expect(
+      (
+        await POST(
+          createJsonRequest({ ...fixDraftRequest, initialMessage: null }),
+        )
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await POST(
+          createJsonRequest({
+            ...fixDraftRequest,
+            reviewFix: {
+              ...fixDraftRequest.reviewFix,
+              expectedHeadSha: "bogus",
+            },
+          }),
+        )
+      ).status,
+    ).toBe(400);
+    expect(createCalls).toHaveLength(0);
+  });
+
+  test("review fix Send creates an independent conservative session and persists the HEAD guard", async () => {
+    const { POST } = await routeModulePromise;
+    const response = await POST(
+      createJsonRequest({
+        ...fixDraftRequest,
+        autoCommitPush: true,
+        autoCreatePr: true,
+        permissionModeOverride: "fullAccess",
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(createCalls[0]).toMatchObject({
+      permissionModeOverride: "ask",
+      autoCommitPushOverride: false,
+      autoCreatePrOverride: false,
+      repoOwner: "owner",
+      repoName: "repo",
+      branch: "fix",
+    });
+    expect(createChatCalls[0]?.id).not.toBe("review-chat");
+    expect(JSON.stringify(persistedMessages[0])).toContain(reviewSha);
+    expect(markedFixRuns).toEqual(["review-1"]);
   });
 });

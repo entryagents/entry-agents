@@ -44,7 +44,7 @@ export function GitHubHubEmpty() {
               <span>Import repository</span>
             </button>
             <Link
-              href="/settings/connections"
+              href="/settings/accounts"
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border/80 bg-background px-3.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/60"
             >
               <Settings className="size-3.5" strokeWidth={1.6} />

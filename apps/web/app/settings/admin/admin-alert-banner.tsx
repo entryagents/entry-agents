@@ -22,6 +22,7 @@ export function AdminAlertBanner() {
     let cancelled = false;
 
     async function poll() {
+      if (document.visibilityState !== "visible") return;
       try {
         const rows = await getAdminAlerts();
         if (!cancelled) setAlerts(rows);

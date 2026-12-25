@@ -288,7 +288,7 @@ export function GitHubRepoHubClient({
                   Try again
                 </button>
                 <Link
-                  href="/settings/connections"
+                  href="/settings/accounts"
                   className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90"
                 >
                   <Settings className="size-3.5" strokeWidth={1.6} />

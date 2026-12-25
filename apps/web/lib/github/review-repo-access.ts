@@ -30,12 +30,19 @@ export async function verifyReviewRepoAccess(
   return discoverRepoInstallation(params).catch(() => null);
 }
 
-export async function getReviewPullRequestHead(params: {
+type ReviewPullRequest = {
+  sha: string;
+  branch: string;
+  repoOwner: string;
+  repoName: string;
+};
+
+export async function getReviewPullRequest(params: {
   token: string;
   repoOwner: string;
   repoName: string;
   prNumber: number;
-}): Promise<string | null> {
+}): Promise<ReviewPullRequest | null> {
   const res = await fetch(
     `https://api.github.com/repos/${encodeURIComponent(params.repoOwner)}/${encodeURIComponent(params.repoName)}/pulls/${params.prNumber}`,
     {
@@ -50,20 +57,44 @@ export async function getReviewPullRequestHead(params: {
   if (!res?.ok) return null;
   const data = (await res.json().catch(() => null)) as {
     state?: string;
-    head?: { sha?: string };
+    head?: {
+      sha?: string;
+      ref?: string;
+      repo?: { name?: string; owner?: { login?: string } };
+    };
   } | null;
   const sha = data?.head?.sha;
-  return data?.state === "open" &&
-    typeof sha === "string" &&
-    /^[a-f0-9]{40}$/i.test(sha)
-    ? sha
-    : null;
+  if (
+    data?.state !== "open" ||
+    typeof sha !== "string" ||
+    !/^[a-f0-9]{40}$/i.test(sha)
+  )
+    return null;
+  return {
+    sha,
+    branch: typeof data.head?.ref === "string" ? data.head.ref : "",
+    repoOwner:
+      typeof data.head?.repo?.owner?.login === "string"
+        ? data.head.repo.owner.login
+        : "",
+    repoName:
+      typeof data.head?.repo?.name === "string" ? data.head.repo.name : "",
+  };
 }
 
-export async function resolveReviewHead(
+export async function getReviewPullRequestHead(params: {
+  token: string;
+  repoOwner: string;
+  repoName: string;
+  prNumber: number;
+}): Promise<string | null> {
+  return (await getReviewPullRequest(params))?.sha ?? null;
+}
+
+export async function resolveReviewFixPullRequest(
   params: ReviewRepo & { prNumber: number },
   access: ReviewAccess,
-): Promise<string | null> {
+): Promise<ReviewPullRequest | null> {
   const scoped = await mintInstallationToken({
     installationId: access.installationId,
     repositoryIds: [access.repositoryId],
@@ -71,10 +102,17 @@ export async function resolveReviewHead(
   }).catch(() => null);
   if (!scoped?.token) return null;
   try {
-    return await getReviewPullRequestHead({ ...params, token: scoped.token });
+    return await getReviewPullRequest({ ...params, token: scoped.token });
   } finally {
     await revokeInstallationToken(scoped.token).catch(() => {});
   }
+}
+
+export async function resolveReviewHead(
+  params: ReviewRepo & { prNumber: number },
+  access: ReviewAccess,
+): Promise<string | null> {
+  return (await resolveReviewFixPullRequest(params, access))?.sha ?? null;
 }
 
 /**

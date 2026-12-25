@@ -16,6 +16,11 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useMemo, useState, useEffect } from "react";
+import { useModelOptions } from "@/hooks/use-model-options";
+import {
+  estimateScheduledModelBudget,
+  parseOptionalRunBudget,
+} from "@/lib/automations/budget-preview";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -262,6 +267,8 @@ interface FormState {
   executionMode: "sandbox_free" | "sandbox";
   repoFullName: string;
   maxSpendCentsPerRun: string;
+  modelId: string;
+  reasoningEffort: string;
   notifyEmailOn: "always" | "failures_only" | "never";
 }
 
@@ -283,7 +290,9 @@ function defaultFormState(): FormState {
     timezone: tz,
     executionMode: "sandbox_free",
     repoFullName: "",
-    maxSpendCentsPerRun: "",
+    maxSpendCentsPerRun: "10",
+    modelId: "",
+    reasoningEffort: "",
     notifyEmailOn: "always",
   };
 }
@@ -306,6 +315,12 @@ export function AutomationsHubClient({
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<SerializedAutomation | null>(
+    null,
+  );
+  const [deleteName, setDeleteName] = useState("");
+  const [dialogError, setDialogError] = useState<string | null>(null);
+  const { modelOptions } = useModelOptions();
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -347,6 +362,16 @@ export function AutomationsHubClient({
     );
   }, [form.scheduleType, form.timezone, debouncedCron, nowTick]);
   const [saving, setSaving] = useState(false);
+  const runBudget = parseOptionalRunBudget(form.maxSpendCentsPerRun);
+  const budgetPreview = estimateScheduledModelBudget({
+    type: form.scheduleType,
+    schedule: {
+      intervalMinutes: form.intervalMinutes,
+      daysOfWeek: form.daysOfWeek,
+    },
+    centsPerRun: runBudget ?? null,
+  });
+  const selectedModel = modelOptions.find((model) => model.id === form.modelId);
 
   const automationNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -375,7 +400,26 @@ export function AutomationsHubClient({
     }
   }, []);
 
+  const hasActiveRuns = runs.some(
+    (run) => run.status === "queued" || run.status === "running",
+  );
+  useEffect(() => {
+    if (!hasActiveRuns || dialogOpen || deleteTarget) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      if (document.visibilityState === "visible") await reload();
+      if (!stopped) timer = setTimeout(tick, 15000);
+    };
+    timer = setTimeout(tick, 15000);
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [hasActiveRuns, dialogOpen, deleteTarget, reload]);
+
   const openCreateDialog = useCallback(() => {
+    setDialogError(null);
     setEditingId(null);
     const next = defaultFormState();
     setForm(next);
@@ -387,6 +431,7 @@ export function AutomationsHubClient({
   }, []);
 
   const openEditDialog = useCallback((a: SerializedAutomation) => {
+    setDialogError(null);
     setEditingId(a.id);
     const next = {
       name: a.name,
@@ -404,6 +449,8 @@ export function AutomationsHubClient({
         a.repoOwner && a.repoName ? `${a.repoOwner}/${a.repoName}` : "",
       maxSpendCentsPerRun:
         a.maxSpendCentsPerRun != null ? String(a.maxSpendCentsPerRun) : "",
+      modelId: a.modelId ?? "",
+      reasoningEffort: a.reasoningEffort ?? "",
       notifyEmailOn: a.notifyEmailOn,
     };
     setForm(next);
@@ -415,7 +462,13 @@ export function AutomationsHubClient({
   const handleSave = useCallback(async () => {
     setSaving(true);
     setErrorBanner(null);
+    setDialogError(null);
     try {
+      const budget = parseOptionalRunBudget(form.maxSpendCentsPerRun);
+      if (budget === undefined)
+        throw new Error(
+          "Enter a whole number from 1 to 5000 cents, or leave blank for no separate cap.",
+        );
       const [repoOwner, repoName] = form.repoFullName.includes("/")
         ? form.repoFullName.split("/")
         : [null, null];
@@ -445,9 +498,9 @@ export function AutomationsHubClient({
         executionMode: form.executionMode,
         repoOwner,
         repoName,
-        maxSpendCentsPerRun: form.maxSpendCentsPerRun.trim()
-          ? Number.parseInt(form.maxSpendCentsPerRun.trim(), 10)
-          : null,
+        maxSpendCentsPerRun: budget,
+        modelId: form.modelId || null,
+        reasoningEffort: form.reasoningEffort || null,
         notifyEmailOn: form.notifyEmailOn,
       };
 
@@ -467,7 +520,7 @@ export function AutomationsHubClient({
       setDialogOpen(false);
       await reload();
     } catch (err) {
-      setErrorBanner(
+      setDialogError(
         err instanceof Error ? err.message : "Failed to save automation",
       );
     } finally {
@@ -528,14 +581,22 @@ export function AutomationsHubClient({
     async (a: SerializedAutomation) => {
       setBusyId(a.id);
       setErrorBanner(null);
+      setDialogError(null);
       try {
         const res = await fetch(`/api/automations/${a.id}`, {
           method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirmName: a.name }),
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const result = (await res.json().catch(() => null)) as {
+          error?: string;
+        } | null;
+        if (!res.ok) throw new Error(result?.error ?? `HTTP ${res.status}`);
+        setDeleteTarget(null);
+        setDeleteName("");
         await reload();
       } catch (err) {
-        setErrorBanner(
+        setDialogError(
           err instanceof Error ? err.message : "Failed to delete automation",
         );
       } finally {
@@ -735,8 +796,13 @@ export function AutomationsHubClient({
                           <span className="inline-flex items-center gap-1">
                             <Cpu className="size-3" strokeWidth={1.5} />
                             {a.executionMode === "sandbox_free"
-                              ? "Sandbox-free"
-                              : "Sandbox"}
+                              ? "No VM · AI credits"
+                              : "VM + AI credits"}
+                          </span>
+                          <span>
+                            {a.maxSpendCentsPerRun
+                              ? `Model cap $${(a.maxSpendCentsPerRun / 100).toFixed(2)}/run`
+                              : "No separate model cap"}
                           </span>
                         </div>
                       </div>
@@ -746,7 +812,15 @@ export function AutomationsHubClient({
                           type="button"
                           variant="outline"
                           size="sm"
-                          disabled={isBusy}
+                          disabled={
+                            isBusy ||
+                            runs.some(
+                              (run) =>
+                                run.automationId === a.id &&
+                                (run.status === "queued" ||
+                                  run.status === "running"),
+                            )
+                          }
                           onClick={() => void handleRunNow(a)}
                           className="h-7 gap-1 rounded-lg px-2.5 text-xs"
                         >
@@ -789,11 +863,32 @@ export function AutomationsHubClient({
                           type="button"
                           variant="ghost"
                           size="sm"
-                          disabled={isBusy}
-                          onClick={() => void handleDelete(a)}
+                          disabled={
+                            isBusy ||
+                            a.status === "active" ||
+                            runs.some(
+                              (run) =>
+                                run.automationId === a.id &&
+                                (run.status === "queued" ||
+                                  run.status === "running"),
+                            )
+                          }
+                          onClick={() => {
+                            setDeleteTarget(a);
+                            setDeleteName("");
+                            setDialogError(null);
+                          }}
                           className="h-7 w-7 p-0 text-muted-foreground hover:text-red-500"
-                          title="Delete automation"
-                          aria-label="Delete automation"
+                          title={
+                            a.status === "active"
+                              ? "Pause before deleting"
+                              : "Delete automation"
+                          }
+                          aria-label={
+                            a.status === "active"
+                              ? "Pause before deleting automation"
+                              : "Delete automation"
+                          }
                         >
                           <Trash2 className="size-3.5" strokeWidth={1.5} />
                         </Button>
@@ -894,6 +989,57 @@ export function AutomationsHubClient({
         </div>
       </main>
 
+      {deleteTarget ? (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && busyId !== deleteTarget.id) setDeleteTarget(null);
+          }}
+        >
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Delete {deleteTarget.name}?</DialogTitle>
+              <DialogDescription>
+                This permanently deletes the schedule, its stored automation
+                memory and run history. Pause instead if you may need it later.
+              </DialogDescription>
+            </DialogHeader>
+            <label className="space-y-1 text-sm">
+              <span>Type the automation name to confirm</span>
+              <input
+                className={fieldClass}
+                value={deleteName}
+                onChange={(e) => setDeleteName(e.target.value)}
+              />
+            </label>
+            {dialogError ? (
+              <p role="alert" className="text-sm text-destructive">
+                {dialogError}
+              </p>
+            ) : null}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busyId === deleteTarget.id}
+                onClick={() => setDeleteTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={
+                  busyId === deleteTarget.id || deleteName !== deleteTarget.name
+                }
+                onClick={() => void handleDelete(deleteTarget)}
+              >
+                Delete permanently
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      ) : null}
       {/* Create / Edit Dialog */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent className="max-h-[90vh] max-w-xl overflow-y-auto rounded-xl">
@@ -902,8 +1048,8 @@ export function AutomationsHubClient({
               {editingId ? "Edit automation" : "Create automation"}
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
-              Runs on your plan limits. Each run gets its own chat, and you can
-              get emailed when it finishes.
+              Every run uses model credits and your plan limits. VM mode may
+              also consume workspace time. Each run gets its own chat.
             </DialogDescription>
           </DialogHeader>
 
@@ -979,12 +1125,67 @@ export function AutomationsHubClient({
                   }
                   className={fieldClass}
                 >
-                  <option value="sandbox_free">Sandbox-free</option>
-                  <option value="sandbox">Sandbox</option>
+                  <option value="sandbox_free">No VM (model credits)</option>
+                  <option value="sandbox">VM (model credits + compute)</option>
                 </select>
               </label>
             </div>
 
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="space-y-1">
+                <span className="font-medium">Model</span>
+                <select
+                  className={fieldClass}
+                  value={form.modelId}
+                  onChange={(e) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      modelId: e.target.value,
+                      reasoningEffort: "",
+                    }))
+                  }
+                >
+                  <option value="">Use account default</option>
+                  {form.modelId &&
+                  !modelOptions.some((m) => m.id === form.modelId) ? (
+                    <option value={form.modelId}>{form.modelId} (saved)</option>
+                  ) : null}
+                  {modelOptions.map((m) => (
+                    <option value={m.id} key={m.id}>
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="font-medium">Reasoning effort</span>
+                <select
+                  className={fieldClass}
+                  value={form.reasoningEffort}
+                  onChange={(e) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      reasoningEffort: e.target.value,
+                    }))
+                  }
+                >
+                  <option value="">Model default</option>
+                  {form.reasoningEffort &&
+                  !selectedModel?.reasoningEffortLevels?.some(
+                    (level) => level.value === form.reasoningEffort,
+                  ) ? (
+                    <option value={form.reasoningEffort}>
+                      {form.reasoningEffort} (saved)
+                    </option>
+                  ) : null}
+                  {selectedModel?.reasoningEffortLevels?.map((level) => (
+                    <option key={level.value} value={level.value}>
+                      {level.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
             <label className="block space-y-1">
               <span className="font-medium text-foreground">Prompt</span>
               <textarea
@@ -1293,7 +1494,7 @@ export function AutomationsHubClient({
 
               <label className="space-y-1">
                 <span className="font-medium text-foreground">
-                  Max cents / run
+                  Model spend target (USD cents / run)
                 </span>
                 <input
                   type="number"
@@ -1306,11 +1507,44 @@ export function AutomationsHubClient({
                       maxSpendCentsPerRun: e.target.value,
                     }))
                   }
-                  placeholder="No cap"
+                  placeholder="No separate cap"
                   className={fieldClass}
                 />
+                <p className="text-muted-foreground">
+                  {runBudget === undefined
+                    ? "Enter 1–5000 whole cents."
+                    : runBudget === null
+                      ? "No separate model cap; plan limits still apply."
+                      : `$${(runBudget / 100).toFixed(2)} model spend target per run.`}
+                </p>
               </label>
             </div>
+            <div className="rounded-lg border p-3 text-sm">
+              {budgetPreview ? (
+                <p>
+                  At the target, up to roughly {budgetPreview.runs} scheduled
+                  runs in 30 days:{" "}
+                  <strong>${(budgetPreview.cents / 100).toFixed(2)}</strong> in
+                  model credits.
+                </p>
+              ) : (
+                <p>
+                  {runBudget && form.scheduleType === "cron"
+                    ? "Cron frequency varies; use the next-run preview to estimate your monthly model budget."
+                    : "A monthly cost estimate needs a valid per-run model target."}
+                </p>
+              )}
+              <p className="mt-1 text-xs text-muted-foreground">
+                Manual runs and VM usage are separate. Actual model spend
+                depends on task and provider; this estimate is not an invoice or
+                all-in spending guarantee.
+              </p>
+            </div>
+            {dialogError ? (
+              <p role="alert" className="text-sm text-destructive">
+                {dialogError}
+              </p>
+            ) : null}
           </div>
 
           <DialogFooter>
@@ -1326,7 +1560,12 @@ export function AutomationsHubClient({
             <Button
               type="button"
               size="sm"
-              disabled={saving || !form.name.trim() || !form.prompt.trim()}
+              disabled={
+                saving ||
+                !form.name.trim() ||
+                !form.prompt.trim() ||
+                runBudget === undefined
+              }
               onClick={() => void handleSave()}
               className="h-8 rounded-lg text-xs"
             >

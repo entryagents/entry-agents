@@ -45,6 +45,7 @@ export interface CreateSessionInput {
   reasoningEffort?: string | null;
   vercelProject?: VercelProjectSelection | null;
   initialMessage?: import("@/app/types").WebAgentUIMessage;
+  reviewFix?: import("@/lib/review/fix-draft").ConfirmedReviewFix;
 }
 
 interface SessionsResponse {

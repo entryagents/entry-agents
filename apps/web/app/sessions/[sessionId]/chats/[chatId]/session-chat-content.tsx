@@ -54,6 +54,11 @@ import {
 } from "@/components/pinned-todo-panel";
 import { QueuedPromptsPanel } from "@/components/queued-prompts-panel";
 import { ReviewBar } from "@/components/review/review-bar";
+import { ReviewFixDraftDialog } from "@/components/github/review-fix-draft-dialog";
+import {
+  parseReviewFixQuery,
+  type ReviewFixSelection,
+} from "@/lib/review/fix-draft";
 import { toast } from "sonner";
 import { UntilStrip } from "@/components/composer/until-strip";
 import { RaceView, type RaceSessionConfig } from "@/components/race/race-view";
@@ -1932,54 +1937,30 @@ export function SessionChatContent({
     [chatInfo.id, scrollToBottom, sendMessage, setChatStreaming, setMessages],
   );
 
-  const consumedFixPrReviewRef = useRef<string | null>(null);
+  const [reviewFixSelection, setReviewFixSelection] =
+    useState<ReviewFixSelection | null>(null);
   useEffect(() => {
-    if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     const fixRunId = params.get("fixPrReviewRunId")?.trim();
     if (!fixRunId) return;
-    const findingIndexRaw = params.get("findingIndex");
-    const dedupeKey = `${chatInfo.id}:${fixRunId}:${findingIndexRaw ?? "all"}`;
-    if (consumedFixPrReviewRef.current === dedupeKey) return;
-    consumedFixPrReviewRef.current = dedupeKey;
-
-    // Clean query params immediately so a browser refresh never re-triggers.
+    params.set("reviewChatId", chatInfo.id);
+    const selection = parseReviewFixQuery(params, fixRunId);
+    // A link opens a read-only confirmation, never a coding turn.
+    setReviewFixSelection(selection);
+    if (!selection)
+      toast.error(
+        "Invalid review fix link. Open a review and select a finding.",
+      );
     params.delete("fixPrReviewRunId");
     params.delete("findingIndex");
-    const nextSearch = params.toString();
-    const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
-    window.history.replaceState(null, "", nextUrl);
-
-    const findingIndex =
-      findingIndexRaw !== null && findingIndexRaw !== ""
-        ? Number.parseInt(findingIndexRaw, 10)
-        : undefined;
-
-    void (async () => {
-      try {
-        const res = await fetch(
-          `/api/github/pr-reviews/${encodeURIComponent(fixRunId)}/start-fix`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(
-              Number.isInteger(findingIndex) ? { findingIndex } : {},
-            ),
-          },
-        );
-        if (!res.ok) return;
-        const data = (await res.json()) as {
-          alreadyTriggered?: boolean;
-          prompt?: string | null;
-        };
-        if (data.prompt && !data.alreadyTriggered) {
-          await sendMessageWithPendingState({ text: data.prompt });
-        }
-      } catch (err) {
-        console.error("[PR review fix] Failed to start fix turn:", err);
-      }
-    })();
-  }, [chatInfo.id, sendMessageWithPendingState]);
+    params.delete("reviewChatId");
+    const search = params.toString();
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`,
+    );
+  }, [chatInfo.id]);
 
   const consumedPendingPromptChatIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -4290,6 +4271,12 @@ export function SessionChatContent({
         </div>
       </div>
 
+      {reviewFixSelection ? (
+        <ReviewFixDraftDialog
+          selection={reviewFixSelection}
+          onClose={() => setReviewFixSelection(null)}
+        />
+      ) : null}
       {/* Merge PR Dialog */}
       {session && (
         <MergePrDialog

@@ -118,7 +118,7 @@ export function GitHubRepoHeader({
                 )}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem asChild className="text-xs">
-                  <Link href="/settings/connections">
+                  <Link href="/settings/accounts">
                     Manage GitHub connections
                   </Link>
                 </DropdownMenuItem>

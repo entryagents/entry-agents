@@ -8,6 +8,11 @@ import {
 import { checkBotProtection } from "@/lib/botid";
 import { sanitizeMessageForDatabase } from "@/lib/chat/sanitize-db-message";
 import {
+  confirmedReviewFixSchema,
+  type ConfirmedReviewFix,
+  type ReviewFixDraft,
+} from "@/lib/review/fix-draft";
+import {
   createSessionWithInitialChat,
   getArchivedSessionCountByUserId,
   getSessionsWithUnreadByUserId,
@@ -64,6 +69,7 @@ interface CreateSessionRequest {
   reasoningEffort?: string | null;
   vercelProject?: VercelProjectSelection | null;
   initialMessage?: import("@/app/types").WebAgentUIMessage;
+  reviewFix?: ConfirmedReviewFix;
 }
 
 function generateBranchName(username: string, name?: string | null): string {
@@ -214,6 +220,51 @@ export async function POST(req: Request) {
     body = (await req.json()) as CreateSessionRequest;
   } catch {
     return Response.json({ error: "Invalid JSON body" }, { status: 400 });
+  }
+
+  let verifiedReviewFix: ReviewFixDraft | null = null;
+  if (body.reviewFix !== undefined) {
+    const parsed = confirmedReviewFixSchema.safeParse(body.reviewFix);
+    if (!parsed.success)
+      return Response.json(
+        { error: "Invalid confirmed review fix." },
+        { status: 400 },
+      );
+    const { verifyReviewFixDraft } =
+      await import("@/lib/review/verify-fix-draft");
+    const result = await verifyReviewFixDraft(session.user.id, parsed.data);
+    if (!result.ok)
+      return Response.json({ error: result.error }, { status: result.status });
+    const draft = result.draft;
+    if (
+      typeof body.repoOwner !== "string" ||
+      body.repoOwner.toLowerCase() !== draft.repoOwner.toLowerCase() ||
+      typeof body.repoName !== "string" ||
+      body.repoName.toLowerCase() !== draft.repoName.toLowerCase() ||
+      body.branch !== draft.branch ||
+      body.isNewBranch ||
+      !body.initialMessage
+    ) {
+      return Response.json(
+        {
+          error:
+            "The review fix repository or branch no longer matches the verified draft.",
+        },
+        { status: 409 },
+      );
+    }
+    verifiedReviewFix = draft;
+    // Never alter the original review session. A confirmed Send is a new
+    // workspace with conservative approvals and automatic publishing off.
+    body = {
+      ...body,
+      repoOwner: draft.repoOwner,
+      repoName: draft.repoName,
+      cloneUrl: `https://github.com/${draft.repoOwner}/${draft.repoName}`,
+      permissionModeOverride: "ask",
+      autoCommitPush: false,
+      autoCreatePr: false,
+    };
   }
 
   if (
@@ -388,6 +439,22 @@ export async function POST(req: Request) {
     };
   }
 
+  if (verifiedReviewFix && !initialUserMessage) {
+    return Response.json(
+      { error: "Enter a fix prompt before starting." },
+      { status: 400 },
+    );
+  }
+  if (verifiedReviewFix && initialUserMessage) {
+    initialUserMessage.parts = [
+      ...initialUserMessage.parts,
+      {
+        type: "text",
+        text: `Verified review scope: ${verifiedReviewFix.repoOwner}/${verifiedReviewFix.repoName} PR #${verifiedReviewFix.prNumber}, branch ${verifiedReviewFix.branch}, expected HEAD ${verifiedReviewFix.selection.expectedHeadSha}. Check the actual checked-out HEAD before edits and stop if it differs. No automatic push, merge, deploy or new PR.`,
+      },
+    ];
+  }
+
   try {
     const trimmedRequestedModelId = rawModelId?.trim();
     const needsLiveModelsForReasoning =
@@ -554,6 +621,13 @@ export async function POST(req: Request) {
           }
         : {}),
     });
+
+    if (verifiedReviewFix) {
+      const { markPrReviewFixTriggered } = await import("@/lib/db/automations");
+      await markPrReviewFixTriggered(verifiedReviewFix.selection.runId).catch(
+        () => {},
+      );
+    }
 
     const scheduleBackgroundWork = (task: () => Promise<void>) => {
       try {

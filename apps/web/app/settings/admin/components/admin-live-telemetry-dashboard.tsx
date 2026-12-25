@@ -17,7 +17,7 @@ import {
   Wrench,
   Zap,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -63,7 +63,7 @@ import {
 const formatFullTokens = (value: number) =>
   Math.round(value).toLocaleString("en-US");
 
-type PollIntervalMs = 5000 | 15000 | 30000 | 0;
+type PollIntervalMs = 15000 | 30000 | 60000 | 120000 | 0;
 type TelemetrySectionFilter =
   | "all"
   | "feed"
@@ -131,9 +131,10 @@ const QUICK_WINDOW_OPTIONS: AdminTelemetryWindow[] = [
   "all",
 ];
 const POLL_OPTIONS: Array<{ value: PollIntervalMs; label: string }> = [
-  { value: 5000, label: "Live 5s" },
-  { value: 15000, label: "15s" },
+  { value: 15000, label: "15s (fast)" },
   { value: 30000, label: "30s" },
+  { value: 60000, label: "1 min" },
+  { value: 120000, label: "2 min" },
   { value: 0, label: "Paused" },
 ];
 const SECTION_TABS: Array<{ id: TelemetrySectionFilter; label: string }> = [
@@ -174,13 +175,19 @@ function parseSectionFromSearch(search: string): TelemetrySectionFilter {
 
 export function AdminLiveTelemetryDashboard() {
   const [windowRange, setWindowRange] = useState<AdminTelemetryWindow>("24h");
-  const [pollMs, setPollMs] = useState<PollIntervalMs>(15000);
+  const [pollMs, setPollMs] = useState<PollIntervalMs>(60000);
   const [section, setSection] = useState<TelemetrySectionFilter>("all");
   const [data, setData] = useState<AdminTelemetryPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isVisible, setIsVisible] = useState(true);
+  const inFlight = useRef<AbortController | null>(null);
+  const historicalWindow = !["1h", "24h", "7d", "14d", "30d"].includes(
+    windowRange,
+  );
+  const effectivePollMs =
+    historicalWindow && pollMs > 0 ? Math.max(120000, pollMs) : pollMs;
 
   useEffect(() => {
     setSection(parseSectionFromSearch(window.location.search));
@@ -206,27 +213,36 @@ export function AdminLiveTelemetryDashboard() {
 
   const fetchTelemetry = useCallback(
     async (opts?: { silent?: boolean }) => {
-      if (!opts?.silent) {
-        setRefreshing(true);
-      }
+      if (inFlight.current) return;
+      const controller = new AbortController();
+      inFlight.current = controller;
+      if (!opts?.silent) setRefreshing(true);
       try {
         const res = await fetch(
           `/api/admin/telemetry?window=${encodeURIComponent(windowRange)}`,
-          { cache: "no-store" },
+          { cache: "no-store", signal: controller.signal },
         );
-        if (!res.ok) {
+        if (!res.ok)
           throw new Error(`Telemetry request failed (${res.status})`);
-        }
         const json = (await res.json()) as AdminTelemetryPayload;
-        setData(json);
-        setError(null);
+        if (!controller.signal.aborted && inFlight.current === controller) {
+          setData(json);
+          setError(null);
+        }
       } catch (err) {
-        setError(
-          err instanceof Error ? err.message : "Failed to load admin telemetry",
-        );
+        if (!controller.signal.aborted && inFlight.current === controller) {
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Failed to load admin telemetry",
+          );
+        }
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (inFlight.current === controller) {
+          inFlight.current = null;
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [windowRange],
@@ -236,32 +252,41 @@ export function AdminLiveTelemetryDashboard() {
     const onVisibilityChange = () => {
       const visible = document.visibilityState === "visible";
       setIsVisible(visible);
-      if (visible) {
-        void fetchTelemetry({ silent: true });
-      }
+      if (visible && pollMs > 0) void fetchTelemetry({ silent: true });
     };
     setIsVisible(document.visibilityState === "visible");
     document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
+    return () =>
       document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, [fetchTelemetry]);
+  }, [fetchTelemetry, pollMs]);
 
   useEffect(() => {
+    setLoading(true);
+    setError(null);
+    setData(null);
     void fetchTelemetry();
+    return () => {
+      const active = inFlight.current;
+      inFlight.current = null;
+      active?.abort();
+    };
   }, [fetchTelemetry]);
 
   useEffect(() => {
-    if (pollMs <= 0 || !isVisible) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      void fetchTelemetry({ silent: true });
-    }, pollMs);
-    return () => {
-      window.clearInterval(timer);
+    if (effectivePollMs <= 0 || !isVisible) return;
+    let stopped = false;
+    let timer: number | undefined;
+    const tick = async () => {
+      if (document.visibilityState === "visible")
+        await fetchTelemetry({ silent: true });
+      if (!stopped) timer = window.setTimeout(tick, effectivePollMs);
     };
-  }, [pollMs, isVisible, fetchTelemetry]);
+    timer = window.setTimeout(tick, effectivePollMs);
+    return () => {
+      stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [effectivePollMs, isVisible, fetchTelemetry]);
 
   const liveRunsTotal = data
     ? data.live.statusCounts.running +
@@ -277,7 +302,7 @@ export function AdminLiveTelemetryDashboard() {
           <span className="flex items-center gap-2 font-medium text-foreground">
             <span
               className={`size-2 rounded-full ${
-                pollMs > 0 && isVisible
+                !error && pollMs > 0 && isVisible
                   ? "bg-emerald-500"
                   : "bg-muted-foreground/50"
               }`}

@@ -67,8 +67,25 @@ export async function updateAutomation(
   return row;
 }
 
-export async function deleteAutomation(id: string): Promise<void> {
-  await db.delete(automations).where(eq(automations.id, id));
+/** Destructive deletion only when paused, owned and with no live run. */
+export async function deleteInactiveAutomation(params: {
+  id: string;
+  userId: string;
+  confirmedName: string;
+}): Promise<boolean> {
+  const [deleted] = await db
+    .delete(automations)
+    .where(
+      and(
+        eq(automations.id, params.id),
+        eq(automations.userId, params.userId),
+        eq(automations.name, params.confirmedName),
+        ne(automations.status, "active"),
+        sql`not exists (select 1 from ${automationRuns} where ${automationRuns.automationId} = ${automations.id} and ${automationRuns.status} in ('queued', 'running'))`,
+      ),
+    )
+    .returning({ id: automations.id });
+  return Boolean(deleted);
 }
 
 export async function listOverdueActiveAutomations(

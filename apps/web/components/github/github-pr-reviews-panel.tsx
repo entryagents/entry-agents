@@ -14,6 +14,9 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import { useModelOptions } from "@/hooks/use-model-options";
+import { canDraftReviewFix } from "@/lib/review/fix-draft";
+import { fetcherNoStore } from "@/lib/swr";
 import { Button } from "@/components/ui/button";
 import type { RepoOverviewPullRequest } from "@/lib/github/repo-overview";
 
@@ -63,6 +66,8 @@ interface PrReviewRunDto {
   startedAt: string | null;
   completedAt: string | null;
   createdAt: string;
+  costUsd: string | number;
+  durationMs: number | null;
 }
 
 type GitHubPrReviewsPanelProps = {
@@ -117,6 +122,13 @@ export function GitHubPrReviewsPanel({
   const [ignorePatternsText, setIgnorePatternsText] = useState("");
   const [runs, setRuns] = useState<PrReviewRunDto[]>([]);
   const [loading, setLoading] = useState(true);
+  const [configReady, setConfigReady] = useState(false);
+  const [runsReady, setRunsReady] = useState(false);
+  const {
+    modelOptions,
+    loading: loadingModels,
+    error: modelError,
+  } = useModelOptions();
   const [saving, setSaving] = useState(false);
   const [triggeringPr, setTriggeringPr] = useState<number | null>(null);
   const [stoppingRunId, setStoppingRunId] = useState<string | null>(null);
@@ -129,30 +141,29 @@ export function GitHubPrReviewsPanel({
     (pr) => pr.state === "open" || pr.state === "draft",
   );
 
+  const repoQuery = new URLSearchParams({ owner, repo }).toString();
+  const loadRuns = useCallback(async () => {
+    const data = await fetcherNoStore<{ runs: PrReviewRunDto[] }>(
+      `/api/github/pr-reviews/runs?${repoQuery}`,
+    );
+    setRuns(data.runs ?? []);
+    setRunsReady(true);
+  }, [repoQuery]);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
+    setConfigReady(false);
     setError(null);
     try {
-      const q = new URLSearchParams({ owner, repo }).toString();
-      const [cfgRes, runsRes] = await Promise.all([
-        fetch(`/api/github/pr-reviews/config?${q}`, { cache: "no-store" }),
-        fetch(`/api/github/pr-reviews/runs?${q}`, { cache: "no-store" }),
+      const [cfg] = await Promise.all([
+        fetcherNoStore<{ config: RepoReviewConfigDto }>(
+          `/api/github/pr-reviews/config?${repoQuery}`,
+        ),
+        loadRuns(),
       ]);
-      if (cfgRes.ok) {
-        const cfgJson = (await cfgRes.json()) as {
-          config: RepoReviewConfigDto;
-        };
-        if (cfgJson.config) {
-          setConfig(cfgJson.config);
-          setIgnorePatternsText(
-            (cfgJson.config.ignorePatterns ?? []).join(", "),
-          );
-        }
-      }
-      if (runsRes.ok) {
-        const runsJson = (await runsRes.json()) as { runs: PrReviewRunDto[] };
-        setRuns(runsJson.runs ?? []);
-      }
+      setConfig(cfg.config);
+      setIgnorePatternsText((cfg.config.ignorePatterns ?? []).join(", "));
+      setConfigReady(true);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to load PR review data",
@@ -160,11 +171,38 @@ export function GitHubPrReviewsPanel({
     } finally {
       setLoading(false);
     }
-  }, [owner, repo]);
+  }, [repoQuery, loadRuns]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+  const hasActiveRuns = runs.some(
+    (run) => run.status === "running" || run.status === "queued",
+  );
+  useEffect(() => {
+    if (!hasActiveRuns) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = async () => {
+      try {
+        if (document.visibilityState === "visible") await loadRuns();
+      } catch (err) {
+        if (!stopped)
+          setError(
+            err instanceof Error
+              ? err.message
+              : "Review status refresh failed.",
+          );
+      } finally {
+        if (!stopped) timer = setTimeout(refresh, 15000);
+      }
+    };
+    timer = setTimeout(refresh, 15000);
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [hasActiveRuns, loadRuns]);
 
   const handleSaveConfig = useCallback(async () => {
     setSaving(true);
@@ -185,6 +223,7 @@ export function GitHubPrReviewsPanel({
           autoReviewDrafts: config.autoReviewDrafts,
           triggerOnMention: config.triggerOnMention,
           runSandboxChecks: config.runSandboxChecks,
+          modelId: config.modelId,
           customRules: config.customRules?.trim() || null,
           ignorePatterns: ignorePatterns.length > 0 ? ignorePatterns : null,
           notifyEmail: config.notifyEmail,
@@ -225,6 +264,7 @@ export function GitHubPrReviewsPanel({
           prNumber: prNum,
           prTitle: pr?.title ?? null,
           prUrl: pr?.htmlUrl ?? null,
+          headSha: pr?.headSha,
           headBranch: pr?.headBranch ?? null,
           baseBranch: pr?.baseBranch ?? null,
         }),
@@ -234,7 +274,7 @@ export function GitHubPrReviewsPanel({
         throw new Error(json.error ?? `HTTP ${res.status}`);
       }
       setMessage(`Started PR review for #${prNum}.`);
-      await loadAll();
+      await loadRuns();
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to start PR review",
@@ -242,7 +282,7 @@ export function GitHubPrReviewsPanel({
     } finally {
       setTriggeringPr(null);
     }
-  }, [loadAll, openPrs, owner, repo, selectedPrNumber]);
+  }, [loadRuns, openPrs, owner, repo, selectedPrNumber]);
 
   const handleStopRun = useCallback(
     async (runId: string) => {
@@ -253,25 +293,31 @@ export function GitHubPrReviewsPanel({
           method: "POST",
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        await loadAll();
+        await loadRuns();
       } catch (err) {
         setError(err instanceof Error ? err.message : "Failed to stop run");
       } finally {
         setStoppingRunId(null);
       }
     },
-    [loadAll],
+    [loadRuns],
   );
 
   return (
     <div className="space-y-5">
       {error ? (
-        <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-600 dark:text-red-400">
+        <div
+          role="alert"
+          className="rounded-lg border border-red-500/30 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-600 dark:text-red-400"
+        >
           {error}
         </div>
       ) : null}
       {message ? (
-        <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-600 dark:text-emerald-400">
+        <div
+          role="status"
+          className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-600 dark:text-emerald-400"
+        >
           {message}
         </div>
       ) : null}
@@ -298,7 +344,7 @@ export function GitHubPrReviewsPanel({
           <Button
             type="button"
             size="sm"
-            disabled={saving || loading}
+            disabled={saving || loading || !configReady}
             onClick={() => void handleSaveConfig()}
             className="h-8 gap-1.5 text-xs"
           >
@@ -307,100 +353,170 @@ export function GitHubPrReviewsPanel({
           </Button>
         </div>
 
-        <div className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
-          <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-2">
-            <input
-              type="checkbox"
-              checked={config.enabled}
-              onChange={(e) =>
-                setConfig((prev) => ({ ...prev, enabled: e.target.checked }))
-              }
-              className="size-3.5 accent-foreground"
-            />
-            <span className="font-medium text-foreground">Auto-review PRs</span>
-          </label>
+        {configReady && !config.id ? (
+          <p className="text-xs text-muted-foreground">
+            No personal settings saved. Installed repositories may use automatic
+            installation defaults. Save explicit settings to choose this
+            repository’s behavior.
+          </p>
+        ) : null}
+        <fieldset disabled={!configReady || saving} className="space-y-4">
+          <div className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
+            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-2">
+              <input
+                type="checkbox"
+                checked={config.enabled}
+                onChange={(e) =>
+                  setConfig((prev) => ({ ...prev, enabled: e.target.checked }))
+                }
+                className="size-3.5 accent-foreground"
+              />
+              <span className="font-medium text-foreground">
+                Auto-review PRs
+              </span>
+            </label>
 
-          <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-2">
-            <input
-              type="checkbox"
-              checked={config.triggerOnMention}
-              onChange={(e) =>
-                setConfig((prev) => ({
-                  ...prev,
-                  triggerOnMention: e.target.checked,
-                }))
-              }
-              className="size-3.5 accent-foreground"
-            />
-            <span className="font-medium text-foreground">
-              Respond to @entry-agents mentions
-            </span>
-          </label>
+            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-2">
+              <input
+                type="checkbox"
+                checked={config.triggerOnMention}
+                onChange={(e) =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    triggerOnMention: e.target.checked,
+                  }))
+                }
+                className="size-3.5 accent-foreground"
+              />
+              <span className="font-medium text-foreground">
+                Respond to @entry-agents mentions
+              </span>
+            </label>
 
-          <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-2">
-            <input
-              type="checkbox"
-              checked={config.autoReviewDrafts}
-              onChange={(e) =>
-                setConfig((prev) => ({
-                  ...prev,
-                  autoReviewDrafts: e.target.checked,
-                }))
-              }
-              className="size-3.5 accent-foreground"
-            />
-            <span className="font-medium text-foreground">
-              Include draft PRs
-            </span>
-          </label>
+            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-2">
+              <input
+                type="checkbox"
+                checked={config.autoReviewDrafts}
+                onChange={(e) =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    autoReviewDrafts: e.target.checked,
+                  }))
+                }
+                className="size-3.5 accent-foreground"
+              />
+              <span className="font-medium text-foreground">
+                Include draft PRs
+              </span>
+            </label>
 
-          <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-2">
-            <input
-              type="checkbox"
-              checked={config.notifyEmail}
-              onChange={(e) =>
-                setConfig((prev) => ({
-                  ...prev,
-                  notifyEmail: e.target.checked,
-                }))
-              }
-              className="size-3.5 accent-foreground"
-            />
-            <span className="font-medium text-foreground">
-              Email review summaries
-            </span>
-          </label>
-        </div>
+            <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-border/70 bg-background/60 px-3 py-2">
+              <input
+                type="checkbox"
+                checked={config.notifyEmail}
+                onChange={(e) =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    notifyEmail: e.target.checked,
+                  }))
+                }
+                className="size-3.5 accent-foreground"
+              />
+              <span className="font-medium text-foreground">
+                Email review summaries
+              </span>
+            </label>
+          </div>
 
-        <div className="grid gap-3 text-xs sm:grid-cols-2">
-          <label className="space-y-1">
-            <span className="font-medium text-foreground">
-              Custom review rules (optional)
-            </span>
-            <textarea
-              rows={2}
-              value={config.customRules ?? ""}
-              onChange={(e) =>
-                setConfig((prev) => ({ ...prev, customRules: e.target.value }))
-              }
-              placeholder="E.g. Flag missing auth checks on API routes, check Drizzle migrations, verify error handling..."
-              className="w-full rounded-md border border-border bg-background p-2 text-xs text-foreground focus:outline-none"
-            />
-          </label>
+          <div className="grid gap-3 text-xs sm:grid-cols-2">
+            <label className="space-y-1">
+              <span className="font-medium text-foreground">Review model</span>
+              <select
+                value={config.modelId ?? ""}
+                onChange={(e) =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    modelId: e.target.value || null,
+                  }))
+                }
+                className="h-10 w-full rounded-md border border-border bg-background px-2.5 text-sm focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <option value="">Use account default</option>
+                {config.modelId &&
+                !modelOptions.some((option) => option.id === config.modelId) ? (
+                  <option value={config.modelId}>
+                    {config.modelId} (saved)
+                  </option>
+                ) : null}
+                {modelOptions.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              {loadingModels || modelError ? (
+                <p className="text-muted-foreground">
+                  {loadingModels
+                    ? "Loading available models…"
+                    : "Model catalog unavailable; saved selection is preserved."}
+                </p>
+              ) : null}
+            </label>
+            <label
+              aria-label="Run sandbox checks"
+              className="flex cursor-pointer items-start gap-2 rounded-lg border p-3"
+            >
+              <input
+                type="checkbox"
+                className="mt-0.5 size-4"
+                checked={config.runSandboxChecks}
+                onChange={(e) =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    runSandboxChecks: e.target.checked,
+                  }))
+                }
+              />
+              <span>
+                <span className="block font-medium">Run sandbox checks</span>
+                <span className="block text-muted-foreground">
+                  Off by default. Tests and builds can use workspace time as
+                  well as model credits.
+                </span>
+              </span>
+            </label>
+            <label className="space-y-1">
+              <span className="font-medium text-foreground">
+                Custom review rules (optional)
+              </span>
+              <textarea
+                rows={2}
+                value={config.customRules ?? ""}
+                onChange={(e) =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    customRules: e.target.value,
+                  }))
+                }
+                placeholder="E.g. Flag missing auth checks on API routes, check Drizzle migrations, verify error handling..."
+                className="w-full rounded-md border border-border bg-background p-2 text-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              />
+            </label>
 
-          <label className="space-y-1">
-            <span className="font-medium text-foreground">
-              Ignore path patterns (comma-separated)
-            </span>
-            <input
-              type="text"
-              value={ignorePatternsText}
-              onChange={(e) => setIgnorePatternsText(e.target.value)}
-              placeholder="*.lock, dist/*, docs/*"
-              className="h-9 w-full rounded-md border border-border bg-background px-2.5 font-mono text-xs text-foreground focus:outline-none"
-            />
-          </label>
-        </div>
+            <label className="space-y-1">
+              <span className="font-medium text-foreground">
+                Ignore path patterns (comma-separated)
+              </span>
+              <input
+                type="text"
+                value={ignorePatternsText}
+                onChange={(e) => setIgnorePatternsText(e.target.value)}
+                placeholder="*.lock, dist/*, docs/*"
+                className="h-10 w-full rounded-md border border-border bg-background px-2.5 text-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              />
+            </label>
+          </div>
+        </fieldset>
       </section>
 
       {/* Manual Trigger Bar */}
@@ -411,6 +527,7 @@ export function GitHubPrReviewsPanel({
             Run review now:
           </span>
           <select
+            aria-label="Select pull request to review"
             value={selectedPrNumber}
             onChange={(e) => setSelectedPrNumber(e.target.value)}
             className="h-8 max-w-xs rounded-md border border-border bg-background px-2 text-xs text-foreground"
@@ -426,12 +543,22 @@ export function GitHubPrReviewsPanel({
             type="button"
             size="sm"
             variant="outline"
-            disabled={!selectedPrNumber || triggeringPr !== null}
+            disabled={
+              !selectedPrNumber ||
+              triggeringPr !== null ||
+              !configReady ||
+              (hasActiveRuns &&
+                runs.some(
+                  (run) =>
+                    String(run.prNumber) === selectedPrNumber &&
+                    (run.status === "running" || run.status === "queued"),
+                ))
+            }
             onClick={() => void handleTriggerReview()}
             className="h-8 gap-1.5 text-xs"
           >
             <Play className="size-3" strokeWidth={1.7} />
-            <span>{triggeringPr !== null ? "Starting..." : "Review PR"}</span>
+            <span>{triggeringPr !== null ? "Starting…" : "Review PR"}</span>
           </Button>
         </div>
         <Button
@@ -452,10 +579,19 @@ export function GitHubPrReviewsPanel({
 
       {/* Runs List */}
       <section className="space-y-2">
-        <h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
+        <h3 className="text-sm font-medium text-muted-foreground">
           Recent reviews &amp; @entry-agents runs ({runs.length})
         </h3>
-        {runs.length === 0 ? (
+        {!runsReady ? (
+          <div
+            role="status"
+            className="rounded-xl border p-5 text-sm text-muted-foreground"
+          >
+            {loading
+              ? "Loading reviews…"
+              : "Review history unavailable. Refresh to try again."}
+          </div>
+        ) : runs.length === 0 ? (
           <div className="rounded-xl border border-border/80 bg-card/30 px-6 py-8 text-center text-xs text-muted-foreground">
             No PR reviews or @entry-agents bot runs recorded for {owner}/{repo}{" "}
             yet.
@@ -467,6 +603,11 @@ export function GitHubPrReviewsPanel({
               const isActive =
                 run.status === "running" || run.status === "queued";
               const isExpanded = expandedRunId === run.id;
+              const currentPr = openPrs.find(
+                (pr) => pr.number === run.prNumber,
+              );
+              const isStale = !currentPr || currentPr.headSha !== run.headSha;
+              const canFix = canDraftReviewFix(run) && !isStale;
               return (
                 <div key={run.id} className="px-4 py-3.5">
                   <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -489,6 +630,7 @@ export function GitHubPrReviewsPanel({
                         {findings.length > 0 ? (
                           <button
                             type="button"
+                            aria-expanded={isExpanded}
                             onClick={() =>
                               setExpandedRunId(isExpanded ? null : run.id)
                             }
@@ -504,6 +646,38 @@ export function GitHubPrReviewsPanel({
                               {findings.length === 1 ? "" : "s"}
                             </span>
                           </button>
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground tabular-nums">
+                        {run.verdict ? (
+                          <span>{run.verdict.replaceAll("_", " ")}</span>
+                        ) : null}
+                        <span>Commit {run.headSha.slice(0, 8)}</span>
+                        {Number.isFinite(Number(run.costUsd)) ? (
+                          <span>
+                            Recorded model cost $
+                            {Number(run.costUsd).toFixed(4)}
+                          </span>
+                        ) : null}
+                        {run.durationMs != null ? (
+                          <span>{Math.round(run.durationMs / 60000)} min</span>
+                        ) : null}
+                        {run.githubCommentUrl ? (
+                          <a
+                            href={run.githubCommentUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="underline"
+                          >
+                            Published on GitHub
+                          </a>
+                        ) : run.status === "completed" ? (
+                          <span>GitHub post unconfirmed</span>
+                        ) : null}
+                        {isStale &&
+                        run.status === "completed" &&
+                        findings.length ? (
+                          <span>Review latest commit first</span>
                         ) : null}
                       </div>
                       {run.summary || run.errorMessage ? (
@@ -529,13 +703,15 @@ export function GitHubPrReviewsPanel({
                       ) : null}
                       {run.chatId ? (
                         <>
-                          <Link
-                            href={`/chats/${run.chatId}?fixPrReviewRunId=${run.id}`}
-                            className="inline-flex h-7 items-center gap-1 rounded-md bg-foreground px-2.5 text-xs font-medium text-background transition-opacity hover:opacity-90"
-                          >
-                            <Wrench className="size-3" strokeWidth={1.6} />
-                            <span>Fix in Entry</span>
-                          </Link>
+                          {canFix ? (
+                            <Link
+                              href={`/chats/${run.chatId}?fixPrReviewRunId=${run.id}`}
+                              className="inline-flex h-7 items-center gap-1 rounded-md bg-foreground px-2.5 text-xs font-medium text-background transition-opacity hover:opacity-90"
+                            >
+                              <Wrench className="size-3" strokeWidth={1.6} />
+                              <span>Prepare fix</span>
+                            </Link>
+                          ) : null}
                           <Link
                             href={`/chats/${run.chatId}`}
                             className="inline-flex h-7 items-center gap-1 rounded-md border border-border/80 bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted/70"
@@ -579,13 +755,13 @@ export function GitHubPrReviewsPanel({
                               {f.description}
                             </p>
                           </div>
-                          {run.chatId ? (
+                          {run.chatId && canFix ? (
                             <Link
                               href={`/chats/${run.chatId}?fixPrReviewRunId=${run.id}&findingIndex=${idx}`}
                               className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/80 bg-background px-2.5 text-[11px] font-medium text-foreground hover:bg-muted/70"
                             >
                               <Wrench className="size-3" strokeWidth={1.6} />
-                              <span>Fix this</span>
+                              <span>Prepare fix</span>
                             </Link>
                           ) : null}
                         </div>
