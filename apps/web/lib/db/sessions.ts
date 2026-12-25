@@ -299,6 +299,7 @@ type SessionSidebarFields = Pick<
   typeof sessions.$inferSelect,
   | "id"
   | "projectId"
+  | "kind"
   | "title"
   | "status"
   | "repoOwner"
@@ -321,6 +322,7 @@ export type SessionWithUnread = SessionSidebarFields & {
 type GetSessionsWithUnreadByUserIdOptions = {
   status?: "all" | "active" | "archived";
   excludeDesktop?: boolean;
+  includeAllKinds?: boolean;
   limit?: number;
   offset?: number;
 };
@@ -344,18 +346,17 @@ export async function getSessionsWithUnreadByUserId(
         ? eq(sessions.status, "archived")
         : undefined;
 
-  const userScope = options?.excludeDesktop
-    ? and(
-        eq(sessions.userId, userId),
-        eq(sessions.kind, "interactive"),
-        notLike(sessions.id, "desktop-%"),
-      )
-    : and(eq(sessions.userId, userId), eq(sessions.kind, "interactive"));
+  const userScope = and(
+    eq(sessions.userId, userId),
+    options?.includeAllKinds ? undefined : eq(sessions.kind, "interactive"),
+    options?.excludeDesktop ? notLike(sessions.id, "desktop-%") : undefined,
+  );
 
   const baseQuery = db
     .select({
       id: sessions.id,
       projectId: sessions.projectId,
+      kind: sessions.kind,
       title: sessions.title,
       status: sessions.status,
       repoOwner: sessions.repoOwner,
@@ -438,6 +439,10 @@ export async function getStuckArchivedSessions(minStuckMs = 5 * 60 * 1000) {
 
 export async function getArchivedSessionCountByUserId(
   userId: string,
+  options?: Pick<
+    GetSessionsWithUnreadByUserIdOptions,
+    "includeAllKinds" | "excludeDesktop"
+  >,
 ): Promise<number> {
   const [result] = await db
     .select({ count: sql<number>`COUNT(*)::int` })
@@ -445,7 +450,8 @@ export async function getArchivedSessionCountByUserId(
     .where(
       and(
         eq(sessions.userId, userId),
-        eq(sessions.kind, "interactive"),
+        options?.includeAllKinds ? undefined : eq(sessions.kind, "interactive"),
+        options?.excludeDesktop ? notLike(sessions.id, "desktop-%") : undefined,
         eq(sessions.status, "archived"),
       ),
     );

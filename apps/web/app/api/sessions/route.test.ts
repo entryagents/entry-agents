@@ -42,6 +42,14 @@ let currentSession: {
   },
 };
 let existingSessionCount = 0;
+const historyListCalls: Array<{
+  userId: string;
+  options: Record<string, unknown>;
+}> = [];
+const archivedCountCalls: Array<{
+  userId: string;
+  options: Record<string, unknown>;
+}> = [];
 let savedLink: VercelProjectSelection | null = null;
 let currentVercelToken: string | null = "vercel-token";
 let matchingProjects: VercelProjectSelection[] = [];
@@ -174,8 +182,23 @@ mock.module("@/lib/db/sessions", () => ({
   touchChat: async () => {},
   updateChat: async () => null,
   updateSession: async () => null,
-  getArchivedSessionCountByUserId: async () => 0,
-  getSessionsWithUnreadByUserId: async () => [],
+  getArchivedSessionCountByUserId: async (
+    userId: string,
+    options: Record<string, unknown>,
+  ) => {
+    archivedCountCalls.push({ userId, options });
+    return 3;
+  },
+  getSessionsWithUnreadByUserId: async (
+    userId: string,
+    options: Record<string, unknown>,
+  ) => {
+    historyListCalls.push({ userId, options });
+    return [
+      { id: "automation-session", kind: "automation" },
+      { id: "review-session", kind: "pr_review" },
+    ];
+  },
   getUsedSessionTitles: async () => new Set<string>(),
 }));
 
@@ -265,6 +288,42 @@ describe("/api/sessions POST vercel project linking", () => {
     startedWorkflowArgs.length = 0;
     fixVerificationOk = true;
     markedFixRuns.length = 0;
+  });
+
+  test("includes automation and PR review in shared history with matching archive pagination", async () => {
+    const { GET } = await routeModulePromise;
+    historyListCalls.length = 0;
+    archivedCountCalls.length = 0;
+    const response = await GET(
+      new Request("http://localhost/api/sessions?status=archived&limit=2"),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      sessions: [
+        { id: "automation-session", kind: "automation" },
+        { id: "review-session", kind: "pr_review" },
+      ],
+      archivedCount: 3,
+      pagination: { limit: 2, offset: 0, hasMore: true, nextOffset: 2 },
+    });
+    expect(historyListCalls).toEqual([
+      {
+        userId: "user-1",
+        options: {
+          status: "archived",
+          includeAllKinds: true,
+          excludeDesktop: true,
+          limit: 2,
+          offset: 0,
+        },
+      },
+    ]);
+    expect(archivedCountCalls).toEqual([
+      {
+        userId: "user-1",
+        options: { includeAllKinds: true, excludeDesktop: true },
+      },
+    ]);
   });
 
   test("explicit Vercel project is validated against live repo matches before it is persisted", async () => {

@@ -162,10 +162,15 @@ export async function GET(req: Request) {
     const [sessions, archivedCount] = await Promise.all([
       getSessionsWithUnreadByUserId(session.user.id, {
         status: "archived",
+        includeAllKinds: true,
+        excludeDesktop: true,
         limit,
         offset,
       }),
-      getArchivedSessionCountByUserId(session.user.id),
+      getArchivedSessionCountByUserId(session.user.id, {
+        includeAllKinds: true,
+        excludeDesktop: true,
+      }),
     ]);
 
     return Response.json({
@@ -184,14 +189,22 @@ export async function GET(req: Request) {
     const [sessions, archivedCount] = await Promise.all([
       getSessionsWithUnreadByUserId(session.user.id, {
         status: "active",
+        includeAllKinds: true,
+        excludeDesktop: true,
       }),
-      getArchivedSessionCountByUserId(session.user.id),
+      getArchivedSessionCountByUserId(session.user.id, {
+        includeAllKinds: true,
+        excludeDesktop: true,
+      }),
     ]);
 
     return Response.json({ sessions, archivedCount });
   }
 
-  const sessions = await getSessionsWithUnreadByUserId(session.user.id);
+  const sessions = await getSessionsWithUnreadByUserId(session.user.id, {
+    includeAllKinds: true,
+    excludeDesktop: true,
+  });
   return Response.json({ sessions });
 }
 

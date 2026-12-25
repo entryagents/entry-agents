@@ -122,7 +122,11 @@ export function SessionsIndexShell() {
   } = useModelOptions();
 
   const { projects: projectGroups, standaloneSessions } = useMemo(
-    () => groupSessionsByProject(sessions, projects),
+    () =>
+      groupSessionsByProject(
+        sessions.filter((s) => !s.kind || s.kind === "interactive"),
+        projects,
+      ),
     [projects, sessions],
   );
 

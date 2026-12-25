@@ -23,6 +23,7 @@ export type SessionWithUnread = Pick<
   | "prStatus"
   | "createdAt"
 > & {
+  kind?: Session["kind"];
   hasUnread: boolean;
   hasStreaming: boolean;
   latestChatId: string | null;
@@ -80,6 +81,7 @@ function mergeSessionWithSummary(
   return {
     id: updatedSession.id,
     projectId: updatedSession.projectId,
+    kind: updatedSession.kind,
     title: updatedSession.title,
     status: updatedSession.status,
     repoOwner: updatedSession.repoOwner,
