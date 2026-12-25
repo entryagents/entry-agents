@@ -184,25 +184,26 @@ export function WorkspaceReviewTab({
     setSelectedVersionNumber,
   ]);
 
+  const versionMessageId = activeVersion?.messageId;
   const versionMessage = useMemo(
-    () => messages?.find((message) => message.id === activeVersion?.messageId),
-    [messages, activeVersion?.messageId],
+    () => messages?.find((message) => message.id === versionMessageId),
+    [messages, versionMessageId],
   );
   const commit = versionMessage
     ? getRecordedCommit(versionMessage.parts)
     : null;
   const commitKey =
-    activeVersion && commit
-      ? session.id + ":" + activeVersion.messageId + ":" + commit.sha
+    versionMessageId && commit
+      ? session.id + ":" + versionMessageId + ":" + commit.sha
       : null;
   const [historicalCommit, setHistoricalCommit] = useState<{
     key: string;
     files: DiffFile[];
   } | null>(null);
   useEffect(() => {
-    if (!activeVersion || !commitKey || !hasRepo) return;
+    if (!versionMessageId || !commitKey || !hasRepo) return;
     const controller = new AbortController();
-    const query = new URLSearchParams({ messageId: activeVersion.messageId });
+    const query = new URLSearchParams({ messageId: versionMessageId });
     fetch(
       `/api/sessions/${encodeURIComponent(session.id)}/diff/version?${query}`,
       { signal: controller.signal },
@@ -224,7 +225,7 @@ export function WorkspaceReviewTab({
           setHistoricalCommit({ key: commitKey, files: [] });
       });
     return () => controller.abort();
-  }, [commitKey, hasRepo, session.id, activeVersion?.messageId]);
+  }, [commitKey, hasRepo, session.id, versionMessageId]);
 
   type ReviewFile = DiffFile &
     Partial<Pick<VersionReviewFile, "historySource" | "recordedOperations">>;
@@ -349,6 +350,7 @@ export function WorkspaceReviewTab({
 
   const handleDiscardSingleFile = useCallback(
     async (filePath: string) => {
+      if (versionMessageId) return;
       setIsDiscarding(true);
       try {
         await discardChanges({
@@ -367,10 +369,11 @@ export function WorkspaceReviewTab({
         setIsDiscarding(false);
       }
     },
-    [session.id, refreshDiff, refreshGitStatus],
+    [session.id, refreshDiff, refreshGitStatus, versionMessageId],
   );
 
   const handleDiscardAll = useCallback(async () => {
+    if (versionMessageId) return;
     setIsDiscarding(true);
     try {
       await discardChanges({
@@ -387,7 +390,7 @@ export function WorkspaceReviewTab({
     } finally {
       setIsDiscarding(false);
     }
-  }, [session.id, refreshDiff, refreshGitStatus]);
+  }, [session.id, refreshDiff, refreshGitStatus, versionMessageId]);
 
   const handleDownloadPatch = useCallback(() => {
     const fullPatch = uncommittedFiles
@@ -602,19 +605,27 @@ export function WorkspaceReviewTab({
             </Tooltip>
           )}
 
-          {uncommittedFiles.length > 0 && (
+          {uncommittedFiles.some((file) => Boolean(file.diff)) && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
                   type="button"
                   className="rail-btn"
                   onClick={handleDownloadPatch}
-                  aria-label="Download patch"
+                  aria-label={
+                    activeVersion
+                      ? "Download available commit-level patches"
+                      : "Download patch"
+                  }
                 >
                   <Download size={14} strokeWidth={1.6} aria-hidden="true" />
                 </button>
               </TooltipTrigger>
-              <TooltipContent side="bottom">Download as .patch</TooltipContent>
+              <TooltipContent side="bottom">
+                {activeVersion
+                  ? "Download available commit-level patches (not an exact turn diff)"
+                  : "Download as .patch"}
+              </TooltipContent>
             </Tooltip>
           )}
 
@@ -665,8 +676,8 @@ export function WorkspaceReviewTab({
           {commitKey && hasRepo && historicalCommit?.key !== commitKey
             ? "Loading the recorded GitHub commit…"
             : uncommittedFiles.some((file) => file.historySource === "commit")
-              ? "Historical GitHub commit changes and recorded edits. This is not the live working tree."
-              : "Recorded edits from this turn. Exact historical Git diff is unavailable."}
+              ? "GitHub commit-level changes may include earlier edits; recorded edits are from this turn. Not the live working tree."
+              : "Recorded edits from this turn. Exact historical Git diff is unavailable without a captured snapshot."}
         </div>
       ) : null}
 
@@ -1124,7 +1135,7 @@ export function WorkspaceReviewTab({
 
       {/* Confirmation Dialog: Discard Single File */}
       <Dialog
-        open={Boolean(discardFileTarget)}
+        open={!activeVersion && Boolean(discardFileTarget)}
         onOpenChange={(open) => {
           if (!open) setDiscardFileTarget(null);
         }}
@@ -1167,7 +1178,7 @@ export function WorkspaceReviewTab({
 
       {/* Confirmation Dialog: Discard All Changes */}
       <Dialog
-        open={confirmDiscardAllOpen}
+        open={!activeVersion && confirmDiscardAllOpen}
         onOpenChange={setConfirmDiscardAllOpen}
       >
         <DialogContent className="max-w-md">

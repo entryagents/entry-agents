@@ -2,10 +2,10 @@ import { beforeEach, expect, mock, test } from "bun:test";
 const SHA = "a".repeat(40);
 let allowed = true,
   auth = true,
-  storedSha = SHA,
-  storedUrl = "https://github.com/owner/repo/commit/" + SHA,
   repoName = "repo",
-  returnedSha = SHA;
+  returnedSha = SHA,
+  storedSha = SHA,
+  storedUrl = "https://github.com/owner/repo/commit/" + SHA;
 const fetchCommit = mock(async (_params: unknown) => ({
   data: {
     sha: returnedSha,

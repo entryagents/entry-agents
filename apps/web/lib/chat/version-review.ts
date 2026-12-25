@@ -31,7 +31,8 @@ export function storedMessageParts(value: unknown): readonly unknown[] {
 export function getRecordedCommit(
   parts: readonly unknown[],
 ): { sha: string; url?: string } | null {
-  for (const raw of [...parts].reverse()) {
+  for (let index = parts.length - 1; index >= 0; index--) {
+    const raw = parts[index];
     if (!raw || typeof raw !== "object") continue;
     const part = raw as {
       type?: string;
