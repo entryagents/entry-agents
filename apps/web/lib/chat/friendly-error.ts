@@ -92,6 +92,63 @@ const CATEGORY_MESSAGES: Record<ChatErrorCategory, string> = {
   unknown: "Interrupted before finishing. Try again.",
 };
 
+// Keep one-off messages concise, but do not tell users to blindly repeat a
+// failed inference after the same category has already failed in this chat.
+// Categories with a concrete recovery path (billing, policy, context limit,
+// user stop) retain their existing copy rather than generic retry boilerplate.
+const REPEAT_CATEGORY_MESSAGES: Partial<Record<ChatErrorCategory, string>> = {
+  unknown:
+    "The model request was interrupted before finishing. Send your next message or switch models if the issue persists.",
+  provider_unavailable:
+    "Model repeatedly unavailable. Switch models or try again later.",
+  timeout:
+    "Requests keep timing out. Try another model or shorten the request.",
+  network:
+    "Connection keeps dropping. Try again when the connection is stable.",
+  no_output:
+    "Model repeatedly returned an empty response. Switch models and resend.",
+  invalid_prompt:
+    "Conversation recovery keeps failing. Start a new chat in this session.",
+  workspace: "Workspace repeatedly failed to start. Try reopening the session.",
+};
+
+// These notices were rendered by older deployments and are still present in
+// saved chats. Recognize the old copy so hard retry/compaction do not mistake
+// error-only history for useful partial assistant work.
+const LEGACY_CATEGORY_MESSAGES = [
+  "The request was stopped.",
+  "The AI provider is receiving too many requests right now. Please wait a moment and try again.",
+  "This plan's usage window is full. Entry limits spend over rolling 7-day, 5-hour, and 30-day windows; each refills automatically as older usage ages out. Open Settings > Usage to see exactly when yours resets, or upgrade the plan to raise the ceiling.",
+  "This model has hit its usage limit and can't respond right now. Try switching to a different model.",
+  "Your account has run out of credits. Please add credits or upgrade your plan in Settings > Billing to continue.",
+  "This model has hit its provider quota and can't respond right now. Try switching to a different model in the composer dropdown.",
+  "There's a temporary problem connecting to the AI provider. Please try again shortly.",
+  "The request took too long and timed out. Please try again.",
+  "Connection issue reaching the AI provider. Please check your connection and try again.",
+  "The AI provider is temporarily unavailable. Please try again in a moment.",
+  "A tool call encountered an execution error. Review the tool output above or send a follow-up to ask the agent to retry.",
+  "The model provider refused this message under its content policy, so no reply was generated. That is a refusal at the provider, not a bug -- reword the message, or pick a different model and send it again.",
+  "Your selected model isn't available on the gateway right now, so the turn couldn't start. Open Settings > Models, pick a model that works, and resend.",
+  "This chat's stored history is no longer in a shape the model accepts -- usually an interrupted or partially-failed previous turn. Send the message again; if it keeps happening, start a new chat from this session.",
+  "This conversation exceeded the model's context window even after compaction. Send a follow-up to continue in a fresh context or switch to a larger-context model.",
+  "This chat's stored history had an incomplete tool call from an earlier turn. Send your next message to continue cleanly.",
+  "The model connected but returned an empty response. Send the message again, or switch to a different model if it repeats.",
+  "The sandbox workspace could not be initialized. Entry is switching to a writable workspace path and retrying the session. Resend this message in a moment.",
+  "The response was interrupted. Click Retry to continue where you left off, or switch models if the issue persists.",
+  "The model request was interrupted before finishing. Send your next message or switch models if the issue persists.",
+] as const;
+const LEGACY_REPEAT_FAILURE_SUFFIX =
+  " This looks like a repeating issue rather than a one-off, so retrying probably won't help -- try switching models, or let us know if it keeps happening.";
+
+const FRIENDLY_ERROR_NOTICES = new Set<string>([
+  ...Object.values(CATEGORY_MESSAGES),
+  ...Object.values(REPEAT_CATEGORY_MESSAGES),
+  ...LEGACY_CATEGORY_MESSAGES,
+  ...LEGACY_CATEGORY_MESSAGES.map(
+    (message) => message + LEGACY_REPEAT_FAILURE_SUFFIX,
+  ),
+]);
+
 /** Classifies a raw error (or a raw error-message string pulled back out
  * of workflowRuns.errorMessage for repeat-failure comparison) into one of
  * a small fixed set of buckets, via the same substring signal used to
@@ -376,18 +433,30 @@ export function classifyChatError(error: unknown): ChatErrorCategory {
 }
 
 /**
- * @param isRepeatFailure Retained for caller compatibility; errors are
- * already classified into specific actionable categories without appending
- * generic repeat-failure boilerplate.
+ * @param isRepeatFailure Selects a recovery hint when this category has
+ * recently failed in the same chat. Billing/stop/policy messages remain
+ * unchanged. No original provider error text is returned.
  */
 export function toFriendlyChatErrorText(
   error: unknown,
   isRepeatFailure = false,
 ): string {
-  void isRepeatFailure;
   const safeMessage = extractSafeChatError(error);
   if (safeMessage !== null) {
     return safeMessage;
+  }
+
+  // A client may receive the already-sanitized server failure. Preserve
+  // an exact allowlisted notice instead of classifying its friendly text
+  // again and accidentally erasing its recovery hint.
+  const knownText =
+    error instanceof Error
+      ? error.message
+      : typeof error === "string"
+        ? error
+        : "";
+  if (isFriendlyChatErrorText(knownText)) {
+    return knownText.trim();
   }
 
   const category = classifyChatError(error);
@@ -403,7 +472,7 @@ export function toFriendlyChatErrorText(
     );
   }
 
-  return base;
+  return isRepeatFailure ? (REPEAT_CATEGORY_MESSAGES[category] ?? base) : base;
 }
 
 /**
@@ -544,8 +613,7 @@ export function serializeErrorForDiagnostics(
 
 /**
  * True when the given text is one of the fixed friendly error strings
- * this module produces (optionally with the repeat-failure suffix
- * appended). Used by the client's hard-retry flow to distinguish an
+ * this module produces (including known legacy notices). Used by the client's hard-retry flow to distinguish an
  * assistant message that is ONLY an error notice -- e.g. the workflow's
  * setup-error message persisted when a turn dies before producing any
  * real output, which has nothing worth continuing from -- from a real
@@ -562,9 +630,7 @@ export function isFriendlyChatErrorText(text: string): boolean {
   if (trimmed.length === 0) {
     return false;
   }
-  return Object.values(CATEGORY_MESSAGES).some(
-    (message) => trimmed === message || trimmed.startsWith(message),
-  );
+  return FRIENDLY_ERROR_NOTICES.has(trimmed);
 }
 
 /**

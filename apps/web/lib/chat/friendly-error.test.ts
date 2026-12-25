@@ -48,6 +48,47 @@ describe("isFriendlyChatErrorText", () => {
   });
 });
 
+describe("repeat-failure recovery hints", () => {
+  test("keeps one-off errors concise and repeated unknown errors actionable", () => {
+    const err = new Error("boom");
+    expect(toFriendlyChatErrorText(err)).toBe(
+      "Interrupted before finishing. Try again.",
+    );
+    const repeated = toFriendlyChatErrorText(err, true);
+    expect(repeated).toBe(
+      "The model request was interrupted before finishing. Send your next message or switch models if the issue persists.",
+    );
+    expect(isFriendlyChatErrorText(repeated)).toBe(true);
+    expect(toFriendlyChatErrorText(new Error(repeated))).toBe(repeated);
+  });
+
+  test("does not change billing or stop copy for repeated events", () => {
+    for (const error of [
+      new Error("operation aborted"),
+      new Error("out of credits"),
+      new Error("usage window is full"),
+    ]) {
+      expect(toFriendlyChatErrorText(error, true)).toBe(
+        toFriendlyChatErrorText(error),
+      );
+    }
+  });
+
+  test("recognizes exact modern and historical notices, not assistant work sharing a prefix", () => {
+    expect(isFriendlyChatErrorText("Stopped.")).toBe(true);
+    expect(
+      isFriendlyChatErrorText(
+        "The AI provider is temporarily unavailable. Please try again in a moment. This looks like a repeating issue rather than a one-off, so retrying probably won't help -- try switching models, or let us know if it keeps happening.",
+      ),
+    ).toBe(true);
+    expect(
+      isFriendlyChatErrorText(
+        "Stopped. I have saved your work and pushed the commit.",
+      ),
+    ).toBe(false);
+  });
+});
+
 describe("classifyChatError", () => {
   test("classifies AI_InvalidToolInputError as tool_failure even when message mentions type validation failed", () => {
     const err = new Error(
