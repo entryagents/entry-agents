@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isKnownSandboxType, type SandboxState } from "@entry-agents/sandbox";
 import {
   and,
@@ -110,49 +111,93 @@ interface CreateSessionWithInitialChatInput {
 export async function createSessionWithInitialChat(
   input: CreateSessionWithInitialChatInput,
 ) {
-  return db.transaction(async (tx) => {
-    const [session] = await tx
-      .insert(sessions)
-      .values(input.session)
-      .returning();
-    if (!session) {
-      throw new Error("Failed to create session");
-    }
+  try {
+    return await db.transaction(async (tx) => {
+      const [session] = await tx
+        .insert(sessions)
+        .values(input.session)
+        .returning();
+      if (!session) {
+        throw new Error("Failed to create session");
+      }
 
-    const [chat] = await tx
-      .insert(chats)
-      .values({
-        id: input.initialChat.id,
-        sessionId: session.id,
-        title: input.initialChat.title,
-        modelId: input.initialChat.modelId,
-        ...(input.initialChat.reasoningEffort !== undefined
-          ? { reasoningEffort: input.initialChat.reasoningEffort }
-          : {}),
-        ...(input.initialChat.status !== undefined
-          ? { status: input.initialChat.status }
-          : {}),
-        ...(input.initialChat.runStatusUpdatedAt !== undefined
-          ? { runStatusUpdatedAt: input.initialChat.runStatusUpdatedAt }
-          : {}),
-      })
-      .returning();
-    if (!chat) {
-      throw new Error("Failed to create chat");
-    }
-
-    if (input.initialMessage) {
-      await tx
-        .insert(chatMessages)
+      const [chat] = await tx
+        .insert(chats)
         .values({
-          ...input.initialMessage,
-          chatId: chat.id,
+          id: input.initialChat.id,
+          sessionId: session.id,
+          title: input.initialChat.title,
+          modelId: input.initialChat.modelId,
+          ...(input.initialChat.reasoningEffort !== undefined
+            ? { reasoningEffort: input.initialChat.reasoningEffort }
+            : {}),
+          ...(input.initialChat.status !== undefined
+            ? { status: input.initialChat.status }
+            : {}),
+          ...(input.initialChat.runStatusUpdatedAt !== undefined
+            ? { runStatusUpdatedAt: input.initialChat.runStatusUpdatedAt }
+            : {}),
         })
-        .onConflictDoNothing({ target: chatMessages.id });
-    }
+        .returning();
+      if (!chat) {
+        throw new Error("Failed to create chat");
+      }
 
-    return { session: normalizeSessionRecord(session), chat };
-  });
+      if (input.initialMessage) {
+        const [message] = await tx
+          .insert(chatMessages)
+          .values({
+            ...input.initialMessage,
+            chatId: chat.id,
+          })
+          .onConflictDoNothing({ target: chatMessages.id })
+          .returning({ id: chatMessages.id });
+        // A global message-id collision rolls back session+chat creation. Do
+        // not commit a second empty session when the first POST lost its reply.
+        if (!message) throw new Error("Initial message ID already exists");
+      }
+
+      return { session: normalizeSessionRecord(session), chat, created: true };
+    });
+  } catch (error) {
+    if (!input.initialMessage) throw error;
+
+    // The failed transaction is now rolled back. An initial-message retry
+    // (or an ambiguous transaction commit) may already have the exact
+    // original user message. Only return its own user's session, and only
+    // when the submitted message and target match; never expose another
+    // user's collision, or schedule a second paid workflow.
+    const [existing] = await db
+      .select({ session: sessions, chat: chats, parts: chatMessages.parts })
+      .from(chatMessages)
+      .innerJoin(chats, eq(chats.id, chatMessages.chatId))
+      .innerJoin(sessions, eq(sessions.id, chats.sessionId))
+      .where(
+        and(
+          eq(chatMessages.id, input.initialMessage.id),
+          eq(chatMessages.role, "user"),
+          eq(sessions.userId, input.session.userId),
+        ),
+      )
+      .limit(1)
+      .catch(() => []);
+    if (
+      existing &&
+      isDeepStrictEqual(existing.parts, input.initialMessage.parts) &&
+      (existing.session.projectId ?? null) ===
+        (input.session.projectId ?? null) &&
+      (existing.session.repoOwner ?? null) ===
+        (input.session.repoOwner ?? null) &&
+      (existing.session.repoName ?? null) === (input.session.repoName ?? null)
+    ) {
+      return {
+        session: normalizeSessionRecord(existing.session),
+        chat: existing.chat,
+        created: false,
+      };
+    }
+    throw error;
+  }
 }
 
 export async function getSessionById(sessionId: string) {

@@ -622,6 +622,16 @@ export async function POST(req: Request) {
         : {}),
     });
 
+    if (result.created === false) {
+      // Exact acknowledged replay: do not launch a second workflow or
+      // provision another VM after a lost session creation response.
+      return Response.json({
+        session: result.session,
+        chat: result.chat,
+        initialWorkflowScheduled: true,
+      });
+    }
+
     if (verifiedReviewFix) {
       const { markPrReviewFixTriggered } = await import("@/lib/db/automations");
       await markPrReviewFixTriggered(verifiedReviewFix.selection.runId).catch(
