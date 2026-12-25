@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
-import * as realLibSessionContext from "@/app/api/sessions/_lib/session-context";
-import * as realSessionGetServerSession from "@/lib/session/get-server-session";
-import * as realDbSessions from "@/lib/db/sessions";
-import * as realDbUserPreferences from "@/lib/db/user-preferences";
+mock.module("server-only", () => ({}));
+const realLibSessionContext =
+  await import("@/app/api/sessions/_lib/session-context");
+const realSessionGetServerSession =
+  await import("@/lib/session/get-server-session");
+const realDbSessions = await import("@/lib/db/sessions");
+const realDbUserPreferences = await import("@/lib/db/user-preferences");
 
 type AuthResult =
   | {

@@ -1,14 +1,15 @@
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
-import * as realAiModule from "ai";
-import * as realChatCreateCancelableReadableStream from "@/lib/chat/create-cancelable-readable-stream";
-import * as realDbSessions from "@/lib/db/sessions";
-import * as realDbUserPreferences from "@/lib/db/user-preferences";
-import * as realLibSkillsCache from "@/lib/skills-cache";
-import * as realSandboxConfig from "@/lib/sandbox/config";
-import * as realSandboxUtils from "@/lib/sandbox/utils";
-import * as realSessionGetServerSession from "@/lib/session/get-server-session";
-
 mock.module("server-only", () => ({}));
+const realAiModule = await import("ai");
+const realChatCreateCancelableReadableStream =
+  await import("@/lib/chat/create-cancelable-readable-stream");
+const realDbSessions = await import("@/lib/db/sessions");
+const realDbUserPreferences = await import("@/lib/db/user-preferences");
+const realLibSkillsCache = await import("@/lib/skills-cache");
+const realSandboxConfig = await import("@/lib/sandbox/config");
+const realSandboxUtils = await import("@/lib/sandbox/utils");
+const realSessionGetServerSession =
+  await import("@/lib/session/get-server-session");
 
 interface TestSessionRecord {
   id: string;
