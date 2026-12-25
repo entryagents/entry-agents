@@ -1,4 +1,9 @@
 import {
+  makeContinuationModelProjection,
+  restoreContinuationModelProjection,
+  type ContinuationModelProjection,
+} from "@/lib/compact/model-projection";
+import {
   boundToolResultHistory,
   effectiveCompactionHistory,
   estimatedHistoryTokens,
@@ -190,6 +195,7 @@ type Options = {
   inputMessagesPersisted?: boolean;
   isContinuationSegment?: boolean;
   previousWorkflowRunId?: string;
+  continuationModelProjection?: ContinuationModelProjection;
   turnStartedAt?: number;
   originTurnStartedAt?: number;
   autoContinueCount?: number;
@@ -3126,6 +3132,20 @@ export async function runAgentWorkflow(options: Options) {
     );
     const checkpointPromise = turnBootstrapPromise.then((b) => b.checkpoint);
     const modelMessagesPromise: Promise<ModelMessage[]> = (async () => {
+      if (options.isContinuationSegment && options.previousWorkflowRunId) {
+        const projected = restoreContinuationModelProjection({
+          projection: options.continuationModelProjection,
+          history: effectiveMessages,
+          assistantId: options.assistantId,
+        });
+        if (projected) {
+          // Same discrete model history, no lossy reconstruction and no
+          // duplicate summarization on a routine segment handoff.
+          const restoredProjection = [...projected];
+          stripDanglingToolCalls(restoredProjection);
+          return restoredProjection;
+        }
+      }
       const checkpoint = await checkpointPromise;
       const restored = restoreCheckpointHistory(effectiveMessages, checkpoint);
       const uiMessagesForConversion = restored.messages;
@@ -3416,7 +3436,19 @@ export async function runAgentWorkflow(options: Options) {
           pendingAssistantResponse
         ) {
           telemetry.recordStep("continueAgentWorkflowSegmentStep");
+          const continuationModelProjection = makeContinuationModelProjection({
+            modelMessages,
+            history: effectiveMessages,
+            assistant: pendingAssistantResponse,
+          });
           const handoff = await continueAgentWorkflowSegmentStep({
+            ...(continuationModelProjection
+              ? {
+                  continuationModelProjection: withoutUndefined(
+                    continuationModelProjection,
+                  ),
+                }
+              : {}),
             chatId: options.chatId,
             sessionId: options.sessionId,
             userId: options.userId,
@@ -4227,7 +4259,19 @@ export async function runAgentWorkflow(options: Options) {
         (hasRemainingTurnTime || canAutoContinueAfterWindow)
       ) {
         telemetry.recordStep("continueAgentWorkflowSegmentStep");
+        const continuationModelProjection = makeContinuationModelProjection({
+          modelMessages,
+          history: effectiveMessages,
+          assistant: pendingAssistantResponse,
+        });
         const handoff = await continueAgentWorkflowSegmentStep({
+          ...(continuationModelProjection
+            ? {
+                continuationModelProjection: withoutUndefined(
+                  continuationModelProjection,
+                ),
+              }
+            : {}),
           chatId: options.chatId,
           sessionId: options.sessionId,
           userId: options.userId,

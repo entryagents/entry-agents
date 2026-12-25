@@ -1,3 +1,4 @@
+import type { ContinuationModelProjection } from "@/lib/compact/model-projection";
 import type { LanguageModelUsage, UIMessageChunk } from "ai";
 import { isToolUIPart } from "@/lib/chat/ui-part-guards";
 import type { SandboxState, Sandbox } from "@entry-agents/sandbox";
@@ -1607,6 +1608,7 @@ export async function continueAgentWorkflowSegmentStep(params: {
   isMentionCustomTask?: boolean;
   maxTurnSpendCents?: number;
   telemetrySnapshot?: import("./workflow-telemetry-tracker").WorkflowTelemetrySnapshot;
+  continuationModelProjection?: ContinuationModelProjection;
 }): Promise<{ continued: boolean; nextRunId?: string }> {
   "use step";
 
@@ -1661,6 +1663,11 @@ export async function continueAgentWorkflowSegmentStep(params: {
           inputMessagesPersisted: true,
           isContinuationSegment: true,
           previousWorkflowRunId: params.currentWorkflowRunId,
+          ...(params.continuationModelProjection
+            ? {
+                continuationModelProjection: params.continuationModelProjection,
+              }
+            : {}),
           turnStartedAt: params.turnStartedAt,
           ...(params.originTurnStartedAt !== undefined
             ? { originTurnStartedAt: params.originTurnStartedAt }
