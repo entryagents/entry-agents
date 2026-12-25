@@ -723,6 +723,7 @@ async function clearPersistedDevServerTarget(
 
 async function readPersistedDevServerTarget(
   sandbox: ConnectedSandbox,
+  maintainState = true,
 ): Promise<ResolvedDevServerTarget | null> {
   try {
     const persistedTarget = parsePersistedDevServerTarget(
@@ -732,7 +733,7 @@ async function readPersistedDevServerTarget(
       ),
     );
     if (!persistedTarget) {
-      await clearPersistedDevServerTarget(sandbox);
+      if (maintainState) await clearPersistedDevServerTarget(sandbox);
       return null;
     }
 
@@ -773,14 +774,16 @@ async function getRunningDevServerPid(params: {
   sandbox: ConnectedSandbox;
   packageDirAbs: string;
   port: number;
+  maintainState?: boolean;
 }): Promise<string | null> {
-  const { sandbox, packageDirAbs, port } = params;
+  const { sandbox, packageDirAbs, port, maintainState = true } = params;
   const pidFilePath = getDevServerPidFilePath(packageDirAbs, port);
 
   try {
     const pid = (await sandbox.readFile(pidFilePath, "utf-8")).trim();
     if (!/^[1-9][0-9]*$/.test(pid)) {
-      await clearDevServerPidFile(sandbox, packageDirAbs, port);
+      if (maintainState)
+        await clearDevServerPidFile(sandbox, packageDirAbs, port);
       return null;
     }
 
@@ -790,7 +793,8 @@ async function getRunningDevServerPid(params: {
       5_000,
     );
     if (!checkResult.success) {
-      await clearDevServerPidFile(sandbox, packageDirAbs, port);
+      if (maintainState)
+        await clearDevServerPidFile(sandbox, packageDirAbs, port);
       return null;
     }
 
@@ -962,6 +966,20 @@ async function connectDevServerSandboxForSession(
   }
 
   const sandboxState = sessionContext.sessionRecord.sandboxState;
+  if (
+    !autoStart &&
+    sessionContext.sessionRecord.lifecycleState === "hibernating"
+  ) {
+    return {
+      ok: false as const,
+      response: Response.json({
+        running: false,
+        packagePath: null,
+        port: null,
+        url: null,
+      } satisfies DevServerStatusResponse),
+    };
+  }
   if (!isSandboxActive(sandboxState)) {
     if (!autoStart) {
       return {
@@ -1022,21 +1040,25 @@ async function connectDevServerSandboxForSession(
 
   let release: (() => Promise<void>) | undefined;
   try {
-    release = await acquireWorkspaceOperation(
-      sessionContext.sessionRecord,
-      "dev-server",
-    );
+    if (autoStart) {
+      release = await acquireWorkspaceOperation(
+        sessionContext.sessionRecord,
+        "dev-server",
+      );
+    }
     sandbox = await connectSandbox(
       activeSandboxState,
       autoStart
         ? {
             ports: DEFAULT_SANDBOX_PORTS,
             resume: true,
-            createIfMissing: true,
+            createIfMissing: false,
           }
         : {
             ports: DEFAULT_SANDBOX_PORTS,
             lightweight: true,
+            resume: false,
+            createIfMissing: false,
           },
     );
   } catch (error) {
@@ -1051,13 +1073,22 @@ async function connectDevServerSandboxForSession(
       throw error;
     }
 
-    // The saved sandbox is gone (dead snapshot / expired). Clear the
-    // poisoned resume state so the next connect provisions a fresh one,
-    // then tell the UI to resume/reprovision rather than surfacing a
-    // generic 500 on every retry.
+    // Status polling must not write session state. Explicit Boxd operations
+    // also retain disk identity; only verified deletion may clear it.
+    if (!autoStart) {
+      return {
+        ok: false as const,
+        response: Response.json({
+          running: false,
+          packagePath: null,
+          port: null,
+          url: null,
+        } satisfies DevServerStatusResponse),
+      };
+    }
     const liveState = sessionContext.sessionRecord.sandboxState;
     const clearedState = clearUnavailableSandboxState(liveState, message);
-    if (clearedState !== liveState) {
+    if (liveState?.type !== "boxd" && clearedState !== liveState) {
       await updateSession(sessionId, { sandboxState: clearedState }).catch(
         () => undefined,
       );
@@ -1068,7 +1099,9 @@ async function connectDevServerSandboxForSession(
       response: Response.json(
         {
           error:
-            "The sandbox is no longer available. Resume it to start a fresh one.",
+            liveState?.type === "boxd"
+              ? "The sandbox is no longer available. Workspace handle and backup retained for recovery."
+              : "The sandbox is no longer available. Resume it to start a fresh one.",
         },
         { status: 409 },
       ),
@@ -1078,7 +1111,7 @@ async function connectDevServerSandboxForSession(
   return {
     ok: true as const,
     sandbox,
-    release: release!,
+    release,
   };
 }
 
@@ -1209,12 +1242,16 @@ export async function GET(req: Request, context: RouteContext) {
     const { sandbox } = sandboxResult;
     release = sandboxResult.release;
 
-    const persistedTarget = await readPersistedDevServerTarget(sandbox);
+    const persistedTarget = await readPersistedDevServerTarget(
+      sandbox,
+      autoStart,
+    );
     if (persistedTarget) {
       const existingPersistedPid = await getRunningDevServerPid({
         sandbox,
         packageDirAbs: persistedTarget.packageDirAbs,
         port: persistedTarget.port,
+        maintainState: autoStart,
       });
       if (existingPersistedPid) {
         const info = buildDevServerResponse(sandbox, persistedTarget);
@@ -1224,7 +1261,7 @@ export async function GET(req: Request, context: RouteContext) {
         } satisfies DevServerStatusResponse);
       }
 
-      await clearPersistedDevServerTarget(sandbox);
+      if (autoStart) await clearPersistedDevServerTarget(sandbox);
     }
 
     const target = await resolveDevServerTarget(sandbox);
@@ -1241,9 +1278,10 @@ export async function GET(req: Request, context: RouteContext) {
       sandbox,
       packageDirAbs: target.packageDirAbs,
       port: target.port,
+      maintainState: autoStart,
     });
     if (existingPid) {
-      await writePersistedDevServerTarget(sandbox, target);
+      if (autoStart) await writePersistedDevServerTarget(sandbox, target);
       const info = buildDevServerResponse(sandbox, target);
       return Response.json({
         running: true,

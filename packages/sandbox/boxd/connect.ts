@@ -417,6 +417,10 @@ export async function connectBoxd(
   }
 
   const isLightweight = Boolean(options?.lightweight);
+  // Passive status inspection must not wake, boot, or wait for a VM.
+  if (options?.resume === false && machine?.status !== "running") {
+    throw new Error("Boxd sandbox is not running");
+  }
 
   if (!machine) {
     if (

@@ -192,6 +192,21 @@ describe("/api/sandbox/snapshot", () => {
     expect(updateCalls).toHaveLength(0);
   });
 
+  test("PUT does not race a workspace backup already in progress", async () => {
+    const { PUT } = await routeModulePromise;
+    sessionRecord = makeSessionRecord({ lifecycleState: "hibernating" });
+    const response = await PUT(
+      new Request("http://localhost/api/sandbox/snapshot", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: "session-1" }),
+      }),
+    );
+    expect(response.status).toBe(409);
+    expect(connectCalls).toHaveLength(0);
+    expect(updateCalls).toHaveLength(0);
+  });
+
   test.each([
     [false, 409],
     [new Error("Backup verification failed"), 503],
@@ -245,6 +260,7 @@ describe("/api/sandbox/snapshot", () => {
       },
       options: {
         resume: true,
+        createIfMissing: false,
       },
     });
     expect(updateCalls[0]).toEqual(
@@ -253,8 +269,6 @@ describe("/api/sandbox/snapshot", () => {
           type: "boxd",
           machineId: "bx_123",
         }),
-        snapshotUrl: null,
-        snapshotCreatedAt: null,
         lifecycleVersion: 3,
       }),
     );
@@ -263,7 +277,7 @@ describe("/api/sandbox/snapshot", () => {
     ]);
   });
 
-  test("PUT clears a broken persistent sandbox handle after a 404", async () => {
+  test("PUT retains persistent sandbox handle after a 404", async () => {
     const { PUT } = await routeModulePromise;
 
     sessionRecord = makeSessionRecord({
@@ -288,19 +302,13 @@ describe("/api/sandbox/snapshot", () => {
     );
     const payload = (await response.json()) as { error: string };
 
-    expect(response.status).toBe(404);
+    expect(response.status).toBe(409);
     expect(payload.error).toContain("Saved sandbox is no longer available");
-    expect(updateCalls[0]).toEqual(
-      expect.objectContaining({
-        sandboxState: {
-          type: "boxd",
-        },
-        lifecycleState: "hibernated",
-      }),
-    );
+    expect(updateCalls).toHaveLength(0);
+    expect(sessionRecord.sandboxState?.machineId).toBe("bx_123");
   });
 
-  test("PUT clears a dead-snapshot handle after a 400 'no snapshot available' resume", async () => {
+  test("PUT retains dead-snapshot handle after a 400 'no snapshot available' resume", async () => {
     const { PUT } = await routeModulePromise;
 
     sessionRecord = makeSessionRecord({
@@ -327,27 +335,19 @@ describe("/api/sandbox/snapshot", () => {
     );
     const payload = (await response.json()) as { error: string };
 
-    expect(response.status).toBe(404);
+    expect(response.status).toBe(409);
     expect(payload.error).toContain("Saved sandbox is no longer available");
-    expect(updateCalls[0]).toEqual(
-      expect.objectContaining({
-        sandboxState: { type: "boxd" },
-        lifecycleState: "hibernated",
-      }),
-    );
+    expect(updateCalls).toHaveLength(0);
+    expect(sessionRecord.sandboxState?.machineId).toBe("bx_123");
   });
 
-  test("PUT lazily migrates a legacy snapshot-backed session on first resume", async () => {
+  test("PUT refuses legacy pointer-only Boxd recovery without creating an empty VM", async () => {
     const { PUT } = await routeModulePromise;
-
     sessionRecord = makeSessionRecord({
       sandboxState: { type: "boxd" },
       snapshotUrl: "snap-legacy-1",
       lifecycleState: "hibernated",
-      sandboxExpiresAt: null,
-      hibernateAfter: null,
     });
-
     const response = await PUT(
       new Request("http://localhost/api/sandbox/snapshot", {
         method: "PUT",
@@ -355,30 +355,51 @@ describe("/api/sandbox/snapshot", () => {
         body: JSON.stringify({ sessionId: "session-1" }),
       }),
     );
+    expect(response.status).toBe(409);
+    expect(connectCalls).toHaveLength(0);
+    expect(updateCalls).toHaveLength(0);
+    expect(sessionRecord.snapshotUrl).toBe("snap-legacy-1");
+  });
 
-    expect(response.ok).toBe(true);
-    expect(connectCalls[0]).toMatchObject({
-      state: {
-        type: "boxd",
-      },
-      options: {
-        resume: true,
-        createIfMissing: true,
-        persistent: true,
-      },
+  test("PUT retains backup and never falls back to creating a VM after missing existing handle", async () => {
+    const { PUT } = await routeModulePromise;
+    sessionRecord = makeSessionRecord({
+      snapshotUrl: "snap-legacy-1",
+      lifecycleState: "hibernated",
     });
-    expect(updateCalls[0]).toEqual(
-      expect.objectContaining({
-        sandboxState: expect.objectContaining({
-          type: "boxd",
-        }),
-        snapshotUrl: null,
-        snapshotCreatedAt: null,
-        lifecycleVersion: 3,
+    connectSandboxResumeError = new Error("Status code 404 is not ok");
+    const response = await PUT(
+      new Request("http://localhost/api/sandbox/snapshot", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: "session-1" }),
       }),
     );
-    expect(kickCalls).toEqual([
-      { sessionId: "session-1", reason: "snapshot-restored" },
-    ]);
+    expect(response.status).toBe(409);
+    expect(connectCalls).toHaveLength(1);
+    expect(connectCalls[0]?.options?.createIfMissing).toBe(false);
+    expect(updateCalls).toHaveLength(0);
+    expect(sessionRecord.snapshotUrl).toBe("snap-legacy-1");
+    expect(sessionRecord.sandboxState?.machineId).toBe("bx_123");
+  });
+
+  test("PUT preserves legacy backup on successful existing-machine attach", async () => {
+    const { PUT } = await routeModulePromise;
+    sessionRecord = makeSessionRecord({
+      snapshotUrl: "snap-legacy-1",
+      snapshotCreatedAt: new Date(1000),
+      lifecycleState: "hibernated",
+    });
+    const response = await PUT(
+      new Request("http://localhost/api/sandbox/snapshot", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: "session-1" }),
+      }),
+    );
+    expect(response.ok).toBe(true);
+    expect(connectCalls[0]?.options?.createIfMissing).toBe(false);
+    expect(sessionRecord.snapshotUrl).toBe("snap-legacy-1");
+    expect(sessionRecord.snapshotCreatedAt?.getTime()).toBe(1000);
   });
 });

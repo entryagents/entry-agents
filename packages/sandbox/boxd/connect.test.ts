@@ -131,6 +131,20 @@ describe("connectBoxd stability", () => {
     expect(methods).not.toContain("machines.exec");
   });
 
+  test("non-resuming lightweight status attach does not wake or create inactive VM", async () => {
+    for (const status of ["stopped", "suspended", "hibernated"]) {
+      calls.length = 0;
+      machineStatus = status;
+      await expect(
+        connectBoxd(
+          { machineId: "vm_1", machineName: "entry-test" },
+          { lightweight: true, resume: false, createIfMissing: false },
+        ),
+      ).rejects.toThrow("not running");
+      expect(calls.map((call) => call.method)).toEqual(["machines.get"]);
+    }
+  });
+
   test("does not delete a running VM when waitUntilReady exec probe times out under load", async () => {
     let getCount = 0;
     const origGet = fakeClient.machines.get;

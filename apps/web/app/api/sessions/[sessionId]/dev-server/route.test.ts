@@ -252,6 +252,11 @@ mock.module("@/lib/db/sessions", () => ({
 /** What getSessionById returns after the provisioning kick; null = use the base record. */
 let sessionReReadResult: unknown = null;
 
+const acquireWorkspaceOperationMock = mock(async () => async () => {});
+mock.module("@/lib/sandbox/workspace-operation-lease", () => ({
+  acquireWorkspaceOperation: acquireWorkspaceOperationMock,
+  WorkspaceOperationBusyError: class extends Error {},
+}));
 const routeModulePromise = import("./route");
 
 function createRouteContext(sessionId = "session-1") {
@@ -285,6 +290,7 @@ describe("/api/sessions/[sessionId]/dev-server", () => {
     accessMock.mockClear();
     execDetachedMock.mockClear();
     domainMock.mockClear();
+    acquireWorkspaceOperationMock.mockClear();
   });
 
   test("prefers a direct app dev script over a root workspace orchestrator and returns its preview URL", async () => {
@@ -313,7 +319,7 @@ describe("/api/sessions/[sessionId]/dev-server", () => {
       {
         ports: [3000, 5173, 4321, 8000, 8888],
         resume: true,
-        createIfMissing: true,
+        createIfMissing: false,
       },
     );
     expect(execDetachedMock).toHaveBeenCalledTimes(1);
@@ -615,11 +621,39 @@ describe("/api/sessions/[sessionId]/dev-server", () => {
       const calls = connectSandboxMock.mock.calls as unknown[][];
       expect(calls[0]?.[1]).toMatchObject({
         lightweight: true,
+        resume: false,
+        createIfMissing: false,
       });
+      expect(acquireWorkspaceOperationMock).not.toHaveBeenCalled();
+      expect(writeFileMock).not.toHaveBeenCalled();
     } finally {
       (currentSessionRecord as { sandboxState: unknown }).sandboxState =
         originalSandboxState;
     }
+  });
+
+  test("passive GET leaves stale preview metadata unchanged and does not acquire activity lease", async () => {
+    const { GET } = await routeModulePromise;
+    setMockFile(
+      DEV_SERVER_STATE_FILE,
+      JSON.stringify({ packageDir: "apps/web", port: 3000 }),
+    );
+    setMockFile(DEV_SERVER_PID_FILE, "4242");
+    const response = await GET(
+      new Request(
+        "http://localhost/api/sessions/session-1/dev-server?autoStart=false",
+      ),
+      createRouteContext(),
+    );
+    expect(response.ok).toBe(true);
+    expect(acquireWorkspaceOperationMock).not.toHaveBeenCalled();
+    expect(writeFileMock).not.toHaveBeenCalled();
+    expect(execDetachedMock).not.toHaveBeenCalled();
+    expect(fileContents.has(DEV_SERVER_STATE_FILE)).toBe(true);
+    expect(fileContents.has(DEV_SERVER_PID_FILE)).toBe(true);
+    expect(
+      execMock.mock.calls.some(([command]) => command.startsWith("rm -f ")),
+    ).toBe(false);
   });
 
   test("provisions a sandbox when the session has none instead of 409-ing", async () => {

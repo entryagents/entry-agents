@@ -165,8 +165,19 @@ export async function PUT(req: Request) {
   }
 
   const { sessionRecord } = sessionContext;
+  if (sessionRecord.lifecycleState === "hibernating") {
+    return Response.json(
+      { error: "Workspace backup in progress; retry shortly" },
+      { status: 409 },
+    );
+  }
+  const sandboxType =
+    sessionRecord.sandboxState &&
+    isKnownSandboxType(sessionRecord.sandboxState.type)
+      ? sessionRecord.sandboxState.type
+      : DEFAULT_SANDBOX_PROVIDER;
   if (
-    sessionRecord.sandboxState?.type === "boxd" &&
+    sandboxType === "boxd" &&
     sessionRecord.snapshotUrl?.includes("/verified/")
   ) {
     const { provisionSessionSandbox } =
@@ -184,11 +195,6 @@ export async function PUT(req: Request) {
       );
     }
   }
-  const sandboxType =
-    sessionRecord.sandboxState &&
-    isKnownSandboxType(sessionRecord.sandboxState.type)
-      ? sessionRecord.sandboxState.type
-      : DEFAULT_SANDBOX_PROVIDER;
   const sandboxProvider = requireSandboxProvider(String(sandboxType));
 
   if (!getSandboxCapabilities(String(sandboxType)).snapshots) {
@@ -222,6 +228,19 @@ export async function PUT(req: Request) {
     sessionRecord.sandboxState,
   );
   const legacySnapshotId = sessionRecord.snapshotUrl;
+
+  // Boxd's name-only legacy restore API does not consume snapshotId:
+  // its registry drops that field and can create an empty VM. Never call
+  // it to replace an existing workspace or erase the only recovery pointer.
+  if (sandboxType === "boxd" && !persistentSandboxName && legacySnapshotId) {
+    return Response.json(
+      {
+        error:
+          "Workspace recovery requires a verified backup; legacy backup retained",
+      },
+      { status: 409 },
+    );
+  }
 
   if (!persistentSandboxName && !legacySnapshotId) {
     console.error(
@@ -282,12 +301,17 @@ export async function PUT(req: Request) {
                 vcpus: DEFAULT_SANDBOX_VCPUS,
                 ports: DEFAULT_SANDBOX_PORTS,
                 resume: true,
+                ...(sandboxType === "boxd" && { createIfMissing: false }),
               },
             );
           } catch (error) {
             const message =
               error instanceof Error ? error.message : String(error);
-            if (!legacySnapshotId || !isSandboxNotFoundError(message)) {
+            if (
+              sandboxType === "boxd" ||
+              !legacySnapshotId ||
+              !isSandboxNotFoundError(message)
+            ) {
               throw error;
             }
 
@@ -310,8 +334,10 @@ export async function PUT(req: Request) {
 
     await updateSession(sessionId, {
       sandboxState: restoredState,
-      snapshotUrl: null,
-      snapshotCreatedAt: null,
+      ...(sandboxType !== "boxd" && {
+        snapshotUrl: null,
+        snapshotCreatedAt: null,
+      }),
       lifecycleVersion: getNextLifecycleVersion(sessionRecord.lifecycleVersion),
       ...buildActiveLifecycleUpdate(restoredState),
     });
@@ -335,6 +361,21 @@ export async function PUT(req: Request) {
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+
+    // Provider errors are not deletion authorization. Preserve both Boxd
+    // machine identity and every backup pointer for later verified recovery.
+    if (
+      sandboxType === "boxd" &&
+      (isSandboxNotFoundError(message) || isSandboxUnavailableError(message))
+    ) {
+      return Response.json(
+        {
+          error:
+            "Saved sandbox is no longer available. Workspace handle and backup retained for recovery.",
+        },
+        { status: 409 },
+      );
+    }
 
     // Found 2026-08-30 in production: a session whose stored sandbox
     // snapshot has expired or been cleaned up comes back from the
