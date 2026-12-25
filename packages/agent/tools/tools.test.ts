@@ -437,8 +437,10 @@ describe("tools execute behavior", () => {
       success: true,
       exitCode: null,
       stdout:
-        "Process started in background (command ID: cmd-1). The server is now running.",
+        "Background task started (command ID: cmd-1, log: /tmp/entry_pids/cmd-1.log). Continue with other work — you will be automatically reminded with the exit code and output tail as soon as it finishes, or inspect live output anytime via process_status.",
       stderr: "",
+      backgroundTaskId: "cmd-1",
+      logPath: "/tmp/entry_pids/cmd-1.log",
     });
 
     const { final: normalResult } = await collectBashOutputs(

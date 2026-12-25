@@ -69,7 +69,17 @@ function foldStateFromToolOutput(output: unknown, state: ReadFileState): void {
     candidate = candidate.result as Record<string, unknown>;
   }
 
-  if (candidate.success !== true) {
+  if (
+    candidate.success !== true ||
+    candidate.unchanged === true ||
+    candidate.readEvidence === false ||
+    // Compatibility with older reads saved before explicit readEvidence.
+    (typeof candidate.totalLines === "number" &&
+      candidate.totalLines > 0 &&
+      typeof candidate.startLine === "number" &&
+      typeof candidate.endLine === "number" &&
+      candidate.startLine > candidate.endLine)
+  ) {
     return;
   }
   const filePath = candidate.path;

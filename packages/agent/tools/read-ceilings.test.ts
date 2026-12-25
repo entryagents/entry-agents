@@ -11,7 +11,7 @@ import {
   isLikelyBinary,
   normalizeFileContent,
   recordRead,
-  resetReadDedupStoreForTests,
+  getReadDedupStore,
   selectLines,
 } from "./read-ceilings";
 
@@ -87,17 +87,69 @@ describe("read ceilings (Command Code read-tool model)", () => {
   });
 
   test("applyByteCeiling cuts wide content and precomputes the resume offset", () => {
-    const lines = ["x".repeat(50_000), "y".repeat(50_000), "z".repeat(50_000)];
+    const lines = ["x".repeat(10_000), "y".repeat(10_000), "z".repeat(10_000)];
     const sel = selectLines(lines, {});
     expect(sel.truncated).toBe(false);
 
     const capped = applyByteCeiling(sel);
-    expect(capped.lines.length).toBe(2); // 2 x 50KB fits 128KB, 3rd doesn't
+    expect(capped.lines.length).toBe(2); // 2 x 10KB fits 25KiB including numbering; third does not
     expect(capped.truncated).toBe(true);
     expect(capped.nextOffset).toBe(3);
-    expect(capped.lines.join("\n").length).toBeLessThanOrEqual(
-      READ_BYTE_CEILING,
+    expect(
+      Buffer.byteLength(
+        capped.lines
+          .map((line, i) => `${capped.startLine + i}: ${line}\n`)
+          .join(""),
+        "utf8",
+      ),
+    ).toBeLessThanOrEqual(READ_BYTE_CEILING);
+  });
+
+  test("UTF-8 bytes and line numbering, not UTF-16 string length, decide paging", () => {
+    const lines = Array.from({ length: 8 }, () => "💡".repeat(1000));
+    const capped = applyByteCeiling(selectLines(lines, { offset: 2 }));
+    expect(capped.lines.length).toBe(6);
+    expect(capped.startLine).toBe(2);
+    expect(capped.nextOffset).toBe(8);
+    expect(
+      Buffer.byteLength(
+        capped.lines
+          .map((line, i) => `${capped.startLine + i}: ${line}\n`)
+          .join(""),
+        "utf8",
+      ),
+    ).toBeLessThanOrEqual(READ_BYTE_CEILING);
+    const next = applyByteCeiling(
+      selectLines(lines, { offset: capped.nextOffset! }),
     );
+    expect(next.startLine).toBe(8);
+    expect(next.lines).toEqual([lines[7]!]);
+  });
+
+  test("oversized first line makes progress with explicit byte clamp", () => {
+    const selection = selectLines(["💡".repeat(50_000), "next"]);
+    const result = applyByteCeiling(selection);
+    expect(result.lines.length).toBe(1);
+    expect(result.lines[0]).toContain("line clamped by byte ceiling");
+    expect(result.nextOffset).toBe(2);
+    expect(result.truncated).toBe(true);
+    expect(
+      Buffer.byteLength(`1: ${result.lines[0]}\n`, "utf8"),
+    ).toBeLessThanOrEqual(READ_BYTE_CEILING);
+    const last = applyByteCeiling(selectLines(["x".repeat(50_000)]));
+    expect(last.lines.length).toBe(1);
+    expect(last.truncated).toBe(true);
+    expect(last.nextOffset).toBeNull();
+  });
+
+  test("fractional offsets and excessive limits cannot emit invalid line numbers", () => {
+    const sel = selectLines(
+      Array.from({ length: 3000 }, (_, i) => `l${i + 1}`),
+      { offset: 2.9, limit: 3000 },
+    );
+    expect(sel.startLine).toBe(2);
+    expect(sel.lines.length).toBe(2000);
+    expect(sel.endLine).toBe(2001);
   });
 
   test("applyByteCeiling returns nextOffset null when nothing was cut", () => {
@@ -106,28 +158,48 @@ describe("read ceilings (Command Code read-tool model)", () => {
   });
 
   test("unchanged-read dedup consumes itself on hit", () => {
-    resetReadDedupStoreForTests();
+    const store = getReadDedupStore({});
     const key = "wd:/repo/src/a.ts";
     const hash = hashFileContent("stable content");
 
-    expect(checkUnchangedRead(key, hash)).toBe(false); // first read: no
-    recordRead(key, hash);
+    expect(checkUnchangedRead(store, key, hash)).toBe(false); // first read: no
+    recordRead(store, key, hash);
 
-    expect(checkUnchangedRead(key, hash)).toBe(true); // re-read: unchanged
-    expect(checkUnchangedRead(key, hash)).toBe(false); // consumed: full again
+    expect(checkUnchangedRead(store, key, hash)).toBe(true); // re-read: unchanged
+    expect(checkUnchangedRead(store, key, hash)).toBe(false); // consumed: full again
   });
 
   test("dedup misses when content changed", () => {
-    resetReadDedupStoreForTests();
+    const store = getReadDedupStore({});
     const key = "wd:/repo/b.ts";
-    recordRead(key, hashFileContent("v1"));
-    expect(checkUnchangedRead(key, hashFileContent("v2"))).toBe(false);
+    recordRead(store, key, hashFileContent("v1"));
+    expect(checkUnchangedRead(store, key, hashFileContent("v2"))).toBe(false);
+  });
+
+  test("dedup never carries file evidence to another context", () => {
+    const contextA = {};
+    const contextB = {};
+    const a = getReadDedupStore(contextA);
+    const b = getReadDedupStore(contextB);
+    const hash = hashFileContent("same");
+    recordRead(a, "same:/workspace/a.ts:1:500", hash);
+    expect(checkUnchangedRead(b, "same:/workspace/a.ts:1:500", hash)).toBe(
+      false,
+    );
+    expect(
+      checkUnchangedRead(
+        getReadDedupStore(contextA),
+        "same:/workspace/a.ts:1:500",
+        hash,
+      ),
+    ).toBe(true);
+    expect(getReadDedupStore(undefined)).toBeUndefined();
   });
 
   test("dedup keys are per-path", () => {
-    resetReadDedupStoreForTests();
+    const store = getReadDedupStore({});
     const hash = hashFileContent("same");
-    recordRead("wd:/repo/c.ts", hash);
-    expect(checkUnchangedRead("wd:/repo/d.ts", hash)).toBe(false);
+    recordRead(store, "wd:/repo/c.ts", hash);
+    expect(checkUnchangedRead(store, "wd:/repo/d.ts", hash)).toBe(false);
   });
 });
