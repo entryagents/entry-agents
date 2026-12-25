@@ -213,7 +213,6 @@ export async function POST(req: Request, context: RouteContext) {
               authSession: session ?? null,
               assistantId: generateId(),
               inputMessagesPersisted: true,
-              maxSteps: 400,
             },
           ],
           {
