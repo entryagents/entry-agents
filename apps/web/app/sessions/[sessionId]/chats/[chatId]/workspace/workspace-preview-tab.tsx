@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { safeExternalPreviewUrl } from "@/lib/preview/browser-view-state";
 import type { DevServerControls } from "../hooks/use-dev-server";
 import {
   type AgentBrowserHandle,
@@ -135,6 +136,7 @@ export function WorkspacePreviewTab({
       }
     })();
   const activeUrl = currentUrl ?? initialUrl;
+  const externalPreviewUrl = safeExternalPreviewUrl(activeUrl);
 
   const devServerOrigin = (() => {
     if (!devServerUrl) return null;
@@ -284,11 +286,11 @@ export function WorkspacePreviewTab({
           })}
         </div>
 
-        {activeUrl && !isKnownLocalOffline ? (
+        {externalPreviewUrl && !isKnownLocalOffline ? (
           <button
             type="button"
             onClick={() =>
-              window.open(activeUrl, "_blank", "noopener,noreferrer")
+              window.open(externalPreviewUrl, "_blank", "noopener,noreferrer")
             }
             aria-label="Open in new tab"
             title="Open in new tab"

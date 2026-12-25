@@ -9,6 +9,10 @@ import {
   parseFrameOutput,
 } from "@/lib/preview/agent-browser-commands";
 import { hasRuntimeSandboxState } from "@/lib/sandbox/utils";
+import {
+  acquireWorkspaceOperation,
+  WorkspaceOperationBusyError,
+} from "@/lib/sandbox/workspace-operation-lease";
 
 type RouteContext = {
   params: Promise<{ sessionId: string }>;
@@ -73,9 +77,31 @@ export async function POST(req: Request, context: RouteContext) {
     );
   }
 
+  // Passive UI polling must never wake an idle VM or create a workspace
+  // when its stored provider handle no longer exists. Manual operations
+  // are writers (navigation/click can trigger downloads or app changes).
+  const passive = parsed.data.op === "frame" || parsed.data.op === "console";
+  if (
+    sessionRecord.lifecycleState === "hibernating" ||
+    sessionRecord.lifecycleRunId?.startsWith("verified-cleanup:")
+  ) {
+    return Response.json(
+      { ok: false, error: "Workspace is backing up; retry shortly" },
+      { status: 409 },
+    );
+  }
+  let release: (() => Promise<void>) | undefined;
   try {
+    if (!passive) {
+      release = await acquireWorkspaceOperation(
+        sessionRecord,
+        "browser-preview",
+      );
+    }
     const sandbox = await connectSandbox(sessionRecord.sandboxState, {
       lightweight: true,
+      resume: !passive,
+      createIfMissing: false,
     });
     const timeoutMs = parsed.data.op === "open" ? 45_000 : 18_000;
     const result = await sandbox.exec(
@@ -112,6 +138,12 @@ export async function POST(req: Request, context: RouteContext) {
           : "Could not load page"),
     } satisfies AgentBrowserFrameResponse);
   } catch (error) {
+    if (error instanceof WorkspaceOperationBusyError) {
+      return Response.json(
+        { ok: false, error: error.message },
+        { status: 409 },
+      );
+    }
     console.error("Live browser command failed:", error);
     return Response.json(
       {
@@ -120,5 +152,7 @@ export async function POST(req: Request, context: RouteContext) {
       } satisfies AgentBrowserFrameResponse,
       { status: 500 },
     );
+  } finally {
+    await release?.();
   }
 }

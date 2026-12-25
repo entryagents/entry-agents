@@ -70,3 +70,23 @@ export function chunkBrowserText(text: string, maxLength = 500): string[] {
   if (chunk) chunks.push(chunk);
   return chunks;
 }
+
+/** The remote browser is untrusted; never open its raw navigation metadata in
+ * the authenticated application's own browser. Only absolute HTTP(S) URLs
+ * without embedded credentials can be offered as external navigation. */
+export function safeExternalPreviewUrl(raw: string | null): string | null {
+  if (!raw || !/^https?:\/\//i.test(raw)) return null;
+  try {
+    const parsed = new URL(raw);
+    if (
+      !parsed.hostname ||
+      parsed.username ||
+      parsed.password ||
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+    )
+      return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}

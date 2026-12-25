@@ -4,6 +4,7 @@ import {
   chunkBrowserText,
   createPreviewCommandLane,
   mapContainedViewportPoint,
+  safeExternalPreviewUrl,
 } from "./browser-view-state";
 
 test("only polls when preview and document are visible with no in-flight work", () => {
@@ -91,4 +92,25 @@ test("chunks composed text without splitting surrogate pairs or exceeding API li
   expect(chunks.every((chunk) => chunk.length > 0 && chunk.length <= 500)).toBe(
     true,
   );
+});
+
+test("external preview navigation allows only absolute credential-free HTTP(S) URLs", () => {
+  expect(safeExternalPreviewUrl("https://preview.example.com/path?q=1")).toBe(
+    "https://preview.example.com/path?q=1",
+  );
+  expect(safeExternalPreviewUrl("http://localhost:3000/")).toBe(
+    "http://localhost:3000/",
+  );
+  for (const raw of [
+    `${"java"}script:alert(1)`,
+    "data:text/html,hello",
+    "file:///etc/passwd",
+    "chrome://settings",
+    "about:blank",
+    "//example.com",
+    "https://name:secret@example.com",
+    "https://",
+    null,
+  ])
+    expect(safeExternalPreviewUrl(raw)).toBeNull();
 });
