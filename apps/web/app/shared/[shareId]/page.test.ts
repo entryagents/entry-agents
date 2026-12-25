@@ -180,9 +180,7 @@ describe("/shared/[shareId] page", () => {
       };
     };
 
-    expect(element.props.ownerSessionHref).toBe(
-      "/sessions/session-1/chats/chat-1",
-    );
+    expect(element.props.ownerSessionHref).toBe("/chats/chat-1");
   });
 
   test("passes through modelId without a separate variant name", async () => {
