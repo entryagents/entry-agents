@@ -3,12 +3,13 @@ import { ACTIVE_PLAN_IDS, PLAN_CATALOG } from "@/lib/billing/plans";
 import {
   buildPricingLoginRedirectUrl,
   classifyBillingAuthResponse,
+  isPaidPricingPlanId,
   parsePricingSubscribeIntent,
   type PricingCurrency,
 } from "./pricing-auth-redirect";
 
 describe("pricing-auth-redirect", () => {
-  for (const planId of ACTIVE_PLAN_IDS.filter((id) => id !== "free")) {
+  for (const planId of ACTIVE_PLAN_IDS.filter(isPaidPricingPlanId)) {
     for (const currency of ["NGN", "USD"] as PricingCurrency[]) {
       it(`preserves ${planId} / ${currency} through login navigation`, () => {
         const login = new URL(
@@ -20,7 +21,8 @@ describe("pricing-auth-redirect", () => {
         expect(parsePricingSubscribeIntent(callback.search)).toEqual({
           planId,
           currency,
-          cadence: PLAN_CATALOG[planId].cadence,
+          cadence:
+            PLAN_CATALOG[planId].cadence === "weekly" ? "weekly" : "monthly",
         });
       });
     }
