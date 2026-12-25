@@ -34,15 +34,15 @@ const STORY_CHAPTERS: readonly {
   {
     id: "vm",
     icon: Terminal,
-    title: "An Ubuntu machine behind every chat",
+    title: "An Ubuntu machine for coding projects",
     body: "Each project boots an isolated Linux environment with its own filesystem, background dev servers, real git branches, and live HTTPS port previews. Idle machines suspend automatically when you step away.",
-    metric: "ubuntu-24.04 · 2 vCPU · 8 GiB",
+    metric: "ubuntu-24.04 · 1 vCPU · 4 GiB default",
   },
   {
     id: "continuity",
     icon: Server,
-    title: "Runs that finish after you close the tab",
-    body: "Agent turns execute on durable server checkpoints instead of a fragile browser socket. Shut your laptop on the train or switch to your phone — Entry finishes the test suite and reconciles every diff when you come back.",
+    title: "Runs that keep working after you close the tab",
+    body: "Agent turns execute on durable server checkpoints instead of a fragile browser socket. Shut your laptop on the train or switch to your phone — Entry can keep running tests and bring the results back when you return.",
     metric: "18 / 18 tests verified offline",
   },
   {
@@ -50,7 +50,7 @@ const STORY_CHAPTERS: readonly {
     icon: GitBranch,
     title: "Solo speed for small fixes. Parallel waves for big builds.",
     body: "Targeted changes finish straight through in one fast pass. Broad features lock shared contracts first and fan out disjoint file edits across parallel builders inside the same thread.",
-    metric: "Disjoint file locks · zero merge conflicts",
+    metric: "Disjoint file locks · coordinated edits",
   },
 ];
 
@@ -840,7 +840,7 @@ function WavesStagePanel() {
                   Typecheck &amp; 14 tests green
                 </div>
                 <p className="mt-1 text-xs leading-relaxed text-(--l-panel-fg-3)">
-                  Zero merge conflicts across parallel edits before pushing.
+                  Parallel edits checked for conflicts before pushing.
                 </p>
               </div>
             </motion.div>
@@ -886,7 +886,7 @@ function WavesStagePanel() {
                   Finished in 2m 42s
                 </div>
                 <p className="mt-1 text-xs text-(--l-panel-fg-3)">
-                  Zero extra orchestration overhead on focused fixes.
+                  Focused fixes can run without parallel orchestration.
                 </p>
               </div>
             </motion.div>

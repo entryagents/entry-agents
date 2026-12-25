@@ -7,7 +7,13 @@ import {
   getProviderFromModelId,
   ProviderIcon,
 } from "@/components/provider-icons";
-import type { AvailableModel } from "@/lib/models";
+import {
+  compareCatalogModels,
+  formatPrice,
+  hasKnownBasePrices,
+  isFree,
+  type CatalogModel,
+} from "./catalog-display";
 
 function formatContext(tokens: number | undefined): string {
   if (!tokens) return "—";
@@ -18,23 +24,7 @@ function formatContext(tokens: number | undefined): string {
   return `${Math.round(tokens / 1000)}K`;
 }
 
-function formatPrice(value: number | undefined): string {
-  if (value === undefined) return "—";
-  if (value === 0) return "Free";
-  if (value < 0.01) return `$${value.toFixed(4)}`;
-  if (value < 1) return `$${value.toFixed(3)}`;
-  return `$${value.toFixed(2)}`;
-}
-
-function isFree(model: AvailableModel): boolean {
-  return model.cost?.input === 0 && model.cost?.output === 0;
-}
-
-export function PricingTable({
-  models,
-}: {
-  readonly models: AvailableModel[];
-}) {
+export function PricingTable({ models }: { readonly models: CatalogModel[] }) {
   const [query, setQuery] = useState("");
   const [selectedProvider, setSelectedProvider] = useState<string>("all");
 
@@ -61,14 +51,7 @@ export function PricingTable({
           getProviderDisplayName(provider).toLowerCase().includes(q)
         );
       })
-      .sort((a, b) => {
-        const aFree = isFree(a);
-        const bFree = isFree(b);
-        if (aFree !== bFree) return aFree ? -1 : 1;
-        const aOut = a.cost?.output ?? 0;
-        const bOut = b.cost?.output ?? 0;
-        return aOut - bOut;
-      });
+      .sort(compareCatalogModels);
   }, [models, query, selectedProvider]);
 
   return (
@@ -83,6 +66,7 @@ export function PricingTable({
                 key={prov}
                 type="button"
                 onClick={() => setSelectedProvider(prov)}
+                aria-pressed={active}
                 className={`shrink-0 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors duration-150 ${
                   active
                     ? "border-(--l-fg) bg-(--l-fg) text-(--l-bg)"
@@ -113,9 +97,16 @@ export function PricingTable({
         </div>
       </div>
 
+      <p className="text-xs leading-relaxed text-(--l-fg-3)">
+        Prices are in USD per million tokens. A dash means no rate is listed,
+        not zero. When no separate cache rate is listed, the input rate applies.
+        Context-based pricing tiers may apply. Enabled models are not a
+        guarantee of live uptime or access under your plan.
+      </p>
+
       {/* Responsive Table — exact column count matches visible cells at every breakpoint */}
       <div className="overflow-hidden rounded-xl border border-(--l-border) bg-(--l-surface)">
-        <div className="grid grid-cols-[minmax(0,1.6fr)_auto_auto_auto] gap-x-3 border-b border-(--l-border) bg-(--l-surface-2) px-3.5 py-3 text-xs font-medium text-(--l-fg-3) sm:grid-cols-[minmax(0,2fr)_repeat(4,minmax(68px,1fr))] sm:gap-x-4 sm:px-6 lg:grid-cols-[minmax(0,2.2fr)_repeat(5,minmax(76px,1fr))]">
+        <div className="hidden gap-x-3 sm:grid border-b border-(--l-border) bg-(--l-surface-2) px-3.5 py-3 text-xs font-medium text-(--l-fg-3) sm:grid-cols-[minmax(0,2fr)_repeat(4,minmax(68px,1fr))] sm:gap-x-4 sm:px-6 lg:grid-cols-[minmax(0,2.2fr)_repeat(5,minmax(76px,1fr))]">
           <div>Model</div>
           <div className="text-right">Context</div>
           <div className="text-right">Input</div>
@@ -126,56 +117,81 @@ export function PricingTable({
 
         {sorted.length === 0 ? (
           <div className="px-6 py-10 text-center text-sm text-(--l-fg-3)">
-            No models match &ldquo;{query}&rdquo;
+            {models.length === 0
+              ? "No models are currently listed."
+              : query.trim()
+                ? `No models match “${query}”`
+                : "No models match this provider."}
           </div>
         ) : (
           sorted.map((model) => {
             const provider = getProviderFromModelId(model.id);
             const free = isFree(model);
+            const hasPrice = hasKnownBasePrices(model);
             return (
               <div
                 key={model.id}
-                className="grid grid-cols-[minmax(0,1.6fr)_auto_auto_auto] items-center gap-x-3 border-b border-(--l-border) px-3.5 py-3.5 last:border-b-0 sm:grid-cols-[minmax(0,2fr)_repeat(4,minmax(68px,1fr))] sm:gap-x-4 sm:px-6 sm:py-4 lg:grid-cols-[minmax(0,2.2fr)_repeat(5,minmax(76px,1fr))]"
+                className="grid grid-cols-3 items-center gap-x-3 gap-y-2 border-b border-(--l-border) px-3.5 py-3.5 last:border-b-0 sm:grid-cols-[minmax(0,2fr)_repeat(4,minmax(68px,1fr))] sm:gap-x-4 sm:px-6 sm:py-4 lg:grid-cols-[minmax(0,2.2fr)_repeat(5,minmax(76px,1fr))]"
               >
-                <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+                <div className="col-span-full flex min-w-0 items-center gap-2.5 sm:col-span-1 sm:gap-3">
                   <ProviderIcon
                     provider={provider}
                     className="size-4 shrink-0 opacity-90 sm:size-5"
                   />
                   <div className="min-w-0">
-                    <div className="truncate text-xs font-medium sm:text-sm">
+                    <div className="break-words text-xs font-medium sm:text-sm">
                       {model.name}
                     </div>
                     <div className="truncate text-[11px] text-(--l-fg-3)">
                       {getProviderDisplayName(provider)}
-                      {free && (
-                        <span className="ml-2 rounded bg-(--l-fg-6) px-1.5 py-0.5 text-[11px] font-medium text-(--l-fg-2)">
-                          Free
+                    </div>
+                    <div className="flex flex-wrap gap-1 text-[10px] text-(--l-fg-2)">
+                      <span className="rounded bg-(--l-fg-6) px-1.5 py-0.5">
+                        {model.availability === "enabled"
+                          ? "Enabled"
+                          : model.availability === "unavailable"
+                            ? "Unavailable"
+                            : "Status unknown"}
+                      </span>
+                      {(!hasPrice || free) && (
+                        <span className="rounded bg-(--l-fg-6) px-1.5 py-0.5">
+                          {free ? "Free tokens" : "Price unknown"}
                         </span>
                       )}
                     </div>
                   </div>
                 </div>
-                <div className="text-right font-mono text-xs tabular-nums text-(--l-fg-2) sm:text-sm">
+                <div className="font-mono text-xs tabular-nums text-(--l-fg-2) sm:text-right sm:text-sm">
+                  <span className="block font-sans text-[11px] text-(--l-fg-3) sm:hidden">
+                    Context
+                  </span>
                   {formatContext(model.context_window)}
                 </div>
-                <div className="text-right font-mono text-xs tabular-nums text-(--l-fg-2) sm:text-sm">
+                <div className="font-mono text-xs tabular-nums text-(--l-fg-2) sm:text-right sm:text-sm">
+                  <span className="block font-sans text-[11px] text-(--l-fg-3) sm:hidden">
+                    Input
+                  </span>
                   {formatPrice(model.cost?.input)}
-                  {!free && <span className="text-(--l-fg-3)">/M</span>}
                 </div>
-                <div className="text-right font-mono text-xs tabular-nums text-(--l-fg-2) sm:text-sm">
+                <div className="font-mono text-xs tabular-nums text-(--l-fg-2) sm:text-right sm:text-sm">
+                  <span className="block font-sans text-[11px] text-(--l-fg-3) sm:hidden">
+                    Output
+                  </span>
                   {formatPrice(model.cost?.output)}
-                  {!free && <span className="text-(--l-fg-3)">/M</span>}
                 </div>
                 <div className="hidden text-right font-mono text-xs tabular-nums text-(--l-fg-2) sm:block sm:text-sm">
-                  {model.cost?.cache_read !== undefined
-                    ? `${formatPrice(model.cost.cache_read)}${!free ? "/M" : ""}`
-                    : "—"}
+                  {formatPrice(model.cost?.cache_read)}
                 </div>
                 <div className="hidden text-right font-mono text-xs tabular-nums text-(--l-fg-2) lg:block sm:text-sm">
-                  {model.cost?.cache_write !== undefined
-                    ? `${formatPrice(model.cost.cache_write)}${!free ? "/M" : ""}`
-                    : "—"}
+                  {formatPrice(model.cost?.cache_write)}
+                </div>
+                <div className="col-span-full mt-1 flex flex-wrap sm:justify-end gap-x-4 gap-y-1 text-[11px] text-(--l-fg-3) lg:hidden">
+                  <span className="sm:hidden">
+                    Cache read: {formatPrice(model.cost?.cache_read)}
+                  </span>
+                  <span>
+                    Cache write: {formatPrice(model.cost?.cache_write)}
+                  </span>
                 </div>
               </div>
             );

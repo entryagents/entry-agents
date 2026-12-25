@@ -75,7 +75,7 @@ export function SignedOutHero({
           />
         )}
 
-        <LandingNav showSignIn={false} />
+        <LandingNav showSignIn />
 
         <main>
           {/* Hero Stage: Living Moving Cloud Horizon + Left-Aligned H1 + Scroll-Reactive Live Workspace */}
@@ -133,6 +133,10 @@ export function SignedOutHero({
                   }
                   className="min-w-0 will-change-transform"
                 >
+                  <p className="mb-2 text-xs font-medium text-(--l-fg-2)">
+                    Interactive sample workspace · No account, model calls or
+                    credits used
+                  </p>
                   <AppMockup />
                 </motion.div>
               </div>
