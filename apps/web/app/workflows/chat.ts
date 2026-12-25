@@ -3063,8 +3063,9 @@ export async function runAgentWorkflow(options: Options) {
   let isRepeatFailure = false;
   let sandboxState: SandboxState | undefined;
   let shouldRefreshCachedDiff = false;
-  let lastWorkspaceBackupAtMs = Date.now();
-  const MID_TURN_BACKUP_INTERVAL_MS = 3 * 60 * 1000;
+  let lastWorkspaceBackupAtMs = Date.now() - 60_000;
+  let lastWorkspaceBackupToolCount = 0;
+  const MID_TURN_BACKUP_INTERVAL_MS = 60 * 1000;
 
   const telemetry = new WorkflowTelemetryTracker({
     workflowRunId,
@@ -3848,13 +3849,20 @@ export async function runAgentWorkflow(options: Options) {
         originalMessagesForStep = [pendingAssistantResponse];
         modelMessages.push(...result.responseMessages);
 
+        const completedMutationCount = pendingAssistantResponse.parts.filter(
+          (part) =>
+            isToolUIPart(part) &&
+            DIFF_REFRESHING_TOOL_TYPES.has(part.type) &&
+            (part.state === "output-available" ||
+              part.state === "output-error"),
+        ).length;
         if (
           sandboxState &&
-          shouldRefreshCachedDiff &&
+          completedMutationCount > lastWorkspaceBackupToolCount &&
           Date.now() - lastWorkspaceBackupAtMs >= MID_TURN_BACKUP_INTERVAL_MS
         ) {
           lastWorkspaceBackupAtMs = Date.now();
-          await backupSessionWorkspaceStep(
+          const saved = await backupSessionWorkspaceStep(
             options.sessionId,
             sandboxState,
           ).catch((err) => {
@@ -3862,7 +3870,9 @@ export async function runAgentWorkflow(options: Options) {
               "[workflow] Best-effort mid-turn workspace backup failed:",
               err,
             );
+            return false;
           });
+          if (saved) lastWorkspaceBackupToolCount = completedMutationCount;
         }
       }
 
@@ -5997,6 +6007,8 @@ const runAgentStep = async (
                 `The workspace did not finish starting after ${waitedSec}s (state: ${current.lifecycleState ?? "pending"}). Do not keep retrying this tool in a loop — tell the user the workspace is still starting and to try again shortly.`,
               );
             }
+            if (gateState.type === "boxd")
+              await updateSession(sessionId, { lastActivityAt: new Date() });
             return {
               sandboxState: gateState,
               ...(waitedForMigration ? { waitedForMigration: true } : {}),
@@ -6010,6 +6022,7 @@ const runAgentStep = async (
             await updateSession(sessionId, {
               activeSandboxCommand: info,
               lifecycleState: "active",
+              lastActivityAt: new Date(),
             });
           } catch (error) {
             console.warn(
@@ -6030,7 +6043,10 @@ const runAgentStep = async (
             // bash tool calls are sequential per session, but cheap to
             // guard against).
             if (current?.activeSandboxCommand?.cmdId === cmdId) {
-              await updateSession(sessionId, { activeSandboxCommand: null });
+              await updateSession(sessionId, {
+                activeSandboxCommand: null,
+                lastActivityAt: new Date(),
+              });
             }
           } catch (error) {
             console.warn(

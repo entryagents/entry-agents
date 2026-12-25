@@ -1,0 +1,29 @@
+# Durable workspace checkpointing: rollout and cost
+
+## Current code correction
+
+Entry already had mid-turn backup every three minutes (only after recognized mutation tools) and a post-turn backup, both writing filtered workspace tarballs to a deterministic key. Neither guaranteed complete user data; size exclusions and silent failure were possible, and stale work could overwrite a newer backup. A direct file save or terminal operation did not schedule a backup.
+
+This change:
+- Same-chat checkpoint immediately at first completed write/edit/bash tool result and at most once per minute after new mutation results (post-turn checkpoint remains). Existing workflow step persistence survives process restart. The agent can still be inside one long command beyond that interval; this is not per-keystroke or byte-stream replication.
+- Verified complete tar, readback checksum + HEAD size, immutable object key, shared-machine row lock and compare-and-set on publication. A concurrent writer or changed pointer discards publication and preserves prior pointer. Backup failures retain the VM and existing archive. Multiple chats in one session share its latest pointer. Shared physical machines with ambiguous distinct logical projects/standalone sessions are deliberately skipped rather than publishing one project snapshot into another; free-tier cross-project reuse needs separate workspace roots. Complete archives exceeding the plan limit fail closed; no hidden per-file exclusion. Background processes may still make a checkpoint non-atomic.
+- The prior same-machine checkpoint is compared by archive SHA-256; identical archives reuse that verified object (HEAD still required). New/changed archives are complete compressed tarballs; not binary/file-level differential uploads. True incremental must use content-addressed file/chunk objects plus atomic signed manifest, deletion tombstones, restore validation and reference-counted GC.
+- Direct terminal, Git branch/create repo, and file-edit operation release starts a durable checkpoint workflow (15-second debounce and bounded busy retries). Concurrent jobs coalesce at publication, but every request can enqueue a workflow; a persistent dirty-generation/queue lease is a later optimization. Dev-server polling does not queue backups. Code-server, SSH, other direct file APIs and background processes are not continuously journaled.
+- A status response exposes recorded checkpoint timestamp, byte count, verification label and whether activity happened after recorded checkpoint; does not query live provider/bucket or expose object keys. This is recorded metadata, not a promise data currently exists.
+- Checkpoint keys use `/verified/autosave/<machine-id>/<uuid>.tar.gz` and **cannot** satisfy previous-machine destructive cleanup proof. Backup restoration verifies hash before extract. If a tracked machine has unexpectedly disappeared, this patch retains the handle and archive for explicit recovery rather than automatically starting an empty VM; user-visible recovery is a separate gate. Same-chat resume after verified deletion uses the previous cleanup branch's fresh restore path.
+
+## Retention
+
+Full changed checkpoints otherwise accumulate. Never apply a blanket R2 lifecycle expiration to the latest autosave.
+- A reference-aware, paginated GC planner retains the latest two versions per machine namespace, ALL DB-referenced objects (including archived sessions), and all objects younger than 24h. Cleanup archives are excluded.
+- An unreferenced superseded object must be observed as a candidate, then remain unreferenced/non-protected for another 24h via tombstone. Recheck DB immediately before delete; confirm absence before removing marker. Listing truncation fails closed. This is integrated with the existing snapshot-retention invocation, but R2 GC default is disabled (`ENTRY_ENABLE_AUTOSAVE_GC=isolated-canary` is for a dedicated test bucket/database, never production until canary and safe multi-writer restore checks pass).
+- While GC is disabled, storage is not bounded. Before rollout, exercise GC with an isolated bucket, test restore races and run daily via existing authorized cron. Ensure bucket-wide lifecycle cannot delete latest archives.
+
+## Running-cost example
+
+100 active users × 10 changed checkpoints/day × 100 MB = 100 GB/day. Without GC, roughly 3 TB accumulates at 30 days (about 1.5 TB-month averaged over the first month): roughly $23 at $0.015 per GB-month, or $28 at the announced $0.0185 2027 rate, before free allowance. With two-day candidate grace and daily sweep, ~200–300 GB plus latest-two generations, about $4–6/month at the new rate if all other assumptions hold. A million PUT/GET request free allowance is generous relative to 30k PUT and about 60k GET/HEAD here, but VM compression/readback compute and Vercel workflow events dominate when archives are large.
+Official sources: https://developers.cloudflare.com/r2/pricing/ and https://developers.cloudflare.com/changelog/post/2026-12-08-r2-pricing-update/; R2 strong consistency https://developers.cloudflare.com/r2/reference/consistency/; workflow sleep and event costs https://vercel.com/docs/workflows/pricing.
+
+## Deployment gates
+
+Do not turn on `ENTRY_ENABLE_VERIFIED_BOXD_DELETE` in a shared environment. Isolated machine/bucket canary must exercise real upload, verified deletion, exactly one restore, and provider-side absence (no paid resources were used for local tests). Confirm existing auto-destroy timers. No automated cleanup of unknown legacy or absent state. For actual immediate protection implement a persisted content-addressed delta journal, quiesce background writers/SFTP or SSH and use atomic admission for all mutable routes. Show checkpoint lag explicitly in the UI rather than saying every change is saved to cloud.

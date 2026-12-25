@@ -267,6 +267,10 @@ export async function reapExpiredBoxdSnapshots(
     );
   }
 
+  const { sweepSupersededAutosaves } = await import("./autosave-gc");
+  await sweepSupersededAutosaves().catch(() =>
+    console.warn("[snapshot-retention] Autosave GC failed; archives retained"),
+  );
   return {
     deletedDbSnapshots: uniqueExpiredNames.size,
     deletedOrphanedSnapshots,

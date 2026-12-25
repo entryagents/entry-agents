@@ -1,0 +1,66 @@
+type CheckpointRow = {
+  id: string;
+  snapshotUrl: string | null;
+  lastActivityAt: Date | null;
+  sandboxProvisioningRunId: string | null;
+  lifecycleState: string | null;
+  activeSandboxCommand?: { cmdId: string } | null;
+};
+/** Compare machine membership, pointer, generation and owner marker. Never
+ * publish a checkpoint from an old machine or overwritten command lease. */
+export function canPublishWorkspaceCheckpoint(
+  before: readonly CheckpointRow[],
+  after: readonly CheckpointRow[],
+  sessionId: string,
+  marker: string,
+): boolean {
+  return (
+    before.length === after.length &&
+    after.every((row) => {
+      const old = before.find((s) => s.id === row.id);
+      return Boolean(
+        old &&
+        row.snapshotUrl === old.snapshotUrl &&
+        row.lastActivityAt?.getTime() === old.lastActivityAt?.getTime() &&
+        !row.sandboxProvisioningRunId &&
+        !["hibernating", "migrating", "provisioning", "restoring"].includes(
+          row.lifecycleState ?? "",
+        ) &&
+        (row.id === sessionId
+          ? row.activeSandboxCommand?.cmdId === marker
+          : !row.activeSandboxCommand),
+      );
+    })
+  );
+}
+
+export function checkpointWorkspaceScope(row: {
+  id: string;
+  projectId?: string | null;
+  repoOwner?: string | null;
+  repoName?: string | null;
+}): string {
+  if (row.projectId) return "project:" + row.projectId;
+  if (row.repoOwner && row.repoName)
+    return (
+      "repo:" + row.repoOwner.toLowerCase() + "/" + row.repoName.toLowerCase()
+    );
+  return "session:" + row.id;
+}
+export function isUnambiguousCheckpointGroup(
+  rows: readonly {
+    id: string;
+    projectId?: string | null;
+    repoOwner?: string | null;
+    repoName?: string | null;
+  }[],
+  sessionId: string,
+): boolean {
+  const selected = rows.find((r) => r.id === sessionId);
+  return Boolean(
+    selected &&
+    rows.every(
+      (r) => checkpointWorkspaceScope(r) === checkpointWorkspaceScope(selected),
+    ),
+  );
+}

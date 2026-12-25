@@ -76,7 +76,7 @@ export async function acquireWorkspaceOperation(
       .where(and(eq(sessions.id, session.id), scope));
   });
   return async () => {
-    await db
+    const released = await db
       .update(sessions)
       .set({ activeSandboxCommand: null, lastActivityAt: new Date() })
       .where(
@@ -85,6 +85,12 @@ export async function acquireWorkspaceOperation(
           scope,
           sql`${sessions.activeSandboxCommand}->>'cmdId' = ${marker}`,
         ),
-      );
+      )
+      .returning({ id: sessions.id });
+    if (released.length && label !== "dev-server") {
+      const { queueWorkspaceCheckpoint } =
+        await import("./workspace-autosave-kick");
+      await queueWorkspaceCheckpoint(session.id);
+    }
   };
 }

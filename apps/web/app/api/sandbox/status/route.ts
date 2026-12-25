@@ -17,6 +17,12 @@ import {
 export type SandboxStatusResponse = {
   status: "active" | "no_sandbox";
   hasSnapshot: boolean;
+  workspaceBackup?: {
+    recordedAt: number | null;
+    bytes: number | null;
+    verification: "verified" | "legacy" | "none";
+    checkpointMayBeStale: boolean;
+  };
   lifecycleVersion: number;
   lifecycle: {
     serverTime: number;
@@ -106,6 +112,21 @@ export async function GET(req: Request): Promise<Response> {
   return Response.json({
     status: isActive ? "active" : "no_sandbox",
     hasSnapshot: hasPausedState,
+    workspaceBackup: {
+      recordedAt: effectiveSessionRecord.snapshotCreatedAt?.getTime() ?? null,
+      bytes: effectiveSessionRecord.snapshotSizeBytes ?? null,
+      verification: effectiveSessionRecord.snapshotUrl
+        ? effectiveSessionRecord.snapshotUrl.includes("/verified/") &&
+          /#sha256=[a-f0-9]{64}$/.test(effectiveSessionRecord.snapshotUrl) &&
+          (effectiveSessionRecord.snapshotSizeBytes ?? 0) > 0
+          ? "verified"
+          : "legacy"
+        : "none",
+      checkpointMayBeStale:
+        !effectiveSessionRecord.snapshotCreatedAt ||
+        (effectiveSessionRecord.lastActivityAt?.getTime() ?? 0) >
+          effectiveSessionRecord.snapshotCreatedAt.getTime(),
+    },
     lifecycleVersion: effectiveSessionRecord.lifecycleVersion,
     lifecycle: {
       serverTime: Date.now(),

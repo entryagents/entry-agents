@@ -894,6 +894,12 @@ export async function backupSessionWorkspaceStep(
 ): Promise<boolean> {
   "use step";
   try {
+    if (sandboxState.type === "boxd") {
+      const { checkpointBoxdWorkspace } =
+        await import("@/lib/sandbox/workspace-autosave");
+      return (await checkpointBoxdWorkspace(sessionId)) === "saved";
+    }
+
     const [
       { connectSandbox },
       { getSessionById, updateSession },
@@ -948,6 +954,12 @@ export async function refreshDiffCache(
     // Best-effort post-turn R2 backup so workspace files survive unexpected VM
     // restarts or evictions even before idle hibernation runs.
     try {
+      if (sandboxState.type === "boxd") {
+        const { checkpointBoxdWorkspace } =
+          await import("@/lib/sandbox/workspace-autosave");
+        await checkpointBoxdWorkspace(sessionId);
+        return;
+      }
       const [{ getSessionById, updateSession }, { saveSandboxWorkspaceToR2 }] =
         await Promise.all([
           import("@/lib/db/sessions"),

@@ -50,6 +50,31 @@ test("verified archive preserves hidden, large and nested files and detects read
     });
     expect(result.status).toBe(0);
     expect(result.stdout).toMatch(/^\d+ [a-f0-9]{64}$/);
+    const sha = result.stdout.split(" ")[1]!;
+    const same = buildVerifiedArchiveCommand(
+      workspace,
+      join(dir, "same.tar.gz"),
+      "put",
+      "get",
+      20_000_000,
+      sha,
+    );
+    const noRemote = { ...env, REMOTE: join(dir, "must-not-upload.tar.gz") };
+    const dedup = spawnSync("bash", ["-c", same], {
+      env: noRemote,
+      encoding: "utf8",
+    });
+    expect(dedup.status).toBe(0);
+    expect(dedup.stdout).toMatch(/^unchanged \d+ [a-f0-9]{64}$/);
+    writeFileSync(join(workspace, ".hidden"), "changed fixture");
+    const changed = spawnSync("bash", ["-c", same], {
+      env: noRemote,
+      encoding: "utf8",
+    });
+    expect(changed.status).toBe(0);
+    expect(changed.stdout).not.toMatch(/^unchanged /);
+    writeFileSync(join(workspace, ".hidden"), "secret fixture");
+
     expect(spawnSync("tar", ["-xzf", remote, "-C", restore]).status).toBe(0);
     expect(readFileSync(join(restore, ".hidden"), "utf8")).toBe(
       "secret fixture",

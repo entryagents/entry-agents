@@ -191,6 +191,8 @@ export async function saveVerifiedSandboxWorkspaceToR2(params: {
   sessionId: string;
   projectId?: string | null;
   machineId: string;
+  purpose?: "cleanup" | "checkpoint";
+  previous?: { snapshotUrl: string; bytes: number };
 }): Promise<{ snapshotUrl: string; bytes: number }> {
   const config = getR2Config();
   if (!config) throw new Error("R2 is not configured; workspace retained");
@@ -202,7 +204,7 @@ export async function saveVerifiedSandboxWorkspaceToR2(params: {
   const id = crypto.randomUUID();
   const key =
     base +
-    "verified/" +
+    (params.purpose === "checkpoint" ? "verified/autosave/" : "verified/") +
     encodeURIComponent(params.machineId) +
     "/" +
     id +
@@ -210,14 +212,47 @@ export async function saveVerifiedSandboxWorkspaceToR2(params: {
   const put = r2PresignUrl({ config, method: "PUT", key, expiresSeconds: 900 });
   const get = r2PresignUrl({ config, method: "GET", key, expiresSeconds: 900 });
   const tmp = "/tmp/.entry_verified_" + id + ".tar.gz";
+  const prior = params.previous;
+  let previousSha: string | undefined;
+  if (
+    params.purpose === "checkpoint" &&
+    prior?.snapshotUrl.startsWith(
+      R2_SNAPSHOT_PREFIX +
+        base +
+        "verified/autosave/" +
+        encodeURIComponent(params.machineId) +
+        "/",
+    )
+  ) {
+    const match = /#sha256=([a-f0-9]{64})$/.exec(prior.snapshotUrl);
+    if (match) {
+      const head = await r2HeadObject(
+        config,
+        extractR2KeyFromSnapshotUrl(prior.snapshotUrl),
+      );
+      if (head.exists && head.bytes === prior.bytes) previousSha = match[1];
+    }
+  }
   const command = buildVerifiedArchiveCommand(
     params.sandbox.workingDirectory,
     tmp,
     put,
     get,
     Math.min(limits.maxArchiveBytes, 2_147_483_647),
+    previousSha,
   );
   const result = await params.sandbox.exec(command, "/tmp", limits.timeoutMs);
+  const unchanged = /^unchanged (\d+) ([a-f0-9]{64})$/.exec(
+    result.stdout.trim(),
+  );
+  if (
+    result.success &&
+    unchanged &&
+    prior &&
+    previousSha === unchanged[2] &&
+    Number(unchanged[1]) === prior.bytes
+  )
+    return prior;
   const match = /^(\d+) ([a-f0-9]{64})$/.exec(result.stdout.trim());
   if (!result.success && result.stderr?.includes("ENTRY_BACKUP_SIZE_LIMIT")) {
     const error = new Error(
@@ -258,6 +293,7 @@ export async function verifyPreviousMachineArchive(params: {
   const key = extractR2KeyFromSnapshotUrl(params.snapshotUrl);
   const user = params.userId.replace(/[^a-zA-Z0-9_-]/g, "_");
   if (
+    key.includes("/verified/autosave/") ||
     !key.startsWith("workspaces/" + user + "/") ||
     !key.includes("/verified/" + encodeURIComponent(params.machineId) + "/")
   )
