@@ -16,6 +16,8 @@ let chatRow: {
 } | null = null;
 let claimResult = true;
 let startShouldThrow: Error | null = null;
+let insertShouldThrow: Error | null = null;
+let insertedMessages: string[] = [];
 
 const spies = {
   claimChatActiveStreamId: mock((_chatId?: unknown, _runId?: unknown) =>
@@ -51,6 +53,13 @@ mock.module("@/lib/db/client", () => ({
             };
           };
         };
+        insert: () => {
+          values: (message: { id: string }) => {
+            onConflictDoNothing: () => {
+              returning: () => Promise<Array<{ id: string }>>;
+            };
+          };
+        };
         update: () => {
           set: (patch: { queuedPrompts: QueuedItem[] | null }) => {
             where: () => Promise<void>;
@@ -65,6 +74,17 @@ mock.module("@/lib/db/client", () => ({
               limit: () => ({
                 for: async () => [{ queuedPrompts }],
               }),
+            }),
+          }),
+        }),
+        insert: () => ({
+          values: (message: { id: string }) => ({
+            onConflictDoNothing: () => ({
+              returning: async () => {
+                if (insertShouldThrow) throw insertShouldThrow;
+                insertedMessages.push(message.id);
+                return [{ id: message.id }];
+              },
             }),
           }),
         }),
@@ -129,12 +149,33 @@ beforeEach(() => {
   chatRow = { id: "chat-1", status: "completed", activeStreamId: null };
   claimResult = true;
   startShouldThrow = null;
+  insertShouldThrow = null;
+  insertedMessages = [];
   for (const spy of Object.values(spies)) {
     spy.mockClear();
   }
 });
 
 describe("startNextQueuedWorkflowInternal / startNextQueuedWorkflowStep", () => {
+  test("a failed queued message insert preserves the queue and never starts inference", async () => {
+    insertShouldThrow = new Error("DB down");
+    await expect(startNextQueuedWorkflowStep(baseParams)).rejects.toThrow(
+      "DB down",
+    );
+    expect((queuedPrompts ?? []).map((item) => item.id)).toEqual([
+      "q-1",
+      "q-2",
+    ]);
+    expect(spies.startWorkflow).not.toHaveBeenCalled();
+    insertShouldThrow = null;
+    expect(await startNextQueuedWorkflowStep(baseParams)).toEqual({
+      started: true,
+      runId: "wrun_next_1",
+    });
+    expect(insertedMessages).toEqual(["q-1"]);
+    expect((queuedPrompts ?? []).map((item) => item.id)).toEqual(["q-2"]);
+  });
+
   test("restores dequeued prompt to the front of the queue when claimChatActiveStreamId returns false", async () => {
     claimResult = false;
 

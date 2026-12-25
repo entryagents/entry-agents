@@ -225,13 +225,23 @@ describe("durable execution workflow hygiene", () => {
     }
   });
 
-  test("dequeueNextQueuedUserMessageStep calls persistUserMessageInternal rather than a nested step", async () => {
+  test("dequeue persists user message and queue update in one transaction without nested workflow steps", async () => {
     const postFinish = await Bun.file(
       new URL("chat-post-finish.ts", import.meta.url),
     ).text();
-    expect(postFinish).toContain(
-      "await persistUserMessageInternal(chatId, popped.message);",
+    const dequeue = postFinish.slice(
+      postFinish.indexOf(
+        "export async function dequeueNextQueuedUserMessageInternal",
+      ),
+      postFinish.indexOf(
+        "export async function dequeueNextQueuedUserMessageStep",
+      ),
     );
+    expect(dequeue).toContain("db.transaction");
+    expect(dequeue.indexOf(".insert(chatMessages)")).toBeLessThan(
+      dequeue.indexOf(".update(chats)"),
+    );
+    expect(dequeue).not.toContain("persistUserMessage");
   });
 
   test("vercel.json enables supportsCancellation on workflow v1 webhooks and keeps /api/chat disconnect-safe", async () => {

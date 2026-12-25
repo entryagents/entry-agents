@@ -94,6 +94,7 @@ export { extractPostgresErrorInfo };
 export async function persistUserMessageInternal(
   chatId: string,
   message: WebAgentUIMessage,
+  required = false,
 ): Promise<void> {
   if (message.role !== "user") {
     return;
@@ -146,6 +147,7 @@ export async function persistUserMessageInternal(
     await updateChat(chatId, { title });
   } catch (error) {
     console.error("[workflow] Failed to persist user message:", error);
+    if (required) throw error;
   }
 }
 
@@ -155,7 +157,7 @@ export async function persistUserMessage(
 ): Promise<void> {
   "use step";
 
-  await persistUserMessageInternal(chatId, message);
+  await persistUserMessageInternal(chatId, message, true);
 }
 
 export async function persistAssistantMessageWithToolResultsInternal(
@@ -193,15 +195,14 @@ export async function persistAssistantMessageWithToolResultsInternal(
     });
 
     if (result.status === "conflict") {
-      console.warn(
-        `[workflow] Skipped assistant tool-result upsert due to ID scope conflict: ${message.id}`,
-      );
+      throw new Error("Assistant tool-result message ID scope conflict");
     }
   } catch (error) {
     console.error(
       "[workflow] Failed to persist assistant message with tool results:",
       error,
     );
+    throw error;
   }
 }
 
@@ -1183,9 +1184,9 @@ export async function dequeueNextQueuedUserMessageInternal(
   chatId: string,
 ): Promise<DequeuedUserPrompt | null> {
   try {
-    const { eq } = await import("drizzle-orm");
+    const { and, eq } = await import("drizzle-orm");
     const { db } = await import("@/lib/db/client");
-    const { chats } = await import("@/lib/db/schema");
+    const { chats, chatMessages } = await import("@/lib/db/schema");
 
     const popped = await db.transaction(async (tx) => {
       // Row lock across read+pop+write: concurrent queue POSTs/DELETEs (and
@@ -1219,11 +1220,6 @@ export async function dequeueNextQueuedUserMessageInternal(
       ) {
         return null;
       }
-
-      await tx
-        .update(chats)
-        .set({ queuedPrompts: rest.length > 0 ? rest : null })
-        .where(eq(chats.id, chatId));
 
       const payload =
         first.payload && typeof first.payload === "object"
@@ -1268,6 +1264,40 @@ export async function dequeueNextQueuedUserMessageInternal(
         parts,
       };
 
+      // The queued item is not consumed until its exact user-message row
+      // is durable. Both writes commit (or roll back) in this transaction.
+      const [inserted] = await tx
+        .insert(chatMessages)
+        .values({
+          id: userMessage.id,
+          chatId,
+          role: "user",
+          parts: sanitizeMessageForDatabase(userMessage),
+        })
+        .onConflictDoNothing({ target: chatMessages.id })
+        .returning({ id: chatMessages.id });
+      if (!inserted) {
+        const [existing] = await tx
+          .select({ id: chatMessages.id })
+          .from(chatMessages)
+          .where(
+            and(
+              eq(chatMessages.id, userMessage.id),
+              eq(chatMessages.chatId, chatId),
+              eq(chatMessages.role, "user"),
+            ),
+          )
+          .limit(1);
+        if (!existing) throw new Error("Queued user message ID scope conflict");
+      }
+      await tx
+        .update(chats)
+        .set({
+          queuedPrompts: rest.length > 0 ? rest : null,
+          updatedAt: new Date(),
+        })
+        .where(eq(chats.id, chatId));
+
       const queuedModelId =
         typeof first.modelId === "string" && first.modelId
           ? first.modelId
@@ -1291,11 +1321,10 @@ export async function dequeueNextQueuedUserMessageInternal(
       return null;
     }
 
-    await persistUserMessageInternal(chatId, popped.message);
     return withoutUndefined(popped);
   } catch (error) {
     console.error("[workflow] Failed to dequeue next queued prompt:", error);
-    return null;
+    throw error;
   }
 }
 

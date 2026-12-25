@@ -90,6 +90,7 @@ import {
   estimateNextStepInputTokens,
 } from "@/lib/chat/realtime-spend-cap";
 import { createCoalescingStreamWriter } from "@/lib/chat/coalescing-stream-writer";
+import { createMidStepCheckpointWriter } from "@/lib/chat/mid-step-checkpoint-writer";
 import type {
   WebAgentCommitData,
   WebAgentCommitDataPart,
@@ -2943,10 +2944,15 @@ export async function runAgentWorkflow(options: Options) {
       ? latestMessage.id
       : (options.assistantId ?? generateWorkflowMessageId());
 
+  // Observe rejection immediately while the run claims the stream slot.
+  // The owning run checks it before any inference or sandbox work.
   const inputMessagesPersistPromise =
     options.inputMessagesPersisted || options.isContinuationSegment
-      ? Promise.resolve()
-      : persistInputMessages(options.chatId, resolvedMessages);
+      ? Promise.resolve({ ok: true } as const)
+      : persistInputMessages(options.chatId, resolvedMessages).then(
+          () => ({ ok: true }) as const,
+          (error: unknown) => ({ ok: false, error }) as const,
+        );
   const initialTeamRoleModels =
     options.teamRoleModels ?? options.agentOptions?.teamRoleModels;
   const latestPromptText = Array.isArray(latestMessage.parts)
@@ -3078,6 +3084,12 @@ export async function runAgentWorkflow(options: Options) {
   });
 
   try {
+    const inputPersistence = await inputMessagesPersistPromise;
+    if (!inputPersistence.ok) {
+      await modelRuntimePromise.catch(() => {});
+      throw inputPersistence.error;
+    }
+
     // Resolve plan/model/billing eligibility BEFORE provisioning any sandbox VM
     // or fetching the gateway catalog. If the turn is blocked (e.g. a Free-plan
     // user sending to a paid model, exhausted credits, or capacity gate), stop
@@ -5350,6 +5362,9 @@ const runAgentStep = async (
   let coalescingWriter:
     | ReturnType<typeof createCoalescingStreamWriter<UIMessageChunk>>
     | undefined;
+  let midStepCheckpointWriter:
+    | ReturnType<typeof createMidStepCheckpointWriter<WebAgentUIMessage>>
+    | undefined;
   let streamWriteFailed = false;
   let didWriteOutputToWritable = false;
   let stepFinishedThisInvocation = false;
@@ -6783,12 +6798,6 @@ const runAgentStep = async (
         coalescingWriter =
           createCoalescingStreamWriter<UIMessageChunk>(streamWriter);
 
-        let lastMidStepCheckpointAt = 0;
-        let midStepCheckpointInFlight = false;
-        let pendingMidStepCheckpoint = false;
-        let pendingMidStepCheckpointForced = false;
-        let midStepCheckpointTimer: ReturnType<typeof setTimeout> | null = null;
-        let midStepCheckpointsStopped = false;
         const liveToolStartedAt: Record<string, number> = {
           ...(lastOriginalMessage?.role === "assistant" &&
           lastOriginalMessage.metadata?.toolStartedAt
@@ -6864,53 +6873,12 @@ const runAgentStep = async (
           return snapshot;
         };
 
-        const maybeScheduleMidStepCheckpoint = (force = false) => {
-          if (midStepCheckpointsStopped) return;
-          if (midStepCheckpointInFlight) {
-            // Never drop a forced checkpoint (e.g. tool-input-available) or
-            // trailing text update while an earlier write is still in flight.
-            pendingMidStepCheckpoint = true;
-            if (force) {
-              pendingMidStepCheckpointForced = true;
-            }
-            return;
-          }
-          const now = Date.now();
-          const elapsed = now - lastMidStepCheckpointAt;
-          if (!force && elapsed < 1_500) {
-            if (!midStepCheckpointTimer) {
-              midStepCheckpointTimer = setTimeout(() => {
-                midStepCheckpointTimer = null;
-                maybeScheduleMidStepCheckpoint(false);
-              }, 1_500 - elapsed);
-            }
-            return;
-          }
-          if (midStepCheckpointTimer) {
-            clearTimeout(midStepCheckpointTimer);
-            midStepCheckpointTimer = null;
-          }
-          const snapshot = buildLiveAssistantSnapshot();
-          if (!snapshot) return;
-          lastMidStepCheckpointAt = now;
-          midStepCheckpointInFlight = true;
-          pendingMidStepCheckpoint = false;
-          pendingMidStepCheckpointForced = false;
-          void persistAssistantMessageInternal(chatId, snapshot)
-            .catch(() => {})
-            .finally(() => {
-              midStepCheckpointInFlight = false;
-              if (
-                !midStepCheckpointsStopped &&
-                (pendingMidStepCheckpoint || pendingMidStepCheckpointForced)
-              ) {
-                const retryForced = pendingMidStepCheckpointForced;
-                pendingMidStepCheckpoint = false;
-                pendingMidStepCheckpointForced = false;
-                maybeScheduleMidStepCheckpoint(retryForced);
-              }
-            });
-        };
+        midStepCheckpointWriter = createMidStepCheckpointWriter({
+          snapshot: buildLiveAssistantSnapshot,
+          persist: (snapshot) =>
+            persistAssistantMessageInternal(chatId, snapshot),
+        });
+        const maybeScheduleMidStepCheckpoint = midStepCheckpointWriter.schedule;
 
         for await (const part of stream.toUIMessageStream<WebAgentUIMessage>({
           originalMessages,
@@ -7422,13 +7390,7 @@ const runAgentStep = async (
             }
           }
         }
-        midStepCheckpointsStopped = true;
-        pendingMidStepCheckpoint = false;
-        pendingMidStepCheckpointForced = false;
-        if (midStepCheckpointTimer) {
-          clearTimeout(midStepCheckpointTimer);
-          midStepCheckpointTimer = null;
-        }
+        await midStepCheckpointWriter.close();
         if (!streamWriteFailed) {
           try {
             await Promise.race([coalescingWriter.flush(), delay(20_000)]);
@@ -7921,6 +7883,9 @@ const runAgentStep = async (
       ),
     });
   } catch (error) {
+    // No stale timer or asynchronous DB save may outlive the step's
+    // recovery/abort snapshot. This also flushes the last pending live tail.
+    await midStepCheckpointWriter?.close();
     const stepFinishedAt = new Date();
 
     if (abortController.signal.aborted || isAbortError(error)) {
@@ -8196,6 +8161,7 @@ const runAgentStep = async (
 
     throw errorWithStepTiming;
   } finally {
+    await midStepCheckpointWriter?.close();
     try {
       if (coalescingWriter) {
         if (
