@@ -59,6 +59,7 @@ import { useImageAttachments } from "@/hooks/use-image-attachments";
 import { useSlashCommands } from "@/hooks/use-slash-commands";
 import { useTextAttachments } from "@/hooks/use-text-attachments";
 import { mergeRestoredDraftText } from "@/components/chat/draft-restore";
+import { canClearAcknowledgedDraft } from "@/lib/chat/draft-acknowledgment";
 import { parseCompactCommand } from "@/lib/compact/parse";
 import {
   ACCEPT_IMAGE_TYPES,
@@ -88,6 +89,7 @@ export type ComposerMessagePayload =
 export interface BuiltComposerMessage {
   payload: ComposerMessagePayload;
   displayText: string;
+  clientMessageId?: string;
 }
 
 export interface ComposerRestorePayload {
@@ -144,8 +146,8 @@ interface ChatComposerProps {
   queuedCount: number;
   inboxUnreadCount: number;
   isSendingInbox: boolean;
-  onSubmitMessage: (built: BuiltComposerMessage) => unknown;
-  onEnqueueMessage: (built: BuiltComposerMessage) => void;
+  onSubmitMessage: (built: BuiltComposerMessage) => boolean | Promise<boolean>;
+  onEnqueueMessage: (built: BuiltComposerMessage) => boolean | Promise<boolean>;
   onSendInboxMessage: (text: string) => Promise<boolean | undefined>;
   onStopStream: () => void;
   contextUsageSlot?: ReactNode;
@@ -280,6 +282,16 @@ export const ChatComposer = memo(
     } = useTextAttachments();
 
     const [selectedSkills, setSelectedSkills] = useState<SkillSuggestion[]>([]);
+    const [savingSubmission, setSavingSubmission] = useState(false);
+    const savingSubmissionRef = useRef(false);
+    const attemptRef = useRef<{ fingerprint: string; id: string } | null>(null);
+    const latestDraftRef = useRef({
+      input,
+      images,
+      textAttachments,
+      selectedSkills,
+    });
+    latestDraftRef.current = { input, images, textAttachments, selectedSkills };
 
     const removeSelectedSkill = useCallback((name: string) => {
       setSelectedSkills((prev) => prev.filter((s) => s.name !== name));
@@ -864,34 +876,75 @@ export const ChatComposer = memo(
                   const built = buildPayload();
                   if (!built) return;
 
+                  if (savingSubmissionRef.current) return;
                   const rawText = input.trim();
-                  setInput("");
-                  clearChatDraft(chatId);
-                  setRecallState({ index: null, stashedDraft: "" });
-                  clearImages();
-                  clearTextAttachments();
-                  clearSelectedSkills();
-
-                  if (isBusy) {
-                    if (parseCompactCommand(rawText)) {
-                      setInput(rawText);
-                      toast.info("Available when this turn ends");
-                      return;
-                    }
-                    if (/^\/inbox\s+/i.test(rawText)) {
-                      const inboxText = rawText
-                        .replace(/^\/inbox\s+/i, "")
-                        .trim();
-                      if (inboxText) {
-                        void onSendInboxMessage(inboxText);
-                        return;
-                      }
-                    }
-                    onEnqueueMessage(built);
+                  if (isBusy && parseCompactCommand(rawText)) {
+                    toast.info("Available when this turn ends");
                     return;
                   }
 
-                  await onSubmitMessage(built);
+                  const fingerprint = JSON.stringify(built.payload);
+                  if (attemptRef.current?.fingerprint !== fingerprint) {
+                    attemptRef.current = {
+                      fingerprint,
+                      id: crypto.randomUUID(),
+                    };
+                  }
+                  const submitted = {
+                    ...built,
+                    clientMessageId: attemptRef.current.id,
+                  };
+                  const submittedDraft = latestDraftRef.current;
+                  savingSubmissionRef.current = true;
+                  setSavingSubmission(true);
+                  try {
+                    let accepted: boolean | undefined;
+                    if (isBusy && /^\/inbox\s+/i.test(rawText)) {
+                      const inboxText = rawText
+                        .replace(/^\/inbox\s+/i, "")
+                        .trim();
+                      if (
+                        images.length ||
+                        textAttachments.length ||
+                        selectedSkills.length
+                      ) {
+                        toast.error(
+                          "Queue the message to preserve attachments and skills.",
+                        );
+                        return;
+                      }
+                      accepted = inboxText
+                        ? await onSendInboxMessage(inboxText)
+                        : false;
+                    } else {
+                      accepted = isBusy
+                        ? await onEnqueueMessage(submitted)
+                        : await onSubmitMessage(submitted);
+                    }
+                    // A new draft typed while waiting for acceptance belongs to
+                    // the user. Do not clear it along with the accepted payload.
+                    if (accepted === true) {
+                      attemptRef.current = null;
+                      const current = latestDraftRef.current;
+                      if (
+                        canClearAcknowledgedDraft(true, submittedDraft, current)
+                      ) {
+                        setInput("");
+                        clearChatDraft(chatId);
+                        setRecallState({ index: null, stashedDraft: "" });
+                        clearImages();
+                        clearTextAttachments();
+                        clearSelectedSkills();
+                      }
+                    }
+                  } catch {
+                    toast.error(
+                      "Message could not be sent. Your draft is still here.",
+                    );
+                  } finally {
+                    savingSubmissionRef.current = false;
+                    setSavingSubmission(false);
+                  }
                 }}
                 onDragOver={(e) => {
                   e.preventDefault();
@@ -1270,6 +1323,7 @@ export const ChatComposer = memo(
                                   inputRef.current?.blur();
                                 }}
                                 disabled={
+                                  savingSubmission ||
                                   isArchived ||
                                   Boolean(composerGate) ||
                                   (isShellMode
@@ -1299,11 +1353,13 @@ export const ChatComposer = memo(
                             </span>
                           </TooltipTrigger>
                           <TooltipContent side="top">
-                            {isShellMode
-                              ? "Run in terminal"
-                              : isBusy
-                                ? `Queue message (position ${queuedCount + 1})`
-                                : "Send message"}
+                            {savingSubmission
+                              ? "Saving message…"
+                              : isShellMode
+                                ? "Run in terminal"
+                                : isBusy
+                                  ? `Queue message (position ${queuedCount + 1})`
+                                  : "Send message"}
                           </TooltipContent>
                         </Tooltip>
                       )}
@@ -1318,14 +1374,23 @@ export const ChatComposer = memo(
                                 disabled={
                                   isArchived ||
                                   Boolean(composerGate) ||
-                                  isSendingInbox
+                                  isSendingInbox ||
+                                  savingSubmission ||
+                                  images.length > 0 ||
+                                  textAttachments.length > 0 ||
+                                  selectedSkills.length > 0
                                 }
                                 onClick={async () => {
                                   const text = input.trim();
                                   if (!text) return;
-                                  setInput("");
-                                  await onSendInboxMessage(text);
-                                  inputRef.current?.blur();
+                                  const accepted =
+                                    await onSendInboxMessage(text);
+                                  if (accepted) {
+                                    setInput((current) =>
+                                      current.trim() === text ? "" : current,
+                                    );
+                                    inputRef.current?.blur();
+                                  }
                                 }}
                                 className="h-8 w-8 rounded-full border border-primary/30 bg-primary/10 text-primary hover:bg-primary/20"
                                 aria-label="Send to agent inbox"

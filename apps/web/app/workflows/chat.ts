@@ -6122,7 +6122,7 @@ const runAgentStep = async (
           const { updateSession } = await import("@/lib/db/sessions");
           try {
             await updateSession(sessionId, {
-              activeSandboxCommand: info,
+              activeSandboxCommand: { ...info, workflowRunId },
               lifecycleState: "active",
               lastActivityAt: new Date(),
             });

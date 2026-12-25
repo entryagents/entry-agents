@@ -37,7 +37,7 @@ describe("stream flicker, replay, and stuck-reconnecting regressions", () => {
     // `useStreamRecovery`'s effect, fired `maybeRecoverStreamOnVisibility()`
     // (5s threshold), and tore down + replayed the live stream from chunk 0.
     expect(runtimeSrc).toContain(
-      "[chatId, chatInstance, markReconnecting, sessionId]",
+      "[chatId, chatInstance, markReconnecting, sessionId, stopLocalChatStream]",
     );
     expect(runtimeSrc).not.toContain(
       "[chat, chatId, chatInstance, sessionId, transport]",

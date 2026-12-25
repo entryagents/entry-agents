@@ -3,7 +3,7 @@
 import "./review.css";
 import { ArrowUp, ChevronUp, MessageSquare } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { memo, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { useReview } from "@/app/sessions/[sessionId]/chats/[chatId]/review-context";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,6 +17,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { acknowledgedReviewCommentIds } from "@/lib/chat/draft-acknowledgment";
 import { rangeLabel, reviewMessage } from "@/lib/review/model";
 
 const rise = {
@@ -46,7 +47,7 @@ interface ReviewBarProps {
   /** Optional current composer text to prepend as the review lead. */
   composerLead?: string;
   /** Sends the formatted review as one message and clears the composer if needed. */
-  onSendReview: (formattedMessage: string) => Promise<void> | void;
+  onSendReview: (formattedMessage: string) => Promise<boolean> | boolean;
   disabled?: boolean;
 }
 
@@ -59,7 +60,10 @@ export const ReviewBar = memo(function ReviewBar({
   onSendReview,
   disabled = false,
 }: ReviewBarProps) {
-  const { orderedComments, clearReview, jumpToComment } = useReview();
+  const { orderedComments, clearReview, removeComment, jumpToComment } =
+    useReview();
+  const latestComments = useRef(orderedComments);
+  latestComments.current = orderedComments;
   const count = orderedComments.length;
   const [sending, setSending] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -70,8 +74,14 @@ export const ReviewBar = memo(function ReviewBar({
     setSending(true);
     try {
       const msg = reviewMessage(orderedComments, composerLead);
-      await onSendReview(msg);
-      clearReview();
+      const accepted = await onSendReview(msg);
+      for (const id of acknowledgedReviewCommentIds(
+        accepted,
+        orderedComments,
+        latestComments.current,
+      )) {
+        removeComment(id);
+      }
     } finally {
       setSending(false);
     }

@@ -600,3 +600,11 @@ describe("CONTINUE_AFTER_ERROR_PROMPT", () => {
     expect(CONTINUE_AFTER_ERROR_PROMPT).toBe("");
   });
 });
+
+describe("automatic dead-turn recovery", () => {
+  test("never regenerates or sends a new prompt even if a hard strategy was requested", () => {
+    expect(getDeadTurnRetryAction([], "hard", true)).toBe("none");
+    expect(getDeadTurnRetryAction([], "soft", true)).toBe("none");
+    expect(getDeadTurnRetryAction([], "hard", false)).toBe("regenerate");
+  });
+});

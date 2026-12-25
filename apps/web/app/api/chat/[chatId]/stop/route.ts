@@ -9,7 +9,6 @@ import {
   getSessionById,
   setChatRunStatus,
   updateChatAssistantActivity,
-  updateSession,
   upsertChatMessageScoped,
 } from "@/lib/db/sessions";
 import { canOperateOnSandbox } from "@/lib/sandbox/utils";
@@ -38,8 +37,33 @@ export async function POST(request: Request, context: RouteContext) {
   }
 
   const { chat } = chatContext;
+  const body: unknown = await request.json().catch(() => null);
+  if (body && typeof body === "object" && "expectedWorkflowRunId" in body) {
+    const expected = (body as { expectedWorkflowRunId?: unknown })
+      .expectedWorkflowRunId;
+    if (expected !== null && typeof expected !== "string") {
+      return Response.json(
+        { error: "Invalid expected workflow run" },
+        { status: 400 },
+      );
+    }
+    if (expected !== (chat.activeStreamId ?? null)) {
+      return Response.json(
+        { error: "Chat run changed; refresh before stopping" },
+        { status: 409 },
+      );
+    }
+  }
 
   if (!chat.activeStreamId) {
+    // A passive or delayed stop must never turn an already completed/idle
+    // transcript into cancelled. Only queued/running startup is cancellable.
+    if (
+      chat.status &&
+      !["queued", "running", "sleeping", "resuming"].includes(chat.status)
+    ) {
+      return Response.json({ success: true });
+    }
     // Guarded on an empty slot: if a newer run claims the stream pointer
     // between the chat read above and this write, it keeps its status.
     await setChatRunStatus(chatId, "cancelled", {
@@ -54,7 +78,6 @@ export async function POST(request: Request, context: RouteContext) {
   // Persist the latest client-side assistant message snapshot before
   // cancelling so mid-step output is not lost on abrupt stop.
   try {
-    const body: unknown = await request.json().catch(() => null);
     if (isStopRequestWithMessage(body)) {
       await persistAssistantSnapshot(chatId, body.assistantMessage);
     }
@@ -84,6 +107,7 @@ export async function POST(request: Request, context: RouteContext) {
     if (
       session &&
       activeCommand?.cmdId &&
+      activeCommand.workflowRunId === activeStreamId &&
       canOperateOnSandbox(session.sandboxState)
     ) {
       const { connectSandbox } = await import("@entry-agents/sandbox");
@@ -91,9 +115,6 @@ export async function POST(request: Request, context: RouteContext) {
       if (sandbox.killCommand) {
         await sandbox.killCommand(activeCommand.cmdId).catch(() => {});
       }
-      await updateSession(session.id, { activeSandboxCommand: null }).catch(
-        () => {},
-      );
     }
   } catch (error) {
     console.warn(

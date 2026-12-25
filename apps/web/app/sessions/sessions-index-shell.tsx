@@ -313,7 +313,8 @@ export function SessionsIndexShell() {
 
   const handleSubmitMessage = useCallback(
     async (built: BuiltComposerMessage) => {
-      if (isCreating || composerGate || isPaidModelBlockedForFreeUser) return;
+      if (isCreating || composerGate || isPaidModelBlockedForFreeUser)
+        return false;
       if (
         reviewRunId &&
         (!reviewFixDraft ||
@@ -328,7 +329,7 @@ export function SessionsIndexShell() {
         toast.error(
           "The review fix target changed. Reopen the verified review draft.",
         );
-        return;
+        return false;
       }
       setIsCreating(true);
       try {
@@ -342,12 +343,18 @@ export function SessionsIndexShell() {
         // prompt submission (never eagerly on sidebar click) so both chats
         // share the same sandbox seamlessly.
         if (selectedTarget.kind === "session") {
+          const initialMessage = buildUserMessageFromComposerPayload(
+            built.payload,
+            built.clientMessageId,
+          );
           const res = await fetch(
             `/api/sessions/${selectedTarget.sessionId}/chats`,
             {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
+                id: `chat_${initialMessage.id}`,
+                initialMessage,
                 ...(initialTitle ? { title: initialTitle } : {}),
                 ...(effectiveModelId ? { modelId: effectiveModelId } : {}),
                 ...(reasoningEffort !== null ? { reasoningEffort } : {}),
@@ -356,40 +363,22 @@ export function SessionsIndexShell() {
           );
           const data = (await res.json()) as {
             chat?: { id: string; title: string; modelId?: string | null };
+            initialMessagePersisted?: boolean;
             error?: string;
           };
-          if (!res.ok || !data.chat) {
-            throw new Error(data.error ?? "Failed to create chat");
+          if (!res.ok || !data.chat || !data.initialMessagePersisted) {
+            throw new Error(data.error ?? "Failed to save child chat prompt");
           }
-
-          const createdChat = data.chat;
           void globalMutate(`/api/sessions/${selectedTarget.sessionId}/chats`);
-
-          router.push(`/chats/${createdChat.id}`, { scroll: false });
-
-          void startInitialChatOnServer({
-            sessionId: selectedTarget.sessionId,
-            chatId: createdChat.id,
-            built,
-          }).catch((error) => {
-            console.error("Failed to start child chat on server:", error);
-          });
-
-          void generateAndApplyInitialTitle({
-            sessionId: selectedTarget.sessionId,
-            chatId: createdChat.id,
-            displayText: built.displayText,
-            onTitleResolved: () => {
-              void globalMutate(
-                `/api/sessions/${selectedTarget.sessionId}/chats`,
-              );
-            },
-          });
-          return;
+          // The server has acknowledged the exact first user row; navigating
+          // or closing the page cannot erase the prompt.
+          router.push(`/chats/${data.chat.id}`, { scroll: false });
+          return true;
         }
 
         const initialMessage = buildUserMessageFromComposerPayload(
           built.payload,
+          built.clientMessageId,
         );
 
         const repoPayload =
@@ -438,23 +427,19 @@ export function SessionsIndexShell() {
             : {}),
         });
 
-        router.push(`/chats/${chat.id}`, {
-          scroll: false,
-        });
-
         const serverStartedWorkflow = Boolean(
           workflowRunId || initialWorkflowScheduled,
         );
 
         if (!serverStartedWorkflow) {
-          void startInitialChatOnServer({
+          await startInitialChatOnServer({
             sessionId: createdSession.id,
             chatId: chat.id,
-            built,
-          }).catch((error) => {
-            console.error("Failed to start initial chat on server:", error);
+            built: { ...built, clientMessageId: initialMessage.id },
           });
         }
+
+        router.push(`/chats/${chat.id}`, { scroll: false });
 
         void globalMutate<{
           sessions: SessionWithUnread[];
@@ -519,11 +504,13 @@ export function SessionsIndexShell() {
             },
           });
         }
+        return true;
       } catch (error) {
         setIsCreating(false);
         toast.error(
           error instanceof Error ? error.message : "Failed to start chat",
         );
+        return false;
       }
     },
     [
@@ -668,7 +655,7 @@ export function SessionsIndexShell() {
               inboxUnreadCount={0}
               isSendingInbox={false}
               onSubmitMessage={handleSubmitMessage}
-              onEnqueueMessage={() => {}}
+              onEnqueueMessage={() => false}
               onSendInboxMessage={async () => false}
               onStopStream={() => {}}
               key={

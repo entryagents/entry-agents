@@ -133,6 +133,7 @@ type SessionChatContextValue = {
   chat: UseChatHelpers<WebAgentUIMessage>;
   contextLimit: number | null;
   stopChatStream: () => Promise<boolean>;
+  stopLocalChatStream: () => Promise<void>;
   sandboxInfo: SandboxInfo | null;
   workspaceStatus: WebAgentWorkspaceStatusData | null;
   clearWorkspaceStatus: () => void;
@@ -270,6 +271,7 @@ type SessionChatRuntimeContextValue = Pick<
   | "chat"
   | "contextLimit"
   | "stopChatStream"
+  | "stopLocalChatStream"
   | "workspaceStatus"
   | "clearWorkspaceStatus"
   | "retryChatStream"
@@ -427,6 +429,7 @@ export function SessionChatProvider({
   const {
     chat,
     stopChatStream,
+    stopLocalChatStream,
     retryChatStream,
     getLastChunkReceivedAt,
     getLastUiChunkReceivedAt,
@@ -920,14 +923,14 @@ export function SessionChatProvider({
   // Update local session state when fresh diff data is received from the live sandbox.
   // This ensures cachedDiff is available when the sandbox disconnects.
   useEffect(() => {
-    if (diff && !diffIsStale) {
+    if (diff && !diffIsStale && !diffError && !diffLoading && !diffRefreshing) {
       setSessionRecord((prev) => ({
         ...prev,
         cachedDiff: diff,
         cachedDiffUpdatedAt: new Date(),
       }));
     }
-  }, [diff, diffIsStale]);
+  }, [diff, diffIsStale, diffError, diffLoading, diffRefreshing]);
 
   const refreshDiff = useCallback(async () => {
     await refreshDiffSWR();
@@ -1290,6 +1293,7 @@ export function SessionChatProvider({
       chat,
       contextLimit,
       stopChatStream,
+      stopLocalChatStream,
       retryChatStream,
       getLastChunkReceivedAt,
       getLastUiChunkReceivedAt,
@@ -1306,6 +1310,7 @@ export function SessionChatProvider({
       chat,
       contextLimit,
       stopChatStream,
+      stopLocalChatStream,
       retryChatStream,
       getLastChunkReceivedAt,
       getLastUiChunkReceivedAt,

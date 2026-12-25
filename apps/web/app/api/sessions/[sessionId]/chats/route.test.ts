@@ -58,6 +58,15 @@ let createdChat: ChatRecord = {
 };
 
 const getSummaryCalls: Array<{ sessionId: string; userId: string }> = [];
+const initialChatCalls: Array<{ chat: unknown; message: unknown }> = [];
+let initialChatCreated = true;
+let initialWriteFails = false;
+const afterTasks: Array<() => Promise<void>> = [];
+mock.module("next/server", () => ({
+  after: (task: () => Promise<void>) => {
+    afterTasks.push(task);
+  },
+}));
 const createChatCalls: Array<{
   id: string;
   sessionId: string;
@@ -87,6 +96,11 @@ mock.module("@/lib/db/sessions", () => ({
     return chatSummaries;
   },
   getChatById: async () => existingChat,
+  createChatWithInitialMessage: async (chat: unknown, message: unknown) => {
+    initialChatCalls.push({ chat, message });
+    if (initialWriteFails) throw new Error("DB down");
+    return { chat: createdChat, created: initialChatCreated };
+  },
   createChat: async (input: {
     id: string;
     sessionId: string;
@@ -149,6 +163,10 @@ describe("/api/sessions/[sessionId]/chats", () => {
     };
     getSummaryCalls.length = 0;
     createChatCalls.length = 0;
+    initialChatCalls.length = 0;
+    afterTasks.length = 0;
+    initialChatCreated = true;
+    initialWriteFails = false;
   });
 
   test("GET returns auth error from session guard", async () => {
@@ -252,6 +270,76 @@ describe("/api/sessions/[sessionId]/chats", () => {
     expect(response.status).toBe(409);
     expect(body.error).toBe("Chat ID conflict");
     expect(createChatCalls).toHaveLength(0);
+  });
+
+  test("child first prompt is saved before acknowledgment and background launch", async () => {
+    const { POST } = await routeModulePromise;
+    const initialMessage = {
+      id: "prompt-1",
+      role: "user",
+      parts: [{ type: "text", text: "First prompt" }],
+    };
+    const response = await POST(
+      createJsonRequest({
+        id: "chat-prompt-1",
+        title: "First prompt",
+        modelId: "selected-model",
+        initialMessage,
+      }),
+      createContext(),
+    );
+    expect(response.ok).toBe(true);
+    expect(await response.json()).toEqual(
+      expect.objectContaining({ initialMessagePersisted: true }),
+    );
+    expect(initialChatCalls).toEqual([
+      {
+        chat: expect.objectContaining({
+          id: "chat-prompt-1",
+          modelId: "selected-model",
+          status: "queued",
+        }),
+        message: { id: "prompt-1", role: "user", parts: initialMessage },
+      },
+    ]);
+    expect(afterTasks).toHaveLength(1);
+    expect(createChatCalls).toHaveLength(0);
+  });
+
+  test("retry of already-created child doesn't schedule another run", async () => {
+    const { POST } = await routeModulePromise;
+    initialChatCreated = false;
+    const response = await POST(
+      createJsonRequest({
+        id: "chat-prompt-1",
+        initialMessage: {
+          id: "prompt-1",
+          role: "user",
+          parts: [{ type: "text", text: "First prompt" }],
+        },
+      }),
+      createContext(),
+    );
+    expect(response.ok).toBe(true);
+    expect(afterTasks).toHaveLength(0);
+  });
+
+  test("failed atomic child write never acknowledges or schedules inference", async () => {
+    const { POST } = await routeModulePromise;
+    initialWriteFails = true;
+    const response = await POST(
+      createJsonRequest({
+        id: "chat-prompt-1",
+        initialMessage: {
+          id: "prompt-1",
+          role: "user",
+          parts: [{ type: "text", text: "First prompt" }],
+        },
+      }),
+      createContext(),
+    );
+    expect(response.status).toBe(409);
+    expect(afterTasks).toHaveLength(0);
   });
 
   test("POST creates a new chat when no id conflict exists", async () => {

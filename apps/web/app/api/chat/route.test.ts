@@ -66,7 +66,7 @@ let cachedSkillsState: unknown = null;
 let discoverSkillDirsCalls: string[][] = [];
 
 const claimChatActiveStreamIdSpy = mock(
-  async () => claimActiveStreamDefaultResult,
+  async (_chatId?: string, _runId?: string) => claimActiveStreamDefaultResult,
 );
 
 const compareAndSetChatActiveStreamIdSpy = mock(async () => {
@@ -379,6 +379,7 @@ describe("/api/chat route", () => {
     const response = await POST(createValidRequest());
 
     expect(response.ok).toBe(true);
+    expect(response.headers.get("x-entry-input-message-id")).toBe("user-1");
     expect(createChatMessageIfNotExistsSpy).toHaveBeenCalledWith({
       id: "user-1",
       chatId: "chat-1",

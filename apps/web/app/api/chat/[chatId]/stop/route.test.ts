@@ -163,6 +163,18 @@ describe("POST /api/chat/[chatId]/stop", () => {
     });
   });
 
+  test("rejects a delayed stop for an earlier run without any cancellation", async () => {
+    const { POST } = await routeModulePromise;
+    const response = await POST(
+      createStopRequest({ expectedWorkflowRunId: "old-run" }),
+      routeContext,
+    );
+    expect(response.status).toBe(409);
+    expect(spies.cancel).not.toHaveBeenCalled();
+    expect(spies.setChatRunStatus).not.toHaveBeenCalled();
+    expect(spies.upsertChatMessageScoped).not.toHaveBeenCalled();
+  });
+
   test("cancels workflow and clears activeStreamId on success", async () => {
     const { POST } = await routeModulePromise;
 

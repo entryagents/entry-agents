@@ -561,6 +561,41 @@ export async function createChat(data: NewChat) {
   return chat;
 }
 
+/** Create the child chat and first user message as one durable commit. A
+ * concurrent request using the same IDs returns the original child instead
+ * of creating a duplicate or starting the same prompt again. */
+export async function createChatWithInitialMessage(
+  data: NewChat,
+  message: Omit<NewChatMessage, "chatId">,
+) {
+  return db.transaction(async (tx) => {
+    const [created] = await tx
+      .insert(chats)
+      .values(data)
+      .onConflictDoNothing({ target: chats.id })
+      .returning();
+    if (!created) {
+      const existing = await tx.query.chats.findFirst({
+        where: and(eq(chats.id, data.id), eq(chats.sessionId, data.sessionId)),
+      });
+      const persisted = await tx.query.chatMessages.findFirst({
+        where: and(
+          eq(chatMessages.chatId, data.id),
+          eq(chatMessages.id, message.id),
+          eq(chatMessages.role, "user"),
+        ),
+      });
+      if (!existing || !persisted)
+        throw new Error("Child chat or initial message ID conflict");
+      return { chat: existing, created: false };
+    }
+    // A message ID collision must abort the transaction, not leave a child
+    // chat that appears successfully created while missing its first input.
+    await tx.insert(chatMessages).values({ ...message, chatId: created.id });
+    return { chat: created, created: true };
+  });
+}
+
 export async function getChatById(chatId: string) {
   return db.query.chats.findFirst({
     where: eq(chats.id, chatId),

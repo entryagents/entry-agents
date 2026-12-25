@@ -274,6 +274,11 @@ export async function POST(req: Request) {
       stream,
       headers: {
         "x-workflow-run-id": run.runId,
+        ...(userPersisted &&
+        messages.at(-1)?.role === "user" &&
+        /^[a-zA-Z0-9._:-]{1,128}$/.test(messages.at(-1)!.id)
+          ? { "x-entry-input-message-id": messages.at(-1)!.id }
+          : {}),
       },
     }),
   );

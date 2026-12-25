@@ -372,6 +372,7 @@ export const sessions = pgTable(
       startedAt: number;
       remoteCmdId?: string;
       cancellationRequested?: boolean;
+      workflowRunId?: string;
     } | null>(),
     // Git stats (for display in session list)
     linesAdded: integer("lines_added").default(0),

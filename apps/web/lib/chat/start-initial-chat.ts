@@ -16,7 +16,10 @@ export async function startInitialChatOnServer({
   built,
   fetchImpl = globalThis.fetch,
 }: StartInitialChatOnServerParams): Promise<void> {
-  const userMessage = buildUserMessageFromComposerPayload(built.payload);
+  const userMessage = buildUserMessageFromComposerPayload(
+    built.payload,
+    built.clientMessageId,
+  );
   const serializedBody = JSON.stringify({
     sessionId,
     chatId,
