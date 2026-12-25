@@ -100,13 +100,14 @@ export async function ensureBoxdMachineAgentReady<
       return { machine, recoveredBy: "stop_start", reprovisioned: false };
     } catch (stopStartError) {
       driver.onWarn?.(
-        `[boxd] Stop+start failed for zombie VM ${machine.id} (${stopStartError instanceof Error ? stopStartError.message : String(stopStartError)}). Deleting zombie VM and reprovisioning.`,
+        `[boxd] Stop+start failed for zombie VM ${machine.id} (${stopStartError instanceof Error ? stopStartError.message : String(stopStartError)}). ${driver.preserveDisk ? "Retaining the machine for verified recovery." : "Deleting zombie VM and reprovisioning."}`,
       );
     }
 
     if (driver.preserveDisk) {
       throw new Error(
         "Boxd VM recovery failed; machine retained for verified workspace recovery",
+        { cause: probeError },
       );
     }
 

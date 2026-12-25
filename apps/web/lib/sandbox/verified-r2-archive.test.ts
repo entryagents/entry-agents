@@ -14,10 +14,10 @@ import { buildVerifiedArchiveCommand } from "./verified-archive-command";
 test("verified archive preserves hidden, large and nested files and detects readback corruption", () => {
   const dir = mkdtempSync(join(tmpdir(), "entry-verified-test-"));
   try {
-    const workspace = join(dir, "workspace"),
-      bin = join(dir, "bin"),
+    const bin = join(dir, "bin"),
       remote = join(dir, "remote.tar.gz"),
-      restore = join(dir, "restore");
+      restore = join(dir, "restore"),
+      workspace = join(dir, "workspace");
     mkdirSync(workspace);
     mkdirSync(bin);
     mkdirSync(restore);
