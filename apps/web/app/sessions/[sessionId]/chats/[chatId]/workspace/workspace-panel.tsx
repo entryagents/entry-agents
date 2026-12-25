@@ -354,6 +354,7 @@ export function WorkspacePanel({
               {def.id === "preview" && (
                 <WorkspacePreviewTab
                   devServer={devServer}
+                  isActive={isActive}
                   sessionId={gitPanelProps.session.id}
                   messages={messages}
                   previewDeploymentTargetUrl={previewTargetUrl}
