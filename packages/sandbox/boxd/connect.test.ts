@@ -71,7 +71,9 @@ const fakeClient = {
       return { id, name: "entry-test", status: machineStatus };
     },
     proxies: {
-      list: async (id: string) => {
+      list: async (
+        id: string,
+      ): Promise<Array<{ name: string; port: number; domain: string }>> => {
         calls.push({ method: "proxies.list", args: [id] });
         return [];
       },
@@ -142,6 +144,29 @@ describe("connectBoxd stability", () => {
         ),
       ).rejects.toThrow("not running");
       expect(calls.map((call) => call.method)).toEqual(["machines.get"]);
+    }
+  });
+
+  test("passive lightweight attach reads existing proxy routes without mutating them", async () => {
+    const originalList = fakeClient.machines.proxies.list;
+    fakeClient.machines.proxies.list = async (id) => {
+      calls.push({ method: "proxies.list", args: [id] });
+      return [
+        { name: "p3000", port: 3000, domain: "p3000.entry-test.boxd.sh" },
+      ];
+    };
+    try {
+      const sandbox = await connectBoxd(
+        { machineId: "vm_1", machineName: "entry-test" },
+        { lightweight: true, resume: false, createIfMissing: false },
+      );
+      expect(sandbox.domain?.(3000)).toBe("https://p3000.entry-test.boxd.sh");
+      expect(calls.map((call) => call.method)).toEqual([
+        "machines.get",
+        "proxies.list",
+      ]);
+    } finally {
+      fakeClient.machines.proxies.list = originalList;
     }
   });
 

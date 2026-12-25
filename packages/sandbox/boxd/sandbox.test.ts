@@ -200,6 +200,50 @@ function createFakeBoxdClient() {
   };
 }
 
+test("passive Boxd inspection never creates a PID file, workspace directory, proxy, or wakes a VM after attach", async () => {
+  const { client, calls } = createFakeBoxdClient();
+  const sandbox = new BoxdSandbox(
+    client,
+    "vm_1",
+    "entry-test",
+    { lightweight: true, resume: false },
+    "boxd.sh",
+    new Set(),
+    false,
+    new Map([[3000, "p3000.entry-test.boxd.sh"]]),
+  );
+  expect(sandbox.domain(3000)).toBe("https://p3000.entry-test.boxd.sh");
+  expect(() => sandbox.domain(9999)).toThrow("No existing proxy route");
+  await sandbox.exec("kill -0 42", sandbox.workingDirectory, 5000);
+  expect(calls.map((call) => call.method)).toEqual(["machines.exec"]);
+  expect(calls[0]?.args[1]).toMatchObject({
+    command: ["bash", "-c", "kill -0 42"],
+  });
+
+  // The machine can suspend after connect's initial status check.
+  calls.length = 0;
+  const failingClient = {
+    machines: {
+      exec: async () => {
+        throw new Error("machine is suspended");
+      },
+      get: async () => {
+        throw new Error("unexpected wake/recovery check");
+      },
+    },
+  };
+  const raced = new BoxdSandbox(
+    failingClient as unknown as Boxd,
+    "vm_1",
+    "entry-test",
+    { lightweight: true, resume: false },
+  );
+  await expect(
+    raced.exec("ss -tln", raced.workingDirectory, 5000),
+  ).rejects.toThrow("machine is suspended");
+  expect(calls).toHaveLength(0);
+});
+
 describe("BoxdSandbox capabilities", () => {
   test("creates native snapshots and checkpoints, and waits for readiness on restore", async () => {
     const { client, calls } = createFakeBoxdClient();

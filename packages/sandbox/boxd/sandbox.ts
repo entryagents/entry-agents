@@ -73,6 +73,7 @@ export class BoxdSandbox implements Sandbox {
   private githubToken?: string;
   private vercelToken?: string;
   private stopped = false;
+  private readonly resumeAllowed: boolean;
   private readonly ensuredDirs = new Set<string>(["/", "/tmp"]);
 
   constructor(
@@ -83,7 +84,9 @@ export class BoxdSandbox implements Sandbox {
     private readonly baseDomain = "boxd.sh",
     private readonly proxyPorts = new Set<number>(),
     private readonly isLegacyContainerImage = false,
+    private readonly passiveProxyDomains = new Map<number, string>(),
   ) {
+    this.resumeAllowed = options?.resume !== false;
     this.workingDirectory = options?.workingDirectory ?? BOXD_WORKING_DIRECTORY;
     this.hooks = options?.hooks;
     this.env = options?.env;
@@ -99,7 +102,7 @@ export class BoxdSandbox implements Sandbox {
    * or newly migrated sandboxes.
    */
   private async ensureWorkingDir(dir: string): Promise<void> {
-    if (!dir || this.ensuredDirs.has(dir)) {
+    if (!this.resumeAllowed || !dir || this.ensuredDirs.has(dir)) {
       return;
     }
     try {
@@ -235,6 +238,19 @@ export class BoxdSandbox implements Sandbox {
     }
 
     const effectiveCwd = cwd || this.workingDirectory;
+    // Passive preview inspection only sends its read/probe command. It must
+    // not bootstrap the directory, create a command PID/cancel file, or
+    // wake a machine which suspended after the initial provider status read.
+    if (!this.resumeAllowed) {
+      return mapExec(
+        await this.client.machines.exec(this.machineId, {
+          command: ["bash", "-c", command],
+          cwd: effectiveCwd,
+          timeout: timeoutMs,
+          env: { ...this.commandEnv(), ...options?.env },
+        }),
+      );
+    }
     if (effectiveCwd === this.workingDirectory) {
       await this.ensureWorkingDir(effectiveCwd);
     }
@@ -633,6 +649,11 @@ export class BoxdSandbox implements Sandbox {
   }
 
   domain(port: number): string {
+    if (!this.resumeAllowed) {
+      const domain = this.passiveProxyDomains.get(port);
+      if (!domain) throw new Error("No existing proxy route for preview port");
+      return domain.startsWith("https://") ? domain : `https://${domain}`;
+    }
     if (this.proxyPorts.has(port)) {
       return `https://p${port}.${this.machineName}.${this.baseDomain}`;
     }

@@ -467,6 +467,21 @@ export async function connectBoxd(
     const isLegacyContainerImage =
       typeof machine.imageRef === "string" &&
       /^ubuntu:/i.test(machine.imageRef);
+    const passiveProxyDomains = new Map<number, string>();
+    if (options?.resume === false) {
+      const routes = await client.machines.proxies
+        .list(machine.id)
+        .catch(() => []);
+      for (const route of routes) {
+        if (typeof route.port !== "number" || !route.domain) continue;
+        // Prefer the normal per-port domain over the default/custom route.
+        if (
+          !passiveProxyDomains.has(route.port) ||
+          route.name === `p${route.port}`
+        )
+          passiveProxyDomains.set(route.port, route.domain);
+      }
+    }
     return new BoxdSandbox(
       client,
       machine.id,
@@ -475,6 +490,7 @@ export async function connectBoxd(
       baseDomain,
       new Set<number>(),
       isLegacyContainerImage,
+      passiveProxyDomains,
     );
   }
 
