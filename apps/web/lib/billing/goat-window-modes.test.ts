@@ -8,7 +8,7 @@ import {
   normalizeEntryWindowMode,
 } from "./plans";
 
-describe("Entry plan usage window modes (rolling vs fixed)", () => {
+describe("Paid plan usage window modes (rolling vs fixed)", () => {
   const nowMs = new Date("2026-10-23T12:00:00.000Z").getTime();
   const anchorMs = new Date("2026-10-20T00:00:00.000Z").getTime();
 
@@ -20,15 +20,18 @@ describe("Entry plan usage window modes (rolling vs fixed)", () => {
     expect(normalizeEntryWindowMode("other")).toBe("rolling");
   });
 
-  test("Entry plan definition configures 5h, 7d, and 30d usage windows (and legacy goat resolves to entry)", () => {
+  test("Legacy goat resolves to entry and uses current Builder monthly windows", () => {
     const plan = getPlanDefinition("entry");
     expect(plan.id).toBe("entry");
     expect(getPlanDefinition("goat").id).toBe("entry");
     expect(plan.usageWindows).toEqual({
-      fiveHourLimitCents: 600,
-      weeklyLimitCents: 1_400,
-      monthlyLimitCents: 2_800,
+      fiveHourLimitCents: 200,
+      weeklyLimitCents: 250,
+      monthlyLimitCents: 1000,
     });
+    expect(plan.usageWindows).toEqual(
+      getPlanDefinition("builder_monthly").usageWindows,
+    );
   });
 
   test("computeFixedWindowBoundaries calculates cycle boundaries anchored to billingCycleAnchor", () => {
@@ -149,18 +152,34 @@ describe("Entry plan usage window modes (rolling vs fixed)", () => {
     ).toBe("2026-10-25T16:00:00.000Z");
   });
 
-  test("findExceededUsageWindow enforces limits identically across rolling and fixed totals", () => {
-    const windows = getPlanDefinition("entry").usageWindows!;
-    expect(
-      findExceededUsageWindow(
-        {
-          last5HoursCents: windows.fiveHourLimitCents - 1,
-          last7DaysCents: windows.weeklyLimitCents,
-          last30DaysCents: windows.monthlyLimitCents - 1,
-          mode: "fixed",
-        },
-        windows,
-      ),
-    ).toBe("weekly");
+  test("findExceededUsageWindow enforces exact caps identically across rolling and fixed totals", () => {
+    const windows = getPlanDefinition("builder_monthly").usageWindows!;
+    for (const mode of ["rolling", "fixed"] as const) {
+      const under = {
+        last5HoursCents: windows.fiveHourLimitCents - 1,
+        last7DaysCents: windows.weeklyLimitCents - 1,
+        last30DaysCents: windows.monthlyLimitCents - 1,
+        mode,
+      };
+      expect(findExceededUsageWindow(under, windows)).toBeNull();
+      expect(
+        findExceededUsageWindow(
+          { ...under, last5HoursCents: windows.fiveHourLimitCents },
+          windows,
+        ),
+      ).toBe("fiveHour");
+      expect(
+        findExceededUsageWindow(
+          { ...under, last7DaysCents: windows.weeklyLimitCents },
+          windows,
+        ),
+      ).toBe("weekly");
+      expect(
+        findExceededUsageWindow(
+          { ...under, last30DaysCents: windows.monthlyLimitCents },
+          windows,
+        ),
+      ).toBe("monthly");
+    }
   });
 });
