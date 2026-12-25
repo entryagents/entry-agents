@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, mock, test } from "bun:test";
 
 mock.module("server-only", () => ({}));
 
+const realSandbox = await import("@entry-agents/sandbox");
+
 interface TestSessionRecord {
   id: string;
   userId: string;
@@ -130,10 +132,21 @@ const spies = {
 mock.module("@/lib/db/sessions", () => ({
   getSessionById: spies.getSessionById,
   updateSession: spies.updateSession,
+  getSessionsByUserId: async () => [],
 }));
 
 mock.module("@entry-agents/sandbox", () => ({
+  ...realSandbox,
   connectSandbox: spies.connectSandbox,
+}));
+
+// Archive finalization reads billing/ownership to decide whether a legacy
+// provider's runtime is shared. Keep that branch deterministic and offline.
+mock.module("@/lib/db/users", () => ({
+  isUserAdmin: async () => false,
+}));
+mock.module("@/lib/billing/credit-ledger", () => ({
+  getUserBillingState: async () => null,
 }));
 
 mock.module("./modal-volume", () => ({
@@ -352,8 +365,13 @@ describe("finalizeArchivedSessionSandboxInline", () => {
     const updateCalls = spies.updateSession.mock.calls as Array<
       [string, Record<string, unknown>]
     >;
+    expect(sandboxQueue).toHaveLength(0);
+    expect(spies.deleteModalSessionVolume).toHaveBeenCalledWith(
+      "entry-workspace-session-1",
+    );
     expect(updateCalls[0]?.[1]).toMatchObject({
       lifecycleState: "archived",
+      lifecycleError: null,
     });
   });
 
