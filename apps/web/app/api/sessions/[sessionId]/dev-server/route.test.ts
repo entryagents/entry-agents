@@ -558,13 +558,12 @@ describe("/api/sessions/[sessionId]/dev-server", () => {
     expect(execDetachedMock).toHaveBeenCalledTimes(0);
   });
 
-  test("returns a friendly 409 and clears dead resume state when the sandbox snapshot is gone (2026-08-30)", async () => {
+  test("returns a friendly 409 without creating a replacement when the sandbox snapshot is gone", async () => {
     // Found 2026-08-30 in production: clicking "start dev server" returned a
     // bare 500 because connectSandbox's implicit resume threw 400 "Cannot
     // resume sandbox: no snapshot available" when the saved snapshot was
-    // cleaned up. The connect fallback (createIfMissing) should provision a
-    // fresh sandbox, and a still-dead sandbox must surface a friendly 409,
-    // not a hard 500 on every retry.
+    // cleaned up. Existing workspace recovery must not create a replacement
+    // VM merely because resume failed; report a clear 409 instead.
     const { POST } = await routeModulePromise;
 
     connectSandboxError = new Error(
@@ -616,8 +615,8 @@ describe("/api/sessions/[sessionId]/dev-server", () => {
       );
       expect(activeResponse.status).toBe(200);
       expect(connectSandboxMock).toHaveBeenCalledTimes(1);
-      expect(acquireWorkspaceOperation).toHaveBeenCalledTimes(1);
-      expect(releaseWorkspaceOperation).toHaveBeenCalledTimes(1);
+      expect(acquireWorkspaceOperation).not.toHaveBeenCalled();
+      expect(releaseWorkspaceOperation).not.toHaveBeenCalled();
       const calls = connectSandboxMock.mock.calls as unknown[][];
       expect(calls[0]?.[1]).toMatchObject({
         lightweight: true,
