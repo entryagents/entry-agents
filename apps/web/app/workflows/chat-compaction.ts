@@ -1,4 +1,5 @@
 import type { ModelMessage } from "ai";
+import { latestUserRequestsBeforeTail } from "@/lib/compact/continuation";
 import { withoutUndefined } from "@/app/workflows/serialization";
 import {
   buildCompactionPrompt,
@@ -75,14 +76,37 @@ export function stripDanglingToolCalls(messages: ModelMessage[]): void {
     }
   }
 
+  const callIds = new Set<string>();
+  const approvalIds = new Set<string>();
+  for (const message of messages) {
+    if (message.role === "assistant" && Array.isArray(message.content)) {
+      for (const part of message.content) {
+        if (part.type === "tool-call") callIds.add(part.toolCallId);
+        if (part.type === "tool-approval-request")
+          approvalIds.add(part.approvalId);
+      }
+    }
+  }
   const sanitized = messages
-    .map((message) => {
+    .map((message): ModelMessage => {
+      if (message.role === "tool") {
+        const content = message.content.filter((part) =>
+          part.type === "tool-result"
+            ? callIds.has(part.toolCallId)
+            : approvalIds.has(part.approvalId),
+        );
+        return content.length === message.content.length
+          ? message
+          : { ...message, content };
+      }
       if (message.role !== "assistant" || !Array.isArray(message.content)) {
         return message;
       }
       const filteredContent = message.content.filter(
         (part) =>
-          part.type !== "tool-call" || resultedToolCallIds.has(part.toolCallId),
+          part.type !== "tool-call" ||
+          part.providerExecuted ||
+          resultedToolCallIds.has(part.toolCallId),
       );
       if (filteredContent.length === message.content.length) {
         return message;
@@ -90,7 +114,7 @@ export function stripDanglingToolCalls(messages: ModelMessage[]): void {
       return { ...message, content: filteredContent };
     })
     .filter((message) => {
-      if (message.role !== "assistant") {
+      if (message.role !== "assistant" && message.role !== "tool") {
         return true;
       }
       return !Array.isArray(message.content) || message.content.length > 0;
@@ -359,28 +383,36 @@ export const compactAndCheckpointStep = async (params: {
 
   const nextMessages: ModelMessage[] = [
     checkpointMessage,
+    ...latestUserRequestsBeforeTail(sourceMessages, tailStart),
     ...tailMessages.slice(safeTailOffset),
   ];
   stripDanglingToolCalls(nextMessages);
 
   const postTokens = estimateMessagesTokens(nextMessages);
 
-  await saveCompactionCheckpoint({
-    chatId: params.chatId,
-    sessionId: params.sessionId,
-    summaryText,
-    compactedUpToMessageCount: params.totalUiMessageCount,
-    ...(params.lastUiMessageId
-      ? { compactedUpToMessageId: params.lastUiMessageId }
-      : {}),
-    preTokens: tier1.preTokens,
-    postTokens,
-  }).catch((err) => {
-    console.warn(
-      `[chat-workflow] Failed to save compaction checkpoint for chat ${params.chatId}:`,
-      err,
-    );
-  });
+  // Never persist a checkpoint with an unknown boundary. Its summary can
+  // still be used for the current in-memory turn; the next turn will
+  // reconstruct the original history rather than trusting a zero cutoff.
+  const checkpointSaved =
+    params.totalUiMessageCount > 0 && params.lastUiMessageId
+      ? await saveCompactionCheckpoint({
+          chatId: params.chatId,
+          sessionId: params.sessionId,
+          summaryText,
+          compactedUpToMessageCount: params.totalUiMessageCount,
+          compactedUpToMessageId: params.lastUiMessageId,
+          preTokens: tier1.preTokens,
+          postTokens,
+        })
+          .then(() => true)
+          .catch((err) => {
+            console.warn(
+              `[chat-workflow] Failed to save compaction checkpoint for chat ${params.chatId}:`,
+              err,
+            );
+            return false;
+          })
+      : false;
 
   await recordCompactionEvent(
     {
@@ -404,7 +436,7 @@ export const compactAndCheckpointStep = async (params: {
   return withoutUndefined({
     messages: nextMessages,
     changed: true,
-    didCheckpoint: true,
+    didCheckpoint: checkpointSaved,
     postTokens,
   });
 };

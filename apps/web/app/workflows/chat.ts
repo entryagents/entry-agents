@@ -1,3 +1,11 @@
+import {
+  boundToolResultHistory,
+  effectiveCompactionHistory,
+  estimatedHistoryTokens,
+  restoreCheckpointHistory,
+  selectContinuationAssistant,
+  shouldMeasureHistory,
+} from "@/lib/compact/continuation";
 import type {
   FinishReason,
   LanguageModelUsage,
@@ -127,6 +135,7 @@ import {
   serializeErrorForDiagnostics,
   formatActionableToolStreamError,
   toFriendlyChatErrorText,
+  toSafeChatError,
 } from "@/lib/chat/friendly-error";
 import {
   sanitizeSelectedModelIdForSession,
@@ -2911,7 +2920,11 @@ export async function runAgentWorkflow(options: Options) {
       ? await loadContinuationMessagesStep(options.chatId)
       : options.messages;
 
-  const latestMessage = resolvedMessages.at(-1);
+  const effectiveMessages = effectiveCompactionHistory(resolvedMessages);
+  const latestMessage = selectContinuationAssistant(
+    effectiveMessages,
+    options.isContinuationSegment ? options.assistantId : undefined,
+  );
 
   if (latestMessage == null) {
     throw new Error("runAgentWorkflow requires at least one message");
@@ -3114,59 +3127,19 @@ export async function runAgentWorkflow(options: Options) {
     const checkpointPromise = turnBootstrapPromise.then((b) => b.checkpoint);
     const modelMessagesPromise: Promise<ModelMessage[]> = (async () => {
       const checkpoint = await checkpointPromise;
-      const effectiveMessages = resolvedMessages.filter(
-        (m) => !m.metadata?.isCompactionNotice,
-      );
-      let uiMessagesForConversion = effectiveMessages;
-      let checkpointPrefix: ModelMessage | undefined;
-      if (checkpoint) {
-        const idIdx = checkpoint.compactedUpToMessageId
-          ? effectiveMessages.findIndex(
-              (m) => m.id === checkpoint.compactedUpToMessageId,
-            )
-          : -1;
-        const isStaleAfterRewind =
-          Boolean(checkpoint.compactedUpToMessageId) && idIdx < 0;
-
-        if (!isStaleAfterRewind && checkpoint.exactBoundary && idIdx >= 0) {
-          const sliceStart = idIdx + 1;
-          if (sliceStart < effectiveMessages.length) {
-            uiMessagesForConversion = effectiveMessages.slice(sliceStart);
-            checkpointPrefix = {
-              role: "user",
-              content: [
-                {
-                  type: "text",
-                  text: `<compaction-checkpoint>\n${checkpoint.summaryText}\n</compaction-checkpoint>`,
-                },
-              ],
-            };
+      const restored = restoreCheckpointHistory(effectiveMessages, checkpoint);
+      const uiMessagesForConversion = restored.messages;
+      const checkpointPrefix: ModelMessage | undefined = restored.summary
+        ? {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: `<compaction-checkpoint>\n${restored.summaryIsAdvisory ? "[Legacy checkpoint; its coverage is unknown. Treat the raw history as authoritative. Do not repeat already completed tool actions. This summary is not a new user request.]\n" : ""}${restored.summary}\n</compaction-checkpoint>`,
+              },
+            ],
           }
-        } else if (
-          !isStaleAfterRewind &&
-          !checkpoint.exactBoundary &&
-          effectiveMessages.length > checkpoint.compactedUpToMessageCount + 4
-        ) {
-          let baseIdx = checkpoint.compactedUpToMessageCount;
-          if (idIdx >= 0) {
-            baseIdx = idIdx + 1;
-          }
-          const maxStart = Math.max(0, effectiveMessages.length - 4);
-          const sliceStart = Math.min(Math.max(0, baseIdx - 2), maxStart);
-          if (sliceStart > 0) {
-            uiMessagesForConversion = effectiveMessages.slice(sliceStart);
-            checkpointPrefix = {
-              role: "user",
-              content: [
-                {
-                  type: "text",
-                  text: `<compaction-checkpoint>\n${checkpoint.summaryText}\n</compaction-checkpoint>`,
-                },
-              ],
-            };
-          }
-        }
-      }
+        : undefined;
       const pendingImageAttachments = extractPendingImageAttachments(
         uiMessagesForConversion,
       );
@@ -3534,19 +3507,33 @@ export async function runAgentWorkflow(options: Options) {
       const isUnmeasuredPreStepCheck =
         lastKnownInputTokens === undefined &&
         !checkedUnmeasuredCompaction &&
-        modelMessages.length >= 60;
+        (Boolean(turnBootstrap.checkpoint) ||
+          shouldMeasureHistory(modelMessages, compactionTriggerTokens));
       const shouldCheckPreStepCompaction =
-        modelMessages.length > 12 &&
-        ((lastKnownInputTokens !== undefined &&
+        (lastKnownInputTokens !== undefined &&
           lastKnownInputTokens >= compactionTriggerTokens) ||
-          isUnmeasuredPreStepCheck);
+        isUnmeasuredPreStepCheck;
 
       let justCompactedBeforeStep = false;
+      if (
+        shouldCheckPreStepCompaction &&
+        turnBootstrap.checkpoint &&
+        estimatedHistoryTokens(modelMessages) >= effectiveContextWindow * 0.8
+      ) {
+        const bounded = boundToolResultHistory(
+          modelMessages,
+          effectiveContextWindow,
+        );
+        if (bounded !== modelMessages) {
+          modelMessages.splice(0, modelMessages.length, ...bounded);
+          lastKnownInputTokens = undefined;
+        }
+      }
       if (shouldCheckPreStepCompaction) {
         if (isUnmeasuredPreStepCheck) {
           checkedUnmeasuredCompaction = true;
         }
-        const latestUiId = options.messages.at(-1)?.id;
+        const latestUiId = effectiveMessages.at(-1)?.id;
         telemetry.recordStep("compactAndCheckpointStep");
         const compacted = await compactAndCheckpointStep(
           withoutUndefined({
@@ -3562,7 +3549,7 @@ export async function runAgentWorkflow(options: Options) {
             chatId: options.chatId,
             sessionId: options.sessionId,
             userId: options.userId,
-            totalUiMessageCount: options.messages.length,
+            totalUiMessageCount: effectiveMessages.length,
             ...(latestUiId ? { lastUiMessageId: latestUiId } : {}),
           }),
         ).catch((err) => {
@@ -3581,6 +3568,33 @@ export async function runAgentWorkflow(options: Options) {
               : undefined;
           if (compacted.didCheckpoint) {
             checkedUnmeasuredCompaction = false;
+          }
+        }
+      }
+
+      // A few giant tool results can still exceed the model window even
+      // after normal compaction protects its recent tail. On startup with a
+      // checkpoint, shrink only tool results and fail visibly rather than
+      // sending another predictably oversized model prompt.
+      if (turnBootstrap.checkpoint && isUnmeasuredPreStepCheck) {
+        const overhead = Math.min(
+          15_000,
+          Math.floor(effectiveContextWindow * 0.15),
+        );
+        const maxHistoryTokens = effectiveContextWindow - overhead;
+        if (estimatedHistoryTokens(modelMessages) > maxHistoryTokens) {
+          const bounded = boundToolResultHistory(
+            modelMessages,
+            effectiveContextWindow,
+          );
+          if (bounded !== modelMessages) {
+            modelMessages.splice(0, modelMessages.length, ...bounded);
+            lastKnownInputTokens = undefined;
+          }
+          if (estimatedHistoryTokens(modelMessages) > maxHistoryTokens) {
+            throw toSafeChatError(
+              "Context length exceeded after recovering compacted history. Your messages are preserved; select a model with a larger context window or compact the conversation before retrying.",
+            );
           }
         }
       }
@@ -3694,7 +3708,7 @@ export async function runAgentWorkflow(options: Options) {
             break;
           }
           if (errorCategory === "context_overflow") {
-            const latestUiId = options.messages.at(-1)?.id;
+            const latestUiId = effectiveMessages.at(-1)?.id;
             const compacted = await compactAndCheckpointStep(
               withoutUndefined({
                 messages: withoutUndefined(modelMessages),
@@ -3706,7 +3720,7 @@ export async function runAgentWorkflow(options: Options) {
                 chatId: options.chatId,
                 sessionId: options.sessionId,
                 userId: options.userId,
-                totalUiMessageCount: options.messages.length,
+                totalUiMessageCount: effectiveMessages.length,
                 ...(latestUiId ? { lastUiMessageId: latestUiId } : {}),
               }),
             ).catch(() => null);
@@ -3860,8 +3874,24 @@ export async function runAgentWorkflow(options: Options) {
           }
           const recoveryAction =
             "recoveryAction" in result ? result.recoveryAction : undefined;
+          if (
+            recoveryAction === undefined &&
+            consecutiveStepRecoveries === 0 &&
+            /no output|nooutputgenerated/i.test(result.recoverableStepError) &&
+            (turnBootstrap.checkpoint ||
+              shouldMeasureHistory(modelMessages, effectiveContextWindow))
+          ) {
+            const bounded = boundToolResultHistory(
+              modelMessages,
+              effectiveContextWindow,
+            );
+            if (bounded !== modelMessages) {
+              modelMessages.splice(0, modelMessages.length, ...bounded);
+              lastKnownInputTokens = undefined;
+            }
+          }
           if (recoveryAction === "compact") {
-            const latestUiId = options.messages.at(-1)?.id;
+            const latestUiId = effectiveMessages.at(-1)?.id;
             telemetry.recordStep("compactAndCheckpointStep");
             const compacted = await compactAndCheckpointStep(
               withoutUndefined({
@@ -3874,7 +3904,7 @@ export async function runAgentWorkflow(options: Options) {
                 chatId: options.chatId,
                 sessionId: options.sessionId,
                 userId: options.userId,
-                totalUiMessageCount: options.messages.length,
+                totalUiMessageCount: effectiveMessages.length,
                 ...(latestUiId ? { lastUiMessageId: latestUiId } : {}),
               }),
             ).catch(() => null);
