@@ -252,11 +252,6 @@ mock.module("@/lib/db/sessions", () => ({
 /** What getSessionById returns after the provisioning kick; null = use the base record. */
 let sessionReReadResult: unknown = null;
 
-const acquireWorkspaceOperationMock = mock(async () => async () => {});
-mock.module("@/lib/sandbox/workspace-operation-lease", () => ({
-  acquireWorkspaceOperation: acquireWorkspaceOperationMock,
-  WorkspaceOperationBusyError: class extends Error {},
-}));
 const routeModulePromise = import("./route");
 
 function createRouteContext(sessionId = "session-1") {
@@ -290,7 +285,6 @@ describe("/api/sessions/[sessionId]/dev-server", () => {
     accessMock.mockClear();
     execDetachedMock.mockClear();
     domainMock.mockClear();
-    acquireWorkspaceOperationMock.mockClear();
   });
 
   test("prefers a direct app dev script over a root workspace orchestrator and returns its preview URL", async () => {
@@ -623,7 +617,7 @@ describe("/api/sessions/[sessionId]/dev-server", () => {
         resume: false,
         createIfMissing: false,
       });
-      expect(acquireWorkspaceOperationMock).not.toHaveBeenCalled();
+      expect(acquireWorkspaceOperation).not.toHaveBeenCalled();
       expect(writeFileMock).not.toHaveBeenCalled();
     } finally {
       (currentSessionRecord as { sandboxState: unknown }).sandboxState =
@@ -645,7 +639,7 @@ describe("/api/sessions/[sessionId]/dev-server", () => {
       createRouteContext(),
     );
     expect(response.ok).toBe(true);
-    expect(acquireWorkspaceOperationMock).not.toHaveBeenCalled();
+    expect(acquireWorkspaceOperation).not.toHaveBeenCalled();
     expect(writeFileMock).not.toHaveBeenCalled();
     expect(execDetachedMock).not.toHaveBeenCalled();
     expect(fileContents.has(DEV_SERVER_STATE_FILE)).toBe(true);
