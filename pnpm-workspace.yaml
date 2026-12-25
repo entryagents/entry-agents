@@ -71,6 +71,11 @@ overrides:
   "decode-uri-component@<=0.5.0": ^0.5.1
   "body-parser@>=2.0.0 <2.4.0": ^2.4.0
   "undici@>=6.23.0 <6.29.1": ^6.29.1
+  # Upgrade parse5 consumers within their supported major before resolving patched parse5.
+  "hast-util-raw@<9.2.2": 9.2.2
+  "hast-util-from-html@<2.1.0": 2.1.0
+  "parse5@>=8.0.0 <8.1.1": 8.1.1
+  "es-toolkit@>=1.26.0 <1.53.1": 1.53.1
 
 minimumReleaseAge: 1440
 minimumReleaseAgeIgnoreMissingTime: false
