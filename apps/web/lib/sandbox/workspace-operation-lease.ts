@@ -18,11 +18,14 @@ export class WorkspaceOperationBusyError extends Error {
 export async function acquireWorkspaceOperation(
   session: SessionRecord,
   label: string,
+  terminalRequestId?: string,
 ): Promise<() => Promise<void>> {
   const state = session.sandboxState;
   if (state?.type !== "boxd" || !("machineId" in state) || !state.machineId)
     return async () => {};
-  const marker = "manual-op:" + crypto.randomUUID();
+  const marker = terminalRequestId
+    ? terminalOperationMarker(terminalRequestId)
+    : "manual-op:" + crypto.randomUUID();
   const scope = and(
     eq(sessions.userId, session.userId),
     sql`${sessions.sandboxState}->>'type' = 'boxd'`,
@@ -93,4 +96,57 @@ export async function acquireWorkspaceOperation(
       await queueWorkspaceCheckpoint(session.id);
     }
   };
+}
+
+export function terminalOperationMarker(requestId: string): string {
+  return "manual-op:terminal:" + requestId;
+}
+export function isTerminalRequestId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      value,
+    )
+  );
+}
+export async function attachTerminalProviderCommand(
+  sessionId: string,
+  requestId: string,
+  remoteCmdId: string,
+): Promise<boolean> {
+  // Preserve cancellation flag if a stop request won the race before provider dispatch.
+  const [row] = await db
+    .update(sessions)
+    .set({
+      activeSandboxCommand: sql`jsonb_set(${sessions.activeSandboxCommand}, '{remoteCmdId}', to_jsonb(${remoteCmdId}::text), true)`,
+    })
+    .where(
+      and(
+        eq(sessions.id, sessionId),
+        sql`${sessions.activeSandboxCommand}->>'cmdId' = ${terminalOperationMarker(requestId)}`,
+      ),
+    )
+    .returning({ active: sessions.activeSandboxCommand });
+  return !row || row.active?.cancellationRequested === true;
+}
+export async function requestTerminalCancellation(
+  sessionId: string,
+  requestId: string,
+) {
+  const [row] = await db
+    .update(sessions)
+    .set({
+      activeSandboxCommand: sql`jsonb_set(${sessions.activeSandboxCommand}, '{cancellationRequested}', 'true'::jsonb, true)`,
+    })
+    .where(
+      and(
+        eq(sessions.id, sessionId),
+        sql`${sessions.activeSandboxCommand}->>'cmdId' = ${terminalOperationMarker(requestId)}`,
+      ),
+    )
+    .returning({
+      active: sessions.activeSandboxCommand,
+      state: sessions.sandboxState,
+    });
+  return row;
 }

@@ -665,7 +665,10 @@ export async function updateChatAssistantActivity(
  * Refreshes `runStatusUpdatedAt` during long-running workflows so the 15-minute
  * `isRecentlyActive` guard in POST /api/chat never expires mid-run.
  */
-export async function touchChatRunHeartbeat(chatId: string) {
+export async function touchChatRunHeartbeat(
+  chatId: string,
+  workflowRunId?: string,
+) {
   const now = new Date();
   await db
     .update(chats)
@@ -673,7 +676,17 @@ export async function touchChatRunHeartbeat(chatId: string) {
       runStatusUpdatedAt: now,
       updatedAt: now,
     })
-    .where(eq(chats.id, chatId));
+    .where(
+      and(
+        eq(chats.id, chatId),
+        ...(workflowRunId
+          ? [
+              eq(chats.activeStreamId, workflowRunId),
+              inArray(chats.status, ACTIVE_CHAT_RUN_STATUSES),
+            ]
+          : []),
+      ),
+    );
 }
 
 export async function updateChatActiveStreamId(
@@ -694,6 +707,7 @@ export async function compareAndSetChatActiveStreamId(
   chatId: string,
   expectedStreamId: string | null,
   nextStreamId: string | null,
+  guards?: { onlyIfNotCancelled?: boolean },
 ) {
   const activeStreamMatch =
     expectedStreamId === null
@@ -703,7 +717,13 @@ export async function compareAndSetChatActiveStreamId(
   const [updated] = await db
     .update(chats)
     .set({ activeStreamId: nextStreamId })
-    .where(and(eq(chats.id, chatId), activeStreamMatch))
+    .where(
+      and(
+        eq(chats.id, chatId),
+        activeStreamMatch,
+        ...(guards?.onlyIfNotCancelled ? [ne(chats.status, "cancelled")] : []),
+      ),
+    )
     .returning({ id: chats.id });
 
   return Boolean(updated);

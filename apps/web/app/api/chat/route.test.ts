@@ -183,6 +183,15 @@ mock.module("@entry-agents/sandbox", () => ({
 mock.module("@/lib/db/sessions", () => ({
   ...realDbSessions,
   claimChatActiveStreamId: claimChatActiveStreamIdSpy,
+  claimChatActiveStreamIdWithStatus: async (chatId: string, runId: string) => ({
+    claimed: await (
+      claimChatActiveStreamIdSpy as unknown as (
+        chatId: string,
+        runId: string,
+      ) => Promise<boolean>
+    )(chatId, runId),
+    status: chatRecord?.status ?? null,
+  }),
   compareAndSetChatActiveStreamId: compareAndSetChatActiveStreamIdSpy,
   countUserMessagesByUserId: async () => existingUserMessageCount,
   createChatMessageIfNotExists: createChatMessageIfNotExistsSpy,
@@ -385,7 +394,7 @@ describe("/api/chat route", () => {
     );
   });
 
-  test("passes the 400 maxSteps limit to the workflow", async () => {
+  test("defers maxSteps to the verified server plan limit", async () => {
     const { POST } = await routeModulePromise;
 
     const response = await POST(createValidRequest());
@@ -395,11 +404,14 @@ describe("/api/chat route", () => {
     expect(startCalls[0]?.[1]).toEqual([
       expect.objectContaining({
         assistantId: "gen-id-1",
-        maxSteps: 400,
         requestUrl: "http://localhost/api/chat",
         authSession: currentAuthSession,
       }),
     ]);
+    expect(
+      (startCalls[0]?.[1] as Array<{ maxSteps?: number }> | undefined)?.[0]
+        ?.maxSteps,
+    ).toBeUndefined();
   });
 
   test("defers selected model resolution to the workflow", async () => {
@@ -609,31 +621,19 @@ describe("/api/chat route", () => {
     );
   });
 
-  // RELIABILITY TEST (updated 2026-10-12): a transient run-lookup failure
-  // must never surface the old 503 "verify" message bricking submissions;
-  // after bounded retries it fails open (loudly logged, CAS-guarded clear)
-  // so a fresh run can start, matching the billing-lock staleness fallback.
-  test("fails open when the run lookup keeps failing transiently", async () => {
+  test("preserves possibly live run ownership even when an old lookup keeps failing transiently", async () => {
     if (!chatRecord) throw new Error("chatRecord must be set");
     chatRecord.activeStreamId = "wrun_live-999";
+    chatRecord.status = "running";
+    (chatRecord as { runStatusUpdatedAt?: Date | null }).runStatusUpdatedAt =
+      new Date(Date.now() - 60 * 60_000);
     getRunShouldThrow = true;
     getRunErrorName = "WorkflowWorldError";
-
     const { POST } = await routeModulePromise;
-
     const response = await POST(createValidRequest());
-
-    expect(response.ok).toBe(true);
-    expect(response.headers.get("x-workflow-run-id")).toBe("wrun_test-123");
-    expect(startCalls).toHaveLength(1);
-
-    const compareAndSetCalls = compareAndSetChatActiveStreamIdSpy.mock
-      .calls as unknown[][];
-    expect(compareAndSetCalls).toEqual([["chat-1", "wrun_live-999", null]]);
-    expect(claimChatActiveStreamIdSpy).toHaveBeenCalledWith(
-      "chat-1",
-      "wrun_test-123",
-    );
+    expect(response.status).toBe(409);
+    expect(startCalls).toHaveLength(0);
+    expect(compareAndSetChatActiveStreamIdSpy).not.toHaveBeenCalled();
   });
 
   test("refuses to clear activeStreamId on transient lookup error while a sleeping or resuming workflow is recently active", async () => {

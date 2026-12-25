@@ -7,7 +7,6 @@ import { checkBotProtection } from "@/lib/botid";
 import { start } from "workflow/api";
 import type { WebAgentUIMessage } from "@/app/types";
 import {
-  ACTIVE_CHAT_RUN_STATUSES,
   claimChatActiveStreamIdWithStatus,
   compareAndSetChatActiveStreamId,
   createChatMessageIfNotExists,
@@ -199,7 +198,6 @@ export async function POST(req: Request) {
           requestUrl: req.url,
           authSession: session ?? null,
           assistantId: generateId(),
-          maxSteps: 400,
           // Skip redundant workflow persistInputMessages step ONLY when both
           // ingress DB writes actually succeeded; on transient failure the
           // durable workflow step retries persistence automatically.
@@ -329,27 +327,16 @@ async function reconcileExistingActiveStream(
     }
 
     if (outcome === "unknown") {
-      const latestChat = await getChatById(chatId);
-      const isRecentlyActive =
-        latestChat &&
-        ACTIVE_CHAT_RUN_STATUSES.some((s) => s === latestChat.status) &&
-        (latestChat.runStatusUpdatedAt
-          ? Date.now() - latestChat.runStatusUpdatedAt.getTime() <
-            15 * 60 * 1000
-          : Date.now() - latestChat.updatedAt.getTime() < 15 * 60 * 1000);
-
-      if (isRecentlyActive) {
-        console.warn(
-          `[chat-route] workflow run ${currentStreamId} state is indeterminate but chat ${chatId} was recently active. Refusing to clear activeStreamId.`,
-        );
-        return { action: "conflict" };
-      }
+      // Age is not proof of death; background workflows can spend long
+      // periods in provider calls, durable sleeps, or transient outages.
+      console.warn(
+        "Workflow state indeterminate; preserving stream ownership",
+        currentStreamId,
+      );
+      return { action: "conflict" };
     }
 
-    // "gone" clears the stale id. "unknown" clears ONLY when the chat is no
-    // longer recently active (older than 15 minutes without status update),
-    // ensuring transient Workflow API lookup blips never abort a live running
-    // workflow. The CAS guards against stomping a slot another request re-claimed.
+    // Only a definitive terminal/not-found outcome can clear ownership.
     const cleared = await compareAndSetChatActiveStreamId(
       chatId,
       currentStreamId,

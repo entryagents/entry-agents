@@ -1,7 +1,8 @@
 {
   "functions": {
     "app/.well-known/workflow/v1/**": {
-      "supportsCancellation": true
+      "supportsCancellation": true,
+      "maxDuration": "max"
     },
     "app/api/chat/route.ts": {
       "supportsCancellation": true

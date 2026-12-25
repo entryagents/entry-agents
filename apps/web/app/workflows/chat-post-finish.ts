@@ -1439,7 +1439,9 @@ export async function startNextQueuedWorkflowInternal(
             authSession: params.authSession,
             assistantId: generateId(),
             inputMessagesPersisted: true,
-            maxSteps: params.maxSteps ?? 400,
+            ...(params.maxSteps !== undefined
+              ? { maxSteps: params.maxSteps }
+              : {}),
             ...(params.teamRoleModels &&
             Object.keys(params.teamRoleModels).length > 0
               ? { teamRoleModels: params.teamRoleModels }
@@ -1773,20 +1775,53 @@ export async function continueAgentWorkflowSegmentStep(params: {
     // 4. Atomically hand off activeStreamId from currentWorkflowRunId -> nextRun.runId.
     //    If segment 2 already started and promoted activeStreamId via claimActiveStream,
     //    the CAS returns false but chat.activeStreamId is already nextRun.runId.
-    const swapped = await compareAndSetChatActiveStreamId(
-      params.chatId,
-      params.currentWorkflowRunId,
-      nextRun.runId,
-    );
-    if (!swapped) {
-      const latestChat = await getChatById(params.chatId).catch(() => null);
-      if (latestChat?.activeStreamId !== nextRun.runId) {
-        await getRun(nextRun.runId)
-          .cancel({ cancelReason: "Superseded during segment handoff" })
-          .catch(() => {});
-        return { continued: false };
+    // A transport/DB error after start is not proof that the swap failed.
+    // The successor might already have claimed the chat. Never cancel a
+    // possibly-live successor just because our CAS response was lost.
+    let handoffVerified = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const swapped = await compareAndSetChatActiveStreamId(
+          params.chatId,
+          params.currentWorkflowRunId,
+          nextRun.runId,
+          { onlyIfNotCancelled: true },
+        );
+        if (swapped) {
+          handoffVerified = true;
+          break;
+        }
+      } catch {
+        // Read authoritative ownership before deciding whether to cancel.
       }
+      try {
+        const latest = await getChatById(params.chatId);
+        if (
+          latest?.status === "cancelled" ||
+          !latest ||
+          (latest.activeStreamId !== params.currentWorkflowRunId &&
+            latest.activeStreamId !== nextRun.runId)
+        ) {
+          await getRun(nextRun.runId)
+            .cancel({
+              cancelReason: "Superseded or cancelled during segment handoff",
+            })
+            .catch(() => {});
+          return { continued: false };
+        }
+        if (latest.activeStreamId === nextRun.runId) {
+          handoffVerified = true;
+          break;
+        }
+      } catch {
+        // Unknown ownership must not terminate a possibly-running successor.
+      }
+      if (attempt < 2) await delay(150 * (attempt + 1));
     }
+    if (!handoffVerified)
+      console.warn(
+        "[workflow] Segment ownership not yet confirmed; preserving started successor for self-claim.",
+      );
 
     // 5. Record segment handoff telemetry so intermediate segments appear on Admin Workflows.
     if (params.telemetrySnapshot) {
@@ -1808,12 +1843,10 @@ export async function continueAgentWorkflowSegmentStep(params: {
     return { continued: true, nextRunId: nextRun.runId };
   } catch (error) {
     if (startedRunId) {
-      try {
-        const { getRun } = await import("workflow/api");
-        await getRun(startedRunId).cancel();
-      } catch {
-        // Best-effort cleanup
-      }
+      console.warn(
+        "[workflow] Successor was started before a handoff-side failure; preserving it for self-claim.",
+      );
+      return { continued: true, nextRunId: startedRunId };
     }
     console.error(
       `[chat-workflow] Failed to hand off segment for chat ${params.chatId}:`,

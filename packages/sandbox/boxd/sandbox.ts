@@ -241,7 +241,8 @@ export class BoxdSandbox implements Sandbox {
 
     const cmdId = `boxd_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const pidFile = `/tmp/.entry_pid_${cmdId}`;
-    const wrappedCommand = `echo $$ > ${pidFile}; trap 'rm -f ${pidFile}' EXIT; ${command}`;
+    const cancelFile = "/tmp/.entry_cancel_" + cmdId;
+    const wrappedCommand = `if [ -f ${cancelFile} ]; then rm -f ${cancelFile}; exit 130; fi; echo $$ > ${pidFile}; trap 'rm -f ${pidFile} ${cancelFile}' EXIT; if [ -f ${cancelFile} ]; then exit 130; fi; ${command}`;
 
     const startedAt = Date.now();
     if (this.hooks?.onCommandStart) {
@@ -257,6 +258,12 @@ export class BoxdSandbox implements Sandbox {
       }
     }
 
+    if (options?.signal?.aborted) {
+      await this.hooks?.onCommandEnd?.(cmdId).catch(() => {});
+      const error = new Error("Command aborted");
+      error.name = "AbortError";
+      throw error;
+    }
     const baseEnv = this.commandEnv();
     const mergedEnv = options?.env ? { ...baseEnv, ...options.env } : baseEnv;
 
@@ -596,17 +603,18 @@ export class BoxdSandbox implements Sandbox {
     const trimmed = cmdId.trim();
     if (/^boxd_[0-9]+_[a-z0-9]+$/.test(trimmed)) {
       const pidFile = `/tmp/.entry_pid_${trimmed}`;
-      await this.client.machines
-        .exec(this.machineId, {
-          command: [
-            "bash",
-            "-c",
-            `if [ -f ${pidFile} ]; then PID=$(cat ${pidFile} 2>/dev/null); if [ -n "$PID" ]; then pkill -TERM -P "$PID" 2>/dev/null || true; kill -TERM -"$PID" "$PID" 2>/dev/null || true; sleep 0.5; pkill -KILL -P "$PID" 2>/dev/null || true; kill -KILL -"$PID" "$PID" 2>/dev/null || true; fi; rm -f ${pidFile}; fi`,
-          ],
-          cwd: "/tmp",
-          timeout: 5_000,
-        })
-        .catch(() => undefined);
+      const cancelFile = `/tmp/.entry_cancel_${trimmed}`;
+      const result = await this.client.machines.exec(this.machineId, {
+        command: [
+          "bash",
+          "-c",
+          `touch ${cancelFile}; if [ -f ${pidFile} ]; then PID=$(cat ${pidFile} 2>/dev/null); if [ -n "$PID" ]; then pkill -TERM -P "$PID" 2>/dev/null || true; kill -TERM -"$PID" "$PID" 2>/dev/null || true; sleep 0.5; pkill -KILL -P "$PID" 2>/dev/null || true; kill -KILL -"$PID" "$PID" 2>/dev/null || true; fi; rm -f ${pidFile}; fi`,
+        ],
+        cwd: "/tmp",
+        timeout: 5000,
+      });
+      if (result.exitCode !== 0)
+        throw new Error("Boxd command cancellation request failed");
       return;
     }
     if (

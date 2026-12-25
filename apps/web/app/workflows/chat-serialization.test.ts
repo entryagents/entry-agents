@@ -248,12 +248,18 @@ describe("durable execution workflow hygiene", () => {
     const vercelConfig = (await Bun.file(
       new URL("../../vercel.json", import.meta.url),
     ).json()) as {
-      functions?: Record<string, { supportsCancellation?: boolean }>;
+      functions?: Record<
+        string,
+        { supportsCancellation?: boolean; maxDuration?: string | number }
+      >;
     };
     expect(
       vercelConfig.functions?.["app/.well-known/workflow/v1/**"]
         ?.supportsCancellation,
     ).toBe(true);
+    expect(
+      vercelConfig.functions?.["app/.well-known/workflow/v1/**"]?.maxDuration,
+    ).toBe("max");
     expect(
       vercelConfig.functions?.["app/api/chat/**"]?.supportsCancellation,
     ).not.toBe(true);

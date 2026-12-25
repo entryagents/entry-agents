@@ -181,12 +181,10 @@ function createFakeBoxdClient() {
           calls.push({ method: "files.mkdir", args: [machineId, path] });
         },
       },
-      exec: async () => ({
-        stdout: "",
-        stderr: "",
-        exitCode: 0,
-        success: true,
-      }),
+      exec: async (machineId: string, params: unknown) => {
+        calls.push({ method: "machines.exec", args: [machineId, params] });
+        return { stdout: "", stderr: "", exitCode: 0, success: true };
+      },
     },
     close: async () => {
       calls.push({ method: "close", args: [] });
@@ -431,4 +429,15 @@ describe("BoxdSandbox capabilities", () => {
     expect(timedOutResult.stdout).toContain("installing deps...");
     expect(timedOutResult.stderr).toContain("Command timed out");
   });
+});
+
+test("Boxd terminal stop writes a cancellation sentinel and targets only exact command ID", async () => {
+  const { client, calls } = createFakeBoxdClient();
+  const sandbox = new BoxdSandbox(client, "vm_1", "entry-test");
+  await sandbox.killCommand("boxd_123_abc");
+  const call = calls.find((c) => c.method === "machines.exec");
+  expect(JSON.stringify(call?.args)).toContain(
+    "touch /tmp/.entry_cancel_boxd_123_abc",
+  );
+  expect(JSON.stringify(call?.args)).toContain("/tmp/.entry_pid_boxd_123_abc");
 });

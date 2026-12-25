@@ -605,7 +605,6 @@ export async function POST(req: Request) {
                     authSession: session ?? null,
                     assistantId: generateId(),
                     inputMessagesPersisted: true,
-                    maxSteps: 400,
                   },
                 ],
                 {
