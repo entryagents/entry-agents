@@ -8,27 +8,38 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 let appConfigured = true;
 let mintedToken: string | null = "ghs_bot_token";
 let _userTokenRequested = false;
+let mockReviewRun: Record<string, unknown> | null = null;
+let completedEmailCalls = 0;
+const finalized: Array<Record<string, unknown>> = [];
+let repoAccessAllowed = true;
 
 mock.module("server-only", () => ({}));
 mock.module("@/lib/db/automations", () => ({
   finalizeAutomationRunRecord: async () => ({}),
-  finalizePrReviewRunRecord: async () => undefined,
+  finalizePrReviewRunRecord: async (data: Record<string, unknown>) => {
+    finalized.push(data);
+  },
   getAutomationById: async () => null,
   getAutomationRunById: async () => null,
-  getPrReviewRunById: async () => null,
+  getPrReviewRunById: async () => mockReviewRun,
   getRepoReviewConfig: async () => undefined,
 }));
 mock.module("@/lib/email/client", () => ({
   sendAutomationCompletedEmail: async () => undefined,
   sendAutomationFailedEmail: async () => undefined,
-  sendPrReviewCompletedEmail: async () => undefined,
+  sendPrReviewCompletedEmail: async () => {
+    completedEmailCalls++;
+  },
 }));
 mock.module("@/lib/github/access", () => ({
-  verifyRepoAccess: async () => ({
-    ok: true,
-    installationId: 123,
-    repositoryId: 456,
-  }),
+  verifyRepoAccess: async () =>
+    repoAccessAllowed
+      ? {
+          ok: true,
+          installationId: 123,
+          repositoryId: 456,
+        }
+      : { ok: false, reason: "user_no_write" },
 }));
 mock.module("@/lib/github/app", () => ({
   isGitHubAppConfigured: () => appConfigured,
@@ -46,6 +57,10 @@ mock.module("@/lib/github/token", () => ({
     _userTokenRequested = true;
     return "gho_USER_TOKEN_SHOULD_NEVER_BE_USED";
   },
+}));
+
+mock.module("@/lib/db/client", () => ({
+  db: { execute: async () => [{ key: "stub" }] },
 }));
 
 const finalizePromise = import("./finalize");
@@ -108,11 +123,12 @@ describe("extractPrReviewPayload", () => {
     },
   );
 
-  test("unstructured text falls back to plain comment with null confidence", async () => {
+  test("unstructured text is not publishable as a comment", async () => {
     const { extractPrReviewPayload } = await finalizePromise;
     const out = extractPrReviewPayload("Just a friendly reply, no JSON here.");
 
     expect(out.isStructuredReview).toBe(false);
+    expect(out.summary).toBe("");
     expect(out.verdict).toBe("comment");
     expect(out.confidence).toBeNull();
     expect(out.findings).toEqual([]);
@@ -501,7 +517,7 @@ describe("round-9 findings", () => {
     );
   });
 
-  test("findings with empty/whitespace titles are dropped at extraction", async () => {
+  test("a malformed finding invalidates the review instead of silently dropping it", async () => {
     const { extractPrReviewPayload } = await finalizePromise;
     const out = extractPrReviewPayload(
       "```json\n" +
@@ -515,8 +531,8 @@ describe("round-9 findings", () => {
         }) +
         "\n```",
     );
-    expect(out.findings).toHaveLength(1);
-    expect(out.findings[0]?.title).toBe("Real");
+    expect(out.isStructuredReview).toBe(false);
+    expect(out.findings).toEqual([]);
   });
 });
 
@@ -598,8 +614,8 @@ describe("round-12 findings", () => {
     expect(hasBotAddressedReply([], undefined)).toBe(false);
 
     const src = await Bun.file(new URL("finalize.ts", import.meta.url)).text();
-    expect(src).toContain("!lease.acquired &&");
-    expect(src).toContain("!params.isMentionCustomTask &&");
+    expect(src).toContain("if (!lease.acquired) {");
+    expect(src).not.toContain("!params.isMentionCustomTask &&");
     expect(src).toContain(
       "delete from review_post_leases where expires_at < now()",
     );
@@ -687,5 +703,212 @@ describe("round-14 findings", () => {
     expect(src).toContain("pr-review-post:");
     expect(src).toContain("params.prNumber}`;");
     expect(src).not.toContain("commitScope");
+  });
+});
+
+describe("mocked publication workflow", () => {
+  const originalFetch = globalThis.fetch;
+  const previousPostgres = process.env.POSTGRES_URL;
+  const sha = "a".repeat(40);
+  const input = {
+    prReviewRunId: "prev_test",
+    chatId: "chat_test",
+    userId: "user_test",
+    workflowStatus: "completed" as const,
+    assistantText: "",
+    costUsd: 0.01,
+    inputTokens: 100,
+    outputTokens: 10,
+    durationMs: 100,
+  };
+  let requests: Array<{ url: string; method: string; body?: string }> = [];
+  let previousPost: Record<string, unknown> | null = null;
+  let responseStatus = 201;
+  let currentHead = sha;
+  let listStatus = 200;
+  const json = (value: unknown, status = 200) =>
+    Response.json(value, { status });
+  beforeEach(() => {
+    process.env.POSTGRES_URL = "postgres://mock-only";
+    mockReviewRun = {
+      id: "prev_test",
+      status: "running",
+      repoOwner: "owner",
+      repoName: "repo",
+      prNumber: 1,
+      headSha: sha,
+    };
+    completedEmailCalls = 0;
+    finalized.length = 0;
+    repoAccessAllowed = true;
+    requests = [];
+    previousPost = null;
+    responseStatus = 201;
+    currentHead = sha;
+    listStatus = 200;
+    globalThis.fetch = (async (
+      url: string | URL | Request,
+      init?: RequestInit,
+    ) => {
+      const address = String(url);
+      const method = init?.method || "GET";
+      requests.push({
+        url: address,
+        method,
+        body: typeof init?.body === "string" ? init.body : undefined,
+      });
+      if (method === "POST" && address === "https://api.github.com/graphql") {
+        return json({
+          data: {
+            repository: {
+              pullRequest: { reviewThreads: { nodes: [], pageInfo: {} } },
+            },
+          },
+        });
+      }
+      if (method === "POST") {
+        if (responseStatus !== 201)
+          return json({ message: "service error" }, responseStatus);
+        return json(
+          { id: 1234, html_url: "https://github.com/owner/repo/pull/1#review" },
+          201,
+        );
+      }
+      if (
+        address.includes("/reviews?") ||
+        address.includes("/issues/1/comments?")
+      ) {
+        return json(previousPost ? [previousPost] : [], listStatus);
+      }
+      if (address.includes("/pulls/1/comments?")) return json([]);
+      if (address.endsWith("/pulls/1"))
+        return json({ state: "open", head: { sha: currentHead } });
+      throw new Error("Unexpected mock GitHub request: " + address);
+    }) as typeof fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    if (previousPostgres === undefined) delete process.env.POSTGRES_URL;
+    else process.env.POSTGRES_URL = previousPostgres;
+    mockReviewRun = null;
+  });
+  const publicPosts = () =>
+    requests.filter(
+      (req) =>
+        req.method === "POST" && req.url !== "https://api.github.com/graphql",
+    );
+
+  test("malformed output fails without any network publication or success email", async () => {
+    const { finalizeAutomationOrPrReviewRun } = await finalizePromise;
+    await finalizeAutomationOrPrReviewRun({
+      ...input,
+      assistantText: "I'll inspect the file. Thinking...",
+    });
+    expect(publicPosts()).toHaveLength(0);
+    expect(requests).toHaveLength(0);
+    expect(finalized.at(-1)?.status).toBe("failed");
+    expect(completedEmailCalls).toBe(0);
+  });
+
+  test("valid review publishes only JSON fields and an exact commit ID", async () => {
+    const { finalizeAutomationOrPrReviewRun } = await finalizePromise;
+    await finalizeAutomationOrPrReviewRun({
+      ...input,
+      assistantText: "private progress\n" + structuredReview(4),
+    });
+    expect(publicPosts()).toHaveLength(1);
+    const payload = JSON.parse(publicPosts()[0]?.body || "{}");
+    expect(payload.commit_id).toBe(sha);
+    expect(payload.body).toContain("One blocking issue");
+    expect(payload.body).toContain("<!-- entry-review-run:prev_test -->");
+    expect(payload.body).not.toContain("private progress");
+    expect(finalized.at(-1)?.status).toBe("completed");
+    expect(completedEmailCalls).toBe(1);
+  });
+
+  test("no duplicate POST when a prior run marker is already visible", async () => {
+    const { finalizeAutomationOrPrReviewRun } = await finalizePromise;
+    previousPost = {
+      user: { login: "entry-agents[bot]" },
+      id: 991,
+      body: "Existing review\n<!-- entry-review-run:prev_test -->",
+    };
+    await finalizeAutomationOrPrReviewRun({
+      ...input,
+      assistantText: structuredReview(4),
+    });
+    expect(publicPosts()).toHaveLength(0);
+    expect(finalized.at(-1)?.githubReviewId).toBe("991");
+    expect(finalized.at(-1)?.status).toBe("completed");
+  });
+
+  test("no second POST or false success on ambiguous GitHub server failure", async () => {
+    const { finalizeAutomationOrPrReviewRun } = await finalizePromise;
+    responseStatus = 500;
+    await finalizeAutomationOrPrReviewRun({
+      ...input,
+      assistantText: structuredReview(4),
+    });
+    expect(publicPosts()).toHaveLength(1);
+    expect(finalized.at(-1)?.status).toBe("failed");
+    expect(completedEmailCalls).toBe(0);
+  });
+
+  test("stale commit or inaccessible repository cannot be posted", async () => {
+    const { finalizeAutomationOrPrReviewRun } = await finalizePromise;
+    currentHead = "b".repeat(40);
+    await finalizeAutomationOrPrReviewRun({
+      ...input,
+      assistantText: structuredReview(4),
+    });
+    expect(publicPosts()).toHaveLength(0);
+    expect(finalized.at(-1)?.status).toBe("failed");
+    requests = [];
+    repoAccessAllowed = false;
+    await finalizeAutomationOrPrReviewRun({
+      ...input,
+      assistantText: structuredReview(4),
+    });
+    expect(requests).toHaveLength(0);
+    expect(finalized.at(-1)?.status).toBe("failed");
+  });
+
+  test("an unavailable idempotency scan fails closed", async () => {
+    const { finalizeAutomationOrPrReviewRun } = await finalizePromise;
+    listStatus = 503;
+    await finalizeAutomationOrPrReviewRun({
+      ...input,
+      assistantText: structuredReview(4),
+    });
+    expect(publicPosts()).toHaveLength(0);
+    expect(finalized.at(-1)?.status).toBe("failed");
+  });
+
+  test("custom mention posts exactly the explicit reply, never raw assistant narration", async () => {
+    const { finalizeAutomationOrPrReviewRun } = await finalizePromise;
+    await finalizeAutomationOrPrReviewRun({
+      ...input,
+      isMentionCustomTask: true,
+      assistantText:
+        'Thinking aloud...\n```json\n{"reply":"Use a transaction."}\n```',
+    });
+    expect(publicPosts()).toHaveLength(1);
+    expect(publicPosts()[0]?.url).toContain("/issues/1/comments");
+    expect(publicPosts()[0]?.body).toContain("Use a transaction.");
+    expect(publicPosts()[0]?.body).not.toContain("Thinking aloud");
+  });
+
+  test("only explicit anchor validation is eligible for summary-only retry", async () => {
+    const { isInlineValidationError } = await finalizePromise;
+    expect(
+      isInlineValidationError({ errors: [{ field: "comments[0].line" }] }),
+    ).toBe(true);
+    expect(
+      isInlineValidationError({
+        message: "Validation Failed",
+        errors: [{ message: "rate limit" }],
+      }),
+    ).toBe(false);
+    expect(isInlineValidationError({ message: "server error" })).toBe(false);
   });
 });

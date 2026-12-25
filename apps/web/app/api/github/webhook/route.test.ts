@@ -85,7 +85,11 @@ mock.module("@/lib/automations/runner", () => ({
     return { triggered: true };
   },
 }));
-let repoReviewConfigs: Array<{ userId: string; triggerOnMention: boolean }> = [
+let repoReviewConfigs: Array<{
+  userId: string;
+  triggerOnMention: boolean;
+  enabled?: boolean;
+}> = [
   {
     userId: "user-1",
     triggerOnMention: true,
@@ -450,12 +454,22 @@ describe("POST /api/github/webhook (installation)", () => {
 describe("POST /api/github/webhook (auto review without mention)", () => {
   beforeEach(() => {
     process.env.GITHUB_WEBHOOK_SECRET = WEBHOOK_SECRET;
+    repoReviewConfigs = [];
     installationsByInstallationId = [{ userId: "user-1" }];
     collaboratorUserIds = ["collab-user"];
     resolveCollaboratorCalls.length = 0;
     triggerPrReviewRunCalls.length = 0;
     reviewPermitted = true;
     canTriggerReviewCalls.length = 0;
+  });
+
+  test("a disabled explicit config prevents zero-config auto review", async () => {
+    repoReviewConfigs = [
+      { userId: "user-1", triggerOnMention: true, enabled: false },
+    ];
+    const res = await postPullRequestEvent(openedPullRequestPayload(false));
+    expect((await res.json()).reviewsTriggered).toBe(0);
+    expect(triggerPrReviewRunCalls).toHaveLength(0);
   });
 
   test("opening a non-draft PR triggers a review with no config and no tag", async () => {

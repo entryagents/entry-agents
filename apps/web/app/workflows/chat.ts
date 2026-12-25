@@ -11,6 +11,7 @@ import {
   selectContinuationAssistant,
   shouldMeasureHistory,
 } from "@/lib/compact/continuation";
+import { extractReviewFinalText } from "@/lib/review/publishable-output";
 import type {
   FinishReason,
   LanguageModelUsage,
@@ -4972,13 +4973,22 @@ export async function runAgentWorkflow(options: Options) {
           await kickSandboxLifecycleStep(options.sessionId);
         }
         if (options.automationRunId || options.prReviewRunId) {
-          const assistantText = pendingAssistantResponse.parts
-            .filter(
-              (p): p is { type: "text"; text: string } =>
-                p.type === "text" && typeof p.text === "string",
-            )
-            .map((p) => p.text)
-            .join("\n\n");
+          const assistantText = options.prReviewRunId
+            ? pendingAssistantResponse.metadata?.creditExhausted ||
+              pendingAssistantResponse.metadata?.windowExhausted ||
+              pendingAssistantResponse.metadata?.turnSpendCapped ||
+              (pendingAssistantResponse.metadata?.lastStepFinishReason &&
+                pendingAssistantResponse.metadata.lastStepFinishReason !==
+                  "stop")
+              ? ""
+              : extractReviewFinalText(pendingAssistantResponse.parts)
+            : pendingAssistantResponse.parts
+                .filter(
+                  (p): p is { type: "text"; text: string } =>
+                    p.type === "text" && typeof p.text === "string",
+                )
+                .map((p) => p.text)
+                .join("\n\n");
           const finalStatus: "completed" | "failed" | "aborted" =
             workflowStatus === "aborted"
               ? "aborted"
