@@ -1,6 +1,8 @@
 export {
   type GatewayConfig,
   type GatewayOptions,
+  type GatewayProtocol,
+  resolveGatewayProtocol,
   type ProviderOptionsByProvider,
   type SharedProviderModelId,
   createInertPlaceholderModel,

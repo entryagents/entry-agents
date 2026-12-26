@@ -297,6 +297,12 @@ function attachLiveModelContextWindow(
 
   return {
     ...base,
+    ...(match?.protocols !== undefined
+      ? { gatewayProtocols: match.protocols }
+      : {}),
+    ...(match?.owned_by !== undefined
+      ? { gatewayOwnedBy: match.owned_by }
+      : {}),
     ...(typeof contextWindow === "number" && contextWindow > 0
       ? { contextWindow }
       : {}),
@@ -5674,6 +5680,44 @@ const runAgentStep = async (
     const controlContext = agentOptions.sandboxControl;
     const fullAgentOptions: OpenAgentCallOptions = {
       ...restAgentOptions,
+      // For resumed pre-upgrade turns, fill missing metadata from the locally
+      // cached catalog; existing turns retain their chosen wire protocol.
+      model:
+        typeof restAgentOptions.model === "object" &&
+        restAgentOptions.model?.gatewayProtocols !== undefined
+          ? restAgentOptions.model
+          : attachLiveModelContextWindow(
+              restAgentOptions.model,
+              modelCostCatalog,
+            ),
+      ...(restAgentOptions.subagentModel
+        ? {
+            subagentModel:
+              typeof restAgentOptions.subagentModel === "object" &&
+              restAgentOptions.subagentModel.gatewayProtocols !== undefined
+                ? restAgentOptions.subagentModel
+                : attachLiveModelContextWindow(
+                    restAgentOptions.subagentModel,
+                    modelCostCatalog,
+                  ),
+          }
+        : {}),
+      ...(restAgentOptions.teamRoleModels
+        ? {
+            teamModelRoutes: Object.fromEntries(
+              modelCostCatalog
+                .filter((model) =>
+                  Object.values(restAgentOptions.teamRoleModels ?? {}).includes(
+                    model.id,
+                  ),
+                )
+                .map((model) => [
+                  model.id,
+                  { protocols: model.protocols, ownedBy: model.owned_by },
+                ]),
+            ),
+          }
+        : {}),
       permissionMode: preflight.permissionMode,
       teamId: chatId,
       billingGuard: subagentBudgetGuard,

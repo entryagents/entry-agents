@@ -1,4 +1,8 @@
-import { estimateMessagesTokens, sharedProvider } from "@entry-agents/agent";
+import {
+  estimateMessagesTokens,
+  sharedProvider,
+  resolveGatewayProtocol,
+} from "@entry-agents/agent";
 import { formatTokens } from "@entry-agents/shared/lib/tool-state";
 import {
   convertToModelMessages,
@@ -196,7 +200,13 @@ export async function runManualCompaction(params: {
   const digestText = buildOlderMessagesDigest(olderModelMessages);
   let summaryText = "";
   try {
-    const modelInstance = sharedProvider(modelSelection.id);
+    const modelInstance = sharedProvider(modelSelection.id, {
+      protocol: resolveGatewayProtocol(
+        modelSelection.id,
+        modelSelection.gatewayProtocols,
+      ),
+      ownedBy: modelSelection.gatewayOwnedBy,
+    });
     const { text } = await generateText({
       model: modelInstance,
       maxOutputTokens: 1200,

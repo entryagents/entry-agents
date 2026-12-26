@@ -108,7 +108,6 @@ export const compactAndCheckpointStep = async (params: {
     estimateMessagesTokens,
     runWithCompactionSink,
     selectProtectedRecentStart,
-    sharedProvider,
   } = await import("@entry-agents/agent");
   const { recordCompactionEvent } = await import("@/lib/db/compaction");
   const { saveCompactionCheckpoint } =
@@ -267,7 +266,8 @@ export const compactAndCheckpointStep = async (params: {
 
   if (!summaryText) {
     try {
-      const modelInstance = sharedProvider(params.modelId);
+      const { resolveGatewayModel } = await import("@/lib/models-with-context");
+      const modelInstance = await resolveGatewayModel(params.modelId);
       const { text } = await generateText({
         model: modelInstance,
         maxOutputTokens: 1200,

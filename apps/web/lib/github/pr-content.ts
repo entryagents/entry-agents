@@ -1,5 +1,5 @@
 import type { Sandbox } from "@entry-agents/sandbox";
-import { gateway } from "@entry-agents/agent";
+import { resolveGatewayModel } from "@/lib/models-with-context";
 import { resolveLatestGatewayModelId } from "@/lib/models-with-context";
 import { generateText, NoObjectGeneratedError, Output } from "ai";
 import { z } from "zod";
@@ -273,7 +273,7 @@ export async function generatePullRequestContentFromSandbox(
     }
 
     const { output } = await generateText({
-      model: gateway(modelId),
+      model: await resolveGatewayModel(modelId),
       output: Output.object({
         schema: prContentSchema,
       }),

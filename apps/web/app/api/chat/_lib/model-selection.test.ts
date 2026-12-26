@@ -27,6 +27,31 @@ beforeEach(() => {
 const { resolveChatModelSelection } = await import("./model-selection");
 
 describe("resolveChatModelSelection", () => {
+  test("uses live conifer protocol instead of Claude model-name heuristic", async () => {
+    (fetchModels as unknown as ReturnType<typeof mock>).mockImplementation(
+      async () => [
+        {
+          id: "claude-opus-5-5",
+          protocols: ["openai-chat"],
+          owned_by: "conifer",
+          supportsReasoningEffort: true,
+        },
+      ],
+    );
+    getEnabled.mockImplementation(async () => new Set(["claude-opus-5-5"]));
+    const selection = await resolveChatModelSelection({
+      selectedModelId: "claude-opus-5-5",
+      reasoningEffort: "high",
+      missingModelLabel: "Selected model",
+    });
+    expect(selection).toEqual({
+      id: "claude-opus-5-5",
+      gatewayProtocols: ["openai-chat"],
+      gatewayOwnedBy: "conifer",
+      providerOptionsOverrides: { openai: { reasoningEffort: "high" } },
+    });
+  });
+
   test("returns direct model ids unchanged when the model isn't reasoning-capable", async () => {
     const selection = await resolveChatModelSelection({
       selectedModelId: "openai/gpt-5",

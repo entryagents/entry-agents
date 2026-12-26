@@ -71,6 +71,8 @@ const gatewayModelsResponseSchema = z.object({
         description: z.string().nullish(),
         modelType: z.string().nullish(),
         capabilities: z.array(z.string()).optional(),
+        protocols: z.array(z.string()).optional(),
+        owned_by: z.string().optional(),
         created: z.number().finite().optional(),
         released_at: z.string().optional(),
         releasedAt: z.string().optional(),
@@ -387,3 +389,18 @@ export async function fetchAllLanguageModelsWithContext(): Promise<
 /** Backwards-compatible alias -- the admin models page's original name
  *  for fetchAllLanguageModelsWithContext(). */
 export const fetchAllLanguageModelsForAdmin = fetchAllLanguageModelsWithContext;
+
+/** Model selection for auxiliary web inference (titles, git, compaction).
+ * Uses the same cached catalog as chat and never retries another protocol. */
+export async function resolveGatewayModel(modelId: string) {
+  const { sharedProvider } = await import("@entry-agents/agent");
+  const { resolveGatewayProtocol } =
+    await import("@entry-agents/agent/gateway-protocol");
+  const catalog = await fetchGatewayModels();
+  const model = catalog.find((entry) => entry.id === modelId);
+  if (!model) throw new Error(`Gateway model ${modelId} is not available.`);
+  return sharedProvider(modelId, {
+    protocol: resolveGatewayProtocol(modelId, model.protocols),
+    ownedBy: model.owned_by,
+  });
+}

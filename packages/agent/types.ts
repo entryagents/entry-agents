@@ -415,6 +415,7 @@ export interface AgentContext {
   subagentModel?: LanguageModel;
   /** Optional per-role model overrides for /team subagent specialization. */
   teamRoleModels?: Record<string, string>;
+  teamModelRoutes?: Record<string, { protocols?: string[]; ownedBy?: string }>;
   /** Optional gateway config forwarded for dynamic per-role model creation. */
   gatewayConfig?: GatewayConfig;
   github?: GithubToolContext;

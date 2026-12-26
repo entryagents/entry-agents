@@ -1,5 +1,8 @@
 import { z } from "zod";
-import type { ProviderOptionsByProvider } from "@entry-agents/agent";
+import type {
+  GatewayProtocol,
+  ProviderOptionsByProvider,
+} from "@entry-agents/agent";
 import { isClaudeModelId, isGeminiModelId } from "@/lib/models";
 
 /**
@@ -389,12 +392,13 @@ export function sanitizeReasoningEffort(
 export function toReasoningProviderOptions(
   effort: ReasoningEffort | null,
   modelId: string,
+  protocol?: GatewayProtocol,
 ): ProviderOptionsByProvider | undefined {
   if (!effort) {
     return undefined;
   }
 
-  if (isGeminiModelId(modelId)) {
+  if (protocol ? protocol === "gemini-generate" : isGeminiModelId(modelId)) {
     return {
       google: {
         thinkingConfig: { includeThoughts: true, thinkingLevel: effort },
@@ -402,7 +406,7 @@ export function toReasoningProviderOptions(
     };
   }
 
-  if (isClaudeModelId(modelId)) {
+  if (protocol ? protocol === "anthropic-messages" : isClaudeModelId(modelId)) {
     // See ANTHROPIC_THINKING_BUDGETS above for why this is a budget_tokens
     // lookup and not a passthrough `effort` field. Falls back to the
     // "medium" budget for any effort value outside the known set (should
@@ -426,7 +430,7 @@ export function toReasoningProviderOptions(
       // OpenAI Responses items are not persisted when store is false.
       // Ensure this always carries the non-persistent setting so
       // follow-up turns never try to reference missing rs_* items.
-      store: false,
+      ...(protocol === "openai-chat" ? {} : { store: false }),
     },
   };
 }

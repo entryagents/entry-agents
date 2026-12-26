@@ -1,6 +1,6 @@
 import { checkBotProtection } from "@/lib/botid";
 import { generateText } from "ai";
-import { gateway } from "@entry-agents/agent";
+import { resolveGatewayModel } from "@/lib/models-with-context";
 import { z } from "zod";
 import { checkRateLimit, rateLimitKey } from "@/lib/rate-limit";
 import { getServerSession } from "@/lib/session/get-server-session";
@@ -28,7 +28,7 @@ export async function generateSessionTitle(
     if (!titleModelId) return null;
 
     const result = await generateText({
-      model: gateway(titleModelId),
+      model: await resolveGatewayModel(titleModelId),
       abortSignal: AbortSignal.timeout(TITLE_GENERATION_TIMEOUT_MS),
       prompt: `You are a developer tool that names coding sessions. Generate a concise, highly technical session title (max 5 words) for a coding session based on the user's first message below. Use an Action + Subject format (e.g., "Add User Authentication", "Fix CSS Layout", "Refactor Workspace Tabs"). Do NOT use quotes, brackets, or trailing punctuation. Respond with ONLY the title, nothing else.
 

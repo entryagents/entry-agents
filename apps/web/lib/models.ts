@@ -102,6 +102,9 @@ export interface GatewayAvailableModel {
   modelType?: string | null;
   /** Capabilities advertised to plugins and model-aware clients. */
   capabilities?: string[];
+  /** Actual transport protocols and provider label advertised by the gateway. */
+  protocols?: string[];
+  owned_by?: string;
   /** Reasoning effort levels advertised by the gateway for this model. */
   reasoningEffortLevels?: GatewayReasoningEffortLevel[];
   /** Default reasoning effort advertised by the gateway for this model. */

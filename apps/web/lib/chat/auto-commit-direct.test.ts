@@ -51,8 +51,9 @@ mock.module("ai", () => ({
   generateText: async () => generateTextResult,
 }));
 
-mock.module("@entry-agents/agent", () => ({
-  gateway: () => "mock-model",
+mock.module("@/lib/models-with-context", () => ({
+  resolveLatestGatewayModelId: async () => "mock-model",
+  resolveGatewayModel: async () => "mock-model",
 }));
 
 mock.module("@entry-agents/sandbox", () => ({

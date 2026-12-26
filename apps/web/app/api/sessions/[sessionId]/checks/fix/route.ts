@@ -7,7 +7,7 @@ import { getUserGitHubToken } from "@/lib/github/token";
 import { checkRateLimit, rateLimitKey } from "@/lib/rate-limit";
 import { Octokit } from "@octokit/rest";
 import { generateText } from "ai";
-import { gateway } from "@entry-agents/agent";
+import { resolveGatewayModel } from "@/lib/models-with-context";
 import { resolveLatestGatewayModelId } from "@/lib/models-with-context";
 
 type RouteContext = {
@@ -164,7 +164,7 @@ async function compactLog(rawLog: string): Promise<string> {
   }
 
   const result = await generateText({
-    model: gateway(modelId),
+    model: await resolveGatewayModel(modelId),
     system: LOG_SUMMARIZATION_PROMPT,
     prompt: logInput,
   });

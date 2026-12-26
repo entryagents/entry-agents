@@ -6,6 +6,7 @@
   "main": "./index.ts",
   "exports": {
     ".": "./index.ts",
+    "./gateway-protocol": "./gateway-protocol.ts",
     "./plugins/schema": "./plugins/types.ts",
     "./tool-message-pairing": "./context-management/tool-message-pairing.ts",
     "./telemetry/speed-tracker": "./telemetry/speed-tracker.ts"

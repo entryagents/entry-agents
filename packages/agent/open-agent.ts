@@ -26,6 +26,7 @@ import { repairMalformedToolCall } from "./tools/repair-tool-call";
 import {
   type SharedProviderModelId,
   type GatewayConfig,
+  resolveGatewayProtocol,
   createInertPlaceholderModel,
   sharedProvider,
   getProviderOptionsForModel,
@@ -125,6 +126,8 @@ import {
 export interface AgentModelSelection {
   id: SharedProviderModelId;
   providerOptionsOverrides?: ProviderOptionsByProvider;
+  gatewayProtocols?: string[];
+  gatewayOwnedBy?: string;
   /**
    * Per-call gateway transport override (desktop/Phase 6, 2026-10-01).
    * When set, prepareCall passes it to sharedProvider() as `config` so the
@@ -166,6 +169,15 @@ const callOptionsSchema = z.object({
   model: z.custom<OpenAgentModelInput>().optional(),
   subagentModel: z.custom<OpenAgentModelInput>().optional(),
   teamRoleModels: z.record(z.string(), z.string()).optional(),
+  teamModelRoutes: z
+    .record(
+      z.string(),
+      z.object({
+        protocols: z.array(z.string()).optional(),
+        ownedBy: z.string().optional(),
+      }),
+    )
+    .optional(),
   customInstructions: z.string().optional(),
   skills: z.custom<SkillMetadata[]>().optional(),
   // Permission mode for this call, threaded to every tool via
@@ -518,9 +530,15 @@ export const openAgent = new ToolLoopAgent({
       ? normalizeAgentModelSelection(options.subagentModel, defaultModelLabel)
       : undefined;
 
+    const mainProtocol = resolveGatewayProtocol(
+      mainSelection.id,
+      mainSelection.gatewayProtocols,
+    );
     const callModel = sharedProvider(mainSelection.id, {
       providerOptionsOverrides: mainSelection.providerOptionsOverrides,
       promptCacheKey: options.promptCacheKey,
+      protocol: mainProtocol,
+      ownedBy: mainSelection.gatewayOwnedBy,
       // Desktop (Phase 6): per-call transport/auth config — keeps the
       // session token out of the process environment entirely. Web hosts
       // omit it and keep the env-var path.
@@ -531,6 +549,11 @@ export const openAgent = new ToolLoopAgent({
     const subagentModel = subagentSelection
       ? sharedProvider(subagentSelection.id, {
           providerOptionsOverrides: subagentSelection.providerOptionsOverrides,
+          protocol: resolveGatewayProtocol(
+            subagentSelection.id,
+            subagentSelection.gatewayProtocols,
+          ),
+          ownedBy: subagentSelection.gatewayOwnedBy,
           ...(subagentSelection.gatewayConfig
             ? { config: subagentSelection.gatewayConfig }
             : {}),
@@ -728,6 +751,8 @@ export const openAgent = new ToolLoopAgent({
             mainSelection.id,
             mainSelection.providerOptionsOverrides,
             options.promptCacheKey,
+            mainProtocol,
+            mainSelection.gatewayOwnedBy,
           ),
           call: settings.providerOptions ?? null,
         },
@@ -795,7 +820,10 @@ export const openAgent = new ToolLoopAgent({
         subagentModel,
         ...(options.teamRoleModels &&
         Object.keys(options.teamRoleModels).length > 0
-          ? { teamRoleModels: options.teamRoleModels }
+          ? {
+              teamRoleModels: options.teamRoleModels,
+              teamModelRoutes: options.teamModelRoutes,
+            }
           : {}),
         ...((mainSelection.gatewayConfig ?? subagentSelection?.gatewayConfig)
           ? {
