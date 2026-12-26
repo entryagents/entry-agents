@@ -884,6 +884,7 @@ export async function getChatSummariesBySessionId(
       modelId: chats.modelId,
       reasoningEffort: chats.reasoningEffort,
       activeStreamId: chats.activeStreamId,
+      activeAssistantIdentity: chats.activeAssistantIdentity,
       lastSettledStreamId: chats.lastSettledStreamId,
       assistantCheckpointRevision: chats.assistantCheckpointRevision,
       status: chats.status,
@@ -1231,6 +1232,7 @@ export async function claimChatActiveStreamAndMarkRunning(
   chatId: string,
   workflowRunId: string,
   previousWorkflowRunId?: string,
+  assistantMessageId?: string,
 ): Promise<boolean> {
   const slotMatches = previousWorkflowRunId
     ? or(
@@ -1244,6 +1246,9 @@ export async function claimChatActiveStreamAndMarkRunning(
     .update(chats)
     .set({
       activeStreamId: workflowRunId,
+      activeAssistantIdentity: assistantMessageId
+        ? { workflowRunId, assistantMessageId }
+        : null,
       status: "running",
       runStatusUpdatedAt: new Date(),
     })
@@ -1504,24 +1509,11 @@ function mergeStopCheckpointParts(
   incoming: unknown[],
 ): unknown[] {
   const merged = [...existing];
-  const asPart = (value: unknown): Record<string, unknown> | undefined =>
-    value !== null && typeof value === "object"
-      ? (value as Record<string, unknown>)
-      : undefined;
-  const toolProgress: Record<string, number> = {
-    "input-streaming": 0,
-    "input-available": 1,
-    "approval-requested": 2,
-    "approval-responded": 3,
-    "output-available": 4,
-    "output-error": 4,
-    "output-denied": 4,
-  };
   let compatible = true;
   for (let i = 0; i < Math.min(existing.length, incoming.length); i++) {
-    const saved = asPart(existing[i]);
-    const next = asPart(incoming[i]);
-    if (!saved || !next || saved.type !== next.type) {
+    const saved = existing[i];
+    const next = incoming[i];
+    if (!isRecord(saved) || !isRecord(next) || saved.type !== next.type) {
       compatible = false;
       break;
     }
@@ -1536,56 +1528,20 @@ function mergeStopCheckpointParts(
         compatible = false;
         break;
       }
-      const prevRank =
-        typeof saved.state === "string" ? toolProgress[saved.state] : undefined;
-      const nextRank =
-        typeof next.state === "string" ? toolProgress[next.state] : undefined;
-      if (
-        prevRank !== undefined &&
-        nextRank !== undefined &&
-        nextRank > prevRank
-      ) {
-        // Once input is available it must identify the same invocation.
-        if (
-          prevRank > 0 &&
-          saved.input !== undefined &&
-          next.input !== undefined &&
-          !isDeepStrictEqual(saved.input, next.input)
-        ) {
-          compatible = false;
-          break;
-        }
-        merged[i] = { ...saved, ...next };
-      } else if (
-        prevRank !== undefined &&
-        nextRank !== undefined &&
-        nextRank < prevRank
-      ) {
-        compatible = false;
-      } else if (
-        prevRank === nextRank &&
-        prevRank === 4 &&
-        !isDeepStrictEqual(saved, next)
-      ) {
-        // Conflicting terminal receipts have no trustworthy client ordering.
-        compatible = false;
-      }
+      // The browser is not a trusted execution/approval receipt. No tool
+      // state, input, output, or approval metadata may be written by Stop.
+      // An altered receipt also makes a new suffix untrustworthy.
+      if (!isDeepStrictEqual(saved, next)) compatible = false;
       continue;
     }
     if (
-      (saved.type === "text" || saved.type === "reasoning") &&
+      saved.type === "text" &&
       typeof saved.text === "string" &&
       typeof next.text === "string"
     ) {
       if (next.text.startsWith(saved.text)) {
         if (next.text.length > saved.text.length)
           merged[i] = { ...saved, text: next.text };
-        // Only advance the streaming state; don't regress a durable completed part.
-        if (saved.state === "streaming" && next.state === "done")
-          merged[i] = {
-            ...(merged[i] as Record<string, unknown>),
-            state: "done",
-          };
       } else if (saved.text.startsWith(next.text)) {
         compatible = false;
       } else {
@@ -1594,14 +1550,41 @@ function mergeStopCheckpointParts(
       }
       continue;
     }
+    // Retain existing nontext data. Reasoning and tool receipts may only
+    // come from trusted workflow/approval persistence paths.
     if (!isDeepStrictEqual(saved, next)) {
       compatible = false;
       break;
     }
   }
-  if (compatible && incoming.length > existing.length)
-    merged.push(...incoming.slice(existing.length));
+  if (compatible) {
+    for (const part of incoming.slice(existing.length)) {
+      if (!isRecord(part)) break;
+      if (part.type === "text" && typeof part.text === "string") {
+        merged.push({ type: "text", text: part.text });
+      } else if (part.type === "step-start") {
+        // UI-only separator; cannot authorize or prove side effects.
+        merged.push({ type: "step-start" });
+      } else if (part.type === "reasoning") {
+        // Skip untrusted reasoning content, but allow visible text.
+        continue;
+      } else {
+        // Never append a tool or data receipt, nor a suffix that depends
+        // on a tool or data event which the server has not checkpointed.
+        break;
+      }
+    }
+  }
   return merged;
+}
+
+function stopSnapshotParts(data: NewChatMessage): unknown[] {
+  const parts = data.parts;
+  return Array.isArray(parts)
+    ? parts
+    : isRecord(parts) && Array.isArray(parts.parts)
+      ? parts.parts
+      : [];
 }
 
 export async function upsertChatMessageScoped(
@@ -1611,23 +1594,58 @@ export async function upsertChatMessageScoped(
   return db.transaction(async (tx) => {
     // A delayed checkpoint from a stopped/superseded workflow must never
     // overwrite the newer segment's same assistant message.
-    if (data.role === "assistant" || opts?.workflowRunId) {
+    if (
+      data.role === "assistant" ||
+      opts?.workflowRunId ||
+      opts?.preserveCheckpointProgress
+    ) {
       const [owner] = await tx
-        .select({ activeStreamId: chats.activeStreamId })
+        .select({
+          activeStreamId: chats.activeStreamId,
+          activeAssistantIdentity: chats.activeAssistantIdentity,
+        })
         .from(chats)
         .where(eq(chats.id, data.chatId))
         .for("update");
       if (
         !owner ||
-        (opts?.workflowRunId && owner.activeStreamId !== opts.workflowRunId)
+        (opts?.workflowRunId && owner.activeStreamId !== opts.workflowRunId) ||
+        (opts?.preserveCheckpointProgress &&
+          (data.role !== "assistant" ||
+            !opts.workflowRunId ||
+            owner.activeAssistantIdentity?.workflowRunId !==
+              opts.workflowRunId ||
+            owner.activeAssistantIdentity.assistantMessageId !== data.id))
       )
         return { status: "conflict" };
     }
-    const [inserted] = await tx
-      .insert(chatMessages)
-      .values(data)
-      .onConflictDoNothing({ target: chatMessages.id })
-      .returning();
+    const stopParts = opts?.preserveCheckpointProgress
+      ? mergeStopCheckpointParts([], stopSnapshotParts(data))
+      : undefined;
+    // Even a first browser snapshot cannot insert untrusted tool receipts or
+    // metadata. Skip a receipt-only snapshot rather than create a phantom.
+    const insertData = stopParts
+      ? {
+          ...data,
+          parts: { id: data.id, role: "assistant", parts: stopParts },
+          metadata: null,
+        }
+      : data;
+    const [inserted] =
+      stopParts &&
+      !stopParts.some(
+        (part) =>
+          isRecord(part) &&
+          part.type === "text" &&
+          typeof part.text === "string" &&
+          part.text.length > 0,
+      )
+        ? []
+        : await tx
+            .insert(chatMessages)
+            .values(insertData)
+            .onConflictDoNothing({ target: chatMessages.id })
+            .returning();
 
     if (inserted) {
       if (data.role === "assistant")

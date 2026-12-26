@@ -710,6 +710,7 @@ export async function claimActiveStream(
         chatId,
         workflowRunId,
         previousWorkflowRunId,
+        messageId,
       );
       if (!ok) {
         console.warn(

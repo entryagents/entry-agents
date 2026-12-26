@@ -20,6 +20,7 @@ function createChat(
     reasoningEffort: null,
     activeStreamId: null,
     lastSettledStreamId: null,
+    activeAssistantIdentity: null,
     assistantCheckpointRevision: 0,
     status: "idle",
     runStatusUpdatedAt: null,

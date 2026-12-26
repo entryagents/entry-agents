@@ -458,6 +458,12 @@ export const chats = pgTable(
     // the per-model capability catalog and validation.
     reasoningEffort: text("reasoning_effort"),
     activeStreamId: text("active_stream_id"),
+    // The workflow binds its actual assistant message before emitting the
+    // start chunk. Pairing with the run prevents stale identity on handoff.
+    activeAssistantIdentity: jsonb("active_assistant_identity").$type<{
+      workflowRunId: string;
+      assistantMessageId: string;
+    }>(),
     // Retain the authorized just-settled stream when ownership clears. The
     // workflow analytics record may arrive after the client reconnects.
     lastSettledStreamId: text("last_settled_stream_id"),

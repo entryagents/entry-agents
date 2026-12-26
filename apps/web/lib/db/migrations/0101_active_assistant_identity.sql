@@ -1,0 +1,1 @@
+ALTER TABLE "chats" ADD COLUMN "active_assistant_identity" jsonb;

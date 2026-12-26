@@ -708,6 +708,13 @@
       "when": 1798288485336,
       "tag": "0100_automatic_pr_review_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1798294425490,
+      "tag": "0101_active_assistant_identity",
+      "breakpoints": true
     }
   ]
 }
