@@ -11,6 +11,9 @@ import {
 
 type SupportedBillingCurrency = "NGN" | "GHS" | "KES" | "USD";
 
+// Both wallet balances and ledger amounts use PostgreSQL signed INTEGER cents.
+const MAX_LEDGER_AMOUNT_CENTS = 2_147_483_647;
+
 interface CheckoutRequest {
   /** Plan id (e.g. "sprint_weekly", "sprint_monthly", "builder_weekly", "builder_monthly", "scale_weekly", "scale_monthly"). */
   planId?: string;
@@ -54,15 +57,29 @@ export async function POST(req: Request) {
     return Response.json({ error: "Not authenticated" }, { status: 401 });
   }
 
-  const body = (await req.json().catch(() => ({}))) as CheckoutRequest;
+  const body = (await req.json().catch(() => null)) as CheckoutRequest;
   if (
     !body ||
     typeof body !== "object" ||
+    Array.isArray(body) ||
     (body.currency !== undefined &&
       !["NGN", "USD", "GHS", "KES"].includes(body.currency))
   ) {
     return Response.json(
       { error: "Unsupported checkout currency or request" },
+      { status: 400 },
+    );
+  }
+  // Presence, not truthiness, determines which operation was requested.
+  // Malformed or conflicting input must not accidentally start a payment.
+  const hasTopup = Object.hasOwn(body, "topupAmountCents");
+  const hasPlan = Object.hasOwn(body, "planId");
+  if (hasTopup === hasPlan) {
+    return Response.json(
+      {
+        error:
+          "Select exactly one checkout operation: planId or topupAmountCents",
+      },
       { status: 400 },
     );
   }
@@ -76,13 +93,19 @@ export async function POST(req: Request) {
   );
 
   try {
-    if (body.topupAmountCents) {
+    if (hasTopup) {
+      const amount = body.topupAmountCents;
       if (
-        !Number.isInteger(body.topupAmountCents) ||
-        body.topupAmountCents < 100
+        typeof amount !== "number" ||
+        !Number.isSafeInteger(amount) ||
+        amount < 100 ||
+        amount > MAX_LEDGER_AMOUNT_CENTS
       ) {
         return Response.json(
-          { error: "topupAmountCents must be an integer >= 100 ($1 minimum)" },
+          {
+            error:
+              "topupAmountCents must be integer cents between 100 and the ledger limit",
+          },
           { status: 400 },
         );
       }
@@ -91,15 +114,15 @@ export async function POST(req: Request) {
       const result = await createCheckoutSession({
         reference,
         email: session.user.email,
-        amountCents: body.topupAmountCents,
+        amountCents: amount,
         successUrl,
         cancelUrl,
-        currencyOptions: localCurrencyOptionsFor(body.topupAmountCents),
+        currencyOptions: localCurrencyOptionsFor(amount),
         billingCurrency,
         metadata: {
           userId: session.user.id,
           kind: "topup",
-          usdAmountCents: String(body.topupAmountCents),
+          usdAmountCents: String(amount),
           billingCurrency: billingCurrency ?? "USD",
         },
       });
@@ -108,13 +131,14 @@ export async function POST(req: Request) {
         checkoutId: result.checkoutId,
         checkoutUrl: result.checkoutUrl,
         reference,
-        usdAmountCents: body.topupAmountCents,
+        usdAmountCents: amount,
         currency: billingCurrency ?? "USD",
         oneTime: true,
       });
     }
 
-    const normalizedPlanId = normalizePlanId(body.planId);
+    const normalizedPlanId =
+      typeof body.planId === "string" ? normalizePlanId(body.planId) : null;
     if (
       !normalizedPlanId ||
       normalizedPlanId === "free" ||
@@ -161,10 +185,7 @@ export async function POST(req: Request) {
   } catch (error) {
     console.error("[billing] checkout creation failed:", error);
     return Response.json(
-      {
-        error:
-          error instanceof Error ? error.message : "Failed to start checkout",
-      },
+      { error: "Checkout is temporarily unavailable" },
       { status: 500 },
     );
   }

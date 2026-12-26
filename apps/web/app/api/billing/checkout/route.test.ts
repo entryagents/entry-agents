@@ -1,5 +1,9 @@
 import { beforeEach, expect, mock, test } from "bun:test";
-import { ACTIVE_PLAN_IDS, PLAN_CATALOG } from "@/lib/billing/plans";
+import {
+  ACTIVE_PLAN_IDS,
+  PLAN_CATALOG,
+  normalizePlanId,
+} from "@/lib/billing/plans";
 
 let signedIn = true;
 const checkout = mock(async (_request: unknown) => ({
@@ -76,4 +80,62 @@ test("wallet top-up preserves chosen currency", async () => {
     billingCurrency: "USD",
     metadata: { kind: "topup" },
   });
+});
+
+test("requires exactly one valid purchase operation before contacting payment provider", async () => {
+  const invalid = [
+    {},
+    [],
+    null,
+    1,
+    { planId: "builder_weekly", topupAmountCents: 100 },
+    { planId: "builder_weekly", topupAmountCents: 0 },
+    { planId: "builder_weekly", topupAmountCents: null },
+    { planId: null, topupAmountCents: 100 },
+    { topupAmountCents: 0 },
+    { topupAmountCents: null },
+    { topupAmountCents: false },
+    { topupAmountCents: 99 },
+    { topupAmountCents: 100.5 },
+    { topupAmountCents: "100" },
+    { topupAmountCents: 2_147_483_648 },
+    { topupAmountCents: Number.MAX_SAFE_INTEGER + 1 },
+    { planId: { toString: "builder_weekly" } },
+    { planId: ["builder_weekly"] },
+  ];
+  for (const body of invalid) {
+    const result = await POST(makeRequest(body));
+    expect(result.status).toBe(400);
+  }
+  const malformed = new Request("https://example.test/api/billing/checkout", {
+    method: "POST",
+    body: "{",
+  });
+  expect((await POST(malformed)).status).toBe(400);
+  expect(checkout).not.toHaveBeenCalled();
+});
+
+test("plan normalization accepts only own catalog entries and keeps legacy mappings", () => {
+  for (const planId of [
+    "toString",
+    "constructor",
+    "__proto__",
+    "hasOwnProperty",
+  ]) {
+    expect(normalizePlanId(planId)).toBeNull();
+  }
+  expect(normalizePlanId("goat")).toBe("entry");
+  expect(normalizePlanId("builder_weekly")).toBe("builder_weekly");
+});
+
+test("provider failure returns a generic message rather than raw provider details", async () => {
+  checkout.mockRejectedValueOnce(new Error("provider-internal-fixture-marker"));
+  const response = await POST(
+    makeRequest({ topupAmountCents: 100, currency: "USD" }),
+  );
+  expect(response.status).toBe(500);
+  expect(await response.json()).toEqual({
+    error: "Checkout is temporarily unavailable",
+  });
+  expect(checkout).toHaveBeenCalledTimes(1);
 });

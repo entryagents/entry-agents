@@ -654,9 +654,9 @@ export const ACTIVE_PLAN_IDS: readonly PlanId[] = [
 export function normalizePlanId(
   planId: string | null | undefined,
 ): PlanId | null {
-  if (!planId) return null;
+  if (typeof planId !== "string" || !planId) return null;
   if (planId === "goat") return "entry";
-  if (planId in PLAN_CATALOG) return planId as PlanId;
+  if (Object.hasOwn(PLAN_CATALOG, planId)) return planId as PlanId;
   return null;
 }
 
