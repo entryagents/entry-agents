@@ -911,9 +911,15 @@ describe("runAgentWorkflow", () => {
         id: "gpt-4",
         name: "Priced Gateway Model",
         modelType: "language",
-        cost: { input: 200, output: 400 },
+        cost: { input: 0.4, output: 1 },
       },
     ];
+    // A realistic input-only empty response: 10k tokens at $0.40/M.
+    agentTotalUsage = {
+      inputTokens: 10_000,
+      outputTokens: 0,
+      totalTokens: 10_000,
+    };
     agentStreamParts = [
       { type: "start-step" },
       { type: "finish-step", finishReason: "stop", usage: agentTotalUsage },
@@ -926,7 +932,24 @@ describe("runAgentWorkflow", () => {
     await runAgentWorkflow(makeOptions({ maxTurnSpendCents: 1 }));
     expect(sleepCalls).toHaveLength(1);
     expect(agentStreamAttempts).toBe(2);
-    expect(meteredDebits.mock.calls).toHaveLength(2);
+    expect(meteredDebits.mock.calls.map((call) => call[1])).toEqual([
+      0.004, 0.004,
+    ]);
+  });
+
+  test("turn cap rejects unaffordable input before the provider is called", async () => {
+    mockModelCostCatalog = [
+      {
+        id: "gpt-4",
+        name: "Expensive Gateway Model",
+        modelType: "language",
+        cost: { input: 200, output: 400 },
+      },
+    ];
+    await runAgentWorkflow(makeOptions({ maxTurnSpendCents: 1 }));
+    expect(agentStreamAttempts).toBe(0);
+    expect(sleepCalls).toHaveLength(0);
+    expect(meteredDebits).not.toHaveBeenCalled();
   });
 
   function paidRouteUnavailableError() {
