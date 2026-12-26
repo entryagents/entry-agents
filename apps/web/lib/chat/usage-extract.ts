@@ -4,4 +4,5 @@ export {
   enrichUsageWithProviderCache,
   extractCachedInputTokens,
   extractCacheWriteTokens,
+  extractReportedCacheWriteTokens,
 } from "@entry-agents/agent/cache-usage";

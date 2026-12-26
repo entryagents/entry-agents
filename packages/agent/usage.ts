@@ -4,6 +4,7 @@ import {
   type LanguageModelUsage,
   type UIMessage,
 } from "ai";
+import { addReportedCacheWriteTokenCounts } from "./cache-usage";
 
 export type TaskToolUsageEvent = {
   usage: LanguageModelUsage;
@@ -36,7 +37,7 @@ export function addLanguageModelUsage(
         usage1.inputTokenDetails?.cacheReadTokens,
         usage2.inputTokenDetails?.cacheReadTokens,
       ),
-      cacheWriteTokens: addTokenCounts(
+      cacheWriteTokens: addReportedCacheWriteTokenCounts(
         usage1.inputTokenDetails?.cacheWriteTokens,
         usage2.inputTokenDetails?.cacheWriteTokens,
       ),
@@ -183,4 +184,5 @@ export {
   enrichUsageWithProviderCache,
   extractCachedInputTokens,
   extractCacheWriteTokens,
+  extractReportedCacheWriteTokens,
 } from "./cache-usage";

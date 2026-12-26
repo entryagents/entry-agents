@@ -141,35 +141,41 @@ function readFromRecords(records: readonly UsageRecord[]): number | undefined {
 
 function writeFromRecords(records: readonly UsageRecord[]): number | undefined {
   // Aggregate aliases are alternate representations of the same tokens.
-  // Prefer an actual positive aggregate over any TTL breakdown.
+  // Prefer a reported positive count, but retain an explicit zero if no
+  // positive count exists. Missing/invalid fields are not zero evidence.
+  let reportedZero = false;
   for (const record of records) {
-    const count = firstPositive([
+    const aliases = [
       ...writeAliases(record),
       ...detailsOf(record).flatMap(writeAliases),
-    ]);
+    ];
+    const count = firstPositive(aliases);
     if (count !== undefined) return count;
+    if (aliases.some((value) => tokenCount(value) === 0)) reportedZero = true;
   }
   for (const record of records) {
-    for (const candidate of [record, ...detailsOf(record)]) {
-      // An explicit aggregate of zero must not be replaced by a contradictory
-      // breakdown in that same receipt.
-      if (
-        [...writeAliases(record), ...writeAliases(candidate)].some(
-          (value) => tokenCount(value) !== undefined,
-        )
+    const details = detailsOf(record);
+    // A reported aggregate, including zero, takes precedence over any
+    // contradictory breakdown in this same receipt.
+    if (
+      [...writeAliases(record), ...details.flatMap(writeAliases)].some(
+        (value) => tokenCount(value) !== undefined,
       )
-        continue;
+    )
+      continue;
+    for (const candidate of [record, ...details]) {
       const count = writeTtlTotal(candidate);
       if (count !== undefined && count > 0) return count;
+      if (count === 0) reportedZero = true;
     }
   }
-  return undefined;
+  return reportedZero ? 0 : undefined;
 }
 
 function extractCounts(
   usage: LanguageModelUsage | undefined,
   providerMetadata: unknown,
-): { read: number; write: number } {
+): { read: number; write: number | undefined } {
   // Current SDKs sometimes normalize missing fields to zero; retain a
   // positive direct counter first, then consider explicitly reported raw
   // counts. No addition across usage/metadata aliases.
@@ -182,7 +188,7 @@ function extractCounts(
   ]);
   const records = usageRecords(usage, providerMetadata);
   let read = directRead ?? readFromRecords(records) ?? 0;
-  let write = directWrite ?? writeFromRecords(records) ?? 0;
+  let write = directWrite ?? writeFromRecords(records);
 
   // SDK inputTokens is total input, including cached read/write portions.
   // Reject conflicting fallback data rather than clamp it to an invented
@@ -191,7 +197,12 @@ function extractCounts(
   const total = tokenCount(usage?.inputTokens);
   if (total !== undefined) {
     if (directRead === undefined && read + (directWrite ?? 0) > total) read = 0;
-    if (directWrite === undefined && read + write > total) write = 0;
+    if (
+      directWrite === undefined &&
+      write !== undefined &&
+      read + write > total
+    )
+      write = undefined;
   }
   return { read, write };
 }
@@ -207,6 +218,16 @@ export function extractCacheWriteTokens(
   usage: LanguageModelUsage | undefined,
   providerMetadata?: unknown,
 ): number {
+  return extractReportedCacheWriteTokens(usage, providerMetadata) ?? 0;
+}
+
+/** Unlike the legacy numeric display/cost helper, distinguish an explicitly
+ * reported zero from missing or invalid provider evidence. SDK-normalized
+ * zero alone can be synthesized for missing fields, so it is not sufficient. */
+export function extractReportedCacheWriteTokens(
+  usage: LanguageModelUsage | undefined,
+  providerMetadata?: unknown,
+): number | undefined {
   return extractCounts(usage, providerMetadata).write;
 }
 
@@ -220,7 +241,7 @@ export function enrichUsageWithProviderCache(
   const currentWrite = usage.inputTokenDetails?.cacheWriteTokens;
   if (
     (read === 0 || currentRead === read) &&
-    (write === 0 || currentWrite === write) &&
+    currentWrite === write &&
     (usage.cachedInputTokens === read || read === 0)
   )
     return usage;
@@ -235,9 +256,21 @@ export function enrichUsageWithProviderCache(
       cacheWriteTokens: write,
       // Only reconstruct the missing partition from the SDK's own total
       // and mutually exclusive reported counters; total itself is unchanged.
-      ...(total !== undefined && read + write <= total
-        ? { noCacheTokens: total - read - write }
+      ...(total !== undefined && read + (write ?? 0) <= total
+        ? { noCacheTokens: total - read - (write ?? 0) }
         : {}),
     },
   };
+}
+
+/** Sum known normalized counts. No positive counts and any unknown
+ * constituent means the aggregate zero is not independently established. */
+export function addReportedCacheWriteTokenCounts(
+  first: number | undefined,
+  second: number | undefined,
+): number | undefined {
+  const a = tokenCount(first);
+  const b = tokenCount(second);
+  const total = (a ?? 0) + (b ?? 0);
+  return total > 0 ? tokenCount(total) : a === 0 && b === 0 ? 0 : undefined;
 }

@@ -5,6 +5,8 @@ import {
   enrichUsageWithProviderCache,
   extractCachedInputTokens,
   extractCacheWriteTokens,
+  extractReportedCacheWriteTokens,
+  addLanguageModelUsage,
 } from "./usage";
 
 const usage = (raw?: LanguageModelUsage["raw"]): LanguageModelUsage => ({
@@ -227,4 +229,87 @@ test("raw Responses nested details are recognized if retained by the adapter", (
     cacheReadTokens: 3000,
     cacheWriteTokens: 2000,
   });
+});
+
+test("enrichment must not invent a cache-write zero when only cache reads were reported", () => {
+  const enriched = enrichUsageWithProviderCache(usage(), {
+    gateway: { cacheReadTokens: 3000 },
+  });
+  expect(enriched?.inputTokenDetails?.cacheWriteTokens).toBeUndefined();
+  expect(enriched?.inputTokenDetails?.cacheReadTokens).toBe(3000);
+});
+test("an explicitly reported raw cache-write zero is preserved by enrichment", () => {
+  const enriched = enrichUsageWithProviderCache(
+    usage({ prompt_tokens_details: { cache_write_tokens: 0 } }),
+  );
+  expect(enriched?.inputTokenDetails?.cacheWriteTokens).toBe(0);
+});
+
+test("reported-cache-write resolver differentiates absent, explicit zero, synthesized SDK zero, invalid and positive receipts", () => {
+  expect(extractReportedCacheWriteTokens(usage())).toBeUndefined();
+  const synthesized = usage();
+  synthesized.inputTokenDetails.cacheWriteTokens = 0;
+  expect(extractReportedCacheWriteTokens(synthesized)).toBeUndefined();
+  expect(
+    enrichUsageWithProviderCache(synthesized)?.inputTokenDetails
+      ?.cacheWriteTokens,
+  ).toBeUndefined();
+  expect(
+    extractReportedCacheWriteTokens(usage({ cache_write_tokens: 0 })),
+  ).toBe(0);
+  expect(
+    extractReportedCacheWriteTokens(synthesized, {
+      gateway: { cacheWriteTokens: 0 },
+    }),
+  ).toBe(0);
+  expect(
+    extractReportedCacheWriteTokens(usage(), { cache_write_tokens: -1 }),
+  ).toBeUndefined();
+  expect(
+    extractReportedCacheWriteTokens(usage(), {
+      cached_tokens: 8000,
+      cache_write_tokens: 4000,
+    }),
+  ).toBeUndefined();
+  expect(
+    extractReportedCacheWriteTokens(usage({ cache_write_tokens: 2000 })),
+  ).toBe(2000);
+  expect(
+    extractReportedCacheWriteTokens(usage(), {
+      input_tokens_details: {
+        cache_write_tokens_details: { ttl_30m_tokens: 0, ttl_12h_tokens: 0 },
+      },
+    }),
+  ).toBe(0);
+  expect(
+    extractReportedCacheWriteTokens(usage(), {
+      input_tokens_details: {
+        cache_write_tokens_details: { ttl_30m_tokens: 0 },
+      },
+    }),
+  ).toBeUndefined();
+});
+test("aggregating normalized cache-write evidence does not turn a mixed unknown/zero into a proven zero", () => {
+  const zero = enrichUsageWithProviderCache(usage(), {
+    gateway: { cacheWriteTokens: 0 },
+  })!;
+  const missing = enrichUsageWithProviderCache(usage())!;
+  const positive = enrichUsageWithProviderCache(usage(), {
+    gateway: { cacheWriteTokens: 2000 },
+  })!;
+  expect(
+    addLanguageModelUsage(zero, zero).inputTokenDetails.cacheWriteTokens,
+  ).toBe(0);
+  expect(
+    addLanguageModelUsage(zero, missing).inputTokenDetails.cacheWriteTokens,
+  ).toBeUndefined();
+  expect(
+    addLanguageModelUsage(missing, zero).inputTokenDetails.cacheWriteTokens,
+  ).toBeUndefined();
+  expect(
+    addLanguageModelUsage(missing, missing).inputTokenDetails.cacheWriteTokens,
+  ).toBeUndefined();
+  expect(
+    addLanguageModelUsage(missing, positive).inputTokenDetails.cacheWriteTokens,
+  ).toBe(2000);
 });

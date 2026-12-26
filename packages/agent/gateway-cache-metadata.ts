@@ -1,14 +1,14 @@
 import type { MetadataExtractor } from "@ai-sdk/openai-compatible";
 import {
   extractCachedInputTokens,
-  extractCacheWriteTokens,
+  extractReportedCacheWriteTokens,
 } from "./cache-usage";
 
-type CacheCounts = { read: number; write: number };
+type CacheCounts = { read: number; write?: number };
 
 function cacheCountsFromWire(value: unknown): CacheCounts {
   if (!value || typeof value !== "object" || Array.isArray(value))
-    return { read: 0, write: 0 };
+    return { read: 0 };
   const frame = value as Record<string, unknown>;
   if (
     frame.error != null ||
@@ -16,23 +16,23 @@ function cacheCountsFromWire(value: unknown): CacheCounts {
     typeof frame.usage !== "object" ||
     Array.isArray(frame.usage)
   ) {
-    return { read: 0, write: 0 };
+    return { read: 0 };
   }
   // The SDK calls this hook with the raw JSON before its nested schema drops
   // nonstandard but explicitly reported token counts (e.g. OpenRouter's
   // usage.prompt_tokens_details.cache_write_tokens). Retain counters only.
   return {
     read: extractCachedInputTokens(undefined, frame.usage),
-    write: extractCacheWriteTokens(undefined, frame.usage),
+    write: extractReportedCacheWriteTokens(undefined, frame.usage),
   };
 }
 
 function toMetadata({ read, write }: CacheCounts) {
-  if (read === 0 && write === 0) return undefined;
+  if (read === 0 && write === undefined) return undefined;
   return {
     gateway: {
       ...(read > 0 ? { cacheReadTokens: read } : {}),
-      ...(write > 0 ? { cacheWriteTokens: write } : {}),
+      ...(write !== undefined ? { cacheWriteTokens: write } : {}),
     },
   };
 }
@@ -46,12 +46,13 @@ export const gatewayCacheUsageMetadataExtractor: MetadataExtractor = {
   },
   createStreamExtractor() {
     let read = 0;
-    let write = 0;
+    let write: number | undefined;
     return {
       processChunk(chunk) {
         const counts = cacheCountsFromWire(chunk);
         read = Math.max(read, counts.read);
-        write = Math.max(write, counts.write);
+        if (counts.write !== undefined)
+          write = Math.max(write ?? 0, counts.write);
       },
       buildMetadata() {
         return toMetadata({ read, write });

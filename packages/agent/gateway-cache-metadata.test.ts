@@ -156,3 +156,29 @@ test("cache metadata extractor never infers writes from miss tokens or arbitrary
   });
   expect(stream.buildMetadata()).toBeUndefined();
 });
+
+test("gateway metadata retains explicit zero through missing streaming receipts", async () => {
+  const { gatewayCacheUsageMetadataExtractor: extractor } =
+    await import("./gateway-cache-metadata");
+  const missing = {
+    usage: { prompt_tokens: 2257, prompt_tokens_details: { cached_tokens: 0 } },
+  };
+  const explicit = {
+    usage: {
+      prompt_tokens: 2257,
+      prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+    },
+  };
+  expect(
+    await extractor.extractMetadata({ parsedBody: missing }),
+  ).toBeUndefined();
+  expect(await extractor.extractMetadata({ parsedBody: explicit })).toEqual({
+    gateway: { cacheWriteTokens: 0 },
+  });
+  const stream = extractor.createStreamExtractor();
+  stream.processChunk(missing);
+  expect(stream.buildMetadata()).toBeUndefined();
+  stream.processChunk(explicit);
+  stream.processChunk(missing);
+  expect(stream.buildMetadata()).toEqual({ gateway: { cacheWriteTokens: 0 } });
+});
