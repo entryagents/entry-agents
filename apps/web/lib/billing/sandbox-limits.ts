@@ -246,6 +246,8 @@ export function resolveSandboxVcpusForPlan(input: {
 export interface SessionSandboxCandidate {
   id: string;
   status: string;
+  kind?: string | null;
+  readOnlyGithub?: boolean | null;
   sandboxState: SandboxState | null;
   projectId?: string | null;
   repoOwner?: string | null;
@@ -350,6 +352,13 @@ function pickBestSandboxCandidate(
   })[0];
 }
 
+export function isReadOnlyReviewSandbox(session: {
+  kind?: string | null;
+  readOnlyGithub?: boolean | null;
+}): boolean {
+  return session.kind === "pr_review" || session.readOnlyGithub === true;
+}
+
 /**
  * Pure policy for sandbox reuse, project-level sandbox sharing, and
  * paid-upgrade self-healing:
@@ -368,6 +377,7 @@ function pickBestSandboxCandidate(
  */
 export function resolveFreeTierSandboxReuse(input: {
   currentSessionId: string;
+  currentReviewIsolation?: boolean;
   currentSandboxState: SandboxState | null | undefined;
   currentProjectId?: string | null;
   currentRepoOwner?: string | null;
@@ -377,6 +387,30 @@ export function resolveFreeTierSandboxReuse(input: {
   isAdmin?: boolean;
   userSessions: SessionSandboxCandidate[];
 }): FreeTierSandboxResolution {
+  // A review model may run untrusted repository tests. Never attach it
+  // to another session's VM, even if it reviews the same repository.
+  if (input.currentReviewIsolation) {
+    return isSandboxSharedAcrossSessions(
+      input.currentSessionId,
+      input.currentSandboxState,
+      input.userSessions,
+    )
+      ? { mode: "detach-and-provision-fresh" }
+      : { mode: "dedicated" };
+  }
+  const reviewCandidates = input.userSessions.filter(isReadOnlyReviewSandbox);
+  if (
+    isSandboxSharedAcrossSessions(
+      input.currentSessionId,
+      input.currentSandboxState,
+      reviewCandidates,
+    )
+  ) {
+    return { mode: "detach-and-provision-fresh" };
+  }
+  const reusableSessions = input.userSessions.filter(
+    (session) => !isReadOnlyReviewSandbox(session),
+  );
   const plan = getPlanDefinition(input.userPlan);
   const isSharedPlan = plan.id === "free" || plan.id === "plus";
 
@@ -411,7 +445,7 @@ export function resolveFreeTierSandboxReuse(input: {
     // If this session belongs to a project, reuse an existing sandbox from a
     // sibling session in the exact same project so project chats share 1 VM.
     if (hasProjectScope) {
-      const sameProjectCandidates = input.userSessions.filter((s) => {
+      const sameProjectCandidates = reusableSessions.filter((s) => {
         if (s.id === input.currentSessionId) return false;
         if (s.status === "archived") return false;
         if (!s.sandboxState) return false;
@@ -438,7 +472,7 @@ export function resolveFreeTierSandboxReuse(input: {
     return { mode: "keep-existing" };
   }
 
-  const candidates = input.userSessions.filter((s) => {
+  const candidates = reusableSessions.filter((s) => {
     if (s.id === input.currentSessionId) return false;
     if (!s.sandboxState) return false;
     if (String(s.sandboxState.type) !== input.requestedProviderType) {

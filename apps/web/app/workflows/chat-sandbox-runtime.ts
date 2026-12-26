@@ -91,7 +91,7 @@ async function getReadySessionSandbox(params: {
       { isUserAdmin },
       { getUserBillingState },
       { getPlanDefinition },
-      { isSandboxSharedAcrossSessions },
+      { isSandboxSharedAcrossSessions, isReadOnlyReviewSandbox },
     ] = await Promise.all([
       import("@/lib/db/sessions"),
       import("@/lib/db/users"),
@@ -102,8 +102,23 @@ async function getReadySessionSandbox(params: {
 
     const [isAdmin, userSessions] = await Promise.all([
       isUserAdmin(params.userId).catch(() => false),
-      getSessionsByUserId(params.userId).catch(() => []),
+      getSessionsByUserId(params.userId).catch((error) => {
+        if (isReadOnlyReviewSandbox(activeSession)) throw error;
+        return [];
+      }),
     ]);
+    if (
+      isReadOnlyReviewSandbox(activeSession) &&
+      isSandboxSharedAcrossSessions(
+        activeSession.id,
+        activeSession.sandboxState,
+        userSessions,
+      )
+    ) {
+      throw new Error(
+        "Read-only review cannot use a shared workspace. Start a new isolated review.",
+      );
+    }
     const billingState = await getUserBillingState(params.userId, {
       isAdmin,
     }).catch(() => null);

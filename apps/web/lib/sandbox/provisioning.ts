@@ -24,6 +24,7 @@ import {
   getSandboxPlanPolicy,
   getSandboxRuntimeHandle,
   isSnapshotRestorable,
+  isReadOnlyReviewSandbox,
   resolveFreeTierSandboxReuse,
   resolveSandboxVcpusForPlan,
   selectIdleSandboxesToEvict,
@@ -292,7 +293,10 @@ export async function provisionSessionSandbox(params: {
   const [user, isAdmin, userSessions] = await Promise.all([
     getUserById(session.userId),
     isUserAdmin(session.userId).catch(() => false),
-    getSessionsByUserId(session.userId).catch(() => []),
+    getSessionsByUserId(session.userId).catch((error) => {
+      if (isReadOnlyReviewSandbox(session)) throw error;
+      return [];
+    }),
   ]);
   if (!user) {
     throw new Error("User not found");
@@ -304,8 +308,10 @@ export async function provisionSessionSandbox(params: {
   const isFreeUser = !isAdmin && plan.id === "free";
 
   const provider = resolveSessionProvider(session);
+  const reviewIsolation = isReadOnlyReviewSandbox(session);
   const reuseDecision = resolveFreeTierSandboxReuse({
     currentSessionId: session.id,
+    currentReviewIsolation: reviewIsolation,
     currentSandboxState: session.sandboxState,
     currentProjectId: session.projectId,
     currentRepoOwner: session.repoOwner,
@@ -472,9 +478,16 @@ export async function provisionSessionSandbox(params: {
     });
 
   const needsFreshDedicatedVm =
-    !sandboxPolicy.sharedVm &&
+    (!sandboxPolicy.sharedVm ||
+      reviewIsolation ||
+      userSessions.some(
+        (other) =>
+          isReadOnlyReviewSandbox(other) &&
+          getSandboxRuntimeHandle(other.sandboxState) !== null,
+      )) &&
     (reuseDecision.mode === "detach-and-provision-fresh" ||
-      (reuseDecision.mode === "dedicated" &&
+      ((reuseDecision.mode === "dedicated" ||
+        reuseDecision.mode === "provision-first") &&
         getSandboxRuntimeHandle(session.sandboxState) === null));
 
   if (needsFreshDedicatedVm) {
