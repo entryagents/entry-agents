@@ -142,15 +142,15 @@ export function formatCacheWriteTotal(totals: SessionUsageTotals): string {
   if (totals.cacheWriteCoverage === "complete")
     return formatTokens(totals.cacheWriteTokens);
   return totals.cacheWriteTokens > 0
-    ? `≥${formatTokens(totals.cacheWriteTokens)}`
+    ? `≥${totals.cacheWriteTokens.toLocaleString("en-US")}`
     : "—";
 }
 
 export function cacheWriteTotalDescription(totals: SessionUsageTotals): string {
   if (totals.cacheWriteCoverage === "complete")
-    return "Provider-reported prompt cache writes";
+    return `${totals.cacheWriteTokens.toLocaleString("en-US")} provider-reported prompt cache-write tokens`;
   if (totals.cacheWriteCoverage === "partial")
-    return "Some usage receipts lack cache-write details; reported writes are a lower bound";
+    return `${totals.cacheWriteTokens.toLocaleString("en-US")} reported cache-write tokens; some receipts lack details`;
   return "Cache-write details unavailable";
 }
 

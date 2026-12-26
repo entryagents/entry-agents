@@ -412,7 +412,7 @@ describe("provider-reported cache writes and context occupancy", () => {
     );
     expect(
       formatCacheWriteTotal(view([haikuReceipt, unknown]).sessionTotals),
-    ).toBe("≥2.2k");
+    ).toBe("≥2,244");
     expect(view([haikuReceipt, unknown]).sessionTotals.totalTokens).toBe(4522);
   });
   test("shared deduped chat snapshot counts a streamed/server receipt only once", () => {
