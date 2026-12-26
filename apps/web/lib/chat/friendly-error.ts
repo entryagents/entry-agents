@@ -42,6 +42,9 @@ export function toSafeChatError(message: string): Error {
   return new Error(`${SAFE_CHAT_ERROR_PREFIX}${message}`);
 }
 
+export const STREAM_METADATA_UNCONFIRMED =
+  "Agent step metadata was not confirmed after the UI stream ended.";
+
 /**
  * Stable classification bucket for an error. Extracted out of
  * toFriendlyChatErrorText (2026-08-20) so the same classification can
@@ -624,7 +627,8 @@ function hasLostDurableStepOutcome(error: unknown): boolean {
           : undefined;
     if (
       typeof message === "string" &&
-      message.trim() === CATEGORY_MESSAGES.durable_step_lost
+      (message.trim() === CATEGORY_MESSAGES.durable_step_lost ||
+        message.trim() === STREAM_METADATA_UNCONFIRMED)
     ) {
       return true;
     }

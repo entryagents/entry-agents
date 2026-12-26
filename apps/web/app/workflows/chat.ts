@@ -123,6 +123,10 @@ import {
   waitWithinDeadline,
 } from "@/lib/chat/monitor-deadline";
 import { startStepPhaseDiagnostics } from "@/lib/chat/step-phase-diagnostics";
+import {
+  settleStreamMetadata,
+  StreamMetadataUnconfirmedError,
+} from "@/lib/chat/stream-metadata-deadline";
 import type {
   WebAgentCommitData,
   WebAgentCommitDataPart,
@@ -144,6 +148,8 @@ import {
   hasAutoCommitChangesStep,
   kickSandboxLifecycleStep,
   persistFinalAssistantMessage,
+  persistUnconfirmedAssistantFailureStep,
+  normalizeStoredChatMessage,
   persistAssistantMessage,
   persistAssistantMessageInternal,
   persistAssistantMessageWithToolResults,
@@ -5082,7 +5088,10 @@ export async function runAgentWorkflow(options: Options) {
       }
 
       const errorText = getSetupErrorMessage(error, isRepeatFailure);
-      if (pendingAssistantResponse.parts.length === 0) {
+      if (
+        errorCategory !== "durable_step_lost" &&
+        pendingAssistantResponse.parts.length === 0
+      ) {
         const recovered = await getPersistedAssistantMessageStep(
           options.chatId,
           assistantId,
@@ -5114,7 +5123,7 @@ export async function runAgentWorkflow(options: Options) {
             turnError: errorText,
           },
         };
-        if (!streamClosed) {
+        if (!streamClosed && errorCategory !== "durable_step_lost") {
           await sendTextMessage(writable, "setup-error", errorText).catch(
             () => {},
           );
@@ -5132,7 +5141,37 @@ export async function runAgentWorkflow(options: Options) {
         };
       }
 
-      if (pendingAssistantResponse.parts.length > 0) {
+      if (errorCategory === "durable_step_lost") {
+        const settled = await persistUnconfirmedAssistantFailureStep(
+          options.chatId,
+          pendingAssistantResponse,
+          workflowRunId,
+          errorText,
+        ).catch(() => ({ kind: "error" as const }));
+        if (settled.kind === "conflict") {
+          // Exact assistant/run ownership moved or the user cancelled.
+          // Match normal final-persist conflict: only our own fenced cleanup
+          // and accounting may continue, not the newer chat's finalization.
+          lostStreamOwnership = true;
+          workflowStatus = "aborted";
+          return;
+        }
+        if (settled.kind === "settled") {
+          pendingAssistantResponse = settled.message;
+          // Do not replace run-only totalUsage with cumulative checkpoint
+          // usage; continuation segments already accounted prior receipts.
+          if (
+            !streamClosed &&
+            !hasVisibleFailureContext &&
+            extractPlainText(settled.message.parts).trim() === errorText
+          ) {
+            await sendTextMessage(writable, "setup-error", errorText).catch(
+              () => {},
+            );
+          }
+        }
+        // A conflicting/missing owner cannot authorize a generic stale upsert.
+      } else if (pendingAssistantResponse.parts.length > 0) {
         await persistAssistantMessage(
           options.chatId,
           pendingAssistantResponse,
@@ -5658,6 +5697,7 @@ const runAgentStep = async (
   let streamWriteFailed = false;
   let didWriteOutputToWritable = false;
   let stepFinishedThisInvocation = false;
+  let stepMetadataUnconfirmed = false;
   let inStreamErrorText: string | undefined;
   let rawTopLevelStreamError: unknown;
   let responseMessage: WebAgentUIMessage | undefined;
@@ -7921,19 +7961,29 @@ const runAgentStep = async (
 
     let rawStepUsageIncludesExisting = false;
     try {
-      const resolved = await Promise.all([
-        result.totalUsage,
-        result.finishReason,
-        result.rawFinishReason,
-        result.response,
-        result.steps,
-      ]);
+      const resolved = await settleStreamMetadata(
+        () =>
+          [
+            result.totalUsage,
+            result.finishReason,
+            result.rawFinishReason,
+            result.response,
+            result.steps,
+          ] as const,
+      );
       rawStepUsage = resolved[0];
       finishReason = resolved[1];
       rawFinishReason = resolved[2];
       response = resolved[3] as { messages: ModelMessage[] };
       rawSteps = resolved[4];
     } catch (metadataError) {
+      if (metadataError instanceof StreamMetadataUnconfirmedError) {
+        // No bound expired while active model/tools ran; the UI stream already
+        // closed. Preserve saved output and metered receipts, but an absent
+        // final result cannot certify usage, finish or safe replay.
+        stepMetadataUnconfirmed = true;
+        throw metadataError;
+      }
       if (!stepFinishedThisInvocation && !didWriteOutputToWritable) {
         throw metadataError;
       }
@@ -8496,10 +8546,12 @@ const runAgentStep = async (
       [...streamedTextById.values()].some((text) => text.trim().length > 0);
     const mayHaveExecutedTool =
       freshPartialEvidence.toolStarted || liveStepToolParts.size > 0;
-    const maySafelyRetry = canRetryInterruptedStep({
-      visibleText: hasVisiblePartialText,
-      toolStarted: mayHaveExecutedTool,
-    });
+    const maySafelyRetry =
+      !stepMetadataUnconfirmed &&
+      canRetryInterruptedStep({
+        visibleText: hasVisiblePartialText,
+        toolStarted: mayHaveExecutedTool,
+      });
     const reconstructedPartial = reconstructStepModelMessages({
       streamedTextOrder,
       streamedTextById,
@@ -8533,6 +8585,7 @@ const runAgentStep = async (
       });
     }
     if (
+      !stepMetadataUnconfirmed &&
       stepFinishedThisInvocation &&
       partialMessage &&
       !inStreamErrorText &&
@@ -8786,22 +8839,16 @@ async function getPersistedAssistantMessageStep(
   "use step";
 
   try {
-    const { getChatMessages } = await import("@/lib/db/sessions");
-    const rows = await getChatMessages(chatId);
-    const match = rows.find(
-      (m) => m.id === messageId && m.role === "assistant",
-    );
-    if (!match) return null;
-    const rawParts = Array.isArray(match.parts) ? match.parts : [];
-    if (rawParts.length === 0) return null;
-    return {
+    const { getChatMessageByIdForChat } = await import("@/lib/db/sessions");
+    const match = await getChatMessageByIdForChat(messageId, chatId);
+    if (!match || match.role !== "assistant") return null;
+    const normalized = normalizeStoredChatMessage(match);
+    if (normalized.parts.length === 0) return null;
+    return withoutUndefined({
+      ...normalized,
       id: match.id,
-      role: "assistant",
-      parts: rawParts as WebAgentUIMessage["parts"],
-      ...(match.metadata
-        ? { metadata: match.metadata as WebAgentUIMessage["metadata"] }
-        : {}),
-    };
+      role: "assistant" as const,
+    });
   } catch {
     return null;
   }
