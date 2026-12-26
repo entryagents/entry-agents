@@ -148,7 +148,7 @@ mock.module("./client", () => ({
 const {
   assertSandboxAdmissionOwner,
   cancelSandboxAdmission,
-  completeSandboxAdmission,
+  publishSandboxAdmission,
   getSandboxAdmissionBySessionId,
   markSandboxAdmissionUncertain,
   releaseUndispatchedSandboxAdmission,
@@ -294,7 +294,7 @@ describe("Entry actual queue storage API (SQL adapter)", () => {
     expect(rows.sandbox_admissions).toHaveLength(1);
     await expect(
       assertSandboxAdmissionOwner({ ...reservation, token: "wrong-token" }),
-    ).rejects.toThrow("ownership changed");
+    ).rejects.toThrow("ownership or workspace changed");
   });
   test("verified pre-dispatch release is idempotent and admits waiter", async () => {
     const reservation = await request("a1");
@@ -317,17 +317,113 @@ describe("Entry actual queue storage API (SQL adapter)", () => {
     expect((await waiting("a2")).position).toBe(1);
     expect(rows.sandbox_admissions[0].status).toBe("uncertain");
   });
-  test("completion requires matching persisted machine identity, releases once", async () => {
+  test("atomic publication requires matching provider identity and releases once", async () => {
     const reservation = await request("a1");
-    expect(await completeSandboxAdmission(reservation, "boxd:vm")).toBe(false);
-    rows.sessions[0].sandboxState = {
+    const data = {
+      lifecycleVersion: 1,
+      sandboxState: {
+        type: "boxd" as const,
+        machineId: "vm",
+        machineName: reservation.machineName,
+      },
+    };
+    expect(
+      await publishSandboxAdmission(reservation, {
+        ...data,
+        sandboxState: { ...data.sandboxState, machineName: "wrong" },
+      }),
+    ).toBeUndefined();
+    expect(await publishSandboxAdmission(reservation, data)).toMatchObject(
+      data,
+    );
+    expect(await publishSandboxAdmission(reservation, data)).toBeUndefined();
+    expect(await waiting("a2")).toBeInstanceOf(SandboxCapacityQueuedError);
+  });
+  test("publication refuses lifecycle version change and retains reservation", async () => {
+    const reservation = await request("a1");
+    rows.sessions[0].lifecycleVersion = 1;
+    await expect(assertSandboxAdmissionOwner(reservation)).rejects.toThrow(
+      "workspace changed",
+    );
+    expect(
+      await publishSandboxAdmission(reservation, {
+        lifecycleVersion: 1,
+        sandboxState: {
+          type: "boxd",
+          machineId: "stale-vm",
+          machineName: reservation.machineName,
+        },
+      }),
+    ).toBeUndefined();
+    expect(rows.sessions[0].sandboxState).toBeNull();
+    expect(rows.sandbox_admissions[0].status).toBe("reserved");
+  });
+  test("fresh request refuses a provider name already owned by another session", async () => {
+    rows.sessions[1].sandboxState = {
       type: "boxd",
-      machineId: "vm",
+      machineId: "existing-vm",
+      machineName: "machine-a1",
+    };
+    await expect(request("a1")).rejects.toBeInstanceOf(
+      SandboxAdmissionRecoveryRequiredError,
+    );
+    expect(rows.sandbox_admissions).toHaveLength(0);
+  });
+  test("pre-dispatch owner check rejects a newly bound provider name alias", async () => {
+    const reservation = await request("a1");
+    rows.sessions[1].sandboxState = {
+      type: "boxd",
+      machineId: "other-vm",
       machineName: reservation.machineName,
     };
-    expect(await completeSandboxAdmission(reservation, "boxd:vm")).toBe(true);
-    expect(await completeSandboxAdmission(reservation, "boxd:vm")).toBe(false);
-    expect(await waiting("a2")).toBeInstanceOf(SandboxCapacityQueuedError);
+    await expect(assertSandboxAdmissionOwner(reservation)).rejects.toThrow(
+      "workspace changed",
+    );
+    expect(rows.sandbox_admissions[0].status).toBe("reserved");
+  });
+  test("publication refuses conflicting physical handle already bound to another chat", async () => {
+    const reservation = await request("a1");
+    rows.sessions[1].sandboxState = {
+      type: "boxd",
+      machineId: "shared-vm",
+      machineName: "existing",
+    };
+    expect(
+      await publishSandboxAdmission(reservation, {
+        lifecycleVersion: 1,
+        sandboxState: {
+          type: "boxd",
+          machineId: "shared-vm",
+          machineName: reservation.machineName,
+        },
+      }),
+    ).toBeUndefined();
+    expect(rows.sessions[0].sandboxState).toBeNull();
+    expect(rows.sandbox_admissions[0].status).toBe("reserved");
+  });
+  test("publication refuses branch change even without version increment", async () => {
+    const reservation = await request("a1");
+    rows.sessions[0].branch = "changed";
+    expect(
+      await publishSandboxAdmission(reservation, {
+        lifecycleVersion: 1,
+        sandboxState: {
+          type: "boxd",
+          machineId: "stale-vm",
+          machineName: reservation.machineName,
+        },
+      }),
+    ).toBeUndefined();
+    expect(rows.sessions[0].branch).toBe("changed");
+    expect(rows.sandbox_admissions[0].status).toBe("reserved");
+  });
+  test("locked effective plan rejects expired subscription before delivery", async () => {
+    rows.users[0].plan = "scale_monthly";
+    rows.users[0].billingCycleAnchor = new Date(0);
+    await expect(request("a1", "a", { requestedVcpus: 4 })).rejects.toThrow(
+      "plan capacity",
+    );
+    expect(rows.sandbox_admissions).toHaveLength(0);
   });
   test("stale lifecycle version does not insert a queue row", async () => {
     await expect(
@@ -391,14 +487,16 @@ describe("Entry actual queue storage API (SQL adapter)", () => {
       SandboxAdmissionRecoveryRequiredError,
     );
     expect(rows.sandbox_admissions[0].status).toBe("uncertain");
-    rows.sessions[0].sandboxState = {
-      type: "boxd",
-      machineId: "late-vm",
-      machineName: reservation.machineName,
-    };
-    expect(await completeSandboxAdmission(reservation, "boxd:late-vm")).toBe(
-      true,
-    );
+    expect(
+      await publishSandboxAdmission(reservation, {
+        lifecycleVersion: 1,
+        sandboxState: {
+          type: "boxd",
+          machineId: "late-vm",
+          machineName: reservation.machineName,
+        },
+      }),
+    ).toMatchObject({ sandboxState: { machineId: "late-vm" } });
     expect(rows.sandbox_admissions).toHaveLength(0);
   });
   test("immediate-only capacity failure does not leave a waiter", async () => {

@@ -1,7 +1,14 @@
 import "server-only";
 import { and, eq, gt, lte, inArray } from "drizzle-orm";
 import { db } from "./client";
-import { projects, sandboxAdmissions, sessions, users } from "./schema";
+import {
+  type NewSession,
+  projects,
+  sandboxAdmissions,
+  sessions,
+  users,
+} from "./schema";
+import { shouldAutoRevertToFree } from "@/lib/billing/plans";
 import {
   getSandboxPlanPolicy,
   getSandboxRuntimeHandle,
@@ -25,7 +32,67 @@ export type SandboxAdmissionReservation = {
   sessionId: string;
   machineName: string;
   requestedVcpus: number;
+  expectedLifecycleVersion: number;
+  expectedRuntimeHandle: string | null;
+  workspaceFingerprint: string;
 };
+
+type WorkspaceIdentity = Pick<
+  typeof sessions.$inferSelect,
+  | "projectId"
+  | "repoOwner"
+  | "repoName"
+  | "cloneUrl"
+  | "branch"
+  | "isNewBranch"
+  | "prNumber"
+  | "kind"
+  | "readOnlyGithub"
+  | "sandboxState"
+  | "snapshotUrl"
+  | "sandboxProvisioningRunId"
+>;
+
+/** Fields that determine which disk, checkout and owner the provider may use.
+ * A branch/project edit does not necessarily increment lifecycleVersion. */
+export function sandboxAdmissionWorkspaceFingerprint(
+  session: WorkspaceIdentity,
+): string {
+  return JSON.stringify([
+    session.projectId ?? null,
+    session.repoOwner ?? null,
+    session.repoName ?? null,
+    session.cloneUrl ?? null,
+    session.branch ?? null,
+    session.isNewBranch ?? false,
+    session.prNumber ?? null,
+    session.kind ?? "interactive",
+    session.readOnlyGithub ?? false,
+    session.sandboxState?.type ?? null,
+    session.sandboxState?.type === "boxd"
+      ? (session.sandboxState.machineName ?? null)
+      : null,
+    session.snapshotUrl ?? null,
+    session.sandboxProvisioningRunId ?? null,
+  ]);
+}
+
+function matchesReservationWorkspace(
+  session: typeof sessions.$inferSelect,
+  reservation: SandboxAdmissionReservation,
+): boolean {
+  return (
+    session.status !== "archived" &&
+    !["archived", "hibernating", "migrating"].includes(
+      session.lifecycleState ?? "",
+    ) &&
+    session.lifecycleVersion === reservation.expectedLifecycleVersion &&
+    getSandboxRuntimeHandle(session.sandboxState) ===
+      reservation.expectedRuntimeHandle &&
+    sandboxAdmissionWorkspaceFingerprint(session) ===
+      reservation.workspaceFingerprint
+  );
+}
 
 /** All fresh allocation ingress must use this transaction BEFORE provider IO.
  * User row lock serializes queue sequence + occupancy + grant. Reservation
@@ -37,12 +104,17 @@ export async function requestSandboxAdmission(input: {
   machineName: string;
   expectedLifecycleVersion: number;
   expectedRuntimeHandle: string | null;
+  expectedWorkspaceFingerprint?: string;
   expectedQueueId?: string;
   queueOnCapacity?: boolean;
 }): Promise<SandboxAdmissionReservation> {
   const result = await db.transaction(async (tx) => {
     const [user] = await tx
-      .select({ plan: users.plan, isAdmin: users.isAdmin })
+      .select({
+        plan: users.plan,
+        isAdmin: users.isAdmin,
+        billingCycleAnchor: users.billingCycleAnchor,
+      })
       .from(users)
       .where(eq(users.id, input.userId))
       .for("update");
@@ -60,6 +132,12 @@ export async function requestSandboxAdmission(input: {
     if (
       !session ||
       session.status === "archived" ||
+      ["archived", "hibernating", "migrating"].includes(
+        session.lifecycleState ?? "",
+      ) ||
+      (input.expectedWorkspaceFingerprint !== undefined &&
+        sandboxAdmissionWorkspaceFingerprint(session) !==
+          input.expectedWorkspaceFingerprint) ||
       session.lifecycleVersion !== input.expectedLifecycleVersion ||
       getSandboxRuntimeHandle(session.sandboxState) !==
         input.expectedRuntimeHandle
@@ -69,7 +147,12 @@ export async function requestSandboxAdmission(input: {
       );
     }
     const now = new Date();
-    const policy = getSandboxPlanPolicy(user.plan, user.isAdmin);
+    const effectivePlan =
+      !user.isAdmin &&
+      shouldAutoRevertToFree(user.plan, user.billingCycleAnchor, now.getTime())
+        ? "free"
+        : user.plan;
+    const policy = getSandboxPlanPolicy(effectivePlan, user.isAdmin);
     await tx
       .delete(sandboxAdmissions)
       .where(
@@ -157,6 +240,26 @@ export async function requestSandboxAdmission(input: {
       .select()
       .from(sessions)
       .where(eq(sessions.userId, input.userId));
+    // A legacy alias with the exact provider name must not be bootstrapped
+    // or resized as a supposedly fresh allocation for a different session.
+    if (
+      allSessions.some(
+        (other) =>
+          other.id !== input.sessionId &&
+          other.sandboxState?.type === "boxd" &&
+          other.sandboxState.machineName === input.machineName,
+      )
+    ) {
+      await tx
+        .delete(sandboxAdmissions)
+        .where(
+          and(
+            eq(sandboxAdmissions.id, id),
+            eq(sandboxAdmissions.status, "waiting"),
+          ),
+        );
+      return { status: "uncertain" } as const;
+    }
     const sizeRows = await tx
       .select({
         id: projects.id,
@@ -264,6 +367,9 @@ export async function requestSandboxAdmission(input: {
         sessionId: input.sessionId,
         machineName: input.machineName,
         requestedVcpus: input.requestedVcpus,
+        expectedLifecycleVersion: input.expectedLifecycleVersion,
+        expectedRuntimeHandle: input.expectedRuntimeHandle,
+        workspaceFingerprint: sandboxAdmissionWorkspaceFingerprint(session),
       },
     } as const;
   });
@@ -286,19 +392,53 @@ export async function requestSandboxAdmission(input: {
 export async function assertSandboxAdmissionOwner(
   reservation: SandboxAdmissionReservation,
 ): Promise<void> {
-  const [row] = await db
-    .select({ id: sandboxAdmissions.id })
-    .from(sandboxAdmissions)
-    .where(
-      and(
-        eq(sandboxAdmissions.id, reservation.id),
-        eq(sandboxAdmissions.ownerToken, reservation.token),
-        eq(sandboxAdmissions.status, "reserved"),
-      ),
-    );
-  if (!row)
+  const owned = await db.transaction(async (tx) => {
+    await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, reservation.userId))
+      .for("update");
+    const [session] = await tx
+      .select()
+      .from(sessions)
+      .where(
+        and(
+          eq(sessions.id, reservation.sessionId),
+          eq(sessions.userId, reservation.userId),
+        ),
+      )
+      .for("update");
+    if (!session || !matchesReservationWorkspace(session, reservation))
+      return false;
+    const otherSessions = await tx
+      .select({ id: sessions.id, sandboxState: sessions.sandboxState })
+      .from(sessions)
+      .where(eq(sessions.userId, reservation.userId));
+    if (
+      otherSessions.some(
+        (other) =>
+          other.id !== reservation.sessionId &&
+          other.sandboxState?.type === "boxd" &&
+          other.sandboxState.machineName === reservation.machineName,
+      )
+    )
+      return false;
+    const [row] = await tx
+      .select({ id: sandboxAdmissions.id })
+      .from(sandboxAdmissions)
+      .where(
+        and(
+          eq(sandboxAdmissions.id, reservation.id),
+          eq(sandboxAdmissions.ownerToken, reservation.token),
+          eq(sandboxAdmissions.status, "reserved"),
+        ),
+      )
+      .for("update");
+    return Boolean(row);
+  });
+  if (!owned)
     throw new Error(
-      "Sandbox admission ownership changed before provider dispatch",
+      "Sandbox admission ownership or workspace changed before provider dispatch",
     );
 }
 
@@ -332,11 +472,24 @@ export async function markSandboxAdmissionUncertain(
     );
 }
 
-/** Release only after the matching provider identity is durably published. */
-export async function completeSandboxAdmission(
+/** Publish the verified physical identity and release the reservation in one
+ * transaction. A stale workspace version, branch, owner or runtime reference
+ * leaves the reservation intact for recovery; never overwrite newer work. */
+export async function publishSandboxAdmission(
   reservation: SandboxAdmissionReservation,
-  handle: string,
-): Promise<boolean> {
+  data: Partial<Omit<NewSession, "id" | "userId" | "createdAt">>,
+): Promise<typeof sessions.$inferSelect | undefined> {
+  const state = data.sandboxState;
+  if (
+    !state ||
+    state.type !== "boxd" ||
+    !getSandboxRuntimeHandle(state) ||
+    state.machineName !== reservation.machineName ||
+    (state.allocatedVcpus !== undefined &&
+      state.allocatedVcpus !== reservation.requestedVcpus) ||
+    data.lifecycleVersion !== reservation.expectedLifecycleVersion + 1
+  )
+    return undefined;
   return db.transaction(async (tx) => {
     await tx
       .select({ id: users.id })
@@ -344,7 +497,7 @@ export async function completeSandboxAdmission(
       .where(eq(users.id, reservation.userId))
       .for("update");
     const [session] = await tx
-      .select({ state: sessions.sandboxState })
+      .select()
       .from(sessions)
       .where(
         and(
@@ -353,14 +506,48 @@ export async function completeSandboxAdmission(
         ),
       )
       .for("update");
+    if (!session || !matchesReservationWorkspace(session, reservation))
+      return undefined;
+    const [owned] = await tx
+      .select({ id: sandboxAdmissions.id })
+      .from(sandboxAdmissions)
+      .where(
+        and(
+          eq(sandboxAdmissions.id, reservation.id),
+          eq(sandboxAdmissions.ownerToken, reservation.token),
+          inArray(sandboxAdmissions.status, ["reserved", "uncertain"]),
+        ),
+      )
+      .for("update");
+    if (!owned) return undefined;
+    const providerHandle = getSandboxRuntimeHandle(state);
+    const otherSessions = await tx
+      .select({ id: sessions.id, sandboxState: sessions.sandboxState })
+      .from(sessions)
+      .where(eq(sessions.userId, reservation.userId));
     if (
-      !session ||
-      getSandboxRuntimeHandle(session.state) !== handle ||
-      session.state?.type !== "boxd" ||
-      session.state.machineName !== reservation.machineName
+      otherSessions.some(
+        (other) =>
+          other.id !== reservation.sessionId &&
+          (getSandboxRuntimeHandle(other.sandboxState) === providerHandle ||
+            (other.sandboxState?.type === "boxd" &&
+              other.sandboxState.machineName === reservation.machineName)),
+      )
     )
-      return false;
-    const [deleted] = await tx
+      return undefined;
+    const [published] = await tx
+      .update(sessions)
+      .set({ ...data, updatedAt: new Date() })
+      .where(
+        and(
+          eq(sessions.id, reservation.sessionId),
+          eq(sessions.userId, reservation.userId),
+          eq(sessions.lifecycleVersion, reservation.expectedLifecycleVersion),
+        ),
+      )
+      .returning();
+    if (!published) return undefined;
+    const [released] = await tx
       .delete(sandboxAdmissions)
       .where(
         and(
@@ -370,7 +557,9 @@ export async function completeSandboxAdmission(
         ),
       )
       .returning({ id: sandboxAdmissions.id });
-    return Boolean(deleted);
+    if (!released)
+      throw new Error("Sandbox reservation ownership changed during publish");
+    return published;
   });
 }
 

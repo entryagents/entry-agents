@@ -28,6 +28,8 @@ import {
   type NewSession,
   type NewShare,
   sessions,
+  sandboxAdmissions,
+  users,
   shares,
 } from "./schema";
 
@@ -669,7 +671,11 @@ export async function claimSessionSandboxProvisioningRunId(
           : []),
         or(
           isNull(sessions.lifecycleState),
-          ne(sessions.lifecycleState, "hibernating"),
+          and(
+            ne(sessions.lifecycleState, "hibernating"),
+            ne(sessions.lifecycleState, "migrating"),
+            ne(sessions.lifecycleState, "archived"),
+          ),
         ),
       ),
     )
@@ -729,26 +735,69 @@ export async function clearSessionSandboxProvisioningRunIdIfOwned(
 }
 
 export async function deleteSession(sessionId: string): Promise<boolean> {
-  // Never remove the last durable reference to an allocated Boxd disk.
-  // This conditional DELETE is checked by Postgres on the current row so
-  // provider allocation/cleanup cannot race a stale owner-facing read.
-  const deleted = await db
-    .delete(sessions)
-    .where(
-      and(
-        eq(sessions.id, sessionId),
-        isNull(sessions.sandboxProvisioningRunId),
-        or(
-          sql`COALESCE(${sessions.sandboxState}->>'type', '') <> 'boxd'`,
+  // Discover owner before taking locks, then use the same user -> session
+  // -> admission ordering as provisioning. RESTRICT must retain uncertain
+  // allocations, not turn ordinary expired or cancelled waiters into 500s.
+  const [owner] = await db
+    .select({ userId: sessions.userId })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId));
+  if (!owner) return false;
+  return db.transaction(async (tx) => {
+    const [user] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, owner.userId))
+      .for("update");
+    if (!user) return false;
+    const [session] = await tx
+      .select({ id: sessions.id })
+      .from(sessions)
+      .where(and(eq(sessions.id, sessionId), eq(sessions.userId, owner.userId)))
+      .for("update");
+    if (!session) return false;
+    const [admission] = await tx
+      .select({ status: sandboxAdmissions.status })
+      .from(sandboxAdmissions)
+      .where(
+        and(
+          eq(sandboxAdmissions.sessionId, sessionId),
+          eq(sandboxAdmissions.userId, owner.userId),
+        ),
+      )
+      .for("update");
+    if (admission && admission.status !== "waiting") return false;
+    if (admission) {
+      await tx
+        .delete(sandboxAdmissions)
+        .where(
           and(
-            sql`COALESCE(${sessions.sandboxState}->>'machineId', '') = ''`,
-            sql`COALESCE(${sessions.sandboxState}->>'machineName', '') = ''`,
+            eq(sandboxAdmissions.sessionId, sessionId),
+            eq(sandboxAdmissions.userId, owner.userId),
+            eq(sandboxAdmissions.status, "waiting"),
+          ),
+        );
+    }
+    // Never remove the last durable reference to an allocated Boxd disk.
+    const deleted = await tx
+      .delete(sessions)
+      .where(
+        and(
+          eq(sessions.id, sessionId),
+          eq(sessions.userId, owner.userId),
+          isNull(sessions.sandboxProvisioningRunId),
+          or(
+            sql`COALESCE(${sessions.sandboxState}->>'type', '') <> 'boxd'`,
+            and(
+              sql`COALESCE(${sessions.sandboxState}->>'machineId', '') = ''`,
+              sql`COALESCE(${sessions.sandboxState}->>'machineName', '') = ''`,
+            ),
           ),
         ),
-      ),
-    )
-    .returning({ id: sessions.id });
-  return deleted.length > 0;
+      )
+      .returning({ id: sessions.id });
+    return deleted.length > 0;
+  });
 }
 
 export async function createChat(data: NewChat) {

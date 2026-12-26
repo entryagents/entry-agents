@@ -8,7 +8,8 @@ import {
   assertSandboxAdmissionOwner,
   releaseUndispatchedSandboxAdmission,
   markSandboxAdmissionUncertain,
-  completeSandboxAdmission,
+  publishSandboxAdmission,
+  sandboxAdmissionWorkspaceFingerprint,
   getSandboxAdmissionBySessionId,
   cancelSandboxAdmission,
   type SandboxAdmissionReservation,
@@ -568,6 +569,8 @@ export async function provisionSessionSandbox(params: {
         machineName: freshState.machineName,
         expectedLifecycleVersion: session.lifecycleVersion,
         expectedRuntimeHandle: getSandboxRuntimeHandle(session.sandboxState),
+        expectedWorkspaceFingerprint:
+          sandboxAdmissionWorkspaceFingerprint(session),
         expectedQueueId: params.expectedQueueId,
         queueOnCapacity: params.queueOnCapacity,
       });
@@ -708,7 +711,7 @@ export async function provisionSessionSandbox(params: {
       ? (session.snapshotCreatedAt ?? new Date())
       : null;
 
-    const updatedSession = await updateSessionIfNotArchived(params.sessionId, {
+    const lifecycleUpdate = {
       sandboxState,
       snapshotUrl: preservedSnapshotUrl,
       snapshotCreatedAt: preservedSnapshotCreatedAt,
@@ -719,7 +722,17 @@ export async function provisionSessionSandbox(params: {
           ? FREE_USER_SANDBOX_INACTIVITY_TIMEOUT_MS
           : undefined,
       }),
-    });
+    };
+    const updatedSession = admissionReservation
+      ? await publishSandboxAdmission(admissionReservation, lifecycleUpdate)
+      : await updateSessionIfNotArchived(params.sessionId, lifecycleUpdate);
+
+    if (!updatedSession && admissionReservation) {
+      // The provider result may now be real, but the old workspace identity
+      // is no longer authoritative. Retain capacity and do not stop a VM
+      // which may have gained a different owner or alias.
+      throw new SandboxAdmissionRecoveryRequiredError();
+    }
 
     if (!updatedSession) {
       await stopSandboxAfterArchiveRace({
@@ -730,15 +743,6 @@ export async function provisionSessionSandbox(params: {
         reusedExistingWorkspace,
       });
     }
-
-    if (
-      admissionReservation &&
-      !(await completeSandboxAdmission(
-        admissionReservation,
-        getSandboxRuntimeHandle(sandboxState)!,
-      ))
-    )
-      throw new SandboxAdmissionRecoveryRequiredError();
 
     // Install global skills in the background once the sandbox is already active
     // so sandbox startup stays instant and is never blocked by downloads.

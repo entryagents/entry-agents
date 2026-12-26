@@ -275,6 +275,7 @@ mock.module("@/lib/db/sessions", () => ({
 // Storage integration is tested separately; this route harness exercises the
 // actual provisioning and pure queue policy against mocked provider IO.
 mock.module("@/lib/db/sandbox-admissions", () => ({
+  sandboxAdmissionWorkspaceFingerprint: () => "fixture-fingerprint",
   requestSandboxAdmission: async (input: {
     userId: string;
     sessionId: string;
@@ -325,15 +326,23 @@ mock.module("@/lib/db/sandbox-admissions", () => ({
       sessionId: input.sessionId,
       machineName: input.machineName,
       requestedVcpus: input.requestedVcpus,
+      expectedLifecycleVersion: sessionRecord.lifecycleVersion,
+      expectedRuntimeHandle: null,
+      workspaceFingerprint: "fixture-fingerprint",
     };
   },
   assertSandboxAdmissionOwner: async (r: SandboxAdmissionReservation) => {
     if (!queueRows.some((row) => row.id === r.id && row.status === "reserved"))
       throw new Error("invalid owner");
   },
-  completeSandboxAdmission: async (r: SandboxAdmissionReservation) => {
+  publishSandboxAdmission: async (
+    r: SandboxAdmissionReservation,
+    patch: Record<string, unknown>,
+  ) => {
+    if (archiveDuringProvisioning) return undefined;
     queueRows = queueRows.filter((row) => row.id !== r.id);
-    return true;
+    updateCalls.push({ sessionId: r.sessionId, patch });
+    return { ...sessionRecord, ...patch };
   },
   releaseUndispatchedSandboxAdmission: async (
     r: SandboxAdmissionReservation,
