@@ -19,3 +19,26 @@ Required for the editor and agent runtime:
 `BOXD_BASE_URL` is optional and only needed for a non-default boxd cluster. `PARALLEL_API_KEY` enables the agent web-search tool but is not needed for file editing, shell commands, or normal web fetches. Sign-in provider variables are needed for the enabled OAuth buttons. GitHub App variables are optional until a user connects a repository or uses Git delivery features. See `.env.example` for the complete inventory.
 
 There is no separate sandbox or Workspace charge in the product pricing model. Credits are used for model usage through Entry Gateway.
+
+### Optional dynamic web search
+
+Deployment administrators can set `WEB_SEARCH_POLICY=dynamic` and a server-side
+`EXA_API_KEY` to opt public search queries into Exa. The default remains Parallel
+Fast ($1/1,000 requests at the published list rate). Dynamic selects Exa Lite
+($4/1,000) for technical sources and Exa Auto ($7/1,000) for comparison/research,
+with fresher and general lookups staying on Parallel. These are routing
+heuristics, not benchmark results. Fixed `exa-lite` and `exa-auto` are also
+supported. Set `WEB_SEARCH_MAX_COST_MICRO_USD` explicitly: `5000` allows Lite
+plus Parallel fallback, `8000` permits Auto plus Parallel; omitted/invalid
+values use `1000`, and `0` disables paid calls. The hard per-call ceiling is
+`8000` ($0.008 at published prices), including every attempted request.
+Fallback occurs at most once to the other provider for transient failures or
+empty results, sharing a single 15-second deadline. Search is never fanned out.
+No cross-user query/result cache is maintained. This cap is an estimate per
+tool call, not a monthly budget, billing guarantee, or verified grant balance;
+configure provider-side credit/spend limits before activation. Never send
+secrets or private repository content in public search queries.
+
+References: [Parallel search modes](https://docs.parallel.ai/search/modes),
+[Exa search API](https://exa.ai/docs/reference/search),
+[Exa pricing](https://exa.ai/pricing/).
