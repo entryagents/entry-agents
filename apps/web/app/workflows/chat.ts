@@ -255,7 +255,10 @@ type Options = {
  * every retry, so there is nothing to retry: deliver the notice as the
  * assistant's reply and complete the run normally.
  */
-type UsageBlocked = { blockedNotice: string };
+type UsageBlocked = {
+  blockedNotice: string;
+  blockedCode?: NonNullable<WebAgentUIMessage["metadata"]>["turnErrorCode"];
+};
 
 type ChatModelRuntime = {
   selectedModelId: string;
@@ -954,6 +957,7 @@ async function resolveChatModelRuntime(params: {
     if (!concurrency.allowed && concurrency.code !== "SANDBOX_LIMIT_REACHED") {
       return {
         blockedNotice: concurrency.reason,
+        blockedCode: concurrency.code,
       };
     }
 
@@ -1040,9 +1044,12 @@ async function resolveChatModelRuntime(params: {
       planId: plan.id,
       isAdmin: true,
     });
-    if (!concurrency.allowed) {
+    // As with paid users, a distinct VM shortage is a tool-admission
+    // constraint, not a reason to overwrite/terminate an admin's model turn.
+    if (!concurrency.allowed && concurrency.code !== "SANDBOX_LIMIT_REACHED") {
       return {
         blockedNotice: concurrency.reason,
+        blockedCode: concurrency.code,
       };
     }
     planUsageWindows = shouldApplyPlanWindows(isAdminUser)
@@ -3176,11 +3183,28 @@ export async function runAgentWorkflow(options: Options) {
       skipSandboxLifecycle = true;
       await turnBootstrapPromise.catch(() => {});
       await inputMessagesPersistPromise.catch(() => {});
+      // Re-admission can happen while continuing an assistant with useful
+      // persisted work. Keep that exact output and add a typed notice in
+      // metadata. A new empty turn gets the notice as its only text.
+      const hasPriorParts = pendingAssistantResponse.parts.length > 0;
+      const blockedCode = modelRuntime.blockedCode ?? "SETUP_BLOCKED";
       pendingAssistantResponse = {
         ...pendingAssistantResponse,
-        parts: [{ type: "text", text: notice }],
+        parts: hasPriorParts
+          ? pendingAssistantResponse.parts
+          : [{ type: "text", text: notice }],
+        metadata: {
+          ...pendingAssistantResponse.metadata,
+          turnErrorCode: blockedCode,
+          ...(hasPriorParts ? { turnError: notice } : {}),
+        },
       };
-      await sendTextMessage(writable, "setup-error", notice);
+      await sendSetupBlockedNotice(
+        writable,
+        notice,
+        blockedCode,
+        hasPriorParts,
+      );
       await persistFinalAssistantMessage(
         options.chatId,
         pendingAssistantResponse,
@@ -8971,6 +8995,33 @@ function isAbortError(error: unknown, depth = 0): boolean {
     return isAbortError(error.cause, depth + 1);
   }
   return false;
+}
+
+async function sendSetupBlockedNotice(
+  writable: Writable,
+  notice: string,
+  code: NonNullable<WebAgentUIMessage["metadata"]>["turnErrorCode"],
+  hasPriorParts: boolean,
+) {
+  "use step";
+  const writer = writable.getWriter();
+  try {
+    await writer.write({
+      type: "message-metadata",
+      messageMetadata: {
+        turnErrorCode: code,
+        ...(hasPriorParts ? { turnError: notice } : {}),
+      },
+    });
+    if (!hasPriorParts) {
+      const id = "setup-error";
+      await writer.write({ type: "text-start", id });
+      await writer.write({ type: "text-delta", id, delta: notice });
+      await writer.write({ type: "text-end", id });
+    }
+  } finally {
+    writer.releaseLock();
+  }
 }
 
 async function sendTextMessage(writable: Writable, id: string, text: string) {

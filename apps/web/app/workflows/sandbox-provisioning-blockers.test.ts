@@ -237,6 +237,35 @@ describe("sandbox provisioning terminal workflow behavior", () => {
     expect(clear).toContain("interval '1 millisecond'");
     expect(clear).not.toContain("updatedAt: new Date()");
   });
+  test("capacity exhaustion settles once without Workflow retries and may be explicitly retried", async () => {
+    state.error =
+      "SANDBOX_CONCURRENCY_LIMIT_REACHED: all three workspaces are busy";
+    expect(await sandboxProvisioningWorkflow("session-1")).toEqual({
+      skipped: true,
+      reason: "capacity-unavailable",
+    });
+    expect(state.attempts).toBe(1);
+    expect(state.row.sandboxProvisioningRunId).toBeNull();
+    expect(state.row.lifecycleError).toBe(state.error);
+
+    state.error = "";
+    expect(await kickSandboxProvisioningWorkflow("session-1")).toEqual({
+      status: "active",
+    });
+    expect(state.attempts).toBe(2);
+  });
+
+  test("capacity failure cannot overwrite a newer owner or archived session", async () => {
+    state.error = "SANDBOX_CONCURRENCY_LIMIT_REACHED: all slots occupied";
+    state.replaceOwner = true;
+    expect(await sandboxProvisioningWorkflow("session-1")).toEqual({
+      skipped: true,
+      reason: "run-replaced",
+    });
+    expect(state.row.sandboxProvisioningRunId).toBe("new-owner");
+    expect(state.row.lifecycleError).toBeNull();
+  });
+
   test("unrelated transient error remains eligible for normal workflow retry", async () => {
     state.error = "HTTP 502";
     await expect(sandboxProvisioningWorkflow("session-1")).rejects.toThrow(

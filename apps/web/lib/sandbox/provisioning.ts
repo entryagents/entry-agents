@@ -1,4 +1,5 @@
 import { mustRetainBoxdWorkspace } from "./workspace-identity-policy";
+import { SandboxCapacityUnavailableError } from "./capacity-error";
 import "server-only";
 
 import {
@@ -60,7 +61,6 @@ import { kickSandboxLifecycleWorkflow } from "@/lib/sandbox/lifecycle-kick";
 import {
   isR2SnapshotUrl,
   restoreSandboxWorkspaceFromR2,
-  saveSandboxWorkspaceToR2,
 } from "@/lib/sandbox/r2-sandbox-io";
 import { enforceUserSnapshotCap } from "@/lib/sandbox/snapshot-retention";
 import {
@@ -584,84 +584,33 @@ export async function provisionSessionSandbox(params: {
         busySessionIds,
       });
       if (!admission.allowed) {
-        throw new Error(
-          `SANDBOX_CONCURRENCY_LIMIT_REACHED: Your ${plan.name} plan allows ${sandboxPolicy.maxConcurrentActiveVms} concurrent sandboxes (up to ${sandboxPolicy.maxConcurrentVcpus} active vCPUs). Running or preparing workspaces will not be stopped. Wait for a workspace to finish, or choose a smaller supported VM.`,
+        throw new SandboxCapacityUnavailableError(
+          `Your ${plan.name} plan allows ${sandboxPolicy.maxConcurrentActiveVms} concurrent sandboxes (up to ${sandboxPolicy.maxConcurrentVcpus} active vCPUs). Running or preparing workspaces will not be stopped. Retry when a workspace finishes, or choose a smaller supported VM.`,
         );
       }
       const evictions = admission.evictions;
 
-      const EVICTION_TIMEOUT_MS = 20_000;
+      // Only Boxd has an owned, revalidated backup/confirmed-destroy fence.
+      // The old other-provider branch could time out and clear a live
+      // pointer, or destroy despite backup failure. Let its normal idle
+      // lifecycle/manual stop release capacity instead of unsafe reclamation.
+      if (evictions.some((candidate) => candidate.state.type !== "boxd")) {
+        throw new SandboxCapacityUnavailableError(
+          "Workspace capacity is temporarily unavailable. Existing workspaces will be retained until their normal lifecycle releases capacity.",
+        );
+      }
       await Promise.all(
         evictions.map(async (candidate) => {
-          if (candidate.state.type === "boxd") {
-            const { cleanupBoxdWorkspace } =
-              await import("./verified-boxd-cleanup");
-            if (
-              !candidate.sessionIds[0] ||
-              !(await cleanupBoxdWorkspace(candidate.sessionIds[0]))
-            )
-              throw new Error(
-                "Idle Boxd workspace is busy; cannot reclaim safely",
-              );
-            return;
+          const { cleanupBoxdWorkspace } =
+            await import("./verified-boxd-cleanup");
+          if (
+            !candidate.sessionIds[0] ||
+            !(await cleanupBoxdWorkspace(candidate.sessionIds[0]))
+          ) {
+            throw new SandboxCapacityUnavailableError(
+              "An idle workspace could not be reclaimed safely. Retry when a workspace finishes.",
+            );
           }
-          let savedSnapshotUrl: string | null = null;
-          const primaryEvictedSession = userSessions.find((s) =>
-            candidate.sessionIds.includes(s.id),
-          );
-          const reclaimOne = async () => {
-            try {
-              const idleSandbox = await connectSandbox({
-                state: candidate.state,
-                options: { createIfMissing: false },
-              });
-              try {
-                const archived = await saveSandboxWorkspaceToR2({
-                  sandbox: idleSandbox,
-                  userId: session.userId,
-                  sessionId: candidate.sessionIds[0] ?? session.id,
-                  projectId: primaryEvictedSession?.projectId,
-                });
-                if (archived?.snapshotUrl) {
-                  savedSnapshotUrl = archived.snapshotUrl;
-                }
-              } catch (archiveErr) {
-                console.warn(
-                  `[sandbox] Best-effort R2 workspace archive failed before evicting ${candidate.handle}:`,
-                  archiveErr instanceof Error ? archiveErr.message : archiveErr,
-                );
-              }
-              if (typeof idleSandbox.destroy === "function") {
-                await idleSandbox.destroy().catch(() => {});
-              } else {
-                await idleSandbox.stop().catch(() => {});
-              }
-            } catch {
-              // VM may already be stopped/expired; still clear stale session state.
-            }
-          };
-
-          await Promise.race([
-            reclaimOne(),
-            new Promise<void>((resolve) =>
-              setTimeout(resolve, EVICTION_TIMEOUT_MS),
-            ),
-          ]);
-
-          const snapshotCreatedAt = savedSnapshotUrl ? new Date() : null;
-          await Promise.all(
-            candidate.sessionIds.map((evictedSessionId) =>
-              updateSession(evictedSessionId, {
-                sandboxState: clearSandboxState(candidate.state),
-                ...(savedSnapshotUrl
-                  ? { snapshotUrl: savedSnapshotUrl, snapshotCreatedAt }
-                  : {}),
-              }).catch(() => {}),
-            ),
-          );
-          console.log(
-            `[sandbox] Reclaimed idle LRU sandbox ${candidate.handle} (r2Archive=${savedSnapshotUrl ?? "none"}) from sessions [${candidate.sessionIds.join(", ")}] to make room for ${session.id}`,
-          );
         }),
       );
 
@@ -676,16 +625,13 @@ export async function provisionSessionSandbox(params: {
         );
       }
     } catch (reclaimError) {
-      if (
-        provider.id === "boxd" ||
-        (reclaimError instanceof Error &&
-          reclaimError.message.includes("SANDBOX_CONCURRENCY_LIMIT_REACHED"))
-      )
-        throw reclaimError;
+      // Admission failure is never permission to overcommit or retry
+      // destructive operations on an unverified workspace.
       console.warn(
-        "[sandbox] Best-effort idle sandbox reclamation failed:",
+        "[sandbox] Admission or verified reclamation failed:",
         reclaimError instanceof Error ? reclaimError.message : reclaimError,
       );
+      throw reclaimError;
     }
   }
 

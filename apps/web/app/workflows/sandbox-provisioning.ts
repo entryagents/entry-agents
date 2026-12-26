@@ -65,6 +65,25 @@ async function runProvisioning(sessionId: string, runId: string) {
     // helper stayed provider-neutral and moved into the sandbox
     // package root.
     const message = await toErrorMessage(error);
+    const { isSandboxCapacityUnavailableMessage } =
+      await import("@/lib/sandbox/capacity-error");
+    if (isSandboxCapacityUnavailableMessage(message)) {
+      const persisted = await failSessionSandboxProvisioningRunIfOwned(
+        sessionId,
+        runId,
+        message,
+      );
+      if (!persisted) {
+        await clearSessionSandboxProvisioningRunIdIfOwned(sessionId, runId);
+      }
+      // Capacity is temporary. End the current attempt, not the caller's
+      // work or existing sandboxes; a later explicit kick may retry it.
+      // This does NOT yet implement an automatic per-user FIFO.
+      return {
+        skipped: true,
+        reason: persisted ? "capacity-unavailable" : "run-replaced",
+      };
+    }
     const blocker = classifyProvisioningBlocker(message);
     if (blocker) {
       const persisted = await failSessionSandboxProvisioningRunIfOwned(

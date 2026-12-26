@@ -110,6 +110,11 @@ export type WebAgentMessageMetadata = {
    * and subsequent recovery steps are never split by an inline error string.
    */
   turnError?: string;
+  /** Setup admission stop reason; temporary concurrency is not a hard credit gate. */
+  turnErrorCode?:
+    | "SETUP_BLOCKED"
+    | "SANDBOX_LIMIT_REACHED"
+    | "PER_SANDBOX_CONCURRENCY_REACHED";
   /**
    * True for synthetic compaction confirmation messages persisted after manual
    * `/compact` so context usage drops immediately without inflating session

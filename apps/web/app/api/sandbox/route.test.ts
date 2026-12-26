@@ -471,6 +471,48 @@ describe("/api/sandbox lifecycle kicks", () => {
     expect(stopCalls).toHaveLength(0);
   });
 
+  test("Builder fourth workspace returns temporary 429 and never touches three live VMs", async () => {
+    const { POST } = await routeModulePromise;
+    testPlan = "builder_monthly";
+    sessionRecord = {
+      ...sessionRecord,
+      repoOwner: "owner",
+      repoName: "new",
+      branch: "main",
+    };
+    const active = [1, 2, 3].map((n) => ({
+      ...sessionRecord,
+      id: `live-chat-${n}`,
+      repoName: `repo-${n}`,
+      status: "running",
+      sandboxState: {
+        type: "boxd",
+        machineName: `machine-${n}`,
+        machineId: `physical-${n}`,
+      },
+    }));
+    allUserSessions = [...active, sessionRecord];
+    busyRows = active.map((s) => ({
+      sessionId: s.id,
+      status: "sleeping",
+      activeStreamId: `durable-${s.id}`,
+    }));
+
+    const response = await POST(
+      new Request("http://localhost/api/sandbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: sessionRecord.id }),
+      }),
+    );
+    expect(response.status).toBe(429);
+    expect(await response.json()).toMatchObject({
+      code: "SANDBOX_CONCURRENCY_LIMIT_REACHED",
+    });
+    expect(connectConfigs).toHaveLength(0);
+    expect(stopCalls).toHaveLength(0);
+  });
+
   test("uses deterministic hash as the persistent sandbox machineName", async () => {
     const { POST } = await routeModulePromise;
 

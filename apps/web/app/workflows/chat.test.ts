@@ -488,9 +488,10 @@ mock.module("@/lib/db/user-preferences", () => ({
 // unchanged. Tests that specifically want to exercise a gating branch
 // override these via mock.module again, scoped locally with
 // beforeEach/afterEach around that test (see below).
+let testAdmin = false;
 mock.module("@/lib/db/users", () => ({
   ...realDbUsers,
-  isUserAdmin: mock(() => Promise.resolve(false)),
+  isUserAdmin: mock(() => Promise.resolve(testAdmin)),
 }));
 
 const realPlatformSettings = await import("@/lib/db/platform-settings");
@@ -541,14 +542,26 @@ mock.module("@/lib/billing/credit-ledger", () => ({
   releaseUserBillingTurn: mock(() => Promise.resolve()),
 }));
 
+let testConcurrencyCode:
+  | "SANDBOX_LIMIT_REACHED"
+  | "PER_SANDBOX_CONCURRENCY_REACHED"
+  | null = null;
 mock.module("@/lib/billing/turn-concurrency", () => ({
   checkAndAdmitConcurrentTurn: mock(() =>
-    Promise.resolve({
-      allowed: true,
-      sharedSandbox: false,
-      activeSandboxes: 0,
-      limit: 1,
-    }),
+    Promise.resolve(
+      testConcurrencyCode
+        ? {
+            allowed: false,
+            reason: "Temporary sandbox contention; retry when a slot frees.",
+            code: testConcurrencyCode,
+          }
+        : {
+            allowed: true,
+            sharedSandbox: false,
+            activeSandboxes: 0,
+            limit: 1,
+          },
+    ),
   ),
 }));
 
@@ -694,6 +707,8 @@ const spyDefaults = new Map(
 beforeEach(() => {
   writtenChunks.length = 0;
   runStatus = "running";
+  testAdmin = false;
+  testConcurrencyCode = null;
   sleepCalls.length = 0;
   meteredDebits.mockClear();
   onDurableSleep = undefined;
@@ -762,6 +777,52 @@ beforeEach(() => {
 });
 
 describe("runAgentWorkflow", () => {
+  test("admin distinct sandbox capacity is not a model-start failure", async () => {
+    testAdmin = true;
+    testConcurrencyCode = "SANDBOX_LIMIT_REACHED";
+
+    await runAgentWorkflow(makeOptions());
+    expect(spies.resolveChatSandboxRuntime).toHaveBeenCalled();
+    expect(agentStreamAttempts).toBeGreaterThan(0);
+  });
+
+  test("a same-sandbox admission stop preserves prior tool work and is typed independently of credits", async () => {
+    testConcurrencyCode = "PER_SANDBOX_CONCURRENCY_REACHED";
+    const priorParts = [
+      { type: "text" as const, text: "Previous work is retained." },
+      {
+        type: "tool-bash" as const,
+        state: "output-available" as const,
+        toolCallId: "prior-command",
+        input: { command: "pnpm test" },
+        output: { stdout: "All tests pass", exitCode: 0 },
+      },
+    ];
+    await runAgentWorkflow(
+      makeOptions({
+        messages: [
+          {
+            id: "assistant-1",
+            role: "assistant",
+            parts: priorParts,
+            metadata: {},
+          },
+        ],
+      }),
+    );
+    expect(spies.resolveChatSandboxRuntime).not.toHaveBeenCalled();
+    expect(agentStreamAttempts).toBe(0);
+    const persisted = spies.persistFinalAssistantMessage.mock.calls[0]?.[1] as {
+      parts: unknown[];
+      metadata?: { turnError?: string; turnErrorCode?: string };
+    };
+    expect(persisted.parts).toEqual(priorParts);
+    expect(persisted.metadata).toMatchObject({
+      turnError: "Temporary sandbox contention; retry when a slot frees.",
+      turnErrorCode: "PER_SANDBOX_CONCURRENCY_REACHED",
+    });
+  });
+
   test("throws when no messages provided", async () => {
     try {
       await runAgentWorkflow(makeOptions({ messages: [] }));
@@ -3030,6 +3091,56 @@ describe("runAgentWorkflow", () => {
         getChatById: async () => testChatRecord,
         getSessionById: async () => testSessionRecord,
       }));
+    }
+  });
+
+  test("a setup gate appends its notice without erasing previously persisted assistant work", async () => {
+    const previousPlan = testBillingPlan;
+    const previousModelId = testChatRecord.modelId;
+    testBillingPlan = "free";
+    testChatRecord = {
+      ...testChatRecord,
+      modelId: "anthropic/claude-opus-4.6",
+    };
+    const priorParts = [
+      { type: "text" as const, text: "Completed earlier checkpoint." },
+      {
+        type: "tool-bash" as const,
+        state: "output-available" as const,
+        toolCallId: "prior-command",
+        input: { command: "pnpm test" },
+        output: { stdout: "All tests pass", exitCode: 0 },
+      },
+    ];
+    try {
+      await runAgentWorkflow(
+        makeOptions({
+          messages: [
+            {
+              id: "assistant-1",
+              role: "assistant",
+              parts: priorParts,
+              metadata: {},
+            },
+          ],
+        }),
+      );
+      expect(spies.resolveChatSandboxRuntime).not.toHaveBeenCalled();
+      expect(spies.persistFinalAssistantMessage).toHaveBeenCalledTimes(1);
+      const persisted = spies.persistFinalAssistantMessage.mock
+        .calls[0]?.[1] as {
+        parts: unknown[];
+        metadata?: { turnError?: string; turnErrorCode?: string };
+      };
+      expect(persisted.parts).toEqual(priorParts);
+      expect(persisted.metadata).toMatchObject({
+        turnError:
+          "This model requires a paid plan. Upgrade your plan to chat with paid models.",
+        turnErrorCode: "SETUP_BLOCKED",
+      });
+    } finally {
+      testBillingPlan = previousPlan;
+      testChatRecord = { ...testChatRecord, modelId: previousModelId };
     }
   });
 
