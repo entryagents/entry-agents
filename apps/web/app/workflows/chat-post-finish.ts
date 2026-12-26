@@ -1,7 +1,5 @@
 import { normalizeCacheWriteInputTokens } from "@/lib/usage/cache-write";
-import { getMainStepCostReceipt } from "@/lib/usage/main-step-cost-receipts";
-import { extractCacheWriteDetails } from "@entry-agents/agent/cache-write-lifetimes";
-import { estimateModelUsageCost, type AvailableModelCost } from "@/lib/models";
+import type { AvailableModelCost } from "@/lib/models";
 import type { ContinuationModelProjection } from "@/lib/compact/model-projection";
 import type { LanguageModelUsage, UIMessageChunk } from "ai";
 import { isToolUIPart } from "@/lib/chat/ui-part-guards";
@@ -50,30 +48,6 @@ type UsageByModel = {
   toolCallCount: number;
   estimatedCostUsd: number | null;
 };
-
-/** Legacy or task-level estimates are not ledger debits. Retain a known
- * single receipt's TTL breakdown, and never re-tier multiple separate tasks
- * as one huge prompt simply because their model IDs match. */
-function estimateUsageReceipt(
-  usage: LanguageModelUsage,
-  cost: AvailableModelCost | undefined,
-): number | null {
-  const tokens = usageEventTokensFor(usage);
-  return (
-    estimateModelUsageCost(
-      {
-        ...tokens,
-        cacheWriteInputTokens: tokens.cacheWriteInputTokens ?? undefined,
-        cacheWriteDetails: extractCacheWriteDetails(
-          usage,
-          undefined,
-          tokens.cacheWriteInputTokens ?? 0,
-        ),
-      },
-      cost,
-    ) ?? null
-  );
-}
 
 function filterNewTaskUsageEvents<T extends { toolCallId?: string }>(
   currentEvents: T[],
@@ -835,6 +809,41 @@ export async function recordWorkflowUsage(
     // record above is still persisted, without another gateway request
     // while the same gateway/model may be unavailable.
     if ((!totalUsage || !modelId) && subagentUsageEvents.length === 0) return;
+
+    // Pricing and SDK helpers stay within the durable workflow step boundary.
+    const [
+      { getMainStepCostReceipt },
+      { extractCacheWriteDetails },
+      { estimateModelUsageCost },
+    ] = await Promise.all([
+      import("@/lib/usage/main-step-cost-receipts"),
+      import("@entry-agents/agent/cache-write-lifetimes"),
+      import("@/lib/models"),
+    ]);
+
+    /** Legacy or task-level estimates are not ledger debits. Retain a known
+     * single receipt's TTL breakdown, and never re-tier multiple separate tasks
+     * as one huge prompt simply because their model IDs match. */
+    const estimateUsageReceipt = (
+      usage: LanguageModelUsage,
+      cost: AvailableModelCost | undefined,
+    ): number | null => {
+      const tokens = usageEventTokensFor(usage);
+      return (
+        estimateModelUsageCost(
+          {
+            ...tokens,
+            cacheWriteInputTokens: tokens.cacheWriteInputTokens ?? undefined,
+            cacheWriteDetails: extractCacheWriteDetails(
+              usage,
+              undefined,
+              tokens.cacheWriteInputTokens ?? 0,
+            ),
+          },
+          cost,
+        ) ?? null
+      );
+    };
 
     // Prefer the cost estimates actually recorded at each new main model
     // step. They remain pre-deal estimates (not user-credit ledger entries).
