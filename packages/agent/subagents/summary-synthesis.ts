@@ -193,7 +193,7 @@ export function buildFallbackSubagentSummary(params: {
   subagentType: string;
   outcome: "completed" | "failed" | "budget_stopped";
   error?: string;
-  budgetReason?: "window" | "credit";
+  budgetReason?: "window" | "credit" | "turn";
   toolCallCount: number;
   executedTools: SubagentExecutedToolRecord[];
   streamedText?: string;
@@ -210,7 +210,9 @@ export function buildFallbackSubagentSummary(params: {
               ? "usage window"
               : params.budgetReason === "credit"
                 ? "credit balance"
-                : "usage limit"
+                : params.budgetReason === "turn"
+                  ? "turn spend limit"
+                  : "usage limit"
           }. Partial progress preserved across ${params.toolCallCount} steps.`
         : "";
 

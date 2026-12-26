@@ -356,7 +356,7 @@ export interface SubagentBudgetPlan {
   stop: boolean;
   /** Which budget tripped -- mirrors the main-model metadata flags
    * (windowExhausted vs creditExhausted) for user-facing wording. */
-  reason?: "window" | "credit";
+  reason?: "window" | "credit" | "turn";
   /** Per-step output clamp for the subagent (whole task, applied to
    * every internal step), or undefined for no clamp. */
   maxOutputTokens?: number;

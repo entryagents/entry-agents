@@ -102,6 +102,7 @@ import {
   buildSubagentBudgetGuard,
   computeRealtimeSpendCap,
   estimateNextStepInputTokens,
+  estimateMillionOutputCostForContext,
 } from "@/lib/chat/realtime-spend-cap";
 import { createCoalescingStreamWriter } from "@/lib/chat/coalescing-stream-writer";
 import { createMidStepCheckpointWriter } from "@/lib/chat/mid-step-checkpoint-writer";
@@ -5381,6 +5382,12 @@ const runAgentStep = async (
   // arrives without a subagentStepId -- unique within this step execution
   // only (it restarts on a replay). The real task-tool path always sends
   // an id; see buildSubagentBillingReference.
+  const effectiveMaxTurnSpendCents =
+    typeof agentOptions.maxTurnSpendCents === "number" &&
+    agentOptions.maxTurnSpendCents > 0
+      ? Math.min(MAX_TURN_SPEND_CENTS, agentOptions.maxTurnSpendCents)
+      : MAX_TURN_SPEND_CENTS;
+  let turnSpendCapped = false;
   let subagentStepSeq = 0;
   let totalMessageCost: number | undefined;
   let subagentCostThisStep = 0;
@@ -5392,6 +5399,8 @@ const runAgentStep = async (
   const subagentBudgetGuard = buildSubagentBudgetGuard({
     getWindowRemainingCents: () => remainingWindowBudgetCents,
     getBalanceRemainingCents: () => remainingBalanceCents,
+    getTurnRemainingCents: () =>
+      effectiveMaxTurnSpendCents - (totalMessageCost ?? 0) * 100,
     getEnforceCreditBlock: () => enforceCreditBlock,
     spendCents: (costCents, costUsd, subagentModelId, subagentStepId) => {
       if (costUsd !== undefined && costUsd > 0 && subagentModelId) {
@@ -5430,6 +5439,10 @@ const runAgentStep = async (
       if (state.exhaustedReason === "credit") {
         creditExhausted = true;
       }
+      if ((totalMessageCost ?? 0) * 100 >= effectiveMaxTurnSpendCents) {
+        turnSpendCapped = true;
+        abortController.abort();
+      }
       if (state.exhaustedReason) {
         // Stop the parent turn too: no further main-model steps are
         // affordable either. (The task tool aborts the subagent with
@@ -5446,7 +5459,6 @@ const runAgentStep = async (
   // persists across outer-loop step calls via message metadata -- see
   // the assignment below) crosses MAX_TURN_SPEND_CENTS, regardless of
   // how much account balance remains.
-  let turnSpendCapped = false;
   // Hoisted above the try/catch/finally on purpose -- `let` inside the
   // try block would be out of scope in the `finally` below, where it
   // needs to be closed regardless of which branch ran.
@@ -5603,14 +5615,34 @@ const runAgentStep = async (
       // last step's real token count.
       () => JSON.stringify(stepMessagesWithSteering).length,
     );
+    const activeModel = modelCostCatalog.find((m) => m.id === modelId);
     const spendCap = computeRealtimeSpendCap({
       remainingWindowBudgetCents,
+      remainingTurnBudgetCents:
+        effectiveMaxTurnSpendCents - (totalMessageCost ?? 0) * 100,
+      requireKnownPricing:
+        typeof agentOptions.maxTurnSpendCents === "number" &&
+        agentOptions.maxTurnSpendCents > 0,
+      modelMaxOutputTokens: activeModel?.max_output_tokens,
       remainingBalanceCents,
       enforceCreditBlock,
       estimatedInputTokens,
       lastStepUsage: lastStepBreakdown?.usage,
-      cost: modelCostCatalog.find((m) => m.id === modelId)?.cost,
+      cost: activeModel?.cost,
     });
+    if (spendCap.blockReason === "unpriced") {
+      throw new Error(
+        "The configured automation spend cap cannot be enforced without model pricing. Choose a model with a known price.",
+      );
+    }
+    if (spendCap.blockReason === "turn") {
+      turnSpendCapped = true;
+      abortController.abort();
+      throw new DOMException(
+        "Turn spend cap reached before step start",
+        "AbortError",
+      );
+    }
     if (spendCap.blockReason === "window") {
       windowExhausted = true;
       abortController.abort();
@@ -5633,11 +5665,6 @@ const runAgentStep = async (
     // WorkflowAgentOptions) because functions cannot cross the
     // workflow-to-step serialization boundary. This runs with full
     // Node/DB access since we're already inside a step.
-    const effectiveMaxTurnSpendCents =
-      typeof agentOptions.maxTurnSpendCents === "number" &&
-      agentOptions.maxTurnSpendCents > 0
-        ? Math.min(MAX_TURN_SPEND_CENTS, agentOptions.maxTurnSpendCents)
-        : MAX_TURN_SPEND_CENTS;
     const stepAutomationId = agentOptions.automationId;
     const githubContext = agentOptions.github;
     const stepReadOnlyGithub = Boolean(githubContext?.readOnly);
@@ -6834,16 +6861,11 @@ const runAgentStep = async (
               stepModelCost,
             ) ?? 0)
           : 0;
-        const estMillionOutputCostUsd = stepModelCost
-          ? (estimateModelUsageCost(
-              {
-                inputTokens: 0,
-                cachedInputTokens: 0,
-                outputTokens: 1_000_000,
-              },
-              stepModelCost,
-            ) ?? 0)
-          : 0;
+        const estMillionOutputCostUsd =
+          estimateMillionOutputCostForContext(
+            estimatedInputTokens,
+            stepModelCost,
+          ) ?? 0;
         let liveStreamedChars = 0;
         let midStreamDebited = false;
         let midStreamDebitedUsd = 0;

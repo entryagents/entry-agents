@@ -32,7 +32,12 @@ import type { SubagentBudgetGuard } from "@entry-agents/agent";
  * Pure policy -- bun-testable, no server-only imports.
  */
 
-export type RealtimeSpendBlockReason = "window" | "credit" | null;
+export type RealtimeSpendBlockReason =
+  | "window"
+  | "credit"
+  | "turn"
+  | "unpriced"
+  | null;
 
 export interface RealtimeSpendCap {
   /**
@@ -86,6 +91,23 @@ export function estimateNextStepInputTokens(
   return Math.ceil(getSerializedMessagesCharCount() / 4) + 8_000;
 }
 
+/** Resolve output pricing at the actual context tier, not the zero-input
+ * base tier. Subtract unchanged input cost to isolate one million outputs. */
+export function estimateMillionOutputCostForContext(
+  inputTokens: number,
+  cost: AvailableModelCost | undefined,
+): number | undefined {
+  const usage = { inputTokens, cachedInputTokens: 0, outputTokens: 0 };
+  const input = estimateModelUsageCost(usage, cost);
+  const withOutput = estimateModelUsageCost(
+    { ...usage, outputTokens: 1_000_000 },
+    cost,
+  );
+  if (input === undefined || withOutput === undefined) return undefined;
+  const output = withOutput - input;
+  return Number.isFinite(output) && output >= 0 ? output : undefined;
+}
+
 /**
  * Shared affordable-output math for both the main-model cap and the
  * subagent guard: given a budget in cents and a model's pricing, how
@@ -103,10 +125,19 @@ export function computeAffordableOutputTokens(
   if (!cost) {
     return { stop: false };
   }
-  const millionOutputCostUsd = estimateModelUsageCost(
-    { inputTokens: 0, cachedInputTokens: 0, outputTokens: 1_000_000 },
-    cost,
+  const candidateContexts = [
+    0,
+    ...Object.keys(cost).flatMap((key) => {
+      const match = /^context_over_(\d+)k$/i.exec(key);
+      return match ? [Number(match[1]) * 1000 + 1] : [];
+    }),
+  ];
+  const prices = candidateContexts.map((tokens) =>
+    estimateMillionOutputCostForContext(tokens, cost),
   );
+  const millionOutputCostUsd = prices.every((price) => price !== undefined)
+    ? Math.max(...(prices as number[]))
+    : undefined;
   if (millionOutputCostUsd === undefined || millionOutputCostUsd <= 0) {
     return { stop: false };
   }
@@ -182,6 +213,9 @@ export function computeRealtimeSpendCap(input: {
   remainingWindowBudgetCents: number | null;
   remainingBalanceCents: number;
   enforceCreditBlock: boolean;
+  remainingTurnBudgetCents?: number;
+  requireKnownPricing?: boolean;
+  modelMaxOutputTokens?: number;
   estimatedInputTokens: number;
   lastStepUsage: LanguageModelUsage | undefined;
   cost: AvailableModelCost | undefined;
@@ -190,12 +224,18 @@ export function computeRealtimeSpendCap(input: {
     remainingWindowBudgetCents,
     remainingBalanceCents,
     enforceCreditBlock,
+    remainingTurnBudgetCents,
+    requireKnownPricing,
+    modelMaxOutputTokens,
     estimatedInputTokens,
     lastStepUsage,
     cost,
   } = input;
 
-  const budgets: Array<{ cents: number; reason: "window" | "credit" }> = [];
+  const budgets: Array<{
+    cents: number;
+    reason: "window" | "credit" | "turn";
+  }> = [];
   if (
     remainingWindowBudgetCents !== null &&
     Number.isFinite(remainingWindowBudgetCents)
@@ -204,6 +244,12 @@ export function computeRealtimeSpendCap(input: {
   }
   if (enforceCreditBlock) {
     budgets.push({ cents: remainingBalanceCents, reason: "credit" });
+  }
+  if (
+    remainingTurnBudgetCents !== undefined &&
+    Number.isFinite(remainingTurnBudgetCents)
+  ) {
+    budgets.push({ cents: remainingTurnBudgetCents, reason: "turn" });
   }
   if (budgets.length === 0) {
     // Non-windowed admin (balance gate exempt, no windows): nothing to
@@ -220,7 +266,7 @@ export function computeRealtimeSpendCap(input: {
   if (!cost) {
     // Unknown pricing: can't pre-compute affordability. Keep the old
     // reactive-only enforcement rather than guessing.
-    return { blockReason: null };
+    return { blockReason: requireKnownPricing ? "unpriced" : null };
   }
 
   // Price the estimated input with the last step's real cache ratio --
@@ -250,10 +296,14 @@ export function computeRealtimeSpendCap(input: {
     },
     cost,
   );
-  if (inputCostUsd === undefined) {
-    return { blockReason: null };
+  if (
+    inputCostUsd === undefined ||
+    !Number.isFinite(inputCostUsd) ||
+    inputCostUsd < 0
+  ) {
+    return { blockReason: requireKnownPricing ? "unpriced" : null };
   }
-  const inputCostCents = Math.round(inputCostUsd * 100);
+  const inputCostCents = inputCostUsd * 100;
 
   const remainingForOutputCents = binding.cents - inputCostCents;
   if (remainingForOutputCents <= 0) {
@@ -263,17 +313,17 @@ export function computeRealtimeSpendCap(input: {
 
   // Price 1M output tokens to get the per-token output price, reusing
   // the same tier resolution as real billing.
-  const millionOutputCostUsd = estimateModelUsageCost(
-    {
-      inputTokens: 0,
-      cachedInputTokens: 0,
-      outputTokens: 1_000_000,
-    },
+  const millionOutputCostUsd = estimateMillionOutputCostForContext(
+    estimatedInputTokens,
     cost,
   );
-  if (millionOutputCostUsd === undefined || millionOutputCostUsd <= 0) {
-    return { blockReason: null };
+  if (
+    millionOutputCostUsd === undefined ||
+    !Number.isFinite(millionOutputCostUsd)
+  ) {
+    return { blockReason: requireKnownPricing ? "unpriced" : null };
   }
+  if (millionOutputCostUsd <= 0) return { blockReason: null };
   const centsPerOutputToken = (millionOutputCostUsd * 100) / 1_000_000;
 
   const affordableOutputTokens = Math.floor(
@@ -285,11 +335,25 @@ export function computeRealtimeSpendCap(input: {
     // instead of generating a truncated one.
     return { blockReason: binding.reason };
   }
-  if (affordableOutputTokens >= CLAMP_CEILING_TOKENS) {
-    // Budget comfortable: no clamp, behave exactly as before.
+  const knownOutputLimit =
+    typeof modelMaxOutputTokens === "number" &&
+    Number.isFinite(modelMaxOutputTokens) &&
+    modelMaxOutputTokens > 0
+      ? modelMaxOutputTokens
+      : null;
+  if (knownOutputLimit !== null && affordableOutputTokens >= knownOutputLimit) {
     return { blockReason: null };
   }
-
+  if (
+    knownOutputLimit === null &&
+    affordableOutputTokens >= CLAMP_CEILING_TOKENS
+  ) {
+    // For an explicit per-run spend cap with unknown model output limit,
+    // avoid allowing unbounded output when the cap is binding.
+    if (requireKnownPricing)
+      return { blockReason: null, maxOutputTokens: CLAMP_CEILING_TOKENS };
+    return { blockReason: null };
+  }
   return { blockReason: null, maxOutputTokens: affordableOutputTokens };
 }
 
@@ -310,6 +374,7 @@ export function computeRealtimeSpendCap(input: {
 export interface SubagentBudgetGuardCallbacks {
   getWindowRemainingCents(): number | null;
   getBalanceRemainingCents(): number;
+  getTurnRemainingCents?(): number;
   getEnforceCreditBlock(): boolean;
   /**
    * Apply a spend to the live counters (mirrors the main-model
@@ -360,10 +425,12 @@ export function buildSubagentBudgetGuard(
 ): SubagentBudgetGuard {
   const bindingBudget = (): {
     cents: number;
-    reason: "window" | "credit";
+    reason: "window" | "credit" | "turn";
   } | null => {
-    const candidates: Array<{ cents: number; reason: "window" | "credit" }> =
-      [];
+    const candidates: Array<{
+      cents: number;
+      reason: "window" | "credit" | "turn";
+    }> = [];
     const windowBudget = callbacks.getWindowRemainingCents();
     if (windowBudget !== null && Number.isFinite(windowBudget)) {
       candidates.push({ cents: windowBudget, reason: "window" });
@@ -374,6 +441,9 @@ export function buildSubagentBudgetGuard(
         reason: "credit",
       });
     }
+    const turnBudget = callbacks.getTurnRemainingCents?.();
+    if (turnBudget !== undefined && Number.isFinite(turnBudget))
+      candidates.push({ cents: turnBudget, reason: "turn" });
     if (candidates.length === 0) {
       return null;
     }
@@ -440,6 +510,9 @@ export function buildSubagentBudgetGuard(
       );
       if (state.exhaustedReason) {
         return { stop: true, reason: state.exhaustedReason };
+      }
+      if ((callbacks.getTurnRemainingCents?.() ?? Infinity) <= 0) {
+        return { stop: true, reason: "turn" };
       }
       return { stop: false };
     },
