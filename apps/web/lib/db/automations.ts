@@ -541,8 +541,16 @@ export async function findExistingPrReviewRunForSha(params: {
     where: and(
       prReviewScopeWhere(params),
       eq(prReviewRuns.headSha, params.headSha),
-      ne(prReviewRuns.status, "failed"),
-      ne(prReviewRuns.status, "cancelled"),
+      or(
+        and(
+          ne(prReviewRuns.status, "failed"),
+          ne(prReviewRuns.status, "cancelled"),
+        ),
+        and(
+          inArray(prReviewRuns.triggerType, ["pr_opened", "pr_synchronize"]),
+          sql`${prReviewRuns.errorMessage} IS DISTINCT FROM ${DEFERRED_PR_REVIEW_REASON}`,
+        ),
+      ),
     ),
   });
 }

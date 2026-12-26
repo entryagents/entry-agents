@@ -38,6 +38,7 @@ let emailCalls: number;
 let deferred: Row | undefined;
 let admissionHeld: boolean;
 let startCount: number;
+const intents = new Map<string, Row>();
 let onCancel: (() => Promise<void>) | undefined;
 let killedCommands: string[] = [];
 let clearedCommands: unknown[] = [];
@@ -61,6 +62,9 @@ mock.module("workflow/api", () => ({
     startCount++;
     job = args[0];
     return { runId: "wrun_fixture" };
+  },
+  getHookByToken: async () => {
+    throw new Error("fixture hook absent");
   },
   getRun: () => ({
     cancel: async () => {
@@ -132,6 +136,75 @@ mock.module("@/lib/db/sessions", () => ({
   getChatById: async () => chat,
   getSessionById: async () => session,
 }));
+mock.module("@/lib/db/automatic-review-requests", () => ({
+  enqueueAutomaticReview: async (payload: Row) => {
+    const id = String(payload.headSha);
+    const prior = intents.get(id);
+    if (prior) return prior;
+    const row = {
+      id,
+      payload,
+      state: "pending",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    intents.set(id, row);
+    return row;
+  },
+  listAutomaticReviewRequests: async () =>
+    [...intents.values()]
+      .filter((row) =>
+        ["pending", "claimed", "starting"].includes(String(row.state)),
+      )
+      .reverse(),
+  claimAutomaticReviewRequest: async (id: string) => {
+    const row = intents.get(id);
+    if (
+      !row ||
+      row.state !== "pending" ||
+      [...intents.values()].some((r) =>
+        ["claimed", "starting"].includes(String(r.state)),
+      )
+    )
+      return undefined;
+    Object.assign(row, {
+      state: "claimed",
+      claimToken: "claim-" + id,
+      hookToken: "hook-" + id,
+    });
+    return row;
+  },
+  createClaimedPrReviewRun: async (id: string, _token: string, data: Row) => {
+    if (intents.get(id)?.state !== "claimed") throw new Error("no claim");
+    run = { ...data, id: "review_fixture" };
+    Object.assign(intents.get(id)!, { reviewRunId: run.id });
+    return run;
+  },
+  beginAutomaticReviewStart: async (
+    id: string,
+    token: string,
+    reviewRunId: string,
+  ) => {
+    const row = intents.get(id);
+    if (!row || row.state !== "claimed" || row.claimToken !== token)
+      return undefined;
+    Object.assign(row, { state: "starting", reviewRunId });
+    return row;
+  },
+  finishAutomaticReviewRequest: async (
+    id: string,
+    state: string,
+    reason: string,
+    token?: string,
+  ) => {
+    const row = intents.get(id);
+    if (!row || (token ? row.claimToken !== token : row.state !== "pending"))
+      return undefined;
+    Object.assign(row, { state, reason });
+    return row;
+  },
+  discardUnstartedAutomaticReview: async () => undefined,
+}));
 mock.module("@/lib/db/automations", () => ({
   createAutomationRun: async () => null,
   finalizeAutomationRunRecord: async () => null,
@@ -188,7 +261,8 @@ mock.module("@entry-agents/sandbox", () => ({
     },
   }),
 }));
-const { stopChatBackedAutomationOrReview } = await import("./runner");
+const { stopChatBackedAutomationOrReview, reconcileDeferredAutomaticReviews } =
+  await import("./runner");
 const { POST } = await import("@/app/api/github/webhook/route");
 const { finalizeAutomationOrPrReviewRun } = await import("./finalize");
 const originalFetch = globalThis.fetch;
@@ -202,6 +276,7 @@ beforeEach(() => {
   deferred = undefined;
   admissionHeld = false;
   startCount = 0;
+  intents.clear();
   session = undefined;
   chat = undefined;
   job = undefined;
@@ -261,6 +336,7 @@ beforeEach(() => {
       return Response.json({
         number: 7,
         state: "open",
+        draft: false,
         head: {
           sha: currentHead,
           ref: "feature",
@@ -557,8 +633,12 @@ test("malformed terminal output and changed HEAD are not published", async () =>
   await runMockModel("malformed");
   expect(run).toMatchObject({ status: "failed" });
   expect(reviewPosts()).toHaveLength(0);
+  // An automatic failed attempt is never repeated. Reset the fake database
+  // before exercising the separate stale-head scenario.
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
   run = undefined;
   job = undefined;
+  intents.clear();
   await event();
   await runMockModel("stale");
   expect(run).toMatchObject({ status: "failed" });
@@ -608,9 +688,14 @@ test("new verified head is recorded as deferred while old one's workflow runs, w
   expect(deferred).toBe(receipt);
   expect(startCount).toBe(1);
   run = { ...run, status: "completed" };
-  expect(await (await event({ head: currentHead })).json()).toMatchObject({
-    reviewsTriggered: 1,
-  });
+  expect(
+    await reconcileDeferredAutomaticReviews({
+      userId: "user_fixture",
+      repoOwner: "owner",
+      repoName: "repo",
+      prNumber: 7,
+    }),
+  ).toBe(1);
   expect(run).toMatchObject({ headSha: currentHead, status: "running" });
   expect(startCount).toBe(2);
 });
@@ -717,3 +802,22 @@ test.each(["base-late", "base-missing"] as const)(
     );
   },
 );
+
+test("newest deferred head alone launches after prior terminal, rechecks permission", async () => {
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
+  currentHead = "b".repeat(40);
+  await event({ head: currentHead });
+  currentHead = "c".repeat(40);
+  await event({ head: currentHead });
+  expect(startCount).toBe(1);
+  run = { ...run, status: "completed" };
+  permitted = false;
+  expect(await reconcileDeferredAutomaticReviews()).toBe(0);
+  expect(startCount).toBe(1);
+  permitted = true;
+  expect(await reconcileDeferredAutomaticReviews()).toBe(1);
+  expect(run).toMatchObject({ headSha: currentHead, status: "running" });
+  expect(startCount).toBe(2);
+  expect(await reconcileDeferredAutomaticReviews()).toBe(0);
+  expect(startCount).toBe(2);
+});

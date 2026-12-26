@@ -2015,6 +2015,20 @@ export async function finalizeAutomationOrPrReviewRunStep(params: {
     const { finalizeAutomationOrPrReviewRun } =
       await import("@/lib/automations/finalize");
     await finalizeAutomationOrPrReviewRun(params);
+    if (params.prReviewRunId) {
+      const { getPrReviewRunById } = await import("@/lib/db/automations");
+      const review = await getPrReviewRunById(params.prReviewRunId);
+      if (
+        review &&
+        review.userId === params.userId &&
+        review.status !== "queued" &&
+        review.status !== "running"
+      ) {
+        const { reconcileDeferredAutomaticReviews } =
+          await import("@/lib/automations/runner");
+        await reconcileDeferredAutomaticReviews(review);
+      }
+    }
   } catch (err) {
     console.error(
       "[workflow] finalizeAutomationOrPrReviewRunStep failed:",

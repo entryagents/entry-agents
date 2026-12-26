@@ -32,6 +32,7 @@ export async function verifyReviewRepoAccess(
 
 type ReviewPullRequest = {
   sha: string;
+  draft?: boolean;
   baseSha?: string;
   branch: string;
   repoOwner: string;
@@ -58,6 +59,7 @@ export async function getReviewPullRequest(params: {
   if (!res?.ok) return null;
   const data = (await res.json().catch(() => null)) as {
     state?: string;
+    draft?: boolean;
     base?: { sha?: string };
     head?: {
       sha?: string;
@@ -74,6 +76,7 @@ export async function getReviewPullRequest(params: {
     return null;
   return {
     sha,
+    ...(typeof data.draft === "boolean" ? { draft: data.draft } : {}),
     ...(typeof data.base?.sha === "string" &&
     /^[a-f0-9]{40}$/i.test(data.base.sha)
       ? { baseSha: data.base.sha }

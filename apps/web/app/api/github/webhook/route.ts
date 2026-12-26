@@ -566,6 +566,10 @@ async function handlePullRequestWebhook(
         prTitle: payload.pull_request.title ?? null,
         prUrl: payload.pull_request.html_url ?? null,
         headSha,
+        automaticAuthorization: {
+          actorLogin: senderLogin ?? authorLogin ?? "",
+          installationId: payload.installation?.id ?? 0,
+        },
         headBranch: payload.pull_request.head?.ref ?? null,
         baseBranch: payload.pull_request.base?.ref ?? null,
         triggerType: action === "synchronize" ? "pr_synchronize" : "pr_opened",
@@ -598,6 +602,10 @@ async function handlePullRequestWebhook(
           prTitle: payload.pull_request.title ?? null,
           prUrl: payload.pull_request.html_url ?? null,
           headSha,
+          automaticAuthorization: {
+            actorLogin: senderLogin ?? authorLogin ?? "",
+            installationId: payload.installation?.id ?? 0,
+          },
           headBranch: payload.pull_request.head?.ref ?? null,
           baseBranch: payload.pull_request.base?.ref ?? null,
           triggerType:

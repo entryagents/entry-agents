@@ -1,3 +1,5 @@
+import { sql } from "drizzle-orm";
+import type { AutomaticReviewRequest } from "@/lib/review/automatic-request";
 import type { PluginManifest } from "@entry-agents/agent";
 import type { SandboxState } from "@entry-agents/sandbox";
 import type { EmailPreferences } from "@/lib/email/preferences";
@@ -1837,6 +1839,45 @@ export const prReviewRuns = pgTable(
 
 export type PrReviewRunRow = typeof prReviewRuns.$inferSelect;
 export type NewPrReviewRunRow = typeof prReviewRuns.$inferInsert;
+
+/** Durable unpaid webhook intent. A unique active scope claim prevents two
+ * different heads from launching concurrently even if a row lease expires. */
+export const automaticPrReviewRequests = pgTable(
+  "automatic_pr_review_requests",
+  {
+    id: text("id").primaryKey(),
+    scopeKey: text("scope_key").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    payload: jsonb("payload").$type<AutomaticReviewRequest>().notNull(),
+    state: text("state", {
+      enum: ["pending", "claimed", "starting", "consumed", "discarded"],
+    })
+      .default("pending")
+      .notNull(),
+    claimToken: text("claim_token"),
+    hookToken: text("hook_token"),
+    reviewRunId: text("review_run_id").references(() => prReviewRuns.id, {
+      onDelete: "set null",
+    }),
+    reason: text("reason"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("automatic_pr_review_pending_idx").on(
+      table.scopeKey,
+      table.state,
+      table.createdAt,
+    ),
+    uniqueIndex("automatic_pr_review_one_launch_idx")
+      .on(table.scopeKey)
+      .where(sql`${table.state} in ('claimed','starting')`),
+  ],
+);
+export type AutomaticPrReviewRequestRow =
+  typeof automaticPrReviewRequests.$inferSelect;
 
 // Short-lived per-PR posting leases that serialize bot review posting across
 // concurrent webhook deliveries. Matches migration 0095_review_post_leases.sql.
