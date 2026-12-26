@@ -378,13 +378,13 @@ test("provider no output fails without publication, approval or success email", 
 test("malformed terminal output and changed HEAD are not published", async () => {
   await event();
   await runMockModel("malformed");
-  expect(run?.status).toBe("failed");
+  expect(run).toMatchObject({ status: "failed" });
   expect(reviewPosts()).toHaveLength(0);
   run = undefined;
   job = undefined;
   await event();
   await runMockModel("stale");
-  expect(run?.status).toBe("failed");
+  expect(run).toMatchObject({ status: "failed" });
   expect(reviewPosts()).toHaveLength(0);
 });
 test("draft, unsigned, unauthorized and stale webhook deliveries never schedule paid work", async () => {
