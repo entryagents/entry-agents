@@ -5,6 +5,24 @@ import { addLanguageModelUsage } from "./usage-utils";
 import * as realDbSessions from "@/lib/db/sessions";
 import * as realDbUsage from "@/lib/db/usage";
 import * as realDbWorkflowRuns from "@/lib/db/workflow-runs";
+import { estimateModelUsageCost, type AvailableModelCost } from "@/lib/models";
+const mixedCost: AvailableModelCost = {
+  input: 1,
+  output: 2,
+  cache_read: 0.1,
+  cache_write: 1.25,
+  cache_write_5m: 1.25,
+  cache_write_1h: 2,
+  context_over_1k: {
+    input: 3,
+    output: 6,
+    cache_read: 0.3,
+    cache_write: 3.75,
+    cache_write_5m: 3.75,
+    cache_write_1h: 6,
+  },
+};
+const mixedModel = "fixture/mixed-cost";
 
 function makeUsage(
   partial: Partial<LanguageModelUsage> &
@@ -109,6 +127,7 @@ mock.module("@/lib/models-with-context", () => ({
         id: "anthropic/claude-haiku",
         cost: { input: 1, output: 5, cache_read: 0.1, cache_write: 1.25 },
       },
+      { id: mixedModel, cost: mixedCost },
     ]),
   ),
 }));
@@ -567,4 +586,238 @@ describe("recordWorkflowUsage", () => {
 
     await recordWorkflowUsage("user-1", "gpt-4", usage, makeAssistantMessage());
   });
+});
+
+function mixedStep(input: number, output: number, short: number, long: number) {
+  const write = short + long;
+  const usage = makeUsage({
+    inputTokens: input,
+    outputTokens: output,
+    totalTokens: input + output,
+    inputTokenDetails: {
+      noCacheTokens: input - 100 - write,
+      cacheReadTokens: 100,
+      cacheWriteTokens: write,
+    },
+    raw: {
+      input_tokens: input - 100 - write,
+      cache_read_input_tokens: 100,
+      cache_creation_input_tokens: write,
+      cache_creation: {
+        ephemeral_5m_input_tokens: short,
+        ephemeral_1h_input_tokens: long,
+      },
+    },
+  });
+  const cost = estimateModelUsageCost(
+    {
+      inputTokens: input,
+      outputTokens: output,
+      cachedInputTokens: 100,
+      cacheWriteInputTokens: write,
+      cacheWriteDetails: { "5m": short, "1h": long },
+    },
+    mixedCost,
+  )!;
+  return { usage, cost };
+}
+function rowCost(): number | null {
+  return (
+    (spies.recordUsage.mock.calls as unknown[][])[0]![1] as {
+      usage: { costUsd: number | null };
+    }
+  ).usage.costUsd;
+}
+
+test("admin main estimated spend uses cost snapshots per model step, not aggregate context tier or flat TTL price", async () => {
+  const a = mixedStep(800, 10, 100, 100),
+    b = mixedStep(900, 20, 100, 200);
+  spies.collectTaskToolUsageEvents.mockReturnValueOnce([]);
+  const response = makeAssistantMessage({
+    metadata: {
+      stepBreakdown: [
+        { stepNumber: 1, finishReason: "stop", modelId: mixedModel, ...a },
+        { stepNumber: 2, finishReason: "stop", modelId: mixedModel, ...b },
+      ],
+    },
+  });
+  await recordWorkflowUsage(
+    "user-1",
+    mixedModel,
+    addLanguageModelUsage(a.usage, b.usage),
+    response,
+  );
+  expect(rowCost()).toBeCloseTo(a.cost + b.cost, 12);
+});
+
+test("continuation matches baseline prefix and records only new main per-step costs; missing or mismatched receipts are unpriced", async () => {
+  const a = mixedStep(800, 10, 100, 100),
+    b = mixedStep(900, 20, 100, 200);
+  const first = {
+    stepNumber: 1,
+    finishReason: "stop" as const,
+    modelId: mixedModel,
+    ...a,
+  };
+  const second = {
+    stepNumber: 2,
+    finishReason: "stop" as const,
+    modelId: mixedModel,
+    ...b,
+  };
+  const previous = makeAssistantMessage({
+    metadata: { stepBreakdown: [first] },
+  });
+  const current = makeAssistantMessage({
+    metadata: { stepBreakdown: [first, second] },
+  });
+  spies.collectTaskToolUsageEvents
+    .mockReturnValueOnce([])
+    .mockReturnValueOnce([]);
+  await recordWorkflowUsage("user-1", mixedModel, b.usage, current, previous);
+  expect(rowCost()).toBeCloseTo(b.cost, 12);
+  spies.recordUsage.mockClear();
+  spies.collectTaskToolUsageEvents
+    .mockReturnValueOnce([])
+    .mockReturnValueOnce([]);
+  await recordWorkflowUsage(
+    "user-1",
+    mixedModel,
+    b.usage,
+    makeAssistantMessage({
+      metadata: { stepBreakdown: [{ ...first, cost: first.cost * 2 }, second] },
+    }),
+    previous,
+  );
+  expect(rowCost()).toBeNull();
+  spies.recordUsage.mockClear();
+  spies.collectTaskToolUsageEvents.mockReturnValueOnce([]);
+  await recordWorkflowUsage(
+    "user-1",
+    mixedModel,
+    b.usage,
+    makeAssistantMessage({
+      metadata: { stepBreakdown: [{ ...second, cost: undefined }] },
+    }),
+  );
+  expect(rowCost()).toBeNull();
+});
+
+test("subagent estimated pricing is per new task, not regrouped model-context tier", async () => {
+  const a = mixedStep(800, 10, 100, 100),
+    b = mixedStep(900, 20, 100, 200);
+  spies.collectTaskToolUsageEvents.mockReturnValueOnce([
+    { modelId: mixedModel, toolCallId: "a", usage: a.usage },
+    { modelId: mixedModel, toolCallId: "b", usage: b.usage },
+  ]);
+  await recordWorkflowUsage(
+    "user-1",
+    undefined,
+    undefined,
+    makeAssistantMessage(),
+  );
+  expect(spies.recordUsage).toHaveBeenCalledTimes(1);
+  expect(rowCost()).toBeCloseTo(a.cost + b.cost, 12);
+});
+
+test("subagent continuation excludes baseline and duplicate tool IDs from estimated spend", async () => {
+  const old = mixedStep(800, 10, 100, 100);
+  const fresh = mixedStep(900, 20, 100, 200);
+  const oldEvent = {
+    modelId: mixedModel,
+    toolCallId: "old-task",
+    usage: old.usage,
+  };
+  const freshEvent = {
+    modelId: mixedModel,
+    toolCallId: "new-task",
+    usage: fresh.usage,
+  };
+  spies.collectTaskToolUsageEvents
+    .mockReturnValueOnce([oldEvent])
+    .mockReturnValueOnce([oldEvent, freshEvent, freshEvent]);
+  await recordWorkflowUsage(
+    "user-1",
+    undefined,
+    undefined,
+    makeAssistantMessage(),
+    makeAssistantMessage(),
+  );
+  expect(spies.recordUsage).toHaveBeenCalledTimes(1);
+  expect((spies.recordUsage.mock.calls as unknown[][])[0]![1]).toMatchObject({
+    toolCallCount: 1,
+    usage: { inputTokens: 900, outputTokens: 20 },
+  });
+  expect(rowCost()).toBeCloseTo(fresh.cost, 12);
+});
+
+test("duplicate or incomplete main step receipt cannot become an exact current-run estimate", async () => {
+  const step = mixedStep(800, 10, 100, 100);
+  const receipt = {
+    stepNumber: 1,
+    finishReason: "stop" as const,
+    modelId: mixedModel,
+    ...step,
+  };
+  spies.collectTaskToolUsageEvents.mockReturnValueOnce([]);
+  await recordWorkflowUsage(
+    "user-1",
+    mixedModel,
+    addLanguageModelUsage(step.usage, step.usage),
+    makeAssistantMessage({ metadata: { stepBreakdown: [receipt, receipt] } }),
+  );
+  expect(rowCost()).toBeNull();
+  spies.recordUsage.mockClear();
+  spies.collectTaskToolUsageEvents.mockReturnValueOnce([]);
+  await recordWorkflowUsage(
+    "user-1",
+    mixedModel,
+    addLanguageModelUsage(step.usage, step.usage),
+    makeAssistantMessage({ metadata: { stepBreakdown: [receipt] } }),
+  );
+  expect(rowCost()).toBeNull();
+});
+
+test("actual high-context step receives its own tier and cumulative subagent/previous total is never used", async () => {
+  const a = mixedStep(800, 10, 100, 100),
+    b = mixedStep(1500, 20, 100, 200);
+  spies.collectTaskToolUsageEvents.mockReturnValueOnce([]);
+  await recordWorkflowUsage(
+    "user-1",
+    mixedModel,
+    addLanguageModelUsage(a.usage, b.usage),
+    makeAssistantMessage({
+      metadata: {
+        totalMessageCost: 99,
+        stepBreakdown: [
+          { stepNumber: 1, finishReason: "stop", modelId: mixedModel, ...a },
+          { stepNumber: 2, finishReason: "stop", modelId: mixedModel, ...b },
+        ],
+      },
+    }),
+  );
+  expect(rowCost()).toBeCloseTo(a.cost + b.cost, 12);
+});
+
+test("modern attributed workflow with missing step breakdown stays unpriced", async () => {
+  const a = mixedStep(800, 10, 100, 100);
+  spies.collectTaskToolUsageEvents.mockReturnValueOnce([]);
+  await recordWorkflowUsage(
+    "user-1",
+    mixedModel,
+    a.usage,
+    makeAssistantMessage(),
+    undefined,
+    {
+      workflowRunId: "run",
+      chatId: "chat",
+      sessionId: "session",
+      status: "completed",
+      startedAt: "2026-01-01T00:00:00Z",
+      finishedAt: "2026-01-01T00:00:01Z",
+      totalDurationMs: 1000,
+      stepTimings: [],
+    },
+  );
+  expect(rowCost()).toBeNull();
 });

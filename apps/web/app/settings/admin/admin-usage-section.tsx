@@ -115,8 +115,8 @@ export function AdminUsageSection() {
               value={formatUsd(data.totalEstimatedCostUsd)}
               description={
                 data.hasUnpricedUsage
-                  ? "some models unpriced — actual spend may be higher"
-                  : undefined
+                  ? "Some usage has no reliable cost receipt; actual spend may be higher"
+                  : "Provider estimates, not billed user credits"
               }
             />
           </div>

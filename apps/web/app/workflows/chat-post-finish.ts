@@ -1,4 +1,7 @@
 import { normalizeCacheWriteInputTokens } from "@/lib/usage/cache-write";
+import { getMainStepCostReceipt } from "@/lib/usage/main-step-cost-receipts";
+import { extractCacheWriteDetails } from "@entry-agents/agent/cache-write-lifetimes";
+import { estimateModelUsageCost, type AvailableModelCost } from "@/lib/models";
 import type { ContinuationModelProjection } from "@/lib/compact/model-projection";
 import type { LanguageModelUsage, UIMessageChunk } from "ai";
 import { isToolUIPart } from "@/lib/chat/ui-part-guards";
@@ -45,16 +48,37 @@ function usageEventTokensFor(usage: LanguageModelUsage) {
 type UsageByModel = {
   usage: LanguageModelUsage;
   toolCallCount: number;
+  estimatedCostUsd: number | null;
 };
+
+/** Legacy or task-level estimates are not ledger debits. Retain a known
+ * single receipt's TTL breakdown, and never re-tier multiple separate tasks
+ * as one huge prompt simply because their model IDs match. */
+function estimateUsageReceipt(
+  usage: LanguageModelUsage,
+  cost: AvailableModelCost | undefined,
+): number | null {
+  const tokens = usageEventTokensFor(usage);
+  return (
+    estimateModelUsageCost(
+      {
+        ...tokens,
+        cacheWriteInputTokens: tokens.cacheWriteInputTokens ?? undefined,
+        cacheWriteDetails: extractCacheWriteDetails(
+          usage,
+          undefined,
+          tokens.cacheWriteInputTokens ?? 0,
+        ),
+      },
+      cost,
+    ) ?? null
+  );
+}
 
 function filterNewTaskUsageEvents<T extends { toolCallId?: string }>(
   currentEvents: T[],
   baselineEvents: T[],
 ): T[] {
-  if (baselineEvents.length === 0) {
-    return currentEvents;
-  }
-
   const existingToolCallIds = new Set<string>();
   let existingEventsWithoutIds = 0;
 
@@ -81,6 +105,9 @@ function filterNewTaskUsageEvents<T extends { toolCallId?: string }>(
         continue;
       }
 
+      // Rehydrated/repeated tool parts can contain the same output twice.
+      // One stable tool call is one task receipt, including on a new run.
+      existingToolCallIds.add(toolCallId);
       deltaEvents.push(event);
       continue;
     }
@@ -809,23 +836,33 @@ export async function recordWorkflowUsage(
     // while the same gateway/model may be unavailable.
     if ((!totalUsage || !modelId) && subagentUsageEvents.length === 0) return;
 
-    // Load the live model/pricing catalog once -- still needed below to
-    // price SUBAGENT usage (debitForModelUsage). Main-turn usage is now
-    // billed in real time, per model step, inside runAgentStep (see that
-    // function's messageMetadata "finish-step" handler in chat.ts) --
-    // debiting it again here would double-charge, so that call was
-    // removed on 2026-08-17. recordUsage below is unrelated to the
-    // credit ledger (it's the separate usage_events analytics table) and
-    // still runs for both main and subagent usage as before.
-    // PRICING FIX 2026-09-15: was fetchAvailableLanguageModels() (the
-    // admin-filtered picker catalog). Per the 2026-08-17 pricing lesson,
-    // billing/cost lookup must use the UNFILTERED catalog -- an admin
-    // disabling a model must never stop that model's already-happening
-    // usage from being priced and debited. Also saves the per-turn
-    // kill-switch DB query.
-    const { fetchModelCostCatalog } = await import("@/lib/models-with-context");
-    const { estimateModelUsageCost } = await import("@/lib/models");
-    const billingCatalog = await fetchModelCostCatalog();
+    // Prefer the cost estimates actually recorded at each new main model
+    // step. They remain pre-deal estimates (not user-credit ledger entries).
+    const rawMainReceipt =
+      totalUsage && modelId
+        ? getMainStepCostReceipt({
+            modelId,
+            totalUsage,
+            response: responseMessage,
+            previousResponse: previousResponseMessage,
+          })
+        : undefined;
+    // Modern attributed workflow executions are expected to have step
+    // receipts. A missing breakdown is not a license to reprice the whole
+    // aggregate; only legacy callers without workflow attribution use it.
+    const mainReceipt =
+      workflowRun && rawMainReceipt?.kind === "legacy"
+        ? { kind: "incomplete" as const }
+        : rawMainReceipt;
+    // Only legacy main estimates and task-level estimates need today's
+    // unfiltered catalog. Failure to fetch it must not discard usage or
+    // already recorded per-step prices.
+    const billingCatalog =
+      mainReceipt?.kind === "legacy" || subagentUsageEvents.length > 0
+        ? await import("@/lib/models-with-context")
+            .then(({ fetchModelCostCatalog }) => fetchModelCostCatalog())
+            .catch(() => [])
+        : [];
 
     // Record main agent usage (analytics only -- billing already
     // happened in real time during the stream, see comment above).
@@ -840,14 +877,14 @@ export async function recordWorkflowUsage(
         usage: {
           ...mainUsage,
           costUsd:
-            estimateModelUsageCost(
-              {
-                ...mainUsage,
-                cacheWriteInputTokens:
-                  mainUsage.cacheWriteInputTokens ?? undefined,
-              },
-              billingCatalog.find((m) => m.id === modelId)?.cost,
-            ) ?? null,
+            mainReceipt?.kind === "matched"
+              ? mainReceipt.costUsd
+              : mainReceipt?.kind === "legacy"
+                ? estimateUsageReceipt(
+                    totalUsage,
+                    billingCatalog.find((m) => m.id === modelId)?.cost,
+                  )
+                : null,
         },
       });
     }
@@ -863,11 +900,16 @@ export async function recordWorkflowUsage(
           continue;
         }
 
+        const eventEstimate = estimateUsageReceipt(
+          event.usage,
+          billingCatalog.find((m) => m.id === eventModelId)?.cost,
+        );
         const existing = subagentUsageByModel.get(eventModelId);
         if (!existing) {
           subagentUsageByModel.set(eventModelId, {
             usage: event.usage,
             toolCallCount: 1,
+            estimatedCostUsd: eventEstimate,
           });
           continue;
         }
@@ -883,6 +925,10 @@ export async function recordWorkflowUsage(
         subagentUsageByModel.set(eventModelId, {
           usage: combinedUsage,
           toolCallCount: existing.toolCallCount + 1,
+          estimatedCostUsd:
+            existing.estimatedCostUsd === null || eventEstimate === null
+              ? null
+              : existing.estimatedCostUsd + eventEstimate,
         });
       }
 
@@ -896,15 +942,7 @@ export async function recordWorkflowUsage(
           attribution,
           usage: {
             ...subagentUsage,
-            costUsd:
-              estimateModelUsageCost(
-                {
-                  ...subagentUsage,
-                  cacheWriteInputTokens:
-                    subagentUsage.cacheWriteInputTokens ?? undefined,
-                },
-                billingCatalog.find((m) => m.id === eventModelId)?.cost,
-              ) ?? null,
+            costUsd: modelUsage.estimatedCostUsd,
           },
           toolCallCount: modelUsage.toolCallCount,
         });
