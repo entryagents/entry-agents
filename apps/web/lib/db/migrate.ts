@@ -2,6 +2,7 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import postgres from "postgres";
+import { shouldApplyBuildMigrations } from "./migration-environment-policy";
 
 const MIGRATIONS_FOLDER = "./lib/db/migrations";
 const MIGRATIONS_SCHEMA = "drizzle";
@@ -28,6 +29,19 @@ type ErrorWithCause = {
   message?: string;
   cause?: unknown;
 };
+
+if (
+  !shouldApplyBuildMigrations({
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    ENTRY_ALLOW_PREVIEW_DB_MIGRATIONS:
+      process.env.ENTRY_ALLOW_PREVIEW_DB_MIGRATIONS,
+  })
+) {
+  console.log(
+    "Skipping database migrations for a preview build; enable only on a verified isolated preview database.",
+  );
+  process.exit(0);
+}
 
 const url = process.env.POSTGRES_URL;
 if (!url) {
