@@ -474,7 +474,29 @@ describe("GET /api/chat/[chatId]/stream", () => {
     expect(spies.updateChatActiveStreamId).toHaveBeenCalledWith("chat-1", null);
   });
 
-  test("resets startIndex to 0 when x-entry-expected-run-id differs from activeStreamId (segment handoff)", async () => {
+  test("reader two settled turns behind receives resync rather than current successor frames", async () => {
+    chatRecord = {
+      sessionId: "session-1",
+      activeStreamId: "wrun_r3",
+      lastSettledStreamId: "wrun_r2",
+      status: "running",
+    };
+    const { GET } = await routeModulePromise;
+    const response = await GET(
+      new Request("http://localhost/api/chat/chat-1/stream?startIndex=500", {
+        headers: {
+          "x-entry-expected-run-id": "wrun_r1",
+          "x-entry-mid-turn": "1",
+        },
+      }),
+      routeContext,
+    );
+    expect(response.status).toBe(204);
+    expect(response.headers.get("x-entry-resync-required")).toBe("1");
+    expect(response.headers.get("x-entry-settled-stream-id")).toBeNull();
+    expect(lastStartIndex).toBeUndefined();
+  });
+  test("unknown segment handoff requests resync, then a fresh parser attaches at zero", async () => {
     chatRecord = {
       sessionId: "session-1",
       activeStreamId: "wrun_segment_2",
@@ -494,8 +516,17 @@ describe("GET /api/chat/[chatId]/stream", () => {
     );
 
     const response = await GET(request, routeContext);
-    expect(response.status).toBe(200);
-    expect(response.headers.get("x-workflow-run-id")).toBe("wrun_segment_2");
+    expect(response.status).toBe(204);
+    expect(response.headers.get("x-entry-resync-required")).toBe("1");
+    expect(lastStartIndex).toBeUndefined();
+    // After reconciling the persisted transcript and finishing its retained
+    // reader, the browser attaches a fresh parser to the same-turn successor.
+    const resumed = await GET(
+      createStreamRequestWithStartIndex("0"),
+      routeContext,
+    );
+    expect(resumed.status).toBe(200);
+    expect(resumed.headers.get("x-workflow-run-id")).toBe("wrun_segment_2");
     expect(lastStartIndex).toBe(0);
   });
 });

@@ -300,6 +300,100 @@ describe("AbortableChatTransport durability", () => {
     expect(settledMessages).toEqual([previous, successor]);
     expect(transport.getActiveWorkflowRunId()).toBeNull();
   });
+  test("resync marker with scoped snapshot stops stale parser without attaching multiple successors", async () => {
+    let attempts = 0;
+    let snapshot: UIMessage[] | undefined;
+    const messages: UIMessage[] = [
+      {
+        id: "r2",
+        role: "assistant",
+        parts: [{ type: "text", text: "committed R2" }],
+      },
+      { id: "u3", role: "user", parts: [{ type: "text", text: "R3" }] },
+    ];
+    const transport = new AbortableChatTransport<UIMessage>({
+      api: "/api/chat",
+      body: { sessionId: "s", chatId: "c" },
+      initialStartIndex: 400,
+      onCompletedSnapshotNeeded: (m) => {
+        snapshot = m;
+      },
+      fetch: asFetch(async (input, init) => {
+        if (String(input).includes("/stream")) {
+          attempts++;
+          expect(
+            new Headers(init?.headers).get("x-entry-expected-run-id"),
+          ).toBe("wrun_r1");
+          if (attempts === 1)
+            return new Response(null, {
+              status: 204,
+              headers: { "x-entry-resync-required": "1" },
+            });
+          return makeSseResponse(
+            [{ type: "start", messageId: "wrong-parser" }, { type: "finish" }],
+            "wrun_r3",
+          );
+        }
+        return Response.json({
+          status: "running",
+          isStreaming: true,
+          chat: { activeStreamId: "wrun_r3", lastSettledStreamId: "wrun_r2" },
+          messages,
+        });
+      }),
+    });
+    transport.setActiveWorkflowRunId("wrun_r1");
+    const chunks = await readAllChunks(
+      (await transport.reconnectToStream({ chatId: "c" }))!,
+    );
+    expect(chunks.map((c) => c.type)).toEqual(["finish"]);
+    expect(attempts).toBe(1);
+    expect(snapshot).toEqual(messages);
+    expect(transport.getActiveWorkflowRunId()).toBeNull();
+  });
+  test("resync marker cannot finish fresh parser or reader whose snapshot still owns expected run", async () => {
+    await Promise.all(
+      [0, 10].map(async (initialStartIndex) => {
+        let attempts = 0;
+        let applied = false;
+        const transport = new AbortableChatTransport<UIMessage>({
+          api: "/api/chat",
+          body: { sessionId: "s", chatId: "c" },
+          initialStartIndex,
+          onCompletedSnapshotNeeded: () => {
+            applied = true;
+          },
+          fetch: asFetch(async (input) => {
+            if (String(input).includes("/stream")) {
+              attempts++;
+              if (attempts === 1)
+                return new Response(null, {
+                  status: 204,
+                  headers: { "x-entry-resync-required": "1" },
+                });
+              return makeSseResponse(
+                [{ type: "start", messageId: "current" }, { type: "finish" }],
+                "wrun_old",
+              );
+            }
+            return Response.json({
+              status: "running",
+              isStreaming: true,
+              chat: { activeStreamId: "wrun_old" },
+              messages: [],
+            });
+          }),
+        });
+        transport.setActiveWorkflowRunId("wrun_old");
+        const chunks = await readAllChunks(
+          (await transport.reconnectToStream({ chatId: "c" }))!,
+        );
+        expect(chunks.map((c) => c.type)).toEqual(["start", "finish"]);
+        expect(applied).toBe(false);
+        expect(transport.getActiveWorkflowRunId()).toBe("wrun_old");
+      }),
+    );
+  });
   test("mismatched settled IDs and fresh zero-cursor readers never synthesize a settled finish", async () => {
     await Promise.all(
       [10, 0].map(async (startIndex) => {

@@ -577,6 +577,7 @@ export class AbortableChatTransport<
                       status?: string;
                       isStreaming?: boolean;
                       messages?: UI_MESSAGE[];
+                      chat?: { activeStreamId?: string | null };
                     };
                     // The server explicitly identifies this retained reader's
                     // settled run, even if a queued successor is already active.
@@ -588,9 +589,15 @@ export class AbortableChatTransport<
                     const settledRunId = response.headers.get(
                       "x-entry-settled-stream-id",
                     );
+                    const snapshotRunId = snapshot.chat?.activeStreamId;
+                    const requiresOwnedResync =
+                      response.headers.get("x-entry-resync-required") === "1" &&
+                      (typeof snapshotRunId === "string" ||
+                        snapshotRunId === null) &&
+                      snapshotRunId !== expectedRunId;
                     if (
                       expectedRunId &&
-                      settledRunId === expectedRunId &&
+                      (settledRunId === expectedRunId || requiresOwnedResync) &&
                       state.activeWorkflowRunId === expectedRunId &&
                       !combinedSignal.aborted &&
                       Array.isArray(snapshot.messages)

@@ -185,12 +185,17 @@ export async function GET(request: Request, context: RouteContext) {
       headers: { "x-entry-settled-stream-id": expectedRunId },
     });
   }
-  // If the client was reading an earlier workflow run (e.g. Segment 1 at
-  // startIndex=1420) and the server handed off to a new run (Segment 2 starting
-  // at index 0), passing startIndex=1420 to Segment 2 would hang forever waiting
-  // for chunk 1420. Always reset startIndex to 0 when the run ID changed.
-  const effectiveStartIndex =
-    expectedRunId && expectedRunId !== runId ? 0 : startIndex;
+  // A retained parser cannot distinguish a same-turn segment handoff
+  // from a separate queued user turn once the single settled pointer has
+  // advanced. Require a fresh transcript snapshot and parser rather than
+  // injecting the currently active run into an unrelated response.
+  if (isMidStreamReconnect && expectedRunId && expectedRunId !== runId) {
+    return new Response(null, {
+      status: 204,
+      headers: { "x-entry-resync-required": "1" },
+    });
+  }
+  const effectiveStartIndex = startIndex;
 
   const outcome = await verifyRunState(runId);
 
