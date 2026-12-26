@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 
 const calls: Array<{ method: string; args: unknown[] }> = [];
 const clientOptions: unknown[] = [];
+const clientCalls: Array<{ method: string; maxRetries: number | undefined }> =
+  [];
 let machineStatus: string = "running";
 let waitUntilReadyError: Error | null = null;
 let originalBoxdApiKey: string | undefined;
@@ -94,10 +96,25 @@ const fakeClient = {
 
 mock.module("@boxd-sh/sdk", () => ({
   Boxd: class MockBoxd {
-    constructor(options?: unknown) {
+    machines: typeof fakeClient.machines;
+    constructor(options?: { maxRetries?: number }) {
       clientOptions.push(options);
+      // Resolve methods dynamically so individual tests can replace fixture
+      // methods even after a pooled SDK client was constructed.
+      this.machines = new Proxy(fakeClient.machines, {
+        get(target, key, receiver) {
+          const value: unknown = Reflect.get(target, key, receiver);
+          if (typeof value !== "function") return value;
+          return (...args: unknown[]) => {
+            clientCalls.push({
+              method: String(key),
+              maxRetries: options?.maxRetries,
+            });
+            return Reflect.apply(value, target, args);
+          };
+        },
+      });
     }
-    machines = fakeClient.machines;
   },
 }));
 
@@ -455,7 +472,7 @@ test("admitted regular create timeout dispatches once without fallback", async (
         },
       ),
     ).rejects.toThrow("provider timeout");
-    expect(clientOptions).toEqual([{ maxRetries: 0 }]);
+    expect(clientOptions).toEqual([undefined, { maxRetries: 0 }]);
     expect(calls.map((c) => c.method)).toEqual([
       "receipt.dispatch",
       "create.timeout",
@@ -500,6 +517,7 @@ test("durable admitted name-only lookup never starts or adopts preexisting VM", 
 
 test("new actual candidate receipt succeeds; separate persisted-ID reconnect remains legitimate", async () => {
   calls.length = 0;
+  clientCalls.length = 0;
   const get = fakeClient.machines.get;
   const oldKey = process.env.BOXD_API_KEY;
   process.env.BOXD_API_KEY = "fixture-new-candidate";
@@ -532,6 +550,16 @@ test("new actual candidate receipt succeeds; separate persisted-ID reconnect rem
       "receipt.candidate",
     ]);
     expect(calls.slice(3).some((c) => c.method === "machines.exec")).toBe(true);
+    expect(clientCalls.filter((call) => call.method === "create")).toEqual([
+      { method: "create", maxRetries: 0 },
+    ]);
+    expect(clientCalls.some((call) => call.method === "get")).toBe(true);
+    expect(clientCalls.some((call) => call.method === "exec")).toBe(true);
+    expect(
+      clientCalls
+        .filter((call) => call.method !== "create")
+        .every((call) => call.maxRetries === undefined),
+    ).toBe(true);
     fakeClient.machines.get = get;
     calls.length = 0;
     machineStatus = "stopped";

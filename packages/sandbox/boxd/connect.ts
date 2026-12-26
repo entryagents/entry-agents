@@ -411,7 +411,12 @@ export async function connectBoxd(
 ): Promise<Sandbox> {
   if (!isBoxdConfigured())
     throw new Error("boxd is not configured: set BOXD_API_KEY or BOXD_TOKEN");
-  const client = getSharedBoxdClient(Boolean(options?.boxdAllocationEvidence));
+  const client = getSharedBoxdClient();
+  // Limit no-retry transport to the admitted create boundary. Discovery,
+  // readiness, setup, and the returned sandbox retain normal SDK retries.
+  const allocationClient = options?.boxdAllocationEvidence
+    ? getSharedBoxdClient(true)
+    : client;
   // Older sessions may have a durable machineId but no machineName because
   // they were created before deterministic naming was persisted. Resolve the
   // machine by id first and recover its provider name instead of forcing the
@@ -459,14 +464,14 @@ export async function connectBoxd(
       if (options.fromSnapshot)
         throw new Error("Admitted Boxd snapshot create is not supported");
       const scope = await observeAllocationScope(
-        client,
+        allocationClient,
         process.env.BOXD_BASE_URL ?? process.env.BOXD_API_URL,
       );
       await options.boxdAllocationEvidence.beforeCreate(scope);
     }
     let createdDirectly = false;
     try {
-      machine = await createBoxdMachine(client, name, options);
+      machine = await createBoxdMachine(allocationClient, name, options);
       createdDirectly = true;
     } catch (error) {
       // A durable receipt cannot prove that a name collision belongs to
