@@ -43,7 +43,7 @@ async function finalizeArchivedSandboxStep(
   if (session.sandboxState.type === "boxd") {
     const { cleanupBoxdWorkspace } =
       await import("@/lib/sandbox/verified-boxd-cleanup");
-    return (await cleanupBoxdWorkspace(sessionId))
+    return (await cleanupBoxdWorkspace(sessionId, { requireArchived: true }))
       ? { action: "stopped" }
       : { action: "skipped", reason: "workspace-busy" };
   }

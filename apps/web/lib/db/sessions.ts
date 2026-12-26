@@ -526,6 +526,48 @@ export async function updateSession(
   return session ? normalizeSessionRecord(session) : session;
 }
 
+/** Boxd's durable machine identity must survive archive/unarchive.
+ * Compare against the current row so a verified cleanup claim cannot be
+ * overwritten by a delayed request after the initial ownership check.
+ */
+export async function unarchiveBoxdSession(
+  sessionId: string,
+  data: Partial<
+    Omit<NewSession, "id" | "userId" | "createdAt" | "sandboxState">
+  >,
+) {
+  // Omit alone is compile-time; defend the durable provider handle even
+  // if a future internal caller passes an object with extra JSON fields.
+  const { sandboxState: _preservedSandboxState, ...patch } =
+    data as Partial<NewSession>;
+  const [session] = await db
+    .update(sessions)
+    .set({
+      ...patch,
+      status: "running",
+      lifecycleState: null,
+      lifecycleError: null,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(sessions.id, sessionId),
+        eq(sessions.status, "archived"),
+        sql`${sessions.sandboxState}->>'type' = 'boxd'`,
+        or(
+          isNull(sessions.lifecycleState),
+          ne(sessions.lifecycleState, "hibernating"),
+        ),
+        or(
+          isNull(sessions.lifecycleRunId),
+          notLike(sessions.lifecycleRunId, "verified-cleanup:%"),
+        ),
+      ),
+    )
+    .returning();
+  return session ? normalizeSessionRecord(session) : session;
+}
+
 export async function updateSessionIfNotArchived(
   sessionId: string,
   data: Partial<Omit<NewSession, "id" | "userId" | "createdAt">>,

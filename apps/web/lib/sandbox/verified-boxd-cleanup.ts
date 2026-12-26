@@ -18,6 +18,7 @@ import {
 /** Durable cleanup claim shared by all sessions referencing the same physical VM. */
 export async function cleanupBoxdWorkspace(
   sessionId: string,
+  options?: { requireArchived?: boolean },
 ): Promise<boolean> {
   const session = await getSessionById(sessionId);
   const state = session?.sandboxState;
@@ -48,7 +49,9 @@ export async function cleanupBoxdWorkspace(
       .where(whereMachine)
       .orderBy(sessions.id)
       .for("update");
-    if (!group.length || !group.some((s) => s.id === sessionId)) return null;
+    const target = group.find((s) => s.id === sessionId);
+    if (!target || (options?.requireArchived && target.status !== "archived"))
+      return null;
     if (
       hasActiveWorkspaceWriter(group) ||
       group.some(
@@ -104,6 +107,8 @@ export async function cleanupBoxdWorkspace(
         .for("update");
       if (
         group.length !== acquire.length ||
+        (options?.requireArchived &&
+          group.find((s) => s.id === sessionId)?.status !== "archived") ||
         group.some(
           (s) =>
             s.lifecycleRunId !== claim ||

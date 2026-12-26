@@ -1,6 +1,7 @@
 import {
   deleteSession,
   getSessionById,
+  unarchiveBoxdSession,
   updateSession,
 } from "@/lib/db/sessions";
 import { getProjectById } from "@/lib/db/projects";
@@ -130,6 +131,8 @@ export async function PATCH(
   const shouldUnarchive =
     body.status === "running" && existingSession.status === "archived";
 
+  const isBoxdUnarchive =
+    shouldUnarchive && existingSession.sandboxState?.type === "boxd";
   const ARCHIVE_STOP_GRACE_MS = 30_000;
   const hasPendingArchiveSandbox =
     shouldUnarchive &&
@@ -139,11 +142,17 @@ export async function PATCH(
     ? new Date(existingSession.updatedAt).getTime()
     : 0;
   const isFreshArchiveStop =
+    !isBoxdUnarchive &&
     hasPendingArchiveSandbox &&
     Number.isFinite(archiveUpdatedMs) &&
     Date.now() - archiveUpdatedMs < ARCHIVE_STOP_GRACE_MS;
 
-  if (isFreshArchiveStop) {
+  if (
+    isFreshArchiveStop ||
+    (isBoxdUnarchive &&
+      (existingSession.lifecycleState === "hibernating" ||
+        existingSession.lifecycleRunId?.startsWith("verified-cleanup:")))
+  ) {
     return Response.json(
       {
         error:
@@ -191,7 +200,7 @@ export async function PATCH(
     // runtime handle here instead of permanently deadlocking unarchive with 409.
     updatePayload.lifecycleState = null;
     updatePayload.lifecycleError = null;
-    if (hasPendingArchiveSandbox) {
+    if (hasPendingArchiveSandbox && !isBoxdUnarchive) {
       updatePayload.sandboxState = null;
     }
   }
@@ -204,9 +213,20 @@ export async function PATCH(
           logPrefix: "[Sessions]",
         })
       ).session
-    : await updateSession(sessionId, updatePayload);
+    : isBoxdUnarchive
+      ? await unarchiveBoxdSession(sessionId, updatePayload)
+      : await updateSession(sessionId, updatePayload);
 
   if (!updatedSession) {
+    if (isBoxdUnarchive) {
+      return Response.json(
+        {
+          error:
+            "Workspace changed or backup is in progress; retry unarchiving.",
+        },
+        { status: 409 },
+      );
+    }
     return Response.json({ error: "Session not found" }, { status: 404 });
   }
 

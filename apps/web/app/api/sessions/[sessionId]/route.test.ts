@@ -1,12 +1,19 @@
 import { describe, expect, mock, test } from "bun:test";
 mock.module("server-only", () => ({}));
-let sessionRecord = {
+let sessionRecord: Record<string, unknown> = {
   id: "session",
   userId: "owner",
   kind: "pr_review",
   readOnlyGithub: true,
   status: "archived",
 };
+const unarchiveBoxdSession = mock(
+  async (_id: string, patch: Record<string, unknown>) =>
+    ({
+      ...sessionRecord,
+      ...patch,
+    }) as Record<string, unknown> | undefined,
+);
 const updateSession = mock(
   async (_id: string, patch: Record<string, unknown>) => ({
     ...sessionRecord,
@@ -19,6 +26,7 @@ mock.module("@/lib/session/get-server-session", () => ({
 mock.module("@/lib/db/sessions", () => ({
   getSessionById: async () => sessionRecord,
   updateSession,
+  unarchiveBoxdSession,
   deleteSession: mock(async () => {}),
 }));
 mock.module("@/lib/db/projects", () => ({ getProjectById: async () => null }));
@@ -47,6 +55,56 @@ describe("session policy fields", () => {
     expect((await patch({ status: "running" })).status).toBe(409);
     expect(updateSession).not.toHaveBeenCalled();
   });
+  test("unarchive retains the Boxd disk even if archive never completed and no backup pointer exists", async () => {
+    sessionRecord = {
+      ...sessionRecord,
+      kind: "interactive",
+      readOnlyGithub: false,
+      status: "archived",
+      lifecycleState: "archived",
+      sandboxState: {
+        type: "boxd",
+        machineId: "vm-retained",
+        machineName: "entry-test",
+      },
+      snapshotUrl: null,
+      updatedAt: new Date(Date.now() - 120_000),
+    };
+    const response = await patch({ status: "running" });
+    expect(response.status).toBe(200);
+    expect(unarchiveBoxdSession).toHaveBeenCalledWith("session", {
+      status: "running",
+      lifecycleState: null,
+      lifecycleError: null,
+    });
+    expect((await response.json()).session.sandboxState.machineId).toBe(
+      "vm-retained",
+    );
+  });
+
+  test("unarchive cannot overwrite a cleanup claim even when archive is older than grace or backup already exists", async () => {
+    unarchiveBoxdSession.mockClear();
+    sessionRecord = {
+      ...sessionRecord,
+      status: "archived",
+      lifecycleState: "hibernating",
+      lifecycleRunId: "verified-cleanup:1:abc",
+      snapshotUrl: "r2:verified/archive.tar.gz",
+    };
+    expect((await patch({ status: "running" })).status).toBe(409);
+    expect(unarchiveBoxdSession).not.toHaveBeenCalled();
+  });
+
+  test("unarchive lost compare-and-set returns retry conflict instead of clearing handle", async () => {
+    sessionRecord = {
+      ...sessionRecord,
+      lifecycleState: "archived",
+      lifecycleRunId: null,
+    };
+    unarchiveBoxdSession.mockImplementationOnce(async () => undefined);
+    expect((await patch({ status: "running" })).status).toBe(409);
+  });
+
   test("normal interactive session title updates continue", async () => {
     sessionRecord = {
       ...sessionRecord,
