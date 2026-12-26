@@ -1,4 +1,5 @@
 import { classifyChatError } from "./friendly-error";
+import { isApiCallErrorLike, type ApiCallErrorLike } from "./ui-part-guards";
 
 const RECOVERABLE_ERROR_CATEGORIES = new Set([
   "rate_limit",
@@ -56,14 +57,55 @@ const TERMINAL_NON_RECOVERABLE_CATEGORIES = new Set([
   "credit_exhausted",
   "usage_window",
   "blocked",
+  "auth",
+  "model_unavailable",
+  "invalid_request",
 ]);
+
+/** AI SDK can wrap APICallError in RetryError/cause. Read only documented
+ * structured status and retryability, never guess from an arbitrary string. */
+export function findProviderApiError(
+  error: unknown,
+): (Error & ApiCallErrorLike) | undefined {
+  const seen = new Set<unknown>();
+  const queue = [error];
+  while (queue.length && seen.size < 8) {
+    const item = queue.shift();
+    if (!item || typeof item !== "object" || seen.has(item)) continue;
+    seen.add(item);
+    if (isApiCallErrorLike(item)) return item;
+    const wrapped = item as { cause?: unknown; lastError?: unknown };
+    queue.push(wrapped.lastError, wrapped.cause);
+  }
+  return undefined;
+}
+
+/** A known rejected model/credential/schema cannot be repaired by repeatedly
+ * sending the same request. Context overflow alone has real compaction recovery. */
+export function isTerminalProviderApiError(error: unknown): boolean {
+  const provider = findProviderApiError(error);
+  if (!provider) return false;
+  const status = provider.statusCode;
+  if (status === 400 && classifyChatError(provider) === "context_overflow")
+    return false;
+  return (
+    provider.isRetryable === false ||
+    status === 400 ||
+    status === 401 ||
+    status === 402 ||
+    status === 403 ||
+    status === 404 ||
+    status === 422 ||
+    status === 451
+  );
+}
 
 /**
  * Determines whether a failed agent step should be retried at the workflow
  * level using a durable `sleep()` rather than immediately failing the turn.
  */
 export function isRecoverableStepError(error: unknown): boolean {
-  if (!error) return false;
+  if (!error || isTerminalProviderApiError(error)) return false;
 
   if (error instanceof Error) {
     if (error.name === "AbortError" || error.name === "FatalError") {
@@ -104,7 +146,7 @@ export function isRecoverableStepError(error: unknown): boolean {
  * archived sessions.
  */
 export function isWorkflowStepAutoRecoverable(error: unknown): boolean {
-  if (!error) return false;
+  if (!error || isTerminalProviderApiError(error)) return false;
 
   // A Workflow FatalError is already an explicit non-retryable boundary,
   // including when a tool may have executed before its stream failed.

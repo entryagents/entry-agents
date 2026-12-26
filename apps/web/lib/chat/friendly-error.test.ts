@@ -90,6 +90,18 @@ describe("repeat-failure recovery hints", () => {
 });
 
 describe("classifyChatError", () => {
+  test("Muse paid-only 404 is unavailable, not empty output; no raw provider slug is exposed", () => {
+    const error = Object.assign(
+      new Error(
+        "This model is unavailable for free. The paid version is available now - use this slug instead: meta/muse-ember-1.1",
+      ),
+      { name: "AI_APICallError", statusCode: 404, isRetryable: false },
+    );
+    expect(classifyChatError(error)).toBe("model_unavailable");
+    expect(toFriendlyChatErrorText(error)).toBe(
+      "Model unavailable. Pick another model and resend.",
+    );
+  });
   test("classifies SDK no-output error from its name even with a generic message", () => {
     expect(
       classifyChatError(

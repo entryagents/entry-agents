@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import {
+  findProviderApiError,
   isRecoverableStepError,
+  isTerminalProviderApiError,
   isWorkflowStepAutoRecoverable,
   WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS,
 } from "./recoverable-step-error";
@@ -60,6 +62,38 @@ describe("isRecoverableStepError", () => {
         new Error("invalid_request_error: bad parameter value"),
       ),
     ).toBe(false);
+  });
+});
+
+describe("permanent provider error contract", () => {
+  for (const statusCode of [400, 401, 402, 403, 404, 422, 451]) {
+    it(`does not retry HTTP ${statusCode} or a wrapped no-output error`, () => {
+      const original = Object.assign(new Error("Rejected"), {
+        name: "AI_APICallError",
+        statusCode,
+        isRetryable: false,
+      });
+      const wrapped = new Error("No output generated", { cause: original });
+      expect(findProviderApiError(wrapped)).toBe(original);
+      expect(isTerminalProviderApiError(wrapped)).toBe(true);
+      expect(isRecoverableStepError(wrapped)).toBe(false);
+      expect(isWorkflowStepAutoRecoverable(wrapped)).toBe(false);
+    });
+  }
+  it("keeps actual context overflow repairable but does not retry arbitrary invalid schema", () => {
+    const error = Object.assign(new Error("prompt is too long"), {
+      name: "AI_APICallError",
+      statusCode: 400,
+      isRetryable: false,
+    });
+    expect(isTerminalProviderApiError(error)).toBe(false);
+    expect(isWorkflowStepAutoRecoverable(error)).toBe(true);
+    const schema = Object.assign(
+      new Error("invalid_request_error: messages do not match"),
+      { name: "AI_APICallError", statusCode: 400, isRetryable: false },
+    );
+    expect(isTerminalProviderApiError(schema)).toBe(true);
+    expect(isWorkflowStepAutoRecoverable(schema)).toBe(false);
   });
 });
 

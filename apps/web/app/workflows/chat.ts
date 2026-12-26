@@ -63,7 +63,9 @@ import {
   canScheduleRetryRecovery,
   decideTerminalReconcileNeeded,
   decideTerminalTelemetryNeeded,
+  findProviderApiError,
   isRecoverableStepError,
+  isTerminalProviderApiError,
   isWorkflowStepAutoRecoverable,
   MAX_CONSECUTIVE_STEP_RECOVERIES,
   WORKFLOW_COMPACTION_RETRY_DELIVERIES,
@@ -5460,6 +5462,7 @@ const runAgentStep = async (
   let didWriteOutputToWritable = false;
   let stepFinishedThisInvocation = false;
   let inStreamErrorText: string | undefined;
+  let rawTopLevelStreamError: unknown;
   let responseMessage: WebAgentUIMessage | undefined;
   const streamedTextById = new Map<string, string>();
   const streamedTextOrder: string[] = [];
@@ -6919,7 +6922,13 @@ const runAgentStep = async (
 
             // Empty results belong to the workflow's single bounded
             // recovery budget. Do not multiply it by this transport loop.
-            if (classifyChatError(streamErr) === "no_output") throw streamErr;
+            if (
+              isTerminalProviderApiError(streamErr) ||
+              classifyChatError(streamErr) === "no_output" ||
+              (!isAbortError(streamErr) &&
+                !isWorkflowStepAutoRecoverable(streamErr))
+            )
+              throw streamErr;
             const errSignal = String(
               (streamErr as Error)?.message || streamErr || "",
             ).toLowerCase();
@@ -7135,6 +7144,19 @@ const runAgentStep = async (
               : formatted;
           },
           messageMetadata: ({ part: streamPart }) => {
+            // The SDK calls this before formatting a top-level error into a
+            // safe UI string. Preserve its typed original server-side; tool
+            // output errors must remain tool results, not fatal model errors.
+            if (streamPart.type === "error") {
+              const raw = streamPart.error;
+              if (
+                rawTopLevelStreamError === undefined ||
+                (!isTerminalProviderApiError(rawTopLevelStreamError) &&
+                  isTerminalProviderApiError(raw))
+              )
+                rawTopLevelStreamError = raw;
+              return undefined;
+            }
             speedTracker.onStreamChunk(streamPart);
 
             if (
@@ -7727,6 +7749,20 @@ const runAgentStep = async (
       },
     );
 
+    if (rawTopLevelStreamError !== undefined) {
+      // Observe metadata rejections without replacing the original provider
+      // error with AI_NoOutputGeneratedError when no assistant was produced.
+      for (const promise of [
+        result.totalUsage,
+        result.finishReason,
+        result.rawFinishReason,
+        result.response,
+        result.steps,
+      ]) {
+        void Promise.resolve(promise).catch(() => {});
+      }
+      throw rawTopLevelStreamError;
+    }
     if (responseMessage == null) {
       throw new Error("Agent stream finished without a response message");
     }
@@ -8174,7 +8210,15 @@ const runAgentStep = async (
     await midStepCheckpointWriter?.close();
     const stepFinishedAt = new Date();
 
-    const abortLike = isAbortError(error);
+    // A formatter/onFinish failure can interrupt iteration after the raw API
+    // error was recorded. Restore that cause, never the later no-output error.
+    const stepError =
+      rawTopLevelStreamError !== undefined &&
+      (!abortController.signal.aborted ||
+        isTerminalProviderApiError(rawTopLevelStreamError))
+        ? rawTopLevelStreamError
+        : error;
+    const abortLike = isAbortError(stepError);
     const { checkChatCancelledInternal: checkCancellation } =
       await import("./chat-batch-steps");
     const abortDisposition = classifyProviderAbort({
@@ -8342,6 +8386,7 @@ const runAgentStep = async (
       stepFinishedThisInvocation &&
       partialMessage &&
       !inStreamErrorText &&
+      rawTopLevelStreamError === undefined &&
       lastRecordedFinishReason &&
       lastRecordedFinishReason !== "error" &&
       (hasVisiblePartialText || reconstructedPartial.completedToolCount > 0) &&
@@ -8391,14 +8436,16 @@ const runAgentStep = async (
       });
     }
 
+    const providerError = findProviderApiError(stepError);
     const errorWithStepTiming =
       abortDisposition === "provider_interruption"
         ? new Error(
             "Provider stream interrupted unexpectedly; network connection closed",
           )
-        : error instanceof Error
-          ? error
-          : new Error(String(error));
+        : (providerError ??
+          (stepError instanceof Error
+            ? stepError
+            : new Error(String(stepError))));
     if (stepSecretRedactor?.hasSecrets() && errorWithStepTiming.message) {
       errorWithStepTiming.message = stepSecretRedactor.redact(
         errorWithStepTiming.message,
@@ -8415,8 +8462,11 @@ const runAgentStep = async (
     });
 
     const errorCategory = classifyChatError(errorWithStepTiming);
-    const recoveryAction =
-      errorCategory === "context_overflow"
+    const terminalProviderError =
+      isTerminalProviderApiError(errorWithStepTiming);
+    const recoveryAction = terminalProviderError
+      ? undefined
+      : errorCategory === "context_overflow"
         ? ("compact" as const)
         : errorCategory === "invalid_prompt"
           ? ("sanitize" as const)
@@ -8424,6 +8474,7 @@ const runAgentStep = async (
 
     if (
       maySafelyRetry &&
+      !terminalProviderError &&
       (recoveryAction !== undefined ||
         isRecoverableStepError(errorWithStepTiming) ||
         isWorkflowStepAutoRecoverable(errorWithStepTiming))
@@ -8461,11 +8512,7 @@ const runAgentStep = async (
     }
 
     // Use `FatalError` only for genuinely unrecoverable terminal errors.
-    if (
-      isNonRetryableApiCallError(errorWithStepTiming) ||
-      didWriteOutputToWritable ||
-      !maySafelyRetry
-    ) {
+    if (terminalProviderError || didWriteOutputToWritable || !maySafelyRetry) {
       const hasStructuredInvalidRequest =
         isApiCallErrorLike(errorWithStepTiming) &&
         errorWithStepTiming.statusCode === 400 &&
@@ -8480,11 +8527,18 @@ const runAgentStep = async (
           .includes("invalid_request_error")
           ? `invalid_request_error: ${errorWithStepTiming.message}`
           : errorWithStepTiming.message;
-      const fatalError = new FatalError(fatalMessage);
+      const fatalError = new FatalError(
+        providerError?.statusCode !== undefined
+          ? `Provider HTTP ${providerError.statusCode}: ${fatalMessage}`
+          : fatalMessage,
+      );
       Object.assign(fatalError, {
         stepTiming: (errorWithStepTiming as { stepTiming?: unknown })
           .stepTiming,
         cause: errorWithStepTiming,
+        ...(providerError?.statusCode !== undefined
+          ? { statusCode: providerError.statusCode }
+          : {}),
       });
       throw fatalError;
     }
@@ -8834,41 +8888,6 @@ function isAbortError(error: unknown, depth = 0): boolean {
   }
   if ("cause" in error && error.cause !== undefined && error.cause !== error) {
     return isAbortError(error.cause, depth + 1);
-  }
-  return false;
-}
-
-/**
- * See the FatalError-throwing block above (2026-08-17 incident: a
- * guaranteed-to-fail bad-param request retried 4 identical times before
- * failing for good -- gpt-5.6-luna rejecting reasoning_effort "max"). An
- * AI SDK `APICallError` is authoritative here -- the SDK itself already
- * inspects the HTTP status code/response shape and sets `isRetryable`
- * accordingly (false for 4xx client errors like an unsupported param
- * value, true for 429/5xx). If some future provider/route sends back a
- * 4xx without APICallError's own retry heuristic catching it, this also
- * treats any explicit "invalid_request_error" statusCode-400 response
- * as non-retryable on its own merits, independent of `isRetryable` --
- * belt and suspenders, since a malformed request will never succeed on
- * retry regardless of what any single provider's error-classification
- * happens to set.
- */
-function isNonRetryableApiCallError(error: unknown): boolean {
-  if (!isApiCallErrorLike(error)) {
-    return false;
-  }
-  if (error.isRetryable === false) {
-    return true;
-  }
-  const status = error.statusCode;
-  if (
-    status === 400 ||
-    status === 401 ||
-    status === 403 ||
-    status === 404 ||
-    status === 422
-  ) {
-    return true;
   }
   return false;
 }

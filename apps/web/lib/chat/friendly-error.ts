@@ -68,6 +68,7 @@ export type ChatErrorCategory =
   | "model_unavailable"
   | "context_overflow"
   | "invalid_prompt"
+  | "invalid_request"
   | "no_output"
   | "workspace"
   | "unknown";
@@ -87,6 +88,9 @@ const CATEGORY_MESSAGES: Record<ChatErrorCategory, string> = {
   model_unavailable: "Model unavailable. Pick another model and resend.",
   context_overflow: "Context limit reached. Start a new chat or switch models.",
   invalid_prompt: "Previous turn was interrupted. Send a message to continue.",
+  invalid_request:
+    "The model rejected this request. Try another model or change the request.",
+
   no_output: "Empty response. Try again or switch models.",
   workspace: "Workspace failed to start. Resend in a moment.",
   unknown: "Interrupted before finishing. Try again.",
@@ -155,6 +159,22 @@ const FRIENDLY_ERROR_NOTICES = new Set<string>([
  * pick the user-facing text. */
 export function classifyChatError(error: unknown): ChatErrorCategory {
   const signal = extractErrorSignal(error);
+  // Structured SDK/provider status is more specific than arbitrary words
+  // inside an upstream message (e.g. a 404 body mentioning a token limit).
+  const typedProviderStatus =
+    signal.includes("ai_apicallerror") || signal.includes("provider http ");
+  if (typedProviderStatus) {
+    const status = readNumericField(error, ["statusCode", "status"]);
+    if (status === "404" || signal.includes("provider http 404"))
+      return "model_unavailable";
+    if (
+      status === "401" ||
+      status === "403" ||
+      signal.includes("provider http 401") ||
+      signal.includes("provider http 403")
+    )
+      return "auth";
+  }
 
   if (
     matchesAny(signal, [
@@ -243,9 +263,29 @@ export function classifyChatError(error: unknown): ChatErrorCategory {
       "model not found",
       "is not a valid model",
       "unknown model",
-    ])
+      "model is unavailable",
+      "model unavailable",
+      "unavailable for free",
+      "provider http 404",
+    ]) ||
+    (signal.includes("ai_apicallerror") &&
+      readNumericField(error, ["statusCode", "status"]) === "404")
   ) {
     return "model_unavailable";
+  }
+
+  if (
+    matchesAny(signal, [
+      "provider http 400",
+      "provider http 422",
+      "invalid_request_error",
+    ]) ||
+    (signal.includes("ai_apicallerror") &&
+      ["400", "422"].includes(
+        readNumericField(error, ["statusCode", "status"]),
+      ))
+  ) {
+    return "invalid_request";
   }
 
   // Stream ended without producing a single token.
@@ -596,8 +636,15 @@ export function serializeErrorForDiagnostics(
     const firstStackLine = error.stack?.split("\n")[1]?.trim();
     text = [
       `${error.name}: ${error.message}`,
+      readNumericField(error, ["statusCode", "status"])
+        ? `http_status: ${readNumericField(error, ["statusCode", "status"])}`
+        : undefined,
       error.cause instanceof Error
         ? `cause: ${error.cause.name}: ${error.cause.message}`
+        : undefined,
+      error.cause instanceof Error &&
+      readNumericField(error.cause, ["statusCode", "status"])
+        ? `cause_http_status: ${readNumericField(error.cause, ["statusCode", "status"])}`
         : undefined,
       firstStackLine,
     ]

@@ -224,6 +224,7 @@ let testPreferences: {
 // Track what the agent stream yields
 let agentStreamParts: Array<Record<string, unknown>> = [];
 let agentStreamSetupError: Error | undefined;
+let agentRawStreamError: Error | undefined;
 let agentStreamAttempts = 0;
 let agentAssistantParts: Array<Record<string, unknown>> | undefined;
 let agentFinishReason = "stop";
@@ -334,6 +335,7 @@ mock.module("@/app/config", () => ({
             part: Record<string, unknown>;
           }) => unknown;
           onFinish?: (args: { responseMessage: unknown }) => void;
+          onError?: (error: unknown) => string;
         }) => {
           const priorAssistantMessage = opts.originalMessages?.at(-1);
           const assistantMessage = (
@@ -358,6 +360,22 @@ mock.module("@/app/config", () => ({
           // Return an async iterable that yields parts and calls onFinish
           return {
             async *[Symbol.asyncIterator]() {
+              if (agentRawStreamError) {
+                // Mirror the actual SDK: metadata sees the raw top-level
+                // error, then onError converts it into a safe UI chunk.
+                opts.messageMetadata?.({
+                  part: { type: "error", error: agentRawStreamError },
+                });
+                yield {
+                  type: "error",
+                  errorText:
+                    opts.onError?.(agentRawStreamError) ??
+                    "Model request failed",
+                };
+                throw Object.assign(new Error("No output generated"), {
+                  name: "AI_NoOutputGeneratedError",
+                });
+              }
               for (const part of agentStreamParts) {
                 yield part;
 
@@ -680,6 +698,7 @@ beforeEach(() => {
   meteredDebits.mockClear();
   onDurableSleep = undefined;
   agentStreamSetupError = undefined;
+  agentRawStreamError = undefined;
   agentStreamAttempts = 0;
   agentStreamParts = [
     { type: "text-start", id: "test-text" },
@@ -908,6 +927,58 @@ describe("runAgentWorkflow", () => {
     expect(sleepCalls).toHaveLength(1);
     expect(agentStreamAttempts).toBe(2);
     expect(meteredDebits.mock.calls).toHaveLength(2);
+  });
+
+  function paidRouteUnavailableError() {
+    return Object.assign(
+      new Error(
+        "This model is unavailable for free. The paid version is available now - use this slug instead: meta/muse-ember-1.1",
+      ),
+      {
+        name: "AI_APICallError",
+        statusCode: 404,
+        isRetryable: false,
+        url: "https://offline.invalid/v1/chat/completions",
+      },
+    );
+  }
+
+  test("permanent Muse route 404 in a streamed error is not converted into no-output or retried", async () => {
+    agentRawStreamError = paidRouteUnavailableError();
+    await expect(runAgentWorkflow(makeOptions())).rejects.toThrow(
+      "Model unavailable. Pick another model and resend.",
+    );
+    expect(agentStreamAttempts).toBe(1);
+    expect(sleepCalls).toHaveLength(0);
+    expect(meteredDebits).not.toHaveBeenCalled();
+    expect(spies.persistAssistantMessage).toHaveBeenCalledWith(
+      "chat-1",
+      expect.objectContaining({
+        parts: expect.arrayContaining([
+          {
+            type: "text",
+            text: "Model unavailable. Pick another model and resend.",
+          },
+        ]),
+      }),
+    );
+    const recorded = spies.recordWorkflowUsage.mock.calls as unknown[][];
+    expect(recorded.at(-1)?.[5]).toMatchObject({
+      errorMessage: expect.stringContaining("Provider HTTP 404"),
+    });
+    expect(JSON.stringify(writtenChunks)).not.toContain(
+      "paid version is available",
+    );
+  });
+
+  test("permanent provider setup errors make one attempt without transport or durable retry", async () => {
+    agentStreamSetupError = paidRouteUnavailableError();
+    await expect(runAgentWorkflow(makeOptions())).rejects.toThrow(
+      /model unavailable/i,
+    );
+    expect(agentStreamAttempts).toBe(1);
+    expect(sleepCalls).toHaveLength(0);
+    expect(meteredDebits).not.toHaveBeenCalled();
   });
 
   test("persistent provider no-output is retried twice durably, never in a nested transport loop", async () => {
