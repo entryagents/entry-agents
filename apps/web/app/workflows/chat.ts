@@ -6904,12 +6904,12 @@ const runAgentStep = async (
         const stepModelCost = modelCostCatalog.find(
           (m) => m.id === modelId,
         )?.cost;
-        const estCachedTokens = previousSpendUsage?.inputTokens
-          ? estimateCachedInputTokens(estimatedInputTokens, previousSpendUsage)
-          : Math.floor(
-              Math.max(0, estimatedInputTokens) *
-                (estimatedInputTokens > 8_000 ? 0.75 : 0),
-            );
+        // Match preflight: absent eligible provider usage means no assumed
+        // cache discount, including the first step, model swap or compaction.
+        const estCachedTokens = estimateCachedInputTokens(
+          estimatedInputTokens,
+          previousSpendUsage,
+        );
         const estInputCostUsd = stepModelCost
           ? (estimateModelUsageCost(
               {
