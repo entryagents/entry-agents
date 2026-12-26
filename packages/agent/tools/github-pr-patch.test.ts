@@ -20,6 +20,7 @@ test("valid multiple hunks and no-newline markers work; missing latter hunk fail
   const second = "@@ -9,0 +10,2 @@\n+more\n+lines";
   expect(isCompleteGithubFilePatch(first + "\n" + second, 3, 1)).toBe(true);
   expect(isCompleteGithubFilePatch(first, 3, 1)).toBe(false);
+  expect(isCompleteGithubFilePatch(first + "\n" + first, 2, 2)).toBe(false);
   expect(isCompleteGithubFilePatch("@@ -1,1 +0,0 @@\n-removed", 0, 1)).toBe(
     true,
   );

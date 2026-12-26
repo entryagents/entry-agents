@@ -12,8 +12,8 @@ export function isCompleteGithubFilePatch(
     !patch ||
     typeof additions !== "number" ||
     typeof deletions !== "number" ||
-    !Number.isInteger(additions) ||
-    !Number.isInteger(deletions) ||
+    !Number.isSafeInteger(additions) ||
+    !Number.isSafeInteger(deletions) ||
     additions < 0 ||
     deletions < 0
   )
@@ -26,19 +26,32 @@ export function isCompleteGithubFilePatch(
   let removed = 0;
   let hunks = 0;
   let priorLine = false;
+  let previousOldEnd = 0;
+  let previousNewEnd = 0;
   for (const line of lines) {
     const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?:.*)$/.exec(
       line,
     );
     if (header) {
       if (remainingOld !== 0 || remainingNew !== 0) return false;
+      const oldStart = Number(header[1]);
+      const newStart = Number(header[3]);
       remainingOld = Number(header[2] ?? 1);
       remainingNew = Number(header[4] ?? 1);
+      const oldEnd = oldStart + remainingOld;
+      const newEnd = newStart + remainingNew;
       if (
-        !Number.isSafeInteger(remainingOld) ||
-        !Number.isSafeInteger(remainingNew)
+        !Number.isSafeInteger(oldEnd) ||
+        !Number.isSafeInteger(newEnd) ||
+        (remainingOld > 0 && oldStart < 1) ||
+        (remainingNew > 0 && newStart < 1) ||
+        (remainingOld === 0 && remainingNew === 0) ||
+        oldStart < previousOldEnd ||
+        newStart < previousNewEnd
       )
         return false;
+      previousOldEnd = oldEnd;
+      previousNewEnd = newEnd;
       hunks++;
       priorLine = false;
       continue;
