@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { LanguageModel, ModelMessage } from "ai";
-import { maybeCompactMessages } from "./auto-compact";
+import { compactMessagesWithStats, maybeCompactMessages } from "./auto-compact";
 
 describe("maybeCompactMessages gateway parameter support", () => {
   test("does not trigger compaction early at 48k when gateway contextWindowOverride is 400k", () => {
@@ -35,5 +35,44 @@ describe("maybeCompactMessages gateway parameter support", () => {
     });
 
     expect(result).toBe(messages);
+  });
+  test("does not grow a prompt by replacing tiny tool results with larger notices", () => {
+    const messages: ModelMessage[] = [
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            toolName: "bash",
+            toolCallId: "tiny",
+            input: {},
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolName: "bash",
+            toolCallId: "tiny",
+            output: { type: "text", value: "OK" },
+          },
+        ],
+      },
+      ...Array.from({ length: 25 }, (_, i) => ({
+        role: "assistant" as const,
+        content: `ordinary-${i}`,
+      })),
+    ];
+    const result = compactMessagesWithStats({
+      messages,
+      model: "test",
+      contextWindowOverride: 2_000,
+      systemAndToolsTokensOverride: 1,
+      lastKnownInputTokens: 1_950,
+    });
+    expect(result.messages).toBe(messages);
+    expect(result.didCompact).toBe(false);
   });
 });

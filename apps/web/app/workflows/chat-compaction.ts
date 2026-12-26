@@ -1,6 +1,9 @@
 import type { ModelMessage } from "ai";
 import { normalizeToolMessagePairs } from "@entry-agents/agent/tool-message-pairing";
-import { latestUserRequestsBeforeTail } from "@/lib/compact/continuation";
+import {
+  isSmallerContextProjection,
+  latestUserRequestsBeforeTail,
+} from "@/lib/compact/continuation";
 import { withoutUndefined } from "@/app/workflows/serialization";
 import {
   buildCompactionPrompt,
@@ -10,6 +13,7 @@ import {
 } from "@/lib/compact/helpers";
 
 export {
+  buildEmergencyCompactionHistory,
   buildFallbackCompactionSummary,
   buildOlderMessagesDigest,
   summarizeMessagePartForDigest,
@@ -108,6 +112,7 @@ export const compactAndCheckpointStep = async (params: {
     estimateMessagesTokens,
     runWithCompactionSink,
     selectProtectedRecentStart,
+    SYSTEM_AND_TOOLS_OVERHEAD_TOKENS,
   } = await import("@entry-agents/agent");
   const { recordCompactionEvent } = await import("@/lib/db/compaction");
   const { saveCompactionCheckpoint } =
@@ -313,7 +318,26 @@ export const compactAndCheckpointStep = async (params: {
   ];
   stripDanglingToolCalls(nextMessages);
 
-  const postTokens = estimateMessagesTokens(nextMessages);
+  if (!isSmallerContextProjection(tier1.messages, nextMessages)) {
+    // A long summary or a preserved large active request may entirely offset
+    // the removed history. Keep the better Tier 1 projection, do not claim a
+    // successful checkpoint or replace raw history with a larger summary.
+    const fallbackMessages = tier1.didCompact
+      ? [...tier1.messages]
+      : params.messages;
+    if (tier1.didCompact) {
+      stripDanglingToolCalls(fallbackMessages);
+      await persistAutoCompactionNotice(tier1.preTokens, tier1.postTokens);
+    }
+    return withoutUndefined({
+      messages: fallbackMessages,
+      changed: tier1.didCompact,
+      didCheckpoint: false,
+      ...(tier1.didCompact ? { postTokens: tier1.postTokens } : {}),
+    });
+  }
+  const postTokens =
+    estimateMessagesTokens(nextMessages) + SYSTEM_AND_TOOLS_OVERHEAD_TOKENS;
 
   // Never persist a checkpoint with an unknown boundary. Its summary can
   // still be used for the current in-memory turn; the next turn will

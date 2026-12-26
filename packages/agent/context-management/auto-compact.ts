@@ -38,7 +38,7 @@ export const LARGE_CONTEXT_SOFT_CAP_TOKENS = 180_000;
 
 const COMPACTED_TOOL_NOTICE =
   "[Older tool output removed by auto-compaction to stay within the model's context window. " +
-  "Re-run the tool if you need the original output again.]";
+  "Inspect original stored output or verify current state read-only if needed; never repeat a side effect just because its output was removed.]";
 
 export function estimateMessageTokens(message: ModelMessage): number {
   return Math.ceil(JSON.stringify(message).length / 4);
@@ -259,6 +259,22 @@ export function compactMessagesWithStats({
   });
 
   const compactedTokens = estimateMessagesTokens(compacted) + overheadTokens;
+  // Small status/result rows can cost more tokens as placeholders. Never
+  // replace the original solely to report compaction if it didn't shrink.
+  if (compactedTokens >= estimatedFromChars) {
+    return {
+      messages,
+      didCompact: false,
+      tier: "none",
+      preTokens: estimatedTokens,
+      postTokens: estimatedTokens,
+      effectiveThresholdTokens: thresholdTokens,
+      contextWindow,
+      protectedTailStart: recentStart,
+      needsCheckpointSummary:
+        estimatedTokens >= checkpointTriggerTokens && recentStart > 2,
+    };
+  }
   console.warn(
     `[auto-compact] post-compaction request ~${compactedTokens} tokens (~${Math.round(
       (compactedTokens / effectiveBudget) * 100,

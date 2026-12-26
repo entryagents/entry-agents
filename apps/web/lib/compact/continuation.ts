@@ -101,6 +101,15 @@ export function estimatedHistoryTokens(messages: ModelMessage[]): number {
   return Math.ceil(chars / 4);
 }
 
+/** Use identical estimator on both projections; provider cumulative usage
+ * and system/tool overhead must not make an expansion look like savings. */
+export function isSmallerContextProjection(
+  before: ModelMessage[],
+  after: ModelMessage[],
+): boolean {
+  return estimatedHistoryTokens(after) < estimatedHistoryTokens(before);
+}
+
 /**
  * Emergency deterministic fallback for an oversized reconstructed prompt.
  * Keep every user message and every assistant tool call/result ID intact.

@@ -159,6 +159,7 @@ export {
 export type { CompactionEvent } from "./context-management/compaction-telemetry";
 export {
   AUTO_COMPACT_THRESHOLD,
+  SYSTEM_AND_TOOLS_OVERHEAD_TOKENS,
   PROTECTED_RECENT_MESSAGES,
   compactMessagesWithStats,
   estimateMessagesTokens,

@@ -2,6 +2,7 @@ import {
   estimateMessagesTokens,
   sharedProvider,
   resolveGatewayProtocol,
+  SYSTEM_AND_TOOLS_OVERHEAD_TOKENS,
 } from "@entry-agents/agent";
 import { formatTokens } from "@entry-agents/shared/lib/tool-state";
 import {
@@ -38,7 +39,10 @@ import {
 import { DEFAULT_CONTEXT_LIMIT } from "@/lib/models";
 import { fetchAvailableLanguageModels } from "@/lib/models-with-context";
 
-const SYSTEM_AND_TOOLS_OVERHEAD_TOKENS = 15_000;
+import {
+  isSmallerContextProjection,
+  latestUserRequestsBeforeTail,
+} from "@/lib/compact/continuation";
 
 export type ManualCompactionResult =
   | {
@@ -238,9 +242,23 @@ export async function runManualCompaction(params: {
 
   const nextMessages: ModelMessage[] = [
     checkpointMessage,
+    ...latestUserRequestsBeforeTail(
+      olderModelMessages,
+      olderModelMessages.length,
+    ).filter(
+      () => !tailModelMessages.some((message) => message.role === "user"),
+    ),
     ...tailModelMessages,
   ];
   stripDanglingToolCalls(nextMessages);
+
+  if (!isSmallerContextProjection(allModelMessages, nextMessages)) {
+    return {
+      compacted: false,
+      reason:
+        "A smaller checkpoint could not be produced without losing the latest request. Your original history was kept.",
+    };
+  }
 
   const preTokens = Math.max(
     estimateMessagesTokens(allModelMessages) + SYSTEM_AND_TOOLS_OVERHEAD_TOKENS,

@@ -172,7 +172,7 @@ import {
   resolveChatSandboxRuntime,
 } from "./chat-sandbox-runtime";
 import {
-  buildFallbackCompactionSummary,
+  buildEmergencyCompactionHistory,
   compactAndCheckpointStep,
   stripDanglingToolCalls,
 } from "./chat-compaction";
@@ -3875,27 +3875,11 @@ export async function runAgentWorkflow(options: Options) {
               lastKnownInputTokens = undefined;
             } else if (modelMessages.length > 4) {
               const splitIdx = Math.max(1, modelMessages.length - 4);
-              const fallbackSummary = buildFallbackCompactionSummary(
-                modelMessages.slice(0, splitIdx),
+              const recovered = buildEmergencyCompactionHistory(
+                modelMessages,
+                splitIdx,
               );
-              const tail = modelMessages.slice(splitIdx);
-              while (tail.length > 0 && tail[0]?.role === "tool") {
-                tail.shift();
-              }
-              modelMessages.splice(
-                0,
-                modelMessages.length,
-                {
-                  role: "user",
-                  content: [
-                    {
-                      type: "text",
-                      text: `<compaction-checkpoint>\n${fallbackSummary}\n</compaction-checkpoint>`,
-                    },
-                  ],
-                },
-                ...tail,
-              );
+              modelMessages.splice(0, modelMessages.length, ...recovered);
               stripDanglingToolCalls(modelMessages);
               lastKnownInputTokens = undefined;
             }
@@ -4087,27 +4071,11 @@ export async function runAgentWorkflow(options: Options) {
               lastKnownInputTokens = undefined;
             } else if (modelMessages.length > 4) {
               const splitIdx = Math.max(1, modelMessages.length - 4);
-              const fallbackSummary = buildFallbackCompactionSummary(
-                modelMessages.slice(0, splitIdx),
+              const recovered = buildEmergencyCompactionHistory(
+                modelMessages,
+                splitIdx,
               );
-              const tail = modelMessages.slice(splitIdx);
-              while (tail.length > 0 && tail[0]?.role === "tool") {
-                tail.shift();
-              }
-              modelMessages.splice(
-                0,
-                modelMessages.length,
-                {
-                  role: "user",
-                  content: [
-                    {
-                      type: "text",
-                      text: `<compaction-checkpoint>\n${fallbackSummary}\n</compaction-checkpoint>`,
-                    },
-                  ],
-                },
-                ...tail,
-              );
+              modelMessages.splice(0, modelMessages.length, ...recovered);
               stripDanglingToolCalls(modelMessages);
               lastKnownInputTokens = undefined;
             }
@@ -6996,29 +6964,10 @@ const runAgentStep = async (
                 ) {
                   const tailIdx = selectProtectedRecentStart(recovered);
                   if (tailIdx > 1) {
-                    const fallbackSummary = buildFallbackCompactionSummary(
-                      recovered.slice(0, tailIdx),
+                    recovered = buildEmergencyCompactionHistory(
+                      recovered,
+                      tailIdx,
                     );
-                    const tail = recovered.slice(tailIdx);
-                    let offset = 0;
-                    while (
-                      offset < tail.length &&
-                      tail[offset]?.role === "tool"
-                    ) {
-                      offset++;
-                    }
-                    recovered = [
-                      {
-                        role: "user",
-                        content: [
-                          {
-                            type: "text",
-                            text: `<compaction-checkpoint>\n${fallbackSummary}\n</compaction-checkpoint>`,
-                          },
-                        ],
-                      },
-                      ...tail.slice(offset),
-                    ];
                     stripDanglingToolCalls(recovered);
                   }
                 }

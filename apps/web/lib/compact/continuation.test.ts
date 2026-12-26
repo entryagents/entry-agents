@@ -3,6 +3,7 @@ import type { ModelMessage } from "ai";
 import {
   boundToolResultHistory,
   effectiveCompactionHistory,
+  isSmallerContextProjection,
   latestUserRequestsBeforeTail,
   restoreCheckpointHistory,
   selectContinuationAssistant,
@@ -16,6 +17,24 @@ const history = Array.from({ length: 24 }, (_, i) => ({
 }));
 
 describe("compaction continuation", () => {
+  test("summary growth is not counted as compaction", () => {
+    const original: ModelMessage[] = [
+      { role: "user", content: "short request" },
+    ];
+    expect(
+      isSmallerContextProjection(original, [
+        { role: "user", content: "long summary".repeat(100) },
+      ]),
+    ).toBe(false);
+    expect(isSmallerContextProjection(original, original)).toBe(false);
+    expect(
+      isSmallerContextProjection(
+        [{ role: "user", content: "x".repeat(1000) }],
+        original,
+      ),
+    ).toBe(true);
+  });
+
   test("zero/null legacy checkpoint preserves all raw history and summary", () => {
     const newest = { id: "continue", role: "user", content: "continue" };
     const messages = [...history, newest];

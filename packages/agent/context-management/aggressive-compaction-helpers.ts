@@ -476,6 +476,46 @@ function compactToolCallPart(
   };
 }
 
+const READ_ONLY_RETRIEVAL_TOOLS = new Set([
+  "read",
+  "dir_list",
+  "grep",
+  "glob",
+  "git_status",
+]);
+
+function retainedToolOutcome(
+  part: JsonRecord,
+  toolName?: string,
+): { text: string; error: boolean } {
+  const output =
+    part.output && typeof part.output === "object"
+      ? (part.output as JsonRecord)
+      : undefined;
+  const value = output?.value ?? part.result ?? part.output;
+  const structured =
+    value && typeof value === "object" ? (value as JsonRecord) : undefined;
+  const failed =
+    part.isError === true ||
+    output?.type === "error-text" ||
+    output?.type === "error-json" ||
+    output?.type === "execution-denied" ||
+    structured?.success === false ||
+    (typeof structured?.exitCode === "number" && structured.exitCode !== 0);
+  // Big file listings can be re-read safely. Retain compact outcome evidence
+  // for failed reads, mutating commands and unknown tools instead of making
+  // their success/failure indistinguishable from each other.
+  if (!failed && toolName && READ_ONLY_RETRIEVAL_TOOLS.has(toolName)) {
+    return { text: "", error: false };
+  }
+  const raw = typeof value === "string" ? value : (JSON.stringify(value) ?? "");
+  const excerpt =
+    raw.length <= 320
+      ? raw
+      : raw.slice(0, 160) + " […output excerpt omitted…] " + raw.slice(-130);
+  return { text: excerpt, error: failed };
+}
+
 function compactToolResultPart(
   part: JsonRecord,
   compactedToolNotice: string,
@@ -483,25 +523,33 @@ function compactToolResultPart(
 ): JsonRecord {
   const { result: _result, content, ...rest } = part;
   const notice = buildContextualNotice(compactedToolNotice, meta);
+  const outcome = retainedToolOutcome(
+    part,
+    meta?.toolName ??
+      (typeof part.toolName === "string" ? part.toolName : undefined),
+  );
+  const evidence = outcome.text
+    ? `${notice} [Recorded ${outcome.error ? "error" : "outcome"} excerpt: ${outcome.text}]`
+    : notice;
   return {
     ...rest,
     result: {
       compacted: true,
-      message: notice,
+      message: evidence,
     },
     ...(content !== undefined
       ? {
           content: [
             {
               type: "text",
-              text: notice,
+              text: evidence,
             },
           ],
         }
       : {}),
     output: {
-      type: "text",
-      value: notice,
+      type: outcome.error ? "error-text" : "text",
+      value: evidence,
     },
   };
 }
@@ -512,7 +560,11 @@ function isCompactedMessageText(
 ): boolean {
   return (
     typeof value === "string" &&
-    (value === compactedToolNotice || value.startsWith(compactedToolNotice))
+    (value === compactedToolNotice ||
+      value.startsWith(compactedToolNotice) ||
+      value.startsWith(
+        "[Older tool output removed by auto-compaction to stay within the model's context window. ",
+      ))
   );
 }
 
@@ -543,7 +595,9 @@ function isCompactedToolResultPart(
   if (
     part.output &&
     typeof part.output === "object" &&
-    (part.output as { type?: unknown; value?: unknown }).type === "text" &&
+    ["text", "error-text"].includes(
+      String((part.output as { type?: unknown; value?: unknown }).type),
+    ) &&
     isCompactedMessageText(
       (part.output as { type?: unknown; value?: unknown }).value,
       compactedToolNotice,
