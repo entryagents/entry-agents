@@ -145,7 +145,7 @@ async function resolveSandboxForOperation(
 
   const sandbox = await connectSandbox(
     commandGate.sandboxState,
-    hooks ? { hooks } : undefined,
+    hooks ? { hooks, createIfMissing: false, resume: false } : undefined,
   );
 
   const prevId =
@@ -225,7 +225,11 @@ export async function reconnectSandboxAfterMigration(
     onCommandStart: context.sandboxLifecycleHooks.onCommandStart,
     onCommandEnd: context.sandboxLifecycleHooks.onCommandEnd,
   };
-  return connectSandbox(freshState, { hooks });
+  return connectSandbox(freshState, {
+    hooks,
+    createIfMissing: false,
+    resume: false,
+  });
 }
 
 /**

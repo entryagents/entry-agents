@@ -6,10 +6,7 @@ import { withoutUndefined } from "@/app/workflows/serialization";
 import type { WebAgentUIMessage } from "@/app/types";
 import type { AutoCommitResult } from "@/lib/chat/auto-commit-direct";
 import type { AutoCreatePrResult } from "@/lib/chat/auto-pr-direct";
-import {
-  buildActiveLifecycleUpdate,
-  buildLifecycleActivityUpdate,
-} from "@/lib/sandbox/lifecycle";
+import { buildLifecycleActivityUpdate } from "@/lib/sandbox/lifecycle";
 import { dedupeMessageParts } from "@/lib/chat/dedupe-message-reasoning";
 import {
   buildScrubbedFallbackMessage,
@@ -437,26 +434,37 @@ export async function kickSandboxLifecycleStep(
   }
 }
 
+/** The provisioner and command gate own live state. Finalization may use
+ * that handle only if the authoritative current row still matches. Never
+ * reconnect or overwrite lifecycle state just because a turn ended. */
 export async function persistSandboxState(
   sessionId: string,
   sandboxState: SandboxState,
-): Promise<void> {
+): Promise<SandboxState | null> {
   "use step";
   try {
-    const { connectSandbox } = await import("@entry-agents/sandbox");
-    const { updateSession } = await import("@/lib/db/sessions");
-    const sandbox = await connectSandbox(sandboxState);
-    const currentState = sandbox.getState?.() as SandboxState | undefined;
-    if (currentState) {
-      await updateSession(sessionId, {
-        sandboxState: currentState,
-        ...buildActiveLifecycleUpdate(currentState, {
-          activityAt: new Date(),
-        }),
-      });
-    }
+    const [
+      { getSessionById },
+      { getSandboxRuntimeHandle },
+      { isVerifiedDemandWorkspace },
+    ] = await Promise.all([
+      import("@/lib/db/sessions"),
+      import("@/lib/billing/sandbox-limits"),
+      import("@/lib/sandbox/workspace-demand-gate"),
+    ]);
+    const current = await getSessionById(sessionId);
+    const handle = getSandboxRuntimeHandle(sandboxState);
+    if (
+      !current ||
+      !isVerifiedDemandWorkspace(current) ||
+      !handle ||
+      getSandboxRuntimeHandle(current.sandboxState) !== handle
+    )
+      return null;
+    return current.sandboxState;
   } catch (error) {
-    console.error("[workflow] Failed to persist sandbox state:", error);
+    console.error("[workflow] Failed to verify final workspace state:", error);
+    return null;
   }
 }
 
@@ -922,7 +930,10 @@ export async function backupSessionWorkspaceStep(
     ]);
     const session = await getSessionById(sessionId);
     if (!session) return false;
-    const sandbox: Sandbox = await connectSandbox(sandboxState);
+    const sandbox: Sandbox = await connectSandbox(sandboxState, {
+      createIfMissing: false,
+      resume: false,
+    });
     const archived = await saveSandboxWorkspaceToR2({
       sandbox,
       userId: session.userId,
@@ -955,7 +966,10 @@ export async function refreshDiffCache(
   try {
     const { connectSandbox } = await import("@entry-agents/sandbox");
     const { computeAndCacheDiff } = await import("@/lib/diff/compute-diff");
-    const sandbox: Sandbox = await connectSandbox(sandboxState);
+    const sandbox: Sandbox = await connectSandbox(sandboxState, {
+      createIfMissing: false,
+      resume: false,
+    });
     try {
       await computeAndCacheDiff({ sandbox, sessionId });
     } catch (diffErr) {
@@ -1031,7 +1045,10 @@ export async function hasAutoCommitChangesStep(params: {
   "use step";
   try {
     const { connectSandbox } = await import("@entry-agents/sandbox");
-    const sandbox: Sandbox = await connectSandbox(params.sandboxState);
+    const sandbox: Sandbox = await connectSandbox(params.sandboxState, {
+      createIfMissing: false,
+      resume: false,
+    });
     const statusResult = await sandbox.exec(
       "git status --porcelain",
       sandbox.workingDirectory,
@@ -1061,7 +1078,10 @@ export async function runAutoCommitStep(params: {
   try {
     const { connectSandbox } = await import("@entry-agents/sandbox");
     const { performAutoCommit } = await import("@/lib/chat/auto-commit-direct");
-    const sandbox = await connectSandbox(params.sandboxState);
+    const sandbox = await connectSandbox(params.sandboxState, {
+      createIfMissing: false,
+      resume: false,
+    });
     const result = await performAutoCommit({
       sandbox,
       userId: params.userId,
@@ -1093,7 +1113,10 @@ export async function runAutoCreatePrStep(params: {
   try {
     const { connectSandbox } = await import("@entry-agents/sandbox");
     const { performAutoCreatePr } = await import("@/lib/chat/auto-pr-direct");
-    const sandbox = await connectSandbox(params.sandboxState);
+    const sandbox = await connectSandbox(params.sandboxState, {
+      createIfMissing: false,
+      resume: false,
+    });
     const result = await performAutoCreatePr({
       sandbox,
       userId: params.userId,

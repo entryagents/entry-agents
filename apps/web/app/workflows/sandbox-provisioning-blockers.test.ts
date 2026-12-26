@@ -168,10 +168,10 @@ mock.module("@/lib/sandbox/provisioning", () => ({
 }));
 const { sandboxProvisioningWorkflow } = await import("./sandbox-provisioning");
 mock.module("workflow/api", () => ({
-  start: async (_workflow: unknown, args: [string, string | null]) => {
+  start: async (_workflow: unknown, args: [string, string | null, boolean]) => {
     state.starts++;
     // Fast workflow finishes before the caller receives start() result.
-    await sandboxProvisioningWorkflow(args[0], args[1]);
+    await sandboxProvisioningWorkflow(args[0], args[1], args[2]);
     return { runId: "run-1" };
   },
   getRun: () => ({ exists: true, status: "completed", cancel: () => {} }),

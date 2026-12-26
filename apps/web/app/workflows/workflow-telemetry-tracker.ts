@@ -16,6 +16,7 @@ export type WorkflowStopCause =
   | "loop_guard"
   | "zero_progress"
   | "identical_tool_loop"
+  | "sandbox_capacity_blocked"
   | "credit_exhausted"
   | "window_exhausted"
   | "spend_capped"

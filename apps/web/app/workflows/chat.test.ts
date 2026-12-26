@@ -98,8 +98,8 @@ const spies = {
   reconcileSessionStatusStep: mock((_sessionId?: unknown, _reason?: unknown) =>
     Promise.resolve({ reconciled: true, telemetryPersisted: true }),
   ),
-  persistSandboxState: mock((_sessionId?: unknown, _sandboxState?: unknown) =>
-    Promise.resolve(),
+  persistSandboxState: mock((_sessionId?: unknown, sandboxState?: unknown) =>
+    Promise.resolve(sandboxState),
   ),
   resolveChatSandboxRuntime: mock((_params: { assistantId?: string }) => {
     return Promise.resolve(createResolvedChatSandboxRuntime());
@@ -229,6 +229,8 @@ let agentStreamParts: Array<Record<string, unknown>> = [];
 let agentStreamSetupError: Error | undefined;
 let agentRawStreamError: Error | undefined;
 let agentStreamAttempts = 0;
+let simulateWorkspaceToolDemand = false;
+let demandKickCalls = 0;
 let agentAssistantParts: Array<Record<string, unknown>> | undefined;
 let agentFinishReason = "stop";
 let agentRawFinishReason: string | undefined = "provider_stop";
@@ -331,10 +333,19 @@ mock.module("@/app/config", () => ({
       options,
     }: {
       messages: unknown;
-      options: Record<string, unknown>;
+      options: Record<string, unknown> & {
+        sandboxLifecycleHooks?: { beforeCommand(): Promise<unknown> };
+      };
     }) => {
       agentStreamOptions.push(options);
       agentStreamAttempts++;
+      if (simulateWorkspaceToolDemand) {
+        const gate = options?.sandboxLifecycleHooks?.beforeCommand;
+        if (!gate) throw new Error("Missing workspace demand gate");
+        const results = await Promise.allSettled([gate(), gate(), gate()]);
+        if (results.some((r) => r.status !== "rejected"))
+          throw new Error("Expected capacity refusal before execution");
+      }
       if (agentStreamSetupError) throw agentStreamSetupError;
       agentInputMessages = structuredClone(messages);
       return {
@@ -475,6 +486,23 @@ mock.module("@/lib/chat/ui-part-guards", () => ({
   generateWorkflowMessageId: () => "gen-id-1",
 }));
 
+mock.module("@/lib/sandbox/provisioning-kick", () => ({
+  kickSandboxProvisioningWorkflow: async (
+    _sessionId: string,
+    _queueId?: string,
+    queueOnCapacity?: boolean,
+  ) => {
+    demandKickCalls++;
+    if (queueOnCapacity !== false)
+      throw new Error("Automatic tool demand must not enqueue");
+    Object.assign(testSessionRecord, {
+      lifecycleState: "failed",
+      lifecycleError:
+        "SANDBOX_CONCURRENCY_LIMIT_REACHED: three workspaces active",
+    });
+    return { status: "started" };
+  },
+}));
 mock.module("@entry-agents/agent", () => ({}));
 
 mock.module("@/lib/db/sessions", () => ({
@@ -505,11 +533,13 @@ mock.module("@/lib/db/users", () => ({
   isUserAdmin: mock(() => Promise.resolve(testAdmin)),
 }));
 
+let testFreeGateEnabled = true;
+let testFreeDailyExceeded = false;
 const realPlatformSettings = await import("@/lib/db/platform-settings");
 mock.module("@/lib/db/platform-settings", () => ({
   ...realPlatformSettings,
   getFreeTierGateStatus: mock(() =>
-    Promise.resolve({ enabled: true, reason: null }),
+    Promise.resolve({ enabled: testFreeGateEnabled, reason: null }),
   ),
   getFreeTierModelId: mock(() =>
     Promise.resolve("deepseek/deepseek-v4.1-flash"),
@@ -517,7 +547,9 @@ mock.module("@/lib/db/platform-settings", () => ({
   setFreeTierModelId: mock(() => Promise.resolve()),
 }));
 
-let testBillingPlan: "free" | "pro" = "pro";
+let testBillingPlan: "free" | "pro" | "builder_monthly" = "pro";
+let testBalanceCents = 100_000;
+let testUsageWindowCents = 0;
 const realCreditLedger = await import("@/lib/billing/credit-ledger");
 const meteredDebits = mock(
   async (
@@ -531,7 +563,7 @@ mock.module("@/lib/billing/credit-ledger", () => ({
   getUserBillingState: mock(() =>
     Promise.resolve({
       plan: testBillingPlan,
-      creditBalanceCents: 100_000,
+      creditBalanceCents: testBalanceCents,
       billingCycleAnchor: null,
       billingCustomerCode: null,
       billingSubscriptionCode: null,
@@ -540,11 +572,21 @@ mock.module("@/lib/billing/credit-ledger", () => ({
   enforcePlanExpiry: mock(() =>
     Promise.resolve({
       plan: testBillingPlan,
-      creditBalanceCents: 100_000,
+      creditBalanceCents: testBalanceCents,
       billingCycleAnchor: null,
       billingCustomerCode: null,
       billingSubscriptionCode: null,
     }),
+  ),
+  getUsageWindowTotals: mock(() =>
+    Promise.resolve({
+      last5HoursCents: testUsageWindowCents,
+      last7DaysCents: testUsageWindowCents,
+      cycleCents: testUsageWindowCents,
+    }),
+  ),
+  getUserCreditBreakdown: mock(() =>
+    Promise.resolve({ purchasedCreditCents: 0 }),
   ),
   expireStaleTopUps: mock(() => Promise.resolve({ expiredCents: 0 })),
   claimUserBillingTurn: mock(() => Promise.resolve(true)),
@@ -579,7 +621,7 @@ mock.module("@/lib/billing/turn-concurrency", () => ({
 mock.module("@/lib/billing/free-daily-limit", () => ({
   FREE_DAILY_MESSAGE_LIMIT: 50,
   countUserMessagesLast24Hours: mock(() => Promise.resolve(0)),
-  isFreeDailyLimitExceeded: mock(() => false),
+  isFreeDailyLimitExceeded: mock(() => testFreeDailyExceeded),
 }));
 
 // lib/billing/plans.ts is pure (no DB import) -- no mock needed, the
@@ -719,6 +761,10 @@ beforeEach(() => {
   writtenChunks.length = 0;
   runStatus = "running";
   testAdmin = false;
+  testFreeGateEnabled = true;
+  testFreeDailyExceeded = false;
+  testBalanceCents = 100_000;
+  testUsageWindowCents = 0;
   testConcurrencyCode = null;
   sleepCalls.length = 0;
   meteredDebits.mockClear();
@@ -726,6 +772,8 @@ beforeEach(() => {
   agentStreamSetupError = undefined;
   agentRawStreamError = undefined;
   agentStreamAttempts = 0;
+  simulateWorkspaceToolDemand = false;
+  demandKickCalls = 0;
   agentStreamParts = [
     { type: "text-start", id: "test-text" },
     { type: "text-delta", id: "test-text", delta: "Hello!" },
@@ -1959,6 +2007,50 @@ describe("runAgentWorkflow", () => {
     expect(callOrder).toEqual(["refresh-lifecycle", "clear-stream"]);
   });
 
+  test("true first-tool capacity refusal preserves output and stops further model calls without automatic queue or upgrade", async () => {
+    simulateWorkspaceToolDemand = true;
+    spies.resolveChatSandboxRuntime.mockImplementationOnce(async () => ({
+      didSetupWorkspace: false,
+      sessionTitle: "Capacity test",
+      skills: [],
+    }));
+    const partial = [
+      { type: "text" as const, text: "Already completed read-only analysis." },
+      {
+        type: "tool-bash",
+        toolCallId: "blocked-tool",
+        state: "output-error",
+        input: { command: "pnpm test" },
+        errorText: "Workspace unavailable",
+      },
+    ];
+    agentAssistantParts = partial;
+    agentFinishReason = "tool-calls";
+    agentStreamParts = [
+      {
+        type: "finish-step",
+        finishReason: "tool-calls",
+        usage: agentTotalUsage,
+      },
+    ];
+    await runAgentWorkflow(
+      makeOptions({ maxSteps: 5, autoCommitEnabled: true }),
+    );
+    expect(agentStreamAttempts).toBe(1);
+    expect(demandKickCalls).toBe(1);
+    expect(spies.persistAssistantMessage).toHaveBeenCalledWith(
+      "chat-1",
+      expect.objectContaining({
+        parts: partial,
+        metadata: expect.objectContaining({
+          turnErrorCode: "SANDBOX_CAPACITY_UNAVAILABLE",
+          turnError: expect.stringContaining("operation did not start"),
+        }),
+      }),
+    );
+    expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+  });
+
   test("plain chat without a live workspace never persists/connects a sandbox", async () => {
     spies.resolveChatSandboxRuntime.mockImplementationOnce(async () => ({
       didSetupWorkspace: false,
@@ -1969,6 +2061,7 @@ describe("runAgentWorkflow", () => {
     expect(spies.persistSandboxState).not.toHaveBeenCalled();
     expect(spies.hasAutoCommitChangesStep).not.toHaveBeenCalled();
     expect(spies.refreshLifecycleActivity).not.toHaveBeenCalled();
+    expect(spies.kickSandboxLifecycleStep).not.toHaveBeenCalled();
   });
 
   test("persists sandbox state when sandbox is present", async () => {
@@ -3189,6 +3282,63 @@ describe("runAgentWorkflow", () => {
     }
   });
 
+  test("authoritative free daily, free temporary capacity, balance and paid window gates persist distinct codes", async () => {
+    const previousPlan = testBillingPlan;
+    const previousModel = testChatRecord.modelId;
+    try {
+      for (const scenario of [
+        {
+          plan: "free" as const,
+          daily: true,
+          enabled: true,
+          balance: 100_000,
+          usage: 0,
+          code: "FREE_DAILY_LIMIT_REACHED",
+        },
+        {
+          plan: "free" as const,
+          daily: false,
+          enabled: false,
+          balance: 100_000,
+          usage: 0,
+          code: "FREE_TIER_TEMPORARILY_DISABLED",
+        },
+        {
+          plan: "pro" as const,
+          daily: false,
+          enabled: true,
+          balance: 0,
+          usage: 0,
+          code: "PLAN_BALANCE_EXHAUSTED",
+        },
+        {
+          plan: "builder_monthly" as const,
+          daily: false,
+          enabled: true,
+          balance: 100_000,
+          usage: 100_000,
+          code: "PLAN_WINDOW_LIMIT_REACHED",
+        },
+      ]) {
+        testBillingPlan = scenario.plan;
+        testChatRecord.modelId = "deepseek/deepseek-v4.1-flash";
+        testFreeDailyExceeded = scenario.daily;
+        testFreeGateEnabled = scenario.enabled;
+        testBalanceCents = scenario.balance;
+        testUsageWindowCents = scenario.usage;
+        await runAgentWorkflow(makeOptions());
+        expect(
+          spies.persistFinalAssistantMessage.mock.calls.at(-1)?.[1],
+        ).toMatchObject({ metadata: { turnErrorCode: scenario.code } });
+      }
+      expect(agentStreamAttempts).toBe(0);
+      expect(spies.resolveChatSandboxRuntime).not.toHaveBeenCalled();
+    } finally {
+      testBillingPlan = previousPlan;
+      testChatRecord.modelId = previousModel;
+    }
+  });
+
   test("a setup gate appends its notice without erasing previously persisted assistant work", async () => {
     const previousPlan = testBillingPlan;
     const previousModelId = testChatRecord.modelId;
@@ -3231,7 +3381,7 @@ describe("runAgentWorkflow", () => {
       expect(persisted.metadata).toMatchObject({
         turnError:
           "This model requires a paid plan. Upgrade your plan to chat with paid models.",
-        turnErrorCode: "SETUP_BLOCKED",
+        turnErrorCode: "MODEL_PLAN_REQUIRED",
       });
     } finally {
       testBillingPlan = previousPlan;

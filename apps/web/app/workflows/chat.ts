@@ -971,6 +971,7 @@ async function resolveChatModelRuntime(params: {
       const gate = await getFreeTierGateStatus();
       if (!gate.enabled) {
         return {
+          blockedCode: "FREE_TIER_TEMPORARILY_DISABLED",
           blockedNotice:
             gate.reason ||
             "We're at capacity right now -- please check back in a little while.",
@@ -985,6 +986,7 @@ async function resolveChatModelRuntime(params: {
       const dailyCount = await countUserMessagesLast24Hours(params.userId);
       if (isFreeDailyLimitExceeded(dailyCount)) {
         return {
+          blockedCode: "FREE_DAILY_LIMIT_REACHED",
           blockedNotice: `Daily free limit reached (${FREE_DAILY_MESSAGE_LIMIT} messages per day). Upgrade to Plus or Builder to continue chatting.`,
         };
       }
@@ -999,6 +1001,7 @@ async function resolveChatModelRuntime(params: {
       freeAllowedModelIds = freeModelConfig.allowedModelIds;
       if (freeModelConfig.allowedModelIds.length === 0) {
         return {
+          blockedCode: "MODEL_PLAN_REQUIRED",
           blockedNotice:
             "This model requires a paid plan. Upgrade your plan to chat with paid models.",
         };
@@ -1011,6 +1014,7 @@ async function resolveChatModelRuntime(params: {
         freeModelConfig.allowedModelIds.includes(selectedModelId);
       if (!isAllowed) {
         return {
+          blockedCode: "MODEL_PLAN_REQUIRED",
           blockedNotice:
             "This model requires a paid plan. Upgrade your plan to chat with paid models.",
         };
@@ -1022,6 +1026,7 @@ async function resolveChatModelRuntime(params: {
       // single most common reason a turn used to die as a failed,
       // thrice-retried run instead of simply telling the user to top up.
       return {
+        blockedCode: "PLAN_BALANCE_EXHAUSTED",
         blockedNotice:
           plan.modelAccess === "starter-only"
             ? "Your free tier allowance has ended. Please upgrade your plan to continue using Entry."
@@ -1081,6 +1086,7 @@ async function resolveChatModelRuntime(params: {
     if (exceeded && !hasExtraCredits) {
       // Returned, not thrown -- see UsageBlocked above.
       return {
+        blockedCode: "PLAN_WINDOW_LIMIT_REACHED",
         blockedNotice:
           exceeded === "fiveHour"
             ? "You've hit your 5-hour usage limit. Wait for the window to reset, upgrade your plan, or add $5 Extra Credits to keep going immediately."
@@ -1789,7 +1795,10 @@ async function performAgentCommitAndPush(params: {
   const { connectSandbox } = await import("@entry-agents/sandbox");
   const { performAutoCommit } = await import("@/lib/chat/auto-commit-direct");
 
-  const sandbox = await connectSandbox(params.sandboxState);
+  const sandbox = await connectSandbox(params.sandboxState, {
+    createIfMissing: false,
+    resume: false,
+  });
   const result = await performAutoCommit({
     sandbox,
     userId: params.userId,
@@ -1860,7 +1869,10 @@ async function performAgentCreatePullRequest(params: {
     import("@/lib/db/sessions"),
   ]);
 
-  const sandbox = await connectSandbox(params.sandboxState);
+  const sandbox = await connectSandbox(params.sandboxState, {
+    createIfMissing: false,
+    resume: false,
+  });
   const cwd = sandbox.workingDirectory;
 
   // Commit & push any pending uncommitted changes first so the remote branch
@@ -2074,63 +2086,30 @@ async function performAgentCreatePullRequest(params: {
  */
 // Model cost catalog loading is now consolidated inside prepareTurnBootstrapStep.
 
-/**
- * Sandbox-dependent tool closures (commit/push, gh, vercel CLI) need a real
- * workspace connection, and the turn may have started without one. Rather
- * than a TypeError on `undefined.state`, fail as a tool error the model can
- * read and recover from -- the workspace only needs to still be coming up.
- */
-function requireSandboxContext(
-  agentOptions: WorkflowAgentOptions,
-): NonNullable<WorkflowAgentOptions["sandbox"]> {
-  if (!agentOptions.sandbox) {
-    throw new Error(
-      "The workspace for this session is still starting up -- provisioning runs in the background. " +
-        "Retry this action once it is ready.",
-    );
-  }
-  return agentOptions.sandbox;
-}
-
+/** Build the CLI context only from a freshly gated workspace, never the
+ * turn's old sandbox snapshot. */
 async function resolveCurrentSandboxContext(
   agentOptions: WorkflowAgentOptions,
-  sessionId: string,
+  beforeCommand: () => Promise<{ sandboxState: SandboxState }>,
 ): Promise<NonNullable<WorkflowAgentOptions["sandbox"]>> {
-  if (agentOptions.sandbox?.state) {
-    const { hasResumableSandboxState } = await import("@/lib/sandbox/utils");
-    if (hasResumableSandboxState(agentOptions.sandbox.state)) {
-      return agentOptions.sandbox;
-    }
-  }
-  const { getSessionById } = await import("@/lib/db/sessions");
-  const current = await getSessionById(sessionId);
-  if (current?.sandboxState) {
-    const { hasResumableSandboxState } = await import("@/lib/sandbox/utils");
-    if (hasResumableSandboxState(current.sandboxState)) {
-      const localRootDir =
-        current.sandboxState.type === "local" &&
-        "rootDir" in current.sandboxState &&
-        typeof current.sandboxState.rootDir === "string"
-          ? current.sandboxState.rootDir
-          : null;
-      const rawWorkingDir =
-        agentOptions.sandbox?.workingDirectory ??
-        localRootDir ??
-        "/home/boxd/workspace";
-      const workingDirectory =
-        current.sandboxState.type === "boxd" &&
-        (rawWorkingDir === "/workspace" ||
-          rawWorkingDir === "/var/tmp/entry/workspace")
-          ? "/home/boxd/workspace"
-          : rawWorkingDir;
-      return {
-        ...agentOptions.sandbox,
-        state: current.sandboxState,
-        workingDirectory,
-      };
-    }
-  }
-  return requireSandboxContext(agentOptions);
+  const { sandboxState } = await beforeCommand();
+  const localRootDir =
+    sandboxState.type === "local" &&
+    "rootDir" in sandboxState &&
+    typeof sandboxState.rootDir === "string"
+      ? sandboxState.rootDir
+      : null;
+  const rawWorkingDir =
+    agentOptions.sandbox?.workingDirectory ??
+    localRootDir ??
+    "/home/boxd/workspace";
+  const workingDirectory =
+    sandboxState.type === "boxd" &&
+    (rawWorkingDir === "/workspace" ||
+      rawWorkingDir === "/var/tmp/entry/workspace")
+      ? "/home/boxd/workspace"
+      : rawWorkingDir;
+  return { ...agentOptions.sandbox, state: sandboxState, workingDirectory };
 }
 
 /**
@@ -2234,10 +2213,14 @@ async function reconnectSandboxStep(
 
   // Reuses the session's own provisioning/resume path, so a reconnect behaves
   // exactly like the UI's reconnect button.
-  const { provisionSessionSandbox } =
-    await import("@/lib/sandbox/provisioning");
-  const result = await provisionSessionSandbox({ sessionId });
-  return withoutUndefined({ ...result, reconnected: true });
+  const { kickSandboxProvisioningWorkflow } =
+    await import("@/lib/sandbox/provisioning-kick");
+  const kick = await kickSandboxProvisioningWorkflow(sessionId);
+  return withoutUndefined({
+    kickStatus: kick.status,
+    reconnected: kick.status === "active",
+    started: Boolean(kick.runId),
+  });
 }
 
 async function snapshotSandboxStep(
@@ -2260,7 +2243,10 @@ async function snapshotSandboxStep(
     );
   }
 
-  const sandbox = await connectSandbox(session.sandboxState);
+  const sandbox = await connectSandbox(session.sandboxState, {
+    createIfMissing: false,
+    resume: false,
+  });
   if (!sandbox.snapshot) {
     return {
       snapshotted: false,
@@ -2303,7 +2289,10 @@ async function deleteSandboxStep(
     return { deleted: true, alreadyStopped: true };
   }
 
-  const sandbox = await connectSandbox(session.sandboxState);
+  const sandbox = await connectSandbox(session.sandboxState, {
+    createIfMissing: false,
+    resume: false,
+  });
   await sandbox.stop();
 
   const clearedState = clearSandboxState(session.sandboxState);
@@ -2599,7 +2588,10 @@ async function performAgentVercelCli(params: {
         )
       : null;
 
-  const sandbox = await connectSandbox(params.sandboxState);
+  const sandbox = await connectSandbox(params.sandboxState, {
+    createIfMissing: false,
+    resume: false,
+  });
 
   if (!sandbox.setVercelAuthToken) {
     return {
@@ -2745,7 +2737,10 @@ async function performAgentGithubCli(params: {
     await import("@/lib/github/app");
   const { getUserGitHubToken } = await import("@/lib/github/token");
 
-  const sandbox = await connectSandbox(params.sandboxState);
+  const sandbox = await connectSandbox(params.sandboxState, {
+    createIfMissing: false,
+    resume: false,
+  });
   if (!sandbox.setGitHubAuthToken) {
     return {
       success: false,
@@ -4036,6 +4031,38 @@ export async function runAgentWorkflow(options: Options) {
         }
       }
 
+      if (
+        "workspaceCapacityBlocked" in result &&
+        result.workspaceCapacityBlocked &&
+        !wasAborted &&
+        !creditExhausted &&
+        !windowExhausted &&
+        !turnSpendCapped
+      ) {
+        explicitStopCause = "sandbox_capacity_blocked";
+        const notice = result.workspaceCapacityBlocked;
+        const hasPriorParts = pendingAssistantResponse.parts.length > 0;
+        pendingAssistantResponse = {
+          ...pendingAssistantResponse,
+          parts: hasPriorParts
+            ? pendingAssistantResponse.parts
+            : [{ type: "text", text: notice }],
+          metadata: {
+            ...pendingAssistantResponse.metadata,
+            turnErrorCode: "SANDBOX_CAPACITY_UNAVAILABLE",
+            ...(hasPriorParts ? { turnError: notice } : {}),
+          },
+        };
+        await sendSetupBlockedNotice(
+          writable,
+          notice,
+          "SANDBOX_CAPACITY_UNAVAILABLE",
+          hasPriorParts,
+        );
+        await persistAssistantMessage(options.chatId, pendingAssistantResponse);
+        break;
+      }
+
       if ("recoverableStepError" in result && result.recoverableStepError) {
         const previousMetadata = pendingAssistantResponse.metadata;
         const attemptMetadata = result.responseMessage?.metadata;
@@ -4623,7 +4650,11 @@ export async function runAgentWorkflow(options: Options) {
     };
 
     if (sandboxState) {
-      await persistSandboxState(options.sessionId, sandboxState);
+      // No provider reconnection here: the provisioner/tool gate owns state.
+      // If ownership/identity changed, suppress stale finalization operations.
+      sandboxState =
+        (await persistSandboxState(options.sessionId, sandboxState)) ??
+        undefined;
     }
 
     if (wasAborted) {
@@ -5163,7 +5194,7 @@ export async function runAgentWorkflow(options: Options) {
               });
           await Promise.all([telemetryTask, reconcileTask]);
         }
-        if (!skipSandboxLifecycle) {
+        if (!skipSandboxLifecycle && sandboxState) {
           await kickSandboxLifecycleStep(options.sessionId);
         }
         if (options.automationRunId || options.prReviewRunId) {
@@ -5589,6 +5620,7 @@ const runAgentStep = async (
   let responseMessage: WebAgentUIMessage | undefined;
   // Updated only by the live gate after an actual workspace tool request.
   let resolvedToolSandboxState: SandboxState | undefined;
+  let workspaceCapacityBlocked: string | undefined;
   const streamedTextById = new Map<string, string>();
   const streamedTextOrder: string[] = [];
   const streamedReasoningById = new Map<string, string>();
@@ -5794,6 +5826,45 @@ const runAgentStep = async (
     const stepReadOnlyGithub = Boolean(githubContext?.readOnly);
     const vercelContext = agentOptions.vercel;
     const controlContext = agentOptions.sandboxControl;
+    const { createWorkspaceDemandGate, isVerifiedDemandWorkspace } =
+      await import("@/lib/sandbox/workspace-demand-gate");
+    const prepareWorkspace = createWorkspaceDemandGate({
+      read: async () =>
+        (await import("@/lib/db/sessions")).getSessionById(sessionId),
+      kick: async () => {
+        const { kickSandboxProvisioningWorkflow } =
+          await import("@/lib/sandbox/provisioning-kick");
+        // Tool execution is inside this AI SDK model step, not a durable
+        // dispatch boundary. Do not enqueue a request we cannot resume yet.
+        return kickSandboxProvisioningWorkflow(sessionId, undefined, false);
+      },
+      readAdmission: async () =>
+        (
+          await import("@/lib/db/sandbox-admissions")
+        ).getSandboxAdmissionBySessionId({ userId, sessionId }),
+      touch: async () => {
+        await (
+          await import("@/lib/db/sessions")
+        ).updateSession(sessionId, { lastActivityAt: new Date() });
+      },
+      sleep: (ms) => delayAbortable(ms, abortController.signal),
+      now: () => Date.now(),
+      checkCancelled: () => {
+        if (abortController.signal.aborted) throw createAbortError();
+      },
+      onCapacityBlocked: (error) => {
+        workspaceCapacityBlocked = error.message;
+      },
+    });
+    const beforeWorkspaceCommand = async () => {
+      if (agentOptions.sandboxFreeOnly)
+        throw new Error(
+          "Sandbox-free run: workspace commands and provisioning are disabled.",
+        );
+      const result = await prepareWorkspace();
+      resolvedToolSandboxState = result.sandboxState;
+      return result;
+    };
     const fullAgentOptions: OpenAgentCallOptions = {
       ...restAgentOptions,
       // For resumed pre-upgrade turns, fill missing metadata from the locally
@@ -5905,7 +5976,7 @@ const runAgentStep = async (
                 : undefined;
               const sandbox = await resolveCurrentSandboxContext(
                 agentOptions,
-                sessionId,
+                beforeWorkspaceCommand,
               );
               return performAgentCommitAndPush({
                 sandboxState: sandbox.state,
@@ -5938,7 +6009,7 @@ const runAgentStep = async (
               }
               const sandbox = await resolveCurrentSandboxContext(
                 agentOptions,
-                sessionId,
+                beforeWorkspaceCommand,
               );
               return performAgentCreatePullRequest({
                 sandboxState: sandbox.state,
@@ -6008,7 +6079,7 @@ const runAgentStep = async (
               }
               const sandbox = await resolveCurrentSandboxContext(
                 agentOptions,
-                sessionId,
+                beforeWorkspaceCommand,
               );
               return performAgentGithubCli(
                 withoutUndefined({
@@ -6122,7 +6193,7 @@ const runAgentStep = async (
               }
               const sandbox = await resolveCurrentSandboxContext(
                 agentOptions,
-                sessionId,
+                beforeWorkspaceCommand,
               );
               return performAgentVercelCli({
                 userId,
@@ -6229,157 +6300,12 @@ const runAgentStep = async (
       // command is running right now before migrating to a fresh
       // sandbox. See SandboxLifecycleHooksContext + lib/sandbox/migration.ts.
       sandboxLifecycleHooks: {
-        beforeCommand: async () => {
-          if (agentOptions.sandboxFreeOnly) {
-            throw new Error(
-              "Sandbox-free run: workspace commands and provisioning are disabled.",
-            );
-          }
-          const { getSessionById, updateSession } =
-            await import("@/lib/db/sessions");
-          const { hasResumableSandboxState } =
-            await import("@/lib/sandbox/utils");
-          const deadline = Date.now() + 180_000;
-          const provisioningStartedAt = Date.now();
-          const provisioningDeadline = provisioningStartedAt + 120_000;
-          let kickedProvisioning = false;
-          let waitedForMigration = false;
-          let migrationRunId: string | undefined;
-
-          while (true) {
-            if (abortController.signal.aborted) {
-              throw createAbortError();
-            }
-            const current = await getSessionById(sessionId);
-            if (!current) {
-              throw new Error(
-                "Session disappeared while preparing a sandbox operation",
-              );
-            }
-            if (
-              current.status === "archived" ||
-              current.lifecycleState === "archived"
-            ) {
-              throw new Error("Session is archived");
-            }
-
-            if (current.lifecycleState === "migrating") {
-              waitedForMigration = true;
-              migrationRunId = current.lifecycleRunId ?? migrationRunId;
-
-              if (Date.now() >= deadline) {
-                throw new Error(
-                  "Sandbox migration is still running; command execution was held to avoid targeting the retiring sandbox.",
-                );
-              }
-
-              await delayAbortable(750, abortController.signal);
-              continue;
-            }
-
-            if (current.lifecycleState === "failed") {
-              throw new Error(
-                `The workspace failed to start: ${current.lifecycleError ?? "Provisioning failed"}.`,
-              );
-            }
-
-            // Repair legacy boxd rows at the last safe boundary before any
-            // agent tool connects. Some older sessions were persisted as
-            // `{ type: "boxd" }` or with only machineId, so the lifecycle
-            // row could say active while the connector still had no name.
-            // Derive the deterministic name from the session id and persist
-            // it here instead of surfacing a host-resolution error.
-            let repairedSandboxState = current.sandboxState;
-            const currentMachineName =
-              current.sandboxState?.type === "boxd"
-                ? (current.sandboxState as { machineName?: unknown })
-                    .machineName
-                : undefined;
-            if (
-              current.sandboxState?.type === "boxd" &&
-              (typeof currentMachineName !== "string" ||
-                !currentMachineName ||
-                /^entry-undefined(?:-|$)/.test(currentMachineName))
-            ) {
-              const { requireSandboxProvider } =
-                await import("@entry-agents/sandbox");
-              repairedSandboxState = await requireSandboxProvider(
-                "boxd",
-              ).buildProvisionState({
-                existing: current.sandboxState,
-                sessionId,
-              });
-              await updateSession(sessionId, {
-                sandboxState: repairedSandboxState,
-                lifecycleError: null,
-              });
-            }
-
-            // No (usable) workspace yet is a normal agent-first state,
-            // not an error -- background provisioning runs concurrently.
-            // When a tool is called before provisioning has finished, smoothly
-            // poll getSessionById until ready instead of immediately throwing.
-            const gateState =
-              repairedSandboxState ?? agentOptions.sandbox?.state;
-            if (!gateState || !hasResumableSandboxState(gateState)) {
-              // Fast path: when no background provisioning workflow is already
-              // running (e.g. non-repo chats or hibernated sandboxes), boot the
-              // sandbox directly in-process so the tool call connects ASAP with
-              // zero Workflow DevKit queue/cold-start hops or 1s polling delay.
-              if (!current.sandboxProvisioningRunId && !kickedProvisioning) {
-                kickedProvisioning = true;
-                const { provisionSessionSandbox } =
-                  await import("@/lib/sandbox/provisioning");
-                const provisioned = await provisionSessionSandbox({
-                  sessionId,
-                });
-                const readyState = provisioned.session.sandboxState;
-                if (readyState && hasResumableSandboxState(readyState)) {
-                  resolvedToolSandboxState = readyState;
-                  return {
-                    sandboxState: readyState,
-                    ...(waitedForMigration ? { waitedForMigration: true } : {}),
-                    ...(migrationRunId ? { migrationRunId } : {}),
-                  };
-                }
-              }
-
-              if (Date.now() < provisioningDeadline) {
-                const { kickSandboxProvisioningWorkflow } =
-                  await import("@/lib/sandbox/provisioning-kick");
-                if (!kickedProvisioning) {
-                  kickedProvisioning = true;
-                  await kickSandboxProvisioningWorkflow(sessionId).catch(
-                    () => {},
-                  );
-                }
-                await delayAbortable(400, abortController.signal);
-                continue;
-              }
-
-              const waitedSec = Math.round(
-                (Date.now() - provisioningStartedAt) / 1000,
-              );
-              throw new Error(
-                `The workspace did not finish starting after ${waitedSec}s (state: ${current.lifecycleState ?? "pending"}). Do not keep retrying this tool in a loop — tell the user the workspace is still starting and to try again shortly.`,
-              );
-            }
-            if (gateState.type === "boxd")
-              await updateSession(sessionId, { lastActivityAt: new Date() });
-            resolvedToolSandboxState = gateState;
-            return {
-              sandboxState: gateState,
-              ...(waitedForMigration ? { waitedForMigration: true } : {}),
-              ...(migrationRunId ? { migrationRunId } : {}),
-            };
-          }
-        },
+        beforeCommand: beforeWorkspaceCommand,
         onCommandStart: async (info) => {
           const { updateSession } = await import("@/lib/db/sessions");
           try {
             await updateSession(sessionId, {
               activeSandboxCommand: { ...info, workflowRunId },
-              lifecycleState: "active",
               lastActivityAt: new Date(),
             });
           } catch (error) {
@@ -6416,11 +6342,9 @@ const runAgentStep = async (
         refreshSandboxState: async () => {
           const { getSessionById } = await import("@/lib/db/sessions");
           const current = await getSessionById(sessionId);
-          // Falls back to the state already known for this step if the
-          // session vanished/archived mid-retry -- exec() against a
-          // stale-but-real state at least fails with a clear error
-          // instead of throwing here and losing the tool result.
-          return current?.sandboxState ?? agentOptions.sandbox?.state ?? null;
+          return current && isVerifiedDemandWorkspace(current)
+            ? current.sandboxState
+            : null;
         },
         onSandboxRecovered: async (recoveredSandbox) => {
           const [{ getSessionById, updateSession }, { isSandboxState }] =
@@ -6696,10 +6620,11 @@ const runAgentStep = async (
                   import("@entry-agents/sandbox"),
                 ]);
               const currentSession = await getSessionById(sessionId);
-              const targetState =
-                currentSession?.sandboxState ?? agentOptions.sandbox?.state;
-              if (targetState) {
-                stepMcpSandbox = await connectSandbox(targetState);
+              if (currentSession && isVerifiedDemandWorkspace(currentSession)) {
+                stepMcpSandbox = await connectSandbox(
+                  currentSession.sandboxState,
+                  { createIfMissing: false, resume: false },
+                );
               }
             } catch (sandboxErr) {
               console.warn(
@@ -8319,6 +8244,7 @@ const runAgentStep = async (
       responseMessage,
       responseMessages: safeResponseMessages,
       ...(resolvedToolSandboxState ? { resolvedToolSandboxState } : {}),
+      ...(workspaceCapacityBlocked ? { workspaceCapacityBlocked } : {}),
       ...(preparedContextFingerprint ? { preparedContextFingerprint } : {}),
       ...(usedContinuationCandidate ? { usedContinuationCandidate: true } : {}),
       ...(injectedSteeringMessage ? { injectedSteeringMessage } : {}),
@@ -8521,6 +8447,32 @@ const runAgentStep = async (
       liveStepToolOrder,
       liveStepToolParts,
     });
+    if (workspaceCapacityBlocked) {
+      await Promise.allSettled(pendingDebits);
+      return withoutUndefined({
+        responseMessage: partialMessage,
+        responseMessages: reconstructedPartial.messages,
+        workspaceCapacityBlocked,
+        ...(resolvedToolSandboxState ? { resolvedToolSandboxState } : {}),
+        finishReason: "error" as FinishReason,
+        stepUsage: lastStepUsage,
+        stepCost: lastStepCost,
+        stepWasAborted: abortController.signal.aborted,
+        checkpointPersisted: Boolean(partialMessage),
+        failedDebits: failedDebits.length > 0 ? failedDebits : undefined,
+        remainingBalanceCents,
+        remainingWindowBudgetCents,
+        creditExhausted,
+        windowExhausted,
+        turnSpendCapped,
+        stepTiming: buildStepTiming(
+          stepNumber,
+          stepStartedAt,
+          stepFinishedAt,
+          "error",
+        ),
+      });
+    }
     if (
       stepFinishedThisInvocation &&
       partialMessage &&
@@ -8553,6 +8505,7 @@ const runAgentStep = async (
         responseMessage: partialMessage,
         responseMessages: safeReconstructedMessages,
         ...(resolvedToolSandboxState ? { resolvedToolSandboxState } : {}),
+        ...(workspaceCapacityBlocked ? { workspaceCapacityBlocked } : {}),
         ...(injectedSteeringMessage ? { injectedSteeringMessage } : {}),
         finishReason: recoveredFinishReason,
         rawFinishReason: stepFinishReasons.at(-1)?.rawFinishReason,

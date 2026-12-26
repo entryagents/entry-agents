@@ -7,7 +7,7 @@ import {
   claimSessionSandboxProvisioningRunId,
   getSessionById,
 } from "@/lib/db/sessions";
-import { isSandboxActive } from "@/lib/sandbox/utils";
+import { isVerifiedDemandWorkspace } from "@/lib/sandbox/workspace-demand-gate";
 import { getUnchangedProvisioningBlocker } from "./provisioning-blockers";
 
 type KickSandboxProvisioningResult =
@@ -36,6 +36,7 @@ async function isRunStillLive(runId: string): Promise<boolean> {
 export async function kickSandboxProvisioningWorkflow(
   sessionId: string,
   initialQueueId?: string,
+  queueOnCapacity = true,
 ): Promise<KickSandboxProvisioningResult> {
   let session = await getSessionById(sessionId);
   if (!session) {
@@ -47,7 +48,7 @@ export async function kickSandboxProvisioningWorkflow(
   ) {
     return { status: "skipped" };
   }
-  if (isSandboxActive(session.sandboxState)) {
+  if (isVerifiedDemandWorkspace(session)) {
     return { status: "active" };
   }
 
@@ -71,7 +72,7 @@ export async function kickSandboxProvisioningWorkflow(
     ) {
       return { status: "skipped" };
     }
-    if (isSandboxActive(latest.sandboxState)) {
+    if (isVerifiedDemandWorkspace(latest)) {
       return { status: "active" };
     }
     if (latest.sandboxProvisioningRunId) {
@@ -90,6 +91,7 @@ export async function kickSandboxProvisioningWorkflow(
   const run = await start(sandboxProvisioningWorkflow, [
     sessionId,
     initialQueueId ?? null,
+    queueOnCapacity,
   ]);
   const claimed = await claimSessionSandboxProvisioningRunId(
     sessionId,
@@ -117,7 +119,7 @@ export async function kickSandboxProvisioningWorkflow(
   if (
     latest &&
     latest.status !== "archived" &&
-    isSandboxActive(latest.sandboxState)
+    isVerifiedDemandWorkspace(latest)
   ) {
     return { status: "active" };
   }

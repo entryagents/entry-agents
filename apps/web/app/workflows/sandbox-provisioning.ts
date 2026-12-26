@@ -1,4 +1,13 @@
 import { getWorkflowMetadata, sleep } from "workflow";
+import type { SandboxState } from "@entry-agents/sandbox";
+import type { ProvisioningBlocker } from "@/lib/sandbox/provisioning-blockers";
+
+type ProvisioningTerminalResult =
+  | { skipped: true; reason: string; blocker?: ProvisioningBlocker }
+  | { skipped: false; sandboxState: SandboxState };
+type ProvisioningStepResult =
+  | ProvisioningTerminalResult
+  | { waiting: true; queueId: string };
 
 const CAPACITY_WAIT_INTERVAL = "15s";
 // Queue rows expire at 30 minutes. Bound the workflow too in case the DB
@@ -10,7 +19,8 @@ async function runProvisioning(
   runId: string,
   expectedQueueId: string | null,
   firstAttempt: boolean,
-) {
+  queueOnCapacity: boolean,
+): Promise<ProvisioningStepResult> {
   "use step";
 
   const [
@@ -98,6 +108,7 @@ async function runProvisioning(
     const result = await provisionSessionSandbox({
       sessionId,
       ...(expectedQueueId ? { expectedQueueId } : {}),
+      ...(queueOnCapacity ? {} : { queueOnCapacity: false }),
     });
     await clearSessionSandboxProvisioningRunIdIfOwned(sessionId, runId);
     return {
@@ -230,7 +241,7 @@ async function expireCapacityWait(
   sessionId: string,
   runId: string,
   queueId: string,
-) {
+): Promise<ProvisioningTerminalResult> {
   "use step";
   const [
     {
@@ -281,7 +292,8 @@ async function expireCapacityWait(
 export async function sandboxProvisioningWorkflow(
   sessionId: string,
   initialQueueId: string | null = null,
-) {
+  queueOnCapacity = true,
+): Promise<ProvisioningTerminalResult> {
   "use workflow";
 
   const { workflowRunId } = getWorkflowMetadata();
@@ -292,8 +304,9 @@ export async function sandboxProvisioningWorkflow(
       workflowRunId,
       queueId,
       waits === 0,
+      queueOnCapacity,
     );
-    if (!("waiting" in result) || !result.waiting) return result;
+    if (!("waiting" in result)) return result;
     queueId = result.queueId;
     if (waits === MAX_CAPACITY_WAITS)
       return expireCapacityWait(sessionId, workflowRunId, queueId);
