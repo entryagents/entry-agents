@@ -45,3 +45,16 @@ export async function deleteAndConfirmBoxdMachine(client: Boxd, id: string) {
   }
   throw new Error("Boxd deletion not confirmed; machine handle retained");
 }
+
+/** Read-only observation. A point-in-time absent result is NOT proof that a
+ * previously dispatched create can never finish. Do not wake or resize here. */
+export async function inspectBoxdMachineByName(client: Boxd, name: string) {
+  const machine = await getBoxdMachineOrNull(client, name);
+  if (!machine) return { found: false as const };
+  return {
+    found: true as const,
+    id: machine.id,
+    name: machine.name,
+    vcpus: machine.resources?.vcpu,
+  };
+}

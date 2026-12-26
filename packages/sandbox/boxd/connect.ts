@@ -13,6 +13,7 @@ import type { BoxdState } from "./state.ts";
 import { BoxdSandbox } from "./sandbox.ts";
 import {
   getBoxdMachineOrNull,
+  inspectBoxdMachineByName,
   BoxdMachineNotFoundError,
 } from "./machine-identity.ts";
 import { ensureBoxdMachineAgentReady } from "./recovery.ts";
@@ -710,4 +711,9 @@ export async function deleteAllBoxdMachines(): Promise<{
     deletedCount,
     remainingCount: remaining.length,
   };
+}
+
+/** Server-only support diagnostic; never allocates, resumes or deletes. */
+export async function inspectExistingBoxdMachine(name: string) {
+  return inspectBoxdMachineByName(getSharedBoxdClient(), name);
 }

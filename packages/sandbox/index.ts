@@ -174,3 +174,8 @@ export {
   type RegisteredSandboxProcess,
 } from "./process-registry.ts";
 export { buildToolchainBootstrapScript } from "./toolchain.ts";
+
+export async function inspectExistingBoxdMachine(name: string) {
+  const m = await import("./boxd/connect.ts");
+  return m.inspectExistingBoxdMachine(name);
+}

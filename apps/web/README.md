@@ -46,3 +46,34 @@ responses are streamed with a 256,000-byte decoded body limit before JSON parsin
 References: [Parallel search modes](https://docs.parallel.ai/search/modes),
 [Exa search API](https://exa.ai/docs/reference/search),
 [Exa pricing](https://exa.ai/pricing/).
+
+### Unconfirmed Boxd allocation: safe support diagnosis
+
+An unconfirmed allocation consumes capacity conservatively. An authenticated
+Entry admin can use the **read-only** GET
+`/api/admin/sandbox-admission-diagnosis?userId=<owner>&sessionId=<session>`
+to inspect the exact reservation. The endpoint scopes the receipt to both
+the owning user and session, checks Boxd by its persisted stable name, and
+returns a redacted observation (not provider IDs, tokens, archive contents,
+or other owners' records).
+
+- `lookup-unavailable`: retry diagnosis later; the provider did not prove absence.
+- `absent-at-lookup-only`: a point-in-time provider 404 is not proof that an
+  earlier create request cannot still complete.
+- `matching-provider-object-initialization-unverified`: the expected named
+  machine and vCPU count exist; its workspace bootstrap and R2 restore have
+  **not** been established as complete.
+- `alias-conflict` / `identity-or-size-mismatch` / `receipt-incomplete`:
+  retain the reservation and escalate for investigation.
+- HTTP 409 `changed-during-lookup`: reread; do not act on stale observations.
+
+The endpoint does not wake, resize, allocate, release, publish or delete
+anything. Do not delete the receipt based on age, a 404, a matching machine,
+or a completed workflow alone. Existing receipts do not retain the original
+dispatch workspace fingerprint or authoritative dispatch settlement proof.
+A safe recovery requires proving dispatch settlement, exact receipt and
+owner/workspace identity, and successful initialization/verified restore (or
+a verified backup followed by confirmed deletion of that exact provider
+object). Only then should a separately implemented, fenced recovery
+transaction publish or release the receipt. Until that exists, support
+diagnosis is not automatic recovery.
