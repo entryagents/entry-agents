@@ -1605,11 +1605,13 @@ export async function getChatMessages(chatId: string) {
 type DeleteChatMessageAndFollowingResult =
   | { status: "not_found" }
   | { status: "not_user_message" }
+  | { status: "managed_task_root" }
   | { status: "deleted"; deletedMessageIds: string[] };
 
 export async function deleteChatMessageAndFollowing(
   chatId: string,
   messageId: string,
+  options?: { preserveManagedTaskRoot?: boolean },
 ): Promise<DeleteChatMessageAndFollowingResult> {
   return db.transaction(async (tx) => {
     const orderedMessages = await tx
@@ -1631,6 +1633,10 @@ export async function deleteChatMessageAndFollowing(
     const targetMessage = orderedMessages[startIndex];
     if (!targetMessage || targetMessage.role !== "user") {
       return { status: "not_user_message" };
+    }
+
+    if (options?.preserveManagedTaskRoot && startIndex === 0) {
+      return { status: "managed_task_root" };
     }
 
     const idsToDelete = orderedMessages
