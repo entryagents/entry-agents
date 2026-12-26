@@ -65,7 +65,14 @@ test("destructive cleanup defaults off; generic true cannot enable it", () => {
     isVerifiedDeleteEnabled({
       ENTRY_ENABLE_VERIFIED_BOXD_DELETE: "isolated-canary",
     }),
-  ).toBe(true);
+  ).toBe(false);
+  const canaryEnv = {
+    ENTRY_ENABLE_VERIFIED_BOXD_DELETE: "isolated-canary",
+    ENTRY_VERIFIED_BOXD_DELETE_CANARY_MACHINE_ID: "vm-isolated",
+  };
+  expect(isVerifiedDeleteEnabled(canaryEnv, "vm-isolated")).toBe(true);
+  expect(isVerifiedDeleteEnabled(canaryEnv, "vm-other")).toBe(false);
+  expect(isVerifiedDeleteEnabled(canaryEnv)).toBe(false);
 });
 
 test("a mutation detected after archive blocks metadata commit and deletion", async () => {

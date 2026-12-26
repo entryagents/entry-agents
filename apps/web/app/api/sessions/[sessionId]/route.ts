@@ -270,6 +270,14 @@ export async function DELETE(
     return Response.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  await deleteSession(sessionId);
+  if (!(await deleteSession(sessionId))) {
+    return Response.json(
+      {
+        error:
+          "Workspace still has a retained machine or is provisioning. Archive it instead; permanent deletion requires verified cleanup.",
+      },
+      { status: 409 },
+    );
+  }
   return Response.json({ success: true });
 }

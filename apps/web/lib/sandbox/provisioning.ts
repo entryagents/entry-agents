@@ -1,3 +1,4 @@
+import { mustRetainBoxdWorkspace } from "./workspace-identity-policy";
 import "server-only";
 
 import {
@@ -341,6 +342,18 @@ export async function provisionSessionSandbox(params: {
     isAdmin,
     userSessions,
   });
+
+  if (
+    mustRetainBoxdWorkspace({
+      state: session.sandboxState,
+      reuseMode: reuseDecision.mode,
+      reviewIsolation,
+    })
+  ) {
+    throw new Error(
+      "This Boxd workspace is shared with another project or branch. Its disk was retained; create a separate session rather than replacing it without a verified migration.",
+    );
+  }
 
   const gitUser = await getGitUser(user);
   let setupToken: Awaited<ReturnType<typeof getSetupToken>>;

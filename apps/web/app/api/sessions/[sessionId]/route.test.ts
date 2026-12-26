@@ -23,18 +23,19 @@ const updateSession = mock(
 mock.module("@/lib/session/get-server-session", () => ({
   getServerSession: async () => ({ user: { id: "owner" } }),
 }));
+const deleteSession = mock(async () => true);
 mock.module("@/lib/db/sessions", () => ({
   getSessionById: async () => sessionRecord,
   updateSession,
   unarchiveBoxdSession,
-  deleteSession: mock(async () => {}),
+  deleteSession,
 }));
 mock.module("@/lib/db/projects", () => ({ getProjectById: async () => null }));
 mock.module("@/lib/db/users", () => ({ isUserAdmin: async () => false }));
 mock.module("@/lib/sandbox/archive-session", () => ({
   archiveSession: mock(async () => ({ session: sessionRecord })),
 }));
-const { PATCH } = await import("./route");
+const { PATCH, DELETE } = await import("./route");
 function patch(body: Record<string, unknown>) {
   return PATCH(
     new Request("http://localhost/api/sessions/session", {
@@ -103,6 +104,28 @@ describe("session policy fields", () => {
     };
     unarchiveBoxdSession.mockImplementationOnce(async () => undefined);
     expect((await patch({ status: "running" })).status).toBe(409);
+  });
+
+  test("delete refuses to drop the durable reference when the database reports a retained or provisioning machine", async () => {
+    deleteSession.mockImplementationOnce(async () => false);
+    const res = await DELETE(
+      new Request("http://localhost/api/sessions/session", {
+        method: "DELETE",
+      }),
+      { params: Promise.resolve({ sessionId: "session" }) },
+    );
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toContain("Archive it instead");
+  });
+
+  test("ordinary deletion succeeds after the database confirms safe row removal", async () => {
+    const res = await DELETE(
+      new Request("http://localhost/api/sessions/session", {
+        method: "DELETE",
+      }),
+      { params: Promise.resolve({ sessionId: "session" }) },
+    );
+    expect(res.status).toBe(200);
   });
 
   test("normal interactive session title updates continue", async () => {

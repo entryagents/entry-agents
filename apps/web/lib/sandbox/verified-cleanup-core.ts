@@ -2,8 +2,13 @@
  * mutable workspace path has atomic admission + background process quiescence. */
 export function isVerifiedDeleteEnabled(
   env: Record<string, string | undefined>,
+  machineId?: string,
 ): boolean {
-  return env.ENTRY_ENABLE_VERIFIED_BOXD_DELETE === "isolated-canary";
+  return (
+    env.ENTRY_ENABLE_VERIFIED_BOXD_DELETE === "isolated-canary" &&
+    Boolean(machineId) &&
+    env.ENTRY_VERIFIED_BOXD_DELETE_CANARY_MACHINE_ID === machineId
+  );
 }
 
 /** The destructive boundary: persist a verified current archive before deletion;

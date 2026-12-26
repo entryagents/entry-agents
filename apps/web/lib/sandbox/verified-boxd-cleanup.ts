@@ -29,9 +29,9 @@ export async function cleanupBoxdWorkspace(
     !state.machineId
   )
     return false;
-  if (!isVerifiedDeleteEnabled(process.env)) {
+  if (!isVerifiedDeleteEnabled(process.env, state.machineId)) {
     throw new Error(
-      "Verified VM deletion is disabled until all workspace writers can be quiesced. Machine retained.",
+      "Verified VM deletion is disabled for this machine. Machine retained until all workspace writers can be quiesced.",
     );
   }
   const machineId = state.machineId;

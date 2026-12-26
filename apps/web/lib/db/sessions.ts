@@ -682,8 +682,27 @@ export async function clearSessionSandboxProvisioningRunIdIfOwned(
   return Boolean(updated);
 }
 
-export async function deleteSession(sessionId: string) {
-  await db.delete(sessions).where(eq(sessions.id, sessionId));
+export async function deleteSession(sessionId: string): Promise<boolean> {
+  // Never remove the last durable reference to an allocated Boxd disk.
+  // This conditional DELETE is checked by Postgres on the current row so
+  // provider allocation/cleanup cannot race a stale owner-facing read.
+  const deleted = await db
+    .delete(sessions)
+    .where(
+      and(
+        eq(sessions.id, sessionId),
+        isNull(sessions.sandboxProvisioningRunId),
+        or(
+          sql`COALESCE(${sessions.sandboxState}->>'type', '') <> 'boxd'`,
+          and(
+            sql`COALESCE(${sessions.sandboxState}->>'machineId', '') = ''`,
+            sql`COALESCE(${sessions.sandboxState}->>'machineName', '') = ''`,
+          ),
+        ),
+      ),
+    )
+    .returning({ id: sessions.id });
+  return deleted.length > 0;
 }
 
 export async function createChat(data: NewChat) {
