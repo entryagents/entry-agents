@@ -2,6 +2,10 @@ import type { Sandbox, SandboxHooks } from "./interface.ts";
 import type { SandboxStatus, DriveMountConfig } from "./types.ts";
 import { requireSandboxProvider } from "./registry.ts";
 import type { SandboxState } from "./state.ts";
+import type {
+  BoxdAllocationScope,
+  BoxdCreatedCandidate,
+} from "./boxd/allocation-evidence.ts";
 
 // Re-export SandboxStatus from types for convenience
 export type { SandboxStatus };
@@ -68,6 +72,12 @@ export interface ConnectOptions {
   resume?: boolean;
   /** Whether to create the named sandbox when it does not already exist */
   createIfMissing?: boolean;
+  /** Durable receipt hooks for admitted Boxd creates. They must complete
+   * before dispatch and before any setup on a successfully created machine. */
+  boxdAllocationEvidence?: {
+    beforeCreate: (scope: BoxdAllocationScope) => Promise<void>;
+    afterCreate: (candidate: BoxdCreatedCandidate) => Promise<void>;
+  };
   /** Whether new sandboxes should persist filesystem state between sessions */
   persistent?: boolean;
   /** Default expiration for automatic persistent-sandbox snapshots */

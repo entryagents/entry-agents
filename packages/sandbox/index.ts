@@ -179,3 +179,8 @@ export async function inspectExistingBoxdMachine(name: string) {
   const m = await import("./boxd/connect.ts");
   return m.inspectExistingBoxdMachine(name);
 }
+
+export type {
+  BoxdAllocationScope,
+  BoxdCreatedCandidate,
+} from "./boxd/allocation-evidence.ts";
