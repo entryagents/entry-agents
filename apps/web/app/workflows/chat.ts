@@ -91,7 +91,10 @@ import {
   STEP_PAYLOAD_STRICT_THRESHOLD_BYTES,
 } from "./step-payload-trim";
 import {
+  canChainQueuedUserTurn,
   classifyTurnCompletion,
+  hasUnsettledToolParts,
+  resolveTerminalTelemetryRetryStopCause,
   resolveWorkflowStopCause,
   type TurnCompletionOutcome,
   type WorkflowStopCause,
@@ -3120,6 +3123,7 @@ export async function runAgentWorkflow(options: Options) {
   let totalUsage: LanguageModelUsage | undefined;
   let finalFinishReason: FinishReason | undefined;
   let completionOutcome: TurnCompletionOutcome = "incomplete";
+  let terminalStopCause: WorkflowStopCause | undefined;
   let streamClosed = false;
   let didPersistFinalCompletion = false;
   let didReconcileSessionStatus = false;
@@ -4577,9 +4581,8 @@ export async function runAgentWorkflow(options: Options) {
       return;
     }
 
-    completionOutcome = classifyTurnCompletion({
+    const turnCompletionInput = {
       finalFinishReason,
-      terminalText: extractReviewFinalText(pendingAssistantResponse.parts),
       explicitCause: explicitStopCause,
       wasAborted,
       wasTimedOut,
@@ -4590,6 +4593,20 @@ export async function runAgentWorkflow(options: Options) {
       hasPendingInteraction: shouldPauseForToolInteraction(
         pendingAssistantResponse.parts,
       ),
+      hasUnsettledToolExecution: hasUnsettledToolParts(
+        pendingAssistantResponse.parts,
+      ),
+    };
+    completionOutcome = classifyTurnCompletion({
+      ...turnCompletionInput,
+      terminalText: extractReviewFinalText(pendingAssistantResponse.parts),
+    });
+    terminalStopCause = resolveWorkflowStopCause({
+      ...turnCompletionInput,
+      hasPendingApproval: pendingAssistantResponse.parts.some(
+        (part) => isToolUIPart(part) && part.state === "approval-requested",
+      ),
+      completionOutcome,
     });
     const finishedNaturally = completionOutcome === "succeeded";
 
@@ -4794,9 +4811,6 @@ export async function runAgentWorkflow(options: Options) {
     ]);
 
     telemetry.recordStep("reconcileSessionStatusStep");
-    const hasPendingApproval = pendingAssistantResponse.parts.some(
-      (part) => isToolUIPart(part) && part.state === "approval-requested",
-    );
     // reconcileSessionStatusStep returns whether the session reconcile and the
     // telemetry row persisted (internal failures are caught and reported as
     // false), so the finally block retries only whichever part failed.
@@ -4805,18 +4819,7 @@ export async function runAgentWorkflow(options: Options) {
       "completed",
       telemetry.snapshot({
         modelId: modelId ?? selectedModelId ?? null,
-        finishReason: resolveWorkflowStopCause({
-          explicitCause: explicitStopCause,
-          wasAborted,
-          wasTimedOut,
-          creditExhausted,
-          windowExhausted,
-          turnSpendCapped,
-          exhaustedMaxSteps,
-          hasPendingApproval,
-          finalFinishReason,
-          completionOutcome,
-        }),
+        finishReason: terminalStopCause,
       }),
     ).catch((err) => {
       console.warn(
@@ -4831,16 +4834,10 @@ export async function runAgentWorkflow(options: Options) {
     didReconcileSessionStatus = happyPathResult.reconciled;
     didRecordWorkflowTelemetry = happyPathResult.telemetryPersisted;
 
-    const canChainNextQueuedTurn =
-      !options.automationRunId &&
-      !options.prReviewRunId &&
-      !wasAborted &&
-      !exhaustedMaxSteps &&
-      !wasTimedOut &&
-      !creditExhausted &&
-      !windowExhausted &&
-      !turnSpendCapped &&
-      finalFinishReason !== "tool-calls";
+    const canChainNextQueuedTurn = canChainQueuedUserTurn({
+      ...turnCompletionInput,
+      isManagedAutomatedRun,
+    });
 
     if (canChainNextQueuedTurn) {
       await startNextQueuedWorkflowStep({
@@ -5028,10 +5025,11 @@ export async function runAgentWorkflow(options: Options) {
           didReconcileSessionStatus = true;
           didRecordWorkflowTelemetry = true;
           telemetry.recordStep("reconcileSessionStatusStep");
-          const finishReason =
-            terminalState === "failed"
-              ? "error"
-              : (finalFinishReason ?? "completed");
+          const finishReason = resolveTerminalTelemetryRetryStopCause({
+            resolvedCause: terminalStopCause,
+            terminalFailed: terminalState === "failed",
+            unexpectedFailure: Boolean(caughtError),
+          });
           const snapshot = telemetry.snapshot({
             modelId: modelId ?? selectedModelId ?? null,
             finishReason,

@@ -27,7 +27,7 @@ export type WorkflowStopCause =
 /** A stream ending is not the same as a successfully completed task. */
 export type TurnCompletionOutcome = "succeeded" | "waiting" | "incomplete";
 
-export function classifyTurnCompletion(params: {
+type TurnCompletionInput = {
   finalFinishReason?: string | null;
   terminalText: string;
   explicitCause?: WorkflowStopCause | null;
@@ -38,7 +38,12 @@ export function classifyTurnCompletion(params: {
   turnSpendCapped: boolean;
   exhaustedMaxSteps: boolean;
   hasPendingInteraction: boolean;
-}): TurnCompletionOutcome {
+  hasUnsettledToolExecution: boolean;
+};
+
+export function classifyTurnCompletion(
+  params: TurnCompletionInput,
+): TurnCompletionOutcome {
   if (
     params.explicitCause ||
     params.wasAborted ||
@@ -51,9 +56,72 @@ export function classifyTurnCompletion(params: {
     return "incomplete";
   }
   if (params.hasPendingInteraction) return "waiting";
+  if (params.hasUnsettledToolExecution) return "incomplete";
   return params.finalFinishReason === "stop" && params.terminalText.trim()
     ? "succeeded"
     : "incomplete";
+}
+
+/** Unknown or partially streamed tool state must never release a queued turn. */
+export function hasUnsettledToolParts(parts: readonly unknown[]): boolean {
+  return parts.some((part) => {
+    if (!part || typeof part !== "object" || !("type" in part)) return false;
+    const type = part.type;
+    if (
+      typeof type !== "string" ||
+      (!type.startsWith("tool-") && type !== "dynamic-tool")
+    ) {
+      return false;
+    }
+    return (
+      !("state" in part) ||
+      (part.state !== "output-available" &&
+        part.state !== "output-error" &&
+        part.state !== "output-denied")
+    );
+  });
+}
+
+/** An explicitly queued USER message is independent of success side effects.
+ * Known, finished partial responses can drain it; unknown tool state and
+ * unknown/interrupted runs cannot. The blocked prompt remains queued. */
+export function canChainQueuedUserTurn(
+  params: Omit<TurnCompletionInput, "terminalText"> & {
+    isManagedAutomatedRun: boolean;
+  },
+): boolean {
+  return (
+    !params.isManagedAutomatedRun &&
+    !params.explicitCause &&
+    !params.wasAborted &&
+    !params.wasTimedOut &&
+    !params.creditExhausted &&
+    !params.windowExhausted &&
+    !params.turnSpendCapped &&
+    !params.exhaustedMaxSteps &&
+    !params.hasPendingInteraction &&
+    !params.hasUnsettledToolExecution &&
+    (params.finalFinishReason === "stop" ||
+      params.finalFinishReason === "length" ||
+      params.finalFinishReason === "content-filter")
+  );
+}
+
+/** A telemetry write retry must retain the already resolved semantic outcome;
+ * only an actual unexpected failure can supersede it. */
+export function resolveTerminalTelemetryRetryStopCause(params: {
+  resolvedCause?: WorkflowStopCause;
+  terminalFailed: boolean;
+  unexpectedFailure: boolean;
+}): WorkflowStopCause {
+  if (
+    params.unexpectedFailure ||
+    (params.terminalFailed &&
+      (params.resolvedCause === "stop" || params.resolvedCause === "completed"))
+  ) {
+    return "error";
+  }
+  return params.resolvedCause ?? "error";
 }
 
 export function resolveWorkflowStopCause(params: {

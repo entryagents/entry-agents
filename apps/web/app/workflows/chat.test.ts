@@ -2156,6 +2156,41 @@ describe("runAgentWorkflow", () => {
     expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
   });
 
+  test("stop plus pending approval does not dequeue a user prompt or mutate GitHub", async () => {
+    agentAssistantParts = [
+      {
+        type: "tool-bash",
+        toolCallId: "approval-1",
+        state: "approval-requested",
+        input: { command: "pnpm test" },
+        approval: { id: "approval-1" },
+      },
+      { type: "text", text: "Waiting for approval." },
+    ];
+
+    await runAgentWorkflow(
+      makeOptions({ autoCommitEnabled: true, autoCreatePrEnabled: true }),
+    );
+
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalled();
+    expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+    expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+    expect(spies.runAutoCreatePrStep).not.toHaveBeenCalled();
+  });
+
+  test("known length stop preserves explicit queued user continuation without an auto-commit", async () => {
+    agentFinishReason = "length";
+    agentRawFinishReason = "length";
+    await runAgentWorkflow(
+      makeOptions({ autoCommitEnabled: true, autoCreatePrEnabled: true }),
+    );
+
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalled();
+    expect(spies.startNextQueuedWorkflowStep).toHaveBeenCalledTimes(1);
+    expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+    expect(spies.runAutoCreatePrStep).not.toHaveBeenCalled();
+  });
+
   test("chains next queued prompt into a fresh durable workflow after turn finalization", async () => {
     const callOrder: string[] = [];
     spies.persistFinalAssistantMessage.mockImplementationOnce(async () => {
