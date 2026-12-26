@@ -6,9 +6,9 @@ import {
   clearSessionSandboxProvisioningRunIdIfOwned,
   claimSessionSandboxProvisioningRunId,
   getSessionById,
-  updateSession,
 } from "@/lib/db/sessions";
 import { isSandboxActive } from "@/lib/sandbox/utils";
+import { getUnchangedProvisioningBlocker } from "./provisioning-blockers";
 
 type KickSandboxProvisioningResult =
   | {
@@ -36,7 +36,7 @@ async function isRunStillLive(runId: string): Promise<boolean> {
 export async function kickSandboxProvisioningWorkflow(
   sessionId: string,
 ): Promise<KickSandboxProvisioningResult> {
-  const session = await getSessionById(sessionId);
+  let session = await getSessionById(sessionId);
   if (!session) {
     return { status: "skipped" };
   }
@@ -58,43 +58,46 @@ export async function kickSandboxProvisioningWorkflow(
         runId: session.sandboxProvisioningRunId,
       };
     }
-    const cleared = await clearSessionSandboxProvisioningRunIdIfOwned(
+    await clearSessionSandboxProvisioningRunIdIfOwned(
       sessionId,
       session.sandboxProvisioningRunId,
     );
-    if (!cleared) {
-      const latest = await getSessionById(sessionId);
-      if (!latest || latest.status === "archived") {
-        return { status: "skipped" };
-      }
-      if (isSandboxActive(latest.sandboxState)) {
-        return { status: "active" };
-      }
-      if (latest.sandboxProvisioningRunId) {
-        return { status: "existing", runId: latest.sandboxProvisioningRunId };
-      }
+    const latest = await getSessionById(sessionId);
+    if (
+      !latest ||
+      latest.status === "archived" ||
+      latest.lifecycleState === "hibernating"
+    ) {
+      return { status: "skipped" };
     }
+    if (isSandboxActive(latest.sandboxState)) {
+      return { status: "active" };
+    }
+    if (latest.sandboxProvisioningRunId) {
+      return { status: "existing", runId: latest.sandboxProvisioningRunId };
+    }
+    session = latest;
   }
+
+  const userId = session.userId;
+  const blocked = await getUnchangedProvisioningBlocker(session, async () => {
+    const { getUserGitHubToken } = await import("@/lib/github/token");
+    return Boolean(await getUserGitHubToken(userId));
+  });
+  if (blocked) return { status: "skipped" };
 
   const run = await start(sandboxProvisioningWorkflow, [sessionId]);
   const claimed = await claimSessionSandboxProvisioningRunId(
     sessionId,
     run.runId,
+    session.updatedAt,
   );
   if (claimed) {
-    await updateSession(sessionId, {
-      lifecycleState: "provisioning",
-      lifecycleError: null,
-    });
     return { status: "started", runId: run.runId };
   }
 
   const latest = await getSessionById(sessionId);
   if (latest?.sandboxProvisioningRunId === run.runId) {
-    await updateSession(sessionId, {
-      lifecycleState: "provisioning",
-      lifecycleError: null,
-    });
     return { status: "started", runId: run.runId };
   }
   if (latest?.sandboxProvisioningRunId) {

@@ -645,14 +645,28 @@ export async function claimSessionSandboxMigration(
 export async function claimSessionSandboxProvisioningRunId(
   sessionId: string,
   runId: string,
+  expectedUpdatedAt?: Date,
 ) {
   const [updated] = await db
     .update(sessions)
-    .set({ sandboxProvisioningRunId: runId, updatedAt: new Date() })
+    .set({
+      sandboxProvisioningRunId: runId,
+      lifecycleState: "provisioning",
+      lifecycleError: null,
+      // Keep successive ownership updates distinguishable at JS Date precision.
+      updatedAt: sql`GREATEST(clock_timestamp()::timestamp, ${sessions.updatedAt} + interval '1 millisecond')`,
+    })
     .where(
       and(
         eq(sessions.id, sessionId),
         isNull(sessions.sandboxProvisioningRunId),
+        ne(sessions.status, "archived"),
+        // PostgreSQL defaults have microsecond precision; JS Dates do not.
+        ...(expectedUpdatedAt
+          ? [
+              sql`date_trunc('milliseconds', ${sessions.updatedAt}) = ${expectedUpdatedAt.toISOString()}::timestamp`,
+            ]
+          : []),
         or(
           isNull(sessions.lifecycleState),
           ne(sessions.lifecycleState, "hibernating"),
@@ -661,6 +675,33 @@ export async function claimSessionSandboxProvisioningRunId(
     )
     .returning({ id: sessions.id });
 
+  return Boolean(updated);
+}
+
+/** Store a blocked terminal result and relinquish only this workflow's claim
+ * atomically, so a late failed attempt cannot overwrite a new owner. */
+export async function failSessionSandboxProvisioningRunIfOwned(
+  sessionId: string,
+  runId: string,
+  message: string,
+) {
+  const [updated] = await db
+    .update(sessions)
+    .set({
+      lifecycleState: "failed",
+      lifecycleError: message,
+      sandboxProvisioningRunId: null,
+      // Keep successive ownership updates distinguishable at JS Date precision.
+      updatedAt: sql`GREATEST(clock_timestamp()::timestamp, ${sessions.updatedAt} + interval '1 millisecond')`,
+    })
+    .where(
+      and(
+        eq(sessions.id, sessionId),
+        eq(sessions.sandboxProvisioningRunId, runId),
+        ne(sessions.status, "archived"),
+      ),
+    )
+    .returning({ id: sessions.id });
   return Boolean(updated);
 }
 
