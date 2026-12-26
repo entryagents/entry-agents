@@ -15,7 +15,7 @@
 import {
   SANDBOX_MIGRATION_RETRY_BASE_MS,
   SANDBOX_MIGRATION_RETRY_MAX_MS,
-} from "./config";
+} from "./lifecycle-policy";
 
 /**
  * Exponential backoff for a failed sandbox migration attempt, capped

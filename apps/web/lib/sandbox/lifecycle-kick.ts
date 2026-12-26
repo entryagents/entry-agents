@@ -8,6 +8,7 @@ import {
   updateSession,
 } from "@/lib/db/sessions";
 import { SANDBOX_LIFECYCLE_STALE_RUN_GRACE_MS } from "./config";
+import { getEntryAgentsResourceProfile } from "@/lib/deployment/resource-profile";
 import { isKnownSandboxType } from "@entry-agents/sandbox/registry.js";
 import {
   evaluateSandboxLifecycle,
@@ -32,6 +33,7 @@ async function startLifecycleRun(
       sessionId,
       reason,
       runId,
+      getEntryAgentsResourceProfile(),
     ]);
     console.log(
       `[Lifecycle] Started workflow run ${run.runId} for session ${sessionId} (reason=${reason}, lease=${runId}).`,
