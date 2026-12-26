@@ -246,7 +246,10 @@ mock.module("@/lib/db/sessions", () => ({
     updateCalls.push({ sessionId, patch });
     return archiveDuringProvisioning ? null : { ...sessionRecord, ...patch };
   },
-  getSessionById: async () => sessionRecord,
+  getSessionById: async (id: string) =>
+    id === sessionRecord.id
+      ? sessionRecord
+      : (allUserSessions.find((s) => s.id === id) ?? null),
   updateSession: async (sessionId: string, patch: Record<string, unknown>) => {
     updateCalls.push({ sessionId, patch });
     return {
@@ -522,6 +525,56 @@ describe("/api/sandbox lifecycle kicks", () => {
     ).rejects.toThrow("SANDBOX_CONCURRENCY_LIMIT_REACHED");
     expect(connectConfigs).toHaveLength(0);
     expect(stopCalls).toHaveLength(0);
+  });
+
+  test("disabled verified deletion is a temporary 429 and cannot touch an idle VM", async () => {
+    const { POST } = await routeModulePromise;
+    testPlan = "sprint_weekly";
+    sessionRecord = {
+      ...sessionRecord,
+      repoOwner: "owner",
+      repoName: "new",
+      branch: "main",
+    };
+    allUserSessions = [
+      {
+        ...sessionRecord,
+        id: "idle-old",
+        repoName: "old",
+        status: "active",
+        sandboxState: {
+          type: "boxd",
+          machineId: "idle-not-canary",
+          machineName: "entry-idle",
+        },
+      },
+      sessionRecord,
+    ];
+    const previousFlag = process.env.ENTRY_ENABLE_VERIFIED_BOXD_DELETE;
+    delete process.env.ENTRY_ENABLE_VERIFIED_BOXD_DELETE;
+    try {
+      const response = await POST(
+        new Request("http://localhost/api/sandbox", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sessionId: sessionRecord.id,
+            sandboxType: "boxd",
+          }),
+        }),
+      );
+      expect(response.status).toBe(429);
+      expect(await response.json()).toMatchObject({
+        code: "SANDBOX_CONCURRENCY_LIMIT_REACHED",
+      });
+      expect(connectConfigs).toHaveLength(0);
+      expect(stopCalls).toHaveLength(0);
+      expect(updateCalls).toHaveLength(0);
+    } finally {
+      if (previousFlag === undefined)
+        delete process.env.ENTRY_ENABLE_VERIFIED_BOXD_DELETE;
+      else process.env.ENTRY_ENABLE_VERIFIED_BOXD_DELETE = previousFlag;
+    }
   });
 
   test("Builder fourth workspace returns temporary 429 and never touches three live VMs", async () => {

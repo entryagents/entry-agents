@@ -266,6 +266,18 @@ describe("sandbox provisioning terminal workflow behavior", () => {
     expect(state.row.lifecycleError).toBeNull();
   });
 
+  test("late unrelated transient error cannot overwrite a successor run", async () => {
+    state.error = "HTTP 502";
+    state.replaceOwner = true;
+    expect(await sandboxProvisioningWorkflow("session-1")).toEqual({
+      skipped: true,
+      reason: "run-replaced",
+    });
+    expect(state.row.sandboxProvisioningRunId).toBe("new-owner");
+    expect(state.row.lifecycleState).toBe("provisioning");
+    expect(state.row.lifecycleError).toBeNull();
+  });
+
   test("unrelated transient error remains eligible for normal workflow retry", async () => {
     state.error = "HTTP 502";
     await expect(sandboxProvisioningWorkflow("session-1")).rejects.toThrow(

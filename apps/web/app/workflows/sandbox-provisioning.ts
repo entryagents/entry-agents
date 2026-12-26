@@ -10,7 +10,6 @@ async function runProvisioning(sessionId: string, runId: string) {
       clearSessionSandboxProvisioningRunIdIfOwned,
       failSessionSandboxProvisioningRunIfOwned,
       getSessionById,
-      updateSession,
     },
     { provisionSessionSandbox, SessionArchivedDuringProvisioningError },
     { classifyProvisioningBlocker, getUnchangedProvisioningBlocker },
@@ -103,11 +102,17 @@ async function runProvisioning(sessionId: string, runId: string) {
         ? { skipped: true, reason: "blocked-setup", blocker }
         : { skipped: true, reason: "run-replaced" };
     }
-    await updateSession(sessionId, {
-      lifecycleState: "failed",
-      lifecycleError: message,
-    });
-    await clearSessionSandboxProvisioningRunIdIfOwned(sessionId, runId);
+    const persisted = await failSessionSandboxProvisioningRunIfOwned(
+      sessionId,
+      runId,
+      message,
+    );
+    if (!persisted) {
+      await clearSessionSandboxProvisioningRunIdIfOwned(sessionId, runId);
+      return { skipped: true, reason: "run-replaced" };
+    }
+    // A genuine failure owned by this run still reaches Workflow's normal
+    // retry policy; a stale failure cannot overwrite a successor's state.
     throw error;
   }
 }

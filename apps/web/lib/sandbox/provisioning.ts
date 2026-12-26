@@ -596,12 +596,20 @@ export async function provisionSessionSandbox(params: {
       }
       await Promise.all(
         evictions.map(async (candidate) => {
-          const { cleanupBoxdWorkspace } =
+          const { cleanupBoxdWorkspace, VerifiedDeleteDisabledError } =
             await import("./verified-boxd-cleanup");
-          if (
-            !candidate.sessionIds[0] ||
-            !(await cleanupBoxdWorkspace(candidate.sessionIds[0]))
-          ) {
+          let reclaimed = false;
+          try {
+            reclaimed = Boolean(
+              candidate.sessionIds[0] &&
+              (await cleanupBoxdWorkspace(candidate.sessionIds[0])),
+            );
+          } catch (error) {
+            // The operator deliberately disabled this destructive path. This
+            // is temporary capacity, not a provider/DB failure to retry.
+            if (!(error instanceof VerifiedDeleteDisabledError)) throw error;
+          }
+          if (!reclaimed) {
             throw new SandboxCapacityUnavailableError(
               "An idle workspace could not be reclaimed safely. Retry when a workspace finishes.",
             );
