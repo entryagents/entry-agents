@@ -339,3 +339,21 @@ export function hasVerifiedReviewCoverage(
       .every((file) => files.has(file.filename))
   );
 }
+
+/** Return the verified observed base only when the complete proof passes. */
+export function verifiedReviewCoverageBaseSha(
+  evidence: readonly Evidence[],
+  target: Parameters<typeof hasVerifiedReviewCoverage>[1],
+): string | null {
+  if (!hasVerifiedReviewCoverage(evidence, target)) return null;
+  return (
+    evidence.find(
+      (entry) =>
+        entry.action === "head" &&
+        entry.owner.toLowerCase() === target.repoOwner.toLowerCase() &&
+        entry.repo.toLowerCase() === target.repoName.toLowerCase() &&
+        entry.number === target.prNumber &&
+        entry.sha === target.headSha,
+    )?.baseSha ?? null
+  );
+}

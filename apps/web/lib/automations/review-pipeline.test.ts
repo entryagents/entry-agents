@@ -332,7 +332,9 @@ async function runMockModel(
     | "malformed"
     | "stale"
     | "approve"
-    | "base-changed",
+    | "base-changed"
+    | "base-late"
+    | "base-missing",
 ) {
   // SDK start is deliberately a fake scheduling boundary; execute fixture
   // read tool calls using the actual tool and actual captured runner envelope.
@@ -451,7 +453,10 @@ async function runMockModel(
   ).toBe(mode !== "base-changed");
   providerAttempts++;
   const fixture = JSON.stringify(
-    mode === "approve" || mode === "base-changed"
+    mode === "approve" ||
+      mode === "base-changed" ||
+      mode === "base-late" ||
+      mode === "base-missing"
       ? {
           verdict: "approve",
           confidence: 4,
@@ -493,6 +498,8 @@ async function runMockModel(
     },
   ];
   if (mode === "stale") currentHead = "b".repeat(40);
+  if (mode === "base-late") currentBase = "d".repeat(40);
+  if (mode === "base-missing") currentBase = "";
   await finalizeAutomationOrPrReviewRun({
     prReviewRunId: "review_fixture",
     chatId: String(job!.chatId),
@@ -688,3 +695,25 @@ test("same reviewed head but changing base between observations cannot publish a
   });
   expect(JSON.stringify(reviewPosts()[0]?.body)).toContain("Approval withheld");
 });
+
+test.each(["base-late", "base-missing"] as const)(
+  "approval is downgraded if base changes or disappears after verified tool receipts (%s)",
+  async (mode) => {
+    cleanFixture();
+    expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
+    await runMockModel(mode);
+    expect(run).toMatchObject({
+      status: "completed",
+      verdict: "comment",
+      githubReviewId: "987",
+    });
+    expect(reviewPosts()).toHaveLength(1);
+    expect(reviewPosts()[0]?.body).toMatchObject({
+      commit_id: sha,
+      event: "COMMENT",
+    });
+    expect(JSON.stringify(reviewPosts()[0]?.body)).toContain(
+      "Approval withheld: the pull request base changed",
+    );
+  },
+);
