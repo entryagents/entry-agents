@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 
 const calls: Array<{ method: string; args: unknown[] }> = [];
+const clientOptions: unknown[] = [];
 let machineStatus: string = "running";
 let waitUntilReadyError: Error | null = null;
 let originalBoxdApiKey: string | undefined;
@@ -93,6 +94,9 @@ const fakeClient = {
 
 mock.module("@boxd-sh/sdk", () => ({
   Boxd: class MockBoxd {
+    constructor(options?: unknown) {
+      clientOptions.push(options);
+    }
     machines = fakeClient.machines;
   },
 }));
@@ -422,10 +426,11 @@ test("admitted native-snapshot create cannot enter legacy fresh-create fallback"
 
 test("admitted regular create timeout dispatches once without fallback", async () => {
   calls.length = 0;
+  clientOptions.length = 0;
   const create = fakeClient.machines.create;
   const get = fakeClient.machines.get;
   const oldKey = process.env.BOXD_API_KEY;
-  process.env.BOXD_API_KEY = "fixture-only";
+  process.env.BOXD_API_KEY = "fixture-single-dispatch";
   fakeClient.machines.get = async () => {
     throw { grpcCode: 5 };
   };
@@ -450,6 +455,7 @@ test("admitted regular create timeout dispatches once without fallback", async (
         },
       ),
     ).rejects.toThrow("provider timeout");
+    expect(clientOptions).toEqual([{ maxRetries: 0 }]);
     expect(calls.map((c) => c.method)).toEqual([
       "receipt.dispatch",
       "create.timeout",

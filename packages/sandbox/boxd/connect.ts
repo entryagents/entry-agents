@@ -372,19 +372,32 @@ async function bootstrapWorkspace(
 
 let cachedBoxdClient: Boxd | null = null;
 let cachedBoxdClientKey: string | null = null;
+let cachedBoxdAllocationClient: Boxd | null = null;
+let cachedBoxdAllocationClientKey: string | null = null;
 
 /**
  * Reuses a single `Boxd` client (and its cached 1-hour JWT + HTTP/2 gRPC
  * channel) across all sandbox operations in this worker instead of creating a
  * new `new Boxd()` per call and hitting Boxd's 30 token-exchanges / 60s limit.
  */
-function getSharedBoxdClient(): Boxd {
+function getSharedBoxdClient(singleDispatch = false): Boxd {
   const key = [
     process.env.BOXD_API_KEY ?? "",
     process.env.BOXD_TOKEN ?? "",
     process.env.BOXD_BASE_URL ?? "",
     process.env.BOXD_API_URL ?? "",
   ].join("\0");
+  // Pinned SDK retries connection failures by default. An admitted create
+  // must have one dispatch boundary even if the server returns UNAVAILABLE.
+  // Keep a separate shared transport so ordinary read/reconnect retry
+  // behavior and credential pooling do not change.
+  if (singleDispatch) {
+    if (!cachedBoxdAllocationClient || cachedBoxdAllocationClientKey !== key) {
+      cachedBoxdAllocationClient = new Boxd({ maxRetries: 0 });
+      cachedBoxdAllocationClientKey = key;
+    }
+    return cachedBoxdAllocationClient;
+  }
   if (!cachedBoxdClient || cachedBoxdClientKey !== key) {
     cachedBoxdClient = new Boxd();
     cachedBoxdClientKey = key;
@@ -398,7 +411,7 @@ export async function connectBoxd(
 ): Promise<Sandbox> {
   if (!isBoxdConfigured())
     throw new Error("boxd is not configured: set BOXD_API_KEY or BOXD_TOKEN");
-  const client = getSharedBoxdClient();
+  const client = getSharedBoxdClient(Boolean(options?.boxdAllocationEvidence));
   // Older sessions may have a durable machineId but no machineName because
   // they were created before deterministic naming was persisted. Resolve the
   // machine by id first and recover its provider name instead of forcing the

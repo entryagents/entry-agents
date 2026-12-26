@@ -159,3 +159,10 @@ labels or idempotency key. Guest environment variables are mutable/exposed
 and are not ownership proof. A future SDK's verified immutable intent
 marker or an opaque per-intent name could strengthen positive identity,
 but still would not settle a negative lookup while a request is in flight.
+
+Admitted allocation connections use a separate cached SDK client with
+`maxRetries: 0`. The pinned SDK defaults to two retries on connection
+failures (although not on timeout), and an unavailable response must not
+create another uncertain dispatch. Ordinary non-allocation connections keep
+their existing retry policy. This bounds retries at the client boundary;
+it does not establish server-side operation settlement.
