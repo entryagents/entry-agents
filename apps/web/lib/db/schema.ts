@@ -1,9 +1,12 @@
+import { sql } from "drizzle-orm";
+import type { AutomaticReviewRequest } from "@/lib/review/automatic-request";
 import type { PluginManifest } from "@entry-agents/agent";
 import type { SandboxState } from "@entry-agents/sandbox";
 import type { EmailPreferences } from "@/lib/email/preferences";
 import type { GlobalSkillRef } from "@/lib/skills/global-skill-refs";
 import {
   boolean,
+  bigserial,
   index,
   integer,
   numeric,
@@ -407,6 +410,38 @@ export const sessions = pgTable(
   ],
 );
 
+/** Physical allocation admission. Waiting rows consume no VM or vCPU. A
+ * reserved/uncertain row is retained until a fenced provider result is proven. */
+export const sandboxAdmissions = pgTable(
+  "sandbox_admissions",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => sessions.id, { onDelete: "restrict" }),
+    sequence: bigserial("sequence", { mode: "number" }).notNull(),
+    status: text("status", {
+      enum: ["waiting", "reserved", "uncertain"],
+    }).notNull(),
+    requestedVcpus: integer("requested_vcpus").notNull(),
+    ownerToken: text("owner_token"),
+    machineName: text("machine_name"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+    expiresAt: timestamp("expires_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("sandbox_admissions_session_idx").on(table.sessionId),
+    index("sandbox_admissions_user_sequence_idx").on(
+      table.userId,
+      table.sequence,
+    ),
+  ],
+);
+
 export const chats = pgTable(
   "chats",
   {
@@ -423,6 +458,20 @@ export const chats = pgTable(
     // the per-model capability catalog and validation.
     reasoningEffort: text("reasoning_effort"),
     activeStreamId: text("active_stream_id"),
+    // The workflow binds its actual assistant message before emitting the
+    // start chunk. Pairing with the run prevents stale identity on handoff.
+    activeAssistantIdentity: jsonb("active_assistant_identity").$type<{
+      workflowRunId: string;
+      assistantMessageId: string;
+    }>(),
+    // Retain the authorized just-settled stream when ownership clears. The
+    // workflow analytics record may arrive after the client reconnects.
+    lastSettledStreamId: text("last_settled_stream_id"),
+    // Monotonic transcript checkpoint, not activity/heartbeat time. Updated
+    // in the same transaction as genuinely changed assistant content.
+    assistantCheckpointRevision: integer("assistant_checkpoint_revision")
+      .notNull()
+      .default(0),
     // Durable run lifecycle, written ONLY by the workflow (plus the API
     // route that enqueues it) -- never by the client. This, not
     // active_stream_id, is what a viewer trusts: the client is a viewer,
@@ -693,6 +742,9 @@ export const usageEvents = pgTable(
     modelId: text("model_id"),
     inputTokens: integer("input_tokens").notNull().default(0),
     cachedInputTokens: integer("cached_input_tokens").notNull().default(0),
+    // Provider-reported writes are a portion of input_tokens, not extra input.
+    // NULL means unreported (including historical and older desktop rows).
+    cacheWriteInputTokens: integer("cache_write_input_tokens"),
     outputTokens: integer("output_tokens").notNull().default(0),
     // Estimated provider cost for this usage event in USD. Nullable so historical rows remain valid.
     costUsd: real("cost_usd"),
@@ -1793,6 +1845,45 @@ export const prReviewRuns = pgTable(
 
 export type PrReviewRunRow = typeof prReviewRuns.$inferSelect;
 export type NewPrReviewRunRow = typeof prReviewRuns.$inferInsert;
+
+/** Durable unpaid webhook intent. A unique active scope claim prevents two
+ * different heads from launching concurrently even if a row lease expires. */
+export const automaticPrReviewRequests = pgTable(
+  "automatic_pr_review_requests",
+  {
+    id: text("id").primaryKey(),
+    scopeKey: text("scope_key").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    payload: jsonb("payload").$type<AutomaticReviewRequest>().notNull(),
+    state: text("state", {
+      enum: ["pending", "claimed", "starting", "consumed", "discarded"],
+    })
+      .default("pending")
+      .notNull(),
+    claimToken: text("claim_token"),
+    hookToken: text("hook_token"),
+    reviewRunId: text("review_run_id").references(() => prReviewRuns.id, {
+      onDelete: "set null",
+    }),
+    reason: text("reason"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("automatic_pr_review_pending_idx").on(
+      table.scopeKey,
+      table.state,
+      table.createdAt,
+    ),
+    uniqueIndex("automatic_pr_review_one_launch_idx")
+      .on(table.scopeKey)
+      .where(sql`${table.state} in ('claimed','starting')`),
+  ],
+);
+export type AutomaticPrReviewRequestRow =
+  typeof automaticPrReviewRequests.$inferSelect;
 
 // Short-lived per-PR posting leases that serialize bot review posting across
 // concurrent webhook deliveries. Matches migration 0095_review_post_leases.sql.

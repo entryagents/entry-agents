@@ -121,6 +121,9 @@ const boxdProvider: SandboxProvider = {
       type: "boxd",
       machineName,
       ...(current?.machineId ? { machineId: current.machineId } : {}),
+      ...(current?.allocatedVcpus !== undefined
+        ? { allocatedVcpus: current.allocatedVcpus }
+        : {}),
       ...(source ? { source } : {}),
     } as SandboxState;
   },

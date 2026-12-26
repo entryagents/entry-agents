@@ -88,3 +88,62 @@ describe("estimateModelUsageCost cache-write pricing", () => {
     ).toBeCloseTo(0.2, 6);
   });
 });
+
+describe("explicit lifetime cache pricing", () => {
+  const usage = {
+    inputTokens: 100_000,
+    cachedInputTokens: 30_000,
+    cacheWriteInputTokens: 20_000,
+    outputTokens: 1000,
+  };
+  const cost = {
+    input: 3,
+    output: 15,
+    cache_read: 0.3,
+    cache_write: 3.75,
+    cache_write_5m: 3.75,
+    cache_write_1h: 6,
+  };
+  test("complete matching lifetime buckets price their tokens once", () => {
+    expect(
+      estimateModelUsageCost(
+        { ...usage, cacheWriteDetails: { "5m": 5000, "1h": 15000 } },
+        cost,
+      ),
+    ).toBeCloseTo(0.28275, 8);
+  });
+  test("unreported or mismatched TTL uses existing flat rate; no invented provider multipliers", () => {
+    expect(estimateModelUsageCost(usage, cost)).toBeCloseTo(0.249, 8);
+    expect(
+      estimateModelUsageCost(
+        { ...usage, cacheWriteDetails: { "5m": 5000, "1h": 14000 } },
+        cost,
+      ),
+    ).toBeCloseTo(0.249, 8);
+    expect(
+      estimateModelUsageCost(
+        { ...usage, cacheWriteDetails: { "30m": 5000, "12h": 15000 } },
+        cost,
+      ),
+    ).toBeCloseTo(0.249, 8);
+  });
+  test("context-only lifetime override applies and unsupported lifetime falls back flat", () => {
+    const request = {
+      ...usage,
+      inputTokens: 120_000,
+      cacheWriteDetails: { "5m": 5000, "1h": 15000 },
+    };
+    expect(
+      estimateModelUsageCost(request, {
+        ...cost,
+        context_over_100k: { cache_write_1h: 8 },
+      }),
+    ).toBeCloseTo(0.37275, 8);
+    expect(
+      estimateModelUsageCost(
+        { ...usage, cacheWriteDetails: { "30m": 5000, "12h": 15000 } },
+        { ...cost, cache_write_30m: 2 },
+      ),
+    ).toBeCloseTo(0.24025, 8);
+  });
+});

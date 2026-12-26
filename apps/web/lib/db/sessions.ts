@@ -28,6 +28,8 @@ import {
   type NewSession,
   type NewShare,
   sessions,
+  sandboxAdmissions,
+  users,
   shares,
 } from "./schema";
 
@@ -669,7 +671,11 @@ export async function claimSessionSandboxProvisioningRunId(
           : []),
         or(
           isNull(sessions.lifecycleState),
-          ne(sessions.lifecycleState, "hibernating"),
+          and(
+            ne(sessions.lifecycleState, "hibernating"),
+            ne(sessions.lifecycleState, "migrating"),
+            ne(sessions.lifecycleState, "archived"),
+          ),
         ),
       ),
     )
@@ -729,26 +735,73 @@ export async function clearSessionSandboxProvisioningRunIdIfOwned(
 }
 
 export async function deleteSession(sessionId: string): Promise<boolean> {
-  // Never remove the last durable reference to an allocated Boxd disk.
-  // This conditional DELETE is checked by Postgres on the current row so
-  // provider allocation/cleanup cannot race a stale owner-facing read.
-  const deleted = await db
-    .delete(sessions)
-    .where(
-      and(
-        eq(sessions.id, sessionId),
-        isNull(sessions.sandboxProvisioningRunId),
-        or(
-          sql`COALESCE(${sessions.sandboxState}->>'type', '') <> 'boxd'`,
-          and(
-            sql`COALESCE(${sessions.sandboxState}->>'machineId', '') = ''`,
-            sql`COALESCE(${sessions.sandboxState}->>'machineName', '') = ''`,
-          ),
+  // Discover owner before taking locks, then use the same user -> session
+  // -> admission ordering as provisioning. RESTRICT must retain uncertain
+  // allocations, not turn ordinary expired or cancelled waiters into 500s.
+  const [owner] = await db
+    .select({ userId: sessions.userId })
+    .from(sessions)
+    .where(eq(sessions.id, sessionId));
+  if (!owner) return false;
+  return db.transaction(async (tx) => {
+    const [user] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, owner.userId))
+      .for("update");
+    if (!user) return false;
+    // Check the actual deletion predicate under the row lock before touching
+    // a waiter. An unsuccessful delete must not also cancel ongoing work.
+    const eligible = and(
+      eq(sessions.id, sessionId),
+      eq(sessions.userId, owner.userId),
+      isNull(sessions.sandboxProvisioningRunId),
+      or(
+        sql`COALESCE(${sessions.sandboxState}->>'type', '') <> 'boxd'`,
+        and(
+          sql`COALESCE(${sessions.sandboxState}->>'machineId', '') = ''`,
+          sql`COALESCE(${sessions.sandboxState}->>'machineName', '') = ''`,
         ),
       ),
-    )
-    .returning({ id: sessions.id });
-  return deleted.length > 0;
+    );
+    const [session] = await tx
+      .select({ id: sessions.id })
+      .from(sessions)
+      .where(eligible)
+      .for("update");
+    if (!session) return false;
+    const [admission] = await tx
+      .select({ status: sandboxAdmissions.status })
+      .from(sandboxAdmissions)
+      .where(
+        and(
+          eq(sandboxAdmissions.sessionId, sessionId),
+          eq(sandboxAdmissions.userId, owner.userId),
+        ),
+      )
+      .for("update");
+    if (admission && admission.status !== "waiting") return false;
+    if (admission) {
+      await tx
+        .delete(sandboxAdmissions)
+        .where(
+          and(
+            eq(sandboxAdmissions.sessionId, sessionId),
+            eq(sandboxAdmissions.userId, owner.userId),
+            eq(sandboxAdmissions.status, "waiting"),
+          ),
+        );
+    }
+    // Same predicate as the locked eligibility read. If a trigger suppresses
+    // the DELETE, roll back any waiter removal rather than reporting false.
+    const deleted = await tx
+      .delete(sessions)
+      .where(eligible)
+      .returning({ id: sessions.id });
+    if (!deleted.length && admission)
+      throw new Error("Session deletion changed during transaction");
+    return deleted.length > 0;
+  });
 }
 
 export async function createChat(data: NewChat) {
@@ -831,6 +884,9 @@ export async function getChatSummariesBySessionId(
       modelId: chats.modelId,
       reasoningEffort: chats.reasoningEffort,
       activeStreamId: chats.activeStreamId,
+      activeAssistantIdentity: chats.activeAssistantIdentity,
+      lastSettledStreamId: chats.lastSettledStreamId,
+      assistantCheckpointRevision: chats.assistantCheckpointRevision,
       status: chats.status,
       runStatusUpdatedAt: chats.runStatusUpdatedAt,
       queuedPrompts: chats.queuedPrompts,
@@ -882,6 +938,7 @@ export async function touchChat(chatId: string, activityAt = new Date()) {
 export async function updateChatAssistantActivity(
   chatId: string,
   activityAt: Date,
+  workflowRunId?: string,
 ) {
   const [chat] = await db
     .update(chats)
@@ -889,7 +946,12 @@ export async function updateChatAssistantActivity(
       lastAssistantMessageAt: activityAt,
       updatedAt: activityAt,
     })
-    .where(eq(chats.id, chatId))
+    .where(
+      and(
+        eq(chats.id, chatId),
+        workflowRunId ? eq(chats.activeStreamId, workflowRunId) : undefined,
+      ),
+    )
     .returning();
   return chat;
 }
@@ -940,7 +1002,7 @@ export async function compareAndSetChatActiveStreamId(
   chatId: string,
   expectedStreamId: string | null,
   nextStreamId: string | null,
-  guards?: { onlyIfNotCancelled?: boolean },
+  guards?: { onlyIfNotCancelled?: boolean; failIfActive?: boolean },
 ) {
   const activeStreamMatch =
     expectedStreamId === null
@@ -949,7 +1011,18 @@ export async function compareAndSetChatActiveStreamId(
 
   const [updated] = await db
     .update(chats)
-    .set({ activeStreamId: nextStreamId })
+    .set({
+      activeStreamId: nextStreamId,
+      ...(nextStreamId === null && expectedStreamId !== null
+        ? { lastSettledStreamId: expectedStreamId }
+        : {}),
+      ...(guards?.failIfActive && nextStreamId === null
+        ? {
+            status: sql<ChatRunStatus>`case when ${chats.status} in ('queued','running','sleeping','resuming') then 'failed' else ${chats.status} end`,
+            runStatusUpdatedAt: sql`case when ${chats.status} in ('queued','running','sleeping','resuming') then now() else ${chats.runStatusUpdatedAt} end`,
+          }
+        : {}),
+    })
     .where(
       and(
         eq(chats.id, chatId),
@@ -996,8 +1069,11 @@ export const ACTIVE_CHAT_RUN_STATUSES: ChatRunStatus[] = [
 export async function setChatRunStatus(
   chatId: string,
   status: ChatRunStatus,
-  guards?: { onlyIfActiveStreamId?: string | null },
-): Promise<void> {
+  guards?: {
+    onlyIfActiveStreamId?: string | null;
+    onlyIfActiveStatus?: boolean;
+  },
+): Promise<boolean> {
   // Distinguish "no guard" (undefined) from "guard on an empty slot"
   // (null): the latter only fires while no newer run has claimed the
   // stream pointer, so a terminal write can never cross runs.
@@ -1022,10 +1098,15 @@ export async function setChatRunStatus(
     conditions.push(protectCancelledGuard);
   }
 
-  await db
+  if (guards?.onlyIfActiveStatus)
+    conditions.push(inArray(chats.status, ACTIVE_CHAT_RUN_STATUSES));
+
+  const [updated] = await db
     .update(chats)
     .set({ status, runStatusUpdatedAt: new Date() })
-    .where(and(...conditions));
+    .where(and(...conditions))
+    .returning({ id: chats.id });
+  return Boolean(updated);
 }
 
 /**
@@ -1151,6 +1232,7 @@ export async function claimChatActiveStreamAndMarkRunning(
   chatId: string,
   workflowRunId: string,
   previousWorkflowRunId?: string,
+  assistantMessageId?: string,
 ): Promise<boolean> {
   const slotMatches = previousWorkflowRunId
     ? or(
@@ -1164,6 +1246,9 @@ export async function claimChatActiveStreamAndMarkRunning(
     .update(chats)
     .set({
       activeStreamId: workflowRunId,
+      activeAssistantIdentity: assistantMessageId
+        ? { workflowRunId, assistantMessageId }
+        : null,
       status: "running",
       runStatusUpdatedAt: new Date(),
     })
@@ -1346,6 +1431,7 @@ function mergeAssistantPayloadPreservingText(
   existingMetadata: unknown,
   incomingPartsCol: unknown,
   incomingMetadata: unknown,
+  preserveCheckpointProgress = false,
 ): { parts: unknown; metadata: unknown } {
   const extractParts = (val: unknown): unknown[] => {
     if (Array.isArray(val)) return val;
@@ -1373,6 +1459,17 @@ function mergeAssistantPayloadPreservingText(
 
   const existingTextChars = countTextChars(existingParts);
   const incomingTextChars = countTextChars(incomingParts);
+
+  if (preserveCheckpointProgress) {
+    const mergedParts = mergeStopCheckpointParts(existingParts, incomingParts);
+    const parts = Array.isArray(existingPartsCol)
+      ? mergedParts
+      : {
+          ...(existingPartsCol as Record<string, unknown>),
+          parts: mergedParts,
+        };
+    return { parts, metadata: existingMetadata };
+  }
 
   const mergedParts =
     incomingParts.length === 0 && existingParts.length > 0
@@ -1402,17 +1499,163 @@ function mergeAssistantPayloadPreservingText(
   return { parts: finalPartsCol, metadata: mergedMeta };
 }
 
+/**
+ * Browser stop snapshots are observations of a streaming prefix, not edits.
+ * Retain the durable spine and accept only compatible progress. A divergent
+ * part means the remaining browser suffix cannot be safely aligned.
+ */
+function mergeStopCheckpointParts(
+  existing: unknown[],
+  incoming: unknown[],
+): unknown[] {
+  const merged = [...existing];
+  let compatible = true;
+  for (let i = 0; i < Math.min(existing.length, incoming.length); i++) {
+    const saved = existing[i];
+    const next = incoming[i];
+    if (!isRecord(saved) || !isRecord(next) || saved.type !== next.type) {
+      compatible = false;
+      break;
+    }
+    if (
+      typeof saved.toolCallId === "string" ||
+      typeof next.toolCallId === "string"
+    ) {
+      if (
+        saved.toolCallId !== next.toolCallId ||
+        saved.toolName !== next.toolName
+      ) {
+        compatible = false;
+        break;
+      }
+      // The browser is not a trusted execution/approval receipt. No tool
+      // state, input, output, or approval metadata may be written by Stop.
+      // An altered receipt also makes a new suffix untrustworthy.
+      if (!isDeepStrictEqual(saved, next)) compatible = false;
+      continue;
+    }
+    if (
+      saved.type === "text" &&
+      typeof saved.text === "string" &&
+      typeof next.text === "string"
+    ) {
+      if (next.text.startsWith(saved.text)) {
+        if (next.text.length > saved.text.length)
+          merged[i] = { ...saved, text: next.text };
+      } else if (saved.text.startsWith(next.text)) {
+        compatible = false;
+      } else {
+        compatible = false;
+        break;
+      }
+      continue;
+    }
+    // Retain existing nontext data. Reasoning and tool receipts may only
+    // come from trusted workflow/approval persistence paths.
+    if (!isDeepStrictEqual(saved, next)) {
+      compatible = false;
+      break;
+    }
+  }
+  if (compatible) {
+    for (const part of incoming.slice(existing.length)) {
+      if (!isRecord(part)) break;
+      if (part.type === "text" && typeof part.text === "string") {
+        merged.push({ type: "text", text: part.text });
+      } else if (part.type === "step-start") {
+        // UI-only separator; cannot authorize or prove side effects.
+        merged.push({ type: "step-start" });
+      } else if (part.type === "reasoning") {
+        // Skip untrusted reasoning content, but allow visible text.
+        continue;
+      } else {
+        // Never append a tool or data receipt, nor a suffix that depends
+        // on a tool or data event which the server has not checkpointed.
+        break;
+      }
+    }
+  }
+  return merged;
+}
+
+function stopSnapshotParts(data: NewChatMessage): unknown[] {
+  const parts = data.parts;
+  return Array.isArray(parts)
+    ? parts
+    : isRecord(parts) && Array.isArray(parts.parts)
+      ? parts.parts
+      : [];
+}
+
 export async function upsertChatMessageScoped(
   data: NewChatMessage,
+  opts?: { workflowRunId?: string; preserveCheckpointProgress?: boolean },
 ): Promise<UpsertChatMessageScopedResult> {
   return db.transaction(async (tx) => {
-    const [inserted] = await tx
-      .insert(chatMessages)
-      .values(data)
-      .onConflictDoNothing({ target: chatMessages.id })
-      .returning();
+    // A delayed checkpoint from a stopped/superseded workflow must never
+    // overwrite the newer segment's same assistant message.
+    if (
+      data.role === "assistant" ||
+      opts?.workflowRunId ||
+      opts?.preserveCheckpointProgress
+    ) {
+      const [owner] = await tx
+        .select({
+          activeStreamId: chats.activeStreamId,
+          activeAssistantIdentity: chats.activeAssistantIdentity,
+        })
+        .from(chats)
+        .where(eq(chats.id, data.chatId))
+        .for("update");
+      if (
+        !owner ||
+        (opts?.workflowRunId && owner.activeStreamId !== opts.workflowRunId) ||
+        (opts?.preserveCheckpointProgress &&
+          (data.role !== "assistant" ||
+            !opts.workflowRunId ||
+            owner.activeAssistantIdentity?.workflowRunId !==
+              opts.workflowRunId ||
+            owner.activeAssistantIdentity.assistantMessageId !== data.id))
+      )
+        return { status: "conflict" };
+    }
+    const stopParts = opts?.preserveCheckpointProgress
+      ? mergeStopCheckpointParts([], stopSnapshotParts(data))
+      : undefined;
+    // Even a first browser snapshot cannot insert untrusted tool receipts or
+    // metadata. Skip a receipt-only snapshot rather than create a phantom.
+    const insertData = stopParts
+      ? {
+          ...data,
+          parts: { id: data.id, role: "assistant", parts: stopParts },
+          metadata: null,
+        }
+      : data;
+    const [inserted] =
+      stopParts &&
+      !stopParts.some(
+        (part) =>
+          isRecord(part) &&
+          part.type === "text" &&
+          typeof part.text === "string" &&
+          part.text.length > 0,
+      )
+        ? []
+        : await tx
+            .insert(chatMessages)
+            .values(insertData)
+            .onConflictDoNothing({ target: chatMessages.id })
+            .returning();
 
     if (inserted) {
+      if (data.role === "assistant")
+        await tx
+          .update(chats)
+          .set({
+            assistantCheckpointRevision: sql`${chats.assistantCheckpointRevision} + 1`,
+          })
+          .where(eq(chats.id, data.chatId))
+          .returning({ id: chats.id });
       return { status: "inserted", message: inserted };
     }
 
@@ -1435,8 +1678,17 @@ export async function upsertChatMessageScoped(
             existing.metadata,
             data.parts,
             data.metadata,
+            opts?.preserveCheckpointProgress,
           )
         : { parts: data.parts, metadata: data.metadata };
+
+    if (
+      data.role === "assistant" &&
+      isDeepStrictEqual(existing.parts, merged.parts) &&
+      isDeepStrictEqual(existing.metadata ?? null, merged.metadata ?? null)
+    ) {
+      return { status: "updated", message: existing };
+    }
 
     const [updated] = await tx
       .update(chatMessages)
@@ -1451,6 +1703,14 @@ export async function upsertChatMessageScoped(
       .returning();
 
     if (updated) {
+      if (data.role === "assistant")
+        await tx
+          .update(chats)
+          .set({
+            assistantCheckpointRevision: sql`${chats.assistantCheckpointRevision} + 1`,
+          })
+          .where(eq(chats.id, data.chatId))
+          .returning({ id: chats.id });
       return { status: "updated", message: updated };
     }
 
@@ -1494,6 +1754,43 @@ export async function upsertChatMessageAndClearActiveStream(
   opts?: { finalizeStatus?: ChatRunStatus },
 ): Promise<UpsertChatMessageAndClearActiveStreamResult> {
   return db.transaction(async (tx) => {
+    // Acquire ownership BEFORE mutating the message, not just before
+    // clearing the pointer. Same assistant IDs span continuation segments.
+    const [owner] = await tx
+      .select({
+        activeStreamId: chats.activeStreamId,
+        lastSettledStreamId: chats.lastSettledStreamId,
+        status: chats.status,
+      })
+      .from(chats)
+      .where(eq(chats.id, data.chatId))
+      .for("update");
+    if (
+      !owner ||
+      owner.activeStreamId !== workflowRunId ||
+      (opts?.finalizeStatus &&
+        opts.finalizeStatus !== "cancelled" &&
+        owner.status === "cancelled")
+    ) {
+      // An acknowledged transaction may be replayed after commit. Return
+      // the already durable row without applying its older payload again.
+      if (
+        owner?.activeStreamId === null &&
+        owner.lastSettledStreamId === workflowRunId &&
+        owner.status === (opts?.finalizeStatus ?? "completed")
+      ) {
+        const existing = await tx.query.chatMessages.findFirst({
+          where: and(
+            eq(chatMessages.id, data.id),
+            eq(chatMessages.chatId, data.chatId),
+            eq(chatMessages.role, data.role),
+          ),
+        });
+        if (existing)
+          return { status: "updated", message: existing, chatFinalized: true };
+      }
+      return { status: "conflict" };
+    }
     const [inserted] = await tx
       .insert(chatMessages)
       .values(data)
@@ -1502,6 +1799,7 @@ export async function upsertChatMessageAndClearActiveStream(
 
     let status: UpsertChatMessageScopedResult["status"] = "inserted";
     let message: typeof chatMessages.$inferSelect | undefined = inserted;
+    let assistantChanged = data.role === "assistant" && Boolean(inserted);
 
     if (!inserted) {
       const existing = await tx.query.chatMessages.findFirst({
@@ -1525,23 +1823,33 @@ export async function upsertChatMessageAndClearActiveStream(
               )
             : { parts: data.parts, metadata: data.metadata };
 
-        const [updated] = await tx
-          .update(chatMessages)
-          .set({ parts: merged.parts, metadata: merged.metadata })
-          .where(
-            and(
-              eq(chatMessages.id, data.id),
-              eq(chatMessages.chatId, data.chatId),
-              eq(chatMessages.role, data.role),
-            ),
-          )
-          .returning();
-
-        if (updated) {
+        if (
+          data.role === "assistant" &&
+          isDeepStrictEqual(existing.parts, merged.parts) &&
+          isDeepStrictEqual(existing.metadata ?? null, merged.metadata ?? null)
+        ) {
           status = "updated";
-          message = updated;
+          message = existing;
         } else {
-          status = "conflict";
+          const [updated] = await tx
+            .update(chatMessages)
+            .set({ parts: merged.parts, metadata: merged.metadata })
+            .where(
+              and(
+                eq(chatMessages.id, data.id),
+                eq(chatMessages.chatId, data.chatId),
+                eq(chatMessages.role, data.role),
+              ),
+            )
+            .returning();
+
+          if (updated) {
+            status = "updated";
+            message = updated;
+            assistantChanged = data.role === "assistant";
+          } else {
+            status = "conflict";
+          }
         }
       }
     }
@@ -1556,6 +1864,12 @@ export async function upsertChatMessageAndClearActiveStream(
         .update(chats)
         .set({
           activeStreamId: null,
+          lastSettledStreamId: workflowRunId,
+          ...(assistantChanged
+            ? {
+                assistantCheckpointRevision: sql`${chats.assistantCheckpointRevision} + 1`,
+              }
+            : {}),
           ...(finalize
             ? { status: finalize, runStatusUpdatedAt: new Date() }
             : {}),
@@ -1605,11 +1919,13 @@ export async function getChatMessages(chatId: string) {
 type DeleteChatMessageAndFollowingResult =
   | { status: "not_found" }
   | { status: "not_user_message" }
+  | { status: "managed_task_root" }
   | { status: "deleted"; deletedMessageIds: string[] };
 
 export async function deleteChatMessageAndFollowing(
   chatId: string,
   messageId: string,
+  options?: { preserveManagedTaskRoot?: boolean },
 ): Promise<DeleteChatMessageAndFollowingResult> {
   return db.transaction(async (tx) => {
     const orderedMessages = await tx
@@ -1631,6 +1947,10 @@ export async function deleteChatMessageAndFollowing(
     const targetMessage = orderedMessages[startIndex];
     if (!targetMessage || targetMessage.role !== "user") {
       return { status: "not_user_message" };
+    }
+
+    if (options?.preserveManagedTaskRoot && startIndex === 0) {
+      return { status: "managed_task_root" };
     }
 
     const idsToDelete = orderedMessages
@@ -1706,4 +2026,24 @@ export async function markChatRead(
     .returning();
 
   return chatRead;
+}
+
+/** A late stop must never clear another workflow's active command record. */
+export async function clearOwnedActiveSandboxCommand(params: {
+  sessionId: string;
+  userId: string;
+  workflowRunId: string;
+  cmdId: string;
+}): Promise<void> {
+  await db
+    .update(sessions)
+    .set({ activeSandboxCommand: null })
+    .where(
+      and(
+        eq(sessions.id, params.sessionId),
+        eq(sessions.userId, params.userId),
+        sql`${sessions.activeSandboxCommand}->>'workflowRunId' = ${params.workflowRunId}`,
+        sql`${sessions.activeSandboxCommand}->>'cmdId' = ${params.cmdId}`,
+      ),
+    );
 }

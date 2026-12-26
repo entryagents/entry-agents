@@ -260,6 +260,8 @@ const callOptionsSchema = z.object({
   lastKnownInputTokens: z.number().int().nonnegative().optional(),
   skipCompaction: z.boolean().optional(),
   unattended: z.boolean().optional(),
+  // Set only by the workflow on the last globally budgeted managed step.
+  managedFinalStep: z.boolean().optional(),
   unattendedPromptMode: z
     .enum([
       "pr_review",
@@ -662,7 +664,15 @@ export const openAgent = new ToolLoopAgent({
       unattendedPromptMode: options.unattendedPromptMode,
     });
 
+    if (options.managedFinalStep && options.unattendedPromptMode) {
+      promptParts.dynamicContext +=
+        "\n\n## Final execution budget step\nThis is the last allowed execution step. All tools are unavailable. Return the required terminal result from already verified evidence; if review coverage or automation completion is incomplete, report that explicitly. Never manufacture checks or approval. Follow the mode's output contract.";
+    }
+
     const resolvedTools = (() => {
+      // Same typed SDK tool-map boundary as our other dynamic allowlists.
+      // No plugin wrapping or mutation can reintroduce a terminal-step tool.
+      if (options.managedFinalStep) return {} as typeof baseMergedTools;
       let current: Record<string, unknown> = { ...baseMergedTools };
       if (isReviewPromptMode(options.unattendedPromptMode)) {
         current = filterReviewTools(current, Boolean(options.sandboxFreeOnly));

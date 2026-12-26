@@ -6,4 +6,6 @@ export interface BoxdState {
   source?: Source;
   machineId?: string;
   expiresAt?: number;
+  /** Last admitted physical size, independent of subsequent project edits. */
+  allocatedVcpus?: number;
 }

@@ -28,7 +28,7 @@ export type ResolvedChatSandboxRuntime = {
 
 async function cachedSessionSkills(params: {
   sessionId: string;
-  sandboxState: SandboxState;
+  sandboxState: SandboxState | null | undefined;
 }): Promise<DiscoveredSkills> {
   const { getCachedSkills } = await import("@/lib/skills-cache");
   const cached = await getCachedSkills(params.sessionId, params.sandboxState);
@@ -46,18 +46,9 @@ type ReadySessionSandbox = {
   liveSandbox: boolean;
 };
 
-/**
- * Validates the session and reports whether a sandbox is usable *without
- * ever waiting for one to come up*.
- *
- * AGENT-FIRST: kicking provisioning returns immediately; the caller never
- * blocks on it. Previously this waited (up to 120s for migration, then the
- * full provisioning run), which meant a user's message could not reach the
- * model until the VM existed. The sandbox is a tool, not a gate: real tool
- * calls still serialise correctly behind `sandboxLifecycleHooks
- * .beforeCommand()`, which reads live DB state at call time and self-heals
- * the moment provisioning lands.
- */
+/** Validate ownership and report existing live sandbox state without starting a VM.
+ * The agent starts with repository metadata; an actual workspace tool or
+ * explicit workspace action is the only provisioning trigger. */
 async function getReadySessionSandbox(params: {
   sessionId: string;
   userId: string;
@@ -85,7 +76,7 @@ async function getReadySessionSandbox(params: {
     throw new Error("Workspace backup in progress; retry shortly");
 
   let activeSession = session;
-  if (isSandboxActive(activeSession.sandboxState)) {
+  if (isLiveChatSandbox(activeSession)) {
     const [
       { getSessionsByUserId },
       { isUserAdmin },
@@ -142,7 +133,7 @@ async function getReadySessionSandbox(params: {
       }
     }
 
-    if (isSandboxActive(activeSession.sandboxState)) {
+    if (isLiveChatSandbox(activeSession)) {
       return {
         session: activeSession,
         didSetupWorkspace: false,
@@ -151,40 +142,28 @@ async function getReadySessionSandbox(params: {
     }
   }
 
-  // Migration owns the workspace while the old sandbox is packed and
-  // replaced. Never connect (or start a competing provision) mid-migration
-  // -- just report "not live" and let this turn proceed without a
-  // workspace; beforeCommand() blocks the actual tool use until it ends.
-  if (session.lifecycleState === "migrating") {
-    return { session, didSetupWorkspace: false, liveSandbox: false };
-  }
-
-  // Fire-and-forget: kick returns once the workflow run is claimed, without
-  // waiting for the VM to finish provisioning.
-  const { kickSandboxProvisioningWorkflow } =
-    await import("@/lib/sandbox/provisioning-kick");
-  await kickSandboxProvisioningWorkflow(params.sessionId).catch((err) => {
-    console.warn(
-      `[chat-sandbox-runtime] Failed to kick provisioning workflow:`,
-      err,
-    );
-  });
-
   return {
     session: activeSession,
-    didSetupWorkspace: true,
+    didSetupWorkspace: false,
     liveSandbox: false,
   };
+}
+
+function isLiveChatSandbox(
+  session: SessionRecord,
+): session is SessionRecord & { sandboxState: SandboxState } {
+  return (
+    (session.lifecycleState === "active" || session.lifecycleState == null) &&
+    isSandboxActive(session.sandboxState)
+  );
 }
 
 /**
  * Resolves the session's workspace runtime for this turn.
  *
- * AGENT-FIRST CONTRACT: this never waits for a sandbox to start. When one
- * is already active it connects and discovers skills; when one is not, it
- * kicks provisioning in the background and returns the session context
- * only (no `workingDirectory`), so the model turn begins immediately and a
- * sandboxed tool call simply self-heals later via beforeCommand().
+ * AGENT-FIRST CONTRACT: no implicit provisioning. Existing active
+ * workspaces retain context; otherwise the agent decides whether a real
+ * workspace tool is needed and invokes the admission-aware tool gate.
  *
  * Every value returned here crosses a `"use step"` boundary, so no property
  * may be `undefined`: the Workflow SDK rejects `undefined` outright and
@@ -216,32 +195,20 @@ export async function resolveChatSandboxRuntime(params: {
     });
   }
 
-  let sandboxState = session.sandboxState;
-  if (!sandboxState) {
-    const { requireSandboxProvider } = await import("@entry-agents/sandbox");
-    sandboxState = await requireSandboxProvider("boxd").buildProvisionState({
-      sessionId: params.sessionId,
-    });
-  }
-
   const sessionContext = {
-    sandboxState,
     didSetupWorkspace,
     sessionTitle: session.title,
     ...(session.repoOwner ? { repoOwner: session.repoOwner } : {}),
     ...(session.repoName ? { repoName: session.repoName } : {}),
   };
-
   const skills = await cachedSessionSkills({
     sessionId: params.sessionId,
-    sandboxState,
+    sandboxState: session.sandboxState,
   });
 
-  if (!liveSandbox) {
-    // No VM yet: hand back session context plus whatever skills were
-    // already discovered or built in. Omitting workingDirectory is
-    // what tells the caller to run this turn without a workspace attached.
-    // Provisioning was already kicked in the background without blocking.
+  if (!liveSandbox || !session.sandboxState) {
+    // Never include a placeholder as a live handle: turn finalization, diff
+    // and backup paths may connect it and inadvertently create a sandbox.
     return withoutUndefined({
       ...sessionContext,
       ...(session.branch ? { currentBranch: session.branch } : {}),
@@ -258,6 +225,7 @@ export async function resolveChatSandboxRuntime(params: {
   // streaming tokens immediately upon message send.
   return withoutUndefined({
     ...sessionContext,
+    sandboxState: session.sandboxState,
     workingDirectory: "/workspace",
     ...(session.branch ? { currentBranch: session.branch } : {}),
     skills,

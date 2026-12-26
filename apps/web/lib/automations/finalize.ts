@@ -1,3 +1,8 @@
+import { classifyAutomationOutcome } from "./outcome";
+import {
+  verifiedReviewCoverageBaseSha,
+  type collectReviewCoverageEvidence,
+} from "@/lib/review/coverage-evidence";
 import {
   finalizeAutomationRunRecord,
   finalizePrReviewRunRecord,
@@ -14,7 +19,7 @@ import {
 } from "@/lib/email/client";
 import {
   verifyReviewRepoAccess,
-  getReviewPullRequestHead,
+  getReviewPullRequest,
 } from "@/lib/github/review-repo-access";
 import {
   isGitHubAppConfigured,
@@ -623,7 +628,7 @@ async function scanBotPosts(params: {
 }): Promise<{
   count: number;
   complete: boolean;
-  post?: { reviewId: string; commentUrl?: string };
+  post?: { reviewId: string; commentUrl?: string; remoteState?: string };
 }> {
   const owner = encodeURIComponent(params.repoOwner);
   const repo = encodeURIComponent(params.repoName);
@@ -649,6 +654,7 @@ async function scanBotPosts(params: {
       id?: number;
       html_url?: string;
       body?: string;
+      state?: string;
     }> | null;
     if (!Array.isArray(rows)) return { count, complete: false };
     for (const row of rows) {
@@ -661,7 +667,11 @@ async function scanBotPosts(params: {
         return {
           count,
           complete: true,
-          post: { reviewId: String(row.id), commentUrl: row.html_url },
+          post: {
+            reviewId: String(row.id),
+            commentUrl: row.html_url,
+            remoteState: row.state,
+          },
         };
       }
     }
@@ -829,12 +839,16 @@ export function isInlineValidationError(detail: unknown): boolean {
   });
 }
 
+const BASE_APPROVAL_WITHHELD =
+  "Approval withheld: the pull request base changed or could not be verified immediately before publication. Review the current base before approval.";
+
 async function postGithubReviewOrComment(params: {
   userId: string;
   repoOwner: string;
   repoName: string;
   prNumber: number;
   headSha: string;
+  verifiedBaseSha?: string;
   chatId: string;
   prReviewRunId: string;
   isMentionCustomTask: boolean;
@@ -845,7 +859,11 @@ async function postGithubReviewOrComment(params: {
   structured?: boolean;
   mentionReply?: string;
   refreshRunLease: () => Promise<boolean>;
-}): Promise<{ reviewId?: string; commentUrl?: string }> {
+}): Promise<{
+  reviewId?: string;
+  commentUrl?: string;
+  approvalWithheld?: boolean;
+}> {
   const tokenInfo = await resolveGithubBotToken({
     userId: params.userId,
     repoOwner: params.repoOwner,
@@ -914,7 +932,13 @@ async function postGithubReviewOrComment(params: {
       marker,
       custom,
     });
-    if (scan.post) return scan.post;
+    if (scan.post)
+      return {
+        ...scan.post,
+        ...(params.verdict === "approve" && scan.post.remoteState !== "APPROVED"
+          ? { approvalWithheld: true }
+          : {}),
+      };
     if (!scan.complete) return {};
 
     const mayPublish = async () => {
@@ -1040,17 +1064,21 @@ async function postGithubReviewOrComment(params: {
       });
     }
 
-    const verdictBadge =
-      params.verdict === "approve"
+    let approvalWithheld = false;
+    const publicationVerdict = () =>
+      approvalWithheld ? "comment" : params.verdict;
+    const publicationSummary = () =>
+      approvalWithheld ? BASE_APPROVAL_WITHHELD : params.summary;
+    const verdictBadge = () =>
+      publicationVerdict() === "approve"
         ? "Approved"
-        : params.verdict === "request_changes"
+        : publicationVerdict() === "request_changes"
           ? "Changes Requested"
           : "Comment";
-
-    const ghEvent =
-      params.verdict === "approve"
+    const ghEvent = () =>
+      publicationVerdict() === "approve"
         ? "APPROVE"
-        : params.verdict === "request_changes"
+        : publicationVerdict() === "request_changes"
           ? "REQUEST_CHANGES"
           : "COMMENT";
 
@@ -1061,9 +1089,12 @@ async function postGithubReviewOrComment(params: {
 
     const makeLines = (inlineIdx: Set<number>) =>
       buildReviewBodyLines({
-        verdictBadge,
-        confidence: params.confidence,
-        summary: params.summary,
+        verdictBadge: verdictBadge(),
+        confidence:
+          approvalWithheld && params.confidence != null
+            ? Math.min(params.confidence, 2)
+            : params.confidence,
+        summary: publicationSummary(),
         findings: params.findings,
         inlineRenderedIdx: inlineIdx,
         fixUrl,
@@ -1075,14 +1106,20 @@ async function postGithubReviewOrComment(params: {
       comments: typeof inlineComments,
       inlineIdx: Set<number>,
     ) => {
-      const latestHead = await getReviewPullRequestHead({
+      const latest = await getReviewPullRequest({
         token: tokenInfo.token,
         repoOwner: params.repoOwner,
         repoName: params.repoName,
         prNumber: params.prNumber,
       });
-      if (latestHead !== params.headSha || !(await mayPublish())) {
+      if (latest?.sha !== params.headSha || !(await mayPublish())) {
         return new Response(null, { status: 409 });
+      }
+      if (
+        params.verdict === "approve" &&
+        (!params.verifiedBaseSha || latest.baseSha !== params.verifiedBaseSha)
+      ) {
+        approvalWithheld = true;
       }
       return fetch(
         `https://api.github.com/repos/${owner}/${repo}/pulls/${params.prNumber}/reviews`,
@@ -1092,7 +1129,7 @@ async function postGithubReviewOrComment(params: {
           body: JSON.stringify({
             commit_id: params.headSha,
             body: [...makeLines(inlineIdx), "", marker].join("\n"),
-            event: ghEvent,
+            event: ghEvent(),
             ...(comments.length > 0 ? { comments } : {}),
           }),
           signal: AbortSignal.timeout(15_000),
@@ -1146,7 +1183,7 @@ async function postGithubReviewOrComment(params: {
         existing: existingInline,
         currentFindings: params.findings,
         structured: params.structured === true,
-        verdict: params.verdict,
+        verdict: publicationVerdict(),
         threadByCommentId: threadState,
       }).catch(() => {});
 
@@ -1157,10 +1194,11 @@ async function postGithubReviewOrComment(params: {
       return {
         reviewId: data.id ? String(data.id) : undefined,
         commentUrl: data.html_url,
+        ...(approvalWithheld ? { approvalWithheld: true } : {}),
       };
     }
 
-    return {};
+    return approvalWithheld ? { approvalWithheld: true } : {};
   } catch (err) {
     console.warn(
       "[automations/finalize] Failed posting GitHub review/comment:",
@@ -1176,6 +1214,7 @@ async function postGithubReviewOrComment(params: {
 }
 
 export async function finalizeAutomationOrPrReviewRun(params: {
+  reviewCoverageEvidence?: ReturnType<typeof collectReviewCoverageEvidence>;
   automationRunId?: string;
   automationId?: string;
   prReviewRunId?: string;
@@ -1197,26 +1236,24 @@ export async function finalizeAutomationOrPrReviewRun(params: {
       existingRun &&
       (existingRun.status === "queued" || existingRun.status === "running")
     ) {
-      const status =
-        params.workflowStatus === "aborted"
-          ? "cancelled"
-          : params.workflowStatus === "failed"
-            ? "failed"
-            : "succeeded";
-
-      const summary = params.assistantText.trim().slice(0, 1200) || null;
+      const { status, summary, errorMessage } = classifyAutomationOutcome(
+        params.workflowStatus,
+        params.assistantText,
+        params.errorMessage,
+      );
       const result = await finalizeAutomationRunRecord({
         runId: params.automationRunId,
         automationId: params.automationId,
         status,
         summary,
-        errorMessage: params.errorMessage ?? null,
+        errorMessage,
         costUsd: params.costUsd,
         inputTokens: params.inputTokens,
         outputTokens: params.outputTokens,
         durationMs: params.durationMs,
       });
 
+      if (!result.run) return; // Another finalizer or cancellation won the state transition.
       const automation = await getAutomationById(params.automationId);
       if (automation && automation.notifyEmailOn !== "never") {
         if (status === "succeeded" && automation.notifyEmailOn === "always") {
@@ -1235,7 +1272,7 @@ export async function finalizeAutomationOrPrReviewRun(params: {
             automationRunId: params.automationRunId,
             automationName: automation.name,
             chatId: params.chatId,
-            errorSummary: params.errorMessage || "Automation run failed.",
+            errorSummary: errorMessage || "Automation run failed.",
             autoPaused: result.autoPaused,
           }).catch(() => {});
         }
@@ -1280,6 +1317,12 @@ export async function finalizeAutomationOrPrReviewRun(params: {
       const mentionReply = isCustom
         ? extractMentionReply(params.assistantText)
         : null;
+      const verifiedBaseSha = isCustom
+        ? null
+        : verifiedReviewCoverageBaseSha(
+            params.reviewCoverageEvidence ?? [],
+            existingReview,
+          );
       const extracted = isCustom
         ? {
             verdict: "comment" as const,
@@ -1288,7 +1331,10 @@ export async function finalizeAutomationOrPrReviewRun(params: {
             confidence: null,
             isStructuredReview: false,
           }
-        : extractPrReviewPayload(params.assistantText);
+        : extractPrReviewPayload(
+            params.assistantText,
+            Boolean(verifiedBaseSha),
+          );
       if (isCustom ? !mentionReply : !extracted.isStructuredReview) {
         await finalizePrReviewRunRecord({
           runId: existingReview.id,
@@ -1333,6 +1379,7 @@ export async function finalizeAutomationOrPrReviewRun(params: {
           repoName: existingReview.repoName,
           prNumber: existingReview.prNumber,
           headSha: existingReview.headSha,
+          ...(verifiedBaseSha ? { verifiedBaseSha } : {}),
           chatId: params.chatId,
           prReviewRunId: existingReview.id,
           isMentionCustomTask: isCustom,
@@ -1347,6 +1394,12 @@ export async function finalizeAutomationOrPrReviewRun(params: {
 
         // A stale lease holder must not overwrite a newer finalizer.
         if (!(await runLease.refresh().catch(() => false))) return;
+        const finalVerdict = posted.approvalWithheld
+          ? "comment"
+          : extracted.verdict;
+        const finalSummary = posted.approvalWithheld
+          ? BASE_APPROVAL_WITHHELD
+          : extracted.summary;
         const committed = await finalizePrReviewRunRecord({
           runId: existingReview.id,
           onlyIfActive: true,
@@ -1357,8 +1410,8 @@ export async function finalizeAutomationOrPrReviewRun(params: {
                   "GitHub publication could not be confirmed. Review retained in Entry.",
               }
             : {}),
-          verdict: extracted.verdict,
-          summary: extracted.summary,
+          verdict: finalVerdict,
+          summary: finalSummary,
           findings: extracted.findings,
           githubReviewId: posted.reviewId ?? null,
           githubCommentUrl: posted.commentUrl ?? null,
@@ -1380,9 +1433,9 @@ export async function finalizeAutomationOrPrReviewRun(params: {
             repoFullName: `${existingReview.repoOwner}/${existingReview.repoName}`,
             prNumber: existingReview.prNumber,
             prTitle: existingReview.prTitle,
-            verdict: extracted.verdict,
+            verdict: finalVerdict,
             findingsCount: extracted.findings.length,
-            summary: extracted.summary,
+            summary: finalSummary,
             chatId: params.chatId,
           }).catch(() => {});
         }

@@ -13,6 +13,7 @@ import type { BoxdState } from "./state.ts";
 import { BoxdSandbox } from "./sandbox.ts";
 import {
   getBoxdMachineOrNull,
+  inspectBoxdMachineByName,
   BoxdMachineNotFoundError,
 } from "./machine-identity.ts";
 import { ensureBoxdMachineAgentReady } from "./recovery.ts";
@@ -423,11 +424,7 @@ export async function connectBoxd(
   }
 
   if (!machine) {
-    if (
-      state.machineId ||
-      isLightweight ||
-      options?.createIfMissing === false
-    ) {
+    if (state.machineId || isLightweight || options?.createIfMissing !== true) {
       throw new BoxdMachineNotFoundError(state.machineId ?? name);
     }
     try {
@@ -491,6 +488,7 @@ export async function connectBoxd(
       new Set<number>(),
       isLegacyContainerImage,
       passiveProxyDomains,
+      machine.resources?.vcpu ?? state.allocatedVcpus,
     );
   }
 
@@ -525,6 +523,8 @@ export async function connectBoxd(
       baseDomain,
       new Set<number>(),
       isLegacyContainerImage,
+      undefined,
+      machine.resources?.vcpu ?? state.allocatedVcpus,
     );
   }
 
@@ -618,6 +618,8 @@ export async function connectBoxd(
     baseDomain,
     proxyPorts,
     isLegacyContainerImage,
+    undefined,
+    machine.resources?.vcpu ?? state.allocatedVcpus,
   );
   await bootstrapWorkspace(sandbox, state, options);
   return sandbox;
@@ -709,4 +711,9 @@ export async function deleteAllBoxdMachines(): Promise<{
     deletedCount,
     remainingCount: remaining.length,
   };
+}
+
+/** Server-only support diagnostic; never allocates, resumes or deletes. */
+export async function inspectExistingBoxdMachine(name: string) {
+  return inspectBoxdMachineByName(getSharedBoxdClient(), name);
 }

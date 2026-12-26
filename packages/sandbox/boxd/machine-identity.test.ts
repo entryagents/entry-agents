@@ -32,3 +32,23 @@ test("provider not-found is definitive; transport failures never imply absence",
     deleteAndConfirmBoxdMachine(uncertain, "vm"),
   ).rejects.toBeDefined();
 });
+
+test("inspection performs only get by exact name and returns authoritative resources", async () => {
+  const calls: string[] = [];
+  const client = {
+    machines: {
+      get: async (name: string) => {
+        calls.push(name);
+        return { id: "fixture-id", name, resources: { vcpu: 2 } };
+      },
+    },
+  } as unknown as Boxd;
+  const { inspectBoxdMachineByName } = await import("./machine-identity.ts");
+  expect(await inspectBoxdMachineByName(client, "entry-fixture")).toEqual({
+    found: true,
+    id: "fixture-id",
+    name: "entry-fixture",
+    vcpus: 2,
+  });
+  expect(calls).toEqual(["entry-fixture"]);
+});

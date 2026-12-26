@@ -6,6 +6,7 @@ import * as realDiffComputeDiff from "@/lib/diff/compute-diff";
 
 // ── Mutable spy state ──────────────────────────────────────────────
 
+let finalizationSession: Record<string, unknown> | null = null;
 let createChatMessageIfNotExistsResult: unknown = { id: "msg-1" };
 let isFirstChatMessageResult = false;
 let upsertChatMessageScopedResult: { status: string } = {
@@ -77,6 +78,7 @@ mock.module("@/lib/db/sessions", () => ({
   updateChat: spies.updateChat,
   updateChatAssistantActivity: spies.updateChatAssistantActivity,
   updateSession: spies.updateSession,
+  getSessionById: async () => finalizationSession,
   upsertChatMessageScoped: spies.upsertChatMessageScoped,
   upsertChatMessageAndClearActiveStream:
     spies.upsertChatMessageAndClearActiveStream,
@@ -361,29 +363,40 @@ describe("refreshLifecycleActivity", () => {
 // ─── persistSandboxState ───────────────────────────────────────────
 
 describe("persistSandboxState", () => {
-  test("connects to sandbox and updates session", async () => {
-    await persistSandboxState("session-1", { type: "vercel" } as never);
-
-    expect(spies.connectSandbox).toHaveBeenCalledTimes(1);
-    expect(spies.updateSession).toHaveBeenCalledTimes(1);
-  });
-
-  test("skips update when getState returns undefined", async () => {
-    spies.connectSandbox.mockImplementationOnce(
-      () => Promise.resolve({ getState: () => undefined }) as never,
-    );
-
-    await persistSandboxState("session-1", { type: "vercel" } as never);
-
+  const handle = {
+    type: "boxd" as const,
+    machineId: "stable",
+    machineName: "stable",
+  };
+  test("reads matching verified live handle without connecting or updating it", async () => {
+    finalizationSession = {
+      status: "running",
+      lifecycleState: "active",
+      sandboxState: handle,
+    };
+    expect(await persistSandboxState("session-1", handle)).toEqual(handle);
+    expect(spies.connectSandbox).not.toHaveBeenCalled();
     expect(spies.updateSession).not.toHaveBeenCalled();
   });
-
-  test("does not throw on connection error", async () => {
-    spies.connectSandbox.mockImplementationOnce(() =>
-      Promise.reject(new Error("Sandbox unavailable")),
-    );
-
-    await persistSandboxState("session-1", { type: "vercel" } as never);
+  test("rejects changed workspace identity without connecting", async () => {
+    finalizationSession = {
+      status: "running",
+      lifecycleState: "active",
+      sandboxState: { ...handle, machineId: "replacement" },
+    };
+    expect(await persistSandboxState("session-1", handle)).toBeNull();
+    expect(spies.connectSandbox).not.toHaveBeenCalled();
+    expect(spies.updateSession).not.toHaveBeenCalled();
+  });
+  test("does not wake a retained hibernating workspace", async () => {
+    finalizationSession = {
+      status: "running",
+      lifecycleState: "hibernating",
+      sandboxState: handle,
+    };
+    expect(await persistSandboxState("session-1", handle)).toBeNull();
+    expect(spies.connectSandbox).not.toHaveBeenCalled();
+    expect(spies.updateSession).not.toHaveBeenCalled();
   });
 });
 
@@ -397,9 +410,10 @@ describe("clearActiveStream", () => {
       "chat-1",
       "wrun_abc",
       null,
+      { failIfActive: true },
     );
-    // Owned the slot, so the terminal fallback fires.
-    expect(spies.failActiveChatRun).toHaveBeenCalledTimes(1);
+    // Failure status is now part of the same ownership CAS.
+    expect(spies.failActiveChatRun).not.toHaveBeenCalled();
   });
 
   test("does not fail a newer run after losing the CAS", async () => {
@@ -413,6 +427,7 @@ describe("clearActiveStream", () => {
       "chat-1",
       "wrun_stale",
       null,
+      { failIfActive: true },
     );
     // A newer run owns the slot -- its status must stay untouched.
     expect(spies.failActiveChatRun).not.toHaveBeenCalled();
@@ -441,9 +456,9 @@ describe("clearActiveStream", () => {
     const compareAndSetCalls = spies.compareAndSetChatActiveStreamId.mock
       .calls as unknown[][];
     expect(compareAndSetCalls).toEqual([
-      ["chat-1", "wrun_abc", null],
-      ["chat-1", "wrun_abc", null],
-      ["chat-1", "wrun_abc", null],
+      ["chat-1", "wrun_abc", null, { failIfActive: true }],
+      ["chat-1", "wrun_abc", null, { failIfActive: true }],
+      ["chat-1", "wrun_abc", null, { failIfActive: true }],
     ]);
   });
 

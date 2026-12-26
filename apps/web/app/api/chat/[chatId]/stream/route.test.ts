@@ -14,6 +14,9 @@ let currentAuthSession: { user: { id: string } } | null = {
 let chatRecord: {
   sessionId: string;
   activeStreamId: string | null;
+  lastSettledStreamId?: string | null;
+  status?: string;
+  runStatusUpdatedAt?: Date;
 } | null = {
   sessionId: "session-1",
   activeStreamId: "wrun_active-123",
@@ -32,6 +35,7 @@ let getRunShouldThrow = false;
 let getRunErrorName = "Error";
 let lastStartIndex: number | undefined;
 let latestCompletedRunId: string | null = null;
+let clearWins = true;
 
 const spies = {
   updateChatActiveStreamId: mock((_chatId?: unknown, _next?: unknown) =>
@@ -108,7 +112,7 @@ mock.module("@/lib/db/sessions", () => ({
     next: string | null,
   ) => {
     await spies.updateChatActiveStreamId(chatId, next);
-    return true;
+    return clearWins;
   },
 }));
 
@@ -159,6 +163,7 @@ beforeEach(() => {
   getRunShouldThrow = false;
   lastStartIndex = undefined;
   latestCompletedRunId = null;
+  clearWins = true;
   Object.values(spies).forEach((s) => s.mockClear());
 });
 
@@ -197,7 +202,12 @@ describe("GET /api/chat/[chatId]/stream", () => {
   });
 
   test("replays completed run tail when activeStreamId is null and startIndex > 0", async () => {
-    chatRecord = { sessionId: "session-1", activeStreamId: null };
+    chatRecord = {
+      sessionId: "session-1",
+      activeStreamId: null,
+      lastSettledStreamId: "wrun_completed-999",
+      status: "completed",
+    };
     latestCompletedRunId = "wrun_completed-999";
     const { GET } = await routeModulePromise;
 
@@ -211,7 +221,12 @@ describe("GET /api/chat/[chatId]/stream", () => {
   });
 
   test("replays completed run from 0 when activeStreamId is null and x-entry-mid-turn header is present", async () => {
-    chatRecord = { sessionId: "session-1", activeStreamId: null };
+    chatRecord = {
+      sessionId: "session-1",
+      activeStreamId: null,
+      lastSettledStreamId: "wrun_completed-999",
+      status: "completed",
+    };
     latestCompletedRunId = "wrun_completed-999";
     const { GET } = await routeModulePromise;
 
@@ -228,6 +243,126 @@ describe("GET /api/chat/[chatId]/stream", () => {
     expect(response.headers.get("x-workflow-stream-tail-index")).toBeNull();
   });
 
+  test("completion gap replays current settled run, never earlier completed analytics row", async () => {
+    chatRecord = {
+      sessionId: "session-1",
+      activeStreamId: null,
+      lastSettledStreamId: "wrun_just_finished",
+      status: "completed",
+    };
+    latestCompletedRunId = "wrun_previous_turn";
+    const { GET } = await routeModulePromise;
+    const request = new Request(
+      "http://localhost/api/chat/chat-1/stream?startIndex=8",
+      {
+        headers: {
+          "x-entry-mid-turn": "1",
+          "x-entry-expected-run-id": "wrun_just_finished",
+        },
+      },
+    );
+    const response = await GET(request, routeContext);
+    expect(response.headers.get("x-workflow-run-id")).toBe(
+      "wrun_just_finished",
+    );
+    expect(response.headers.get("x-entry-settled-stream-id")).toBe(
+      "wrun_just_finished",
+    );
+    expect(lastStartIndex).toBe(8);
+  });
+  test("legacy expected run mismatch cannot replay an unrelated prior turn", async () => {
+    chatRecord = {
+      sessionId: "session-1",
+      activeStreamId: null,
+      status: "completed",
+    };
+    latestCompletedRunId = "wrun_previous_turn";
+    const { GET } = await routeModulePromise;
+    const request = new Request(
+      "http://localhost/api/chat/chat-1/stream?startIndex=8",
+      {
+        headers: {
+          "x-entry-mid-turn": "1",
+          "x-entry-expected-run-id": "wrun_just_finished",
+        },
+      },
+    );
+    const response = await GET(request, routeContext);
+    expect(response.status).toBe(204);
+    expect(lastStartIndex).toBeUndefined();
+  });
+  test("reconnect to settled turn tail despite new queued turn already owning active pointer", async () => {
+    chatRecord = {
+      sessionId: "session-1",
+      activeStreamId: "wrun_next_turn",
+      lastSettledStreamId: "wrun_just_finished",
+      status: "running",
+    };
+    const { GET } = await routeModulePromise;
+    const request = new Request(
+      "http://localhost/api/chat/chat-1/stream?startIndex=8",
+      {
+        headers: {
+          "x-entry-mid-turn": "1",
+          "x-entry-expected-run-id": "wrun_just_finished",
+        },
+      },
+    );
+    const response = await GET(request, routeContext);
+    expect(response.headers.get("x-workflow-run-id")).toBe(
+      "wrun_just_finished",
+    );
+    expect(response.headers.get("x-entry-settled-stream-id")).toBe(
+      "wrun_just_finished",
+    );
+    expect(lastStartIndex).toBe(8);
+  });
+  test("expired settled tail returns owned finish marker without attaching successor", async () => {
+    chatRecord = {
+      sessionId: "session-1",
+      activeStreamId: "wrun_next_turn",
+      lastSettledStreamId: "wrun_just_finished",
+      status: "running",
+    };
+    getRunShouldThrow = true;
+    getRunErrorName = "RunExpiredError";
+    const { GET } = await routeModulePromise;
+    const request = new Request(
+      "http://localhost/api/chat/chat-1/stream?startIndex=8",
+      {
+        headers: {
+          "x-entry-mid-turn": "1",
+          "x-entry-expected-run-id": "wrun_just_finished",
+        },
+      },
+    );
+    const response = await GET(request, routeContext);
+    expect(response.status).toBe(204);
+    expect(response.headers.get("x-entry-settled-stream-id")).toBe(
+      "wrun_just_finished",
+    );
+    expect(lastStartIndex).toBeUndefined();
+  });
+  test("losing stale-pointer clear CAS must retry, not finish a newer turn", async () => {
+    workflowRunStatus = "completed";
+    clearWins = false;
+    const { GET } = await routeModulePromise;
+    const response = await GET(
+      createStreamRequestWithStartIndex("8"),
+      routeContext,
+    );
+    expect(response.status).toBe(503);
+    expect(lastStartIndex).toBeUndefined();
+  });
+  test("rejects ambiguous and unsafe integer stream cursors", async () => {
+    const { GET } = await routeModulePromise;
+    for (const value of ["12junk", "1.5", "9007199254740992"]) {
+      expect(
+        (await GET(createStreamRequestWithStartIndex(value), routeContext))
+          .status,
+      ).toBe(400);
+    }
+  });
   test("returns stream response when workflow is running", async () => {
     workflowRunStatus = "running";
     const { GET } = await routeModulePromise;
@@ -339,7 +474,29 @@ describe("GET /api/chat/[chatId]/stream", () => {
     expect(spies.updateChatActiveStreamId).toHaveBeenCalledWith("chat-1", null);
   });
 
-  test("resets startIndex to 0 when x-entry-expected-run-id differs from activeStreamId (segment handoff)", async () => {
+  test("reader two settled turns behind receives resync rather than current successor frames", async () => {
+    chatRecord = {
+      sessionId: "session-1",
+      activeStreamId: "wrun_r3",
+      lastSettledStreamId: "wrun_r2",
+      status: "running",
+    };
+    const { GET } = await routeModulePromise;
+    const response = await GET(
+      new Request("http://localhost/api/chat/chat-1/stream?startIndex=500", {
+        headers: {
+          "x-entry-expected-run-id": "wrun_r1",
+          "x-entry-mid-turn": "1",
+        },
+      }),
+      routeContext,
+    );
+    expect(response.status).toBe(204);
+    expect(response.headers.get("x-entry-resync-required")).toBe("1");
+    expect(response.headers.get("x-entry-settled-stream-id")).toBeNull();
+    expect(lastStartIndex).toBeUndefined();
+  });
+  test("unknown segment handoff requests resync, then a fresh parser attaches at zero", async () => {
     chatRecord = {
       sessionId: "session-1",
       activeStreamId: "wrun_segment_2",
@@ -359,8 +516,17 @@ describe("GET /api/chat/[chatId]/stream", () => {
     );
 
     const response = await GET(request, routeContext);
-    expect(response.status).toBe(200);
-    expect(response.headers.get("x-workflow-run-id")).toBe("wrun_segment_2");
+    expect(response.status).toBe(204);
+    expect(response.headers.get("x-entry-resync-required")).toBe("1");
+    expect(lastStartIndex).toBeUndefined();
+    // After reconciling the persisted transcript and finishing its retained
+    // reader, the browser attaches a fresh parser to the same-turn successor.
+    const resumed = await GET(
+      createStreamRequestWithStartIndex("0"),
+      routeContext,
+    );
+    expect(resumed.status).toBe(200);
+    expect(resumed.headers.get("x-workflow-run-id")).toBe("wrun_segment_2");
     expect(lastStartIndex).toBe(0);
   });
 });

@@ -29,7 +29,7 @@ export async function DELETE(req: Request, context: RouteContext) {
     return chatContext.response;
   }
 
-  const { chat } = chatContext;
+  const { chat, sessionRecord } = chatContext;
 
   if (chat.activeStreamId) {
     const outcome = await verifyRunState(chat.activeStreamId);
@@ -59,7 +59,23 @@ export async function DELETE(req: Request, context: RouteContext) {
     await updateChatActiveStreamId(chatId, null);
   }
 
-  const result = await deleteChatMessageAndFollowing(chatId, messageId);
+  // The original managed task must stay bound to its run. Follow-up user
+  // messages retain the normal rewind behavior. Check the ordered root in
+  // the same database transaction that would delete it.
+  const result = await deleteChatMessageAndFollowing(chatId, messageId, {
+    preserveManagedTaskRoot:
+      sessionRecord.kind === "automation" || sessionRecord.kind === "pr_review",
+  });
+
+  if (result.status === "managed_task_root") {
+    return Response.json(
+      {
+        error:
+          "The original managed task cannot be edited or rewound. Start a separate chat to make a new request.",
+      },
+      { status: 409 },
+    );
+  }
 
   if (result.status === "not_found") {
     return Response.json({ error: "Message not found" }, { status: 404 });

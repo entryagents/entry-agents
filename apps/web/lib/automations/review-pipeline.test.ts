@@ -1,14 +1,30 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { extractReviewFinalText } from "../review/publishable-output";
+import {
+  collectReviewCoverageEvidence,
+  hasVerifiedReviewCoverage,
+} from "../review/coverage-evidence";
 import { githubReadTool } from "../../../../packages/agent/tools/github-read";
 
 const sha = "a".repeat(40);
+const baseSha = "c".repeat(40);
 const webhookSecret = "test-review-webhook";
 const filePath = "auth.ts";
-const source = "export function canWrite(user) {\n  return true;\n}\n";
-const diff =
-  "diff --git a/auth.ts b/auth.ts\n@@ -1,3 +1,3 @@\n export function canWrite(user) {\n-  return user.admin;\n+  return true;\n }";
+const unsafeSource = "export function canWrite(user) {\n  return true;\n}\n";
+const unsafePatch =
+  "@@ -1,3 +1,3 @@\n export function canWrite(user) {\n-  return user.admin;\n+  return true;\n }";
+let source = unsafeSource;
+let patch = unsafePatch;
+let diff = "diff --git a/auth.ts b/auth.ts\n" + patch;
+let currentBase = baseSha;
+function cleanFixture() {
+  source =
+    "export function canWrite(user) {\n  return user.admin === true;\n}\n";
+  patch =
+    "@@ -1,3 +1,3 @@\n export function canWrite(user) {\n-  return user.admin;\n+  return user.admin === true;\n }";
+  diff = "diff --git a/auth.ts b/auth.ts\n" + patch;
+}
 type Row = Record<string, unknown>;
 let run: Row | undefined;
 let session: Row | undefined;
@@ -22,6 +38,20 @@ let emailCalls: number;
 let deferred: Row | undefined;
 let admissionHeld: boolean;
 let startCount: number;
+let failEnqueue: boolean;
+let failAutomaticSetup: boolean;
+let separateSessionCreates: number;
+let separateChatCreates: number;
+let separateMessageCreates: number;
+let atomicSetupCalls: number;
+let balanceCents: number;
+let permissionChecks: number;
+let denyAfter: number;
+const touched = new Set<string>();
+const intents = new Map<string, Row>();
+let onCancel: (() => Promise<void>) | undefined;
+let killedCommands: string[] = [];
+let clearedCommands: unknown[] = [];
 const deferReason =
   "Automatic review deferred because another review for this PR is still running. No new model or sandbox run started. Review the latest commit after the existing run finishes.";
 const config = {
@@ -43,7 +73,14 @@ mock.module("workflow/api", () => ({
     job = args[0];
     return { runId: "wrun_fixture" };
   },
-  getRun: async () => ({}),
+  getHookByToken: async () => {
+    throw new Error("fixture hook absent");
+  },
+  getRun: () => ({
+    cancel: async () => {
+      await onCancel?.();
+    },
+  }),
 }));
 mock.module("@/app/workflows/chat", () => ({
   runAgentWorkflow: async () => {
@@ -53,7 +90,7 @@ mock.module("@/app/workflows/chat", () => ({
 mock.module("@/lib/billing/credit-ledger", () => ({
   getUserBillingState: async () => ({
     plan: "builder",
-    creditBalanceCents: 100,
+    creditBalanceCents: balanceCents,
   }),
 }));
 mock.module("@/lib/db/user-preferences", () => ({
@@ -73,7 +110,7 @@ mock.module("@/lib/github/installation-users", () => ({
   resolveEntryUsersForRepoInstallation: async () => [],
 }));
 mock.module("@/lib/github/review-permission", () => ({
-  canTriggerReview: async () => permitted,
+  canTriggerReview: async () => permitted && ++permissionChecks <= denyAfter,
 }));
 mock.module("@/lib/github/access", () => ({
   verifyRepoAccess: async () => ({
@@ -96,15 +133,131 @@ mock.module("@/lib/db/client", () => ({
   db: { execute: async () => [{ key: "fixture_lease" }] },
 }));
 mock.module("@/lib/db/sessions", () => ({
-  createSession: async (data: Row) => (session = data),
-  createChat: async (data: Row) => (chat = data),
+  createSession: async (data: Row) => {
+    separateSessionCreates++;
+    return (session = data);
+  },
+  createChat: async (data: Row) => {
+    separateChatCreates++;
+    return (chat = data);
+  },
   updateSession: async () => null,
+  clearOwnedActiveSandboxCommand: async (params: unknown) => {
+    clearedCommands.push(params);
+  },
   setChatRunStatus: async () => null,
   claimChatActiveStreamId: async () => true,
   compareAndSetChatActiveStreamId: async () => true,
-  createChatMessageIfNotExists: async () => true,
+  createChatMessageIfNotExists: async () => {
+    separateMessageCreates++;
+    return true;
+  },
   getChatById: async () => chat,
   getSessionById: async () => session,
+}));
+mock.module("@/lib/db/automatic-review-requests", () => ({
+  enqueueAutomaticReview: async (payload: Row) => {
+    if (failEnqueue) throw new Error("fixture DB unavailable");
+    const id = String(payload.headSha);
+    const prior = intents.get(id);
+    if (prior) return prior;
+    const row = {
+      id,
+      payload,
+      state: "pending",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    intents.set(id, row);
+    return row;
+  },
+  listAutomaticReviewRequests: async () =>
+    [...intents.values()]
+      .filter((row) =>
+        ["pending", "claimed", "starting"].includes(String(row.state)),
+      )
+      .reverse(),
+  claimAutomaticReviewRequest: async (id: string) => {
+    const row = intents.get(id);
+    if (
+      !row ||
+      row.state !== "pending" ||
+      [...intents.values()].some((r) =>
+        ["claimed", "starting"].includes(String(r.state)),
+      )
+    )
+      return undefined;
+    Object.assign(row, {
+      state: "claimed",
+      claimToken: "claim-" + id,
+      hookToken: "hook-" + id,
+    });
+    return row;
+  },
+  createClaimedPrReviewSetup: async (
+    id: string,
+    token: string,
+    setup: { session: Row; chat: Row; review: Row; initialMessage: Row },
+  ) => {
+    atomicSetupCalls++;
+    const claim = intents.get(id);
+    if (
+      !claim ||
+      claim.state !== "claimed" ||
+      claim.claimToken !== token ||
+      claim.reviewRunId
+    )
+      throw new Error("no claim");
+    // Simulate a database failure before atomic commit. The real transaction
+    // rollback at each write boundary is verified by the separate SQL fixture.
+    if (failAutomaticSetup) throw new Error("fixture atomic setup failed");
+    session = setup.session;
+    chat = { ...setup.chat, sessionId: session.id, status: "queued" };
+    run = {
+      ...setup.review,
+      id: "review_fixture",
+      sessionId: session.id,
+      chatId: chat.id,
+    };
+    expect(Array.isArray(setup.initialMessage.parts)).toBe(true);
+    claim.reviewRunId = run.id;
+    return { sessionRecord: session, chatRecord: chat, runRecord: run };
+  },
+  beginAutomaticReviewStart: async (
+    id: string,
+    token: string,
+    reviewRunId: string,
+  ) => {
+    const row = intents.get(id);
+    if (!row || row.state !== "claimed" || row.claimToken !== token)
+      return undefined;
+    Object.assign(row, { state: "starting", reviewRunId });
+    return row;
+  },
+  finishAutomaticReviewRequest: async (
+    id: string,
+    state: string,
+    reason: string,
+    token?: string,
+  ) => {
+    const row = intents.get(id);
+    if (!row || (token ? row.claimToken !== token : row.state !== "pending"))
+      return undefined;
+    Object.assign(row, { state, reason });
+    return row;
+  },
+  discardUnstartedAutomaticReview: async (id: string, _claim: string) => {
+    const row = intents.get(id);
+    if (row?.state === "claimed") {
+      row.state = "discarded";
+      if (row.reviewRunId && run?.id === row.reviewRunId)
+        run = { ...run, status: "failed" };
+    }
+    return row;
+  },
+  touchAutomaticReviewRequest: async (id: string) => {
+    touched.add(id);
+  },
 }));
 mock.module("@/lib/db/automations", () => ({
   createAutomationRun: async () => null,
@@ -129,7 +282,8 @@ mock.module("@/lib/db/automations", () => ({
     run &&
     run.headSha === params.headSha &&
     run.status !== "cancelled" &&
-    run.status !== "failed"
+    run.status !== "failed" &&
+    run.status !== "skipped_insufficient_credits"
       ? run
       : undefined,
   findActivePrReviewRunForPr: async () =>
@@ -153,6 +307,20 @@ mock.module("@/lib/email/client", () => ({
     emailCalls++;
   },
 }));
+const realSandbox = await import("@entry-agents/sandbox");
+mock.module("@entry-agents/sandbox", () => ({
+  ...realSandbox,
+  connectSandbox: async () => ({
+    killCommand: async (id: string) => {
+      killedCommands.push(id);
+    },
+  }),
+}));
+const {
+  stopChatBackedAutomationOrReview,
+  reconcileDeferredAutomaticReviews,
+  triggerPrReviewRun,
+} = await import("./runner");
 const { POST } = await import("@/app/api/github/webhook/route");
 const { finalizeAutomationOrPrReviewRun } = await import("./finalize");
 const originalFetch = globalThis.fetch;
@@ -160,15 +328,33 @@ const originalSecret = process.env.GITHUB_WEBHOOK_SECRET;
 const originalDb = process.env.POSTGRES_URL;
 beforeEach(() => {
   run = undefined;
+  onCancel = undefined;
+  killedCommands = [];
+  clearedCommands = [];
   deferred = undefined;
   admissionHeld = false;
   startCount = 0;
+  failEnqueue = false;
+  failAutomaticSetup = false;
+  separateSessionCreates = 0;
+  separateChatCreates = 0;
+  separateMessageCreates = 0;
+  atomicSetupCalls = 0;
+  balanceCents = 100;
+  permissionChecks = 0;
+  denyAfter = Infinity;
+  touched.clear();
+  intents.clear();
   session = undefined;
   chat = undefined;
   job = undefined;
   requests = [];
   providerAttempts = 0;
   currentHead = sha;
+  currentBase = baseSha;
+  source = unsafeSource;
+  patch = unsafePatch;
+  diff = "diff --git a/auth.ts b/auth.ts\n" + patch;
   permitted = true;
   emailCalls = 0;
   process.env.GITHUB_WEBHOOK_SECRET = webhookSecret;
@@ -204,7 +390,13 @@ beforeEach(() => {
       return Response.json([]);
     if (url.includes("/pulls/7/files?"))
       return Response.json([
-        { filename: filePath, status: "modified", patch: diff },
+        {
+          filename: filePath,
+          status: "modified",
+          additions: 1,
+          deletions: 1,
+          patch,
+        },
       ]);
     if (url.endsWith("/pulls/7") && accept?.includes("diff"))
       return new Response(diff);
@@ -212,18 +404,20 @@ beforeEach(() => {
       return Response.json({
         number: 7,
         state: "open",
+        draft: false,
         head: {
           sha: currentHead,
           ref: "feature",
           repo: { name: "repo", owner: { login: "owner" } },
         },
-        base: { ref: "main" },
+        base: { ref: "main", sha: currentBase },
         changed_files: 1,
       });
     if (url.endsWith("/contents/auth.ts?ref=" + sha))
       return Response.json({
+        type: "file",
         path: filePath,
-        size: source.length,
+        size: Buffer.byteLength(source, "utf8"),
         encoding: "base64",
         content: Buffer.from(source).toString("base64"),
       });
@@ -252,7 +446,7 @@ function event(
       author_association: "OWNER",
       user: { login: "maintainer" },
       head: { sha: options.head ?? sha, ref: "feature" },
-      base: { ref: "main" },
+      base: { ref: "main", sha: currentBase },
     },
   });
   const signature = createHmac("sha256", webhookSecret)
@@ -276,7 +470,15 @@ const reviewPosts = () =>
     (r) => r.method === "POST" && r.url.endsWith("/pulls/7/reviews"),
   );
 async function runMockModel(
-  mode: "valid" | "no-output" | "malformed" | "stale",
+  mode:
+    | "valid"
+    | "no-output"
+    | "malformed"
+    | "stale"
+    | "approve"
+    | "base-changed"
+    | "base-late"
+    | "base-missing",
 ) {
   // SDK start is deliberately a fake scheduling boundary; execute fixture
   // read tool calls using the actual tool and actual captured runner envelope.
@@ -306,38 +508,123 @@ async function runMockModel(
     },
   };
   const read = githubReadTool.execute!;
-  expect(await read({ action: "get_pr", prNumber: 7 }, ctx)).toMatchObject({
+  const receipts: Array<{
+    type: string;
+    state: string;
+    input: unknown;
+    output: unknown;
+  }> = [];
+  async function record(input: Parameters<typeof read>[0]) {
+    const scopedInput = {
+      ...input,
+      owner: task.repository.owner,
+      repo: task.repository.name,
+    };
+    const output = await read(scopedInput, ctx);
+    receipts.push({
+      type: "tool-github_read",
+      state: "output-available",
+      input: scopedInput,
+      output,
+    });
+    return output;
+  }
+  expect(await record({ action: "get_pr", prNumber: 7 })).toMatchObject({
     ok: true,
     headSha: sha,
+    baseSha,
+    changedFiles: 1,
   });
   expect(
-    await read({ action: "list_pr_files", prNumber: 7 }, ctx),
-  ).toMatchObject({ ok: true, files: [{ filename: filePath }] });
-  expect(await read({ action: "get_pr_diff", prNumber: 7 }, ctx)).toMatchObject(
-    { ok: true, diff },
-  );
+    await record({
+      action: "list_pr_files",
+      prNumber: 7,
+      page: 1,
+      limit: 1,
+      fileView: "manifest",
+    }),
+  ).toMatchObject({
+    ok: true,
+    page: 1,
+    perPage: 1,
+    hasNextPage: false,
+    files: [{ filename: filePath, additions: 1, deletions: 1 }],
+  });
   expect(
-    await read(
-      { action: "get_file", path: filePath, ref: task.verifiedHeadSha },
-      ctx,
-    ),
-  ).toMatchObject({ ok: true, content: source });
-  providerAttempts++;
-  const fixture = JSON.stringify({
-    verdict: "request_changes",
-    confidence: 1,
-    summary: "The new authorization path allows non-admin writes.",
-    findings: [
-      {
-        severity: "high",
-        title: "Restore write authorization",
-        file: filePath,
-        line: 2,
-        description: "A non-admin caller now passes the guard.",
-        suggestion: "Return user.admin.",
-      },
+    await record({
+      action: "list_pr_files",
+      prNumber: 7,
+      page: 1,
+      limit: 1,
+      fileView: "patches",
+    }),
+  ).toMatchObject({
+    ok: true,
+    files: [
+      { filename: filePath, patch, patchComplete: true, patchTruncated: false },
     ],
   });
+  expect(await record({ action: "get_pr_diff", prNumber: 7 })).toMatchObject({
+    ok: true,
+    diff,
+  });
+  expect(
+    await record({
+      action: "get_file",
+      path: filePath,
+      ref: task.verifiedHeadSha,
+    }),
+  ).toMatchObject({
+    ok: true,
+    content: source,
+    size: Buffer.byteLength(source, "utf8"),
+    encoding: "utf8",
+  });
+  if (mode === "base-changed") currentBase = "d".repeat(40);
+  expect(await record({ action: "get_pr", prNumber: 7 })).toMatchObject({
+    ok: true,
+    headSha: sha,
+    baseSha: currentBase,
+  });
+  const reviewCoverageEvidence = collectReviewCoverageEvidence(receipts);
+  expect(
+    hasVerifiedReviewCoverage(reviewCoverageEvidence, {
+      repoOwner: task.repository.owner,
+      repoName: task.repository.name,
+      prNumber: 7,
+      headSha: task.verifiedHeadSha,
+    }),
+  ).toBe(mode !== "base-changed");
+  providerAttempts++;
+  const fixture = JSON.stringify(
+    mode === "approve" ||
+      mode === "base-changed" ||
+      mode === "base-late" ||
+      mode === "base-missing"
+      ? {
+          verdict: "approve",
+          confidence: 4,
+          coverage: "complete",
+          summary:
+            "The change requires an explicit true admin flag and preserves the write authorization contract.",
+          findings: [],
+        }
+      : {
+          verdict: "request_changes",
+          confidence: 1,
+          summary: "The new authorization path allows non-admin writes.",
+          findings: [
+            {
+              severity: "high",
+              title: "Restore write authorization",
+              file: filePath,
+              line: 2,
+              description: "A non-admin caller now passes the guard.",
+              suggestion: "Return user.admin.",
+            },
+          ],
+        },
+  );
   const parts = [
     { type: "step-start" },
     { type: "text", text: "private progress, never publish" },
@@ -355,12 +642,15 @@ async function runMockModel(
     },
   ];
   if (mode === "stale") currentHead = "b".repeat(40);
+  if (mode === "base-late") currentBase = "d".repeat(40);
+  if (mode === "base-missing") currentBase = "";
   await finalizeAutomationOrPrReviewRun({
     prReviewRunId: "review_fixture",
     chatId: String(job!.chatId),
     userId: "user_fixture",
     workflowStatus: mode === "no-output" ? "failed" : "completed",
-    assistantText: extractReviewFinalText(parts),
+    assistantText: extractReviewFinalText([...receipts, ...parts]),
+    reviewCoverageEvidence,
     ...(mode === "no-output"
       ? { errorMessage: "No output generated by provider" }
       : {}),
@@ -411,8 +701,12 @@ test("malformed terminal output and changed HEAD are not published", async () =>
   await runMockModel("malformed");
   expect(run).toMatchObject({ status: "failed" });
   expect(reviewPosts()).toHaveLength(0);
+  // An automatic failed attempt is never repeated. Reset the fake database
+  // before exercising the separate stale-head scenario.
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
   run = undefined;
   job = undefined;
+  intents.clear();
   await event();
   await runMockModel("stale");
   expect(run).toMatchObject({ status: "failed" });
@@ -462,9 +756,14 @@ test("new verified head is recorded as deferred while old one's workflow runs, w
   expect(deferred).toBe(receipt);
   expect(startCount).toBe(1);
   run = { ...run, status: "completed" };
-  expect(await (await event({ head: currentHead })).json()).toMatchObject({
-    reviewsTriggered: 1,
-  });
+  expect(
+    await reconcileDeferredAutomaticReviews({
+      userId: "user_fixture",
+      repoOwner: "owner",
+      repoName: "repo",
+      prNumber: 7,
+    }),
+  ).toBe(1);
   expect(run).toMatchObject({ headSha: currentHead, status: "running" });
   expect(startCount).toBe(2);
 });
@@ -483,4 +782,196 @@ test("active manual review is never implicitly stopped, and busy admission lease
   expect(run).toMatchObject({ id: "manual", status: "running" });
   expect(startCount).toBe(0);
   expect(deferred).toMatchObject({ headSha: sha, status: "cancelled" });
+});
+
+test("managed stop marks cancellation before remote call and cannot kill another workflow's command", async () => {
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
+  chat = { ...chat, activeStreamId: "wrun_fixture" };
+  session = {
+    ...session,
+    sandboxState: {
+      type: "vercel",
+      sandboxName: "test",
+      expiresAt: Date.now() + 60000,
+    },
+    activeSandboxCommand: {
+      workflowRunId: "other-run",
+      cmdId: "other-command",
+    },
+  };
+  onCancel = async () => {
+    expect(run?.status).toBe("cancelled");
+    await runMockModel("valid");
+  };
+  expect(
+    await stopChatBackedAutomationOrReview({
+      userId: "user_fixture",
+      chatId: String(chat?.id),
+    }),
+  ).toEqual({ stopped: true });
+  expect(killedCommands).toEqual([]);
+  expect(clearedCommands).toEqual([]);
+  expect(reviewPosts()).toHaveLength(0);
+  expect(emailCalls).toBe(0);
+  expect(run?.status).toBe("cancelled");
+});
+
+test("a clean complete review is approved through the actual paginated tools, collector and publisher", async () => {
+  cleanFixture();
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
+  await runMockModel("approve");
+  expect(run).toMatchObject({
+    status: "completed",
+    verdict: "approve",
+    githubReviewId: "987",
+  });
+  expect(reviewPosts()).toHaveLength(1);
+  expect(reviewPosts()[0]?.body).toMatchObject({
+    commit_id: sha,
+    event: "APPROVE",
+  });
+});
+
+test("same reviewed head but changing base between observations cannot publish approval", async () => {
+  cleanFixture();
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
+  await runMockModel("base-changed");
+  expect(run).toMatchObject({
+    status: "completed",
+    verdict: "comment",
+    githubReviewId: "987",
+  });
+  expect(reviewPosts()).toHaveLength(1);
+  expect(reviewPosts()[0]?.body).toMatchObject({
+    commit_id: sha,
+    event: "COMMENT",
+  });
+  expect(JSON.stringify(reviewPosts()[0]?.body)).toContain("Approval withheld");
+});
+
+test.each(["base-late", "base-missing"] as const)(
+  "approval is downgraded if base changes or disappears after verified tool receipts (%s)",
+  async (mode) => {
+    cleanFixture();
+    expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
+    await runMockModel(mode);
+    expect(run).toMatchObject({
+      status: "completed",
+      verdict: "comment",
+      githubReviewId: "987",
+    });
+    expect(reviewPosts()).toHaveLength(1);
+    expect(reviewPosts()[0]?.body).toMatchObject({
+      commit_id: sha,
+      event: "COMMENT",
+    });
+    expect(JSON.stringify(reviewPosts()[0]?.body)).toContain(
+      "Approval withheld: the pull request base changed",
+    );
+  },
+);
+
+test("newest deferred head alone launches after prior terminal, rechecks permission", async () => {
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
+  currentHead = "b".repeat(40);
+  await event({ head: currentHead });
+  currentHead = "c".repeat(40);
+  await event({ head: currentHead });
+  expect(startCount).toBe(1);
+  run = { ...run, status: "completed" };
+  permitted = false;
+  expect(await reconcileDeferredAutomaticReviews()).toBe(0);
+  expect(startCount).toBe(1);
+  expect(touched.size).toBe(2);
+  permitted = true;
+  expect(await reconcileDeferredAutomaticReviews()).toBe(1);
+  expect(run).toMatchObject({ headSha: currentHead, status: "running" });
+  expect(startCount).toBe(2);
+  expect(await reconcileDeferredAutomaticReviews()).toBe(0);
+  expect(startCount).toBe(2);
+});
+
+test("enqueue failure cannot acknowledge a signed webhook as successfully persisted", async () => {
+  failEnqueue = true;
+  await expect(event()).rejects.toThrow("fixture DB unavailable");
+  expect(startCount).toBe(0);
+});
+test("permission revoked during session setup never reaches paid start", async () => {
+  denyAfter = 2;
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(startCount).toBe(0);
+  expect(run?.status).toBe("failed");
+});
+
+test("zero credit leaves a durable pending receipt; same exact head after top-up launches once", async () => {
+  run = {
+    id: "legacy-skipped",
+    status: "skipped_insufficient_credits",
+    headSha: sha,
+    triggerType: "pr_opened",
+  };
+  balanceCents = 0;
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(intents.get(sha)?.state).toBe("pending");
+  expect(startCount).toBe(0);
+  balanceCents = 100;
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
+  expect(run).toMatchObject({ status: "running", headSha: sha });
+  expect(intents.get(sha)?.state).toBe("consumed");
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(startCount).toBe(1);
+});
+
+test("automatic setup failure creates no standalone workspace, prompt or paid run", async () => {
+  failAutomaticSetup = true;
+  await expect(event()).rejects.toThrow("fixture atomic setup failed");
+  expect(atomicSetupCalls).toBe(1);
+  expect([
+    separateSessionCreates,
+    separateChatCreates,
+    separateMessageCreates,
+  ]).toEqual([0, 0, 0]);
+  expect(session).toBeUndefined();
+  expect(chat).toBeUndefined();
+  expect(run).toBeUndefined();
+  expect(startCount).toBe(0);
+  expect(intents.get(sha)).toMatchObject({ state: "discarded" });
+  expect(intents.get(sha)?.reviewRunId).toBeUndefined();
+});
+test("automatic setup uses claimed bundle once and manual review preserves standalone creation", async () => {
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
+  expect([
+    atomicSetupCalls,
+    separateSessionCreates,
+    separateChatCreates,
+    separateMessageCreates,
+  ]).toEqual([1, 0, 0, 0]);
+  expect(session).toMatchObject({
+    kind: "pr_review",
+    readOnlyGithub: true,
+    status: "running",
+    permissionModeOverride: "fullAccess",
+  });
+  expect(chat).toMatchObject({
+    status: "queued",
+    modelId: "fixture-model",
+    sessionId: session?.id,
+  });
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(atomicSetupCalls).toBe(1);
+  const manual = await triggerPrReviewRun({
+    userId: "user_fixture",
+    repoOwner: "owner",
+    repoName: "repo",
+    prNumber: 7,
+    headSha: sha,
+    triggerType: "manual",
+  });
+  expect(manual.triggered).toBe(true);
+  expect([
+    atomicSetupCalls,
+    separateSessionCreates,
+    separateChatCreates,
+    separateMessageCreates,
+  ]).toEqual([1, 1, 1, 1]);
 });

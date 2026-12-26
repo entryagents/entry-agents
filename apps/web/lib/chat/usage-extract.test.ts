@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { LanguageModelUsage } from "ai";
+import { estimateStepCost } from "@/app/workflows/gateway-metadata";
 import {
   enrichUsageWithProviderCache,
   extractCachedInputTokens,
@@ -58,4 +59,41 @@ describe("usage-extract prompt cache helpers", () => {
     expect(enriched?.inputTokenDetails?.cacheReadTokens).toBe(8192);
     expect(enriched?.inputTokenDetails?.cacheWriteTokens).toBe(1024);
   });
+});
+
+test("web workflow prices each reported read/write/uncached token exactly once after raw fallback", () => {
+  const raw = {
+    inputTokens: 10_000,
+    outputTokens: 100,
+    totalTokens: 10_100,
+    inputTokenDetails: {
+      noCacheTokens: 10_000,
+      cacheReadTokens: 0,
+      cacheWriteTokens: undefined,
+    },
+    outputTokenDetails: { reasoningTokens: 0, textTokens: 100 },
+    raw: {
+      input_tokens_details: { cached_tokens: 3000, cache_write_tokens: 2000 },
+    },
+  } as LanguageModelUsage;
+  const enriched = enrichUsageWithProviderCache(raw, {
+    openai: {
+      usage: {
+        input_tokens_details: { cached_tokens: 3000, cache_write_tokens: 2000 },
+      },
+    },
+  });
+  expect(enriched?.inputTokenDetails).toEqual({
+    noCacheTokens: 5000,
+    cacheReadTokens: 3000,
+    cacheWriteTokens: 2000,
+  });
+  expect(
+    estimateStepCost(undefined, "fixture", enriched, [
+      {
+        id: "fixture",
+        cost: { input: 1, output: 4, cache_read: 0.2, cache_write: 1.5 },
+      },
+    ]),
+  ).toBeCloseTo(0.009, 10);
 });

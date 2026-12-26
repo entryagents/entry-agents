@@ -1,10 +1,12 @@
 import type { LanguageModelUsage } from "ai";
-import type { WebAgentUIMessage, WebAgentStepCostBreakdown } from "@/app/types";
+import { formatTokens } from "@entry-agents/shared";
+import type { WebAgentUIMessage } from "@/app/types";
 import {
   extractCachedInputTokens,
-  extractCacheWriteTokens,
+  extractReportedCacheWriteTokens,
 } from "@/lib/chat/usage-extract";
 import type { ModelOption } from "@/lib/model-options";
+import { isPartialCacheWriteReceipt } from "@entry-agents/agent/cache-usage";
 import { DEFAULT_CONTEXT_LIMIT, estimateModelUsageCost } from "@/lib/models";
 
 /**
@@ -38,7 +40,7 @@ export type CostSource = "gateway" | "estimated" | "mixed";
 export interface SessionUsageTotals {
   /** Total input tokens across the session (new input + cache read + cache write). */
   totalInputTokens: number;
-  /** Uncached / new input tokens across the session (excludes cache reads and writes). */
+  /** Input remaining after reported cache reads and writes; may include unreported writes. */
   inputTokens: number;
   /** Output tokens across the session (excluding reasoning tokens when separated). */
   outputTokens: number;
@@ -46,6 +48,7 @@ export interface SessionUsageTotals {
   cacheReadTokens: number;
   /** Prompt cache creation / write tokens across the session. */
   cacheWriteTokens: number;
+  cacheWriteCoverage: "unknown" | "partial" | "complete";
   /** Model reasoning / thinking tokens across the session. */
   reasoningTokens: number;
   /** Total tokens processed across the session. */
@@ -117,54 +120,48 @@ export function formatCostUsd(usd: number | undefined): string {
   });
 }
 
-function aggregateStepsUsage(
-  steps: WebAgentStepCostBreakdown[] | undefined,
-): LanguageModelUsage | undefined {
-  if (!steps || steps.length === 0) return undefined;
-  let inputTokens = 0;
-  let outputTokens = 0;
-  let cacheReadTokens = 0;
-  let cacheWriteTokens = 0;
-  let reasoningTokens = 0;
-  let totalTokens = 0;
-  let any = false;
-  for (const s of steps) {
-    if (!s.usage) continue;
-    any = true;
-    const inp = Math.max(0, s.usage.inputTokens ?? 0);
-    const out = Math.max(0, s.usage.outputTokens ?? 0);
-    const cr = extractCachedInputTokens(s.usage);
-    const cw = extractCacheWriteTokens(s.usage);
-    const rt =
-      s.usage.outputTokenDetails?.reasoningTokens ??
-      s.usage.reasoningTokens ??
-      0;
-    inputTokens += inp;
-    outputTokens += out;
-    cacheReadTokens += cr;
-    cacheWriteTokens += cw;
-    reasoningTokens += rt;
-    totalTokens += s.usage.totalTokens ?? inp + out;
-  }
-  if (!any) return undefined;
+function partitionUsage(usage: LanguageModelUsage) {
+  const inp = Math.max(0, usage.inputTokens ?? 0);
+  const out = Math.max(0, usage.outputTokens ?? 0);
+  const cacheRead = Math.min(extractCachedInputTokens(usage), inp);
+  const reportedWrite = extractReportedCacheWriteTokens(usage);
+  // Inconsistent protocol details cannot establish a reliable write count.
+  const writeReported =
+    reportedWrite !== undefined && reportedWrite <= inp - cacheRead;
+  const writeKnown = writeReported && !isPartialCacheWriteReceipt(usage);
+  const cacheWrite = writeReported ? reportedWrite : 0;
+  const reasoning = Math.min(
+    Math.max(
+      0,
+      usage.outputTokenDetails?.reasoningTokens ?? usage.reasoningTokens ?? 0,
+    ),
+    out,
+  );
   return {
-    inputTokens,
-    outputTokens,
-    totalTokens,
-    cachedInputTokens: cacheReadTokens,
-    inputTokenDetails: {
-      noCacheTokens: Math.max(
-        0,
-        inputTokens - cacheReadTokens - cacheWriteTokens,
-      ),
-      cacheReadTokens,
-      cacheWriteTokens,
-    },
-    outputTokenDetails: {
-      textTokens: Math.max(0, outputTokens - reasoningTokens),
-      reasoningTokens,
-    },
+    inp,
+    out,
+    cacheRead,
+    cacheWrite,
+    writeKnown,
+    writeReported,
+    reasoning,
   };
+}
+
+export function formatCacheWriteTotal(totals: SessionUsageTotals): string {
+  if (totals.cacheWriteCoverage === "complete")
+    return formatTokens(totals.cacheWriteTokens);
+  return totals.cacheWriteTokens > 0
+    ? `≥${totals.cacheWriteTokens.toLocaleString("en-US")}`
+    : "—";
+}
+
+export function cacheWriteTotalDescription(totals: SessionUsageTotals): string {
+  if (totals.cacheWriteCoverage === "complete")
+    return `${totals.cacheWriteTokens.toLocaleString("en-US")} provider-reported prompt cache-write tokens`;
+  if (totals.cacheWriteCoverage === "partial")
+    return `${totals.cacheWriteTokens.toLocaleString("en-US")} reported cache-write tokens; some receipts lack details`;
+  return "Cache-write details unavailable";
 }
 
 function usageTokenSum(usage: LanguageModelUsage | undefined): number {
@@ -187,10 +184,13 @@ export function deriveContextWindowBreakdown(
   let latestReasoning = 0;
   let latestOutput = 0;
   let latestTotal = 0;
+  let latestWriteKnown = false;
 
   let totalNewInput = 0;
   let totalCacheRead = 0;
   let totalCacheWrite = 0;
+  let knownWrites = 0;
+  let unknownWrites = 0;
   let totalReasoning = 0;
   let totalOutput = 0;
   let totalCost = 0;
@@ -215,26 +215,19 @@ export function deriveContextWindowBreakdown(
     // Active context window occupancy = the last non-empty step sent to the model.
     // Ignore trailing aborted/error messages with 0 tokens so the meter never resets to 0.
     const lastUsage =
-      meta.lastStepUsage ??
-      meta.stepBreakdown?.at(-1)?.usage ??
-      meta.totalMessageUsage;
+      (usageTokenSum(meta.lastStepUsage) > 0
+        ? meta.lastStepUsage
+        : undefined) ??
+      meta.stepBreakdown?.findLast((step) => usageTokenSum(step.usage) > 0)
+        ?.usage ??
+      // A cumulative turn receipt is not a measurement of one context window.
+      (meta.stepFinishReasons?.length === 1
+        ? meta.totalMessageUsage
+        : undefined);
     if (usageTokenSum(lastUsage) > 0 && lastUsage) {
-      const inp = Math.max(0, lastUsage.inputTokens ?? 0);
-      const cacheRead = Math.min(extractCachedInputTokens(lastUsage), inp);
-      const cacheWrite = Math.min(
-        extractCacheWriteTokens(lastUsage),
-        Math.max(0, inp - cacheRead),
-      );
-      const out = Math.max(0, lastUsage.outputTokens ?? 0);
-      const reasoning = Math.min(
-        Math.max(
-          0,
-          lastUsage.outputTokenDetails?.reasoningTokens ??
-            lastUsage.reasoningTokens ??
-            0,
-        ),
-        out,
-      );
+      const { inp, out, cacheRead, cacheWrite, writeKnown, reasoning } =
+        partitionUsage(lastUsage);
+      latestWriteKnown = writeKnown;
       // AI SDK `inputTokens` = total prompt size (uncached + cacheRead + cacheWrite).
       // Splitting cleanly guarantees NewInput + CacheRead + CacheWrite + Reasoning + Output === total.
       latestCacheRead = cacheRead;
@@ -255,33 +248,39 @@ export function deriveContextWindowBreakdown(
     // Always prefer aggregated stepBreakdown when available: each entry is
     // recorded once per actual model step, whereas legacy totalMessageUsage
     // could be skewed by segment handoffs or triangular step accumulation.
-    const aggregatedStepUsage = aggregateStepsUsage(meta.stepBreakdown);
-    const msgUsage =
-      aggregatedStepUsage ?? meta.totalMessageUsage ?? meta.lastStepUsage;
-    if (msgUsage) {
-      const inp = Math.max(0, msgUsage.inputTokens ?? 0);
-      const cacheRead = Math.min(extractCachedInputTokens(msgUsage), inp);
-      const cacheWrite = Math.min(
-        extractCacheWriteTokens(msgUsage),
-        Math.max(0, inp - cacheRead),
-      );
-      const out = Math.max(0, msgUsage.outputTokens ?? 0);
-      const reasoning = Math.min(
-        Math.max(
-          0,
-          msgUsage.outputTokenDetails?.reasoningTokens ??
-            msgUsage.reasoningTokens ??
-            0,
-        ),
+    const stepReceipts = (meta.stepBreakdown ?? []).flatMap((step) =>
+      step.usage ? [step.usage] : [],
+    );
+    const fallback = meta.totalMessageUsage ?? meta.lastStepUsage;
+    const receipts =
+      stepReceipts.length > 0 ? stepReceipts : fallback ? [fallback] : [];
+    if (
+      stepReceipts.length > 0 &&
+      stepReceipts.length < (meta.stepBreakdown?.length ?? 0)
+    ) {
+      unknownWrites += 1;
+    }
+    for (const usage of receipts) {
+      const {
+        inp,
         out,
-      );
-
+        cacheRead,
+        cacheWrite,
+        writeKnown,
+        writeReported,
+        reasoning,
+      } = partitionUsage(usage);
+      if (inp > 0) {
+        if (writeReported) knownWrites += 1;
+        if (!writeKnown) unknownWrites += 1;
+      }
       totalNewInput += Math.max(0, inp - cacheRead - cacheWrite);
       totalCacheRead += cacheRead;
       totalCacheWrite += cacheWrite;
       totalReasoning += reasoning;
       totalOutput += Math.max(0, out - reasoning);
-
+    }
+    if (receipts.length > 0 || typeof meta.totalMessageCost === "number") {
       if (
         typeof meta.totalMessageCost === "number" &&
         Number.isFinite(meta.totalMessageCost)
@@ -300,15 +299,11 @@ export function deriveContextWindowBreakdown(
           if (!step.usage) continue;
           const stepModelId = step.modelId ?? meta.modelId ?? modelId;
           const costSpec = modelOptions.find((m) => m.id === stepModelId)?.cost;
-          const sInp = Math.max(0, step.usage.inputTokens ?? 0);
-          const sCacheRead = Math.min(
-            extractCachedInputTokens(step.usage),
-            sInp,
-          );
-          const sCacheWrite = Math.min(
-            extractCacheWriteTokens(step.usage),
-            Math.max(0, sInp - sCacheRead),
-          );
+          const {
+            inp: sInp,
+            cacheRead: sCacheRead,
+            cacheWrite: sCacheWrite,
+          } = partitionUsage(step.usage);
           const est = estimateModelUsageCost(
             {
               inputTokens: sInp,
@@ -323,7 +318,8 @@ export function deriveContextWindowBreakdown(
             hasEstimatedCost = true;
           }
         }
-      } else {
+      } else if (fallback) {
+        const { inp, out, cacheRead, cacheWrite } = partitionUsage(fallback);
         const msgModel = meta.modelId ?? modelId;
         const costSpec = modelOptions.find((m) => m.id === msgModel)?.cost;
         const est = estimateModelUsageCost(
@@ -372,7 +368,10 @@ export function deriveContextWindowBreakdown(
   const rawCategories: Array<{ name: string; tokens: number }> = [
     { name: "Cache read", tokens: latestCacheRead },
     { name: "Cache write", tokens: latestCacheWrite },
-    { name: "New input", tokens: latestNewInput },
+    {
+      name: latestWriteKnown ? "New input" : "Other input",
+      tokens: latestNewInput,
+    },
     { name: "Reasoning", tokens: latestReasoning },
     { name: "Output", tokens: latestOutput },
   ];
@@ -422,6 +421,12 @@ export function deriveContextWindowBreakdown(
       outputTokens: totalOutput,
       cacheReadTokens: totalCacheRead,
       cacheWriteTokens: totalCacheWrite,
+      cacheWriteCoverage:
+        knownWrites === 0
+          ? "unknown"
+          : unknownWrites > 0
+            ? "partial"
+            : "complete",
       reasoningTokens: totalReasoning,
       totalTokens,
       cacheHitRate,

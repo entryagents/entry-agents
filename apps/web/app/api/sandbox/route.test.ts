@@ -9,6 +9,17 @@ import * as realDbUsers from "@/lib/db/users";
 import * as realSandbox from "@entry-agents/sandbox";
 import * as realDbSessions from "@/lib/db/sessions";
 import { DEFAULT_SANDBOX_TIMEOUT_MS } from "@/lib/sandbox/config";
+import {
+  assessSandboxAdmission,
+  type AdmissionQueueRow,
+} from "@/lib/sandbox/admission-policy";
+import {
+  SandboxCapacityQueuedError,
+  SandboxAdmissionCancelledError,
+  SandboxAdmissionRecoveryRequiredError,
+} from "@/lib/sandbox/admission-errors";
+import { getSandboxPlanPolicy } from "@/lib/billing/sandbox-limits";
+import type { SandboxAdmissionReservation } from "@/lib/db/sandbox-admissions";
 
 mock.module("server-only", () => ({}));
 
@@ -30,9 +41,10 @@ interface TestSessionRecord {
   repoName?: string;
   branch?: string;
   sandboxState: {
-    type: "boxd";
+    type: "boxd" | "modal" | "novita";
     machineName?: string;
     machineId?: string;
+    sandboxId?: string;
   } | null;
   status?: string;
   snapshotUrl?: string;
@@ -99,6 +111,10 @@ let busyRows: Array<{
   activeStreamId: string | null;
 }> = [];
 let archiveDuringProvisioning = false;
+let changeWorkspaceDuringConnect = false;
+let connectErrorOnce: Error | null = null;
+let queueRows: AdmissionQueueRow[] = [];
+const admissionWorkerKicks: Array<{ sessionId: string; queueId: string }> = [];
 let testPlan: import("@/lib/billing/plans").PlanId = "free";
 
 let sessionRecord: TestSessionRecord;
@@ -244,13 +260,148 @@ mock.module("@/lib/db/sessions", () => ({
     updateCalls.push({ sessionId, patch });
     return archiveDuringProvisioning ? null : { ...sessionRecord, ...patch };
   },
-  getSessionById: async () => sessionRecord,
+  getSessionById: async (id: string) =>
+    id === sessionRecord.id
+      ? sessionRecord
+      : (allUserSessions.find((s) => s.id === id) ?? null),
   updateSession: async (sessionId: string, patch: Record<string, unknown>) => {
     updateCalls.push({ sessionId, patch });
     return {
       ...sessionRecord,
       ...patch,
     };
+  },
+}));
+
+// Storage integration is tested separately; this route harness exercises the
+// actual provisioning and pure queue policy against mocked provider IO.
+mock.module("@/lib/db/sandbox-admissions", () => ({
+  sandboxAdmissionWorkspaceFingerprint: () => "fixture-fingerprint",
+  sandboxWorkspacePublicationFence: (record: TestSessionRecord) => ({
+    sessionId: record.id,
+    userId: record.userId,
+    expectedLifecycleVersion: record.lifecycleVersion,
+    expectedRuntimeHandle: record.sandboxState?.machineId
+      ? `boxd:${record.sandboxState.machineId}`
+      : null,
+    workspaceFingerprint: "fixture-fingerprint",
+  }),
+  publishExistingSandbox: async (
+    fence: { sessionId: string; expectedLifecycleVersion: number },
+    patch: Record<string, unknown>,
+  ) => {
+    if (archiveDuringProvisioning) {
+      sessionRecord = { ...sessionRecord, status: "archived" };
+      return undefined;
+    }
+    if (fence.expectedLifecycleVersion !== sessionRecord.lifecycleVersion)
+      return undefined;
+    updateCalls.push({ sessionId: fence.sessionId, patch });
+    return { ...sessionRecord, ...patch };
+  },
+  requestSandboxAdmission: async (input: {
+    userId: string;
+    sessionId: string;
+    requestedVcpus: number;
+    machineName: string;
+    expectedQueueId?: string;
+  }) => {
+    let row = queueRows.find((r) => r.sessionId === input.sessionId);
+    if (input.expectedQueueId && row?.id !== input.expectedQueueId)
+      throw new SandboxAdmissionCancelledError();
+    if (!row) {
+      row = {
+        id: `q-${input.sessionId}`,
+        sessionId: input.sessionId,
+        sequence: queueRows.length + 1,
+        status: "waiting",
+        requestedVcpus: input.requestedVcpus,
+        expiresAt: new Date(Date.now() + 60_000),
+      };
+      queueRows.push(row);
+    }
+    const plan = getSandboxPlanPolicy(testPlan);
+    const decision = assessSandboxAdmission({
+      now: new Date(),
+      requestId: row.id,
+      rows: queueRows,
+      physicalSessions: allUserSessions.map((s) => ({
+        id: s.id,
+        handle: s.sandboxState?.machineId ?? s.sandboxState?.sandboxId ?? null,
+        vcpus: 1,
+        hasLegacyWriter: false,
+      })),
+      maxVms: plan.maxConcurrentActiveVms,
+      maxVcpus: plan.maxConcurrentVcpus,
+    });
+    if (decision.status === "uncertain")
+      throw new SandboxAdmissionRecoveryRequiredError();
+    if (decision.status !== "admit")
+      throw new SandboxCapacityQueuedError(
+        row.id,
+        "position" in decision ? (decision.position ?? 0) : 0,
+      );
+    row.status = "reserved";
+    return {
+      id: row.id,
+      token: "owner",
+      userId: input.userId,
+      sessionId: input.sessionId,
+      machineName: input.machineName,
+      requestedVcpus: input.requestedVcpus,
+      expectedLifecycleVersion: sessionRecord.lifecycleVersion,
+      expectedRuntimeHandle: null,
+      workspaceFingerprint: "fixture-fingerprint",
+    };
+  },
+  assertSandboxAdmissionOwner: async (r: SandboxAdmissionReservation) => {
+    if (!queueRows.some((row) => row.id === r.id && row.status === "reserved"))
+      throw new Error("invalid owner");
+  },
+  publishSandboxAdmission: async (
+    r: SandboxAdmissionReservation,
+    patch: Record<string, unknown>,
+  ) => {
+    if (archiveDuringProvisioning) return undefined;
+    queueRows = queueRows.filter((row) => row.id !== r.id);
+    updateCalls.push({ sessionId: r.sessionId, patch });
+    return { ...sessionRecord, ...patch };
+  },
+  releaseUndispatchedSandboxAdmission: async (
+    r: SandboxAdmissionReservation,
+  ) => {
+    queueRows = queueRows.filter((row) => row.id !== r.id);
+  },
+  markSandboxAdmissionUncertain: async (r: SandboxAdmissionReservation) => {
+    const row = queueRows.find((row) => row.id === r.id);
+    if (row) row.status = "uncertain";
+  },
+  getSandboxAdmissionBySessionId: async (input: { sessionId: string }) => {
+    const row = queueRows.find((r) => r.sessionId === input.sessionId);
+    return row ? { ...row, queueId: row.id, position: 1 } : null;
+  },
+  cancelSandboxAdmission: async (input: {
+    sessionId: string;
+    queueId: string;
+  }) => {
+    const row = queueRows.find(
+      (r) =>
+        r.id === input.queueId &&
+        r.sessionId === input.sessionId &&
+        r.status === "waiting",
+    );
+    if (!row) return false;
+    queueRows = queueRows.filter((r) => r !== row);
+    return true;
+  },
+}));
+mock.module("@/lib/sandbox/provisioning-kick", () => ({
+  kickSandboxProvisioningWorkflow: async (
+    sessionId: string,
+    queueId: string,
+  ) => {
+    admissionWorkerKicks.push({ sessionId, queueId });
+    return { status: "started", runId: "mock-queue-worker" };
   },
 }));
 
@@ -299,6 +450,22 @@ mock.module("@entry-agents/sandbox", () => ({
   ...realSandbox,
   connectSandbox: async (config: ConnectConfig) => {
     connectConfigs.push(config);
+    if (changeWorkspaceDuringConnect) {
+      sessionRecord = {
+        ...sessionRecord,
+        lifecycleVersion: sessionRecord.lifecycleVersion + 1,
+        sandboxState: {
+          type: "boxd",
+          machineId: "new-owner-vm",
+          machineName: "new-owner-name",
+        },
+      };
+    }
+    if (connectErrorOnce) {
+      const error = connectErrorOnce;
+      connectErrorOnce = null;
+      throw error;
+    }
 
     return {
       currentBranch: "main",
@@ -306,8 +473,9 @@ mock.module("@entry-agents/sandbox", () => ({
       getState: () => ({
         type: "boxd" as const,
         machineName: config.state.machineName ?? "entry-session",
-        ...(config.state.machineId
-          ? { machineId: config.state.machineId }
+        machineId: config.state.machineId ?? `vm-${config.state.machineName}`,
+        ...(config.options?.vcpus
+          ? { allocatedVcpus: config.options.vcpus }
           : {}),
         expiresAt: Date.now() + 120_000,
       }),
@@ -357,6 +525,10 @@ describe("/api/sandbox lifecycle kicks", () => {
     allUserSessions = [];
     busyRows = [];
     archiveDuringProvisioning = false;
+    changeWorkspaceDuringConnect = false;
+    connectErrorOnce = null;
+    queueRows = [];
+    admissionWorkerKicks.length = 0;
     testPlan = "free";
     currentVercelAuthInfo = {
       token: "vercel-token",
@@ -409,6 +581,90 @@ describe("/api/sandbox lifecycle kicks", () => {
     expect(stopCalls).toHaveLength(0);
   });
 
+  test("failed reuse of an active legacy workspace never clears its source or creates a replacement", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    sessionRecord.sandboxState = { type: "modal" };
+    const old = {
+      ...sessionRecord,
+      id: "old-chat",
+      status: "running",
+      sandboxState: { type: "modal" as const, sandboxId: "legacy-live" },
+    };
+    allUserSessions = [old, sessionRecord];
+    busyRows = [
+      { sessionId: old.id, status: "running", activeStreamId: "existing-run" },
+    ];
+    connectErrorOnce = new Error("provider attach temporarily unavailable");
+    await expect(
+      provisionSessionSandbox({ sessionId: sessionRecord.id }),
+    ).rejects.toThrow("provider attach temporarily unavailable");
+    expect(connectConfigs).toHaveLength(1);
+    expect(connectConfigs[0]?.options?.createIfMissing).toBe(false);
+    expect(
+      updateCalls.filter((call) => call.sessionId === old.id),
+    ).toHaveLength(0);
+    expect(stopCalls).toHaveLength(0);
+  });
+
+  test("retained retired provider handles cannot silently migrate to fresh Boxd", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    for (const type of ["modal", "novita"] as const) {
+      const retained = { type, sandboxId: `retained-${type}` };
+      expect(
+        await realSandbox.requireSandboxProvider(type).buildProvisionState({
+          existing: retained,
+          sessionId: sessionRecord.id,
+        }),
+      ).toMatchObject({ type: "boxd" });
+      sessionRecord.sandboxState = retained;
+      await expect(
+        provisionSessionSandbox({ sessionId: sessionRecord.id }),
+      ).rejects.toThrow("Retained legacy workspace requires verified recovery");
+      expect(sessionRecord.sandboxState).toEqual(retained);
+    }
+    expect(connectConfigs).toHaveLength(0);
+    expect(updateCalls).toHaveLength(0);
+    expect(stopCalls).toHaveLength(0);
+    expect(restoreCalls).toHaveLength(0);
+  });
+
+  test("reconnecting a known Boxd handle does not request creation on failure", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    sessionRecord.sandboxState = {
+      type: "boxd",
+      machineId: "existing-vm",
+      machineName: "entry-existing-vm",
+    };
+    connectErrorOnce = new Error("temporary lookup failure");
+    await expect(
+      provisionSessionSandbox({ sessionId: sessionRecord.id }),
+    ).rejects.toThrow("temporary lookup failure");
+    expect(connectConfigs).toHaveLength(1);
+    expect(connectConfigs[0]?.state.machineId).toBe("existing-vm");
+    expect(connectConfigs[0]?.options?.createIfMissing).toBe(false);
+    expect(updateCalls).toHaveLength(0);
+    expect(stopCalls).toHaveLength(0);
+  });
+
+  test("known workspace reconnect cannot overwrite a newer lifecycle or machine after provider await", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    sessionRecord.sandboxState = {
+      type: "boxd",
+      machineId: "old-vm",
+      machineName: "old-name",
+    };
+    changeWorkspaceDuringConnect = true;
+    await expect(
+      provisionSessionSandbox({ sessionId: sessionRecord.id }),
+    ).rejects.toThrow("Workspace changed");
+    expect(updateCalls).toHaveLength(0);
+    expect(stopCalls).toHaveLength(0);
+    expect(sessionRecord.sandboxState?.machineId).toBe("new-owner-vm");
+  });
   test("archiving a newly attached chat while provisioning never stops its existing source VM", async () => {
     const { provisionSessionSandbox } =
       await import("@/lib/sandbox/provisioning");
@@ -466,9 +722,125 @@ describe("/api/sandbox lifecycle kicks", () => {
     ];
     await expect(
       provisionSessionSandbox({ sessionId: sessionRecord.id }),
-    ).rejects.toThrow("SANDBOX_CONCURRENCY_LIMIT_REACHED");
+    ).rejects.toThrow("SANDBOX_CAPACITY_WAITING");
     expect(connectConfigs).toHaveLength(0);
     expect(stopCalls).toHaveLength(0);
+  });
+
+  test("full capacity queues without attempting unsafe idle VM deletion", async () => {
+    const { POST } = await routeModulePromise;
+    testPlan = "sprint_weekly";
+    sessionRecord = {
+      ...sessionRecord,
+      repoOwner: "owner",
+      repoName: "new",
+      branch: "main",
+    };
+    allUserSessions = [
+      {
+        ...sessionRecord,
+        id: "idle-old",
+        repoName: "old",
+        status: "active",
+        sandboxState: {
+          type: "boxd" as const,
+          machineId: "idle-not-canary",
+          machineName: "entry-idle",
+        },
+      },
+      sessionRecord,
+    ];
+    const previousFlag = process.env.ENTRY_ENABLE_VERIFIED_BOXD_DELETE;
+    delete process.env.ENTRY_ENABLE_VERIFIED_BOXD_DELETE;
+    try {
+      const response = await POST(
+        new Request("http://localhost/api/sandbox", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sessionId: sessionRecord.id,
+            sandboxType: "boxd",
+          }),
+        }),
+      );
+      expect(response.status).toBe(202);
+      expect(await response.json()).toMatchObject({
+        code: "SANDBOX_CAPACITY_WAITING",
+        queueId: "q-session-1",
+        position: 1,
+      });
+      expect(connectConfigs).toHaveLength(0);
+      expect(stopCalls).toHaveLength(0);
+      expect(updateCalls).toHaveLength(0);
+    } finally {
+      if (previousFlag === undefined)
+        delete process.env.ENTRY_ENABLE_VERIFIED_BOXD_DELETE;
+      else process.env.ENTRY_ENABLE_VERIFIED_BOXD_DELETE = previousFlag;
+    }
+  });
+
+  test("Builder fourth workspace returns durable 202 and never touches three live VMs", async () => {
+    const { POST } = await routeModulePromise;
+    testPlan = "builder_monthly";
+    sessionRecord = {
+      ...sessionRecord,
+      repoOwner: "owner",
+      repoName: "new",
+      branch: "main",
+    };
+    const active = [1, 2, 3].map<TestSessionRecord>((n) => ({
+      ...sessionRecord,
+      id: `live-chat-${n}`,
+      repoName: `repo-${n}`,
+      status: "running",
+      sandboxState: {
+        type: "boxd" as const,
+        machineName: `machine-${n}`,
+        machineId: `physical-${n}`,
+      },
+    }));
+    allUserSessions = [...active, sessionRecord];
+    busyRows = active.map((s) => ({
+      sessionId: s.id,
+      status: "sleeping",
+      activeStreamId: `durable-${s.id}`,
+    }));
+
+    const response = await POST(
+      new Request("http://localhost/api/sandbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: sessionRecord.id }),
+      }),
+    );
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({
+      code: "SANDBOX_CAPACITY_WAITING",
+      queueId: "q-session-1",
+      position: 1,
+    });
+    expect(connectConfigs).toHaveLength(0);
+    expect(stopCalls).toHaveLength(0);
+    expect(admissionWorkerKicks).toEqual([
+      { sessionId: sessionRecord.id, queueId: "q-session-1" },
+    ]);
+    // A separately verified release removes one physical handle. Retrying
+    // with the same queued request then invokes provider once.
+    allUserSessions = [...active.slice(0, 2), sessionRecord];
+    const retry = await POST(
+      new Request("http://localhost/api/sandbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: sessionRecord.id,
+          queueId: "q-session-1",
+        }),
+      }),
+    );
+    expect(retry.status).toBe(200);
+    expect(connectConfigs).toHaveLength(1);
+    expect(stopCalls).toHaveLength(0);
+    expect(queueRows).toHaveLength(0);
   });
 
   test("uses deterministic hash as the persistent sandbox machineName", async () => {

@@ -16,7 +16,10 @@ type AuthResult =
 type OwnedSessionChatResult =
   | {
       ok: true;
-      sessionRecord: { id: string };
+      sessionRecord: {
+        id: string;
+        kind?: "interactive" | "automation" | "pr_review";
+      };
       chat: { id: string; sessionId: string; activeStreamId: string | null };
     }
   | {
@@ -31,6 +34,7 @@ type DeleteMessageResult =
   | {
       status: "not_user_message";
     }
+  | { status: "managed_task_root" }
   | {
       status: "deleted";
       deletedMessageIds: string[];
@@ -58,7 +62,11 @@ let deleteResult: DeleteMessageResult = {
   deletedMessageIds: ["message-2", "message-3"],
 };
 
-const deleteCalls: Array<{ chatId: string; messageId: string }> = [];
+const deleteCalls: Array<{
+  chatId: string;
+  messageId: string;
+  preserveManagedTaskRoot?: boolean;
+}> = [];
 
 mock.module("@/app/api/sessions/_lib/session-context", () => ({
   ...realLibSessionContext,
@@ -70,8 +78,16 @@ let mockWorkflowStatus = "running";
 
 mock.module("@/lib/db/sessions", () => ({
   ...realDbSessions,
-  deleteChatMessageAndFollowing: async (chatId: string, messageId: string) => {
-    deleteCalls.push({ chatId, messageId });
+  deleteChatMessageAndFollowing: async (
+    chatId: string,
+    messageId: string,
+    options?: { preserveManagedTaskRoot?: boolean },
+  ) => {
+    deleteCalls.push({
+      chatId,
+      messageId,
+      preserveManagedTaskRoot: options?.preserveManagedTaskRoot,
+    });
     return deleteResult;
   },
   updateChatActiveStreamId: async () => {},
@@ -233,6 +249,33 @@ describe("/api/sessions/[sessionId]/chats/[chatId]/messages/[messageId]", () => 
     expect(body.error).toBe("Only user messages can be deleted");
   });
 
+  test.each(["automation", "pr_review"] as const)(
+    "protects original %s task and still permits follow-up rewinds",
+    async (kind) => {
+      if (!ownedSessionChatResult.ok) throw new Error("test setup");
+      ownedSessionChatResult.sessionRecord.kind = kind;
+      const { DELETE } = await routeModulePromise;
+      const req = new Request("http://localhost/messages", {
+        method: "DELETE",
+      });
+      deleteResult = { status: "managed_task_root" };
+      expect(
+        (await DELETE(req, createContext("session-1", "chat-1", "root")))
+          .status,
+      ).toBe(409);
+      deleteResult = { status: "deleted", deletedMessageIds: ["message-2"] };
+      expect((await DELETE(req, createContext())).status).toBe(200);
+      expect(deleteCalls).toEqual([
+        { chatId: "chat-1", messageId: "root", preserveManagedTaskRoot: true },
+        {
+          chatId: "chat-1",
+          messageId: "message-2",
+          preserveManagedTaskRoot: true,
+        },
+      ]);
+    },
+  );
+
   test("returns deleted ids on success", async () => {
     const { DELETE } = await routeModulePromise;
 
@@ -255,6 +298,12 @@ describe("/api/sessions/[sessionId]/chats/[chatId]/messages/[messageId]", () => 
       success: true,
       deletedMessageIds: ["message-2", "message-3"],
     });
-    expect(deleteCalls).toEqual([{ chatId: "chat-1", messageId: "message-2" }]);
+    expect(deleteCalls).toEqual([
+      {
+        chatId: "chat-1",
+        messageId: "message-2",
+        preserveManagedTaskRoot: false,
+      },
+    ]);
   });
 });

@@ -1,9 +1,28 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import type { LanguageModelUsage } from "ai";
 import type { WebAgentUIMessage } from "@/app/types";
+import { addLanguageModelUsage } from "./usage-utils";
 import * as realDbSessions from "@/lib/db/sessions";
 import * as realDbUsage from "@/lib/db/usage";
 import * as realDbWorkflowRuns from "@/lib/db/workflow-runs";
+import { estimateModelUsageCost, type AvailableModelCost } from "@/lib/models";
+const mixedCost: AvailableModelCost = {
+  input: 1,
+  output: 2,
+  cache_read: 0.1,
+  cache_write: 1.25,
+  cache_write_5m: 1.25,
+  cache_write_1h: 2,
+  context_over_1k: {
+    input: 3,
+    output: 6,
+    cache_read: 0.3,
+    cache_write: 3.75,
+    cache_write_5m: 3.75,
+    cache_write_1h: 6,
+  },
+};
+const mixedModel = "fixture/mixed-cost";
 
 function makeUsage(
   partial: Partial<LanguageModelUsage> &
@@ -41,10 +60,8 @@ const spies = {
       }>,
   ),
   sumLanguageModelUsage: mock(
-    (a: LanguageModelUsage | undefined, b: LanguageModelUsage) => ({
-      inputTokens: (a?.inputTokens ?? 0) + (b?.inputTokens ?? 0),
-      outputTokens: (a?.outputTokens ?? 0) + (b?.outputTokens ?? 0),
-    }),
+    (a: LanguageModelUsage | undefined, b: LanguageModelUsage) =>
+      a ? addLanguageModelUsage(a, b) : b,
   ),
 };
 
@@ -104,7 +121,15 @@ mock.module("@/lib/models-with-context", () => ({
   fetchAvailableLanguageModels: mock(() => Promise.resolve([])),
   // chat-post-finish.ts switched its billing-catalog lookup to the
   // unfiltered pricing catalog on 2026-09-15.
-  fetchModelCostCatalog: mock(() => Promise.resolve([])),
+  fetchModelCostCatalog: mock(() =>
+    Promise.resolve([
+      {
+        id: "anthropic/claude-haiku",
+        cost: { input: 1, output: 5, cache_read: 0.1, cache_write: 1.25 },
+      },
+      { id: mixedModel, cost: mixedCost },
+    ]),
+  ),
 }));
 
 const { recordWorkflowUsage } = await import("./chat-post-finish");
@@ -134,6 +159,178 @@ describe("recordWorkflowUsage", () => {
     });
   });
 
+  test("records provider-reported cache writes as prompt detail, priced once", async () => {
+    const usage = makeUsage({
+      inputTokens: 2257,
+      outputTokens: 4,
+      totalTokens: 2261,
+      inputTokenDetails: {
+        noCacheTokens: 13,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 2244,
+      },
+    });
+    await recordWorkflowUsage(
+      "user-1",
+      "anthropic/claude-haiku",
+      usage,
+      makeAssistantMessage(),
+    );
+    expect((spies.recordUsage.mock.calls as unknown[][])[0][1]).toMatchObject({
+      usage: {
+        inputTokens: 2257,
+        cachedInputTokens: 0,
+        cacheWriteInputTokens: 2244,
+        outputTokens: 4,
+      },
+    });
+    const row = (spies.recordUsage.mock.calls as unknown[][])[0][1] as {
+      usage: { costUsd: number };
+    };
+    expect(row.usage.costUsd).toBeCloseTo(
+      (13 + 2244 * 1.25 + 4 * 5) / 1_000_000,
+      9,
+    );
+  });
+  test("records unknown rather than inventing cache-write evidence", async () => {
+    for (const write of [undefined, -1, Infinity, 500]) {
+      const usage = makeUsage({
+        inputTokens: 100,
+        outputTokens: 4,
+        totalTokens: 104,
+        inputTokenDetails: {
+          noCacheTokens: undefined,
+          cacheReadTokens: 20,
+          cacheWriteTokens: write,
+        },
+      });
+      await recordWorkflowUsage(
+        "user-1",
+        "gpt-4",
+        usage,
+        makeAssistantMessage(),
+      );
+    }
+    for (const call of spies.recordUsage.mock.calls as unknown[][]) {
+      expect(call[1]).toMatchObject({
+        usage: {
+          inputTokens: 100,
+          cachedInputTokens: 20,
+          cacheWriteInputTokens: null,
+        },
+      });
+    }
+  });
+  test("preserves explicit normalized zero independently from missing receipts", async () => {
+    const usage = makeUsage({
+      inputTokens: 100,
+      outputTokens: 4,
+      totalTokens: 104,
+      inputTokenDetails: {
+        noCacheTokens: 80,
+        cacheReadTokens: 20,
+        cacheWriteTokens: 0,
+      },
+    });
+    await recordWorkflowUsage("user-1", "gpt-4", usage, makeAssistantMessage());
+    expect((spies.recordUsage.mock.calls as unknown[][])[0][1]).toMatchObject({
+      usage: {
+        inputTokens: 100,
+        cachedInputTokens: 20,
+        cacheWriteInputTokens: 0,
+      },
+    });
+  });
+  test("preserves a subagent's cache-write receipt alongside cache reads", async () => {
+    spies.collectTaskToolUsageEvents.mockReturnValueOnce([
+      {
+        modelId: "anthropic/claude-haiku",
+        toolCallId: "sub-1",
+        usage: makeUsage({
+          inputTokens: 100,
+          outputTokens: 5,
+          totalTokens: 105,
+          inputTokenDetails: {
+            noCacheTokens: 20,
+            cacheReadTokens: 30,
+            cacheWriteTokens: 50,
+          },
+        }),
+      },
+    ]);
+    await recordWorkflowUsage(
+      "user-1",
+      undefined,
+      undefined,
+      makeAssistantMessage(),
+    );
+    expect((spies.recordUsage.mock.calls as unknown[][])[0][1]).toMatchObject({
+      agentType: "subagent",
+      usage: {
+        inputTokens: 100,
+        cachedInputTokens: 30,
+        cacheWriteInputTokens: 50,
+        outputTokens: 5,
+      },
+    });
+  });
+  test("aggregates subagent cache-write receipts by model without duplicate input", async () => {
+    spies.collectTaskToolUsageEvents.mockReturnValueOnce([
+      {
+        modelId: "anthropic/claude-haiku",
+        toolCallId: "sub-a",
+        usage: makeUsage({
+          inputTokens: 100,
+          outputTokens: 5,
+          totalTokens: 105,
+          inputTokenDetails: {
+            noCacheTokens: 20,
+            cacheReadTokens: 30,
+            cacheWriteTokens: 50,
+          },
+        }),
+      },
+      {
+        modelId: "anthropic/claude-haiku",
+        toolCallId: "sub-b",
+        usage: makeUsage({
+          inputTokens: 200,
+          outputTokens: 2,
+          totalTokens: 202,
+          inputTokenDetails: {
+            noCacheTokens: 100,
+            cacheReadTokens: 80,
+            cacheWriteTokens: 20,
+          },
+        }),
+      },
+      {
+        modelId: "anthropic/claude-haiku",
+        toolCallId: "sub-c",
+        usage: makeUsage({
+          inputTokens: 30,
+          outputTokens: 1,
+          totalTokens: 31,
+        }),
+      },
+    ]);
+    await recordWorkflowUsage(
+      "user-1",
+      undefined,
+      undefined,
+      makeAssistantMessage(),
+    );
+    expect((spies.recordUsage.mock.calls as unknown[][])[0][1]).toMatchObject({
+      agentType: "subagent",
+      toolCallCount: 3,
+      usage: {
+        inputTokens: 330,
+        cachedInputTokens: 110,
+        cacheWriteInputTokens: 70,
+        outputTokens: 8,
+      },
+    });
+  });
   test("records workflow run timing when provided", async () => {
     await recordWorkflowUsage(
       "user-1",
@@ -389,4 +586,238 @@ describe("recordWorkflowUsage", () => {
 
     await recordWorkflowUsage("user-1", "gpt-4", usage, makeAssistantMessage());
   });
+});
+
+function mixedStep(input: number, output: number, short: number, long: number) {
+  const write = short + long;
+  const usage = makeUsage({
+    inputTokens: input,
+    outputTokens: output,
+    totalTokens: input + output,
+    inputTokenDetails: {
+      noCacheTokens: input - 100 - write,
+      cacheReadTokens: 100,
+      cacheWriteTokens: write,
+    },
+    raw: {
+      input_tokens: input - 100 - write,
+      cache_read_input_tokens: 100,
+      cache_creation_input_tokens: write,
+      cache_creation: {
+        ephemeral_5m_input_tokens: short,
+        ephemeral_1h_input_tokens: long,
+      },
+    },
+  });
+  const cost = estimateModelUsageCost(
+    {
+      inputTokens: input,
+      outputTokens: output,
+      cachedInputTokens: 100,
+      cacheWriteInputTokens: write,
+      cacheWriteDetails: { "5m": short, "1h": long },
+    },
+    mixedCost,
+  )!;
+  return { usage, cost };
+}
+function rowCost(): number | null {
+  return (
+    (spies.recordUsage.mock.calls as unknown[][])[0]![1] as {
+      usage: { costUsd: number | null };
+    }
+  ).usage.costUsd;
+}
+
+test("admin main estimated spend uses cost snapshots per model step, not aggregate context tier or flat TTL price", async () => {
+  const a = mixedStep(800, 10, 100, 100),
+    b = mixedStep(900, 20, 100, 200);
+  spies.collectTaskToolUsageEvents.mockReturnValueOnce([]);
+  const response = makeAssistantMessage({
+    metadata: {
+      stepBreakdown: [
+        { stepNumber: 1, finishReason: "stop", modelId: mixedModel, ...a },
+        { stepNumber: 2, finishReason: "stop", modelId: mixedModel, ...b },
+      ],
+    },
+  });
+  await recordWorkflowUsage(
+    "user-1",
+    mixedModel,
+    addLanguageModelUsage(a.usage, b.usage),
+    response,
+  );
+  expect(rowCost()).toBeCloseTo(a.cost + b.cost, 12);
+});
+
+test("continuation matches baseline prefix and records only new main per-step costs; missing or mismatched receipts are unpriced", async () => {
+  const a = mixedStep(800, 10, 100, 100),
+    b = mixedStep(900, 20, 100, 200);
+  const first = {
+    stepNumber: 1,
+    finishReason: "stop" as const,
+    modelId: mixedModel,
+    ...a,
+  };
+  const second = {
+    stepNumber: 2,
+    finishReason: "stop" as const,
+    modelId: mixedModel,
+    ...b,
+  };
+  const previous = makeAssistantMessage({
+    metadata: { stepBreakdown: [first] },
+  });
+  const current = makeAssistantMessage({
+    metadata: { stepBreakdown: [first, second] },
+  });
+  spies.collectTaskToolUsageEvents
+    .mockReturnValueOnce([])
+    .mockReturnValueOnce([]);
+  await recordWorkflowUsage("user-1", mixedModel, b.usage, current, previous);
+  expect(rowCost()).toBeCloseTo(b.cost, 12);
+  spies.recordUsage.mockClear();
+  spies.collectTaskToolUsageEvents
+    .mockReturnValueOnce([])
+    .mockReturnValueOnce([]);
+  await recordWorkflowUsage(
+    "user-1",
+    mixedModel,
+    b.usage,
+    makeAssistantMessage({
+      metadata: { stepBreakdown: [{ ...first, cost: first.cost * 2 }, second] },
+    }),
+    previous,
+  );
+  expect(rowCost()).toBeNull();
+  spies.recordUsage.mockClear();
+  spies.collectTaskToolUsageEvents.mockReturnValueOnce([]);
+  await recordWorkflowUsage(
+    "user-1",
+    mixedModel,
+    b.usage,
+    makeAssistantMessage({
+      metadata: { stepBreakdown: [{ ...second, cost: undefined }] },
+    }),
+  );
+  expect(rowCost()).toBeNull();
+});
+
+test("subagent estimated pricing is per new task, not regrouped model-context tier", async () => {
+  const a = mixedStep(800, 10, 100, 100),
+    b = mixedStep(900, 20, 100, 200);
+  spies.collectTaskToolUsageEvents.mockReturnValueOnce([
+    { modelId: mixedModel, toolCallId: "a", usage: a.usage },
+    { modelId: mixedModel, toolCallId: "b", usage: b.usage },
+  ]);
+  await recordWorkflowUsage(
+    "user-1",
+    undefined,
+    undefined,
+    makeAssistantMessage(),
+  );
+  expect(spies.recordUsage).toHaveBeenCalledTimes(1);
+  expect(rowCost()).toBeCloseTo(a.cost + b.cost, 12);
+});
+
+test("subagent continuation excludes baseline and duplicate tool IDs from estimated spend", async () => {
+  const old = mixedStep(800, 10, 100, 100);
+  const fresh = mixedStep(900, 20, 100, 200);
+  const oldEvent = {
+    modelId: mixedModel,
+    toolCallId: "old-task",
+    usage: old.usage,
+  };
+  const freshEvent = {
+    modelId: mixedModel,
+    toolCallId: "new-task",
+    usage: fresh.usage,
+  };
+  spies.collectTaskToolUsageEvents
+    .mockReturnValueOnce([oldEvent])
+    .mockReturnValueOnce([oldEvent, freshEvent, freshEvent]);
+  await recordWorkflowUsage(
+    "user-1",
+    undefined,
+    undefined,
+    makeAssistantMessage(),
+    makeAssistantMessage(),
+  );
+  expect(spies.recordUsage).toHaveBeenCalledTimes(1);
+  expect((spies.recordUsage.mock.calls as unknown[][])[0]![1]).toMatchObject({
+    toolCallCount: 1,
+    usage: { inputTokens: 900, outputTokens: 20 },
+  });
+  expect(rowCost()).toBeCloseTo(fresh.cost, 12);
+});
+
+test("duplicate or incomplete main step receipt cannot become an exact current-run estimate", async () => {
+  const step = mixedStep(800, 10, 100, 100);
+  const receipt = {
+    stepNumber: 1,
+    finishReason: "stop" as const,
+    modelId: mixedModel,
+    ...step,
+  };
+  spies.collectTaskToolUsageEvents.mockReturnValueOnce([]);
+  await recordWorkflowUsage(
+    "user-1",
+    mixedModel,
+    addLanguageModelUsage(step.usage, step.usage),
+    makeAssistantMessage({ metadata: { stepBreakdown: [receipt, receipt] } }),
+  );
+  expect(rowCost()).toBeNull();
+  spies.recordUsage.mockClear();
+  spies.collectTaskToolUsageEvents.mockReturnValueOnce([]);
+  await recordWorkflowUsage(
+    "user-1",
+    mixedModel,
+    addLanguageModelUsage(step.usage, step.usage),
+    makeAssistantMessage({ metadata: { stepBreakdown: [receipt] } }),
+  );
+  expect(rowCost()).toBeNull();
+});
+
+test("actual high-context step receives its own tier and cumulative subagent/previous total is never used", async () => {
+  const a = mixedStep(800, 10, 100, 100),
+    b = mixedStep(1500, 20, 100, 200);
+  spies.collectTaskToolUsageEvents.mockReturnValueOnce([]);
+  await recordWorkflowUsage(
+    "user-1",
+    mixedModel,
+    addLanguageModelUsage(a.usage, b.usage),
+    makeAssistantMessage({
+      metadata: {
+        totalMessageCost: 99,
+        stepBreakdown: [
+          { stepNumber: 1, finishReason: "stop", modelId: mixedModel, ...a },
+          { stepNumber: 2, finishReason: "stop", modelId: mixedModel, ...b },
+        ],
+      },
+    }),
+  );
+  expect(rowCost()).toBeCloseTo(a.cost + b.cost, 12);
+});
+
+test("modern attributed workflow with missing step breakdown stays unpriced", async () => {
+  const a = mixedStep(800, 10, 100, 100);
+  spies.collectTaskToolUsageEvents.mockReturnValueOnce([]);
+  await recordWorkflowUsage(
+    "user-1",
+    mixedModel,
+    a.usage,
+    makeAssistantMessage(),
+    undefined,
+    {
+      workflowRunId: "run",
+      chatId: "chat",
+      sessionId: "session",
+      status: "completed",
+      startedAt: "2026-01-01T00:00:00Z",
+      finishedAt: "2026-01-01T00:00:01Z",
+      totalDurationMs: 1000,
+      stepTimings: [],
+    },
+  );
+  expect(rowCost()).toBeNull();
 });

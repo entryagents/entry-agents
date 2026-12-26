@@ -1,3 +1,5 @@
+import { normalizeCacheWriteInputTokens } from "@/lib/usage/cache-write";
+import type { AvailableModelCost } from "@/lib/models";
 import type { ContinuationModelProjection } from "@/lib/compact/model-projection";
 import type { LanguageModelUsage, UIMessageChunk } from "ai";
 import { isToolUIPart } from "@/lib/chat/ui-part-guards";
@@ -6,10 +8,7 @@ import { withoutUndefined } from "@/app/workflows/serialization";
 import type { WebAgentUIMessage } from "@/app/types";
 import type { AutoCommitResult } from "@/lib/chat/auto-commit-direct";
 import type { AutoCreatePrResult } from "@/lib/chat/auto-pr-direct";
-import {
-  buildActiveLifecycleUpdate,
-  buildLifecycleActivityUpdate,
-} from "@/lib/sandbox/lifecycle";
+import { buildLifecycleActivityUpdate } from "@/lib/sandbox/lifecycle";
 import { dedupeMessageParts } from "@/lib/chat/dedupe-message-reasoning";
 import {
   buildScrubbedFallbackMessage,
@@ -29,19 +28,31 @@ import type { Session as AuthSession } from "@/lib/session/types";
 const cachedInputTokensFor = (usage: LanguageModelUsage) =>
   usage.inputTokenDetails?.cacheReadTokens ?? usage.cachedInputTokens ?? 0;
 
+/** Input is always total prompt tokens. Normalized SDK cache details are
+ * disjoint portions of that total; a missing receipt stays NULL. */
+function usageEventTokensFor(usage: LanguageModelUsage) {
+  const tokens = {
+    inputTokens: usage.inputTokens ?? 0,
+    cachedInputTokens: cachedInputTokensFor(usage),
+    cacheWriteInputTokens: usage.inputTokenDetails?.cacheWriteTokens,
+    outputTokens: usage.outputTokens ?? 0,
+  };
+  return {
+    ...tokens,
+    cacheWriteInputTokens: normalizeCacheWriteInputTokens(tokens),
+  };
+}
+
 type UsageByModel = {
   usage: LanguageModelUsage;
   toolCallCount: number;
+  estimatedCostUsd: number | null;
 };
 
 function filterNewTaskUsageEvents<T extends { toolCallId?: string }>(
   currentEvents: T[],
   baselineEvents: T[],
 ): T[] {
-  if (baselineEvents.length === 0) {
-    return currentEvents;
-  }
-
   const existingToolCallIds = new Set<string>();
   let existingEventsWithoutIds = 0;
 
@@ -68,6 +79,9 @@ function filterNewTaskUsageEvents<T extends { toolCallId?: string }>(
         continue;
       }
 
+      // Rehydrated/repeated tool parts can contain the same output twice.
+      // One stable tool call is one task receipt, including on a new run.
+      existingToolCallIds.add(toolCallId);
       deltaEvents.push(event);
       continue;
     }
@@ -222,6 +236,7 @@ export async function persistAssistantMessageWithToolResults(
 export async function persistAssistantMessageInternal(
   chatId: string,
   message: WebAgentUIMessage,
+  workflowRunId?: string,
 ): Promise<void> {
   "use step";
 
@@ -233,15 +248,18 @@ export async function persistAssistantMessageInternal(
     } = await import("@/lib/db/sessions");
     const dedupedMessage = dedupeMessageParts(message);
     const sanitized = sanitizeMessageForDatabase(dedupedMessage);
-    const result = await upsertChatMessageScoped({
-      id: dedupedMessage.id,
-      chatId,
-      role: "assistant",
-      parts: sanitized,
-      metadata: sanitized.metadata
-        ? sanitizePostgresJsonValue(withoutUndefined(sanitized.metadata))
-        : undefined,
-    });
+    const result = await upsertChatMessageScoped(
+      {
+        id: dedupedMessage.id,
+        chatId,
+        role: "assistant",
+        parts: sanitized,
+        metadata: sanitized.metadata
+          ? sanitizePostgresJsonValue(withoutUndefined(sanitized.metadata))
+          : undefined,
+      },
+      { workflowRunId },
+    );
 
     if (result.status === "conflict") {
       console.warn(
@@ -251,7 +269,7 @@ export async function persistAssistantMessageInternal(
       if (result.status === "inserted") {
         await updateChatAssistantActivity(chatId, new Date());
       }
-      await touchChatRunHeartbeat?.(chatId);
+      await touchChatRunHeartbeat?.(chatId, workflowRunId);
     }
   } catch (error) {
     console.error("[workflow] Failed to persist assistant message:", error);
@@ -261,10 +279,11 @@ export async function persistAssistantMessageInternal(
 export async function persistAssistantMessage(
   chatId: string,
   message: WebAgentUIMessage,
+  workflowRunId?: string,
 ): Promise<void> {
   "use step";
 
-  await persistAssistantMessageInternal(chatId, message);
+  await persistAssistantMessageInternal(chatId, message, workflowRunId);
 }
 
 /**
@@ -280,7 +299,7 @@ export async function persistFinalAssistantMessage(
   chatId: string,
   message: WebAgentUIMessage,
   workflowRunId: string,
-): Promise<void> {
+): Promise<boolean> {
   "use step";
 
   const dedupedMessage = dedupeMessageParts(message);
@@ -319,8 +338,9 @@ export async function persistFinalAssistantMessage(
 
     if (result.status === "conflict") {
       console.warn(
-        `[workflow] Skipped assistant upsert due to ID scope conflict: ${message.id}`,
+        `[workflow] Final assistant persist lost ownership or ID scope: ${message.id}`,
       );
+      return false;
     } else if (result.status === "inserted" || result.status === "updated") {
       await updateChatAssistantActivity(chatId, new Date());
     }
@@ -329,11 +349,12 @@ export async function persistFinalAssistantMessage(
     // between this run's steps: the guarded terminal write inside the
     // transaction was skipped, leaving the newer run's status untouched.
     // Nothing else to do here -- the newer run owns the chat from now on.
-    if (result.status !== "conflict" && !result.chatFinalized) {
+    if (!result.chatFinalized) {
       console.warn(
         `[workflow] Final persist skipped terminal status for chat ${chatId}: stream pointer moved to a newer run`,
       );
     }
+    return result.chatFinalized;
   } catch (error) {
     const pgInfo = extractPostgresErrorInfo(error);
     console.error(
@@ -374,8 +395,9 @@ export async function persistFinalAssistantMessage(
       }
       if (fallbackResult.status === "conflict") {
         console.warn(
-          `[workflow] Fallback skipped assistant upsert due to ID scope conflict: ${message.id}`,
+          `[workflow] Fallback skipped assistant persist due to ownership or ID scope: ${message.id}`,
         );
+        return false;
       } else if (
         fallbackResult.status === "inserted" ||
         fallbackResult.status === "updated"
@@ -389,15 +411,12 @@ export async function persistFinalAssistantMessage(
           );
         }
       }
-      if (
-        fallbackResult.status !== "conflict" &&
-        !fallbackResult.chatFinalized
-      ) {
+      if (!fallbackResult.chatFinalized) {
         console.warn(
           `[workflow] Fallback final persist skipped terminal status for chat ${chatId}: stream pointer moved to a newer run`,
         );
       }
-      return;
+      return fallbackResult.chatFinalized;
     }
 
     throw error;
@@ -437,26 +456,37 @@ export async function kickSandboxLifecycleStep(
   }
 }
 
+/** The provisioner and command gate own live state. Finalization may use
+ * that handle only if the authoritative current row still matches. Never
+ * reconnect or overwrite lifecycle state just because a turn ended. */
 export async function persistSandboxState(
   sessionId: string,
   sandboxState: SandboxState,
-): Promise<void> {
+): Promise<SandboxState | null> {
   "use step";
   try {
-    const { connectSandbox } = await import("@entry-agents/sandbox");
-    const { updateSession } = await import("@/lib/db/sessions");
-    const sandbox = await connectSandbox(sandboxState);
-    const currentState = sandbox.getState?.() as SandboxState | undefined;
-    if (currentState) {
-      await updateSession(sessionId, {
-        sandboxState: currentState,
-        ...buildActiveLifecycleUpdate(currentState, {
-          activityAt: new Date(),
-        }),
-      });
-    }
+    const [
+      { getSessionById },
+      { getSandboxRuntimeHandle },
+      { isVerifiedDemandWorkspace },
+    ] = await Promise.all([
+      import("@/lib/db/sessions"),
+      import("@/lib/billing/sandbox-limits"),
+      import("@/lib/sandbox/workspace-demand-gate"),
+    ]);
+    const current = await getSessionById(sessionId);
+    const handle = getSandboxRuntimeHandle(sandboxState);
+    if (
+      !current ||
+      !isVerifiedDemandWorkspace(current) ||
+      !handle ||
+      getSandboxRuntimeHandle(current.sandboxState) !== handle
+    )
+      return null;
+    return current.sandboxState;
   } catch (error) {
-    console.error("[workflow] Failed to persist sandbox state:", error);
+    console.error("[workflow] Failed to verify final workspace state:", error);
+    return null;
   }
 }
 
@@ -475,27 +505,13 @@ export async function clearActiveStream(
     attempt++
   ) {
     try {
-      const { compareAndSetChatActiveStreamId, failActiveChatRun } =
+      const { compareAndSetChatActiveStreamId } =
         await import("@/lib/db/sessions");
-      // Only clear if this workflow's run ID is still the active one.
-      // Prevents a late-finishing workflow from clearing a newer workflow's ID.
-      const owned = await compareAndSetChatActiveStreamId(
-        chatId,
-        workflowRunId,
-        null,
-      );
-
-      // Terminal fallback, gated on ownership: compareAndSetChatActiveStreamId
-      // returns false instead of throwing when a newer run already owns the
-      // slot, so a stale finishing run must not flip that newer run's status
-      // to "failed". "completed" is written by persistFinalAssistantMessage
-      // and "cancelled" by the stop route; anything still marked active here
-      // means the turn ended abnormally (crash, thrown step, exhausted
-      // retries). failActiveChatRun also guards on status so it cannot stomp
-      // a success that already landed.
-      if (owned) {
-        await failActiveChatRun(chatId).catch(() => {});
-      }
+      // Clear and terminal fallback commit in one owner-guarded update.
+      // A newer run cannot claim between the clear and failed-status write.
+      await compareAndSetChatActiveStreamId(chatId, workflowRunId, null, {
+        failIfActive: true,
+      });
       return;
     } catch (error) {
       if (attempt === ACTIVE_STREAM_CLEAR_MAX_ATTEMPTS) {
@@ -695,6 +711,7 @@ export async function claimActiveStream(
         chatId,
         workflowRunId,
         previousWorkflowRunId,
+        messageId,
       );
       if (!ok) {
         console.warn(
@@ -793,32 +810,73 @@ export async function recordWorkflowUsage(
     // while the same gateway/model may be unavailable.
     if ((!totalUsage || !modelId) && subagentUsageEvents.length === 0) return;
 
-    // Load the live model/pricing catalog once -- still needed below to
-    // price SUBAGENT usage (debitForModelUsage). Main-turn usage is now
-    // billed in real time, per model step, inside runAgentStep (see that
-    // function's messageMetadata "finish-step" handler in chat.ts) --
-    // debiting it again here would double-charge, so that call was
-    // removed on 2026-08-17. recordUsage below is unrelated to the
-    // credit ledger (it's the separate usage_events analytics table) and
-    // still runs for both main and subagent usage as before.
-    // PRICING FIX 2026-09-15: was fetchAvailableLanguageModels() (the
-    // admin-filtered picker catalog). Per the 2026-08-17 pricing lesson,
-    // billing/cost lookup must use the UNFILTERED catalog -- an admin
-    // disabling a model must never stop that model's already-happening
-    // usage from being priced and debited. Also saves the per-turn
-    // kill-switch DB query.
-    const { fetchModelCostCatalog } = await import("@/lib/models-with-context");
-    const { estimateModelUsageCost } = await import("@/lib/models");
-    const billingCatalog = await fetchModelCostCatalog();
+    // Pricing and SDK helpers stay within the durable workflow step boundary.
+    const [
+      { getMainStepCostReceipt },
+      { extractCacheWriteDetails },
+      { estimateModelUsageCost },
+    ] = await Promise.all([
+      import("@/lib/usage/main-step-cost-receipts"),
+      import("@entry-agents/agent/cache-write-lifetimes"),
+      import("@/lib/models"),
+    ]);
+
+    /** Legacy or task-level estimates are not ledger debits. Retain a known
+     * single receipt's TTL breakdown, and never re-tier multiple separate tasks
+     * as one huge prompt simply because their model IDs match. */
+    const estimateUsageReceipt = (
+      usage: LanguageModelUsage,
+      cost: AvailableModelCost | undefined,
+    ): number | null => {
+      const tokens = usageEventTokensFor(usage);
+      return (
+        estimateModelUsageCost(
+          {
+            ...tokens,
+            cacheWriteInputTokens: tokens.cacheWriteInputTokens ?? undefined,
+            cacheWriteDetails: extractCacheWriteDetails(
+              usage,
+              undefined,
+              tokens.cacheWriteInputTokens ?? 0,
+            ),
+          },
+          cost,
+        ) ?? null
+      );
+    };
+
+    // Prefer the cost estimates actually recorded at each new main model
+    // step. They remain pre-deal estimates (not user-credit ledger entries).
+    const rawMainReceipt =
+      totalUsage && modelId
+        ? getMainStepCostReceipt({
+            modelId,
+            totalUsage,
+            response: responseMessage,
+            previousResponse: previousResponseMessage,
+          })
+        : undefined;
+    // Modern attributed workflow executions are expected to have step
+    // receipts. A missing breakdown is not a license to reprice the whole
+    // aggregate; only legacy callers without workflow attribution use it.
+    const mainReceipt =
+      workflowRun && rawMainReceipt?.kind === "legacy"
+        ? { kind: "incomplete" as const }
+        : rawMainReceipt;
+    // Only legacy main estimates and task-level estimates need today's
+    // unfiltered catalog. Failure to fetch it must not discard usage or
+    // already recorded per-step prices.
+    const billingCatalog =
+      mainReceipt?.kind === "legacy" || subagentUsageEvents.length > 0
+        ? await import("@/lib/models-with-context")
+            .then(({ fetchModelCostCatalog }) => fetchModelCostCatalog())
+            .catch(() => [])
+        : [];
 
     // Record main agent usage (analytics only -- billing already
     // happened in real time during the stream, see comment above).
     if (totalUsage && modelId) {
-      const mainUsage = {
-        inputTokens: totalUsage.inputTokens ?? 0,
-        cachedInputTokens: cachedInputTokensFor(totalUsage),
-        outputTokens: totalUsage.outputTokens ?? 0,
-      };
+      const mainUsage = usageEventTokensFor(totalUsage);
       await recordUsage(userId, {
         source: "web",
         agentType: "main",
@@ -828,10 +886,14 @@ export async function recordWorkflowUsage(
         usage: {
           ...mainUsage,
           costUsd:
-            estimateModelUsageCost(
-              mainUsage,
-              billingCatalog.find((m) => m.id === modelId)?.cost,
-            ) ?? null,
+            mainReceipt?.kind === "matched"
+              ? mainReceipt.costUsd
+              : mainReceipt?.kind === "legacy"
+                ? estimateUsageReceipt(
+                    totalUsage,
+                    billingCatalog.find((m) => m.id === modelId)?.cost,
+                  )
+                : null,
         },
       });
     }
@@ -847,11 +909,16 @@ export async function recordWorkflowUsage(
           continue;
         }
 
+        const eventEstimate = estimateUsageReceipt(
+          event.usage,
+          billingCatalog.find((m) => m.id === eventModelId)?.cost,
+        );
         const existing = subagentUsageByModel.get(eventModelId);
         if (!existing) {
           subagentUsageByModel.set(eventModelId, {
             usage: event.usage,
             toolCallCount: 1,
+            estimatedCostUsd: eventEstimate,
           });
           continue;
         }
@@ -867,15 +934,15 @@ export async function recordWorkflowUsage(
         subagentUsageByModel.set(eventModelId, {
           usage: combinedUsage,
           toolCallCount: existing.toolCallCount + 1,
+          estimatedCostUsd:
+            existing.estimatedCostUsd === null || eventEstimate === null
+              ? null
+              : existing.estimatedCostUsd + eventEstimate,
         });
       }
 
       for (const [eventModelId, modelUsage] of subagentUsageByModel) {
-        const subagentUsage = {
-          inputTokens: modelUsage.usage.inputTokens ?? 0,
-          cachedInputTokens: cachedInputTokensFor(modelUsage.usage),
-          outputTokens: modelUsage.usage.outputTokens ?? 0,
-        };
+        const subagentUsage = usageEventTokensFor(modelUsage.usage);
         await recordUsage(userId, {
           source: "web",
           agentType: "subagent",
@@ -884,11 +951,7 @@ export async function recordWorkflowUsage(
           attribution,
           usage: {
             ...subagentUsage,
-            costUsd:
-              estimateModelUsageCost(
-                subagentUsage,
-                billingCatalog.find((m) => m.id === eventModelId)?.cost,
-              ) ?? null,
+            costUsd: modelUsage.estimatedCostUsd,
           },
           toolCallCount: modelUsage.toolCallCount,
         });
@@ -922,7 +985,10 @@ export async function backupSessionWorkspaceStep(
     ]);
     const session = await getSessionById(sessionId);
     if (!session) return false;
-    const sandbox: Sandbox = await connectSandbox(sandboxState);
+    const sandbox: Sandbox = await connectSandbox(sandboxState, {
+      createIfMissing: false,
+      resume: false,
+    });
     const archived = await saveSandboxWorkspaceToR2({
       sandbox,
       userId: session.userId,
@@ -955,7 +1021,10 @@ export async function refreshDiffCache(
   try {
     const { connectSandbox } = await import("@entry-agents/sandbox");
     const { computeAndCacheDiff } = await import("@/lib/diff/compute-diff");
-    const sandbox: Sandbox = await connectSandbox(sandboxState);
+    const sandbox: Sandbox = await connectSandbox(sandboxState, {
+      createIfMissing: false,
+      resume: false,
+    });
     try {
       await computeAndCacheDiff({ sandbox, sessionId });
     } catch (diffErr) {
@@ -1031,7 +1100,10 @@ export async function hasAutoCommitChangesStep(params: {
   "use step";
   try {
     const { connectSandbox } = await import("@entry-agents/sandbox");
-    const sandbox: Sandbox = await connectSandbox(params.sandboxState);
+    const sandbox: Sandbox = await connectSandbox(params.sandboxState, {
+      createIfMissing: false,
+      resume: false,
+    });
     const statusResult = await sandbox.exec(
       "git status --porcelain",
       sandbox.workingDirectory,
@@ -1061,7 +1133,10 @@ export async function runAutoCommitStep(params: {
   try {
     const { connectSandbox } = await import("@entry-agents/sandbox");
     const { performAutoCommit } = await import("@/lib/chat/auto-commit-direct");
-    const sandbox = await connectSandbox(params.sandboxState);
+    const sandbox = await connectSandbox(params.sandboxState, {
+      createIfMissing: false,
+      resume: false,
+    });
     const result = await performAutoCommit({
       sandbox,
       userId: params.userId,
@@ -1093,7 +1168,10 @@ export async function runAutoCreatePrStep(params: {
   try {
     const { connectSandbox } = await import("@entry-agents/sandbox");
     const { performAutoCreatePr } = await import("@/lib/chat/auto-pr-direct");
-    const sandbox = await connectSandbox(params.sandboxState);
+    const sandbox = await connectSandbox(params.sandboxState, {
+      createIfMissing: false,
+      resume: false,
+    });
     const result = await performAutoCreatePr({
       sandbox,
       userId: params.userId,
@@ -1682,6 +1760,7 @@ export async function continueAgentWorkflowSegmentStep(params: {
   automationId?: string;
   automationRunId?: string;
   prReviewRunId?: string;
+  workflowRunId?: string;
   isMentionCustomTask?: boolean;
   maxTurnSpendCents?: number;
   telemetrySnapshot?: import("./workflow-telemetry-tracker").WorkflowTelemetrySnapshot;
@@ -1696,6 +1775,7 @@ export async function continueAgentWorkflowSegmentStep(params: {
   await persistAssistantMessageInternal(
     params.chatId,
     params.pendingAssistantResponse,
+    params.currentWorkflowRunId,
   );
 
   // 2. Verify chat was not cancelled and still belongs to this workflow run.
@@ -1961,10 +2041,14 @@ export async function notifyChatFailedStep(params: {
 }
 
 export async function finalizeAutomationOrPrReviewRunStep(params: {
+  reviewCoverageEvidence?: ReturnType<
+    typeof import("@/lib/review/coverage-evidence").collectReviewCoverageEvidence
+  >;
   automationRunId?: string;
   automationId?: string;
   prReviewRunId?: string;
   isMentionCustomTask?: boolean;
+  workflowRunId: string;
   chatId: string;
   userId: string;
   workflowStatus: "completed" | "failed" | "aborted";
@@ -1981,6 +2065,30 @@ export async function finalizeAutomationOrPrReviewRunStep(params: {
     const { finalizeAutomationOrPrReviewRun } =
       await import("@/lib/automations/finalize");
     await finalizeAutomationOrPrReviewRun(params);
+    if (params.prReviewRunId) {
+      if (params.workflowRunId) {
+        const { consumeAutomaticReviewTerminal } =
+          await import("@/lib/db/automatic-review-requests");
+        await consumeAutomaticReviewTerminal({
+          reviewRunId: params.prReviewRunId,
+          workflowRunId: params.workflowRunId,
+          chatId: params.chatId,
+          userId: params.userId,
+        });
+      }
+      const { getPrReviewRunById } = await import("@/lib/db/automations");
+      const review = await getPrReviewRunById(params.prReviewRunId);
+      if (
+        review &&
+        review.userId === params.userId &&
+        review.status !== "queued" &&
+        review.status !== "running"
+      ) {
+        const { reconcileDeferredAutomaticReviews } =
+          await import("@/lib/automations/runner");
+        await reconcileDeferredAutomaticReviews(review);
+      }
+    }
   } catch (err) {
     console.error(
       "[workflow] finalizeAutomationOrPrReviewRunStep failed:",

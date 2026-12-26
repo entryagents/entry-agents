@@ -40,7 +40,6 @@ describe("public review boundary", () => {
       },
       { type: "step-start" },
       { type: "reasoning", text: "private chain of thought" },
-      { type: "text", text: "Internal narration preceding the final payload" },
       { type: "text", text: block(review) },
     ]);
     const output = extractPrReviewPayload(raw);
@@ -99,11 +98,9 @@ describe("public review boundary", () => {
   });
 
   test("a custom mention publishes only the distinct reply payload", () => {
-    expect(
-      extractMentionReply(
-        "Here is narration\n" + block({ reply: "Use a transaction." }),
-      ),
-    ).toBe("Use a transaction.");
+    expect(extractMentionReply(block({ reply: "Use a transaction." }))).toBe(
+      "Use a transaction.",
+    );
     expect(extractMentionReply(block(review))).toBeNull();
     expect(
       extractPrReviewPayload(block({ reply: "Use a transaction." }))
@@ -111,12 +108,18 @@ describe("public review boundary", () => {
     ).toBe(false);
   });
 
-  test("only the terminal JSON block is parsed", () => {
+  test("multiple blocks and arbitrary narration are not publishable", () => {
     expect(
       extractPrReviewPayload(
         block({ verdict: "approve" }) + "\n" + block(review),
-      ).summary,
-    ).toBe(review.summary);
+      ).isStructuredReview,
+    ).toBe(false);
+    expect(
+      extractPrReviewPayload("Progress\n" + block(review)).isStructuredReview,
+    ).toBe(false);
+    expect(
+      extractMentionReply("Progress\n" + block({ reply: "Done." })),
+    ).toBeNull();
   });
 
   test("reject inconsistent approvals and findings that would make bad inline anchors", () => {
@@ -132,6 +135,57 @@ describe("public review boundary", () => {
       extractPrReviewPayload(
         block({ ...review, findings: [{ ...review.findings[0], line: -1 }] }),
       ).isStructuredReview,
+    ).toBe(false);
+  });
+});
+
+describe("coverage-gated verdict", () => {
+  test("approval is never emitted without explicitly complete coverage", () => {
+    for (const coverage of [undefined, "partial", "unverified"]) {
+      const result = extractPrReviewPayload(
+        block({
+          verdict: "approve",
+          summary: "No blocking issues.",
+          findings: [],
+          confidence: 5,
+          ...(coverage ? { coverage } : {}),
+        }),
+      );
+      expect(result.isStructuredReview).toBe(true);
+      expect(result.verdict).toBe("comment");
+      expect(result.summary).toContain("coverage");
+      expect(result.confidence).toBeLessThanOrEqual(2);
+    }
+    expect(
+      extractPrReviewPayload(
+        block({
+          verdict: "approve",
+          summary: "No blocking issues.",
+          findings: [],
+          confidence: 5,
+          coverage: "complete",
+        }),
+        true,
+      ).verdict,
+    ).toBe("approve");
+  });
+  test("a model's complete declaration alone cannot approve", () => {
+    expect(
+      extractPrReviewPayload(
+        block({
+          verdict: "approve",
+          summary: "Looks good.",
+          findings: [],
+          confidence: 5,
+          coverage: "complete",
+        }),
+      ).verdict,
+    ).toBe("comment");
+  });
+  test("invalid explicit coverage is rejected", () => {
+    expect(
+      extractPrReviewPayload(block({ ...review, coverage: "probably" }))
+        .isStructuredReview,
     ).toBe(false);
   });
 });

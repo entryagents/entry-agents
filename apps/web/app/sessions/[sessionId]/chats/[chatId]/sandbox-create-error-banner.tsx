@@ -14,9 +14,11 @@ function isSafeActionUrl(url: string): boolean {
 export function SandboxCreateErrorBanner({
   error,
   onDismiss,
+  onViewOptions,
 }: {
   error: SandboxCreateErrorDetails;
   onDismiss: () => void;
+  onViewOptions?: () => void;
 }) {
   const actionUrl =
     error.actionUrl && isSafeActionUrl(error.actionUrl)
@@ -27,6 +29,15 @@ export function SandboxCreateErrorBanner({
     <div className="flex items-start justify-between rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
         <span>{error.message}</span>
+        {onViewOptions && (
+          <button
+            type="button"
+            onClick={onViewOptions}
+            className="font-medium underline underline-offset-4"
+          >
+            View options
+          </button>
+        )}
         {actionUrl ? (
           <Link
             href={actionUrl}
@@ -39,6 +50,7 @@ export function SandboxCreateErrorBanner({
       <button
         type="button"
         onClick={onDismiss}
+        aria-label="Dismiss workspace notice"
         className="ml-2 rounded p-0.5 hover:bg-destructive/20"
       >
         <X className="h-4 w-4" />

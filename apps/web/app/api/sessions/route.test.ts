@@ -392,7 +392,8 @@ describe("/api/sessions POST vercel project linking", () => {
     expect(body.session.vercelProjectName).toBe("app");
     expect(backgroundTasks).toHaveLength(1);
     await drainBackgroundTasks();
-    expect(provisioningKickCalls).toEqual([String(body.session.id)]);
+    expect(provisioningKickCalls).toEqual([]);
+    expect(createCalls[0]).toMatchObject({ lifecycleState: null });
   });
 
   test("rejects explicit Vercel projects that are not a live match for the repo", async () => {

@@ -1,0 +1,1 @@
+ALTER TABLE "chats" ADD COLUMN "last_settled_stream_id" text;

@@ -30,6 +30,11 @@ import { createPortal } from "react-dom";
 import useSWR, { useSWRConfig } from "swr";
 import { sendUntilAcknowledged } from "@/lib/chat/message-acknowledgment";
 import { buildUserMessageFromComposerPayload } from "@/lib/chat/build-user-message";
+import {
+  consumeInitialUpgradeAttempt,
+  findCurrentAttemptEntitlement,
+  type CurrentUpgradeAttempt,
+} from "@/lib/chat/current-upgrade-attempt";
 import { createWorkspaceRefreshScheduler } from "@/lib/chat/workspace-refresh-scheduler";
 import { reconcilePassiveSnapshot } from "@/lib/chat/passive-snapshot-reconciliation";
 import type { ChatRefreshResponse } from "@/app/api/sessions/[sessionId]/chats/[chatId]/route";
@@ -49,6 +54,12 @@ import { mergePreservingLocalWork } from "@/lib/chat/merge-preserving-local-work
 import { consumePendingInitialPrompt } from "@/lib/chat/pending-initial-prompt";
 import { SubagentThreadView } from "@/components/team/subagent-thread-view";
 import { ChatMessageFeed } from "@/components/chat/chat-message-feed";
+import {
+  isReviewPublicationPending,
+  projectManagedChatMessages,
+  type ManagedReviewPublication,
+  type ManagedChatPresentation,
+} from "@/lib/chat/managed-chat-presentation";
 import { ChatNavigator } from "@/components/chat/chat-navigator";
 import type { FindMarks } from "@/components/chat/conversation-find";
 import { ConversationFindBar } from "@/components/chat/conversation-find-bar";
@@ -78,7 +89,12 @@ import { parseRaceCommand, pickRaceModels } from "@/lib/race/parse";
 import { collectAutoApprovableIds } from "@/lib/chat/permission-approval";
 import { extractTriagePromptsFromMessages } from "@/lib/triage/deck";
 import { useUntilLoop } from "./hooks/use-until-loop";
-import { useUpgradeLimitModal } from "./hooks/use-upgrade-limit-modal";
+import {
+  getAutomaticUpgradeCode,
+  getStructuredLimitCode,
+  resolveUpgradeModalFromError,
+  useUpgradeLimitModal,
+} from "./hooks/use-upgrade-limit-modal";
 import { FreePromptNudgeChip } from "@/components/billing/free-prompt-nudge-chip";
 import { UpgradeLimitModal } from "@/components/billing/upgrade-limit-modal";
 import { OpenFileProvider } from "@/components/tool-call/open-file-context";
@@ -144,6 +160,8 @@ import {
   type SandboxCreateErrorDetails,
 } from "./sandbox-create";
 import { SandboxCreateErrorBanner } from "./sandbox-create-error-banner";
+import { useSandboxAdmission } from "@/components/sandbox/use-sandbox-admission";
+import { SandboxAdmissionNotice } from "@/components/sandbox/sandbox-admission-notice";
 import { WorkspaceFileViewer } from "./workspace-file-viewer";
 
 const DiffViewer = dynamic(
@@ -296,7 +314,8 @@ function SandboxInputOverlay({
   freeTierBlocked,
   freeTierBlockedReason,
   onSwitchToFreeModel,
-  router,
+  onViewOptions,
+  onRetryGate,
 }: {
   isArchived: boolean;
   snapshotPending: boolean;
@@ -309,34 +328,53 @@ function SandboxInputOverlay({
   freeTierBlocked: boolean;
   freeTierBlockedReason: string | null;
   onSwitchToFreeModel?: () => void;
-  /** Used to send the user to the plan picker when they click the lock pill. */
-  router: ReturnType<typeof useRouter>;
+  onViewOptions?: () => void;
+  onRetryGate?: () => void;
 }) {
   const [unarchiving, setUnarchiving] = useState(false);
 
   if (freeTierBlocked) {
     return (
-      <div className="absolute inset-0 z-20 flex flex-wrap items-center justify-center gap-2 rounded-[inherit] bg-background/85 px-4 backdrop-blur-md">
-        <button
-          type="button"
-          onClick={() => router.push("/pricing")}
-          className="flex cursor-pointer items-center gap-2 rounded-full bg-background px-4 py-2 text-sm font-medium text-foreground shadow-sm ring-1 ring-border transition-colors hover:bg-muted"
-        >
-          <Lock className="h-4 w-4 shrink-0" strokeWidth={1.6} />
+      <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 rounded-[inherit] bg-background/95 px-3 text-center">
+        <p className="flex max-w-full items-center gap-2 text-sm font-medium text-foreground">
+          <Lock
+            aria-hidden="true"
+            className="size-4 shrink-0"
+            strokeWidth={1.6}
+          />
           <span>
-            {freeTierBlockedReason ||
-              "Free tier ended — upgrade your account to use Entry"}
+            {freeTierBlockedReason || "Chat is unavailable right now."}
           </span>
-        </button>
-        {onSwitchToFreeModel && (
-          <button
-            type="button"
-            onClick={onSwitchToFreeModel}
-            className="cursor-pointer rounded-full border border-border bg-muted/60 px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-muted"
-          >
-            Use free model
-          </button>
-        )}
+        </p>
+        <div className="flex flex-wrap justify-center gap-2">
+          {onRetryGate && (
+            <button
+              type="button"
+              onClick={onRetryGate}
+              className="rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium hover:bg-muted"
+            >
+              Retry status
+            </button>
+          )}
+          {onViewOptions && (
+            <button
+              type="button"
+              onClick={onViewOptions}
+              className="rounded-lg bg-foreground px-3 py-2 text-xs font-medium text-background hover:opacity-85"
+            >
+              View options
+            </button>
+          )}
+          {onSwitchToFreeModel && (
+            <button
+              type="button"
+              onClick={onSwitchToFreeModel}
+              className="rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium hover:bg-muted"
+            >
+              Use free model
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -608,6 +646,7 @@ export function SessionChatContent({
   messageStartedAtMap,
   lastUserMessageSentAt,
   codeEditorDisabledReason,
+  managedChatPresentation,
 }: {
   initialIsOnlyChatInSession: boolean;
   /** Pre-computed generation duration (ms) per assistant message ID */
@@ -617,6 +656,7 @@ export function SessionChatContent({
   /** Fallback: last user message's createdAt, for refresh-during-stream */
   lastUserMessageSentAt: string | null;
   codeEditorDisabledReason: string | null;
+  managedChatPresentation?: ManagedChatPresentation;
 }) {
   const router = useRouter();
   const [isCreatingSandbox, setIsCreatingSandbox] = useState(false);
@@ -935,8 +975,8 @@ export function SessionChatContent({
   const upgradeLimitModal = useUpgradeLimitModal({
     planId: userPlan?.id,
     creditGateReason: creditGate?.reason ?? null,
-    chatErrorMessage: chat.error?.message ?? null,
   });
+  const { openAfterBlockedAttempt } = upgradeLimitModal;
   const {
     sandboxInfo,
     diff,
@@ -1166,6 +1206,60 @@ export function SessionChatContent({
   // fetch abort doesn't cleanly settle the hook status).
   const [userStopped, setUserStopped] = useState(false);
   const isChatInFlight = isChatInFlightStatus(status) && !userStopped;
+  const currentUpgradeAttemptRef = useRef<CurrentUpgradeAttempt | null>(null);
+  useEffect(() => {
+    const pending = consumeInitialUpgradeAttempt(chatInfo.id);
+    if (pending) currentUpgradeAttemptRef.current = pending;
+  }, [chatInfo.id]);
+  useEffect(() => {
+    const attempt = findCurrentAttemptEntitlement(
+      currentUpgradeAttemptRef.current,
+      chatInfo.id,
+      renderMessages,
+    );
+    if (!attempt || !userPlan?.id) return;
+    currentUpgradeAttemptRef.current = null;
+    if (getAutomaticUpgradeCode(attempt.code))
+      openAfterBlockedAttempt(attempt.code, attempt.detail);
+  }, [chatInfo.id, renderMessages, userPlan?.id, openAfterBlockedAttempt]);
+  // Actual finalizer may finish after the model stream. Read only this
+  // owned review's publication record; never infer success from terminal JSON.
+  const initialPublication = managedChatPresentation?.publication;
+  const { data: reviewPublication } = useSWR<ManagedReviewPublication>(
+    initialPublication && isReviewPublicationPending(initialPublication)
+      ? `/api/github/pr-reviews/${encodeURIComponent(initialPublication.runId)}/publication?chatId=${encodeURIComponent(chatInfo.id)}&sessionId=${encodeURIComponent(session.id)}`
+      : null,
+    async (url: string) => {
+      const response = await fetch(url, { cache: "no-store" });
+      if (!response.ok) throw new Error("Unable to refresh review publication");
+      return response.json();
+    },
+    {
+      refreshInterval: (record) =>
+        isReviewPublicationPending(record) ? 5000 : 0,
+      revalidateOnFocus: true,
+    },
+  );
+  const actualPublication =
+    reviewPublication?.runId === initialPublication?.runId
+      ? reviewPublication
+      : initialPublication;
+  const presentationMessages = useMemo(
+    () =>
+      projectManagedChatMessages(
+        renderMessages,
+        managedChatPresentation && actualPublication
+          ? { ...managedChatPresentation, publication: actualPublication }
+          : managedChatPresentation,
+        isChatInFlight,
+      ),
+    [
+      renderMessages,
+      managedChatPresentation,
+      actualPublication,
+      isChatInFlight,
+    ],
+  );
 
   const {
     until: untilState,
@@ -1889,6 +1983,16 @@ export function SessionChatContent({
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [sandboxCreateError, setSandboxCreateError] =
     useState<SandboxCreateErrorDetails | null>(null);
+  const syncSettledAdmission = useCallback(() => {
+    void requestStatusSync("force");
+  }, [requestStatusSync]);
+  const sandboxAdmission = useSandboxAdmission(
+    session.id,
+    session.status !== "archived",
+    syncSettledAdmission,
+    isChatInFlight,
+  );
+  const { recordQueuedStart } = sandboxAdmission;
   const [deleteMessageError, setDeleteMessageError] = useState<string | null>(
     null,
   );
@@ -2072,6 +2176,9 @@ export function SessionChatContent({
     built: BuiltComposerMessage,
   ): Promise<boolean> {
     if (composerGate) {
+      if (!freeTierGate && creditGate?.blocked && creditGate.kind) {
+        openAfterBlockedAttempt("PLAN_BALANCE_EXHAUSTED", creditGate.reason);
+      }
       return false;
     }
     const { payload: messagePayload, displayText: messageText } = built;
@@ -2205,6 +2312,15 @@ export function SessionChatContent({
         messagePayload,
         built.clientMessageId,
       );
+      currentUpgradeAttemptRef.current = {
+        chatId: chatInfo.id,
+        userMessageId: userMessage.id,
+        existingAssistantIds: new Set(
+          messages
+            .filter((message) => message.role === "assistant")
+            .map((message) => message.id),
+        ),
+      };
       const accepted = await sendUntilAcknowledged(
         userMessage.id,
         () => sendMessageWithPendingState(userMessage),
@@ -2863,43 +2979,61 @@ export function SessionChatContent({
     waitForSandboxReady,
   ]);
 
-  const _handleCreateNewSandbox = useCallback(async () => {
-    setIsCreatingSandbox(true);
-    setSandboxCreateError(null);
-
-    try {
-      const branchExistsOnOrigin = session.prNumber != null;
-      const shouldCreateNewBranch =
-        session.isNewBranch && !branchExistsOnOrigin;
-      const newSandbox = await createSandbox(
-        session.cloneUrl ?? undefined,
-        session.branch ?? undefined,
-        shouldCreateNewBranch,
-        session.id,
-        preferredSandboxType,
-      );
-      setSandboxInfo(newSandbox);
-      setSandboxTypeFromUnknown(newSandbox.type);
+  const _handleCreateNewSandbox = useCallback(
+    async (queueId?: string) => {
+      setIsCreatingSandbox(true);
       setSandboxCreateError(null);
-      void requestStatusSync("force");
-    } catch (err) {
-      const details = getSandboxCreateErrorDetails(err);
-      setSandboxCreateError(details);
-      console.error("Failed to create sandbox:", err);
-    } finally {
-      setIsCreatingSandbox(false);
-    }
-  }, [
-    session.prNumber,
-    session.isNewBranch,
-    session.cloneUrl,
-    session.branch,
-    session.id,
-    preferredSandboxType,
-    setSandboxInfo,
-    setSandboxTypeFromUnknown,
-    requestStatusSync,
-  ]);
+
+      try {
+        const branchExistsOnOrigin = session.prNumber != null;
+        const shouldCreateNewBranch =
+          session.isNewBranch && !branchExistsOnOrigin;
+        const newSandbox = await createSandbox(
+          session.cloneUrl ?? undefined,
+          session.branch ?? undefined,
+          shouldCreateNewBranch,
+          session.id,
+          preferredSandboxType,
+          queueId,
+        );
+        if (newSandbox.kind === "queued") {
+          recordQueuedStart(newSandbox.queued);
+          return false;
+        }
+        setSandboxInfo(newSandbox.sandbox);
+        setSandboxTypeFromUnknown(newSandbox.sandbox.type);
+        setSandboxCreateError(null);
+        void requestStatusSync("force");
+        return true;
+      } catch (err) {
+        const details = getSandboxCreateErrorDetails(err);
+        setSandboxCreateError(details);
+        if (
+          details.code === "SANDBOX_CAP_REACHED" ||
+          details.code === "PLAN_BALANCE_EXHAUSTED"
+        ) {
+          openAfterBlockedAttempt(details.code, details.message);
+        }
+        console.error("Failed to create sandbox:", err);
+        return false;
+      } finally {
+        setIsCreatingSandbox(false);
+      }
+    },
+    [
+      session.prNumber,
+      session.isNewBranch,
+      session.cloneUrl,
+      session.branch,
+      session.id,
+      preferredSandboxType,
+      setSandboxInfo,
+      setSandboxTypeFromUnknown,
+      requestStatusSync,
+      openAfterBlockedAttempt,
+      recordQueuedStart,
+    ],
+  );
 
   useEffect(() => {
     scrollIfAtBottom();
@@ -3440,7 +3574,7 @@ export function SessionChatContent({
         return true;
       }
 
-      if (isArchived) {
+      if (isArchived || sandboxAdmission.admission) {
         return false;
       }
 
@@ -3466,7 +3600,7 @@ export function SessionChatContent({
         if (hasSnapshot || hasRuntimeSandboxState || isHibernatingUi) {
           await _handleRestoreSnapshot();
         } else {
-          await _handleCreateNewSandbox();
+          if (!(await _handleCreateNewSandbox())) return false;
         }
 
         return waitForSandboxReady(12);
@@ -3491,6 +3625,7 @@ export function SessionChatContent({
       isRestoringSnapshot,
       isSandboxActive,
       waitForSandboxReady,
+      sandboxAdmission.admission,
     ]);
   const devServer = useDevServer({
     sessionId: session.id,
@@ -3789,6 +3924,7 @@ export function SessionChatContent({
         cwd={sandboxCwd}
         devServer={devServer}
         messages={messages}
+        contextMessages={renderMessages}
         hasRepo={hasRepo}
         hasExistingPr={hasExistingPr}
         existingPrUrl={existingPrUrl}
@@ -4038,7 +4174,10 @@ export function SessionChatContent({
                       <div className="space-y-6">
                         <ChatMessageFeed
                           cwd={sandboxCwd}
-                          messages={renderMessages}
+                          messages={presentationMessages}
+                          managedTaskMessageId={
+                            managedChatPresentation?.taskMessageId
+                          }
                           isStreaming={effectiveStatus === "streaming"}
                           onOpenFile={openFileTab}
                           onApproveTool={handleApproveTool}
@@ -4116,12 +4255,12 @@ export function SessionChatContent({
                 </div>
                 <ConversationFindBar
                   chatId={chatInfo.id}
-                  messages={renderMessages}
+                  messages={presentationMessages}
                   scrollerRef={containerRef}
                   onFindMarksChange={setFindMarks}
                 />
                 <ChatNavigator
-                  messages={renderMessages}
+                  messages={presentationMessages}
                   scrollerRef={containerRef}
                   isAtBottom={isAtBottom}
                   findMarks={findMarks}
@@ -4160,10 +4299,49 @@ export function SessionChatContent({
                       <span>Reconnecting to live stream</span>
                     </div>
                   )}
+                  {sandboxAdmission.admission && (
+                    <SandboxAdmissionNotice
+                      admission={sandboxAdmission.admission}
+                      workerStartFailed={sandboxAdmission.workerStartFailed}
+                      statusError={sandboxAdmission.statusError}
+                      cancelling={sandboxAdmission.cancelling}
+                      cancelError={sandboxAdmission.cancelError}
+                      onCancel={() => void sandboxAdmission.cancel()}
+                      retrying={isCreatingSandbox}
+                      onRetry={(queueId) => {
+                        if (
+                          !isCreatingSandbox &&
+                          sandboxAdmission.admission?.status === "waiting" &&
+                          sandboxAdmission.admission.queueId === queueId
+                        ) {
+                          void _handleCreateNewSandbox(queueId);
+                        }
+                      }}
+                    />
+                  )}
                   {sandboxCreateError && (
                     <SandboxCreateErrorBanner
                       error={sandboxCreateError}
                       onDismiss={() => setSandboxCreateError(null)}
+                      onViewOptions={
+                        getStructuredLimitCode(sandboxCreateError.code)
+                          ? () => {
+                              const code = getStructuredLimitCode(
+                                sandboxCreateError.code,
+                              );
+                              const mapped = resolveUpgradeModalFromError({
+                                planId: userPlan?.id,
+                                errorCode: code,
+                              });
+                              if (mapped && code)
+                                upgradeLimitModal.openModal(
+                                  sandboxCreateError.message,
+                                  mapped,
+                                  code,
+                                );
+                            }
+                          : undefined
+                      }
                     />
                   )}
                   {restoreError && (
@@ -4191,10 +4369,12 @@ export function SessionChatContent({
                     </div>
                   )}
                   <FreePromptNudgeChip
-                    isFreePlan={userPlan?.id === "free"}
+                    isFreePlan={
+                      userPlan?.id === "free" && !composerGate && !isArchived
+                    }
                     turnCountSignal={sentPrompts.length}
                     onOpenUpgrade={() =>
-                      upgradeLimitModal.openModal("free_daily_limit")
+                      upgradeLimitModal.openModal(null, "free_daily_limit")
                     }
                   />
                   {isArchivedReview ? (
@@ -4283,7 +4463,28 @@ export function SessionChatContent({
                           isArchived={isArchived}
                           snapshotPending={isArchiveSnapshotPending}
                           onUnarchive={unarchiveSession}
-                          router={router}
+                          onViewOptions={
+                            !freeTierGate &&
+                            ((creditGate?.blocked && creditGate.kind) ||
+                              paidModelGate)
+                              ? () =>
+                                  upgradeLimitModal.openModal(
+                                    composerGate?.reason,
+                                    undefined,
+                                    creditGate?.blocked && creditGate.kind
+                                      ? "PLAN_BALANCE_EXHAUSTED"
+                                      : "MODEL_PLAN_REQUIRED",
+                                  )
+                              : undefined
+                          }
+                          onRetryGate={
+                            freeTierGate ||
+                            (creditGate?.blocked && !creditGate.kind)
+                              ? () => {
+                                  void mutateWorkspaceCache("/api/models");
+                                }
+                              : undefined
+                          }
                           freeTierBlocked={Boolean(composerGate)}
                           freeTierBlockedReason={composerGate?.reason ?? null}
                           onSwitchToFreeModel={
@@ -4450,6 +4651,7 @@ export function SessionChatContent({
         open={upgradeLimitModal.open}
         reason={upgradeLimitModal.reason}
         detailMessage={upgradeLimitModal.detailMessage}
+        errorCode={upgradeLimitModal.errorCode}
         onClose={() => upgradeLimitModal.closeModal()}
         onSelectPlan={(planId) => {
           upgradeLimitModal.closeModal();

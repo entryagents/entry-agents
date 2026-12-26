@@ -9,6 +9,8 @@ import {
   type SessionUsageTotals,
   deriveContextWindowBreakdown,
   formatCostUsd,
+  formatCacheWriteTotal,
+  cacheWriteTotalDescription,
   formatPercentDisplay,
   formatShare,
 } from "@/app/sessions/[sessionId]/chats/[chatId]/workspace/context-usage-model";
@@ -230,6 +232,21 @@ export function ModelSelectorContextView({
             <div className="text-muted-foreground">Cache read</div>
             <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
               {formatTokens(info.sessionTotals.cacheReadTokens)}
+            </div>
+          </div>
+          <div
+            title={cacheWriteTotalDescription(info.sessionTotals)}
+            className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5"
+          >
+            <div className="text-muted-foreground">Cache write</div>
+            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
+              {formatCacheWriteTotal(info.sessionTotals)}
+            </div>
+          </div>
+          <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+            <div className="text-muted-foreground">Total tokens</div>
+            <div className="mt-0.5 font-mono font-medium text-foreground tabular-nums">
+              {formatTokens(info.sessionTotals.totalTokens)}
             </div>
           </div>
           <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">

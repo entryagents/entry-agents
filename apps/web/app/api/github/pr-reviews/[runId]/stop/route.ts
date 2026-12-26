@@ -27,6 +27,7 @@ export async function POST(_req: Request, context: RouteContext) {
   } else {
     await finalizePrReviewRunRecord({
       runId: run.id,
+      onlyIfActive: true,
       status: "cancelled",
     });
   }

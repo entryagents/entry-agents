@@ -2,7 +2,8 @@ name: CI
 
 on:
   pull_request:
-    branches: ["*"]
+    # Include stacked PRs whose base branch has slash-separated names.
+    branches: ["**"]
   push:
     branches: ["main"]
 

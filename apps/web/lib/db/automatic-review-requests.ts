@@ -1,0 +1,364 @@
+import { and, asc, desc, eq, inArray, lt, isNull, or } from "drizzle-orm";
+import { nanoid } from "nanoid";
+import { db } from "./client";
+import {
+  automaticPrReviewRequests as requests,
+  type AutomaticPrReviewRequestRow,
+  type NewPrReviewRunRow,
+  type NewSession,
+  type NewChat,
+  type NewChatMessage,
+  chatMessages,
+  prReviewRuns,
+  chats,
+  sessions,
+} from "./schema";
+import {
+  automaticRequestId,
+  automaticScopeKey,
+  type AutomaticReviewRequest,
+  type AutomaticReviewScope,
+} from "@/lib/review/automatic-request";
+
+export async function enqueueAutomaticReview(
+  payload: AutomaticReviewRequest,
+): Promise<AutomaticPrReviewRequestRow> {
+  const id = automaticRequestId(payload);
+  const [inserted] = await db
+    .insert(requests)
+    .values({
+      id,
+      scopeKey: automaticScopeKey(payload),
+      userId: payload.userId,
+      payload,
+      state: "pending",
+    })
+    .onConflictDoNothing({ target: requests.id })
+    .returning();
+  if (inserted) return inserted;
+  const [existing] = await db
+    .select()
+    .from(requests)
+    .where(eq(requests.id, id))
+    .limit(1);
+  if (!existing) throw new Error("Automatic review receipt disappeared");
+  return existing;
+}
+
+export async function listAutomaticReviewRequests(
+  scope?: AutomaticReviewScope,
+  limit = 10,
+) {
+  return db
+    .select()
+    .from(requests)
+    .where(
+      and(
+        inArray(requests.state, ["pending", "starting", "claimed"]),
+        scope ? eq(requests.scopeKey, automaticScopeKey(scope)) : undefined,
+      ),
+    )
+    .orderBy(
+      scope ? desc(requests.createdAt) : asc(requests.updatedAt),
+      desc(requests.id),
+    )
+    .limit(limit);
+}
+
+export async function claimAutomaticReviewRequest(id: string) {
+  // The partial unique index also rejects another head's concurrent claim.
+  try {
+    const [row] = await db
+      .update(requests)
+      .set({
+        state: "claimed",
+        claimToken: crypto.randomUUID(),
+        hookToken: "entry-review-" + crypto.randomUUID(),
+        updatedAt: new Date(),
+      })
+      .where(and(eq(requests.id, id), eq(requests.state, "pending")))
+      .returning();
+    return row;
+  } catch {
+    // No provider/model may be started when the admission cannot be proven.
+    console.warn("[auto-review] launch claim unavailable", { id });
+    return undefined;
+  }
+}
+
+export async function beginAutomaticReviewStart(
+  id: string,
+  claimToken: string,
+  reviewRunId: string,
+) {
+  const [row] = await db
+    .update(requests)
+    .set({ state: "starting", reviewRunId, updatedAt: new Date() })
+    .where(
+      and(
+        eq(requests.id, id),
+        eq(requests.claimToken, claimToken),
+        eq(requests.state, "claimed"),
+        eq(requests.reviewRunId, reviewRunId),
+      ),
+    )
+    .returning();
+  return row;
+}
+
+export async function finishAutomaticReviewRequest(
+  id: string,
+  state: "consumed" | "discarded",
+  reason: string,
+  claimToken?: string,
+) {
+  const [row] = await db
+    .update(requests)
+    .set({ state, reason, updatedAt: new Date() })
+    .where(
+      and(
+        eq(requests.id, id),
+        claimToken
+          ? and(
+              eq(requests.claimToken, claimToken),
+              inArray(requests.state, ["claimed", "starting"]),
+            )
+          : eq(requests.state, "pending"),
+      ),
+    )
+    .returning();
+  return row;
+}
+
+type ClaimedReviewSetup = {
+  session: NewSession;
+  chat: Pick<NewChat, "id" | "title" | "modelId">;
+  review: Omit<NewPrReviewRunRow, "id" | "createdAt" | "sessionId" | "chatId">;
+  initialMessage: Pick<NewChatMessage, "id" | "parts">;
+};
+
+/** All visible automatic-review setup must share the receipt claim lock.
+ * A crash, constraint failure or stale/discarded claim cannot leave an
+ * unattached running session, chat or prompt. A committed retry cannot
+ * allocate another setup for the same claim. */
+export async function createClaimedPrReviewSetup(
+  id: string,
+  claimToken: string,
+  setup: ClaimedReviewSetup,
+) {
+  return db.transaction(async (tx) => {
+    const [claim] = await tx
+      .select()
+      .from(requests)
+      .where(
+        and(
+          eq(requests.id, id),
+          eq(requests.state, "claimed"),
+          eq(requests.claimToken, claimToken),
+        ),
+      )
+      .for("update");
+    if (!claim || claim.reviewRunId)
+      throw new Error("Automatic launch claim unavailable");
+
+    // Do not link a different user's workspace, PR or head to the claim.
+    // All mutable session/chat foreign keys are constructed in this transaction.
+    const { session, chat, review, initialMessage } = setup;
+    if (
+      claim.userId !== session.userId ||
+      claim.userId !== review.userId ||
+      claim.scopeKey !== automaticScopeKey(review) ||
+      claim.id !== automaticRequestId(review) ||
+      session.kind !== "pr_review" ||
+      session.readOnlyGithub !== true ||
+      session.status !== "running" ||
+      session.repoOwner?.toLowerCase() !== review.repoOwner.toLowerCase() ||
+      session.repoName?.toLowerCase() !== review.repoName.toLowerCase() ||
+      session.prNumber !== review.prNumber ||
+      review.status !== "queued" ||
+      review.triggerType !== claim.payload.triggerType
+    ) {
+      throw new Error("Automatic review setup does not match its claim");
+    }
+
+    const [sessionRecord] = await tx
+      .insert(sessions)
+      .values(session)
+      .returning();
+    if (!sessionRecord)
+      throw new Error("Failed to create automatic review session");
+    const [chatRecord] = await tx
+      .insert(chats)
+      .values({
+        ...chat,
+        sessionId: sessionRecord.id,
+        status: "queued",
+        runStatusUpdatedAt: new Date(),
+      })
+      .returning();
+    if (!chatRecord) throw new Error("Failed to create automatic review chat");
+
+    const [runRecord] = await tx
+      .insert(prReviewRuns)
+      .values({
+        ...review,
+        id: `prev_${nanoid(12)}`,
+        sessionId: sessionRecord.id,
+        chatId: chatRecord.id,
+      })
+      .returning();
+    if (!runRecord) throw new Error("Failed to create automatic review run");
+
+    // Strict insert: a message id collision must roll back, not silently
+    // produce a queued workflow whose accepted initial message is missing.
+    await tx
+      .insert(chatMessages)
+      .values({ ...initialMessage, chatId: chatRecord.id, role: "user" });
+
+    const [linked] = await tx
+      .update(requests)
+      .set({
+        reviewRunId: runRecord.id,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(requests.id, id),
+          eq(requests.state, "claimed"),
+          eq(requests.claimToken, claimToken),
+          isNull(requests.reviewRunId),
+        ),
+      )
+      .returning({ id: requests.id });
+    if (!linked) throw new Error("Automatic launch claim changed during setup");
+    return { sessionRecord, chatRecord, runRecord };
+  });
+}
+
+/** Only an unstarted claim is safe to abandon. The external start marker
+ * is irreversible and never retried blindly. */
+export async function discardUnstartedAutomaticReview(
+  id: string,
+  claimToken: string,
+  staleBefore?: Date,
+) {
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .update(requests)
+      .set({
+        state: "discarded",
+        reason: "Automatic review stopped before workflow start.",
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(requests.id, id),
+          eq(requests.claimToken, claimToken),
+          eq(requests.state, "claimed"),
+          staleBefore ? lt(requests.updatedAt, staleBefore) : undefined,
+        ),
+      )
+      .returning();
+    if (row?.reviewRunId) {
+      const [review] = await tx
+        .update(prReviewRuns)
+        .set({
+          status: "failed",
+          errorMessage: "Automatic review interrupted before workflow start.",
+          completedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(prReviewRuns.id, row.reviewRunId),
+            eq(prReviewRuns.status, "queued"),
+          ),
+        )
+        .returning();
+      if (review?.chatId && review.sessionId) {
+        const [settled] = await tx
+          .update(chats)
+          .set({ status: "failed", runStatusUpdatedAt: new Date() })
+          .where(
+            and(
+              eq(chats.id, review.chatId),
+              eq(chats.sessionId, review.sessionId),
+              isNull(chats.activeStreamId),
+              inArray(chats.status, ["idle", "queued"]),
+            ),
+          )
+          .returning({ id: chats.id });
+        if (settled)
+          await tx
+            .update(sessions)
+            .set({ status: "failed" })
+            .where(
+              and(
+                eq(sessions.id, review.sessionId),
+                eq(sessions.userId, review.userId),
+                eq(sessions.kind, "pr_review"),
+                eq(sessions.status, "running"),
+              ),
+            );
+      }
+    }
+    return row;
+  });
+}
+
+/** Rotate unresolved rows to the back of the daily reconciliation batch.
+ * Do not touch a claimed row's last-state time (used for stale prestart CAS). */
+export async function touchAutomaticReviewRequest(id: string, reason?: string) {
+  await db
+    .update(requests)
+    .set({ updatedAt: new Date(), ...(reason ? { reason } : {}) })
+    .where(
+      and(
+        eq(requests.id, id),
+        inArray(requests.state, ["pending", "starting"]),
+      ),
+    );
+}
+
+/** A real workflow's terminal callback is stronger than a missing hook.
+ * The callback's run id comes from Workflow metadata, never a webhook or
+ * browser. It must match the linked review/chat/user. */
+export async function consumeAutomaticReviewTerminal(params: {
+  reviewRunId: string;
+  workflowRunId: string;
+  chatId: string;
+  userId: string;
+}) {
+  return db.transaction(async (tx) => {
+    const [review] = await tx
+      .update(prReviewRuns)
+      .set({ workflowRunId: params.workflowRunId })
+      .where(
+        and(
+          eq(prReviewRuns.id, params.reviewRunId),
+          eq(prReviewRuns.userId, params.userId),
+          eq(prReviewRuns.chatId, params.chatId),
+          inArray(prReviewRuns.status, ["completed", "failed", "cancelled"]),
+          or(
+            isNull(prReviewRuns.workflowRunId),
+            eq(prReviewRuns.workflowRunId, params.workflowRunId),
+          ),
+        ),
+      )
+      .returning();
+    if (!review) return;
+    await tx
+      .update(requests)
+      .set({
+        state: "consumed",
+        reason: "Authoritative workflow terminal callback.",
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(requests.reviewRunId, review.id),
+          eq(requests.userId, params.userId),
+          eq(requests.state, "starting"),
+        ),
+      );
+  });
+}

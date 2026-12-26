@@ -6,10 +6,12 @@ import {
   isChatStoppedByUser,
   markChatStoppedByUser,
 } from "@/lib/chat/stop-latch";
+import { MAX_DIAGNOSTIC_AGE_MS } from "@/lib/chat/chat-diagnostic-schema";
 import { reportChatDiagnostic } from "@/lib/chat/report-chat-diagnostic";
 import { StreamDivergenceTracker } from "@/lib/chat/stream-divergence-tracker";
 import {
   SUBMITTED_PROBE_GRACE_MS,
+  getEffectiveAssistantCheckpointRevision,
   getStreamRecoveryDecision,
   getStreamRecoveryDelayMs,
   isChatStreamingProbeResponse,
@@ -165,8 +167,11 @@ export function useStreamRecovery({
         const operationActive = isStreamOperationActive?.() ?? false;
 
         const serverChat = payload.chats.find((chat) => chat.id === chatId);
+        const effectiveCheckpointRevision = serverChat
+          ? getEffectiveAssistantCheckpointRevision(serverChat)
+          : undefined;
         const serverStamp = serverChat
-          ? `${serverChat.isStreaming}:${serverChat.status ?? ""}:${serverChat.updatedAt ?? ""}:${serverChat.lastAssistantMessageAt ?? ""}`
+          ? `${serverChat.isStreaming}:${serverChat.status ?? ""}:${effectiveCheckpointRevision === undefined ? (serverChat.updatedAt ?? "") : (effectiveCheckpointRevision ?? "")}:${serverChat.lastAssistantMessageAt ?? ""}`
           : "missing";
         const previous =
           lastServerStampRef.current?.chatId === chatId
@@ -253,8 +258,8 @@ export function useStreamRecovery({
 
         // Detect ALL three silent live-stream stalls cleanly without false positives:
         // 1. Run handoff mismatch (`serverChat.activeStreamId !== clientActiveWorkflowRunId`)
-        // 2. Server-ahead-of-stream: Postgres `updatedAt` keeps advancing with new
-        //    reasoning/tool checkpoints while parsed UI chunks (`lastUiChunkAt`)
+        // 2. Server-ahead-of-stream: durable checkpoint revision keeps advancing
+        //    (legacy pinned runs use Postgres updatedAt) while parsed UI chunks (`lastUiChunkAt`)
         //    stay frozen (even if 10s `: keepalive\n\n` bytes keep arriving!).
         // 3. Dead TCP socket: even 10s SSE keepalives stop arriving (>25s foreground,
         //    >5s after tab visibility return).
@@ -264,6 +269,7 @@ export function useStreamRecovery({
         const divergence = divergenceTrackerRef.current.evaluate({
           now: nowAfterProbe,
           serverUpdatedAt: serverChat.updatedAt,
+          serverAssistantCheckpointRevision: effectiveCheckpointRevision,
           serverActiveStreamId: serverChat.activeStreamId,
           clientActiveWorkflowRunId,
           clientLastUiChunkAt,
@@ -292,11 +298,17 @@ export function useStreamRecovery({
               serverRunId: serverChat.activeStreamId ?? null,
               lastChunkAgeMs:
                 clientLastTransportByteAt > 0
-                  ? Math.max(0, nowAfterProbe - clientLastTransportByteAt)
+                  ? Math.min(
+                      MAX_DIAGNOSTIC_AGE_MS,
+                      Math.max(0, nowAfterProbe - clientLastTransportByteAt),
+                    )
                   : null,
               lastUiChunkAgeMs:
                 clientLastUiChunkAt > 0
-                  ? Math.max(0, nowAfterProbe - clientLastUiChunkAt)
+                  ? Math.min(
+                      MAX_DIAGNOSTIC_AGE_MS,
+                      Math.max(0, nowAfterProbe - clientLastUiChunkAt),
+                    )
                   : null,
               isVisibilityRecovery: Boolean(opts?.isVisibilityRecovery),
             },
@@ -306,10 +318,14 @@ export function useStreamRecovery({
           // with its stream stop/replace. Let reconnect own the reconcile.
           retryChatStream({ auto: true, strategy: "reconnect" });
         } else if (serverAdvancedWhileHidden) {
-          // Even if the SSE socket stayed alive across a tab switch, merge the
-          // latest Postgres checkpoint immediately so the UI catches up in <200ms
-          // instead of waiting for buffered/throttled browser frames.
-          void Promise.resolve(onReconcileSnapshot?.()).catch(() => {});
+          // Catch up through the serialized reader replacement, not a direct
+          // setMessages while the AI SDK's activeResponse is still consuming
+          // buffered frames and can overwrite the server checkpoint.
+          if (operationActive || live.isChatInFlight) {
+            retryChatStream({ auto: true, strategy: "reconnect" });
+          } else {
+            await onReconcileSnapshot?.();
+          }
         }
       } catch {
         // Ignore transient probe failures and try again on next interval.

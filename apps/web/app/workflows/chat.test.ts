@@ -39,14 +39,14 @@ const sleepCalls: unknown[] = [];
 let onDurableSleep: (() => void) | undefined;
 
 type TestResolvedChatSandboxRuntime = {
-  sandboxState: {
+  sandboxState?: {
     type: "vercel";
     sandboxName: string;
     expiresAt: number;
   };
-  workingDirectory: string;
-  currentBranch: string;
-  environmentDetails: string;
+  workingDirectory?: string;
+  currentBranch?: string;
+  environmentDetails?: string;
   skills: never[];
   didSetupWorkspace: boolean;
   sessionTitle: string;
@@ -93,13 +93,13 @@ const spies = {
   ),
   persistFinalAssistantMessage: mock(
     (_chatId?: unknown, _message?: unknown, _workflowRunId?: unknown) =>
-      Promise.resolve(),
+      Promise.resolve(true),
   ),
   reconcileSessionStatusStep: mock((_sessionId?: unknown, _reason?: unknown) =>
     Promise.resolve({ reconciled: true, telemetryPersisted: true }),
   ),
-  persistSandboxState: mock((_sessionId?: unknown, _sandboxState?: unknown) =>
-    Promise.resolve(),
+  persistSandboxState: mock((_sessionId?: unknown, sandboxState?: unknown) =>
+    Promise.resolve(sandboxState),
   ),
   resolveChatSandboxRuntime: mock((_params: { assistantId?: string }) => {
     return Promise.resolve(createResolvedChatSandboxRuntime());
@@ -140,6 +140,9 @@ const spies = {
     }
   }),
   recordWorkflowUsage: mock(() => Promise.resolve()),
+  finalizeAutomationOrPrReviewRunStep: mock((_params: unknown) =>
+    Promise.resolve(),
+  ),
   backupSessionWorkspaceStep: mock(
     (_sessionId?: unknown, _sandboxState?: unknown) => Promise.resolve(true),
   ),
@@ -226,6 +229,8 @@ let agentStreamParts: Array<Record<string, unknown>> = [];
 let agentStreamSetupError: Error | undefined;
 let agentRawStreamError: Error | undefined;
 let agentStreamAttempts = 0;
+let simulateWorkspaceToolDemand = false;
+let demandKickCalls = 0;
 let agentAssistantParts: Array<Record<string, unknown>> | undefined;
 let agentFinishReason = "stop";
 let agentRawFinishReason: string | undefined = "provider_stop";
@@ -243,6 +248,7 @@ let agentResponseHeaders: Record<string, string> | undefined;
 let agentResponseBody: unknown;
 let agentProviderMetadata: Record<string, unknown> | undefined;
 let agentInputMessages: unknown;
+const agentStreamOptions: Record<string, unknown>[] = [];
 
 function buildAgentSteps() {
   return [
@@ -322,8 +328,24 @@ mock.module("@/app/config", () => ({
   ...realAppConfig,
   webAgent: {
     tools: {},
-    stream: async ({ messages }: { messages: unknown }) => {
+    stream: async ({
+      messages,
+      options,
+    }: {
+      messages: unknown;
+      options: Record<string, unknown> & {
+        sandboxLifecycleHooks?: { beforeCommand(): Promise<unknown> };
+      };
+    }) => {
+      agentStreamOptions.push(options);
       agentStreamAttempts++;
+      if (simulateWorkspaceToolDemand) {
+        const gate = options?.sandboxLifecycleHooks?.beforeCommand;
+        if (!gate) throw new Error("Missing workspace demand gate");
+        const results = await Promise.allSettled([gate(), gate(), gate()]);
+        if (results.some((r) => r.status !== "rejected"))
+          throw new Error("Expected capacity refusal before execution");
+      }
       if (agentStreamSetupError) throw agentStreamSetupError;
       agentInputMessages = structuredClone(messages);
       return {
@@ -464,6 +486,23 @@ mock.module("@/lib/chat/ui-part-guards", () => ({
   generateWorkflowMessageId: () => "gen-id-1",
 }));
 
+mock.module("@/lib/sandbox/provisioning-kick", () => ({
+  kickSandboxProvisioningWorkflow: async (
+    _sessionId: string,
+    _queueId?: string,
+    queueOnCapacity?: boolean,
+  ) => {
+    demandKickCalls++;
+    if (queueOnCapacity !== false)
+      throw new Error("Automatic tool demand must not enqueue");
+    Object.assign(testSessionRecord, {
+      lifecycleState: "failed",
+      lifecycleError:
+        "SANDBOX_CONCURRENCY_LIMIT_REACHED: three workspaces active",
+    });
+    return { status: "started" };
+  },
+}));
 mock.module("@entry-agents/agent", () => ({}));
 
 mock.module("@/lib/db/sessions", () => ({
@@ -488,16 +527,19 @@ mock.module("@/lib/db/user-preferences", () => ({
 // unchanged. Tests that specifically want to exercise a gating branch
 // override these via mock.module again, scoped locally with
 // beforeEach/afterEach around that test (see below).
+let testAdmin = false;
 mock.module("@/lib/db/users", () => ({
   ...realDbUsers,
-  isUserAdmin: mock(() => Promise.resolve(false)),
+  isUserAdmin: mock(() => Promise.resolve(testAdmin)),
 }));
 
+let testFreeGateEnabled = true;
+let testFreeDailyExceeded = false;
 const realPlatformSettings = await import("@/lib/db/platform-settings");
 mock.module("@/lib/db/platform-settings", () => ({
   ...realPlatformSettings,
   getFreeTierGateStatus: mock(() =>
-    Promise.resolve({ enabled: true, reason: null }),
+    Promise.resolve({ enabled: testFreeGateEnabled, reason: null }),
   ),
   getFreeTierModelId: mock(() =>
     Promise.resolve("deepseek/deepseek-v4.1-flash"),
@@ -505,7 +547,9 @@ mock.module("@/lib/db/platform-settings", () => ({
   setFreeTierModelId: mock(() => Promise.resolve()),
 }));
 
-let testBillingPlan: "free" | "pro" = "pro";
+let testBillingPlan: "free" | "pro" | "builder_monthly" = "pro";
+let testBalanceCents = 100_000;
+let testUsageWindowCents = 0;
 const realCreditLedger = await import("@/lib/billing/credit-ledger");
 const meteredDebits = mock(
   async (
@@ -519,7 +563,7 @@ mock.module("@/lib/billing/credit-ledger", () => ({
   getUserBillingState: mock(() =>
     Promise.resolve({
       plan: testBillingPlan,
-      creditBalanceCents: 100_000,
+      creditBalanceCents: testBalanceCents,
       billingCycleAnchor: null,
       billingCustomerCode: null,
       billingSubscriptionCode: null,
@@ -528,11 +572,21 @@ mock.module("@/lib/billing/credit-ledger", () => ({
   enforcePlanExpiry: mock(() =>
     Promise.resolve({
       plan: testBillingPlan,
-      creditBalanceCents: 100_000,
+      creditBalanceCents: testBalanceCents,
       billingCycleAnchor: null,
       billingCustomerCode: null,
       billingSubscriptionCode: null,
     }),
+  ),
+  getUsageWindowTotals: mock(() =>
+    Promise.resolve({
+      last5HoursCents: testUsageWindowCents,
+      last7DaysCents: testUsageWindowCents,
+      cycleCents: testUsageWindowCents,
+    }),
+  ),
+  getUserCreditBreakdown: mock(() =>
+    Promise.resolve({ purchasedCreditCents: 0 }),
   ),
   expireStaleTopUps: mock(() => Promise.resolve({ expiredCents: 0 })),
   claimUserBillingTurn: mock(() => Promise.resolve(true)),
@@ -541,21 +595,33 @@ mock.module("@/lib/billing/credit-ledger", () => ({
   releaseUserBillingTurn: mock(() => Promise.resolve()),
 }));
 
+let testConcurrencyCode:
+  | "SANDBOX_LIMIT_REACHED"
+  | "PER_SANDBOX_CONCURRENCY_REACHED"
+  | null = null;
 mock.module("@/lib/billing/turn-concurrency", () => ({
   checkAndAdmitConcurrentTurn: mock(() =>
-    Promise.resolve({
-      allowed: true,
-      sharedSandbox: false,
-      activeSandboxes: 0,
-      limit: 1,
-    }),
+    Promise.resolve(
+      testConcurrencyCode
+        ? {
+            allowed: false,
+            reason: "Temporary sandbox contention; retry when a slot frees.",
+            code: testConcurrencyCode,
+          }
+        : {
+            allowed: true,
+            sharedSandbox: false,
+            activeSandboxes: 0,
+            limit: 1,
+          },
+    ),
   ),
 }));
 
 mock.module("@/lib/billing/free-daily-limit", () => ({
   FREE_DAILY_MESSAGE_LIMIT: 50,
   countUserMessagesLast24Hours: mock(() => Promise.resolve(0)),
-  isFreeDailyLimitExceeded: mock(() => false),
+  isFreeDailyLimitExceeded: mock(() => testFreeDailyExceeded),
 }));
 
 // lib/billing/plans.ts is pure (no DB import) -- no mock needed, the
@@ -694,12 +760,20 @@ const spyDefaults = new Map(
 beforeEach(() => {
   writtenChunks.length = 0;
   runStatus = "running";
+  testAdmin = false;
+  testFreeGateEnabled = true;
+  testFreeDailyExceeded = false;
+  testBalanceCents = 100_000;
+  testUsageWindowCents = 0;
+  testConcurrencyCode = null;
   sleepCalls.length = 0;
   meteredDebits.mockClear();
   onDurableSleep = undefined;
   agentStreamSetupError = undefined;
   agentRawStreamError = undefined;
   agentStreamAttempts = 0;
+  simulateWorkspaceToolDemand = false;
+  demandKickCalls = 0;
   agentStreamParts = [
     { type: "text-start", id: "test-text" },
     { type: "text-delta", id: "test-text", delta: "Hello!" },
@@ -720,6 +794,7 @@ beforeEach(() => {
   agentResponseBody = undefined;
   agentProviderMetadata = undefined;
   agentInputMessages = undefined;
+  agentStreamOptions.length = 0;
   streamOnFinishCallback = undefined;
   testSessionRecord = {
     id: "session-1",
@@ -762,6 +837,52 @@ beforeEach(() => {
 });
 
 describe("runAgentWorkflow", () => {
+  test("admin distinct sandbox capacity is not a model-start failure", async () => {
+    testAdmin = true;
+    testConcurrencyCode = "SANDBOX_LIMIT_REACHED";
+
+    await runAgentWorkflow(makeOptions());
+    expect(spies.resolveChatSandboxRuntime).toHaveBeenCalled();
+    expect(agentStreamAttempts).toBeGreaterThan(0);
+  });
+
+  test("a same-sandbox admission stop preserves prior tool work and is typed independently of credits", async () => {
+    testConcurrencyCode = "PER_SANDBOX_CONCURRENCY_REACHED";
+    const priorParts = [
+      { type: "text" as const, text: "Previous work is retained." },
+      {
+        type: "tool-bash" as const,
+        state: "output-available" as const,
+        toolCallId: "prior-command",
+        input: { command: "pnpm test" },
+        output: { stdout: "All tests pass", exitCode: 0 },
+      },
+    ];
+    await runAgentWorkflow(
+      makeOptions({
+        messages: [
+          {
+            id: "assistant-1",
+            role: "assistant",
+            parts: priorParts,
+            metadata: {},
+          },
+        ],
+      }),
+    );
+    expect(spies.resolveChatSandboxRuntime).not.toHaveBeenCalled();
+    expect(agentStreamAttempts).toBe(0);
+    const persisted = spies.persistFinalAssistantMessage.mock.calls[0]?.[1] as {
+      parts: unknown[];
+      metadata?: { turnError?: string; turnErrorCode?: string };
+    };
+    expect(persisted.parts).toEqual(priorParts);
+    expect(persisted.metadata).toMatchObject({
+      turnError: "Temporary sandbox contention; retry when a slot frees.",
+      turnErrorCode: "PER_SANDBOX_CONCURRENCY_REACHED",
+    });
+  });
+
   test("throws when no messages provided", async () => {
     try {
       await runAgentWorkflow(makeOptions({ messages: [] }));
@@ -1041,6 +1162,7 @@ describe("runAgentWorkflow", () => {
           },
         ]),
       }),
+      "wrun_test-123",
     );
     const recorded = spies.recordWorkflowUsage.mock.calls as unknown[][];
     expect(recorded.at(-1)?.[5]).toMatchObject({
@@ -1082,6 +1204,7 @@ describe("runAgentWorkflow", () => {
           }),
         ]),
       }),
+      "wrun_test-123",
     );
   });
 
@@ -1145,6 +1268,7 @@ describe("runAgentWorkflow", () => {
           },
         ],
       }),
+      "wrun_test-123",
     );
   });
 
@@ -1361,6 +1485,77 @@ describe("runAgentWorkflow", () => {
       selectedModelId: "anthropic/claude-opus-4.6",
       modelId: "anthropic/claude-opus-4.6",
     });
+  });
+
+  test("managed final budget step is tool-free across a global segment offset", async () => {
+    await runAgentWorkflow(
+      makeOptions({
+        automationRunId: "run-test",
+        automationId: "auto-test",
+        unattended: true,
+        maxSteps: 51,
+        stepOffset: 50,
+      }),
+    );
+    expect(agentStreamOptions).toHaveLength(1);
+    expect(agentStreamOptions[0]).toMatchObject({
+      managedFinalStep: true,
+      toolset: [],
+    });
+  });
+
+  test("managed review at a spent budget cannot publish text from a tool step", async () => {
+    agentFinishReason = "tool-calls";
+    agentRawFinishReason = "provider_tool_use";
+    agentAssistantParts = [
+      { type: "text", text: "Private progress, not a terminal review." },
+      {
+        type: "tool-github_read",
+        state: "output-available",
+        toolCallId: "read-1",
+        input: {},
+        output: {},
+      },
+    ];
+    await runAgentWorkflow(
+      makeOptions({
+        prReviewRunId: "review-test",
+        unattended: true,
+        maxSteps: 51,
+        stepOffset: 50,
+      }),
+    );
+    expect(agentStreamOptions[0]).toMatchObject({
+      managedFinalStep: true,
+      toolset: [],
+    });
+    expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workflowStatus: "failed",
+        assistantText: "",
+        errorMessage: expect.stringContaining("execution step budget"),
+      }),
+    );
+  });
+
+  test("managed run before the global final step still receives normal tool scope", async () => {
+    await runAgentWorkflow(
+      makeOptions({
+        automationRunId: "run-test",
+        automationId: "auto-test",
+        unattended: true,
+        maxSteps: 52,
+        stepOffset: 50,
+      }),
+    );
+    expect(agentStreamOptions[0]?.managedFinalStep).toBeUndefined();
+    expect(agentStreamOptions[0]?.toolset).not.toEqual([]);
+  });
+
+  test("ordinary chat retains tools on its final step", async () => {
+    await runAgentWorkflow(makeOptions({ maxSteps: 1 }));
+    expect(agentStreamOptions[0]?.managedFinalStep).toBeUndefined();
+    expect(agentStreamOptions[0]?.toolset).not.toEqual([]);
   });
 
   test("marks workflow run as failed when maxSteps is exhausted", async () => {
@@ -1815,6 +2010,64 @@ describe("runAgentWorkflow", () => {
     expect(callOrder).toEqual(["refresh-lifecycle", "clear-stream"]);
   });
 
+  test("true first-tool capacity refusal preserves output and stops further model calls without automatic queue or upgrade", async () => {
+    simulateWorkspaceToolDemand = true;
+    spies.resolveChatSandboxRuntime.mockImplementationOnce(async () => ({
+      didSetupWorkspace: false,
+      sessionTitle: "Capacity test",
+      skills: [],
+    }));
+    const partial = [
+      { type: "text" as const, text: "Already completed read-only analysis." },
+      {
+        type: "tool-bash",
+        toolCallId: "blocked-tool",
+        state: "output-error",
+        input: { command: "pnpm test" },
+        errorText: "Workspace unavailable",
+      },
+    ];
+    agentAssistantParts = partial;
+    agentFinishReason = "tool-calls";
+    agentStreamParts = [
+      {
+        type: "finish-step",
+        finishReason: "tool-calls",
+        usage: agentTotalUsage,
+      },
+    ];
+    await runAgentWorkflow(
+      makeOptions({ maxSteps: 5, autoCommitEnabled: true }),
+    );
+    expect(agentStreamAttempts).toBe(1);
+    expect(demandKickCalls).toBe(1);
+    expect(spies.persistAssistantMessage).toHaveBeenCalledWith(
+      "chat-1",
+      expect.objectContaining({
+        parts: partial,
+        metadata: expect.objectContaining({
+          turnErrorCode: "SANDBOX_CAPACITY_UNAVAILABLE",
+          turnError: expect.stringContaining("operation did not start"),
+        }),
+      }),
+      "wrun_test-123",
+    );
+    expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+  });
+
+  test("plain chat without a live workspace never persists/connects a sandbox", async () => {
+    spies.resolveChatSandboxRuntime.mockImplementationOnce(async () => ({
+      didSetupWorkspace: false,
+      sessionTitle: "Plain chat",
+      skills: [],
+    }));
+    await runAgentWorkflow(makeOptions());
+    expect(spies.persistSandboxState).not.toHaveBeenCalled();
+    expect(spies.hasAutoCommitChangesStep).not.toHaveBeenCalled();
+    expect(spies.refreshLifecycleActivity).not.toHaveBeenCalled();
+    expect(spies.kickSandboxLifecycleStep).not.toHaveBeenCalled();
+  });
+
   test("persists sandbox state when sandbox is present", async () => {
     await runAgentWorkflow(makeOptions());
 
@@ -2248,10 +2501,27 @@ describe("runAgentWorkflow", () => {
     expect(spies.runAutoCreatePrStep).not.toHaveBeenCalled();
   });
 
+  test("losing final ownership skips publication and queued successor side effects", async () => {
+    spies.persistFinalAssistantMessage.mockImplementationOnce(
+      async () => false,
+    );
+    await runAgentWorkflow(
+      makeOptions({
+        prReviewRunId: "review-stale",
+        unattended: true,
+        maxSteps: 2,
+      }),
+    );
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalledTimes(1);
+    expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+    expect(spies.reconcileSessionStatusStep).not.toHaveBeenCalled();
+    expect(spies.finalizeAutomationOrPrReviewRunStep).not.toHaveBeenCalled();
+  });
   test("chains next queued prompt into a fresh durable workflow after turn finalization", async () => {
     const callOrder: string[] = [];
     spies.persistFinalAssistantMessage.mockImplementationOnce(async () => {
       callOrder.push("persistFinalAssistantMessage");
+      return true;
     });
     spies.releaseUserBillingTurnStep.mockImplementationOnce(async () => {
       callOrder.push("releaseUserBillingTurnStep");
@@ -3030,6 +3300,113 @@ describe("runAgentWorkflow", () => {
         getChatById: async () => testChatRecord,
         getSessionById: async () => testSessionRecord,
       }));
+    }
+  });
+
+  test("authoritative free daily, free temporary capacity, balance and paid window gates persist distinct codes", async () => {
+    const previousPlan = testBillingPlan;
+    const previousModel = testChatRecord.modelId;
+    try {
+      for (const scenario of [
+        {
+          plan: "free" as const,
+          daily: true,
+          enabled: true,
+          balance: 100_000,
+          usage: 0,
+          code: "FREE_DAILY_LIMIT_REACHED",
+        },
+        {
+          plan: "free" as const,
+          daily: false,
+          enabled: false,
+          balance: 100_000,
+          usage: 0,
+          code: "FREE_TIER_TEMPORARILY_DISABLED",
+        },
+        {
+          plan: "pro" as const,
+          daily: false,
+          enabled: true,
+          balance: 0,
+          usage: 0,
+          code: "PLAN_BALANCE_EXHAUSTED",
+        },
+        {
+          plan: "builder_monthly" as const,
+          daily: false,
+          enabled: true,
+          balance: 100_000,
+          usage: 100_000,
+          code: "PLAN_WINDOW_LIMIT_REACHED",
+        },
+      ]) {
+        testBillingPlan = scenario.plan;
+        testChatRecord.modelId = "deepseek/deepseek-v4.1-flash";
+        testFreeDailyExceeded = scenario.daily;
+        testFreeGateEnabled = scenario.enabled;
+        testBalanceCents = scenario.balance;
+        testUsageWindowCents = scenario.usage;
+        await runAgentWorkflow(makeOptions());
+        expect(
+          spies.persistFinalAssistantMessage.mock.calls.at(-1)?.[1],
+        ).toMatchObject({ metadata: { turnErrorCode: scenario.code } });
+      }
+      expect(agentStreamAttempts).toBe(0);
+      expect(spies.resolveChatSandboxRuntime).not.toHaveBeenCalled();
+    } finally {
+      testBillingPlan = previousPlan;
+      testChatRecord.modelId = previousModel;
+    }
+  });
+
+  test("a setup gate appends its notice without erasing previously persisted assistant work", async () => {
+    const previousPlan = testBillingPlan;
+    const previousModelId = testChatRecord.modelId;
+    testBillingPlan = "free";
+    testChatRecord = {
+      ...testChatRecord,
+      modelId: "anthropic/claude-opus-4.6",
+    };
+    const priorParts = [
+      { type: "text" as const, text: "Completed earlier checkpoint." },
+      {
+        type: "tool-bash" as const,
+        state: "output-available" as const,
+        toolCallId: "prior-command",
+        input: { command: "pnpm test" },
+        output: { stdout: "All tests pass", exitCode: 0 },
+      },
+    ];
+    try {
+      await runAgentWorkflow(
+        makeOptions({
+          messages: [
+            {
+              id: "assistant-1",
+              role: "assistant",
+              parts: priorParts,
+              metadata: {},
+            },
+          ],
+        }),
+      );
+      expect(spies.resolveChatSandboxRuntime).not.toHaveBeenCalled();
+      expect(spies.persistFinalAssistantMessage).toHaveBeenCalledTimes(1);
+      const persisted = spies.persistFinalAssistantMessage.mock
+        .calls[0]?.[1] as {
+        parts: unknown[];
+        metadata?: { turnError?: string; turnErrorCode?: string };
+      };
+      expect(persisted.parts).toEqual(priorParts);
+      expect(persisted.metadata).toMatchObject({
+        turnError:
+          "This model requires a paid plan. Upgrade your plan to chat with paid models.",
+        turnErrorCode: "MODEL_PLAN_REQUIRED",
+      });
+    } finally {
+      testBillingPlan = previousPlan;
+      testChatRecord = { ...testChatRecord, modelId: previousModelId };
     }
   });
 

@@ -140,6 +140,7 @@ export {
   enrichUsageWithProviderCache,
   extractCachedInputTokens,
   extractCacheWriteTokens,
+  extractReportedCacheWriteTokens,
   sumLanguageModelUsage,
 } from "./usage";
 export {

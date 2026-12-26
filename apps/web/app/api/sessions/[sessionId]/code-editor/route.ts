@@ -5,6 +5,8 @@ import {
 } from "@/app/api/sessions/_lib/session-context";
 import { CODE_SERVER_PORT, DEFAULT_SANDBOX_PORTS } from "@/lib/sandbox/config";
 import { provisionSessionSandbox } from "@/lib/sandbox/provisioning";
+import { SandboxCapacityQueuedError } from "@/lib/sandbox/admission-errors";
+import { kickSandboxProvisioningWorkflow } from "@/lib/sandbox/provisioning-kick";
 import {
   isSandboxActive,
   isSandboxState,
@@ -40,7 +42,11 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
 
-async function connectCodeEditorSandbox(sessionId: string, userId: string) {
+async function connectCodeEditorSandbox(
+  sessionId: string,
+  userId: string,
+  allowProvision = false,
+) {
   const sessionContext = await requireOwnedSession({ userId, sessionId });
   if (!sessionContext.ok) {
     return sessionContext;
@@ -48,6 +54,9 @@ async function connectCodeEditorSandbox(sessionId: string, userId: string) {
 
   const sandboxState = sessionContext.sessionRecord.sandboxState;
 
+  if (!allowProvision && !isSandboxActive(sandboxState)) {
+    return { ok: true as const, sandbox: null };
+  }
   // Opening the editor is itself a valid request to wake the Workspace. Do
   // not force the user to press a separate Resume button first. Provisioning
   // is idempotent for boxd and also repairs legacy/incomplete provider state.
@@ -66,6 +75,8 @@ async function connectCodeEditorSandbox(sessionId: string, userId: string) {
       ports: DEFAULT_SANDBOX_PORTS,
       skipGitWorkspaceBootstrap: true,
       lightweight: true,
+      resume: allowProvision,
+      createIfMissing: false,
     });
 
     return {
@@ -74,6 +85,8 @@ async function connectCodeEditorSandbox(sessionId: string, userId: string) {
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    if (!allowProvision && isSandboxUnavailableError(message))
+      return { ok: true as const, sandbox: null };
     if (!isSandboxUnavailableError(message)) {
       throw error;
     }
@@ -85,6 +98,8 @@ async function connectCodeEditorSandbox(sessionId: string, userId: string) {
       const provisioned = await provisionSessionSandbox({ sessionId, userId });
       return { ok: true as const, sandbox: provisioned.sandbox };
     } catch (recoveryError) {
+      if (recoveryError instanceof SandboxCapacityQueuedError)
+        throw recoveryError;
       console.error(
         "Failed to recover Workspace for code editor:",
         recoveryError,
@@ -296,13 +311,13 @@ export async function GET(_req: Request, context: RouteContext) {
 
     const { sandbox } = sandboxResult;
     const port = CODE_SERVER_PORT;
-    const running = await isCodeServerRunning(sandbox);
+    const running = sandbox ? await isCodeServerRunning(sandbox) : false;
 
     return Response.json(
       {
         running,
         url:
-          running && sandbox.domain
+          running && sandbox?.domain
             ? normalizeSandboxPreviewUrl(sandbox.domain(port))
             : null,
         port,
@@ -335,13 +350,14 @@ export async function POST(req: Request, context: RouteContext) {
     const sandboxResult = await connectCodeEditorSandbox(
       sessionId,
       authResult.userId,
+      true,
     );
     if (!sandboxResult.ok) {
       return sandboxResult.response;
     }
 
     const { sandbox } = sandboxResult;
-    if (!sandbox.execDetached) {
+    if (!sandbox?.execDetached) {
       return Response.json(
         { error: "Sandbox does not support background commands" },
         { status: 500 },
@@ -438,6 +454,36 @@ export async function POST(req: Request, context: RouteContext) {
       await releaseCodeServerLaunchLock(sandbox);
     }
   } catch (error) {
+    if (error instanceof SandboxCapacityQueuedError) {
+      try {
+        const kick = await kickSandboxProvisioningWorkflow(
+          sessionId,
+          error.queueId,
+        );
+        if (kick.status === "skipped")
+          throw new Error("Admission worker did not start", { cause: error });
+      } catch {
+        return Response.json(
+          {
+            error:
+              "Workspace queued but worker could not start. Retry the editor explicitly.",
+            code: error.code,
+            queueId: error.queueId,
+            position: error.position,
+          },
+          { status: 503 },
+        );
+      }
+      return Response.json(
+        {
+          status: "waiting",
+          code: error.code,
+          queueId: error.queueId,
+          position: error.position,
+        },
+        { status: 202 },
+      );
+    }
     console.error("Failed to launch code editor:", error);
     return Response.json(
       { error: "Failed to launch code editor" },
@@ -463,7 +509,9 @@ export async function DELETE(_req: Request, context: RouteContext) {
       return sandboxResult.response;
     }
 
-    const stopped = await stopCodeServer(sandboxResult.sandbox);
+    const stopped = sandboxResult.sandbox
+      ? await stopCodeServer(sandboxResult.sandbox)
+      : true;
 
     return Response.json({ stopped } satisfies CodeEditorStopResponse);
   } catch (error) {

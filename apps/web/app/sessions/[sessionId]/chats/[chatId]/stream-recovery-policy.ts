@@ -13,8 +13,32 @@ export type ChatStreamingProbeResponse = {
     status?: string;
     updatedAt?: string;
     lastAssistantMessageAt?: string | null;
+    assistantCheckpointRevision?: number | null;
+    activeAssistantIdentity?: {
+      workflowRunId: string;
+      assistantMessageId: string;
+    } | null;
   }[];
 };
+
+/** Use revision only when the active writer proves it supports it.
+ * Pinned workflows from before the rollout can still write timestamps
+ * without advancing the new default-zero revision. The marker is paired
+ * to the current run, so a previous segment cannot opt its successor in.
+ */
+export function getEffectiveAssistantCheckpointRevision(
+  chat: ChatStreamingProbeResponse["chats"][number],
+): number | null | undefined {
+  if (
+    chat.isStreaming &&
+    chat.activeStreamId &&
+    (chat.activeAssistantIdentity?.workflowRunId !== chat.activeStreamId ||
+      !chat.activeAssistantIdentity.assistantMessageId)
+  ) {
+    return undefined;
+  }
+  return chat.assistantCheckpointRevision;
+}
 
 export type StreamRecoveryDecision = "none" | "retry-error" | "probe";
 

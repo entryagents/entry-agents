@@ -38,7 +38,6 @@ import {
   parseGitHubHttpsUrl,
 } from "@/lib/github/urls";
 import { checkRateLimit, rateLimitKey } from "@/lib/rate-limit";
-import { kickSandboxProvisioningWorkflow } from "@/lib/sandbox/provisioning-kick";
 import { getDefaultSessionTitle } from "@/lib/random-city";
 import { getServerSession } from "@/lib/session/get-server-session";
 import {
@@ -603,11 +602,9 @@ export async function POST(req: Request) {
         sandboxState: {
           type: sandboxType,
         } as import("@entry-agents/sandbox").SandboxState,
-        // Lazy sandbox provisioning: non-repo chats (general Q&A, Composio apps,
-        // web research) do NOT eagerly spin up a VM until a workspace tool or UI
-        // action actually needs one. Repo-backed sessions provision eagerly so
-        // cloning is ready immediately.
-        lifecycleState: hasRepo ? "provisioning" : null,
+        // Repository metadata does not imply workspace demand. Start a VM
+        // only for an actual workspace tool or explicit workspace action.
+        lifecycleState: null,
         lifecycleVersion: 0,
       },
       initialChat: {
@@ -670,17 +667,6 @@ export async function POST(req: Request) {
 
     scheduleBackgroundWork(async () => {
       const tasks: Array<Promise<unknown>> = [];
-      if (hasRepo) {
-        tasks.push(
-          kickSandboxProvisioningWorkflow(result.session.id).catch((error) => {
-            console.error(
-              `Failed to kick sandbox provisioning for session ${result.session.id}:`,
-              error,
-            );
-          }),
-        );
-      }
-
       if (initialUserMessage) {
         const messageToRun = initialUserMessage;
         tasks.push(

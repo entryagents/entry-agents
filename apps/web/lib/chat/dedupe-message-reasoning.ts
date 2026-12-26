@@ -150,24 +150,28 @@ export function dedupeMessageReasoning<T extends WebAgentUIMessage>(
   };
 }
 
-/**
- * Extract a secondary signature (toolName + canonical input) for matching
- * an orphaned `input-available` / `input-streaming` tool call from an
- * interrupted step attempt against a subsequent completed retry of the
- * exact same tool call (which receives a new toolCallId).
+/** Rank verified lifecycle progress for the SAME toolCallId only.
+ * Terminal outcomes share a rank: when snapshots disagree, server-first
+ * reconciliation retains the authoritative outcome rather than guessing.
  */
-function getToolCallSignature(
-  part: WebAgentUIMessage["parts"][number],
-): string | undefined {
-  if (!isToolUIPart(part)) return undefined;
-  const anyPart = part as unknown as Record<string, unknown>;
-  const toolName =
-    typeof anyPart.toolName === "string" ? anyPart.toolName : part.type;
-  const rawInput =
-    typeof anyPart.input === "string"
-      ? anyPart.input
-      : JSON.stringify(anyPart.input ?? "");
-  return `${toolName}:${rawInput}`;
+function toolProgressRank(part: WebAgentUIToolPart): number {
+  switch (part.state) {
+    case "input-streaming":
+      return 0;
+    case "input-available":
+      return 1;
+    case "approval-requested":
+      return 2;
+    case "approval-responded":
+      return 3;
+    case "output-available":
+      return (part as { preliminary?: boolean }).preliminary ? 4 : 5;
+    case "output-error":
+    case "output-denied":
+      return 5;
+    default:
+      return 0;
+  }
 }
 
 function extractWordTrigrams(text: string): Set<string> {
@@ -267,8 +271,6 @@ export function dedupeMessageParts<T extends WebAgentUIMessage>(message: T): T {
     });
 
   const seenToolCalls = new Map<string, number>();
-  const seenIncompleteToolBySignature = new Map<string, number>();
-  const seenCompletedToolSignatures = new Set<string>();
   const seenTextNormalized = new Map<string, number>();
 
   // Pre-detect if this message has replay signals (duplicate reasoning removed
@@ -301,78 +303,20 @@ export function dedupeMessageParts<T extends WebAgentUIMessage>(message: T): T {
     const toolIdentity = getToolCallIdentity(part);
     if (toolIdentity) {
       const newPart = part as WebAgentUIToolPart;
-      const toolSig = getToolCallSignature(part);
-      const isNewComplete =
-        newPart.state === "output-available" ||
-        newPart.state === "output-error";
-      const isNewIncomplete =
-        newPart.state === "input-available" ||
-        newPart.state === "input-streaming";
-
       if (seenToolCalls.has(toolIdentity)) {
         hasToolDuplicates = true;
         const existingIndex = seenToolCalls.get(toolIdentity)!;
         const existingPart = filteredParts[existingIndex] as WebAgentUIToolPart;
-        const existingPre = Boolean(
-          (existingPart as unknown as { preliminary?: boolean }).preliminary,
-        );
-        const newPre = Boolean(
-          (newPart as unknown as { preliminary?: boolean }).preliminary,
-        );
-        const isNewMoreComplete =
-          (newPart.state === "output-available" &&
-            existingPart.state !== "output-available") ||
-          (!newPre && existingPre);
-        if (isNewMoreComplete) {
+        if (toolProgressRank(newPart) > toolProgressRank(existingPart)) {
           filteredParts[existingIndex] = part;
-          if (toolSig && isNewComplete) {
-            seenIncompleteToolBySignature.delete(toolSig);
-            seenCompletedToolSignatures.add(toolSig);
-          }
         }
         continue;
       }
 
-      // If an earlier step attempt left an orphaned `input-available` tool call
-      // with the exact same toolName + input and a later retry succeeded with
-      // `output-available` (under a new toolCallId), replace the orphaned call
-      // in place so the UI does not show duplicate gray + completed tool rows.
-      if (
-        toolSig &&
-        isNewComplete &&
-        seenIncompleteToolBySignature.has(toolSig)
-      ) {
-        hasToolDuplicates = true;
-        const orphanIndex = seenIncompleteToolBySignature.get(toolSig)!;
-        filteredParts[orphanIndex] = part;
-        seenIncompleteToolBySignature.delete(toolSig);
-        seenCompletedToolSignatures.add(toolSig);
-        seenToolCalls.set(toolIdentity, orphanIndex);
-        lastTextIndex = -1;
-        continue;
-      }
-
-      // Conversely, if a completed tool call with this exact signature is
-      // already present and a stale local snapshot appends an incomplete
-      // orphan for the same command, skip the incomplete orphan.
-      if (
-        toolSig &&
-        isNewIncomplete &&
-        seenCompletedToolSignatures.has(toolSig)
-      ) {
-        hasToolDuplicates = true;
-        continue;
-      }
-
-      const insertIndex = filteredParts.length;
-      seenToolCalls.set(toolIdentity, insertIndex);
-      if (toolSig) {
-        if (isNewIncomplete && !seenIncompleteToolBySignature.has(toolSig)) {
-          seenIncompleteToolBySignature.set(toolSig, insertIndex);
-        } else if (isNewComplete) {
-          seenCompletedToolSignatures.add(toolSig);
-        }
-      }
+      // Equal command arguments are not an invocation identity. Polls,
+      // repeated reads, and deliberately repeated commands retain distinct
+      // toolCallIds even if an older invocation was interrupted.
+      seenToolCalls.set(toolIdentity, filteredParts.length);
       filteredParts.push(part);
       lastTextIndex = -1;
       continue;

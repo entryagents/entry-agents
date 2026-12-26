@@ -5,6 +5,8 @@ import {
   type LanguageModel,
 } from "ai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { gatewayCacheUsageMetadataExtractor } from "./gateway-cache-metadata";
+import { nativeResponsesCacheReceiptMiddleware } from "./native-responses-cache";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import type { GoogleGenerativeAIProviderOptions } from "@ai-sdk/google";
@@ -424,7 +426,10 @@ export function sharedProvider(
       apiKey,
       headers: attributionHeaders,
     });
-    model = openai.responses(modelId);
+    model = wrapLanguageModel({
+      model: openai.responses(modelId),
+      middleware: nativeResponsesCacheReceiptMiddleware,
+    });
   } else {
     // Use @ai-sdk/openai-compatible, NOT @ai-sdk/openai, even though this is
     // a standard OpenAI Chat Completions-shaped API. Reason (found 2026-08-11):
@@ -448,6 +453,7 @@ export function sharedProvider(
       apiKey,
       headers: attributionHeaders,
       includeUsage: true,
+      metadataExtractor: gatewayCacheUsageMetadataExtractor,
     });
 
     model = openCodeZen.chatModel(modelId);

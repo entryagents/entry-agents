@@ -583,6 +583,25 @@ function isPartRunningTool(
   );
 }
 
+/** Shared, presentation-only stop notice. Never turn an ordinary assistant
+ * text part into an error unless the server actually supplied stop metadata. */
+export function resolveTurnStopNotice(
+  metadata: WebAgentUIMessage["metadata"],
+  isStreaming: boolean,
+): { text: string; isHardError: boolean } | null {
+  if (metadata?.windowExhausted)
+    return { text: "You've hit your usage limit", isHardError: false };
+  if (metadata?.creditExhausted)
+    return { text: "You're out of credit", isHardError: false };
+  if (metadata?.turnSpendCapped)
+    return { text: "Turn spend cap reached", isHardError: false };
+  if (metadata?.turnTimedOut)
+    return { text: "Turn duration limit reached", isHardError: false };
+  if (!isStreaming && metadata?.turnError?.trim())
+    return { text: metadata.turnError, isHardError: true };
+  return null;
+}
+
 /**
  * Distilled 1:1 from Sable `turns.ts` + `TurnView.tsx` + `items.tsx`.
  * Turns an assistant message's parts into Sable checkpoints (`steps`, `text`, `show`),
@@ -594,6 +613,7 @@ export function buildAssistantTurnFlow(
   isStreaming: boolean,
 ): AssistantTurnFlow {
   const parts = message.parts;
+  const stopNotice = resolveTurnStopNotice(message.metadata, isStreaming);
   const entries: RawEntry[] = [];
   const rawChars: string[] = [];
   const identityCounts = new Map<string, number>();
@@ -634,6 +654,16 @@ export function buildAssistantTurnFlow(
     flushReasoning();
 
     if (part.type === "text") {
+      // Setup failures with no earlier prose intentionally persist both a
+      // text part (legacy clients) and metadata. Render the exact duplicate
+      // once as the stop card. Never drop partial answer text, alter stored
+      // parts, or shift the original indices used by the message renderer.
+      if (
+        !isStreaming &&
+        stopNotice?.isHardError &&
+        part.text.trim() === stopNotice.text.trim()
+      )
+        continue;
       const partStreaming = isStreaming && part.state === "streaming";
       if (!partStreaming && !part.text.trim()) {
         continue;

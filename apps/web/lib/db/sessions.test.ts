@@ -4,6 +4,7 @@ import * as realClient from "./client";
 type UpsertMode = "inserted" | "updated" | "conflict";
 
 let upsertMode: UpsertMode = "inserted";
+let fakeOrderedMessages: Array<{ id: string; role: "user" | "assistant" }> = [];
 
 // Rows returned by the fakeDb select() chain (used by getUsedSessionTitles)
 let fakeSelectRows: { title: string }[] = [];
@@ -63,6 +64,14 @@ const fakeDb = {
     }) => Promise<T>,
   ) => {
     const tx = {
+      select: (_columns: unknown) => ({
+        from: (_table: unknown) => ({
+          where: (_condition: unknown) => ({
+            orderBy: async (..._columns: unknown[]) => fakeOrderedMessages,
+            for: async () => [{ activeStreamId: null }],
+          }),
+        }),
+      }),
       insert: (_table: unknown) => ({
         values: (_input: unknown) => ({
           onConflictDoNothing: (_config: unknown) => ({
@@ -264,5 +273,23 @@ describe("claimChatActiveStreamIdWithStatus", () => {
 
     const result = await claimChatActiveStreamIdWithStatus("chat-1", "wrun_2");
     expect(result).toEqual({ claimed: false, status: null });
+  });
+});
+
+describe("deleteChatMessageAndFollowing managed root", () => {
+  test("rejects original managed root before issuing any deletion", async () => {
+    const { deleteChatMessageAndFollowing } = await sessionsModulePromise;
+    fakeOrderedMessages = [
+      { id: "managed-task", role: "user" },
+      { id: "review-answer", role: "assistant" },
+      { id: "follow-up", role: "user" },
+    ];
+    // The fake transaction intentionally has no delete method. Calling it
+    // would fail this test, proving the guard runs before DB mutation.
+    expect(
+      await deleteChatMessageAndFollowing("chat-1", "managed-task", {
+        preserveManagedTaskRoot: true,
+      }),
+    ).toEqual({ status: "managed_task_root" });
   });
 });

@@ -16,6 +16,11 @@ import { AdminStatCard } from "./admin-stat-card";
 const formatFullTokens = (value: number) =>
   Math.round(value).toLocaleString("en-US");
 
+const formatCacheWrites = (value: number | null) =>
+  value == null
+    ? "writes unreported"
+    : `${formatFullTokens(value)} reported writes`;
+
 const RANGE_OPTIONS = [
   { label: "7d", days: 7 },
   { label: "30d", days: 30 },
@@ -103,15 +108,15 @@ export function AdminUsageSection() {
               value={formatFullTokens(
                 data.totalInputTokens + data.totalOutputTokens,
               )}
-              description={`${formatFullTokens(data.totalInputTokens)} in · ${formatFullTokens(data.totalCachedInputTokens)} cached · ${formatFullTokens(data.totalOutputTokens)} out`}
+              description={`${formatFullTokens(data.totalInputTokens)} in · ${formatFullTokens(data.totalCachedInputTokens)} reads · ${formatCacheWrites(data.totalCacheWriteInputTokens)} · ${formatFullTokens(data.totalOutputTokens)} out`}
             />
             <AdminStatCard
               label="Estimated spend"
               value={formatUsd(data.totalEstimatedCostUsd)}
               description={
                 data.hasUnpricedUsage
-                  ? "some models unpriced — actual spend may be higher"
-                  : undefined
+                  ? "Some usage has no reliable cost receipt; actual spend may be higher"
+                  : "Provider estimates, not billed user credits"
               }
             />
           </div>
@@ -144,7 +149,8 @@ export function AdminUsageSection() {
                           model.totalInputTokens + model.totalOutputTokens,
                         )}{" "}
                         tokens ·{" "}
-                        {formatFullTokens(model.totalCachedInputTokens)} cached
+                        {formatFullTokens(model.totalCachedInputTokens)} reads ·{" "}
+                        {formatCacheWrites(model.totalCacheWriteInputTokens)}
                       </p>
                     </div>
                     <p className="shrink-0 tabular-nums text-muted-foreground">

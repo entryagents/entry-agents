@@ -14,6 +14,8 @@ import {
   requireOwnedSessionWithSandboxGuard,
 } from "@/app/api/sessions/_lib/session-context";
 import { updateSession } from "@/lib/db/sessions";
+import { SandboxCapacityQueuedError } from "@/lib/sandbox/admission-errors";
+import { kickSandboxProvisioningWorkflow } from "@/lib/sandbox/provisioning-kick";
 import {
   DEFAULT_SANDBOX_PORTS,
   DEFAULT_SANDBOX_TIMEOUT_MS,
@@ -42,6 +44,7 @@ interface CreateSnapshotRequest {
 
 interface RestoreSnapshotRequest {
   sessionId: string;
+  queueId?: string;
 }
 
 /**
@@ -176,6 +179,15 @@ export async function PUT(req: Request) {
     isKnownSandboxType(sessionRecord.sandboxState.type)
       ? sessionRecord.sandboxState.type
       : DEFAULT_SANDBOX_PROVIDER;
+  if (sandboxType === "modal" || sandboxType === "novita") {
+    return Response.json(
+      {
+        error:
+          "Retired workspace provider requires verified recovery; backup and original reference retained",
+      },
+      { status: 409 },
+    );
+  }
   if (
     sandboxType === "boxd" &&
     sessionRecord.snapshotUrl?.includes("/verified/")
@@ -183,12 +195,46 @@ export async function PUT(req: Request) {
     const { provisionSessionSandbox } =
       await import("@/lib/sandbox/provisioning");
     try {
-      await provisionSessionSandbox({ sessionId, userId: authResult.userId });
+      await provisionSessionSandbox({
+        sessionId,
+        userId: authResult.userId,
+        expectedQueueId: body.queueId,
+      });
       return Response.json({
         success: true,
         restoredFrom: sessionRecord.snapshotUrl,
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof SandboxCapacityQueuedError) {
+        try {
+          const kick = await kickSandboxProvisioningWorkflow(
+            sessionId,
+            error.queueId,
+          );
+          if (kick.status === "skipped")
+            throw new Error("Admission worker did not start", { cause: error });
+        } catch {
+          return Response.json(
+            {
+              error:
+                "Restore queued but worker could not start. Retry with the queue ID.",
+              code: error.code,
+              queueId: error.queueId,
+              position: error.position,
+            },
+            { status: 503 },
+          );
+        }
+        return Response.json(
+          {
+            status: "waiting",
+            code: error.code,
+            queueId: error.queueId,
+            position: error.position,
+          },
+          { status: 202 },
+        );
+      }
       return Response.json(
         { error: "Verified workspace restoration failed; backup retained" },
         { status: 503 },
@@ -269,7 +315,7 @@ export async function PUT(req: Request) {
         vcpus: DEFAULT_SANDBOX_VCPUS,
         ports: DEFAULT_SANDBOX_PORTS,
         resume: true,
-        createIfMissing: true,
+        createIfMissing: false,
         persistent: true,
       },
     );

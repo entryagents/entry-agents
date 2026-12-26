@@ -2,6 +2,7 @@ import { isToolUIPart, type LanguageModel, type UIMessage } from "ai";
 import { sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import type { UsageDateRange } from "@/lib/usage/date-range";
+import { normalizeCacheWriteInputTokens } from "@/lib/usage/cache-write";
 import { db } from "./client";
 import { usageEvents } from "./schema";
 
@@ -18,6 +19,7 @@ export async function recordUsage(
     usage: {
       inputTokens: number;
       cachedInputTokens: number;
+      cacheWriteInputTokens?: number | null;
       outputTokens: number;
       costUsd?: number | null;
     };
@@ -50,6 +52,7 @@ export async function recordUsage(
     modelId: modelId ?? null,
     inputTokens: data.usage.inputTokens,
     cachedInputTokens: data.usage.cachedInputTokens,
+    cacheWriteInputTokens: normalizeCacheWriteInputTokens(data.usage),
     outputTokens: data.usage.outputTokens,
     costUsd: data.usage.costUsd ?? null,
     toolCallCount,
@@ -67,6 +70,9 @@ export interface DailyUsage {
   modelId: string | null;
   inputTokens: number;
   cachedInputTokens: number;
+  /** Sum of reported writes; null if no event reported them. */
+  cacheWriteInputTokens: number | null;
+  cacheWriteReportedEvents: number;
   outputTokens: number;
   messageCount: number;
   toolCallCount: number;
@@ -111,6 +117,10 @@ export async function getUsageHistory(
       modelId: usageEvents.modelId,
       inputTokens: sql<number>`coalesce(sum(${usageEvents.inputTokens}), 0)::double precision`,
       cachedInputTokens: sql<number>`coalesce(sum(${usageEvents.cachedInputTokens}), 0)::double precision`,
+      cacheWriteInputTokens: sql<
+        number | null
+      >`sum(${usageEvents.cacheWriteInputTokens})::double precision`,
+      cacheWriteReportedEvents: sql<number>`count(${usageEvents.cacheWriteInputTokens})::int`,
       outputTokens: sql<number>`coalesce(sum(${usageEvents.outputTokens}), 0)::double precision`,
       costUsd: sql<
         number | null

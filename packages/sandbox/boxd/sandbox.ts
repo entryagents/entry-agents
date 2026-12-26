@@ -85,6 +85,7 @@ export class BoxdSandbox implements Sandbox {
     private readonly proxyPorts = new Set<number>(),
     private readonly isLegacyContainerImage = false,
     private readonly passiveProxyDomains = new Map<number, string>(),
+    private allocatedVcpus?: number,
   ) {
     this.resumeAllowed = options?.resume !== false;
     this.workingDirectory = options?.workingDirectory ?? BOXD_WORKING_DIRECTORY;
@@ -885,6 +886,7 @@ export class BoxdSandbox implements Sandbox {
   }): Promise<{ vcpu: number; memoryBytes: number; rebooted: boolean }> {
     this.assertRunning();
     const res = await this.client.machines.resize(this.machineId, params);
+    this.allocatedVcpus = res.vcpu;
     if (res.rebooted) {
       await this.client.machines.waitUntilReady(this.machineId);
     }
@@ -942,11 +944,19 @@ export class BoxdSandbox implements Sandbox {
     };
   }
 
-  getState(): { type: "boxd"; machineId: string; machineName: string } {
+  getState(): {
+    type: "boxd";
+    machineId: string;
+    machineName: string;
+    allocatedVcpus?: number;
+  } {
     return {
       type: "boxd",
       machineId: this.machineId,
       machineName: this.machineName,
+      ...(this.allocatedVcpus !== undefined
+        ? { allocatedVcpus: this.allocatedVcpus }
+        : {}),
     };
   }
 }

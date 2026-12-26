@@ -29,6 +29,7 @@ import {
   resolveNewChatModelId,
 } from "@/lib/billing/paid-model-gate";
 import { buildUserMessageFromComposerPayload } from "@/lib/chat/build-user-message";
+import { rememberInitialUpgradeAttempt } from "@/lib/chat/current-upgrade-attempt";
 import {
   generateAndApplyInitialTitle,
   startInitialChatOnServer,
@@ -376,6 +377,7 @@ export function SessionsIndexShell() {
           void globalMutate(`/api/sessions/${selectedTarget.sessionId}/chats`);
           // The server has acknowledged the exact first user row; navigating
           // or closing the page cannot erase the prompt.
+          rememberInitialUpgradeAttempt(data.chat.id, initialMessage.id);
           router.push(`/chats/${data.chat.id}`, { scroll: false });
           return true;
         }
@@ -446,6 +448,7 @@ export function SessionsIndexShell() {
           });
         }
 
+        rememberInitialUpgradeAttempt(chat.id, initialMessage.id);
         router.push(`/chats/${chat.id}`, { scroll: false });
 
         if (!initialMessageAccepted || serverStartedWorkflow) {
@@ -677,13 +680,23 @@ export function SessionsIndexShell() {
                   <div className="absolute inset-0 z-20 flex flex-wrap items-center justify-center gap-2 rounded-2xl bg-background/80 px-4 backdrop-blur-md">
                     <button
                       type="button"
-                      onClick={() => router.push("/pricing")}
+                      onClick={() => {
+                        if (
+                          freeTierGate ||
+                          (creditGate?.blocked && !creditGate.kind)
+                        )
+                          void globalMutate("/api/models");
+                        else router.push("/pricing");
+                      }}
                       className="flex items-center gap-2 rounded-full bg-background px-4 py-2 text-sm font-medium text-foreground shadow-md ring-1 ring-border transition-colors hover:bg-muted cursor-pointer"
                     >
                       <Lock className="h-4 w-4 shrink-0" />
                       <span>
                         {composerGate.reason ||
-                          "Free tier ended — upgrade your account to use Entry"}
+                          "Chat is temporarily unavailable."}
+                        {(freeTierGate ||
+                          (creditGate?.blocked && !creditGate.kind)) &&
+                          " · Retry status"}
                       </span>
                     </button>
                     {!freeTierGate &&

@@ -169,6 +169,7 @@ export function useSessionChatRuntime({
     setIsReconnecting(next);
   }, []);
   const forceReconcileOnFinishRef = useRef(false);
+  const settledSnapshotOnFinishRef = useRef<WebAgentUIMessage[] | null>(null);
   const pendingSegmentHandoffRef = useRef(false);
   // Run id advertised by data-segment-handoff. Applied only when the new
   // segment actually starts (see onFinish), so the divergence probe never
@@ -188,7 +189,7 @@ export function useSessionChatRuntime({
 
   const transport = useMemo(
     () =>
-      new AbortableChatTransport({
+      new AbortableChatTransport<WebAgentUIMessage>({
         api: "/api/chat",
         body: () => {
           const requestContextLimit = contextLimitRef.current;
@@ -212,8 +213,12 @@ export function useSessionChatRuntime({
           forceReconcileOnFinishRef.current = true;
           setIsReconnecting(true);
         },
-        onCompletedSnapshotNeeded: () => {
-          forceReconcileOnFinishRef.current = true;
+        onCompletedSnapshotNeeded: (settledMessages) => {
+          if (settledMessages) {
+            settledSnapshotOnFinishRef.current = settledMessages;
+          } else {
+            forceReconcileOnFinishRef.current = true;
+          }
         },
         // Always start from chunk 0 so the stream's `start` (messageId) and
         // `*-start` chunks are received on every reload and secondary device,
@@ -264,6 +269,23 @@ export function useSessionChatRuntime({
             // finish is never misread as a pending handoff.
             pendingSegmentHandoffRef.current = false;
             pendingNextRunIdRef.current = null;
+            settledSnapshotOnFinishRef.current = null;
+            return;
+          }
+          const settledSnapshot = settledSnapshotOnFinishRef.current;
+          settledSnapshotOnFinishRef.current = null;
+          if (settledSnapshot) {
+            // The SDK has finished applying the old reader. Merge its committed
+            // checkpoint synchronously before recovery attaches a successor,
+            // rather than letting an async GET race a new activeResponse.
+            pendingSegmentHandoffRef.current = false;
+            pendingNextRunIdRef.current = null;
+            forceReconcileOnFinishRef.current = false;
+            chat.setMessages(
+              mergePreservingLocalWork(settledSnapshot, chatInstance.messages),
+            );
+            setIsReconnecting(false);
+            triggerBillingSync();
             return;
           }
           if (

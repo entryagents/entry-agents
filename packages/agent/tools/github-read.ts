@@ -1,6 +1,7 @@
 import { tool } from "ai";
 import { z } from "zod";
 import type { AgentContext } from "../types";
+import { isCompleteGithubFilePatch } from "./github-pr-patch";
 
 export const githubReadInputSchema = z.object({
   action: z.enum([
@@ -31,6 +32,21 @@ export const githubReadInputSchema = z.object({
   path: z.string().optional(),
   ref: z.string().optional(),
   state: z.enum(["open", "closed", "all"]).optional(),
+  page: z
+    .number()
+    .int()
+    .min(1)
+    .max(3000)
+    .optional()
+    .describe(
+      "PR file list page (start at 1; keep limit identical between pages).",
+    ),
+  fileView: z
+    .enum(["manifest", "patches"])
+    .optional()
+    .describe(
+      "PR files only: manifest returns lightweight paths, status and change counts; patches returns bounded per-file diffs (use a small limit for full patch reads).",
+    ),
   limit: z
     .number()
     .optional()
@@ -113,7 +129,7 @@ export const githubReadTool = tool({
       case "list_pr_files":
         if (!input.prNumber)
           return { ok: false, error: "prNumber is required" };
-        endpoint = `/repos/${owner}/${repo}/pulls/${input.prNumber}/files?per_page=${clampedLimit}`;
+        endpoint = `/repos/${owner}/${repo}/pulls/${input.prNumber}/files?per_page=${clampedLimit}${input.page ? `&page=${input.page}` : ""}`;
         break;
       case "get_pr_diff":
         if (!input.prNumber)
@@ -174,41 +190,88 @@ export const githubReadTool = tool({
 
       if (input.action === "get_file" && json && typeof json === "object") {
         const fileObj = json as {
-          name?: string;
+          type?: string;
           path?: string;
           size?: number;
           encoding?: string;
           content?: string;
         };
-        const decoded =
-          fileObj.encoding === "base64" && fileObj.content
-            ? Buffer.from(fileObj.content, "base64").toString("utf8")
-            : "";
+        if (
+          fileObj.type !== "file" ||
+          typeof fileObj.path !== "string" ||
+          fileObj.encoding !== "base64" ||
+          typeof fileObj.content !== "string" ||
+          typeof fileObj.size !== "number" ||
+          !Number.isSafeInteger(fileObj.size) ||
+          fileObj.size < 0
+        ) {
+          return {
+            ok: false,
+            error: "GitHub did not return a supported whole-file body.",
+          };
+        }
+        const encoded = fileObj.content.replaceAll(/\s/g, "");
+        const bytes = Buffer.from(encoded, "base64");
+        const decoded = bytes.toString("utf8");
+        if (
+          bytes.toString("base64") !== encoded ||
+          bytes.length !== fileObj.size ||
+          !Buffer.from(decoded, "utf8").equals(bytes)
+        ) {
+          return {
+            ok: false,
+            error:
+              "GitHub file body was incomplete or is not valid UTF-8 text.",
+          };
+        }
         return {
           ok: true,
           path: fileObj.path,
           size: fileObj.size,
+          encoding: "utf8" as const,
           truncated: decoded.length > 12_000,
           content: decoded.slice(0, 12_000),
         };
       }
 
       if (input.action === "list_pr_files" && Array.isArray(json)) {
-        return {
-          ok: true,
-          truncated:
-            /rel="next"/.test(res.headers.get("Link") ?? "") ||
-            json.length >= clampedLimit,
-          files: json.map((f: Record<string, unknown>) => ({
+        const hasNextPage = /rel="next"/.test(res.headers.get("Link") ?? "");
+        const maxPatchChars = input.fileView === "patches" ? 10_000 : 1600;
+        const files = json.map((f: Record<string, unknown>) => {
+          const metadata = {
             filename: f.filename,
             status: f.status,
             additions: f.additions,
             deletions: f.deletions,
-            patch:
-              typeof f.patch === "string" ? f.patch.slice(0, 1600) : undefined,
+            ...(typeof f.previous_filename === "string"
+              ? { previousFilename: f.previous_filename }
+              : {}),
+          };
+          if (input.fileView === "manifest") return metadata;
+          const patch =
+            typeof f.patch === "string"
+              ? f.patch.slice(0, maxPatchChars)
+              : undefined;
+          const patchComplete =
+            typeof f.patch === "string" &&
+            f.patch.length <= maxPatchChars &&
+            isCompleteGithubFilePatch(patch, f.additions, f.deletions);
+          return {
+            ...metadata,
+            patch,
             patchTruncated:
-              typeof f.patch === "string" && f.patch.length > 1600,
-          })),
+              typeof f.patch === "string" && f.patch.length > maxPatchChars,
+            patchComplete,
+          };
+        });
+        return {
+          ok: true,
+          truncated: hasNextPage,
+          page: input.page ?? 1,
+          perPage: clampedLimit,
+          hasNextPage,
+          fileView: input.fileView ?? "patches",
+          files,
         };
       }
 
@@ -228,6 +291,7 @@ export const githubReadTool = tool({
           head: (pr.head as Record<string, unknown> | undefined)?.ref,
           headSha: (pr.head as Record<string, unknown> | undefined)?.sha,
           base: (pr.base as Record<string, unknown> | undefined)?.ref,
+          baseSha: (pr.base as Record<string, unknown> | undefined)?.sha,
         };
       }
 
@@ -239,8 +303,19 @@ export const githubReadTool = tool({
       };
     }
   },
-  toModelOutput: ({ output }) => ({
-    type: "text" as const,
-    value: JSON.stringify(output).slice(0, 14_000),
-  }),
+  toModelOutput: ({ output }) => {
+    const json = JSON.stringify(output);
+    return {
+      type: "text" as const,
+      value:
+        json.length <= 14_000
+          ? json
+          : JSON.stringify({
+              ok: false,
+              truncated: true,
+              error:
+                "Tool result exceeded the model-output budget. For PR files use fileView=manifest, smaller limit and page; for patches use fileView=patches and limit=1. Do not claim coverage from this result.",
+            }),
+    };
+  },
 });

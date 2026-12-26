@@ -36,7 +36,7 @@ const { resolveChatSandboxRuntime } = await import("./chat-sandbox-runtime");
 const getKickedSessionId = (): string | null => state.kickedSessionId;
 
 describe("resolveChatSandboxRuntime instant startup", () => {
-  test("returns immediately and kicks provisioning when sandbox is not yet active", async () => {
+  test("returns immediately without provisioning when sandbox is not yet active", async () => {
     state.kickedSessionId = null;
     state.mockSession = {
       id: "session-1",
@@ -58,13 +58,38 @@ describe("resolveChatSandboxRuntime instant startup", () => {
     const elapsed = Date.now() - startTime;
 
     expect(elapsed).toBeLessThan(1000);
-    expect(getKickedSessionId()).toBe("session-1");
+    expect(getKickedSessionId()).toBeNull();
+    expect(result.sandboxState).toBeUndefined();
+    expect(result.didSetupWorkspace).toBe(false);
     expect(result.sessionTitle).toBe("Test Session");
     expect(result.currentBranch).toBe("main");
     expect(result.workingDirectory).toBeUndefined();
     expect(result.skills.length).toBeGreaterThan(0);
     expect(result.skills.map((s) => s.name)).toContain("agent-browser");
     expect(result.skills.map((s) => s.name)).toContain("sandbox");
+  });
+
+  test("does not wake a hibernated runtime just for a plain chat", async () => {
+    state.kickedSessionId = null;
+    state.mockSession = {
+      id: "session-1",
+      userId: "user-1",
+      title: "Plain question",
+      status: "active",
+      lifecycleState: "hibernated",
+      sandboxState: {
+        type: "boxd",
+        machineId: "retained",
+        machineName: "retained",
+      },
+    };
+    const result = await resolveChatSandboxRuntime({
+      userId: "user-1",
+      sessionId: "session-1",
+    });
+    expect(getKickedSessionId()).toBeNull();
+    expect(result.sandboxState).toBeUndefined();
+    expect(result.workingDirectory).toBeUndefined();
   });
 
   test("sandbox-free review retains repo metadata without opening or provisioning a VM", async () => {

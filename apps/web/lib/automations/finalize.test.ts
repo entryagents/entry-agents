@@ -8,6 +8,10 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 let appConfigured = true;
 let mintedToken: string | null = "ghs_bot_token";
 let _userTokenRequested = false;
+let mockAutomationRun: Record<string, unknown> | null = null;
+const automationFinalized: Array<Record<string, unknown>> = [];
+let automationCompletedEmails = 0;
+let automationFailedEmails = 0;
 let mockReviewRun: Record<string, unknown> | null = null;
 let completedEmailCalls = 0;
 const finalized: Array<Record<string, unknown>> = [];
@@ -17,20 +21,28 @@ let loseCompletionCas = false;
 
 mock.module("server-only", () => ({}));
 mock.module("@/lib/db/automations", () => ({
-  finalizeAutomationRunRecord: async () => ({}),
+  finalizeAutomationRunRecord: async (data: Record<string, unknown>) => {
+    if (loseCompletionCas) return { run: undefined };
+    automationFinalized.push(data);
+    return { run: data };
+  },
   finalizePrReviewRunRecord: async (data: Record<string, unknown>) => {
     if (loseCompletionCas) return undefined;
     finalized.push(data);
     return data;
   },
-  getAutomationById: async () => null,
-  getAutomationRunById: async () => null,
+  getAutomationById: async () => ({ name: "Monitor", notifyEmailOn: "always" }),
+  getAutomationRunById: async () => mockAutomationRun,
   getPrReviewRunById: async () => mockReviewRun,
   getRepoReviewConfig: async () => undefined,
 }));
 mock.module("@/lib/email/client", () => ({
-  sendAutomationCompletedEmail: async () => undefined,
-  sendAutomationFailedEmail: async () => undefined,
+  sendAutomationCompletedEmail: async () => {
+    automationCompletedEmails++;
+  },
+  sendAutomationFailedEmail: async () => {
+    automationFailedEmails++;
+  },
   sendPrReviewCompletedEmail: async () => {
     completedEmailCalls++;
   },
@@ -71,8 +83,6 @@ const finalizePromise = import("./finalize");
 
 function structuredReview(confidence: unknown): string {
   return [
-    "I reviewed this PR.",
-    "",
     "```json",
     JSON.stringify({
       verdict: "request_changes",
@@ -820,7 +830,7 @@ describe("mocked publication workflow", () => {
     const { finalizeAutomationOrPrReviewRun } = await finalizePromise;
     await finalizeAutomationOrPrReviewRun({
       ...input,
-      assistantText: "private progress\n" + structuredReview(4),
+      assistantText: structuredReview(4),
     });
     expect(publicPosts()).toHaveLength(1);
     const payload = JSON.parse(publicPosts()[0]?.body || "{}");
@@ -895,8 +905,7 @@ describe("mocked publication workflow", () => {
     await finalizeAutomationOrPrReviewRun({
       ...input,
       isMentionCustomTask: true,
-      assistantText:
-        'Thinking aloud...\n```json\n{"reply":"Use a transaction."}\n```',
+      assistantText: '```json\n{"reply":"Use a transaction."}\n```',
     });
     expect(publicPosts()).toHaveLength(1);
     expect(publicPosts()[0]?.url).toContain("/issues/1/comments");
@@ -968,4 +977,63 @@ test("outdated but omitted findings never claim the issue was fixed and legacy/n
       author.login,
     ),
   ).toBe(false);
+});
+
+describe("automation terminal publication", () => {
+  const input = {
+    automationRunId: "run_test",
+    automationId: "auto_test",
+    chatId: "chat_test",
+    userId: "user_test",
+    workflowStatus: "completed" as const,
+    assistantText: "",
+    costUsd: 0.01,
+    inputTokens: 100,
+    outputTokens: 10,
+    durationMs: 100,
+  };
+  beforeEach(() => {
+    mockAutomationRun = { status: "running" };
+    automationFinalized.length = 0;
+    automationCompletedEmails = 0;
+    automationFailedEmails = 0;
+    loseCompletionCas = false;
+  });
+  afterEach(() => {
+    mockAutomationRun = null;
+  });
+  test("blocked task is a failure, not a success email", async () => {
+    const { finalizeAutomationOrPrReviewRun } = await finalizePromise;
+    await finalizeAutomationOrPrReviewRun({
+      ...input,
+      assistantText: "**Outcome: Blocked**\n\nMissing repository access.",
+    });
+    expect(automationFinalized[0]?.status).toBe("failed");
+    expect(automationFailedEmails).toBe(1);
+    expect(automationCompletedEmails).toBe(0);
+  });
+  test("verified result notifies once, lost CAS never notifies", async () => {
+    const { finalizeAutomationOrPrReviewRun } = await finalizePromise;
+    const result = {
+      ...input,
+      assistantText: "**Outcome: No changes**\n\nChecked all configured PRs.",
+    };
+    await finalizeAutomationOrPrReviewRun(result);
+    expect(automationFinalized[0]?.status).toBe("succeeded");
+    expect(automationCompletedEmails).toBe(1);
+    loseCompletionCas = true;
+    await finalizeAutomationOrPrReviewRun(result);
+    expect(automationFinalized).toHaveLength(1);
+    expect(automationCompletedEmails).toBe(1);
+  });
+  test("late workflow result cannot overwrite an already cancelled run", async () => {
+    const { finalizeAutomationOrPrReviewRun } = await finalizePromise;
+    mockAutomationRun = { status: "cancelled" };
+    await finalizeAutomationOrPrReviewRun({
+      ...input,
+      assistantText: "**Outcome: Completed**\n\nVerified.",
+    });
+    expect(automationFinalized).toHaveLength(0);
+    expect(automationCompletedEmails).toBe(0);
+  });
 });

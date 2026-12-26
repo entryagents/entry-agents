@@ -85,6 +85,18 @@ export async function GET(req: Request) {
     );
   }
 
+  let automaticReviewsReconciled = 0;
+  try {
+    const { reconcileDeferredAutomaticReviews } =
+      await import("@/lib/automations/runner");
+    automaticReviewsReconciled = await reconcileDeferredAutomaticReviews();
+  } catch (err) {
+    console.error(
+      "[cron/telegram-alerts] automatic review reconciliation failed:",
+      err,
+    );
+  }
+
   let expiredSnapshotsDeleted = 0;
   try {
     const reaped = await reapExpiredBoxdSnapshots();
@@ -106,6 +118,7 @@ export async function GET(req: Request) {
       alertCount: alerts.length,
       stuckSessionsRekicked,
       overdueAutomationsRekicked,
+      automaticReviewsReconciled,
       expiredSnapshotsDeleted,
     });
   } catch (err) {

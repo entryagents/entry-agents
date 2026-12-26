@@ -78,6 +78,33 @@ describe("mergePreservingLocalWork", () => {
     expect(texts).toContain("Hello world, extra streamed content");
   });
 
+  test("database terminal error cannot be overridden by a conflicting local tool success", () => {
+    const failed = {
+      type: "dynamic-tool" as const,
+      toolName: "shell",
+      toolCallId: "call-1",
+      state: "output-error" as const,
+      input: { cmd: "pwd" },
+      errorText: "Disconnected",
+    };
+    const stale = {
+      type: "dynamic-tool" as const,
+      toolName: "shell",
+      toolCallId: "call-1",
+      state: "output-available" as const,
+      input: { cmd: "pwd" },
+      output: "old result",
+    };
+    const server: WebAgentUIMessage = {
+      id: "a1",
+      role: "assistant",
+      parts: [failed],
+    };
+    const local: WebAgentUIMessage = { ...server, parts: [stale] };
+    expect(mergePreservingLocalWork([server], [local])[0]?.parts).toEqual([
+      failed,
+    ]);
+  });
   test("preserves local assistant tool call output when server errored", () => {
     const serverMsgs: WebAgentUIMessage[] = [
       {

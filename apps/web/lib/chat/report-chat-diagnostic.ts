@@ -1,11 +1,7 @@
 "use client";
 
-export type ChatDiagnosticEventType =
-  | "stream-divergence"
-  | "stream-reconnect"
-  | "message-rollback"
-  | "snapshot-reconcile"
-  | "stream-error";
+import type { ChatDiagnosticEvent } from "./chat-diagnostic-schema";
+export type { ChatDiagnosticEventType } from "./chat-diagnostic-schema";
 
 const CLIENT_THROTTLE_MS = 10_000;
 const lastSentByKey = new Map<string, number>();
@@ -15,13 +11,9 @@ const lastSentByKey = new Map<string, number>();
  * divergence, rollbacks). Client-throttled AND server-capped so it never
  * floods the network or Postgres.
  */
-export function reportChatDiagnostic(params: {
-  sessionId: string;
-  chatId: string;
-  eventType: ChatDiagnosticEventType;
-  workflowRunId?: string | null;
-  details?: Record<string, unknown>;
-}): void {
+export function reportChatDiagnostic(
+  params: ChatDiagnosticEvent & { sessionId: string; chatId: string },
+): void {
   const key = `${params.chatId}:${params.eventType}`;
   const now = Date.now();
   const prev = lastSentByKey.get(key) ?? 0;

@@ -1,22 +1,29 @@
+import {
+  parseQueuedWorkspaceStart,
+  type QueuedWorkspaceStart,
+} from "@/components/sandbox/sandbox-admission-client";
 import type { SandboxInfo } from "./session-chat-context";
 
-type CreateSandboxResponse = SandboxInfo & {
-  type: string;
-};
+type CreateSandboxResponse =
+  | { kind: "ready"; sandbox: SandboxInfo & { type: string } }
+  | { kind: "queued"; queued: QueuedWorkspaceStart };
 
 type CreateSandboxErrorResponse = {
   error?: string;
   reason?: string;
+  code?: string;
   actionUrl?: string;
 };
 
 export type SandboxCreateErrorDetails = {
   message: string;
+  code?: string;
   actionUrl?: string;
 };
 
 class SandboxCreateRequestError extends Error {
   readonly reason?: string;
+  readonly code?: string;
   readonly actionUrl?: string;
   readonly status: number;
   readonly responseBody?: string;
@@ -26,6 +33,7 @@ class SandboxCreateRequestError extends Error {
     options: {
       status: number;
       reason?: string;
+      code?: string;
       actionUrl?: string;
       responseBody?: string;
     },
@@ -33,6 +41,7 @@ class SandboxCreateRequestError extends Error {
     super(message);
     this.name = "SandboxCreateRequestError";
     this.reason = options.reason;
+    this.code = options.code;
     this.actionUrl = options.actionUrl;
     this.status = options.status;
     this.responseBody = options.responseBody;
@@ -74,6 +83,7 @@ export function getSandboxCreateErrorDetails(
     return {
       message: error.message,
       actionUrl: error.actionUrl,
+      ...(error.code ? { code: error.code } : {}),
     };
   }
 
@@ -98,6 +108,7 @@ export async function createSandbox(
   isNewBranch: boolean,
   sessionId: string,
   sandboxType?: string,
+  queueId?: string,
 ): Promise<CreateSandboxResponse> {
   const response = await fetch("/api/sandbox", {
     method: "POST",
@@ -107,13 +118,17 @@ export async function createSandbox(
       branch: cloneUrl ? (branch ?? "main") : undefined,
       isNewBranch: cloneUrl ? isNewBranch : false,
       sessionId,
-      sandboxType: sandboxType ?? "vercel",
+      ...(sandboxType ? { sandboxType } : {}),
+      ...(queueId ? { queueId } : {}),
     }),
   });
 
+  const rawBody = await response.text().catch(() => "");
+  const payload = parseCreateSandboxErrorResponse(rawBody);
+  const queued = parseQueuedWorkspaceStart(response.status, payload);
+  if (queued) return { kind: "queued", queued };
+
   if (!response.ok) {
-    const rawBody = await response.text().catch(() => "");
-    const payload = parseCreateSandboxErrorResponse(rawBody);
     const message =
       getOptionalString(payload?.error) ??
       getFallbackSandboxCreateErrorMessage(response.status);
@@ -121,14 +136,54 @@ export async function createSandbox(
     throw new SandboxCreateRequestError(message, {
       status: response.status,
       reason: getOptionalString(payload?.reason),
+      // The server uses 402 for account entitlements, not provider/network failures.
+      code:
+        response.status === 402 ? getOptionalString(payload?.code) : undefined,
       actionUrl: getOptionalString(payload?.actionUrl),
       responseBody: rawBody || undefined,
     });
   }
 
-  const data = (await response.json()) as {
-    mode: string;
-  } & SandboxInfo;
+  const data = payload as unknown as Record<string, unknown> | null;
+  const state = data?.sandboxState;
+  const identity =
+    state && typeof state === "object"
+      ? (state as Record<string, unknown>)
+      : null;
+  const providerType = identity?.type;
+  const runtimeReady =
+    (providerType === "boxd" &&
+      Boolean(getOptionalString(identity?.machineId))) ||
+    (providerType === "local" && Boolean(getOptionalString(identity?.rootDir)));
 
-  return { ...data, type: data.mode };
+  if (
+    response.status !== 200 ||
+    !data ||
+    Boolean(getOptionalString(data.error)) ||
+    !getOptionalString(data.mode) ||
+    typeof data.createdAt !== "number" ||
+    !Number.isFinite(data.createdAt) ||
+    data.createdAt <= 0 ||
+    !(
+      data.timeout === null ||
+      (typeof data.timeout === "number" &&
+        Number.isFinite(data.timeout) &&
+        data.timeout > 0)
+    ) ||
+    !runtimeReady ||
+    (providerType !== "boxd" && providerType !== "local")
+  )
+    throw new Error("Workspace returned no ready state");
+
+  return {
+    kind: "ready",
+    sandbox: {
+      type: providerType,
+      createdAt: data.createdAt,
+      timeout: data.timeout,
+      ...(typeof data.currentBranch === "string"
+        ? { currentBranch: data.currentBranch }
+        : {}),
+    },
+  };
 }

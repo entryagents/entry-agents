@@ -7,6 +7,8 @@ import type { WebAgentUIMessage } from "@/app/types";
 import {
   deriveContextWindowBreakdown,
   formatCostUsd,
+  formatCacheWriteTotal,
+  cacheWriteTotalDescription,
   formatPercentDisplay,
   formatShare,
 } from "@/app/sessions/[sessionId]/chats/[chatId]/workspace/context-usage-model";
@@ -163,6 +165,21 @@ export function ContextUsageHeaderButton({
               <div className="text-muted-foreground">Cache read</div>
               <div className="mt-0.5 font-mono font-medium tabular-nums text-foreground">
                 {formatTokens(view.sessionTotals.cacheReadTokens)}
+              </div>
+            </div>
+            <div
+              title={cacheWriteTotalDescription(view.sessionTotals)}
+              className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5"
+            >
+              <div className="text-muted-foreground">Cache write</div>
+              <div className="mt-0.5 font-mono font-medium tabular-nums text-foreground">
+                {formatCacheWriteTotal(view.sessionTotals)}
+              </div>
+            </div>
+            <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
+              <div className="text-muted-foreground">Total tokens</div>
+              <div className="mt-0.5 font-mono font-medium tabular-nums text-foreground">
+                {formatTokens(view.sessionTotals.totalTokens)}
               </div>
             </div>
             <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">

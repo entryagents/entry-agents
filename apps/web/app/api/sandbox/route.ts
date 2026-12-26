@@ -14,6 +14,12 @@ import { updateSession } from "@/lib/db/sessions";
 import { checkRateLimit, rateLimitKey } from "@/lib/rate-limit";
 import { DEFAULT_SANDBOX_TIMEOUT_MS } from "@/lib/sandbox/config";
 import { provisionSessionSandbox } from "@/lib/sandbox/provisioning";
+import { kickSandboxProvisioningWorkflow } from "@/lib/sandbox/provisioning-kick";
+import {
+  SandboxCapacityQueuedError,
+  SandboxAdmissionCancelledError,
+  SandboxAdmissionRecoveryRequiredError,
+} from "@/lib/sandbox/admission-errors";
 import {
   canOperateOnSandbox,
   clearSandboxState,
@@ -27,6 +33,7 @@ interface CreateSandboxRequest {
   isNewBranch?: boolean;
   sessionId?: string;
   sandboxType?: SandboxProviderId;
+  queueId?: string;
 }
 
 function extractErrorCode(error: unknown): string | null {
@@ -101,6 +108,7 @@ export async function POST(req: Request) {
     const provisioned = await provisionSessionSandbox({
       sessionId,
       userId: session.user.id,
+      expectedQueueId: body.queueId,
     });
 
     const readyMs = Date.now() - startTime;
@@ -114,6 +122,47 @@ export async function POST(req: Request) {
       timing: { readyMs },
     });
   } catch (error: unknown) {
+    if (error instanceof SandboxCapacityQueuedError) {
+      try {
+        const kick = await kickSandboxProvisioningWorkflow(
+          sessionId,
+          error.queueId,
+        );
+        if (kick.status === "skipped")
+          throw new Error("Admission worker did not start", { cause: error });
+      } catch {
+        return Response.json(
+          {
+            status: "waiting",
+            error:
+              "Workspace remains queued but the background worker could not start; retry with the same queue ID.",
+            code: error.code,
+            queueId: error.queueId,
+            position: error.position,
+          },
+          { status: 503 },
+        );
+      }
+      return Response.json(
+        {
+          status: "waiting",
+          error: error.message,
+          code: error.code,
+          queueId: error.queueId,
+          position: error.position,
+        },
+        { status: 202 },
+      );
+    }
+    if (
+      error instanceof SandboxAdmissionCancelledError ||
+      error instanceof SandboxAdmissionRecoveryRequiredError
+    ) {
+      return Response.json(
+        { error: error.message, code: error.code },
+        { status: 409 },
+      );
+    }
     const code = extractErrorCode(error);
     const message =
       error instanceof Error ? error.message : "Failed to start sandbox VM";

@@ -3,7 +3,10 @@
 import { isToolUIPart } from "ai";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { WebAgentUIMessage } from "@/app/types";
-import { summarizeTurnWork } from "./chat/sable-turn-grouping";
+import {
+  resolveTurnStopNotice,
+  summarizeTurnWork,
+} from "./chat/sable-turn-grouping";
 import { ToolCallsSummaryBar } from "./tool-calls-summary-bar";
 
 /**
@@ -70,49 +73,24 @@ export function AssistantMessageGroups({
   const effectiveExpanded =
     hasActiveApproval || (manualExpanded ?? isStreaming);
 
-  // Stopped early because this turn tripped a billing safeguard.
-  // Distinct wording per cause: creditExhausted means the account ran
-  // out of balance; turnSpendCapped means the account still has
-  // balance but this single turn alone got too expensive (runaway
-  // multi-tool-call loop protection) -- see MAX_TURN_SPEND_CENTS in
-  // app/workflows/chat.ts.
-  const stopNotice = message.metadata?.windowExhausted
-    ? "You've hit your usage limit"
-    : message.metadata?.creditExhausted
-      ? "You're out of credit"
-      : message.metadata?.turnSpendCapped
-        ? "Turn spend cap reached"
-        : message.metadata?.turnTimedOut
-          ? "Turn duration limit reached"
-          : !isStreaming && message.metadata?.turnError
-            ? message.metadata.turnError
-            : null;
-
-  const isHardError = Boolean(
-    !message.metadata?.windowExhausted &&
-    !message.metadata?.creditExhausted &&
-    !message.metadata?.turnSpendCapped &&
-    !message.metadata?.turnTimedOut &&
-    !isStreaming &&
-    message.metadata?.turnError,
-  );
+  const stopNotice = resolveTurnStopNotice(message.metadata, isStreaming);
 
   const stopNoticeCard = stopNotice ? (
     <div
-      role={isHardError ? "alert" : "status"}
+      role={stopNotice.isHardError ? "alert" : "status"}
       className={`mt-3 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium ${
-        isHardError
+        stopNotice.isHardError
           ? "border-destructive/25 bg-destructive/[0.06] text-destructive"
           : "border-amber-500/25 bg-amber-500/[0.06] text-amber-700 dark:border-amber-400/20 dark:bg-amber-400/[0.08] dark:text-amber-300"
       }`}
     >
       <span
         className={`size-1.5 shrink-0 rounded-full ${
-          isHardError ? "bg-destructive" : "bg-amber-500"
+          stopNotice.isHardError ? "bg-destructive" : "bg-amber-500"
         }`}
         aria-hidden="true"
       />
-      <span>{stopNotice}</span>
+      <span>{stopNotice.text}</span>
     </div>
   ) : null;
 

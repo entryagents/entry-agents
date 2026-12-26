@@ -23,6 +23,8 @@ type OwnedSessionChatResult =
         sessionId: string;
         modelId: string;
         activeStreamId: string | null;
+        assistantCheckpointRevision?: number;
+        lastSettledStreamId?: string | null;
       };
     }
   | {
@@ -216,6 +218,8 @@ describe("/api/sessions/[sessionId]/chats/[chatId]", () => {
         sessionId: "session-1",
         modelId: "model-1",
         activeStreamId: "stream-1",
+        assistantCheckpointRevision: 17,
+        lastSettledStreamId: "stream-0",
       },
     };
     chatMessages = [
@@ -237,6 +241,8 @@ describe("/api/sessions/[sessionId]/chats/[chatId]", () => {
         modelId: string;
         reasoningEffort: string | null;
         activeStreamId: string | null;
+        assistantCheckpointRevision: number;
+        lastSettledStreamId: string | null;
       };
       isStreaming: boolean;
       messages: ChatMessageRecord["parts"][];
@@ -251,6 +257,8 @@ describe("/api/sessions/[sessionId]/chats/[chatId]", () => {
       // response shape instead of leaving this test permanently red.
       reasoningEffort: null,
       activeStreamId: "stream-1",
+      assistantCheckpointRevision: 17,
+      lastSettledStreamId: "stream-0",
     });
     expect(body.isStreaming).toBe(true);
     expect(body.messages).toMatchObject(chatMessages);
