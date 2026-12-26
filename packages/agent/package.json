@@ -7,6 +7,7 @@
   "exports": {
     ".": "./index.ts",
     "./github-pr-patch": "./tools/github-pr-patch.ts",
+    "./cache-usage": "./cache-usage.ts",
     "./gateway-protocol": "./gateway-protocol.ts",
     "./plugins/schema": "./plugins/types.ts",
     "./tool-message-pairing": "./context-management/tool-message-pairing.ts",

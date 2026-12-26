@@ -5,6 +5,7 @@ import {
   type LanguageModel,
 } from "ai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { gatewayCacheUsageMetadataExtractor } from "./gateway-cache-metadata";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import type { GoogleGenerativeAIProviderOptions } from "@ai-sdk/google";
@@ -448,6 +449,7 @@ export function sharedProvider(
       apiKey,
       headers: attributionHeaders,
       includeUsage: true,
+      metadataExtractor: gatewayCacheUsageMetadataExtractor,
     });
 
     model = openCodeZen.chatModel(modelId);

@@ -301,6 +301,10 @@ describe("gateway attribution headers", () => {
             "x-title": "Entry Agent",
           },
           includeUsage: true,
+          metadataExtractor: expect.objectContaining({
+            extractMetadata: expect.any(Function),
+            createStreamExtractor: expect.any(Function),
+          }),
         },
       ]);
     } finally {
@@ -330,6 +334,10 @@ describe("gateway attribution headers", () => {
             "x-title": "My App",
           },
           includeUsage: true,
+          metadataExtractor: expect.objectContaining({
+            extractMetadata: expect.any(Function),
+            createStreamExtractor: expect.any(Function),
+          }),
         },
       ]);
     } finally {
@@ -354,6 +362,10 @@ describe("gateway attribution headers", () => {
           "x-title": "Entry Agent",
         },
         includeUsage: true,
+        metadataExtractor: expect.objectContaining({
+          extractMetadata: expect.any(Function),
+          createStreamExtractor: expect.any(Function),
+        }),
       },
     ]);
   });
