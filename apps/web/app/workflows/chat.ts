@@ -91,7 +91,9 @@ import {
   STEP_PAYLOAD_STRICT_THRESHOLD_BYTES,
 } from "./step-payload-trim";
 import {
+  classifyTurnCompletion,
   resolveWorkflowStopCause,
+  type TurnCompletionOutcome,
   type WorkflowStopCause,
   type WorkflowTelemetrySnapshot,
   WorkflowTelemetryTracker,
@@ -3117,6 +3119,7 @@ export async function runAgentWorkflow(options: Options) {
   let continuedToNextSegment = false;
   let totalUsage: LanguageModelUsage | undefined;
   let finalFinishReason: FinishReason | undefined;
+  let completionOutcome: TurnCompletionOutcome = "incomplete";
   let streamClosed = false;
   let didPersistFinalCompletion = false;
   let didReconcileSessionStatus = false;
@@ -4574,11 +4577,21 @@ export async function runAgentWorkflow(options: Options) {
       return;
     }
 
-    const finishedNaturally =
-      !wasAborted &&
-      !wasTimedOut &&
-      finalFinishReason !== undefined &&
-      finalFinishReason !== "tool-calls";
+    completionOutcome = classifyTurnCompletion({
+      finalFinishReason,
+      terminalText: extractReviewFinalText(pendingAssistantResponse.parts),
+      explicitCause: explicitStopCause,
+      wasAborted,
+      wasTimedOut,
+      creditExhausted,
+      windowExhausted,
+      turnSpendCapped,
+      exhaustedMaxSteps,
+      hasPendingInteraction: shouldPauseForToolInteraction(
+        pendingAssistantResponse.parts,
+      ),
+    });
+    const finishedNaturally = completionOutcome === "succeeded";
 
     const finalTurnDurationMs =
       pendingAssistantResponse.metadata?.turnDurationMs ??
@@ -4802,6 +4815,7 @@ export async function runAgentWorkflow(options: Options) {
           exhaustedMaxSteps,
           hasPendingApproval,
           finalFinishReason,
+          completionOutcome,
         }),
       }),
     ).catch((err) => {
@@ -5067,6 +5081,7 @@ export async function runAgentWorkflow(options: Options) {
           // Both unattended job types report only the terminal tool-free
           // result, never earlier progress or an unfinished tool step.
           const assistantText =
+            completionOutcome !== "succeeded" ||
             pendingAssistantResponse.metadata?.creditExhausted ||
             pendingAssistantResponse.metadata?.windowExhausted ||
             pendingAssistantResponse.metadata?.turnSpendCapped ||
@@ -5074,15 +5089,13 @@ export async function runAgentWorkflow(options: Options) {
               pendingAssistantResponse.metadata.lastStepFinishReason !== "stop")
               ? ""
               : extractReviewFinalText(pendingAssistantResponse.parts);
-          const missingAutomationResult = Boolean(
-            options.automationRunId && !assistantText.trim(),
-          );
+          const missingManagedRunResult = !assistantText.trim();
           const finalStatus: "completed" | "failed" | "aborted" =
             workflowStatus === "aborted"
               ? "aborted"
               : workflowStatus === "failed" ||
                   caughtError ||
-                  missingAutomationResult
+                  missingManagedRunResult
                 ? "failed"
                 : "completed";
           await finalizeAutomationOrPrReviewRunStep(
@@ -5105,10 +5118,10 @@ export async function runAgentWorkflow(options: Options) {
               assistantText,
               ...(caughtError
                 ? { errorMessage: serializeErrorForDiagnostics(caughtError) }
-                : missingAutomationResult
+                : missingManagedRunResult
                   ? {
                       errorMessage:
-                        "The automation ended without a verified terminal result. Open the run chat for details.",
+                        "The run ended without a verified terminal result. Open the run chat for details.",
                     }
                   : {}),
               costUsd: pendingAssistantResponse.metadata?.totalMessageCost ?? 0,

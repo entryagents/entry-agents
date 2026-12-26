@@ -24,6 +24,38 @@ export type WorkflowStopCause =
   | "timed_out"
   | "error";
 
+/** A stream ending is not the same as a successfully completed task. */
+export type TurnCompletionOutcome = "succeeded" | "waiting" | "incomplete";
+
+export function classifyTurnCompletion(params: {
+  finalFinishReason?: string | null;
+  terminalText: string;
+  explicitCause?: WorkflowStopCause | null;
+  wasAborted: boolean;
+  wasTimedOut: boolean;
+  creditExhausted: boolean;
+  windowExhausted: boolean;
+  turnSpendCapped: boolean;
+  exhaustedMaxSteps: boolean;
+  hasPendingInteraction: boolean;
+}): TurnCompletionOutcome {
+  if (
+    params.explicitCause ||
+    params.wasAborted ||
+    params.wasTimedOut ||
+    params.creditExhausted ||
+    params.windowExhausted ||
+    params.turnSpendCapped ||
+    params.exhaustedMaxSteps
+  ) {
+    return "incomplete";
+  }
+  if (params.hasPendingInteraction) return "waiting";
+  return params.finalFinishReason === "stop" && params.terminalText.trim()
+    ? "succeeded"
+    : "incomplete";
+}
+
 export function resolveWorkflowStopCause(params: {
   explicitCause?: WorkflowStopCause | null;
   wasAborted?: boolean;
@@ -34,6 +66,7 @@ export function resolveWorkflowStopCause(params: {
   exhaustedMaxSteps?: boolean;
   hasPendingApproval?: boolean;
   finalFinishReason?: string | null;
+  completionOutcome?: TurnCompletionOutcome;
 }): WorkflowStopCause {
   if (params.explicitCause) return params.explicitCause;
   if (params.wasAborted) return "aborted";
@@ -43,8 +76,10 @@ export function resolveWorkflowStopCause(params: {
   if (params.turnSpendCapped) return "spend_capped";
   if (params.hasPendingApproval) return "approval_waiting";
   if (params.exhaustedMaxSteps) return "max_steps";
+  if (params.completionOutcome === "waiting") return "approval_waiting";
+  if (params.completionOutcome === "incomplete") return "error";
   if (params.finalFinishReason === "stop") return "stop";
-  return "completed";
+  return "error";
 }
 
 export interface WorkflowTelemetrySnapshot {
