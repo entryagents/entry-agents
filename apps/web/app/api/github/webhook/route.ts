@@ -11,10 +11,7 @@ import { updateSession } from "@/lib/db/sessions";
 import { db } from "@/lib/db/client";
 import { sessions } from "@/lib/db/schema";
 import { triggerPrReviewRun } from "@/lib/automations/runner";
-import {
-  listEnabledRepoReviewConfigs,
-  listRepoReviewConfigsByRepo,
-} from "@/lib/db/automations";
+import { listRepoReviewConfigsByRepo } from "@/lib/db/automations";
 import { archiveSession } from "@/lib/sandbox/archive-session";
 import { findUserIdByGitHubAccount } from "@/lib/db/users";
 import { resolveEntryUsersForRepoInstallation } from "@/lib/github/installation-users";
@@ -499,7 +496,8 @@ async function handlePullRequestWebhook(
     const isBotSender =
       payload.sender?.type === "Bot" ||
       Boolean(payload.sender?.login?.endsWith("[bot]"));
-    const configs = await listEnabledRepoReviewConfigs(repoOwner, repoName);
+    const allConfigs = await listRepoReviewConfigsByRepo(repoOwner, repoName);
+    const configs = allConfigs.filter((config) => config.enabled);
     let reviewsTriggered = 0;
 
     if (isBotSender) {
@@ -581,7 +579,7 @@ async function handlePullRequestWebhook(
     // app), so opening a PR is reviewed with no tagging or UI setup. Drafts
     // are skipped unless a config opts in (above).
     if (
-      configs.length === 0 &&
+      allConfigs.length === 0 &&
       !payload.pull_request.draft &&
       payload.installation?.id
     ) {

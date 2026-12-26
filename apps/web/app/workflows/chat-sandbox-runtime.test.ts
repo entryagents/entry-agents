@@ -67,6 +67,37 @@ describe("resolveChatSandboxRuntime instant startup", () => {
     expect(result.skills.map((s) => s.name)).toContain("sandbox");
   });
 
+  test("sandbox-free review retains repo metadata without opening or provisioning a VM", async () => {
+    state.kickedSessionId = null;
+    state.mockSession = {
+      id: "review-session",
+      userId: "user-1",
+      title: "Review",
+      status: "active",
+      lifecycleState: "provisioning",
+      sandboxState: null,
+      branch: "main",
+      repoOwner: "owner",
+      repoName: "repo",
+    };
+
+    const result = await resolveChatSandboxRuntime({
+      userId: "user-1",
+      sessionId: "review-session",
+      sandboxFreeOnly: true,
+    });
+
+    expect(getKickedSessionId()).toBeNull();
+    expect(result).toEqual({
+      didSetupWorkspace: false,
+      sessionTitle: "Review",
+      repoOwner: "owner",
+      repoName: "repo",
+      currentBranch: "main",
+      skills: [],
+    });
+  });
+
   test("returns workspace directory immediately when sandbox is already active", async () => {
     state.kickedSessionId = null;
     state.mockSession = {

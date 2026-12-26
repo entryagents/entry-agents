@@ -1,5 +1,5 @@
 import { getWorkflowMetadata, sleep } from "workflow";
-import { getRun, start } from "workflow/api";
+import { start } from "workflow/api";
 
 const MAX_TICKS_PER_SCHEDULER_SEGMENT = 25;
 
@@ -150,43 +150,4 @@ export async function automationSchedulerWorkflow(params: {
   }
 
   await handoffSchedulerSegmentStep(params.automationId, workflowRunId);
-}
-
-export async function cancelAutomationScheduler(
-  schedulerRunId: string | null | undefined,
-): Promise<void> {
-  if (!schedulerRunId) return;
-  try {
-    await getRun(schedulerRunId).cancel({
-      cancelReason: "Automation paused, updated, or deleted",
-    });
-  } catch {
-    // Already completed or gone
-  }
-}
-
-export async function ensureAutomationSchedulerRunning(
-  automationId: string,
-  opts?: { forceRestart?: boolean },
-): Promise<string | null> {
-  const { getAutomationById, updateAutomation } =
-    await import("@/lib/db/automations");
-  const automation = await getAutomationById(automationId);
-  if (!automation || automation.status !== "active") {
-    return null;
-  }
-
-  if (automation.schedulerRunId) {
-    if (opts?.forceRestart) {
-      await cancelAutomationScheduler(automation.schedulerRunId);
-    } else {
-      return automation.schedulerRunId;
-    }
-  }
-
-  const run = await start(automationSchedulerWorkflow, [{ automationId }], {
-    attributes: { automationId },
-  });
-  await updateAutomation(automationId, { schedulerRunId: run.runId });
-  return run.runId;
 }

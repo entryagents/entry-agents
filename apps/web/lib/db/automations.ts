@@ -1,4 +1,4 @@
-import { and, desc, eq, lt, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, ne, or, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { db } from "./client";
 import {
@@ -7,6 +7,9 @@ import {
   automations,
   prReviewRuns,
   repoReviewConfigs,
+  reviewPostLeases,
+  chats,
+  sessions,
   type AutomationMemoryRow,
   type AutomationRow,
   type AutomationRunRow,
@@ -18,6 +21,13 @@ import {
   type PrReviewRunRow,
   type RepoReviewConfigRow,
 } from "./schema";
+
+import {
+  encodeReviewHistoryCursor,
+  type LinkedPrReview,
+  type ReviewHistoryCursor,
+  type ReviewHistoryPage,
+} from "@/lib/github/review-history";
 
 export const AUTOMATION_AUTO_PAUSE_FAILURE_THRESHOLD = 3;
 
@@ -67,8 +77,25 @@ export async function updateAutomation(
   return row;
 }
 
-export async function deleteAutomation(id: string): Promise<void> {
-  await db.delete(automations).where(eq(automations.id, id));
+/** Destructive deletion only when paused, owned and with no live run. */
+export async function deleteInactiveAutomation(params: {
+  id: string;
+  userId: string;
+  confirmedName: string;
+}): Promise<boolean> {
+  const [deleted] = await db
+    .delete(automations)
+    .where(
+      and(
+        eq(automations.id, params.id),
+        eq(automations.userId, params.userId),
+        eq(automations.name, params.confirmedName),
+        ne(automations.status, "active"),
+        sql`not exists (select 1 from ${automationRuns} where ${automationRuns.automationId} = ${automations.id} and ${automationRuns.status} in ('queued', 'running'))`,
+      ),
+    )
+    .returning({ id: automations.id });
+  return Boolean(deleted);
 }
 
 export async function listOverdueActiveAutomations(
@@ -407,6 +434,82 @@ export async function getPrReviewRunByChatId(
   });
 }
 
+type PrReviewScope = {
+  userId: string;
+  repoOwner: string;
+  repoName: string;
+  prNumber: number;
+};
+
+function prReviewScopeWhere(params: PrReviewScope) {
+  return and(
+    eq(prReviewRuns.userId, params.userId),
+    sql`lower(${prReviewRuns.repoOwner}) = ${params.repoOwner.toLowerCase()}`,
+    sql`lower(${prReviewRuns.repoName}) = ${params.repoName.toLowerCase()}`,
+    eq(prReviewRuns.prNumber, params.prNumber),
+  );
+}
+
+/** Serialize automatic review admission (not publication) for a payer + PR.
+ * No new schema: dedicated key namespace in the existing row lease table. */
+export async function claimAutomaticPrReviewAdmission(
+  params: PrReviewScope,
+): Promise<(() => Promise<void>) | null> {
+  const key = `pr-review-admission:${params.userId}:${params.repoOwner.toLowerCase()}/${params.repoName.toLowerCase()}#${params.prNumber}`;
+  const owner = crypto.randomUUID();
+  const [claimed] = await db
+    .insert(reviewPostLeases)
+    .values({
+      key,
+      owner,
+      expiresAt: sql`now() + interval '180 seconds'`,
+    })
+    .onConflictDoUpdate({
+      target: reviewPostLeases.key,
+      set: { owner, expiresAt: sql`now() + interval '180 seconds'` },
+      setWhere: sql`${reviewPostLeases.expiresAt} < now()`,
+    })
+    .returning({ owner: reviewPostLeases.owner });
+  if (!claimed) return null;
+  return async () => {
+    await db
+      .delete(reviewPostLeases)
+      .where(
+        and(eq(reviewPostLeases.key, key), eq(reviewPostLeases.owner, owner)),
+      );
+  };
+}
+
+export async function findActivePrReviewRunForPr(
+  params: PrReviewScope,
+): Promise<PrReviewRunRow | undefined> {
+  return db.query.prReviewRuns.findFirst({
+    where: and(
+      prReviewScopeWhere(params),
+      inArray(prReviewRuns.status, ["queued", "running"]),
+      ne(prReviewRuns.headSha, "issue"),
+    ),
+    orderBy: [desc(prReviewRuns.createdAt)],
+  });
+}
+
+export const DEFERRED_PR_REVIEW_REASON =
+  "Automatic review deferred because another review for this PR is still running. No new model or sandbox run started. Review the latest commit after the existing run finishes.";
+
+export async function findDeferredPrReviewRunForSha(
+  params: PrReviewScope & { headSha: string },
+): Promise<PrReviewRunRow | undefined> {
+  return db.query.prReviewRuns.findFirst({
+    where: and(
+      prReviewScopeWhere(params),
+      eq(prReviewRuns.headSha, params.headSha),
+      eq(prReviewRuns.status, "cancelled"),
+      eq(prReviewRuns.errorMessage, DEFERRED_PR_REVIEW_REASON),
+    ),
+    orderBy: [desc(prReviewRuns.createdAt)],
+  });
+}
+
 export async function findExistingPrReviewRunForSha(params: {
   userId: string;
   repoOwner: string;
@@ -416,10 +519,7 @@ export async function findExistingPrReviewRunForSha(params: {
 }): Promise<PrReviewRunRow | undefined> {
   return db.query.prReviewRuns.findFirst({
     where: and(
-      eq(prReviewRuns.userId, params.userId),
-      eq(prReviewRuns.repoOwner, params.repoOwner),
-      eq(prReviewRuns.repoName, params.repoName),
-      eq(prReviewRuns.prNumber, params.prNumber),
+      prReviewScopeWhere(params),
       eq(prReviewRuns.headSha, params.headSha),
       ne(prReviewRuns.status, "failed"),
       ne(prReviewRuns.status, "cancelled"),
@@ -444,20 +544,174 @@ export async function listPrReviewRunsForRepo(params: {
   });
 }
 
+/** Review runs, not mutable sandbox/session PR metadata, own this
+ * association. Archived workspaces are valid history. Match both owner and
+ * exact chat/session relation before returning any chat identifier. */
+export async function listPrReviewHistoryForRepo(params: {
+  userId: string;
+  repoOwner: string;
+  repoName: string;
+  prNumber?: number | null;
+  cursor?: ReviewHistoryCursor | null;
+  limit: number;
+}): Promise<ReviewHistoryPage> {
+  // Postgres timestamps have sub-millisecond precision; JavaScript Date
+  // cursors don't. Sort and compare at the same millisecond precision + id.
+  const cursorTime = sql<Date>`date_trunc('milliseconds', ${prReviewRuns.createdAt})`;
+  const rows = await db
+    .select({
+      run: prReviewRuns,
+      linkedChatId: chats.id,
+      linkedChatTitle: chats.title,
+      linkedChatStatus: chats.status,
+      linkedSessionId: sessions.id,
+      linkedSessionStatus: sessions.status,
+    })
+    .from(prReviewRuns)
+    .leftJoin(
+      chats,
+      and(
+        eq(chats.id, prReviewRuns.chatId),
+        eq(chats.sessionId, prReviewRuns.sessionId),
+      ),
+    )
+    .leftJoin(
+      sessions,
+      and(
+        eq(sessions.id, chats.sessionId),
+        eq(sessions.userId, prReviewRuns.userId),
+      ),
+    )
+    .where(
+      and(
+        eq(prReviewRuns.userId, params.userId),
+        sql`lower(${prReviewRuns.repoOwner}) = ${params.repoOwner.toLowerCase()}`,
+        sql`lower(${prReviewRuns.repoName}) = ${params.repoName.toLowerCase()}`,
+        params.prNumber
+          ? eq(prReviewRuns.prNumber, params.prNumber)
+          : undefined,
+        params.cursor
+          ? or(
+              sql`${cursorTime} < ${params.cursor.createdAt}::timestamp`,
+              and(
+                sql`${cursorTime} = ${params.cursor.createdAt}::timestamp`,
+                lt(prReviewRuns.id, params.cursor.id),
+              ),
+            )
+          : undefined,
+      ),
+    )
+    .orderBy(desc(cursorTime), desc(prReviewRuns.id))
+    .limit(params.limit + 1);
+
+  const selected = rows.slice(0, params.limit);
+  const runs = selected.map((row) => {
+    const run = row.run;
+    return {
+      ...run,
+      chatId: row.linkedSessionId ? row.linkedChatId : null,
+      chatTitle: row.linkedSessionId ? row.linkedChatTitle : null,
+      chatStatus: row.linkedSessionId ? row.linkedChatStatus : null,
+      sessionId: row.linkedSessionId,
+      sessionStatus: row.linkedSessionStatus,
+      createdAt: run.createdAt.toISOString(),
+      startedAt: run.startedAt?.toISOString() ?? null,
+      completedAt: run.completedAt?.toISOString() ?? null,
+      fixTriggeredAt: run.fixTriggeredAt?.toISOString() ?? null,
+    };
+  });
+  const last = runs.at(-1);
+  return {
+    runs,
+    nextCursor:
+      rows.length > params.limit && last
+        ? encodeReviewHistoryCursor({ createdAt: last.createdAt, id: last.id })
+        : null,
+  };
+}
+
+/** One latest linked review per PR, with no reliance on sessions.pr_number
+ * or active/archived status. DISTINCT ON limits rows before transport. */
+export async function listLatestLinkedReviewsForRepo(params: {
+  userId: string;
+  repoOwner: string;
+  repoName: string;
+}): Promise<Map<number, LinkedPrReview>> {
+  const rows = await db
+    .selectDistinctOn([prReviewRuns.prNumber], {
+      prNumber: prReviewRuns.prNumber,
+      runId: prReviewRuns.id,
+      chatId: chats.id,
+      status: prReviewRuns.status,
+      headSha: prReviewRuns.headSha,
+      createdAt: prReviewRuns.createdAt,
+    })
+    .from(prReviewRuns)
+    .innerJoin(
+      chats,
+      and(
+        eq(chats.id, prReviewRuns.chatId),
+        eq(chats.sessionId, prReviewRuns.sessionId),
+      ),
+    )
+    .innerJoin(
+      sessions,
+      and(
+        eq(sessions.id, chats.sessionId),
+        eq(sessions.userId, prReviewRuns.userId),
+      ),
+    )
+    .where(
+      and(
+        eq(prReviewRuns.userId, params.userId),
+        sql`lower(${prReviewRuns.repoOwner}) = ${params.repoOwner.toLowerCase()}`,
+        sql`lower(${prReviewRuns.repoName}) = ${params.repoName.toLowerCase()}`,
+        ne(prReviewRuns.headSha, "issue"),
+      ),
+    )
+    .orderBy(
+      prReviewRuns.prNumber,
+      desc(prReviewRuns.createdAt),
+      desc(prReviewRuns.id),
+    );
+
+  return new Map(
+    rows.map((row) => [
+      row.prNumber,
+      {
+        runId: row.runId,
+        chatId: row.chatId,
+        status: row.status,
+        headSha: row.headSha,
+        createdAt: row.createdAt.toISOString(),
+      },
+    ]),
+  );
+}
+
 export async function updatePrReviewRun(
   runId: string,
   data: Partial<Omit<NewPrReviewRunRow, "id" | "userId" | "createdAt">>,
+  onlyIfActive = false,
 ): Promise<PrReviewRunRow | undefined> {
   const [row] = await db
     .update(prReviewRuns)
     .set(data)
-    .where(eq(prReviewRuns.id, runId))
+    .where(
+      and(
+        eq(prReviewRuns.id, runId),
+        onlyIfActive
+          ? inArray(prReviewRuns.status, ["queued", "running"])
+          : undefined,
+      ),
+    )
     .returning();
   return row;
 }
 
 export async function finalizePrReviewRunRecord(params: {
   runId: string;
+  onlyIfActive?: boolean;
   status: "completed" | "failed" | "cancelled" | "skipped_insufficient_credits";
   verdict?: "approve" | "comment" | "request_changes" | null;
   summary?: string | null;
@@ -497,7 +751,14 @@ export async function finalizePrReviewRunRecord(params: {
         : {}),
       completedAt: new Date(),
     })
-    .where(eq(prReviewRuns.id, params.runId))
+    .where(
+      and(
+        eq(prReviewRuns.id, params.runId),
+        params.onlyIfActive
+          ? inArray(prReviewRuns.status, ["queued", "running"])
+          : undefined,
+      ),
+    )
     .returning();
   return row;
 }

@@ -26,7 +26,10 @@ import { ReviewProvider } from "./chats/[chatId]/review-context";
 import { TriageProvider } from "@/components/triage/triage-context";
 import { TriageDeck } from "@/components/triage/triage-deck";
 import { SessionHeader } from "./chats/[chatId]/session-header";
-import { SessionLayoutContext } from "./session-layout-context";
+import {
+  SessionLayoutContext,
+  useSessionLayout,
+} from "./session-layout-context";
 
 type SessionLayoutShellProps = {
   session: Session;
@@ -81,8 +84,14 @@ function SessionLayoutInner({
   activeChatId: string;
   children: ReactNode;
 }) {
-  const { panelPortalRef, gitPanelOpen, setGitPanelOpen, isWorkspaceExpanded } =
-    useGitPanel();
+  const {
+    panelPortalRef,
+    gitPanelOpen: requestedWorkspaceOpen,
+    setGitPanelOpen,
+    isWorkspaceExpanded,
+  } = useGitPanel();
+  const { session } = useSessionLayout();
+  const gitPanelOpen = requestedWorkspaceOpen && !session.archivedReview;
   const suppressPanelTransition = usePanelNavigationSuppression(activeChatId);
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -454,6 +463,13 @@ export function SessionLayoutShell({
         cloneUrl: initialSession.cloneUrl,
         branch: initialSession.branch,
         status: initialSession.status,
+        isolatedRun:
+          initialSession.kind !== "interactive" ||
+          initialSession.readOnlyGithub,
+        archivedReview:
+          initialSession.status === "archived" &&
+          (initialSession.kind === "pr_review" ||
+            initialSession.readOnlyGithub),
         prNumber: initialSession.prNumber,
         prStatus: initialSession.prStatus ?? null,
         linesAdded: initialSession.linesAdded,

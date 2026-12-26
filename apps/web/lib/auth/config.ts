@@ -98,13 +98,12 @@ export async function refreshVercelAccessToken(
     },
     body,
     cache: "no-store",
+    signal: AbortSignal.timeout(10_000),
   });
 
   if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    throw new Error(
-      `Vercel token refresh failed (${response.status})${detail ? `: ${detail.slice(0, 200)}` : ""}`,
-    );
+    // Provider bodies may include credential material; keep only status.
+    throw new Error(`Vercel token refresh failed (${response.status})`);
   }
 
   const data = (await response.json()) as {

@@ -23,6 +23,7 @@ export type SessionWithUnread = Pick<
   | "prStatus"
   | "createdAt"
 > & {
+  kind?: Session["kind"];
   hasUnread: boolean;
   hasStreaming: boolean;
   latestChatId: string | null;
@@ -45,6 +46,7 @@ export interface CreateSessionInput {
   reasoningEffort?: string | null;
   vercelProject?: VercelProjectSelection | null;
   initialMessage?: import("@/app/types").WebAgentUIMessage;
+  reviewFix?: import("@/lib/review/fix-draft").ConfirmedReviewFix;
 }
 
 interface SessionsResponse {
@@ -57,6 +59,7 @@ interface CreateSessionResponse {
   chat: Chat;
   workflowRunId?: string | null;
   initialWorkflowScheduled?: boolean;
+  initialMessageAccepted?: boolean;
 }
 
 function cloneSessionsResponse(
@@ -79,6 +82,7 @@ function mergeSessionWithSummary(
   return {
     id: updatedSession.id,
     projectId: updatedSession.projectId,
+    kind: updatedSession.kind,
     title: updatedSession.title,
     status: updatedSession.status,
     repoOwner: updatedSession.repoOwner,
@@ -155,6 +159,7 @@ export function useSessions(options?: {
         chat?: Chat;
         workflowRunId?: string | null;
         initialWorkflowScheduled?: boolean;
+        initialMessageAccepted?: boolean;
         error?: string;
       };
 
@@ -173,8 +178,15 @@ export function useSessions(options?: {
       const initialWorkflowScheduled = Boolean(
         responseData.initialWorkflowScheduled,
       );
+      const initialMessageAccepted = Boolean(
+        responseData.initialMessageAccepted,
+      );
       const startedStreaming = Boolean(
-        workflowRunId || initialWorkflowScheduled,
+        workflowRunId ||
+        initialWorkflowScheduled ||
+        ["queued", "running", "sleeping", "resuming"].includes(
+          createdChat.status,
+        ),
       );
 
       void globalMutate(
@@ -218,6 +230,7 @@ export function useSessions(options?: {
         chat: createdChat,
         ...(workflowRunId ? { workflowRunId } : {}),
         ...(initialWorkflowScheduled ? { initialWorkflowScheduled: true } : {}),
+        ...(initialMessageAccepted ? { initialMessageAccepted: true } : {}),
       } satisfies CreateSessionResponse;
     },
     [data, globalMutate, mutate],

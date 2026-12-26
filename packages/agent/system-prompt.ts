@@ -1,3 +1,7 @@
+import {
+  buildUnattendedSystemPrompt,
+  type UnattendedPromptMode,
+} from "./unattended-prompt";
 import { buildSubagentSummaryLines } from "./subagents/registry";
 import type { SecretCatalogEntry } from "./lib/secret-redactor";
 import type { SkillMetadata } from "./skills/types";
@@ -245,6 +249,7 @@ export interface BuildSystemPromptOptions {
   /** See "Guided frontend workflow" section above for what this injects. */
   guidedFrontendWorkflow?: boolean;
   planMode?: boolean;
+  unattendedPromptMode?: UnattendedPromptMode;
 }
 
 /**
@@ -398,6 +403,17 @@ export interface SystemPromptParts {
 export function buildSystemPromptParts(
   options: BuildSystemPromptOptions,
 ): SystemPromptParts {
+  // Dedicated unattended modes replace the interactive coding policy.
+  // Never elevate repository, plugin or tool instructions into their system
+  // prompt. The runner's structured task is kept in the user message.
+  if (options.unattendedPromptMode) {
+    const date = new Date().toISOString().split("T")[0];
+    return {
+      staticCore: buildUnattendedSystemPrompt(options.unattendedPromptMode),
+      dynamicContext: `Current UTC date: ${date}`,
+    };
+  }
+
   const family = detectModelFamily(options.modelId);
 
   const staticCore = [

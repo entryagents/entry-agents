@@ -1,3 +1,4 @@
+import type { ContinuationModelProjection } from "@/lib/compact/model-projection";
 import type { LanguageModelUsage, UIMessageChunk } from "ai";
 import { isToolUIPart } from "@/lib/chat/ui-part-guards";
 import type { SandboxState, Sandbox } from "@entry-agents/sandbox";
@@ -93,7 +94,10 @@ export { extractPostgresErrorInfo };
 export async function persistUserMessageInternal(
   chatId: string,
   message: WebAgentUIMessage,
+  required = false,
 ): Promise<void> {
+  "use step";
+
   if (message.role !== "user") {
     return;
   }
@@ -145,6 +149,7 @@ export async function persistUserMessageInternal(
     await updateChat(chatId, { title });
   } catch (error) {
     console.error("[workflow] Failed to persist user message:", error);
+    if (required) throw error;
   }
 }
 
@@ -154,13 +159,15 @@ export async function persistUserMessage(
 ): Promise<void> {
   "use step";
 
-  await persistUserMessageInternal(chatId, message);
+  await persistUserMessageInternal(chatId, message, true);
 }
 
 export async function persistAssistantMessageWithToolResultsInternal(
   chatId: string,
   message: WebAgentUIMessage,
 ): Promise<void> {
+  "use step";
+
   if (message.role !== "assistant") {
     return;
   }
@@ -192,15 +199,14 @@ export async function persistAssistantMessageWithToolResultsInternal(
     });
 
     if (result.status === "conflict") {
-      console.warn(
-        `[workflow] Skipped assistant tool-result upsert due to ID scope conflict: ${message.id}`,
-      );
+      throw new Error("Assistant tool-result message ID scope conflict");
     }
   } catch (error) {
     console.error(
       "[workflow] Failed to persist assistant message with tool results:",
       error,
     );
+    throw error;
   }
 }
 
@@ -217,6 +223,8 @@ export async function persistAssistantMessageInternal(
   chatId: string,
   message: WebAgentUIMessage,
 ): Promise<void> {
+  "use step";
+
   try {
     const {
       touchChatRunHeartbeat,
@@ -773,6 +781,18 @@ export async function recordWorkflowUsage(
       }
     }
 
+    const baselineSubagentUsageEvents = previousResponseMessage
+      ? collectTaskToolUsageEvents(previousResponseMessage)
+      : [];
+    const subagentUsageEvents = filterNewTaskUsageEvents(
+      collectTaskToolUsageEvents(responseMessage),
+      baselineSubagentUsageEvents,
+    );
+    // An empty provider failure has no billable events to price. The run
+    // record above is still persisted, without another gateway request
+    // while the same gateway/model may be unavailable.
+    if ((!totalUsage || !modelId) && subagentUsageEvents.length === 0) return;
+
     // Load the live model/pricing catalog once -- still needed below to
     // price SUBAGENT usage (debitForModelUsage). Main-turn usage is now
     // billed in real time, per model step, inside runAgentStep (see that
@@ -818,14 +838,6 @@ export async function recordWorkflowUsage(
 
     // Record subagent usage (aggregated by model for analytics; billing
     // already happened in real time per subagent step in runAgentStep).
-    const baselineSubagentUsageEvents = previousResponseMessage
-      ? collectTaskToolUsageEvents(previousResponseMessage)
-      : [];
-    const subagentUsageEvents = filterNewTaskUsageEvents(
-      collectTaskToolUsageEvents(responseMessage),
-      baselineSubagentUsageEvents,
-    );
-
     if (subagentUsageEvents.length > 0) {
       const subagentUsageByModel = new Map<string, UsageByModel>();
 
@@ -893,6 +905,12 @@ export async function backupSessionWorkspaceStep(
 ): Promise<boolean> {
   "use step";
   try {
+    if (sandboxState.type === "boxd") {
+      const { checkpointBoxdWorkspace } =
+        await import("@/lib/sandbox/workspace-autosave");
+      return (await checkpointBoxdWorkspace(sessionId)) === "saved";
+    }
+
     const [
       { connectSandbox },
       { getSessionById, updateSession },
@@ -947,6 +965,12 @@ export async function refreshDiffCache(
     // Best-effort post-turn R2 backup so workspace files survive unexpected VM
     // restarts or evictions even before idle hibernation runs.
     try {
+      if (sandboxState.type === "boxd") {
+        const { checkpointBoxdWorkspace } =
+          await import("@/lib/sandbox/workspace-autosave");
+        await checkpointBoxdWorkspace(sessionId);
+        return;
+      }
       const [{ getSessionById, updateSession }, { saveSandboxWorkspaceToR2 }] =
         await Promise.all([
           import("@/lib/db/sessions"),
@@ -1169,10 +1193,12 @@ function normalizeStoredChatMessage(row: {
 export async function dequeueNextQueuedUserMessageInternal(
   chatId: string,
 ): Promise<DequeuedUserPrompt | null> {
+  "use step";
+
   try {
-    const { eq } = await import("drizzle-orm");
+    const { and, eq } = await import("drizzle-orm");
     const { db } = await import("@/lib/db/client");
-    const { chats } = await import("@/lib/db/schema");
+    const { chats, chatMessages } = await import("@/lib/db/schema");
 
     const popped = await db.transaction(async (tx) => {
       // Row lock across read+pop+write: concurrent queue POSTs/DELETEs (and
@@ -1206,11 +1232,6 @@ export async function dequeueNextQueuedUserMessageInternal(
       ) {
         return null;
       }
-
-      await tx
-        .update(chats)
-        .set({ queuedPrompts: rest.length > 0 ? rest : null })
-        .where(eq(chats.id, chatId));
 
       const payload =
         first.payload && typeof first.payload === "object"
@@ -1255,6 +1276,40 @@ export async function dequeueNextQueuedUserMessageInternal(
         parts,
       };
 
+      // The queued item is not consumed until its exact user-message row
+      // is durable. Both writes commit (or roll back) in this transaction.
+      const [inserted] = await tx
+        .insert(chatMessages)
+        .values({
+          id: userMessage.id,
+          chatId,
+          role: "user",
+          parts: sanitizeMessageForDatabase(userMessage),
+        })
+        .onConflictDoNothing({ target: chatMessages.id })
+        .returning({ id: chatMessages.id });
+      if (!inserted) {
+        const [existing] = await tx
+          .select({ id: chatMessages.id })
+          .from(chatMessages)
+          .where(
+            and(
+              eq(chatMessages.id, userMessage.id),
+              eq(chatMessages.chatId, chatId),
+              eq(chatMessages.role, "user"),
+            ),
+          )
+          .limit(1);
+        if (!existing) throw new Error("Queued user message ID scope conflict");
+      }
+      await tx
+        .update(chats)
+        .set({
+          queuedPrompts: rest.length > 0 ? rest : null,
+          updatedAt: new Date(),
+        })
+        .where(eq(chats.id, chatId));
+
       const queuedModelId =
         typeof first.modelId === "string" && first.modelId
           ? first.modelId
@@ -1278,11 +1333,10 @@ export async function dequeueNextQueuedUserMessageInternal(
       return null;
     }
 
-    await persistUserMessageInternal(chatId, popped.message);
     return withoutUndefined(popped);
   } catch (error) {
     console.error("[workflow] Failed to dequeue next queued prompt:", error);
-    return null;
+    throw error;
   }
 }
 
@@ -1348,21 +1402,42 @@ async function restoreQueuedPromptToFront(
 export async function startNextQueuedWorkflowInternal(
   params: StartNextQueuedWorkflowParams,
 ): Promise<{ started: boolean; runId?: string }> {
+  "use step";
+
   try {
     const {
       claimChatActiveStreamId,
       getChatById,
       getChatMessages,
+      getSessionById,
       setChatRunStatus,
     } = await import("@/lib/db/sessions");
     const chat = await getChatById(params.chatId);
     if (
       !chat ||
+      chat.sessionId !== params.sessionId ||
       (!params.allowFromCancelled && chat.status === "cancelled") ||
       chat.activeStreamId !== null
     ) {
       return { started: false };
     }
+
+    const session = await getSessionById(params.sessionId);
+    if (
+      !session ||
+      session.userId !== params.userId ||
+      session.status === "archived" ||
+      session.kind === "pr_review" ||
+      session.readOnlyGithub
+    ) {
+      return { started: false };
+    }
+    const { resolveFollowUpConstraints } =
+      await import("@/lib/chat/follow-up-constraints");
+    const followUpConstraints = await resolveFollowUpConstraints(
+      session,
+      params.chatId,
+    );
 
     const dequeued = await dequeueNextQueuedUserMessageInternal(params.chatId);
     if (!dequeued) {
@@ -1397,7 +1472,10 @@ export async function startNextQueuedWorkflowInternal(
             authSession: params.authSession,
             assistantId: generateId(),
             inputMessagesPersisted: true,
-            maxSteps: params.maxSteps ?? 400,
+            ...followUpConstraints,
+            ...(params.maxSteps !== undefined
+              ? { maxSteps: params.maxSteps }
+              : {}),
             ...(params.teamRoleModels &&
             Object.keys(params.teamRoleModels).length > 0
               ? { teamRoleModels: params.teamRoleModels }
@@ -1607,6 +1685,7 @@ export async function continueAgentWorkflowSegmentStep(params: {
   isMentionCustomTask?: boolean;
   maxTurnSpendCents?: number;
   telemetrySnapshot?: import("./workflow-telemetry-tracker").WorkflowTelemetrySnapshot;
+  continuationModelProjection?: ContinuationModelProjection;
 }): Promise<{ continued: boolean; nextRunId?: string }> {
   "use step";
 
@@ -1661,6 +1740,11 @@ export async function continueAgentWorkflowSegmentStep(params: {
           inputMessagesPersisted: true,
           isContinuationSegment: true,
           previousWorkflowRunId: params.currentWorkflowRunId,
+          ...(params.continuationModelProjection
+            ? {
+                continuationModelProjection: params.continuationModelProjection,
+              }
+            : {}),
           turnStartedAt: params.turnStartedAt,
           ...(params.originTurnStartedAt !== undefined
             ? { originTurnStartedAt: params.originTurnStartedAt }
@@ -1725,20 +1809,53 @@ export async function continueAgentWorkflowSegmentStep(params: {
     // 4. Atomically hand off activeStreamId from currentWorkflowRunId -> nextRun.runId.
     //    If segment 2 already started and promoted activeStreamId via claimActiveStream,
     //    the CAS returns false but chat.activeStreamId is already nextRun.runId.
-    const swapped = await compareAndSetChatActiveStreamId(
-      params.chatId,
-      params.currentWorkflowRunId,
-      nextRun.runId,
-    );
-    if (!swapped) {
-      const latestChat = await getChatById(params.chatId).catch(() => null);
-      if (latestChat?.activeStreamId !== nextRun.runId) {
-        await getRun(nextRun.runId)
-          .cancel({ cancelReason: "Superseded during segment handoff" })
-          .catch(() => {});
-        return { continued: false };
+    // A transport/DB error after start is not proof that the swap failed.
+    // The successor might already have claimed the chat. Never cancel a
+    // possibly-live successor just because our CAS response was lost.
+    let handoffVerified = false;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const swapped = await compareAndSetChatActiveStreamId(
+          params.chatId,
+          params.currentWorkflowRunId,
+          nextRun.runId,
+          { onlyIfNotCancelled: true },
+        );
+        if (swapped) {
+          handoffVerified = true;
+          break;
+        }
+      } catch {
+        // Read authoritative ownership before deciding whether to cancel.
       }
+      try {
+        const latest = await getChatById(params.chatId);
+        if (
+          latest?.status === "cancelled" ||
+          !latest ||
+          (latest.activeStreamId !== params.currentWorkflowRunId &&
+            latest.activeStreamId !== nextRun.runId)
+        ) {
+          await getRun(nextRun.runId)
+            .cancel({
+              cancelReason: "Superseded or cancelled during segment handoff",
+            })
+            .catch(() => {});
+          return { continued: false };
+        }
+        if (latest.activeStreamId === nextRun.runId) {
+          handoffVerified = true;
+          break;
+        }
+      } catch {
+        // Unknown ownership must not terminate a possibly-running successor.
+      }
+      if (attempt < 2) await delay(150 * (attempt + 1));
     }
+    if (!handoffVerified)
+      console.warn(
+        "[workflow] Segment ownership not yet confirmed; preserving started successor for self-claim.",
+      );
 
     // 5. Record segment handoff telemetry so intermediate segments appear on Admin Workflows.
     if (params.telemetrySnapshot) {
@@ -1760,12 +1877,10 @@ export async function continueAgentWorkflowSegmentStep(params: {
     return { continued: true, nextRunId: nextRun.runId };
   } catch (error) {
     if (startedRunId) {
-      try {
-        const { getRun } = await import("workflow/api");
-        await getRun(startedRunId).cancel();
-      } catch {
-        // Best-effort cleanup
-      }
+      console.warn(
+        "[workflow] Successor was started before a handoff-side failure; preserving it for self-claim.",
+      );
+      return { continued: true, nextRunId: startedRunId };
     }
     console.error(
       `[chat-workflow] Failed to hand off segment for chat ${params.chatId}:`,

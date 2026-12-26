@@ -19,6 +19,8 @@ type SessionLayoutContextValue = {
     cloneUrl: string | null;
     branch: string | null;
     status: string;
+    isolatedRun?: boolean;
+    archivedReview?: boolean;
     prNumber: number | null;
     prStatus: string | null;
     linesAdded: number | null;

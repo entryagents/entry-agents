@@ -168,6 +168,7 @@ export function WorkspaceTerminalTab({
   const [copiedAll, setCopiedAll] = useState(false);
   const [copiedRunId, setCopiedRunId] = useState<string | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const terminalCommandIdRef = useRef<string | null>(null);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -242,12 +243,31 @@ export function WorkspaceTerminalTab({
     }
   }, [sessionId]);
 
-  const handleStopRunning = useCallback(() => {
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-      abortControllerRef.current = null;
+  const handleStopRunning = useCallback(async () => {
+    const controller = abortControllerRef.current;
+    const commandId = terminalCommandIdRef.current;
+    if (!controller || !commandId) return;
+    try {
+      // A very fast Ctrl+C can arrive before the POST has persisted its lease.
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const res = await fetch(
+          `/api/sessions/${sessionId}/terminal?commandId=${encodeURIComponent(commandId)}`,
+          { method: "DELETE" },
+        );
+        if (res.ok) {
+          if (abortControllerRef.current === controller) controller.abort();
+          return;
+        }
+        if (res.status !== 409)
+          throw new Error("Remote cancellation request was not confirmed");
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+      if (abortControllerRef.current === controller)
+        toast.error("Command is not ready to stop remotely; retry.");
+    } catch {
+      toast.error("Could not stop the remote command. Retry.");
     }
-  }, []);
+  }, [sessionId]);
 
   const executeCommand = useCallback(
     async (cmdToRun: string, scriptName?: string) => {
@@ -288,6 +308,8 @@ export function WorkspaceTerminalTab({
 
       const controller = new AbortController();
       abortControllerRef.current = controller;
+      const commandId = crypto.randomUUID();
+      terminalCommandIdRef.current = commandId;
 
       const isCdOnly =
         /^cd(?:\s+|$)/.test(trimmed) &&
@@ -302,6 +324,7 @@ export function WorkspaceTerminalTab({
           signal: controller.signal,
           body: JSON.stringify({
             command: effectiveCommand,
+            commandId,
             ...(currentCwd ? { cwd: currentCwd } : {}),
           }),
         });
@@ -367,6 +390,7 @@ export function WorkspaceTerminalTab({
       } finally {
         if (abortControllerRef.current === controller) {
           abortControllerRef.current = null;
+          terminalCommandIdRef.current = null;
         }
         setIsRunning(false);
         setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 50);

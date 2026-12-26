@@ -52,9 +52,16 @@ export function LoginShell({ callbackUrl, isPricingReturn }: LoginShellProps) {
             </Link>
 
             <h1 className="mt-6 font-display text-[1.75rem] font-semibold leading-[1.1] tracking-[-0.035em] text-(--l-fg)">
-              {isPricingReturn ? "Sign in to subscribe" : "Sign in to Entry"}
+              {isPricingReturn
+                ? "Sign in to choose a pass"
+                : "Sign in to Entry"}
             </h1>
 
+            <p className="mt-3 text-sm text-(--l-fg-2)">
+              {isPricingReturn
+                ? "After sign-in you can review your selected one-time pass before proceeding to checkout."
+                : "Choose an account to sign in. GitHub and Vercel deployment connections can be configured separately."}
+            </p>
             <div className="mt-8 grid gap-2.5">
               <SignInButton
                 provider="vercel"

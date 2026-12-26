@@ -24,7 +24,17 @@ export async function GET(req: Request) {
   // OWN expiry enforcement (see enforcePlanExpiry): a lapsed
   // subscriber's plan reverts to Free on their next billing-page visit,
   // not just on their next chat turn. Admins are exempt.
-  const isAdmin = await isUserAdmin(session.user.id).catch(() => false);
+  let isAdmin: boolean;
+  try {
+    isAdmin = await isUserAdmin(session.user.id);
+  } catch {
+    // Role lookup failure must not downgrade an administrator through
+    // enforcePlanExpiry on an ordinary sidebar read.
+    return Response.json(
+      { error: "Billing account temporarily unavailable" },
+      { status: 503 },
+    );
+  }
   const state = await enforcePlanExpiry(session.user.id, { isAdmin });
   if (!state) {
     return Response.json({ error: "User not found" }, { status: 404 });
@@ -158,6 +168,7 @@ export async function GET(req: Request) {
   return Response.json(
     {
       plan: state.plan,
+      isAdmin,
       planName: plan.name,
       creditBalanceCents: state.creditBalanceCents,
       creditGrantCents: plan.creditGrantCents,

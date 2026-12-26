@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, Minus } from "lucide-react";
-import type { DisplayCurrency, PlanRow } from "./plans-catalog";
+import type { DisplayCurrency, PlanRow, OverflowRates } from "./plans-catalog";
 
 interface PricingMatrixProps {
   visiblePlans: PlanRow[];
@@ -10,6 +10,7 @@ interface PricingMatrixProps {
   formatPlanPrice: (plan: PlanRow) => string;
   formatPrice: (cents: number) => string;
   getFlashStretchLabel: (plan: PlanRow) => string;
+  overflowRates: OverflowRates;
 }
 
 interface MatrixRowDef {
@@ -51,8 +52,9 @@ export function PricingMatrix({
   formatPlanPrice,
   formatPrice,
   getFlashStretchLabel,
+  overflowRates,
 }: PricingMatrixProps) {
-  const cycleSuffix = cadence === "weekly" ? "/ wk" : "/ mo";
+  const cycleSuffix = cadence === "weekly" ? "/ 7-day pass" : "/ monthly pass";
 
   const categories: MatrixCategory[] = [
     {
@@ -72,7 +74,9 @@ export function PricingMatrix({
         {
           label: "Model access",
           render: (p) =>
-            p.modelAccess === "all" ? "All live models (/model)" : "Starter models (/model)",
+            p.modelAccess === "all"
+              ? "All live models (/model)"
+              : "Starter models (/model)",
         },
         {
           label: "Flash model stretch",
@@ -116,19 +120,29 @@ export function PricingMatrix({
             p.tier === "free"
               ? false
               : p.tier === "scale"
-                ? `${formatPrice(12)} / ${formatPrice(24)} / ${formatPrice(48)} per hr`
-                : `${formatPrice(12)} / hr`,
+                ? `${formatPrice(overflowRates.standardCentsPerHour)} / ${formatPrice(overflowRates.heavyCentsPerHour)} / ${formatPrice(overflowRates.ultraCentsPerHour)} per hr`
+                : `${formatPrice(overflowRates.standardCentsPerHour)} / hr`,
         },
         {
-          label: "Weekly pacing",
+          label: "5-hour USD model-credit cap",
           render: (p) =>
-            p.tier === "builder" && p.cadence === "monthly"
-              ? "Resets every 7 days while balance remains"
-              : p.tier === "scale"
-                ? "No weekly lock (35% 5h burst)"
-                : p.tier === "free"
-                  ? "5 prompts / day"
-                  : "Flexible within cycle",
+            p.usageWindows
+              ? `$${(p.usageWindows.fiveHourLimitCents / 100).toFixed(2)}`
+              : "5 prompts / day",
+        },
+        {
+          label: "7-day USD model-credit cap",
+          render: (p) =>
+            p.usageWindows
+              ? `$${(p.usageWindows.weeklyLimitCents / 100).toFixed(2)}`
+              : "—",
+        },
+        {
+          label: "Pass USD model-credit cap",
+          render: (p) =>
+            p.usageWindows
+              ? `$${(p.usageWindows.monthlyLimitCents / 100).toFixed(2)}`
+              : "—",
         },
         {
           label: "Background run limit",
@@ -152,8 +166,8 @@ export function PricingMatrix({
           Compare plans
         </h2>
         <p className="text-xs text-(--l-fg-3)">
-          {cadence === "weekly" ? "Weekly billing" : "Monthly billing"} · Prices
-          in {currency}
+          {cadence === "weekly" ? "7-day passes" : "Monthly passes"} · Prices in{" "}
+          {currency}
         </p>
       </div>
 

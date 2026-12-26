@@ -27,7 +27,11 @@ import {
   useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
-import useSWR from "swr";
+import useSWR, { useSWRConfig } from "swr";
+import { sendUntilAcknowledged } from "@/lib/chat/message-acknowledgment";
+import { buildUserMessageFromComposerPayload } from "@/lib/chat/build-user-message";
+import { createWorkspaceRefreshScheduler } from "@/lib/chat/workspace-refresh-scheduler";
+import { reconcilePassiveSnapshot } from "@/lib/chat/passive-snapshot-reconciliation";
 import type { ChatRefreshResponse } from "@/app/api/sessions/[sessionId]/chats/[chatId]/route";
 import type { MergePullRequestResult } from "@/lib/github/actions/pr";
 import {
@@ -54,6 +58,11 @@ import {
 } from "@/components/pinned-todo-panel";
 import { QueuedPromptsPanel } from "@/components/queued-prompts-panel";
 import { ReviewBar } from "@/components/review/review-bar";
+import { ReviewFixDraftDialog } from "@/components/github/review-fix-draft-dialog";
+import {
+  parseReviewFixQuery,
+  type ReviewFixSelection,
+} from "@/lib/review/fix-draft";
 import { toast } from "sonner";
 import { UntilStrip } from "@/components/composer/until-strip";
 import { RaceView, type RaceSessionConfig } from "@/components/race/race-view";
@@ -911,6 +920,7 @@ export function SessionChatContent({
     chat,
     contextLimit,
     stopChatStream,
+    stopLocalChatStream,
     retryChatStream,
     getLastChunkReceivedAt,
     getLastUiChunkReceivedAt,
@@ -1179,6 +1189,7 @@ export function SessionChatContent({
     unreadCount: inboxUnreadCount,
     isSending: isSendingInbox,
     sendInboxMessage,
+    refreshInbox,
   } = useChatInbox(chatInfo.id, isChatInFlight);
   const lastMessage = useMemo(
     () => renderMessages[renderMessages.length - 1],
@@ -1492,86 +1503,108 @@ export function SessionChatContent({
   const sandboxActionReadyPromiseRef = useRef<Promise<boolean> | null>(null);
 
   const refreshCurrentChatSnapshot = useCallback(async (): Promise<void> => {
-    if (shouldSkipServerSnapshotOverwriteRef.current) {
-      return;
-    }
-
+    if (shouldSkipServerSnapshotOverwriteRef.current) return;
+    const observedRun = getActiveWorkflowRunId();
     const response = await fetch(
       `/api/sessions/${session.id}/chats/${chatInfo.id}`,
-      {
-        cache: "no-store",
-      },
+      { cache: "no-store" },
     );
-    if (!response.ok) {
-      return;
-    }
-
+    if (!response.ok || shouldSkipServerSnapshotOverwriteRef.current) return;
     const data = (await response.json()) as ChatRefreshResponse;
-    if (!data.isStreaming) {
-      // Abort any stale local SSE stream FIRST so AbstractChat cannot replay
-      // old chunks over the completed server snapshot when returning to a tab.
-      await stopChatStream().catch(() => undefined);
-      if (Array.isArray(data.messages)) {
-        setMessages((current) =>
-          mergePreservingLocalWork(data.messages, current),
-        );
-      }
-      setHasPendingResponse(false);
-      void setChatStreaming(chatInfo.id, false);
-      clearError();
-      return;
-    }
-
-    if (Array.isArray(data.messages)) {
-      setMessages((current) =>
-        mergePreservingLocalWork(data.messages, current),
-      );
-    }
+    await reconcilePassiveSnapshot({
+      snapshot: data,
+      observedRun,
+      currentRun: getActiveWorkflowRunId,
+      hasActiveSend: () =>
+        hasActiveSendMessages() || shouldSkipServerSnapshotOverwriteRef.current,
+      hasLocalStream: isStreamOperationActive,
+      detachLocalStream: stopLocalChatStream,
+      mergeMessages: (incoming) =>
+        setMessages((current) => mergePreservingLocalWork(incoming, current)),
+      onSettled: (serverStatus) => {
+        setHasPendingResponse(false);
+        void setChatStreaming(chatInfo.id, false);
+        if (serverStatus === "completed" || serverStatus === "cancelled")
+          clearError();
+      },
+    });
   }, [
     chatInfo.id,
     clearError,
     session.id,
     setChatStreaming,
     setMessages,
-    stopChatStream,
+    stopLocalChatStream,
+    getActiveWorkflowRunId,
+    hasActiveSendMessages,
+    isStreamOperationActive,
   ]);
 
-  // Keep workspace files & git diff synced in real time while the agent runs
-  // file-mutating tools, rather than waiting for the entire turn to finish.
-  const lastLiveFileSyncCountRef = useRef(0);
+  const { mutate: mutateWorkspaceCache } = useSWRConfig();
+  // Keep one scheduler per chat. Streaming tokens never dispose a pending
+  // refresh; each completed mutation marks the files/diff/content dirty.
+  const refreshWorkspaceRef = useRef(async () => {});
+  refreshWorkspaceRef.current = async () => {
+    await Promise.allSettled([
+      refreshFiles(),
+      refreshDiff(),
+      refreshGitStatus(),
+      mutateWorkspaceCache(
+        (key) =>
+          typeof key === "string" &&
+          key.startsWith(`/api/sessions/${session.id}/files/content?`),
+      ),
+    ]);
+  };
+  const workspaceRefreshRef = useRef<ReturnType<
+    typeof createWorkspaceRefreshScheduler
+  > | null>(null);
+  const seenLiveMutationsRef = useRef(new Set<string>());
+  useEffect(() => {
+    const scheduler = createWorkspaceRefreshScheduler(() =>
+      refreshWorkspaceRef.current(),
+    );
+    workspaceRefreshRef.current = scheduler;
+    seenLiveMutationsRef.current.clear();
+    return () => {
+      scheduler.dispose();
+      workspaceRefreshRef.current = null;
+    };
+  }, [chatInfo.id, session.id]);
+
   useEffect(() => {
     if (!isChatInFlight) {
-      lastLiveFileSyncCountRef.current = 0;
+      seenLiveMutationsRef.current.clear();
       return;
     }
-    let completedMutations = 0;
-    const lastMsg = messages[messages.length - 1];
-    if (lastMsg?.role === "assistant" && Array.isArray(lastMsg.parts)) {
-      for (const part of lastMsg.parts) {
-        const typeStr = String(part.type);
-        if (
-          (typeStr === "tool-write" ||
-            typeStr === "tool-edit" ||
-            typeStr === "tool-bash" ||
-            typeStr === "tool-apply_patch" ||
-            typeStr === "tool-delete" ||
-            typeStr === "tool-mv") &&
-          "state" in part &&
-          part.state === "output-available"
-        ) {
-          completedMutations += 1;
-        }
-      }
+    const lastMsg = messages.at(-1);
+    if (lastMsg?.role !== "assistant") return;
+    for (const part of lastMsg.parts) {
+      if (
+        ![
+          "tool-write",
+          "tool-edit",
+          "tool-bash",
+          "tool-apply_patch",
+          "tool-delete",
+          "tool-mv",
+        ].includes(part.type)
+      )
+        continue;
+      if (
+        !("state" in part) ||
+        part.state !== "output-available" ||
+        ("preliminary" in part && part.preliminary)
+      )
+        continue;
+      if (!("toolCallId" in part) || typeof part.toolCallId !== "string")
+        continue;
+      const key = `${lastMsg.id}:${part.toolCallId}`;
+      if (seenLiveMutationsRef.current.has(key)) continue;
+      seenLiveMutationsRef.current.add(key);
+      workspaceRefreshRef.current?.schedule();
     }
-    if (completedMutations <= lastLiveFileSyncCountRef.current) {
-      return;
-    }
-    lastLiveFileSyncCountRef.current = completedMutations;
-    const timer = window.setTimeout(() => {
-      void refreshFiles().catch(() => undefined);
-    }, 1_200);
-    return () => window.clearTimeout(timer);
-  }, [isChatInFlight, messages, refreshFiles]);
+  }, [isChatInFlight, messages]);
 
   const refreshAfterTabResume = useCallback(async (): Promise<void> => {
     // Visibility gates the RATE at which we refresh, never WHETHER we do.
@@ -1932,54 +1965,30 @@ export function SessionChatContent({
     [chatInfo.id, scrollToBottom, sendMessage, setChatStreaming, setMessages],
   );
 
-  const consumedFixPrReviewRef = useRef<string | null>(null);
+  const [reviewFixSelection, setReviewFixSelection] =
+    useState<ReviewFixSelection | null>(null);
   useEffect(() => {
-    if (typeof window === "undefined") return;
     const params = new URLSearchParams(window.location.search);
     const fixRunId = params.get("fixPrReviewRunId")?.trim();
     if (!fixRunId) return;
-    const findingIndexRaw = params.get("findingIndex");
-    const dedupeKey = `${chatInfo.id}:${fixRunId}:${findingIndexRaw ?? "all"}`;
-    if (consumedFixPrReviewRef.current === dedupeKey) return;
-    consumedFixPrReviewRef.current = dedupeKey;
-
-    // Clean query params immediately so a browser refresh never re-triggers.
+    params.set("reviewChatId", chatInfo.id);
+    const selection = parseReviewFixQuery(params, fixRunId);
+    // A link opens a read-only confirmation, never a coding turn.
+    setReviewFixSelection(selection);
+    if (!selection)
+      toast.error(
+        "Invalid review fix link. Open a review and select a finding.",
+      );
     params.delete("fixPrReviewRunId");
     params.delete("findingIndex");
-    const nextSearch = params.toString();
-    const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
-    window.history.replaceState(null, "", nextUrl);
-
-    const findingIndex =
-      findingIndexRaw !== null && findingIndexRaw !== ""
-        ? Number.parseInt(findingIndexRaw, 10)
-        : undefined;
-
-    void (async () => {
-      try {
-        const res = await fetch(
-          `/api/github/pr-reviews/${encodeURIComponent(fixRunId)}/start-fix`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(
-              Number.isInteger(findingIndex) ? { findingIndex } : {},
-            ),
-          },
-        );
-        if (!res.ok) return;
-        const data = (await res.json()) as {
-          alreadyTriggered?: boolean;
-          prompt?: string | null;
-        };
-        if (data.prompt && !data.alreadyTriggered) {
-          await sendMessageWithPendingState({ text: data.prompt });
-        }
-      } catch (err) {
-        console.error("[PR review fix] Failed to start fix turn:", err);
-      }
-    })();
-  }, [chatInfo.id, sendMessageWithPendingState]);
+    params.delete("reviewChatId");
+    const search = params.toString();
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${search ? `?${search}` : ""}${window.location.hash}`,
+    );
+  }, [chatInfo.id]);
 
   const consumedPendingPromptChatIdRef = useRef<string | null>(null);
   useEffect(() => {
@@ -2192,142 +2201,163 @@ export function SessionChatContent({
       // Flush any in-flight optimistic model/reasoning PATCH before POST /api/chat
       // reads chat.modelId / chat.reasoningEffort from the DB.
       await pendingChatSettingsPromiseRef.current;
-      await sendMessageWithPendingState(messagePayload);
-      return true;
+      const userMessage = buildUserMessageFromComposerPayload(
+        messagePayload,
+        built.clientMessageId,
+      );
+      const accepted = await sendUntilAcknowledged(
+        userMessage.id,
+        () => sendMessageWithPendingState(userMessage),
+        async () => {
+          const res = await fetch(
+            `/api/sessions/${session.id}/chats/${chatInfo.id}`,
+            { cache: "no-store" },
+          );
+          if (!res.ok) return false;
+          const snapshot = (await res.json()) as ChatRefreshResponse;
+          return (
+            snapshot.messages?.some(
+              (m) => m.id === userMessage.id && m.role === "user",
+            ) ?? false
+          );
+        },
+      );
+      if (!accepted)
+        toast.error(
+          "Message was not acknowledged. Your draft is still here; retry when connected.",
+        );
+      return accepted;
     } catch (err) {
       if (pendingOptimisticTitleChatIdRef.current) {
         void clearChatTitle(pendingOptimisticTitleChatIdRef.current);
         pendingOptimisticTitleChatIdRef.current = null;
       }
       console.error("Failed to send message:", err);
+      toast.error("Failed to send message. Your draft is still here.");
       return false;
     }
   }
 
-  function enqueueComposerMessage(built: BuiltComposerMessage) {
-    const id = crypto.randomUUID();
-    const modelId = chatInfo.modelId ?? undefined;
-    const reasoningEffort = chatInfo.reasoningEffort ?? null;
-    setQueuedMessages((prev) => [
-      ...prev,
-      { id, ...built, modelId, reasoningEffort },
-    ]);
-    // Persist on the chat row so queued prompts survive reloads and continue
-    // draining durably on the server even if the user disconnects.
-    void fetch(`/api/chat/${chatInfo.id}/queue`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        id,
-        text: built.displayText,
-        payload: built.payload,
-        modelId,
-        reasoningEffort,
-      }),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then(
-        (
-          data: {
-            queued?: Array<{
-              id: string;
-              text: string;
-              payload: ComposerMessagePayload;
-              modelId?: string | null;
-              reasoningEffort?: string | null;
-            }>;
-            started?: boolean;
-          } | null,
-        ) => {
-          if (!data) return;
-          if (Array.isArray(data.queued)) {
-            setQueuedMessages(
-              data.queued.map((item) => ({
-                id: item.id,
-                displayText: item.text,
-                payload: item.payload,
-                modelId: item.modelId,
-                reasoningEffort: item.reasoningEffort,
-              })),
-            );
-          }
-          if (data.started) {
-            retryChatStream({ auto: true, strategy: "reconnect" });
-          }
-        },
-      )
-      .catch(() => {});
+  function applyServerQueue(
+    queued: Array<{
+      id: string;
+      text: string;
+      payload: ComposerMessagePayload;
+      modelId?: string | null;
+      reasoningEffort?: string | null;
+    }>,
+  ) {
+    setQueuedMessages(
+      queued.map((item) => ({
+        id: item.id,
+        displayText: item.text,
+        payload: item.payload,
+        modelId: item.modelId,
+        reasoningEffort: item.reasoningEffort,
+      })),
+    );
+  }
+
+  const queueMutationInFlightRef = useRef(false);
+  async function enqueueComposerMessage(
+    built: BuiltComposerMessage,
+  ): Promise<boolean> {
+    if (queueMutationInFlightRef.current) {
+      toast.info("Wait for the current queue update.");
+      return false;
+    }
+    queueMutationInFlightRef.current = true;
+    try {
+      const res = await fetch(`/api/chat/${chatInfo.id}/queue`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: built.clientMessageId ?? crypto.randomUUID(),
+          text: built.displayText,
+          payload: built.payload,
+          modelId: chatInfo.modelId ?? null,
+          reasoningEffort: chatInfo.reasoningEffort ?? null,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !Array.isArray(data?.queued)) {
+        toast.error(
+          data?.error ?? "Couldn't queue message. Your draft is still here.",
+        );
+        return false;
+      }
+      applyServerQueue(data.queued);
+      if (data.started) retryChatStream({ auto: true, strategy: "reconnect" });
+      return true;
+    } catch {
+      toast.error("Couldn't queue message. Your draft is still here.");
+      return false;
+    } finally {
+      queueMutationInFlightRef.current = false;
+    }
+  }
+
+  async function mutateQueue(
+    operation:
+      | import("@/lib/chat/queue-mutations").QueueMutation
+      | { op: "delete"; id: string },
+  ): Promise<boolean> {
+    if (queueMutationInFlightRef.current) {
+      toast.info("Wait for the current queue update.");
+      return false;
+    }
+    queueMutationInFlightRef.current = true;
+    try {
+      const res = await fetch(
+        `/api/chat/${chatInfo.id}/queue${operation.op === "delete" ? `?id=${encodeURIComponent(operation.id)}` : ""}`,
+        operation.op === "delete"
+          ? { method: "DELETE" }
+          : {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(operation),
+            },
+      );
+      const data = await res.json().catch(() => null);
+      if (Array.isArray(data?.queued)) applyServerQueue(data.queued);
+      if (!res.ok) {
+        toast.error(data?.error ?? "Queue update failed. Try again.");
+        return false;
+      }
+      if (operation.op === "steer") {
+        void refreshInbox();
+        toast.success("Sent to the agent inbox");
+      }
+      return true;
+    } catch {
+      toast.error("Queue update failed. Refresh before trying again.");
+      return false;
+    } finally {
+      queueMutationInFlightRef.current = false;
+    }
   }
 
   function removeQueuedMessage(id: string) {
-    setQueuedMessages((prev) => prev.filter((item) => item.id !== id));
-    // Removing locally alone would leave it on the row, so it would come
-    // back on the next hydration -- the user would see a prompt they
-    // already discarded.
-    void fetch(`/api/chat/${chatInfo.id}/queue?id=${encodeURIComponent(id)}`, {
-      method: "DELETE",
-    }).catch(() => {});
+    void mutateQueue({ op: "delete", id });
   }
 
-  // Edits are only ever applied to a message that hasn't been sent yet
-  // (it's still sitting in the queue), so this rebuilds the payload's text
-  // in place rather than re-running buildComposerMessagePayload -- that
-  // reads live composer state (images/textAttachments), which may have
-  // moved on since this item was queued. Non-text parts (images, file
-  // parts, snippet attachments) are preserved untouched.
-  function persistQueuedMessages(next: QueuedComposerMessage[]) {
-    void fetch(`/api/chat/${chatInfo.id}/queue`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        queued: next.map((item) => ({
-          id: item.id,
-          text: item.displayText,
-          payload: item.payload,
-          modelId: item.modelId ?? null,
-          reasoningEffort: item.reasoningEffort ?? null,
-        })),
-      }),
-    }).catch(() => {});
-  }
-
-  function updateQueuedMessageText(id: string, nextText: string) {
-    setQueuedMessages((prev) => {
-      const next: QueuedComposerMessage[] = [];
-      for (const item of prev) {
-        if (item.id !== id) {
-          next.push(item);
-          continue;
-        }
-        const payload = item.payload;
-        if (!payload) {
-          next.push(item);
-          continue;
-        }
-        let nextPayload: ComposerMessagePayload;
-        if ("parts" in payload) {
-          const parts: WebAgentUIMessagePart[] = [];
-          for (const part of payload.parts ?? []) {
-            if (part.type !== "text") parts.push(part);
-          }
-          if (nextText.trim()) parts.unshift({ type: "text", text: nextText });
-          nextPayload = { parts };
-        } else {
-          nextPayload = { ...payload, text: nextText };
-        }
-        const partCount =
-          "parts" in nextPayload ? (nextPayload.parts?.length ?? 0) : 1;
-        if (nextText.trim().length === 0 && partCount === 0) continue;
-        next.push({ ...item, displayText: nextText, payload: nextPayload });
-      }
-      persistQueuedMessages(next);
-      return next;
+  function updateQueuedMessageText(id: string, text: string) {
+    const current = queuedMessages.find((item) => item.id === id);
+    if (!current) return;
+    void mutateQueue({
+      op: "edit",
+      id,
+      expectedText: current.displayText,
+      text,
     });
   }
 
   function reorderQueuedMessages(nextOrder: QueuedComposerMessage[]) {
-    setQueuedMessages(nextOrder);
-    persistQueuedMessages(nextOrder);
+    void mutateQueue({
+      op: "reorder",
+      expectedIds: queuedMessages.map((item) => item.id),
+      orderedIds: nextOrder.map((item) => item.id),
+    });
   }
 
   const wasChatInFlightForQueueSyncRef = useRef(isChatInFlight);
@@ -2982,6 +3012,12 @@ export function SessionChatContent({
   const shouldRefreshRestoredWorkspaceRef = useRef(false);
 
   const isArchived = session.status === "archived";
+  const isArchivedReview =
+    isArchived && (session.kind === "pr_review" || session.readOnlyGithub);
+  const reviewHistoryHref =
+    session.repoOwner && session.repoName
+      ? `/github/${encodeURIComponent(session.repoOwner)}/${encodeURIComponent(session.repoName)}?tab=reviews`
+      : "/chats";
 
   // After a snapshot restore, wait for the live workspace hooks to be active
   // again before forcing refreshes. Calling the pre-restore callbacks inside
@@ -3746,83 +3782,84 @@ export function SessionChatContent({
       ? "/home/boxd/workspace"
       : "/vercel/sandbox";
 
-  const workspaceElement = gitPanelOpen ? (
-    <WorkspacePanel
-      session={session}
-      cwd={sandboxCwd}
-      devServer={devServer}
-      messages={messages}
-      hasRepo={hasRepo}
-      hasExistingPr={hasExistingPr}
-      existingPrUrl={existingPrUrl}
-      prDeploymentUrl={prDeploymentUrl}
-      buildingDeploymentUrl={buildingDeploymentUrl}
-      failedDeploymentUrl={failedDeploymentUrl}
-      isDeploymentStale={isDeploymentStale}
-      isDeploymentFailed={isDeploymentFailed}
-      hasUncommittedGitChanges={hasUncommittedGitChanges}
-      supportsRepoCreation={supportsRepoCreation}
-      hasDiff={Boolean(diff || session.cachedDiff)}
-      canCloseAndArchive={canCloseAndArchive}
-      diffFiles={diff?.files ?? null}
-      diffSummary={diff?.summary ?? null}
-      diffRefreshing={diffRefreshing}
-      onCreateRepoClick={() => setRepoDialogOpen(true)}
-      autoCommitEnabled={autoCommitToggleValue}
-      autoCreatePrEnabled={autoCreatePrToggleValue}
-      onAutoCommitToggle={handleAutoCommitToggle}
-      onAutoCreatePrToggle={handleAutoCreatePrToggle}
-      isTogglingAutoCommit={isTogglingAutoCommit}
-      isTogglingAutoCreatePr={isTogglingAutoCreatePr}
-      refreshDiff={refreshDiff}
-      onMerged={handleMerged}
-      onCloseAndArchiveClick={() => setCloseDialogOpen(true)}
-      onFixChecks={handleFixChecks}
-      onFixConflicts={(baseBranchRef: string) =>
-        handleFixConflicts(baseBranchRef)
-      }
-      hasSandbox={sandboxInfo !== null}
-      gitStatus={gitStatus}
-      gitStatusLoading={gitStatusLoading}
-      refreshGitStatus={refreshGitStatus}
-      onCommitted={handleCommitted}
-      isAgentWorking={hasPendingResponse || isChatInFlight}
-      onPrDetected={(pr: {
-        prNumber: number;
-        prStatus: "open" | "merged" | "closed";
-      }) => {
-        updateSessionPullRequest(pr);
-        void refreshGitStatus().catch(() => {});
-      }}
-      onGitMessage={upsertSyntheticAssistantGitMessage}
-      files={files}
-      filesLoading={filesLoading}
-      refreshFiles={refreshFiles}
-      isWorkspaceExpanded={isWorkspaceExpanded}
-      onToggleWorkspaceExpand={() => setIsWorkspaceExpanded((prev) => !prev)}
-      modelId={chatInfo.modelId}
-      modelOptions={modelOptions}
-      contextLimit={contextLimit}
-      isParentStreaming={effectiveStatus === "streaming"}
-      teamRoleModels={teamRoleModels}
-      onUpdateRoleModel={updateTeamRoleModel}
-      isFreeTierLocked={userPlan?.modelAccess === "starter-only"}
-      freePlanModelId={freePlanModelId}
-      freeTierAllowedModelIds={freeTierAllowedModelIds}
-      onSelectSubagent={(subagentId, title, subagentType) =>
-        openSubagentTab(subagentId, title, subagentType)
-      }
-      onStopRun={handleStopStream}
-      onCompactConversation={() => void handleCompactConversation()}
-      isCompacting={isCompacting}
-      onMentionInChat={(mentionText) => {
-        composerRef.current?.appendMention(mentionText);
-        if (typeof window !== "undefined" && window.innerWidth < 1024) {
-          setGitPanelOpen(false);
+  const workspaceElement =
+    gitPanelOpen && !isArchivedReview ? (
+      <WorkspacePanel
+        session={session}
+        cwd={sandboxCwd}
+        devServer={devServer}
+        messages={messages}
+        hasRepo={hasRepo}
+        hasExistingPr={hasExistingPr}
+        existingPrUrl={existingPrUrl}
+        prDeploymentUrl={prDeploymentUrl}
+        buildingDeploymentUrl={buildingDeploymentUrl}
+        failedDeploymentUrl={failedDeploymentUrl}
+        isDeploymentStale={isDeploymentStale}
+        isDeploymentFailed={isDeploymentFailed}
+        hasUncommittedGitChanges={hasUncommittedGitChanges}
+        supportsRepoCreation={supportsRepoCreation}
+        hasDiff={Boolean(diff || session.cachedDiff)}
+        canCloseAndArchive={canCloseAndArchive}
+        diffFiles={diff?.files ?? null}
+        diffSummary={diff?.summary ?? null}
+        diffRefreshing={diffRefreshing}
+        onCreateRepoClick={() => setRepoDialogOpen(true)}
+        autoCommitEnabled={autoCommitToggleValue}
+        autoCreatePrEnabled={autoCreatePrToggleValue}
+        onAutoCommitToggle={handleAutoCommitToggle}
+        onAutoCreatePrToggle={handleAutoCreatePrToggle}
+        isTogglingAutoCommit={isTogglingAutoCommit}
+        isTogglingAutoCreatePr={isTogglingAutoCreatePr}
+        refreshDiff={refreshDiff}
+        onMerged={handleMerged}
+        onCloseAndArchiveClick={() => setCloseDialogOpen(true)}
+        onFixChecks={handleFixChecks}
+        onFixConflicts={(baseBranchRef: string) =>
+          handleFixConflicts(baseBranchRef)
         }
-      }}
-    />
-  ) : null;
+        hasSandbox={sandboxInfo !== null}
+        gitStatus={gitStatus}
+        gitStatusLoading={gitStatusLoading}
+        refreshGitStatus={refreshGitStatus}
+        onCommitted={handleCommitted}
+        isAgentWorking={hasPendingResponse || isChatInFlight}
+        onPrDetected={(pr: {
+          prNumber: number;
+          prStatus: "open" | "merged" | "closed";
+        }) => {
+          updateSessionPullRequest(pr);
+          void refreshGitStatus().catch(() => {});
+        }}
+        onGitMessage={upsertSyntheticAssistantGitMessage}
+        files={files}
+        filesLoading={filesLoading}
+        refreshFiles={refreshFiles}
+        isWorkspaceExpanded={isWorkspaceExpanded}
+        onToggleWorkspaceExpand={() => setIsWorkspaceExpanded((prev) => !prev)}
+        modelId={chatInfo.modelId}
+        modelOptions={modelOptions}
+        contextLimit={contextLimit}
+        isParentStreaming={effectiveStatus === "streaming"}
+        teamRoleModels={teamRoleModels}
+        onUpdateRoleModel={updateTeamRoleModel}
+        isFreeTierLocked={userPlan?.modelAccess === "starter-only"}
+        freePlanModelId={freePlanModelId}
+        freeTierAllowedModelIds={freeTierAllowedModelIds}
+        onSelectSubagent={(subagentId, title, subagentType) =>
+          openSubagentTab(subagentId, title, subagentType)
+        }
+        onStopRun={handleStopStream}
+        onCompactConversation={() => void handleCompactConversation()}
+        isCompacting={isCompacting}
+        onMentionInChat={(mentionText) => {
+          composerRef.current?.appendMention(mentionText);
+          if (typeof window !== "undefined" && window.innerWidth < 1024) {
+            setGitPanelOpen(false);
+          }
+        }}
+      />
+    ) : null;
 
   return (
     <>
@@ -3830,6 +3867,7 @@ export function SessionChatContent({
       {headerActionsNode &&
         createPortal(
           <ContextUsageHeaderButton
+            variant={isArchivedReview ? "popover" : "panel"}
             messages={renderMessages}
             modelId={chatInfo.modelId ?? ""}
             modelOptions={modelOptions}
@@ -4024,7 +4062,7 @@ export function SessionChatContent({
                           messageStartedAtMap={messageStartedAtMap}
                           lastSendTimestamp={lastSendTimestampRef.current}
                           lastUserMessageSentAt={lastUserMessageSentAt}
-                          readOnly={false}
+                          readOnly={isArchivedReview}
                           agentName="Entry"
                           emptyStateMessage="Send a message to get started"
                           showThinkingIndicator={showThinkingIndicator}
@@ -4159,130 +4197,153 @@ export function SessionChatContent({
                       upgradeLimitModal.openModal("free_daily_limit")
                     }
                   />
-                  <ChatComposer
-                    ref={composerRef}
-                    chatId={chatInfo.id}
-                    sentPrompts={sentPrompts}
-                    onRunShellCommand={handleRunShellCommand}
-                    contextInfo={composerContextInfo}
-                    contextUsageSlot={
-                      <span className="inline-flex md:hidden">
-                        <ContextUsageHeaderButton
-                          variant="popover"
-                          messages={renderMessages}
-                          modelId={chatInfo.modelId ?? ""}
-                          modelOptions={modelOptions}
-                          contextLimit={contextLimit}
-                          onCompactConversation={() =>
-                            void handleCompactConversation()
+                  {isArchivedReview ? (
+                    <div className="rounded-xl border border-border bg-muted/20 px-4 py-3 text-sm">
+                      <p className="font-medium">
+                        Completed review · read-only history
+                      </p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Review the original findings and start a separate fix
+                        chat from PR Reviews. No workspace is started here.
+                      </p>
+                      <Link
+                        className="mt-3 inline-flex text-sm font-medium underline underline-offset-4"
+                        href={reviewHistoryHref}
+                      >
+                        Open PR Reviews to start a fix
+                      </Link>
+                    </div>
+                  ) : (
+                    <ChatComposer
+                      ref={composerRef}
+                      chatId={chatInfo.id}
+                      sentPrompts={sentPrompts}
+                      onRunShellCommand={handleRunShellCommand}
+                      contextInfo={composerContextInfo}
+                      contextUsageSlot={
+                        <span className="inline-flex md:hidden">
+                          <ContextUsageHeaderButton
+                            variant="popover"
+                            messages={renderMessages}
+                            modelId={chatInfo.modelId ?? ""}
+                            modelOptions={modelOptions}
+                            contextLimit={contextLimit}
+                            onCompactConversation={() =>
+                              void handleCompactConversation()
+                            }
+                            isCompacting={isCompacting}
+                            isBusy={isChatInFlight}
+                          />
+                        </span>
+                      }
+                      isArchived={isArchived}
+                      isChatInFlight={isChatInFlight}
+                      hasPendingResponse={hasPendingResponse}
+                      composerGate={composerGate}
+                      modelId={chatInfo.modelId}
+                      reasoningEffort={chatInfo.reasoningEffort}
+                      modelOptions={modelOptions}
+                      modelOptionsLoading={modelOptionsLoading}
+                      isFreeTierLocked={
+                        userPlan?.modelAccess === "starter-only"
+                      }
+                      freePlanModelId={freePlanModelId}
+                      freeTierAllowedModelIds={freeTierAllowedModelIds}
+                      onModelChange={handleModelChange}
+                      onReasoningEffortChange={handleReasoningEffortChange}
+                      onUpgradeRequired={handleUpgradeRequired}
+                      permissionMode={permissionMode}
+                      isTogglingPermissionMode={isTogglingPermissionMode}
+                      onPermissionModeChange={handlePermissionModeChange}
+                      files={files}
+                      filesLoading={filesLoading}
+                      skills={skills}
+                      skillsLoading={skillsLoading}
+                      pendingQuestions={pendingQuestions}
+                      hasPendingQuestion={hasPendingQuestion}
+                      onSubmitQuestionAnswers={handleQuestionSubmit}
+                      onCancelQuestion={handleQuestionCancel}
+                      hasPendingCredentials={hasPendingCredentials}
+                      pendingCredentialsInput={
+                        pendingCredentialsPart
+                          ? (pendingCredentialsPart.input as RequestCredentialsInputData)
+                          : null
+                      }
+                      onSubmitCredentials={handleCredentialsSubmit}
+                      onCancelCredentials={handleCredentialsCancel}
+                      queuedCount={queuedMessages.length}
+                      inboxUnreadCount={inboxUnreadCount}
+                      isSendingInbox={isSendingInbox}
+                      onSubmitMessage={submitBuiltMessage}
+                      onEnqueueMessage={enqueueComposerMessage}
+                      onSendInboxMessage={sendInboxMessage}
+                      onStopStream={handleStopStream}
+                      overlaySlot={
+                        <SandboxInputOverlay
+                          isArchived={isArchived}
+                          snapshotPending={isArchiveSnapshotPending}
+                          onUnarchive={unarchiveSession}
+                          router={router}
+                          freeTierBlocked={Boolean(composerGate)}
+                          freeTierBlockedReason={composerGate?.reason ?? null}
+                          onSwitchToFreeModel={
+                            !freeTierGate &&
+                            !creditGate &&
+                            isPaidModelBlockedForFreeUser &&
+                            unlockedFreeModelId
+                              ? () => {
+                                  void handleModelChange(unlockedFreeModelId);
+                                }
+                              : undefined
                           }
-                          isCompacting={isCompacting}
-                          isBusy={isChatInFlight}
                         />
-                      </span>
-                    }
-                    isArchived={isArchived}
-                    isChatInFlight={isChatInFlight}
-                    hasPendingResponse={hasPendingResponse}
-                    composerGate={composerGate}
-                    modelId={chatInfo.modelId}
-                    reasoningEffort={chatInfo.reasoningEffort}
-                    modelOptions={modelOptions}
-                    modelOptionsLoading={modelOptionsLoading}
-                    isFreeTierLocked={userPlan?.modelAccess === "starter-only"}
-                    freePlanModelId={freePlanModelId}
-                    freeTierAllowedModelIds={freeTierAllowedModelIds}
-                    onModelChange={handleModelChange}
-                    onReasoningEffortChange={handleReasoningEffortChange}
-                    onUpgradeRequired={handleUpgradeRequired}
-                    permissionMode={permissionMode}
-                    isTogglingPermissionMode={isTogglingPermissionMode}
-                    onPermissionModeChange={handlePermissionModeChange}
-                    files={files}
-                    filesLoading={filesLoading}
-                    skills={skills}
-                    skillsLoading={skillsLoading}
-                    pendingQuestions={pendingQuestions}
-                    hasPendingQuestion={hasPendingQuestion}
-                    onSubmitQuestionAnswers={handleQuestionSubmit}
-                    onCancelQuestion={handleQuestionCancel}
-                    hasPendingCredentials={hasPendingCredentials}
-                    pendingCredentialsInput={
-                      pendingCredentialsPart
-                        ? (pendingCredentialsPart.input as RequestCredentialsInputData)
-                        : null
-                    }
-                    onSubmitCredentials={handleCredentialsSubmit}
-                    onCancelCredentials={handleCredentialsCancel}
-                    queuedCount={queuedMessages.length}
-                    inboxUnreadCount={inboxUnreadCount}
-                    isSendingInbox={isSendingInbox}
-                    onSubmitMessage={submitBuiltMessage}
-                    onEnqueueMessage={enqueueComposerMessage}
-                    onSendInboxMessage={sendInboxMessage}
-                    onStopStream={handleStopStream}
-                    overlaySlot={
-                      <SandboxInputOverlay
-                        isArchived={isArchived}
-                        snapshotPending={isArchiveSnapshotPending}
-                        onUnarchive={unarchiveSession}
-                        router={router}
-                        freeTierBlocked={Boolean(composerGate)}
-                        freeTierBlockedReason={composerGate?.reason ?? null}
-                        onSwitchToFreeModel={
-                          !freeTierGate &&
-                          !creditGate &&
-                          isPaidModelBlockedForFreeUser &&
-                          unlockedFreeModelId
-                            ? () => {
-                                void handleModelChange(unlockedFreeModelId);
-                              }
-                            : undefined
-                        }
-                      />
-                    }
-                    topPanelsSlot={
-                      <>
-                        <UntilStrip
-                          until={untilState}
-                          ended={untilEnded}
-                          onCheckNow={checkUntilNow}
-                          onStop={stopUntil}
-                        />
-                        <ReviewBar
-                          onSendReview={async (formatted) => {
-                            await submitBuiltMessage({
-                              payload: { text: formatted },
-                              displayText: formatted,
-                            });
-                          }}
-                          disabled={Boolean(composerGate) || isArchived}
-                        />
-                        <QueuedPromptsPanel
-                          prompts={queuedMessages}
-                          isBusy={isChatInFlight || hasPendingResponse}
-                          onRemove={removeQueuedMessage}
-                          onEdit={updateQueuedMessageText}
-                          onReorder={reorderQueuedMessages}
-                          onSteerNow={(prompt) => {
-                            const text = prompt.displayText.trim();
-                            if (!text) return;
-                            removeQueuedMessage(prompt.id);
-                            void sendInboxMessage(text);
-                          }}
-                        />
-                        <LiveBrowserDock
-                          sessionId={session.id}
-                          messages={messages}
-                          isStreaming={isChatInFlight || hasPendingResponse}
-                        />
-                        <PinnedTodoPanel
-                          todos={latestTodos}
-                          isRunning={isChatInFlight || hasPendingResponse}
-                        />
-                      </>
-                    }
-                  />
+                      }
+                      topPanelsSlot={
+                        <>
+                          <UntilStrip
+                            until={untilState}
+                            ended={untilEnded}
+                            onCheckNow={checkUntilNow}
+                            onStop={stopUntil}
+                          />
+                          <ReviewBar
+                            onSendReview={async (formatted) => {
+                              return submitBuiltMessage({
+                                payload: { text: formatted },
+                                displayText: formatted,
+                              });
+                            }}
+                            disabled={Boolean(composerGate) || isArchived}
+                          />
+                          <QueuedPromptsPanel
+                            prompts={queuedMessages}
+                            isBusy={isChatInFlight || hasPendingResponse}
+                            onRemove={removeQueuedMessage}
+                            onEdit={updateQueuedMessageText}
+                            onReorder={reorderQueuedMessages}
+                            onSteerNow={(prompt) => {
+                              const text = prompt.displayText.trim();
+                              if (!text) return;
+                              void mutateQueue({
+                                op: "steer",
+                                id: prompt.id,
+                                expectedText: prompt.displayText,
+                              });
+                            }}
+                          />
+                          <LiveBrowserDock
+                            sessionId={session.id}
+                            messages={messages}
+                            isStreaming={isChatInFlight || hasPendingResponse}
+                          />
+                          <PinnedTodoPanel
+                            todos={latestTodos}
+                            isRunning={isChatInFlight || hasPendingResponse}
+                          />
+                        </>
+                      }
+                    />
+                  )}
                 </div>
               </div>
             </div>
@@ -4290,6 +4351,12 @@ export function SessionChatContent({
         </div>
       </div>
 
+      {reviewFixSelection ? (
+        <ReviewFixDraftDialog
+          selection={reviewFixSelection}
+          onClose={() => setReviewFixSelection(null)}
+        />
+      ) : null}
       {/* Merge PR Dialog */}
       {session && (
         <MergePrDialog

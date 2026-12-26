@@ -64,6 +64,7 @@ type UseSessionChatRuntimeParams = {
 type UseSessionChatRuntimeReturn = {
   chat: UseChatHelpers<WebAgentUIMessage>;
   stopChatStream: () => Promise<boolean>;
+  stopLocalChatStream: () => Promise<void>;
   retryChatStream: (opts?: RetryChatStreamOptions) => void;
   getLastChunkReceivedAt: () => number;
   getLastUiChunkReceivedAt: () => number;
@@ -177,7 +178,6 @@ export function useSessionChatRuntime({
   // resolved). Callbacks must mutate THIS one, not the memoized transport,
   // which may be orphaned when an existing chat instance was reused.
   const activeTransportRef = useRef<AbortableChatTransport | null>(null);
-  const autoFailureRetriesRef = useRef(0);
   const streamController = useMemo(
     () => new SingleFlightStreamController(),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one serialized controller per chatId
@@ -185,10 +185,6 @@ export function useSessionChatRuntime({
   );
   const streamControllerRef = useRef(streamController);
   streamControllerRef.current = streamController;
-
-  useEffect(() => {
-    autoFailureRetriesRef.current = 0;
-  }, [chatId]);
 
   const transport = useMemo(
     () =>
@@ -376,9 +372,15 @@ export function useSessionChatRuntime({
     const lastMessage = chatInstance.messages[chatInstance.messages.length - 1];
     const assistantMessage =
       lastMessage?.role === "assistant" ? lastMessage : undefined;
-    const stopBody = JSON.stringify(
-      assistantMessage ? { assistantMessage } : {},
-    );
+    const expectedWorkflowRunId =
+      activeTransportRef.current?.getActiveWorkflowRunId() ??
+      (activeTransportRef.current?.hasActiveSendMessages()
+        ? null
+        : (initialChatActiveStreamId ?? null));
+    const stopBody = JSON.stringify({
+      expectedWorkflowRunId,
+      ...(assistantMessage ? { assistantMessage } : {}),
+    });
 
     // Fire the server stop immediately while keeping UI abort instant.
     // Browsers reject keepalive payloads larger than ~64 KiB, so only enable
@@ -408,7 +410,7 @@ export function useSessionChatRuntime({
     abortChatInstanceTransport(chatId);
     triggerBillingSync();
     return stopRequestPromise;
-  }, [chatId, chatInstance]);
+  }, [chatId, chatInstance, initialChatActiveStreamId]);
 
   // Compute resume only once on mount. If this tracks `chatInstance.status`
   // reactively, transient ready/submitted transitions during tool loops can
@@ -583,7 +585,7 @@ export function useSessionChatRuntime({
         (userStoppedRef.current || isChatStoppedByUser(chatId))
       ) {
         // Still clear the error so the UI doesn't show a stale error banner.
-        chat.clearError();
+        chatRef.current.clearError();
         return;
       }
       if (
@@ -607,7 +609,7 @@ export function useSessionChatRuntime({
         try {
           if (strategy === "hard") {
             // Manual retry: clear the error IMMEDIATELY for snappy feedback.
-            chat.clearError();
+            chatRef.current.clearError();
           }
 
           // Check authoritative server state FIRST before assuming a live
@@ -669,7 +671,7 @@ export function useSessionChatRuntime({
                 )
               : chatInstance.messages;
             if (serverSnapshotData.messages) {
-              chat.setMessages(mergedMessages);
+              chatRef.current.setMessages(mergedMessages);
             }
             clearChatWorkspaceStatus(chatId);
             triggerBillingSync();
@@ -689,7 +691,7 @@ export function useSessionChatRuntime({
             if (serverSnapshotData.status === "cancelled") {
               markChatStoppedByUser(chatId);
               userStoppedRef.current = true;
-              chat.clearError();
+              chatRef.current.clearError();
               return;
             }
 
@@ -698,7 +700,7 @@ export function useSessionChatRuntime({
               (serverSnapshotData.status !== "failed" &&
                 lastIsCompletedNonErrorAssistant)
             ) {
-              chat.clearError();
+              chatRef.current.clearError();
               return;
             }
 
@@ -706,26 +708,18 @@ export function useSessionChatRuntime({
               return;
             }
 
-            if (opts?.auto && serverSnapshotData.status === "failed") {
-              if (autoFailureRetriesRef.current >= 3) {
-                return;
-              }
-              autoFailureRetriesRef.current += 1;
-              chat.clearError();
-              await chatRef.current.regenerate();
-              return;
-            }
-
-            if (opts?.auto && strategy === "soft") {
-              return;
-            }
+            // A failed run can contain already-applied external actions even
+            // when its final message is missing. Passive recovery reconnects
+            // or reconciles; only an explicit user Retry starts inference.
+            if (opts?.auto) return;
 
             const retryAction = getDeadTurnRetryAction(
               mergedMessages,
               strategy === "hard" ? "hard" : "soft",
+              Boolean(opts?.auto),
             );
             if (retryAction === "continue") {
-              await chat.sendMessage({
+              await chatRef.current.sendMessage({
                 text: CONTINUE_AFTER_ERROR_PROMPT,
               });
             } else if (retryAction === "regenerate") {
@@ -866,9 +860,11 @@ export function useSessionChatRuntime({
                   return;
                 }
 
+                if (opts?.auto) return;
                 const retryAction = getDeadTurnRetryAction(
                   mergedMessages,
                   strategy === "hard" ? "hard" : "soft",
+                  Boolean(opts?.auto),
                 );
                 if (retryAction === "continue") {
                   await chatRef.current.sendMessage({
@@ -909,9 +905,11 @@ export function useSessionChatRuntime({
               return;
             }
 
+            if (opts?.auto) return;
             const retryAction = getDeadTurnRetryAction(
               messagesBeforeResume,
               strategy === "hard" ? "hard" : "soft",
+              Boolean(opts?.auto),
             );
             if (retryAction === "continue") {
               await chatRef.current.sendMessage({
@@ -1180,6 +1178,7 @@ export function useSessionChatRuntime({
   return {
     chat: wrappedChat,
     stopChatStream,
+    stopLocalChatStream,
     retryChatStream,
     getLastChunkReceivedAt,
     getLastUiChunkReceivedAt,

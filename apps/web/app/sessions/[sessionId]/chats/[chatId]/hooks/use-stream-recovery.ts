@@ -434,7 +434,12 @@ export function useStreamRecovery({
       window.removeEventListener("online", onOnline);
       window.clearInterval(recoveryPoll);
     };
-  }, [chatId, maybeRecoverStreamOnPoll, maybeRecoverStreamOnVisibility]);
+  }, [
+    chatId,
+    maybeRecoverStream,
+    maybeRecoverStreamOnPoll,
+    maybeRecoverStreamOnVisibility,
+  ]);
 
   useEffect(() => {
     const isDocumentVisible =

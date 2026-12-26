@@ -123,6 +123,7 @@ mock.module("@/lib/billing/credit-ledger", () => ({
 const {
   persistUserMessage,
   persistAssistantMessage,
+  persistAssistantMessageWithToolResults,
   persistFinalAssistantMessage,
   refreshLifecycleActivity,
   persistSandboxState,
@@ -253,17 +254,53 @@ describe("persistUserMessage", () => {
     expect(spies.updateChat).not.toHaveBeenCalled();
   });
 
-  test("does not throw on db error", async () => {
+  test("rejects failed input write so the durable workflow can retry", async () => {
     spies.createChatMessageIfNotExists.mockImplementationOnce(() =>
       Promise.reject(new Error("DB down")),
     );
 
-    // Should not throw
+    await expect(
+      persistUserMessage("chat-1", makeUserMessage()),
+    ).rejects.toThrow("DB down");
     await persistUserMessage("chat-1", makeUserMessage());
+    expect(spies.createChatMessageIfNotExists).toHaveBeenCalledTimes(2);
   });
 });
 
 // ─── persistAssistantMessage ───────────────────────────────────────
+
+describe("persistAssistantMessageWithToolResults", () => {
+  const resultMessage = () =>
+    makeAssistantMessage({
+      parts: [
+        {
+          type: "tool-ask_user_question",
+          toolCallId: "tool-1",
+          state: "output-available",
+          input: {},
+          output: "answer",
+        },
+      ] as unknown as WebAgentUIMessage["parts"],
+    });
+
+  test("rejects a transient tool-result DB failure for workflow retry", async () => {
+    spies.upsertChatMessageScoped.mockImplementationOnce(() =>
+      Promise.reject(new Error("DB down")),
+    );
+    await expect(
+      persistAssistantMessageWithToolResults("chat-1", resultMessage()),
+    ).rejects.toThrow("DB down");
+    await persistAssistantMessageWithToolResults("chat-1", resultMessage());
+    expect(spies.upsertChatMessageScoped).toHaveBeenCalledTimes(2);
+  });
+
+  test("rejects a tool result whose message ID is outside the chat scope", async () => {
+    upsertChatMessageScopedResult = { status: "conflict" };
+    await expect(
+      persistAssistantMessageWithToolResults("chat-1", resultMessage()),
+    ).rejects.toThrow("ID scope conflict");
+  });
+});
 
 describe("persistAssistantMessage", () => {
   test("upserts assistant message and updates activity on insert", async () => {

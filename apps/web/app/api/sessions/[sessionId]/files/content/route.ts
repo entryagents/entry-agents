@@ -1,3 +1,7 @@
+import {
+  acquireWorkspaceOperation,
+  WorkspaceOperationBusyError,
+} from "@/lib/sandbox/workspace-operation-lease";
 import { posix } from "node:path";
 import { connectSandbox } from "@entry-agents/sandbox";
 import {
@@ -327,7 +331,9 @@ export async function PUT(req: Request, context: RouteContext) {
     return Response.json({ error: "Sandbox state missing" }, { status: 400 });
   }
 
+  let release: (() => Promise<void>) | undefined;
   try {
+    release = await acquireWorkspaceOperation(sessionRecord, "file-edit");
     const sandbox = await connectSandbox(sessionRecord.sandboxState, {
       lightweight: true,
     });
@@ -344,6 +350,8 @@ export async function PUT(req: Request, context: RouteContext) {
 
     return Response.json(response);
   } catch (error) {
+    if (error instanceof WorkspaceOperationBusyError)
+      return Response.json({ error: error.message }, { status: 409 });
     const message = error instanceof Error ? error.message : String(error);
     if (isSandboxUnavailableError(message)) {
       await updateSession(sessionId, {
@@ -364,5 +372,7 @@ export async function PUT(req: Request, context: RouteContext) {
       { error: "Failed to save workspace file" },
       { status: 500 },
     );
+  } finally {
+    await release?.();
   }
 }

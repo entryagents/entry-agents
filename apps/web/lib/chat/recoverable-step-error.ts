@@ -1,4 +1,5 @@
 import { classifyChatError } from "./friendly-error";
+import { isApiCallErrorLike, type ApiCallErrorLike } from "./ui-part-guards";
 
 const RECOVERABLE_ERROR_CATEGORIES = new Set([
   "rate_limit",
@@ -56,20 +57,55 @@ const TERMINAL_NON_RECOVERABLE_CATEGORIES = new Set([
   "credit_exhausted",
   "usage_window",
   "blocked",
+  "auth",
+  "model_unavailable",
+  "invalid_request",
 ]);
 
-const TERMINAL_SETUP_SIGNAL_PATTERNS = [
-  "session not found",
-  "session is archived",
-  "unauthorized",
-];
+/** AI SDK can wrap APICallError in RetryError/cause. Read only documented
+ * structured status and retryability, never guess from an arbitrary string. */
+export function findProviderApiError(
+  error: unknown,
+): (Error & ApiCallErrorLike) | undefined {
+  const seen = new Set<unknown>();
+  const queue = [error];
+  while (queue.length && seen.size < 8) {
+    const item = queue.shift();
+    if (!item || typeof item !== "object" || seen.has(item)) continue;
+    seen.add(item);
+    if (isApiCallErrorLike(item)) return item;
+    const wrapped = item as { cause?: unknown; lastError?: unknown };
+    queue.push(wrapped.lastError, wrapped.cause);
+  }
+  return undefined;
+}
+
+/** A known rejected model/credential/schema cannot be repaired by repeatedly
+ * sending the same request. Context overflow alone has real compaction recovery. */
+export function isTerminalProviderApiError(error: unknown): boolean {
+  const provider = findProviderApiError(error);
+  if (!provider) return false;
+  const status = provider.statusCode;
+  if (status === 400 && classifyChatError(provider) === "context_overflow")
+    return false;
+  return (
+    provider.isRetryable === false ||
+    status === 400 ||
+    status === 401 ||
+    status === 402 ||
+    status === 403 ||
+    status === 404 ||
+    status === 422 ||
+    status === 451
+  );
+}
 
 /**
  * Determines whether a failed agent step should be retried at the workflow
  * level using a durable `sleep()` rather than immediately failing the turn.
  */
 export function isRecoverableStepError(error: unknown): boolean {
-  if (!error) return false;
+  if (!error || isTerminalProviderApiError(error)) return false;
 
   if (error instanceof Error) {
     if (error.name === "AbortError" || error.name === "FatalError") {
@@ -110,9 +146,14 @@ export function isRecoverableStepError(error: unknown): boolean {
  * archived sessions.
  */
 export function isWorkflowStepAutoRecoverable(error: unknown): boolean {
-  if (!error) return false;
+  if (!error || isTerminalProviderApiError(error)) return false;
 
-  if (error instanceof Error && error.name === "AbortError") {
+  // A Workflow FatalError is already an explicit non-retryable boundary,
+  // including when a tool may have executed before its stream failed.
+  if (
+    error instanceof Error &&
+    (error.name === "AbortError" || error.name === "FatalError")
+  ) {
     return false;
   }
 
@@ -125,14 +166,6 @@ export function isWorkflowStepAutoRecoverable(error: unknown): boolean {
     error instanceof Error
       ? `${error.name} ${error.message}`.toLowerCase()
       : String(error).toLowerCase();
-
-  if (
-    error instanceof Error &&
-    error.name === "FatalError" &&
-    TERMINAL_SETUP_SIGNAL_PATTERNS.some((pattern) => message.includes(pattern))
-  ) {
-    return false;
-  }
 
   if (
     (message.includes("invalid_request_error") ||
@@ -181,6 +214,11 @@ export const WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS = [
  */
 export const MAX_CONSECUTIVE_STEP_RECOVERIES = 8;
 
+/** A valid provider request that produces no output is cheap to diagnose.
+ * Allow two explicit retries on the chosen model, not nested transport
+ * retries or repeated durable-step replay of the same empty response. */
+export const MAX_NO_OUTPUT_RETRIES_PER_SEGMENT = 2;
+
 export const MAX_WORKFLOW_QUEUE_DELIVERIES = 48;
 
 /**
@@ -224,6 +262,8 @@ export function canScheduleRetryRecovery(params: {
   maxConsecutive?: number;
   maxWorkflowDeliveries?: number;
   baselineDeliveries?: number;
+  errorCategory?: ReturnType<typeof classifyChatError>;
+  noOutputRetriesUsed?: number;
 }): boolean {
   const maxConsecutive =
     params.maxConsecutive ?? MAX_CONSECUTIVE_STEP_RECOVERIES;
@@ -231,6 +271,11 @@ export function canScheduleRetryRecovery(params: {
     params.maxWorkflowDeliveries ?? MAX_WORKFLOW_QUEUE_DELIVERIES;
   const baseline = params.baselineDeliveries ?? WORKFLOW_DELIVERY_BASELINE;
   if (params.consecutiveRecoveries >= maxConsecutive) return false;
+  if (
+    params.errorCategory === "no_output" &&
+    (params.noOutputRetriesUsed ?? 0) >= MAX_NO_OUTPUT_RETRIES_PER_SEGMENT
+  )
+    return false;
   const upcoming = Math.max(
     1,
     params.upcomingRecoveryDeliveries ?? WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,

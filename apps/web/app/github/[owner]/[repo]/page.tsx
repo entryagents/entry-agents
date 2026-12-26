@@ -3,10 +3,11 @@ import { redirect } from "next/navigation";
 import { GitHubRepoHubClient } from "@/components/github/github-repo-hub-client";
 import { getUserConnectedRepos } from "@/lib/github/connected-repos";
 import { getServerSession } from "@/lib/session/get-server-session";
+import { parseReviewPrNumber } from "@/lib/github/review-history";
 
 type RepoHubPageProps = {
   params: Promise<{ owner: string; repo: string }>;
-  searchParams: Promise<{ tab?: string }>;
+  searchParams: Promise<{ tab?: string; pr?: string }>;
 };
 
 export async function generateMetadata({
@@ -51,6 +52,7 @@ export default async function GitHubRepoPage({
       repo={decodeURIComponent(repo)}
       initialConnectedRepos={connectedRepos}
       initialTab={initialTab}
+      initialReviewPrNumber={parseReviewPrNumber(resolvedSearchParams?.pr)}
     />
   );
 }

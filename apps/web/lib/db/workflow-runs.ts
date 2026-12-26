@@ -6,6 +6,7 @@ import {
 } from "@/lib/chat/friendly-error";
 import { db } from "./client";
 import { workflowRuns, workflowRunSteps } from "./schema";
+import { aggregateWorkflowStepTimings } from "./workflow-step-timing";
 
 export type WorkflowRunStatus = "completed" | "aborted" | "failed";
 
@@ -55,7 +56,7 @@ export async function recordWorkflowRun(data: {
     await tx
       .insert(workflowRunSteps)
       .values(
-        data.stepTimings.map((stepTiming) => ({
+        aggregateWorkflowStepTimings(data.stepTimings).map((stepTiming) => ({
           id: nanoid(),
           workflowRunId: data.id,
           stepNumber: stepTiming.stepNumber,

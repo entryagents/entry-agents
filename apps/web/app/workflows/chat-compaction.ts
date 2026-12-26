@@ -1,4 +1,9 @@
 import type { ModelMessage } from "ai";
+import { normalizeToolMessagePairs } from "@entry-agents/agent/tool-message-pairing";
+import {
+  isSmallerContextProjection,
+  latestUserRequestsBeforeTail,
+} from "@/lib/compact/continuation";
 import { withoutUndefined } from "@/app/workflows/serialization";
 import {
   buildCompactionPrompt,
@@ -8,6 +13,7 @@ import {
 } from "@/lib/compact/helpers";
 
 export {
+  buildEmergencyCompactionHistory,
   buildFallbackCompactionSummary,
   buildOlderMessagesDigest,
   summarizeMessagePartForDigest,
@@ -47,61 +53,8 @@ export type SerializableCompactionCheckpoint = {
  * `const` binding to a shared array across the loop.
  */
 export function stripDanglingToolCalls(messages: ModelMessage[]): void {
-  const resultedToolCallIds = new Set<string>();
-  const respondedApprovalIds = new Set<string>();
-  for (const message of messages) {
-    if (message.role === "tool" && Array.isArray(message.content)) {
-      for (const part of message.content) {
-        if (part.type === "tool-result") {
-          resultedToolCallIds.add(part.toolCallId);
-        } else if (part.type === "tool-approval-response") {
-          respondedApprovalIds.add(part.approvalId);
-        }
-      }
-    }
-  }
-  if (respondedApprovalIds.size > 0) {
-    for (const message of messages) {
-      if (message.role === "assistant" && Array.isArray(message.content)) {
-        for (const part of message.content) {
-          if (
-            part.type === "tool-approval-request" &&
-            respondedApprovalIds.has(part.approvalId)
-          ) {
-            resultedToolCallIds.add(part.toolCallId);
-          }
-        }
-      }
-    }
-  }
-
-  const sanitized = messages
-    .map((message) => {
-      if (message.role !== "assistant" || !Array.isArray(message.content)) {
-        return message;
-      }
-      const filteredContent = message.content.filter(
-        (part) =>
-          part.type !== "tool-call" || resultedToolCallIds.has(part.toolCallId),
-      );
-      if (filteredContent.length === message.content.length) {
-        return message;
-      }
-      return { ...message, content: filteredContent };
-    })
-    .filter((message) => {
-      if (message.role !== "assistant") {
-        return true;
-      }
-      return !Array.isArray(message.content) || message.content.length > 0;
-    });
-
-  if (
-    sanitized.length !== messages.length ||
-    sanitized.some((message, index) => message !== messages[index])
-  ) {
-    messages.splice(0, messages.length, ...sanitized);
-  }
+  const sanitized = normalizeToolMessagePairs(messages);
+  if (sanitized !== messages) messages.splice(0, messages.length, ...sanitized);
 }
 
 export const loadCompactionCheckpointStep = async (
@@ -159,7 +112,7 @@ export const compactAndCheckpointStep = async (params: {
     estimateMessagesTokens,
     runWithCompactionSink,
     selectProtectedRecentStart,
-    sharedProvider,
+    SYSTEM_AND_TOOLS_OVERHEAD_TOKENS,
   } = await import("@entry-agents/agent");
   const { recordCompactionEvent } = await import("@/lib/db/compaction");
   const { saveCompactionCheckpoint } =
@@ -318,7 +271,8 @@ export const compactAndCheckpointStep = async (params: {
 
   if (!summaryText) {
     try {
-      const modelInstance = sharedProvider(params.modelId);
+      const { resolveGatewayModel } = await import("@/lib/models-with-context");
+      const modelInstance = await resolveGatewayModel(params.modelId);
       const { text } = await generateText({
         model: modelInstance,
         maxOutputTokens: 1200,
@@ -359,28 +313,55 @@ export const compactAndCheckpointStep = async (params: {
 
   const nextMessages: ModelMessage[] = [
     checkpointMessage,
+    ...latestUserRequestsBeforeTail(sourceMessages, tailStart),
     ...tailMessages.slice(safeTailOffset),
   ];
   stripDanglingToolCalls(nextMessages);
 
-  const postTokens = estimateMessagesTokens(nextMessages);
+  if (!isSmallerContextProjection(tier1.messages, nextMessages)) {
+    // A long summary or a preserved large active request may entirely offset
+    // the removed history. Keep the better Tier 1 projection, do not claim a
+    // successful checkpoint or replace raw history with a larger summary.
+    const fallbackMessages = tier1.didCompact
+      ? [...tier1.messages]
+      : params.messages;
+    if (tier1.didCompact) {
+      stripDanglingToolCalls(fallbackMessages);
+      await persistAutoCompactionNotice(tier1.preTokens, tier1.postTokens);
+    }
+    return withoutUndefined({
+      messages: fallbackMessages,
+      changed: tier1.didCompact,
+      didCheckpoint: false,
+      ...(tier1.didCompact ? { postTokens: tier1.postTokens } : {}),
+    });
+  }
+  const postTokens =
+    estimateMessagesTokens(nextMessages) + SYSTEM_AND_TOOLS_OVERHEAD_TOKENS;
 
-  await saveCompactionCheckpoint({
-    chatId: params.chatId,
-    sessionId: params.sessionId,
-    summaryText,
-    compactedUpToMessageCount: params.totalUiMessageCount,
-    ...(params.lastUiMessageId
-      ? { compactedUpToMessageId: params.lastUiMessageId }
-      : {}),
-    preTokens: tier1.preTokens,
-    postTokens,
-  }).catch((err) => {
-    console.warn(
-      `[chat-workflow] Failed to save compaction checkpoint for chat ${params.chatId}:`,
-      err,
-    );
-  });
+  // Never persist a checkpoint with an unknown boundary. Its summary can
+  // still be used for the current in-memory turn; the next turn will
+  // reconstruct the original history rather than trusting a zero cutoff.
+  const checkpointSaved =
+    params.totalUiMessageCount > 0 && params.lastUiMessageId
+      ? await saveCompactionCheckpoint({
+          chatId: params.chatId,
+          sessionId: params.sessionId,
+          summaryText,
+          compactedUpToMessageCount: params.totalUiMessageCount,
+          compactedUpToMessageId: params.lastUiMessageId,
+          preTokens: tier1.preTokens,
+          postTokens,
+        })
+          .then(() => true)
+          .catch((err) => {
+            console.warn(
+              `[chat-workflow] Failed to save compaction checkpoint for chat ${params.chatId}:`,
+              err,
+            );
+            return false;
+          })
+      : false;
 
   await recordCompactionEvent(
     {
@@ -404,7 +385,7 @@ export const compactAndCheckpointStep = async (params: {
   return withoutUndefined({
     messages: nextMessages,
     changed: true,
-    didCheckpoint: true,
+    didCheckpoint: checkpointSaved,
     postTokens,
   });
 };

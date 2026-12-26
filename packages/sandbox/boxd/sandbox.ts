@@ -1,3 +1,4 @@
+import { deleteAndConfirmBoxdMachine } from "./machine-identity.ts";
 import type {
   Boxd,
   DirEntry,
@@ -72,6 +73,7 @@ export class BoxdSandbox implements Sandbox {
   private githubToken?: string;
   private vercelToken?: string;
   private stopped = false;
+  private readonly resumeAllowed: boolean;
   private readonly ensuredDirs = new Set<string>(["/", "/tmp"]);
 
   constructor(
@@ -82,7 +84,9 @@ export class BoxdSandbox implements Sandbox {
     private readonly baseDomain = "boxd.sh",
     private readonly proxyPorts = new Set<number>(),
     private readonly isLegacyContainerImage = false,
+    private readonly passiveProxyDomains = new Map<number, string>(),
   ) {
+    this.resumeAllowed = options?.resume !== false;
     this.workingDirectory = options?.workingDirectory ?? BOXD_WORKING_DIRECTORY;
     this.hooks = options?.hooks;
     this.env = options?.env;
@@ -98,7 +102,7 @@ export class BoxdSandbox implements Sandbox {
    * or newly migrated sandboxes.
    */
   private async ensureWorkingDir(dir: string): Promise<void> {
-    if (!dir || this.ensuredDirs.has(dir)) {
+    if (!this.resumeAllowed || !dir || this.ensuredDirs.has(dir)) {
       return;
     }
     try {
@@ -234,13 +238,27 @@ export class BoxdSandbox implements Sandbox {
     }
 
     const effectiveCwd = cwd || this.workingDirectory;
+    // Passive preview inspection only sends its read/probe command. It must
+    // not bootstrap the directory, create a command PID/cancel file, or
+    // wake a machine which suspended after the initial provider status read.
+    if (!this.resumeAllowed) {
+      return mapExec(
+        await this.client.machines.exec(this.machineId, {
+          command: ["bash", "-c", command],
+          cwd: effectiveCwd,
+          timeout: timeoutMs,
+          env: { ...this.commandEnv(), ...options?.env },
+        }),
+      );
+    }
     if (effectiveCwd === this.workingDirectory) {
       await this.ensureWorkingDir(effectiveCwd);
     }
 
     const cmdId = `boxd_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const pidFile = `/tmp/.entry_pid_${cmdId}`;
-    const wrappedCommand = `echo $$ > ${pidFile}; trap 'rm -f ${pidFile}' EXIT; ${command}`;
+    const cancelFile = "/tmp/.entry_cancel_" + cmdId;
+    const wrappedCommand = `if [ -f ${cancelFile} ]; then rm -f ${cancelFile}; exit 130; fi; echo $$ > ${pidFile}; trap 'rm -f ${pidFile} ${cancelFile}' EXIT; if [ -f ${cancelFile} ]; then exit 130; fi; ${command}`;
 
     const startedAt = Date.now();
     if (this.hooks?.onCommandStart) {
@@ -256,6 +274,12 @@ export class BoxdSandbox implements Sandbox {
       }
     }
 
+    if (options?.signal?.aborted) {
+      await this.hooks?.onCommandEnd?.(cmdId).catch(() => {});
+      const error = new Error("Command aborted");
+      error.name = "AbortError";
+      throw error;
+    }
     const baseEnv = this.commandEnv();
     const mergedEnv = options?.env ? { ...baseEnv, ...options.env } : baseEnv;
 
@@ -575,26 +599,16 @@ export class BoxdSandbox implements Sandbox {
   }
 
   async destroy(): Promise<void> {
-    if (this.stopped) return;
     await this.hooks?.beforeStop?.(this);
-    await this.client.machines.delete(this.machineId);
+    await deleteAndConfirmBoxdMachine(this.client, this.machineId);
     this.stopped = true;
   }
 
   async stop(): Promise<void> {
     if (this.stopped) return;
     await this.hooks?.beforeStop?.(this);
-    // Workspaces are archived to Cloudflare R2 before stop; delete the Boxd
-    // machine cleanly instead of hibernating so orphaned VMs do not accumulate.
-    try {
-      await this.client.machines.delete(this.machineId);
-    } catch (err) {
-      console.warn(
-        `[boxd] machines.delete failed during stop for ${this.machineId}, falling back to stop:`,
-        err,
-      );
-      await this.client.machines.stop(this.machineId).catch(() => {});
-    }
+    // A plain stop preserves the disk. Only verified lifecycle cleanup may destroy.
+    await this.client.machines.stop(this.machineId);
     this.stopped = true;
   }
 
@@ -605,17 +619,18 @@ export class BoxdSandbox implements Sandbox {
     const trimmed = cmdId.trim();
     if (/^boxd_[0-9]+_[a-z0-9]+$/.test(trimmed)) {
       const pidFile = `/tmp/.entry_pid_${trimmed}`;
-      await this.client.machines
-        .exec(this.machineId, {
-          command: [
-            "bash",
-            "-c",
-            `if [ -f ${pidFile} ]; then PID=$(cat ${pidFile} 2>/dev/null); if [ -n "$PID" ]; then pkill -TERM -P "$PID" 2>/dev/null || true; kill -TERM -"$PID" "$PID" 2>/dev/null || true; sleep 0.5; pkill -KILL -P "$PID" 2>/dev/null || true; kill -KILL -"$PID" "$PID" 2>/dev/null || true; fi; rm -f ${pidFile}; fi`,
-          ],
-          cwd: "/tmp",
-          timeout: 5_000,
-        })
-        .catch(() => undefined);
+      const cancelFile = `/tmp/.entry_cancel_${trimmed}`;
+      const result = await this.client.machines.exec(this.machineId, {
+        command: [
+          "bash",
+          "-c",
+          `touch ${cancelFile}; if [ -f ${pidFile} ]; then PID=$(cat ${pidFile} 2>/dev/null); if [ -n "$PID" ]; then pkill -TERM -P "$PID" 2>/dev/null || true; kill -TERM -"$PID" "$PID" 2>/dev/null || true; sleep 0.5; pkill -KILL -P "$PID" 2>/dev/null || true; kill -KILL -"$PID" "$PID" 2>/dev/null || true; fi; rm -f ${pidFile}; fi`,
+        ],
+        cwd: "/tmp",
+        timeout: 5000,
+      });
+      if (result.exitCode !== 0)
+        throw new Error("Boxd command cancellation request failed");
       return;
     }
     if (
@@ -634,6 +649,11 @@ export class BoxdSandbox implements Sandbox {
   }
 
   domain(port: number): string {
+    if (!this.resumeAllowed) {
+      const domain = this.passiveProxyDomains.get(port);
+      if (!domain) throw new Error("No existing proxy route for preview port");
+      return domain.startsWith("https://") ? domain : `https://${domain}`;
+    }
     if (this.proxyPorts.has(port)) {
       return `https://p${port}.${this.machineName}.${this.baseDomain}`;
     }

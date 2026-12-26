@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { requireAuthenticatedUser } from "@/app/api/chat/_lib/chat-context";
-import { ensureAutomationSchedulerRunning } from "@/app/workflows/automation-scheduler";
+import { ensureAutomationSchedulerRunning } from "@/lib/automations/scheduler-control";
 import { computeNextRunAt, validateSchedule } from "@/lib/automations/schedule";
 import {
   createAutomation,

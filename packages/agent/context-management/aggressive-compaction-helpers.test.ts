@@ -129,4 +129,90 @@ describe("aggressive compaction helpers", () => {
       value: `${NOTICE} [Previously ran: read (apps/web/app/page.tsx)]`,
     });
   });
+  test("compacted mutating outcomes retain success/failure evidence without re-executing", () => {
+    const messages: ModelMessage[] = [
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "deploy",
+            toolName: "bash",
+            input: { command: "deploy once" },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "deploy",
+            toolName: "bash",
+            output: {
+              type: "text",
+              value: "x".repeat(4_500) + "DEPLOY_COMPLETE",
+            },
+          },
+        ],
+      },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "tests",
+            toolName: "bash",
+            input: { command: "bun test" },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "tests",
+            toolName: "bash",
+            output: { type: "error-text", value: "y".repeat(4_500) + "TS2322" },
+          },
+        ],
+      },
+    ];
+    const params = {
+      messages,
+      toolCallIndex: indexToolCalls(messages),
+      pendingCandidates: {
+        pendingToolCallKeys: new Set(["id:deploy", "id:tests"]),
+        pendingAnonymousToolResults: 0,
+      },
+      compactedToolNotice: NOTICE,
+    };
+    const compacted = compactToolData(params);
+    expect(JSON.stringify(compacted[1])).toContain("DEPLOY_COMPLETE");
+    expect(compacted[3]).toMatchObject({
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          toolCallId: "tests",
+          output: {
+            type: "error-text",
+            value: expect.stringContaining("TS2322"),
+          },
+        },
+      ],
+    });
+    expect(JSON.stringify(compacted).length).toBeLessThan(
+      JSON.stringify(messages).length / 3,
+    );
+    // Stored evidence is not replaced by another placeholder next time.
+    expect(
+      compactToolData({
+        ...params,
+        messages: compacted,
+        toolCallIndex: indexToolCalls(compacted),
+      }),
+    ).toEqual(compacted);
+  });
 });

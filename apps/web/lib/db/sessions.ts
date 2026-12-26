@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+import { createHash } from "node:crypto";
 import { isKnownSandboxType, type SandboxState } from "@entry-agents/sandbox";
 import {
   and,
@@ -107,52 +109,135 @@ interface CreateSessionWithInitialChatInput {
   initialMessage?: Omit<NewChatMessage, "chatId">;
 }
 
+/** Persist the accepted target rather than comparing mutable current session
+ * state on retry. An auto-generated branch name is not part of the request;
+ * all explicitly selected branch/model/provider/permission settings are. */
+function initialSessionTargetHash(
+  input: Pick<CreateSessionWithInitialChatInput, "session" | "initialChat">,
+): string {
+  const { session, initialChat } = input;
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        projectId: session.projectId ?? null,
+        repoOwner: session.repoOwner ?? null,
+        repoName: session.repoName ?? null,
+        isNewBranch: session.isNewBranch ?? false,
+        branch: session.isNewBranch ? null : (session.branch ?? null),
+        cloneUrl: session.cloneUrl ?? null,
+        sandboxType: session.sandboxState?.type ?? null,
+        vercelProjectId: session.vercelProjectId ?? null,
+        vercelTeamId: session.vercelTeamId ?? null,
+        autoCommitPushOverride: session.autoCommitPushOverride ?? null,
+        autoCreatePrOverride: session.autoCreatePrOverride ?? null,
+        permissionModeOverride: session.permissionModeOverride ?? null,
+        globalSkillRefs: session.globalSkillRefs ?? [],
+        modelId: initialChat.modelId ?? null,
+        reasoningEffort: initialChat.reasoningEffort ?? null,
+      }),
+    )
+    .digest("hex");
+}
+
 export async function createSessionWithInitialChat(
   input: CreateSessionWithInitialChatInput,
 ) {
-  return db.transaction(async (tx) => {
-    const [session] = await tx
-      .insert(sessions)
-      .values(input.session)
-      .returning();
-    if (!session) {
-      throw new Error("Failed to create session");
-    }
+  const targetHash = initialSessionTargetHash(input);
+  try {
+    return await db.transaction(async (tx) => {
+      const [session] = await tx
+        .insert(sessions)
+        .values(input.session)
+        .returning();
+      if (!session) {
+        throw new Error("Failed to create session");
+      }
 
-    const [chat] = await tx
-      .insert(chats)
-      .values({
-        id: input.initialChat.id,
-        sessionId: session.id,
-        title: input.initialChat.title,
-        modelId: input.initialChat.modelId,
-        ...(input.initialChat.reasoningEffort !== undefined
-          ? { reasoningEffort: input.initialChat.reasoningEffort }
-          : {}),
-        ...(input.initialChat.status !== undefined
-          ? { status: input.initialChat.status }
-          : {}),
-        ...(input.initialChat.runStatusUpdatedAt !== undefined
-          ? { runStatusUpdatedAt: input.initialChat.runStatusUpdatedAt }
-          : {}),
-      })
-      .returning();
-    if (!chat) {
-      throw new Error("Failed to create chat");
-    }
-
-    if (input.initialMessage) {
-      await tx
-        .insert(chatMessages)
+      const [chat] = await tx
+        .insert(chats)
         .values({
-          ...input.initialMessage,
-          chatId: chat.id,
+          id: input.initialChat.id,
+          sessionId: session.id,
+          title: input.initialChat.title,
+          modelId: input.initialChat.modelId,
+          ...(input.initialChat.reasoningEffort !== undefined
+            ? { reasoningEffort: input.initialChat.reasoningEffort }
+            : {}),
+          ...(input.initialChat.status !== undefined
+            ? { status: input.initialChat.status }
+            : {}),
+          ...(input.initialChat.runStatusUpdatedAt !== undefined
+            ? { runStatusUpdatedAt: input.initialChat.runStatusUpdatedAt }
+            : {}),
         })
-        .onConflictDoNothing({ target: chatMessages.id });
-    }
+        .returning();
+      if (!chat) {
+        throw new Error("Failed to create chat");
+      }
 
-    return { session: normalizeSessionRecord(session), chat };
-  });
+      if (input.initialMessage) {
+        const [message] = await tx
+          .insert(chatMessages)
+          .values({
+            ...input.initialMessage,
+            // Server-owned receipt; survives later changes to branch/model.
+            metadata: { initialSessionTargetHash: targetHash },
+            chatId: chat.id,
+          })
+          .onConflictDoNothing({ target: chatMessages.id })
+          .returning({ id: chatMessages.id });
+        // A global message-id collision rolls back session+chat creation. Do
+        // not commit a second empty session when the first POST lost its reply.
+        if (!message) throw new Error("Initial message ID already exists");
+      }
+
+      return { session: normalizeSessionRecord(session), chat, created: true };
+    });
+  } catch (error) {
+    if (!input.initialMessage) throw error;
+
+    // The failed transaction is now rolled back. An initial-message retry
+    // (or an ambiguous transaction commit) may already have the exact
+    // original user message. Only return its own user's session, and only
+    // when the submitted message and target match; never expose another
+    // user's collision, or schedule a second paid workflow.
+    const [existing] = await db
+      .select({
+        session: sessions,
+        chat: chats,
+        parts: chatMessages.parts,
+        metadata: chatMessages.metadata,
+      })
+      .from(chatMessages)
+      .innerJoin(chats, eq(chats.id, chatMessages.chatId))
+      .innerJoin(sessions, eq(sessions.id, chats.sessionId))
+      .where(
+        and(
+          eq(chatMessages.id, input.initialMessage.id),
+          eq(chatMessages.role, "user"),
+          eq(sessions.userId, input.session.userId),
+        ),
+      )
+      .limit(1)
+      .catch(() => []);
+    if (
+      existing &&
+      isDeepStrictEqual(existing.parts, input.initialMessage.parts) &&
+      // Only reuse a previously accepted target. Legacy rows lack an
+      // immutable receipt; fail closed rather than misidentify a replay.
+      existing.metadata !== null &&
+      typeof existing.metadata === "object" &&
+      "initialSessionTargetHash" in existing.metadata &&
+      existing.metadata.initialSessionTargetHash === targetHash
+    ) {
+      return {
+        session: normalizeSessionRecord(existing.session),
+        chat: existing.chat,
+        created: false,
+      };
+    }
+    throw error;
+  }
 }
 
 export async function getSessionById(sessionId: string) {
@@ -254,6 +339,7 @@ type SessionSidebarFields = Pick<
   typeof sessions.$inferSelect,
   | "id"
   | "projectId"
+  | "kind"
   | "title"
   | "status"
   | "repoOwner"
@@ -276,6 +362,7 @@ export type SessionWithUnread = SessionSidebarFields & {
 type GetSessionsWithUnreadByUserIdOptions = {
   status?: "all" | "active" | "archived";
   excludeDesktop?: boolean;
+  includeAllKinds?: boolean;
   limit?: number;
   offset?: number;
 };
@@ -299,18 +386,17 @@ export async function getSessionsWithUnreadByUserId(
         ? eq(sessions.status, "archived")
         : undefined;
 
-  const userScope = options?.excludeDesktop
-    ? and(
-        eq(sessions.userId, userId),
-        eq(sessions.kind, "interactive"),
-        notLike(sessions.id, "desktop-%"),
-      )
-    : and(eq(sessions.userId, userId), eq(sessions.kind, "interactive"));
+  const userScope = and(
+    eq(sessions.userId, userId),
+    options?.includeAllKinds ? undefined : eq(sessions.kind, "interactive"),
+    options?.excludeDesktop ? notLike(sessions.id, "desktop-%") : undefined,
+  );
 
   const baseQuery = db
     .select({
       id: sessions.id,
       projectId: sessions.projectId,
+      kind: sessions.kind,
       title: sessions.title,
       status: sessions.status,
       repoOwner: sessions.repoOwner,
@@ -393,6 +479,10 @@ export async function getStuckArchivedSessions(minStuckMs = 5 * 60 * 1000) {
 
 export async function getArchivedSessionCountByUserId(
   userId: string,
+  options?: Pick<
+    GetSessionsWithUnreadByUserIdOptions,
+    "includeAllKinds" | "excludeDesktop"
+  >,
 ): Promise<number> {
   const [result] = await db
     .select({ count: sql<number>`COUNT(*)::int` })
@@ -400,7 +490,8 @@ export async function getArchivedSessionCountByUserId(
     .where(
       and(
         eq(sessions.userId, userId),
-        eq(sessions.kind, "interactive"),
+        options?.includeAllKinds ? undefined : eq(sessions.kind, "interactive"),
+        options?.excludeDesktop ? notLike(sessions.id, "desktop-%") : undefined,
         eq(sessions.status, "archived"),
       ),
     );
@@ -432,6 +523,48 @@ export async function updateSession(
     .where(eq(sessions.id, sessionId))
     .returning();
 
+  return session ? normalizeSessionRecord(session) : session;
+}
+
+/** Boxd's durable machine identity must survive archive/unarchive.
+ * Compare against the current row so a verified cleanup claim cannot be
+ * overwritten by a delayed request after the initial ownership check.
+ */
+export async function unarchiveBoxdSession(
+  sessionId: string,
+  data: Partial<
+    Omit<NewSession, "id" | "userId" | "createdAt" | "sandboxState">
+  >,
+) {
+  // Omit alone is compile-time; defend the durable provider handle even
+  // if a future internal caller passes an object with extra JSON fields.
+  const { sandboxState: _preservedSandboxState, ...patch } =
+    data as Partial<NewSession>;
+  const [session] = await db
+    .update(sessions)
+    .set({
+      ...patch,
+      status: "running",
+      lifecycleState: null,
+      lifecycleError: null,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(sessions.id, sessionId),
+        eq(sessions.status, "archived"),
+        sql`${sessions.sandboxState}->>'type' = 'boxd'`,
+        or(
+          isNull(sessions.lifecycleState),
+          ne(sessions.lifecycleState, "hibernating"),
+        ),
+        or(
+          isNull(sessions.lifecycleRunId),
+          notLike(sessions.lifecycleRunId, "verified-cleanup:%"),
+        ),
+      ),
+    )
+    .returning();
   return session ? normalizeSessionRecord(session) : session;
 }
 
@@ -512,18 +645,63 @@ export async function claimSessionSandboxMigration(
 export async function claimSessionSandboxProvisioningRunId(
   sessionId: string,
   runId: string,
+  expectedUpdatedAt?: Date,
 ) {
   const [updated] = await db
     .update(sessions)
-    .set({ sandboxProvisioningRunId: runId, updatedAt: new Date() })
+    .set({
+      sandboxProvisioningRunId: runId,
+      lifecycleState: "provisioning",
+      lifecycleError: null,
+      // Keep successive ownership updates distinguishable at JS Date precision.
+      updatedAt: sql`GREATEST(clock_timestamp()::timestamp, ${sessions.updatedAt} + interval '1 millisecond')`,
+    })
     .where(
       and(
         eq(sessions.id, sessionId),
         isNull(sessions.sandboxProvisioningRunId),
+        ne(sessions.status, "archived"),
+        // PostgreSQL defaults have microsecond precision; JS Dates do not.
+        ...(expectedUpdatedAt
+          ? [
+              sql`date_trunc('milliseconds', ${sessions.updatedAt}) = ${expectedUpdatedAt.toISOString()}::timestamp`,
+            ]
+          : []),
+        or(
+          isNull(sessions.lifecycleState),
+          ne(sessions.lifecycleState, "hibernating"),
+        ),
       ),
     )
     .returning({ id: sessions.id });
 
+  return Boolean(updated);
+}
+
+/** Store a blocked terminal result and relinquish only this workflow's claim
+ * atomically, so a late failed attempt cannot overwrite a new owner. */
+export async function failSessionSandboxProvisioningRunIfOwned(
+  sessionId: string,
+  runId: string,
+  message: string,
+) {
+  const [updated] = await db
+    .update(sessions)
+    .set({
+      lifecycleState: "failed",
+      lifecycleError: message,
+      sandboxProvisioningRunId: null,
+      // Keep successive ownership updates distinguishable at JS Date precision.
+      updatedAt: sql`GREATEST(clock_timestamp()::timestamp, ${sessions.updatedAt} + interval '1 millisecond')`,
+    })
+    .where(
+      and(
+        eq(sessions.id, sessionId),
+        eq(sessions.sandboxProvisioningRunId, runId),
+        ne(sessions.status, "archived"),
+      ),
+    )
+    .returning({ id: sessions.id });
   return Boolean(updated);
 }
 
@@ -533,7 +711,12 @@ export async function clearSessionSandboxProvisioningRunIdIfOwned(
 ) {
   const [updated] = await db
     .update(sessions)
-    .set({ sandboxProvisioningRunId: null, updatedAt: new Date() })
+    .set({
+      sandboxProvisioningRunId: null,
+      // Clearing is another ownership transition: do not rewind a CAS
+      // timestamp when Node and Postgres clocks differ or completion is fast.
+      updatedAt: sql`GREATEST(clock_timestamp()::timestamp, ${sessions.updatedAt} + interval '1 millisecond')`,
+    })
     .where(
       and(
         eq(sessions.id, sessionId),
@@ -545,8 +728,27 @@ export async function clearSessionSandboxProvisioningRunIdIfOwned(
   return Boolean(updated);
 }
 
-export async function deleteSession(sessionId: string) {
-  await db.delete(sessions).where(eq(sessions.id, sessionId));
+export async function deleteSession(sessionId: string): Promise<boolean> {
+  // Never remove the last durable reference to an allocated Boxd disk.
+  // This conditional DELETE is checked by Postgres on the current row so
+  // provider allocation/cleanup cannot race a stale owner-facing read.
+  const deleted = await db
+    .delete(sessions)
+    .where(
+      and(
+        eq(sessions.id, sessionId),
+        isNull(sessions.sandboxProvisioningRunId),
+        or(
+          sql`COALESCE(${sessions.sandboxState}->>'type', '') <> 'boxd'`,
+          and(
+            sql`COALESCE(${sessions.sandboxState}->>'machineId', '') = ''`,
+            sql`COALESCE(${sessions.sandboxState}->>'machineName', '') = ''`,
+          ),
+        ),
+      ),
+    )
+    .returning({ id: sessions.id });
+  return deleted.length > 0;
 }
 
 export async function createChat(data: NewChat) {
@@ -555,6 +757,41 @@ export async function createChat(data: NewChat) {
     throw new Error("Failed to create chat");
   }
   return chat;
+}
+
+/** Create the child chat and first user message as one durable commit. A
+ * concurrent request using the same IDs returns the original child instead
+ * of creating a duplicate or starting the same prompt again. */
+export async function createChatWithInitialMessage(
+  data: NewChat,
+  message: Omit<NewChatMessage, "chatId">,
+) {
+  return db.transaction(async (tx) => {
+    const [created] = await tx
+      .insert(chats)
+      .values(data)
+      .onConflictDoNothing({ target: chats.id })
+      .returning();
+    if (!created) {
+      const existing = await tx.query.chats.findFirst({
+        where: and(eq(chats.id, data.id), eq(chats.sessionId, data.sessionId)),
+      });
+      const persisted = await tx.query.chatMessages.findFirst({
+        where: and(
+          eq(chatMessages.chatId, data.id),
+          eq(chatMessages.id, message.id),
+          eq(chatMessages.role, "user"),
+        ),
+      });
+      if (!existing || !persisted)
+        throw new Error("Child chat or initial message ID conflict");
+      return { chat: existing, created: false };
+    }
+    // A message ID collision must abort the transaction, not leave a child
+    // chat that appears successfully created while missing its first input.
+    await tx.insert(chatMessages).values({ ...message, chatId: created.id });
+    return { chat: created, created: true };
+  });
 }
 
 export async function getChatById(chatId: string) {
@@ -661,7 +898,10 @@ export async function updateChatAssistantActivity(
  * Refreshes `runStatusUpdatedAt` during long-running workflows so the 15-minute
  * `isRecentlyActive` guard in POST /api/chat never expires mid-run.
  */
-export async function touchChatRunHeartbeat(chatId: string) {
+export async function touchChatRunHeartbeat(
+  chatId: string,
+  workflowRunId?: string,
+) {
   const now = new Date();
   await db
     .update(chats)
@@ -669,7 +909,17 @@ export async function touchChatRunHeartbeat(chatId: string) {
       runStatusUpdatedAt: now,
       updatedAt: now,
     })
-    .where(eq(chats.id, chatId));
+    .where(
+      and(
+        eq(chats.id, chatId),
+        ...(workflowRunId
+          ? [
+              eq(chats.activeStreamId, workflowRunId),
+              inArray(chats.status, ACTIVE_CHAT_RUN_STATUSES),
+            ]
+          : []),
+      ),
+    );
 }
 
 export async function updateChatActiveStreamId(
@@ -690,6 +940,7 @@ export async function compareAndSetChatActiveStreamId(
   chatId: string,
   expectedStreamId: string | null,
   nextStreamId: string | null,
+  guards?: { onlyIfNotCancelled?: boolean },
 ) {
   const activeStreamMatch =
     expectedStreamId === null
@@ -699,7 +950,13 @@ export async function compareAndSetChatActiveStreamId(
   const [updated] = await db
     .update(chats)
     .set({ activeStreamId: nextStreamId })
-    .where(and(eq(chats.id, chatId), activeStreamMatch))
+    .where(
+      and(
+        eq(chats.id, chatId),
+        activeStreamMatch,
+        ...(guards?.onlyIfNotCancelled ? [ne(chats.status, "cancelled")] : []),
+      ),
+    )
     .returning({ id: chats.id });
 
   return Boolean(updated);

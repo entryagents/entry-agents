@@ -1,6 +1,8 @@
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
-import * as realSessionGetServerSession from "@/lib/session/get-server-session";
-import * as realDbSessions from "@/lib/db/sessions";
+mock.module("server-only", () => ({}));
+const realSessionGetServerSession =
+  await import("@/lib/session/get-server-session");
+const realDbSessions = await import("@/lib/db/sessions");
 
 // ── Mutable state ──────────────────────────────────────────────────
 
@@ -11,6 +13,7 @@ let currentAuthSession: { user: { id: string } } | null = {
 let chatRecord: {
   sessionId: string;
   activeStreamId: string | null;
+  status?: string;
 } | null = {
   sessionId: "session-1",
   activeStreamId: "wrun_active-123",
@@ -47,6 +50,9 @@ const spies = {
   releaseUserBillingTurn: mock(() => Promise.resolve()),
 };
 
+mock.module("@/lib/automations/runner", () => ({
+  markLinkedRunCancelledForChat: async () => {},
+}));
 mock.module("@/lib/billing/credit-ledger", () => ({
   releaseUserBillingTurn: spies.releaseUserBillingTurn,
 }));
@@ -161,6 +167,34 @@ describe("POST /api/chat/[chatId]/stop", () => {
     expect(spies.setChatRunStatus).toHaveBeenCalledWith("chat-1", "cancelled", {
       onlyIfActiveStreamId: null,
     });
+  });
+
+  test("a completed chat remains completed if a delayed explicit stop reaches its empty slot", async () => {
+    chatRecord = {
+      sessionId: "session-1",
+      activeStreamId: null,
+      status: "completed",
+    };
+    const { POST } = await routeModulePromise;
+    const response = await POST(
+      createStopRequest({ expectedWorkflowRunId: null }),
+      routeContext,
+    );
+    expect(response.ok).toBe(true);
+    expect(spies.setChatRunStatus).not.toHaveBeenCalled();
+    expect(spies.cancel).not.toHaveBeenCalled();
+  });
+
+  test("rejects a delayed stop for an earlier run without any cancellation", async () => {
+    const { POST } = await routeModulePromise;
+    const response = await POST(
+      createStopRequest({ expectedWorkflowRunId: "old-run" }),
+      routeContext,
+    );
+    expect(response.status).toBe(409);
+    expect(spies.cancel).not.toHaveBeenCalled();
+    expect(spies.setChatRunStatus).not.toHaveBeenCalled();
+    expect(spies.upsertChatMessageScoped).not.toHaveBeenCalled();
   });
 
   test("cancels workflow and clears activeStreamId on success", async () => {

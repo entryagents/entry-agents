@@ -1,6 +1,6 @@
 import "server-only";
 
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { db } from "@/lib/db/client";
 import {
@@ -22,10 +22,12 @@ import {
   resolveBillingPeriod,
 } from "@/lib/billing/cycle-boundaries";
 import { findUserIdByBillingCustomerCode } from "@/lib/billing/credit-ledger";
+import { buildChargeEventKeys } from "./charge-dedup";
 import { addLot, expirePlanLots, prepareLots } from "@/lib/billing/credit-lots";
 
 export interface ChargeOutcome {
   reference: string;
+  checkoutId?: string | null;
   customerId: string | null;
   subscriptionId?: string | null;
   metadataUserId: string | null;
@@ -63,7 +65,8 @@ function formatPaymentSuffix(outcome: ChargeOutcome): string {
 export async function processChargeSuccess(
   outcome: ChargeOutcome,
 ): Promise<{ credited: boolean; alreadyProcessed: boolean }> {
-  const eventKey = `collection.succeeded:${outcome.reference}`;
+  const eventKeys = buildChargeEventKeys(outcome);
+  const eventKey = eventKeys[0]!;
   const userId =
     outcome.metadataUserId ??
     (outcome.customerId
@@ -86,12 +89,20 @@ export async function processChargeSuccess(
   // upgrade (PATCH /v1/subscriptions/{id}) never reverts to a stale
   // metadata.planId copied from the original subscription creation.
   const planFromProduct = resolvePlanForProductId(outcome.productId);
-  const planId = planFromProduct ?? normalizePlanId(outcome.metadataPlanId);
+  const planId = isPlanPass
+    ? normalizePlanId(outcome.metadataPlanId)
+    : (planFromProduct ?? normalizePlanId(outcome.metadataPlanId));
 
-  if (isTopup && (topupCents == null || topupCents <= 0)) {
+  if (
+    isTopup &&
+    (topupCents == null ||
+      !Number.isSafeInteger(topupCents) ||
+      topupCents <= 0 ||
+      topupCents > 2_147_483_647)
+  ) {
     throw new Error(`Unpriced top-up charge ${outcome.reference}`);
   }
-  if (!isTopup && !planId) {
+  if (!isTopup && (!planId || planId === "free")) {
     throw new Error(`Unresolved subscription plan for ${outcome.reference}`);
   }
   if (
@@ -105,12 +116,41 @@ export async function processChargeSuccess(
   const paymentSuffix = formatPaymentSuffix(outcome);
 
   const result = await db.transaction(async (tx) => {
-    const [existing] = await tx
-      .select({ id: billingWebhookEvents.id })
+    // Serialize deliveries for the same user's payment before checking
+    // any idempotency key. prepareLots locks the same row later; locking
+    // here closes the race where reference and checkout alias differ.
+    const [lockedUser] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, userId))
+      .for("update");
+    if (!lockedUser) throw new Error("User not found for charge");
+
+    const existing = await tx
+      .select({ eventKey: billingWebhookEvents.eventKey })
       .from(billingWebhookEvents)
-      .where(eq(billingWebhookEvents.eventKey, eventKey))
-      .limit(1);
-    if (existing) {
+      .where(inArray(billingWebhookEvents.eventKey, eventKeys));
+    if (existing.length > 0) {
+      // Link a newly observed alias to an already fulfilled receipt.
+      // Alias rows do not count as an additional collection in telemetry.
+      const seen = new Set(existing.map((row) => row.eventKey));
+      const missing = eventKeys.filter((key) => !seen.has(key));
+      if (missing.length) {
+        await tx
+          .insert(billingWebhookEvents)
+          .values(
+            missing.map((key) => ({
+              id: nanoid(),
+              eventKey: key,
+              eventType: "collection.alias",
+              payload: {
+                reference: outcome.reference,
+                checkoutId: outcome.checkoutId ?? null,
+              },
+            })),
+          )
+          .onConflictDoNothing({ target: billingWebhookEvents.eventKey });
+      }
       return { credited: false, alreadyProcessed: true };
     }
 
@@ -300,12 +340,21 @@ export async function processChargeSuccess(
       });
     }
 
-    await tx.insert(billingWebhookEvents).values({
-      id: nanoid(),
-      eventKey,
-      eventType: "collection.succeeded",
-      payload: outcome as unknown as Record<string, unknown>,
-    });
+    await tx.insert(billingWebhookEvents).values(
+      eventKeys.map((key) => ({
+        id: nanoid(),
+        eventKey: key,
+        eventType:
+          key === eventKey ? "collection.succeeded" : "collection.alias",
+        payload:
+          key === eventKey
+            ? (outcome as unknown as Record<string, unknown>)
+            : {
+                reference: outcome.reference,
+                checkoutId: outcome.checkoutId ?? null,
+              },
+      })),
+    );
 
     return { credited: true, alreadyProcessed: false };
   });

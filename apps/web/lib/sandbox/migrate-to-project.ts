@@ -33,6 +33,10 @@ export async function migrateSessionToProjectSandbox(params: {
   if (!movedHandle || !params.session.sandboxState) {
     return;
   }
+  // Moving a folder is metadata-only for Boxd until a verified copy and
+  // atomic writer fence exist. Native snapshot/stop here could interrupt
+  // another live chat or overwrite the only recovery point.
+  if (params.session.sandboxState.type === "boxd") return;
 
   const [isAdmin, billingState, userSessions] = await Promise.all([
     isUserAdmin(params.session.userId).catch(() => false),

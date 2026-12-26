@@ -4,10 +4,9 @@ import { normalizeGatePath } from "./read-state";
  * Sightline-style range-aware read evidence ledger.
  *
  * Tracks which line ranges of a file the model has already seen for a given
- * full-file contentHash. Unlike transcript-rebuilt state, the ledger lives on
- * the session/context so compaction never destroys evidence, and range tracking
- * lets repeated reads of unchanged regions return a compact 10-line hybrid
- * anchor instead of re-sending thousands of tokens.
+ * full-file contentHash. This is local read-range evidence, not a guarantee
+ * that the earlier output is still visible to a model after compaction.
+ * Never use merged coverage alone to suppress a distinct requested window.
  */
 export interface ReadEvidence {
   path: string;

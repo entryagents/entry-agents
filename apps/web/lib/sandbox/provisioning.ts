@@ -1,3 +1,4 @@
+import { mustRetainBoxdWorkspace } from "./workspace-identity-policy";
 import "server-only";
 
 import {
@@ -22,13 +23,15 @@ import { getPlanDefinition } from "@/lib/billing/plans";
 import {
   FREE_USER_SANDBOX_INACTIVITY_TIMEOUT_MS,
   getSandboxPlanPolicy,
+  getSandboxAdmissionBusySessionIds,
   getSandboxRuntimeHandle,
   isSnapshotRestorable,
+  isReadOnlyReviewSandbox,
+  isSandboxSharedAcrossSessions,
+  planSandboxAdmission,
   resolveFreeTierSandboxReuse,
   resolveSandboxVcpusForPlan,
-  selectIdleSandboxesToEvict,
 } from "@/lib/billing/sandbox-limits";
-import { ACTIVE_RUN_STALE_MS } from "@/lib/billing/turn-concurrency";
 import { db } from "@/lib/db/client";
 import { chats, sessions, users } from "@/lib/db/schema";
 import { isUserAdmin } from "@/lib/db/users";
@@ -42,6 +45,7 @@ import {
   revokeInstallationToken,
 } from "@/lib/github/app";
 import { getGitHubUserProfile } from "@/lib/github/users";
+import { getReviewSandboxSetupToken } from "./review-sandbox-access";
 import {
   DEFAULT_SANDBOX_BASE_SNAPSHOT_ID,
   DEFAULT_SANDBOX_PORTS,
@@ -65,7 +69,7 @@ import {
   isSandboxState,
 } from "@/lib/sandbox/utils";
 import { installGlobalSkills } from "@/lib/skills/global-skill-installer";
-import { and, eq, gt, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, or } from "drizzle-orm";
 
 type UserRecord = {
   id: string;
@@ -185,6 +189,14 @@ async function getSetupToken(params: {
     throw new Error("Session is missing repository metadata");
   }
 
+  if (params.session.readOnlyGithub || params.session.kind === "pr_review") {
+    return getReviewSandboxSetupToken({
+      userId: params.userId,
+      repoOwner: params.session.repoOwner,
+      repoName: params.session.repoName,
+    });
+  }
+
   const access = await verifyRepoAccess({
     userId: params.userId,
     owner: params.session.repoOwner,
@@ -247,13 +259,34 @@ async function installSessionGlobalSkills(params: {
 
 async function stopSandboxAfterArchiveRace(params: {
   sessionId: string;
+  userId: string;
   sandbox: Sandbox;
+  sandboxState: SandboxState;
+  reusedExistingWorkspace: boolean;
 }): Promise<never> {
   try {
-    await params.sandbox.stop();
+    // An attach did not create/own the source VM. Never stop it because
+    // a newly attached session was archived, even if its alias disappeared.
+    if (
+      !params.reusedExistingWorkspace &&
+      getSandboxRuntimeHandle(params.sandboxState)
+    ) {
+      const liveSessions = await getSessionsByUserId(params.userId, {
+        includeAllKinds: true,
+      });
+      if (
+        !isSandboxSharedAcrossSessions(
+          params.sessionId,
+          params.sandboxState,
+          liveSessions,
+        )
+      ) {
+        await params.sandbox.stop();
+      }
+    }
   } catch (error) {
-    console.error(
-      `Failed to stop sandbox after session ${params.sessionId} was archived during provisioning:`,
+    console.warn(
+      `Sandbox retained after session ${params.sessionId} was archived during provisioning; exclusive ownership could not be proved:`,
       error,
     );
   }
@@ -276,39 +309,54 @@ export async function provisionSessionSandbox(params: {
     throw new Error("Session is archived");
   }
 
+  if (session.lifecycleState === "hibernating")
+    throw new Error("Workspace backup in progress; retry shortly");
+
   const didSetupWorkspace = !isSandboxActive(session.sandboxState);
   const [user, isAdmin, userSessions] = await Promise.all([
     getUserById(session.userId),
     isUserAdmin(session.userId).catch(() => false),
-    getSessionsByUserId(session.userId).catch(() => []),
+    getSessionsByUserId(session.userId, { includeAllKinds: true }),
   ]);
   if (!user) {
     throw new Error("User not found");
   }
   const billingState = await getUserBillingState(session.userId, {
     isAdmin,
-  }).catch(() => null);
+  });
   const plan = getPlanDefinition(billingState?.plan);
   const isFreeUser = !isAdmin && plan.id === "free";
 
   const provider = resolveSessionProvider(session);
+  const reviewIsolation = isReadOnlyReviewSandbox(session);
   const reuseDecision = resolveFreeTierSandboxReuse({
     currentSessionId: session.id,
+    currentReviewIsolation: reviewIsolation,
     currentSandboxState: session.sandboxState,
     currentProjectId: session.projectId,
     currentRepoOwner: session.repoOwner,
     currentRepoName: session.repoName,
+    currentBranch: session.branch,
     requestedProviderType: provider.id,
     userPlan: plan.id,
     isAdmin,
     userSessions,
   });
 
+  if (
+    mustRetainBoxdWorkspace({
+      state: session.sandboxState,
+      reuseMode: reuseDecision.mode,
+      reviewIsolation,
+    })
+  ) {
+    throw new Error(
+      "This Boxd workspace is shared with another project or branch. Its disk was retained; create a separate session rather than replacing it without a verified migration.",
+    );
+  }
+
   const gitUser = await getGitUser(user);
-  const setupToken = await getSetupToken({
-    userId: session.userId,
-    session,
-  });
+  let setupToken: Awaited<ReturnType<typeof getSetupToken>>;
 
   const sandboxPolicy = getSandboxPlanPolicy(plan.id, isAdmin);
 
@@ -420,18 +468,20 @@ export async function provisionSessionSandbox(params: {
     sandboxPolicy.snapshotRetentionDays * 24 * 60 * 60 * 1000;
   const restorableR2SnapshotUrl =
     isR2SnapshotUrl(session.snapshotUrl) &&
-    isSnapshotRestorable(
-      session.snapshotUrl,
-      session.snapshotCreatedAt,
-      Date.now(),
-      snapshotRetentionMs,
-    )
+    (session.snapshotUrl?.includes("/verified/") ||
+      isSnapshotRestorable(
+        session.snapshotUrl,
+        session.snapshotCreatedAt,
+        Date.now(),
+        snapshotRetentionMs,
+      ))
       ? (session.snapshotUrl ?? undefined)
       : undefined;
 
   const connectWithOptions = async (
     stateOverride: SandboxState | null | undefined,
     createIfMissing: boolean,
+    preserveExistingWorkspace = false,
   ) =>
     connectSandbox({
       state: await buildSandboxState(session, stateOverride),
@@ -455,29 +505,43 @@ export async function provisionSessionSandbox(params: {
           drives: getSandboxDriveConfig(session.id),
         }),
         createIfMissing,
+        // Attaching to an existing persistent workspace cannot safely run
+        // the full Boxd bootstrap/resize/recovery sequence on a live VM.
+        ...(provider.id === "boxd" && preserveExistingWorkspace
+          ? { lightweight: true }
+          : {}),
       },
     });
 
+  // Every new physical VM must pass admission, including Sprint
+  // and free shared plans switching to a distinct repository/workspace.
   const needsFreshDedicatedVm =
-    !sandboxPolicy.sharedVm &&
-    (reuseDecision.mode === "detach-and-provision-fresh" ||
-      (reuseDecision.mode === "dedicated" &&
-        getSandboxRuntimeHandle(session.sandboxState) === null));
+    reuseDecision.mode === "detach-and-provision-fresh" ||
+    ((reuseDecision.mode === "dedicated" ||
+      reuseDecision.mode === "provision-first") &&
+      getSandboxRuntimeHandle(session.sandboxState) === null);
 
   if (needsFreshDedicatedVm) {
     try {
-      const freshCutoff = new Date(Date.now() - ACTIVE_RUN_STALE_MS);
       const { projects } = await import("@/lib/db/schema");
-      const [busyRows, userProjectRows] = await Promise.all([
+      const [busyRows, userProjectRows, admissionSessions] = await Promise.all([
         db
-          .select({ sessionId: chats.sessionId })
+          .select({
+            sessionId: chats.sessionId,
+            status: chats.status,
+            activeStreamId: chats.activeStreamId,
+          })
           .from(chats)
           .innerJoin(sessions, eq(chats.sessionId, sessions.id))
           .where(
             and(
               eq(sessions.userId, session.userId),
-              inArray(chats.status, [...ACTIVE_CHAT_RUN_STATUSES]),
-              gt(chats.runStatusUpdatedAt, freshCutoff),
+              // Age is not proof a workflow is dead. Preserve pointers
+              // and sleeping/resuming turns regardless of last heartbeat.
+              or(
+                isNotNull(chats.activeStreamId),
+                inArray(chats.status, [...ACTIVE_CHAT_RUN_STATUSES]),
+              ),
             ),
           ),
         db
@@ -487,62 +551,31 @@ export async function provisionSessionSandbox(params: {
             sandboxTier: projects.sandboxTier,
           })
           .from(projects)
-          .where(eq(projects.userId, session.userId))
-          .catch(() => []),
+          .where(eq(projects.userId, session.userId)),
+        getSessionsByUserId(session.userId, { includeAllKinds: true }),
       ]);
       const projectVcpusMap = new Map<string, number>();
       for (const proj of userProjectRows) {
         projectVcpusMap.set(
           proj.id,
-          resolveSandboxVcpusForPlan({
-            planId: plan.id,
-            isAdmin,
-            sandboxSize: proj.sandboxSize,
-            sandboxTier: proj.sandboxTier,
-            providerType: provider.id,
-          }),
+          proj.sandboxSize === "4x16"
+            ? 4
+            : proj.sandboxSize === "2x8" || proj.sandboxTier === "heavy"
+              ? 2
+              : 1,
         );
       }
 
-      const busySessionIds = new Set(busyRows.map((r) => r.sessionId));
-      const busyHandleVcpus = new Map<string, number>();
-      const enrichedUserSessions = userSessions.map((s) => ({
+      const busySessionIds = getSandboxAdmissionBusySessionIds(busyRows);
+      const enrichedUserSessions = admissionSessions.map((s) => ({
         ...s,
         vcpus: s.projectId ? (projectVcpusMap.get(s.projectId) ?? 1) : 1,
       }));
-      for (const s of enrichedUserSessions) {
-        if (s.status === "archived" || !s.sandboxState) continue;
-        if (String(s.sandboxState.type) !== provider.id) continue;
-        const handle = getSandboxRuntimeHandle(s.sandboxState);
-        if (!handle) continue;
-        if (busySessionIds.has(s.id)) {
-          busyHandleVcpus.set(
-            handle,
-            Math.max(busyHandleVcpus.get(handle) ?? 1, s.vcpus),
-          );
-        }
-      }
-
-      const busyTotalVcpus = Array.from(busyHandleVcpus.values()).reduce(
-        (sum, v) => sum + v,
-        0,
-      );
-      if (
-        busyHandleVcpus.size >= sandboxPolicy.maxConcurrentActiveVms ||
-        busyTotalVcpus + sandboxVcpus > sandboxPolicy.maxConcurrentVcpus
-      ) {
-        const vmLabel =
-          sandboxPolicy.maxConcurrentActiveVms === 1
-            ? "1 concurrent sandbox"
-            : `${sandboxPolicy.maxConcurrentActiveVms} concurrent sandboxes (up to ${sandboxPolicy.maxConcurrentVcpus} active vCPUs)`;
-        throw new Error(
-          `SANDBOX_CONCURRENCY_LIMIT_REACHED: ${vmLabel} are already running on your ${plan.name} plan. Wait for a busy workspace to finish, or drop to 1 vCPU to fit within your concurrency limit.`,
-        );
-      }
-
-      const evictions = selectIdleSandboxesToEvict({
+      const admission = planSandboxAdmission({
         currentSessionId: session.id,
-        currentSandboxState: session.sandboxState,
+        // A detach keeps the former shared VM allocated. Count the old
+        // physical handle, rather than treating it as our replacement.
+        currentSandboxState: null,
         requestedProviderType: provider.id,
         maxConcurrentActiveVms: sandboxPolicy.maxConcurrentActiveVms,
         maxConcurrentVcpus: sandboxPolicy.maxConcurrentVcpus,
@@ -550,10 +583,28 @@ export async function provisionSessionSandbox(params: {
         userSessions: enrichedUserSessions,
         busySessionIds,
       });
+      if (!admission.allowed) {
+        throw new Error(
+          `SANDBOX_CONCURRENCY_LIMIT_REACHED: Your ${plan.name} plan allows ${sandboxPolicy.maxConcurrentActiveVms} concurrent sandboxes (up to ${sandboxPolicy.maxConcurrentVcpus} active vCPUs). Running or preparing workspaces will not be stopped. Wait for a workspace to finish, or choose a smaller supported VM.`,
+        );
+      }
+      const evictions = admission.evictions;
 
       const EVICTION_TIMEOUT_MS = 20_000;
-      await Promise.allSettled(
+      await Promise.all(
         evictions.map(async (candidate) => {
+          if (candidate.state.type === "boxd") {
+            const { cleanupBoxdWorkspace } =
+              await import("./verified-boxd-cleanup");
+            if (
+              !candidate.sessionIds[0] ||
+              !(await cleanupBoxdWorkspace(candidate.sessionIds[0]))
+            )
+              throw new Error(
+                "Idle Boxd workspace is busy; cannot reclaim safely",
+              );
+            return;
+          }
           let savedSnapshotUrl: string | null = null;
           const primaryEvictedSession = userSessions.find((s) =>
             candidate.sessionIds.includes(s.id),
@@ -625,6 +676,12 @@ export async function provisionSessionSandbox(params: {
         );
       }
     } catch (reclaimError) {
+      if (
+        provider.id === "boxd" ||
+        (reclaimError instanceof Error &&
+          reclaimError.message.includes("SANDBOX_CONCURRENCY_LIMIT_REACHED"))
+      )
+        throw reclaimError;
       console.warn(
         "[sandbox] Best-effort idle sandbox reclamation failed:",
         reclaimError instanceof Error ? reclaimError.message : reclaimError,
@@ -632,15 +689,24 @@ export async function provisionSessionSandbox(params: {
     }
   }
 
+  setupToken = await getSetupToken({ userId: session.userId, session });
+
   let sandbox: Sandbox;
+  let reusedExistingWorkspace = false;
   let stateOverrideForFallback: SandboxState | null | undefined =
     reuseDecision.mode === "detach-and-provision-fresh" ? null : undefined;
   try {
     if (reuseDecision.mode === "attach-existing") {
       try {
-        sandbox = await connectWithOptions(reuseDecision.targetState, false);
+        sandbox = await connectWithOptions(
+          reuseDecision.targetState,
+          false,
+          true,
+        );
+        reusedExistingWorkspace = true;
         stateOverrideForFallback = reuseDecision.targetState;
       } catch (attachError) {
+        if (reuseDecision.targetState.type === "boxd") throw attachError;
         console.warn(
           `[sandbox] Failed to attach reusable sandbox from session ${reuseDecision.sourceSessionId}; clearing stale state and provisioning fresh:`,
           attachError instanceof Error ? attachError.message : attachError,
@@ -654,7 +720,18 @@ export async function provisionSessionSandbox(params: {
     } else if (reuseDecision.mode === "detach-and-provision-fresh") {
       sandbox = await connectWithOptions(null, true);
     } else {
-      sandbox = await connectWithOptions(undefined, true);
+      reusedExistingWorkspace =
+        getSandboxRuntimeHandle(session.sandboxState) !== null;
+      const sharesWorkspace = isSandboxSharedAcrossSessions(
+        session.id,
+        session.sandboxState,
+        userSessions,
+      );
+      sandbox = await connectWithOptions(
+        undefined,
+        true,
+        reusedExistingWorkspace && sharesWorkspace,
+      );
     }
   } finally {
     if (setupToken?.isInstallationToken) {
@@ -676,7 +753,11 @@ export async function provisionSessionSandbox(params: {
   }
 
   let restoredFromR2 = false;
-  if (effectiveR2SnapshotUrl) {
+  if (
+    effectiveR2SnapshotUrl &&
+    !reusedExistingWorkspace &&
+    (didSetupWorkspace || needsFreshDedicatedVm)
+  ) {
     const restoreResult = await restoreSandboxWorkspaceFromR2({
       sandbox,
       snapshotUrl: effectiveR2SnapshotUrl,
@@ -686,8 +767,14 @@ export async function provisionSessionSandbox(params: {
         `[sandbox] Failed to restore R2 workspace ${effectiveR2SnapshotUrl} for session ${session.id}:`,
         restoreErr instanceof Error ? restoreErr.message : restoreErr,
       );
+      if (effectiveR2SnapshotUrl?.includes("/verified/")) throw restoreErr;
       return { restored: false, bytes: 0 };
     });
+    if (
+      effectiveR2SnapshotUrl.includes("/verified/") &&
+      !restoreResult.restored
+    )
+      throw new Error("Verified workspace archive could not be restored");
     restoredFromR2 = restoreResult.restored;
   }
 
@@ -723,7 +810,10 @@ export async function provisionSessionSandbox(params: {
   if (!updatedSession) {
     await stopSandboxAfterArchiveRace({
       sessionId: params.sessionId,
+      userId: session.userId,
       sandbox,
+      sandboxState,
+      reusedExistingWorkspace,
     });
   }
 
@@ -732,7 +822,7 @@ export async function provisionSessionSandbox(params: {
   void installSessionGlobalSkills({
     session,
     sandbox,
-    didSetupWorkspace,
+    didSetupWorkspace: didSetupWorkspace && !reusedExistingWorkspace,
   }).catch((err) => {
     console.warn(
       `[sandbox] Background global skill install failed for session ${session.id}:`,

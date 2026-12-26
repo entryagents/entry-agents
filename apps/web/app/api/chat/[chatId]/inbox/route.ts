@@ -14,7 +14,7 @@ const postInboxSchema = z.object({
 async function authorize(
   context: RouteContext,
 ): Promise<
-  | { ok: true; chatId: string; userId: string }
+  | { ok: true; chatId: string; userId: string; isolated: boolean }
   | { ok: false; response: Response }
 > {
   const authResult = await requireAuthenticatedUser();
@@ -31,7 +31,15 @@ async function authorize(
     return { ok: false, response: chatContext.response };
   }
 
-  return { ok: true, chatId, userId: authResult.userId };
+  return {
+    ok: true,
+    chatId,
+    userId: authResult.userId,
+    isolated:
+      chatContext.sessionRecord.kind === "automation" ||
+      chatContext.sessionRecord.kind === "pr_review" ||
+      Boolean(chatContext.sessionRecord.readOnlyGithub),
+  };
 }
 
 export async function GET(_request: Request, context: RouteContext) {
@@ -59,6 +67,15 @@ export async function POST(request: Request, context: RouteContext) {
   const auth = await authorize(context);
   if (!auth.ok) return auth.response;
 
+  if (auth.isolated) {
+    return Response.json(
+      {
+        error:
+          "Original automated run history is isolated. Start a separate chat to steer an agent.",
+      },
+      { status: 409 },
+    );
+  }
   let body: unknown;
   try {
     body = await request.json();

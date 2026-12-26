@@ -62,9 +62,14 @@ import { cn } from "@/lib/utils";
 import type { UIMessage } from "ai";
 import {
   extractTurnVersions,
-  filterDiffFilesForVersion,
   normalizeVersionFilePath,
 } from "@/lib/chat/turn-versions";
+import type { DiffFile } from "@/lib/diff/compute-diff";
+import {
+  getRecordedCommit,
+  resolveVersionReviewFiles,
+  type VersionReviewFile,
+} from "@/lib/chat/version-review";
 import type { GitPanelProps } from "../git-panel";
 import { useGitPanel } from "../git-panel-context";
 import { useReview } from "../review-context";
@@ -179,9 +184,69 @@ export function WorkspaceReviewTab({
     setSelectedVersionNumber,
   ]);
 
-  const uncommittedFiles = useMemo(
-    () => filterDiffFilesForVersion(diffFiles, activeVersion, cwd),
-    [diffFiles, activeVersion, cwd],
+  const versionMessageId = activeVersion?.messageId;
+  const versionMessage = useMemo(
+    () => messages?.find((message) => message.id === versionMessageId),
+    [messages, versionMessageId],
+  );
+  const commit = versionMessage
+    ? getRecordedCommit(versionMessage.parts)
+    : null;
+  const commitKey =
+    versionMessageId && commit
+      ? session.id + ":" + versionMessageId + ":" + commit.sha
+      : null;
+  const [historicalCommit, setHistoricalCommit] = useState<{
+    key: string;
+    files: DiffFile[];
+  } | null>(null);
+  useEffect(() => {
+    if (!versionMessageId || !commitKey || !hasRepo) return;
+    const controller = new AbortController();
+    const query = new URLSearchParams({ messageId: versionMessageId });
+    fetch(
+      `/api/sessions/${encodeURIComponent(session.id)}/diff/version?${query}`,
+      { signal: controller.signal },
+    )
+      .then(async (response) =>
+        response.ok
+          ? ((await response.json()) as { files: DiffFile[] })
+          : { files: [] },
+      )
+      .then((data) => {
+        if (!controller.signal.aborted)
+          setHistoricalCommit({
+            key: commitKey,
+            files: Array.isArray(data.files) ? data.files : [],
+          });
+      })
+      .catch(() => {
+        if (!controller.signal.aborted)
+          setHistoricalCommit({ key: commitKey, files: [] });
+      });
+    return () => controller.abort();
+  }, [commitKey, hasRepo, session.id, versionMessageId]);
+
+  type ReviewFile = DiffFile &
+    Partial<Pick<VersionReviewFile, "historySource" | "recordedOperations">>;
+  const uncommittedFiles = useMemo<ReviewFile[]>(
+    () =>
+      activeVersion
+        ? resolveVersionReviewFiles(
+            activeVersion,
+            versionMessage,
+            historicalCommit?.key === commitKey ? historicalCommit?.files : [],
+            cwd,
+          )
+        : [...(diffFiles ?? [])],
+    [
+      diffFiles,
+      activeVersion,
+      versionMessage,
+      historicalCommit,
+      commitKey,
+      cwd,
+    ],
   );
   const [revealedLargeDiffs, setRevealedLargeDiffs] = useState<Set<string>>(
     () => new Set(),
@@ -285,6 +350,7 @@ export function WorkspaceReviewTab({
 
   const handleDiscardSingleFile = useCallback(
     async (filePath: string) => {
+      if (versionMessageId) return;
       setIsDiscarding(true);
       try {
         await discardChanges({
@@ -303,10 +369,11 @@ export function WorkspaceReviewTab({
         setIsDiscarding(false);
       }
     },
-    [session.id, refreshDiff, refreshGitStatus],
+    [session.id, refreshDiff, refreshGitStatus, versionMessageId],
   );
 
   const handleDiscardAll = useCallback(async () => {
+    if (versionMessageId) return;
     setIsDiscarding(true);
     try {
       await discardChanges({
@@ -323,13 +390,15 @@ export function WorkspaceReviewTab({
     } finally {
       setIsDiscarding(false);
     }
-  }, [session.id, refreshDiff, refreshGitStatus]);
+  }, [session.id, refreshDiff, refreshGitStatus, versionMessageId]);
 
   const handleDownloadPatch = useCallback(() => {
     const fullPatch = uncommittedFiles
       .map((f) => {
         if (!f.diff) return "";
-        return `diff --git a/${f.path} b/${f.path}\n${f.diff}`;
+        return f.diff.startsWith("diff --git ")
+          ? f.diff
+          : `diff --git a/${f.path} b/${f.path}\n${f.diff}`;
       })
       .filter(Boolean)
       .join("\n\n");
@@ -536,19 +605,27 @@ export function WorkspaceReviewTab({
             </Tooltip>
           )}
 
-          {uncommittedFiles.length > 0 && (
+          {uncommittedFiles.some((file) => Boolean(file.diff)) && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
                   type="button"
                   className="rail-btn"
                   onClick={handleDownloadPatch}
-                  aria-label="Download patch"
+                  aria-label={
+                    activeVersion
+                      ? "Download available commit-level patches"
+                      : "Download patch"
+                  }
                 >
                   <Download size={14} strokeWidth={1.6} aria-hidden="true" />
                 </button>
               </TooltipTrigger>
-              <TooltipContent side="bottom">Download as .patch</TooltipContent>
+              <TooltipContent side="bottom">
+                {activeVersion
+                  ? "Download available commit-level patches (not an exact turn diff)"
+                  : "Download as .patch"}
+              </TooltipContent>
             </Tooltip>
           )}
 
@@ -592,6 +669,16 @@ export function WorkspaceReviewTab({
           totalFilesCount={(diffFiles ?? []).length}
           onSelect={setSelectedVersionNumber}
         />
+      ) : null}
+
+      {activeVersion ? (
+        <div className="border-b border-border/60 px-3 py-2 text-[11px] text-muted-foreground">
+          {commitKey && hasRepo && historicalCommit?.key !== commitKey
+            ? "Loading the recorded GitHub commit…"
+            : uncommittedFiles.some((file) => file.historySource === "commit")
+              ? "GitHub commit-level changes may include earlier edits; recorded edits are from this turn. Not the live working tree."
+              : "Recorded edits from this turn. Exact historical Git diff is unavailable without a captured snapshot."}
+        </div>
       ) : null}
 
       {/* Main Diff Accordions Scroll Area */}
@@ -782,7 +869,9 @@ export function WorkspaceReviewTab({
                         <button
                           type="button"
                           className="rail-btn"
-                          title="Open file"
+                          title={
+                            activeVersion ? "Open current file" : "Open file"
+                          }
                           aria-label={`Open ${fileName}`}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -836,8 +925,8 @@ export function WorkspaceReviewTab({
                           options={
                             {
                               ...baseDiffOptions,
-                              enableLineSelection: true,
-                              enableGutterUtility: true,
+                              enableLineSelection: !activeVersion,
+                              enableGutterUtility: !activeVersion,
                               onGutterUtilityClick: (range) => {
                                 const extracted = extractPatchLines(
                                   patch,
@@ -861,31 +950,39 @@ export function WorkspaceReviewTab({
                               },
                             } as FileDiffOptions<DiffAnnotationMetadata>
                           }
-                          lineAnnotations={[
-                            ...reviewComments
-                              .filter((c) => c.path === file.path)
-                              .map(
-                                (
-                                  c,
-                                ): DiffLineAnnotation<DiffAnnotationMetadata> => ({
-                                  side: c.side,
-                                  lineNumber: c.lineNumber,
-                                  metadata: { kind: "comment", comment: c },
-                                }),
-                              ),
-                            ...(reviewDraft && reviewDraft.path === file.path
-                              ? [
-                                  {
-                                    side: reviewDraft.side,
-                                    lineNumber: reviewDraft.lineNumber,
-                                    metadata: {
-                                      kind: "draft" as const,
-                                      draft: reviewDraft,
-                                    },
-                                  },
+                          lineAnnotations={
+                            activeVersion
+                              ? []
+                              : [
+                                  ...reviewComments
+                                    .filter((c) => c.path === file.path)
+                                    .map(
+                                      (
+                                        c,
+                                      ): DiffLineAnnotation<DiffAnnotationMetadata> => ({
+                                        side: c.side,
+                                        lineNumber: c.lineNumber,
+                                        metadata: {
+                                          kind: "comment",
+                                          comment: c,
+                                        },
+                                      }),
+                                    ),
+                                  ...(reviewDraft &&
+                                  reviewDraft.path === file.path
+                                    ? [
+                                        {
+                                          side: reviewDraft.side,
+                                          lineNumber: reviewDraft.lineNumber,
+                                          metadata: {
+                                            kind: "draft" as const,
+                                            draft: reviewDraft,
+                                          },
+                                        },
+                                      ]
+                                    : []),
                                 ]
-                              : []),
-                          ]}
+                          }
                           renderAnnotation={(ann) => {
                             const meta = ann.metadata;
                             if (meta.kind === "draft") {
@@ -910,6 +1007,56 @@ export function WorkspaceReviewTab({
                             );
                           }}
                         />
+                      ) : file.historySource ? (
+                        <div className="flex flex-col gap-3 p-3">
+                          <div className="text-[11px] text-muted-foreground">
+                            {file.historySource === "commit"
+                              ? "GitHub did not return a line patch for this file."
+                              : "Recorded tool evidence (not a full historical diff)."}
+                          </div>
+                          {(file.recordedOperations ?? []).map(
+                            (operation, index) => (
+                              <div
+                                key={index}
+                                className="min-w-0 rounded border border-border/50 p-2 text-xs"
+                              >
+                                <div className="mb-1 font-medium">
+                                  {operation.kind === "write"
+                                    ? "Written content"
+                                    : operation.kind === "edit"
+                                      ? "Recorded replacement"
+                                      : operation.kind === "delete"
+                                        ? "Recorded deletion"
+                                        : "Recorded file change"}
+                                  {operation.startLine
+                                    ? ` · line ${operation.startLine} at edit time`
+                                    : ""}
+                                </div>
+                                {operation.oldText !== undefined ? (
+                                  <pre className="overflow-x-auto whitespace-pre-wrap rounded bg-red-500/10 p-2 text-[11px] text-red-500">
+                                    {operation.oldText || "(empty)"}
+                                  </pre>
+                                ) : null}
+                                {operation.newText !== undefined ? (
+                                  <pre className="overflow-x-auto whitespace-pre-wrap rounded bg-emerald-500/10 p-2 text-[11px]">
+                                    {operation.newText || "(empty)"}
+                                  </pre>
+                                ) : null}
+                                {operation.truncated ? (
+                                  <p className="mt-1 text-[11px] text-muted-foreground">
+                                    Recorded text preview truncated.
+                                  </p>
+                                ) : null}
+                              </div>
+                            ),
+                          )}
+                          {!file.recordedOperations?.length ? (
+                            <p className="text-xs text-muted-foreground">
+                              File changed in this turn; line-level evidence is
+                              unavailable.
+                            </p>
+                          ) : null}
+                        </div>
                       ) : (
                         <div className="p-8 text-center text-xs text-muted-foreground font-mono">
                           No diff available for this file
@@ -988,7 +1135,7 @@ export function WorkspaceReviewTab({
 
       {/* Confirmation Dialog: Discard Single File */}
       <Dialog
-        open={Boolean(discardFileTarget)}
+        open={!activeVersion && Boolean(discardFileTarget)}
         onOpenChange={(open) => {
           if (!open) setDiscardFileTarget(null);
         }}
@@ -1031,7 +1178,7 @@ export function WorkspaceReviewTab({
 
       {/* Confirmation Dialog: Discard All Changes */}
       <Dialog
-        open={confirmDiscardAllOpen}
+        open={!activeVersion && confirmDiscardAllOpen}
         onOpenChange={setConfirmDiscardAllOpen}
       >
         <DialogContent className="max-w-md">

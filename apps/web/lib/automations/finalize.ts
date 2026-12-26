@@ -12,14 +12,20 @@ import {
   sendAutomationFailedEmail,
   sendPrReviewCompletedEmail,
 } from "@/lib/email/client";
-import { verifyRepoAccess } from "@/lib/github/access";
 import {
-  getAppJwt,
+  verifyReviewRepoAccess,
+  getReviewPullRequestHead,
+} from "@/lib/github/review-repo-access";
+import {
   isGitHubAppConfigured,
   mintInstallationToken,
-  mintReadOnlyInstallationToken,
   revokeInstallationToken,
 } from "@/lib/github/app";
+
+import {
+  extractMentionReply,
+  extractPrReviewPayload,
+} from "@/lib/review/publishable-output";
 
 const APP_URL = (
   process.env.NEXT_PUBLIC_APP_URL ||
@@ -27,97 +33,7 @@ const APP_URL = (
   "https://entry-agents.dev"
 ).replace(/\/+$/, "");
 
-export function extractPrReviewPayload(assistantText: string): {
-  verdict: "approve" | "comment" | "request_changes";
-  summary: string;
-  findings: PrReviewFinding[];
-  confidence: number | null;
-  isStructuredReview: boolean;
-} {
-  const jsonBlockMatch = assistantText.match(
-    /```(?:json)?\s*([\s\S]*?"verdict"[\s\S]*?)```/i,
-  );
-  if (jsonBlockMatch?.[1]) {
-    try {
-      const parsed = JSON.parse(jsonBlockMatch[1]) as {
-        verdict?: string;
-        summary?: string;
-        confidence?: unknown;
-        findings?: Array<Record<string, unknown>>;
-      };
-      const rawVerdict = String(parsed.verdict ?? "comment").toLowerCase();
-      const verdict: "approve" | "comment" | "request_changes" =
-        rawVerdict === "approve"
-          ? "approve"
-          : rawVerdict === "request_changes"
-            ? "request_changes"
-            : "comment";
-      const allowedSev = new Set(["critical", "high", "medium", "low", "nit"]);
-      const findings: PrReviewFinding[] = Array.isArray(parsed.findings)
-        ? parsed.findings
-            .slice(0, 30)
-            .filter(
-              (f) =>
-                f &&
-                typeof f === "object" &&
-                typeof f.title === "string" &&
-                f.title.replace(/\s+/g, " ").trim().length > 0,
-            )
-            .map((f) => {
-              const sev = String(f.severity ?? "medium").toLowerCase();
-              return {
-                severity: (allowedSev.has(sev)
-                  ? sev
-                  : "medium") as PrReviewFinding["severity"],
-                title: String(f.title)
-                  .replace(/\s+/g, " ")
-                  .trim()
-                  .slice(0, 180),
-                ...(typeof f.file === "string"
-                  ? { file: f.file.slice(0, 260) }
-                  : {}),
-                ...(typeof f.line === "number" && Number.isInteger(f.line)
-                  ? { line: f.line }
-                  : {}),
-                description: String(f.description ?? "").slice(0, 1000),
-                ...(typeof f.suggestion === "string"
-                  ? { suggestion: f.suggestion.slice(0, 800) }
-                  : {}),
-              };
-            })
-        : [];
-      const summary =
-        typeof parsed.summary === "string" && parsed.summary.trim()
-          ? parsed.summary.trim()
-          : assistantText.replace(jsonBlockMatch[0], "").trim().slice(0, 1200);
-      const rawConfidence =
-        typeof parsed.confidence === "number" ? parsed.confidence : Number.NaN;
-      const confidence =
-        Number.isFinite(rawConfidence) &&
-        rawConfidence >= 0 &&
-        rawConfidence <= 5
-          ? Math.round(rawConfidence)
-          : null;
-      return {
-        verdict,
-        summary,
-        findings,
-        confidence,
-        isStructuredReview: true,
-      };
-    } catch {
-      // Fall through to plain reply
-    }
-  }
-
-  return {
-    verdict: "comment",
-    summary: assistantText.trim().slice(0, 3500),
-    findings: [],
-    confidence: null,
-    isStructuredReview: false,
-  };
-}
+export { extractPrReviewPayload } from "@/lib/review/publishable-output";
 
 /**
  * Resolve a GitHub App *installation* token for posting bot reviews/comments.
@@ -142,40 +58,9 @@ async function resolveGithubBotToken(params: {
     return null;
   }
 
-  // verifyRepoAccess resolves the installation + repository for this repo.
-  // It needs the owning user's GitHub connection only to LOCATE the
-  // installation — the token we mint and post with is always the app's.
-  const access = await verifyRepoAccess({
-    userId: params.userId,
-    owner: params.repoOwner,
-    repo: params.repoName,
-    requiredUserPermission: "read",
-  }).catch(() => ({ ok: false as const }));
-
-  let installationId: number | null = access.ok ? access.installationId : null;
-  let repositoryId: number | null = access.ok ? access.repositoryId : null;
-
-  // The DB lookup misses when the app is installed on an account that has no
-  // Entry user row (e.g. `entryagents`, with `thirdbase1` as collaborator) —
-  // the installation exists on GitHub even though no github_installations row
-  // does. Ask GitHub directly which installation covers this repo and resolve
-  // the repository id through a metadata-only installation token.
-  if (installationId === null) {
-    const discovered = await discoverRepoInstallation({
-      repoOwner: params.repoOwner,
-      repoName: params.repoName,
-    }).catch(() => null);
-    installationId = discovered?.installationId ?? null;
-    repositoryId = discovered?.repositoryId ?? null;
-  }
-
-  if (installationId === null || repositoryId === null) {
-    console.warn(
-      "[automations/finalize] No GitHub App installation found for repo; skipping bot post",
-      { repoOwner: params.repoOwner, repoName: params.repoName },
-    );
-    return null;
-  }
+  const access = await verifyReviewRepoAccess(params);
+  if (!access) return null;
+  const { installationId, repositoryId } = access;
 
   const scoped = await mintInstallationToken({
     installationId,
@@ -194,63 +79,6 @@ async function resolveGithubBotToken(params: {
     "[automations/finalize] Failed to mint installation token; skipping bot post",
   );
   return null;
-}
-
-/**
- * Ask GitHub which App installation covers `owner/repo`, then resolve the repo
- * id through a metadata-only installation token. Works with no DB rows — the
- * GitHub App API is the source of truth for installations.
- */
-async function discoverRepoInstallation(params: {
-  repoOwner: string;
-  repoName: string;
-}): Promise<{ installationId: number; repositoryId: number } | null> {
-  const appJwt = await getAppJwt().catch(() => null);
-  if (!appJwt) return null;
-
-  const owner = encodeURIComponent(params.repoOwner);
-  const repo = encodeURIComponent(params.repoName);
-  const res = await fetch(
-    `https://api.github.com/repos/${owner}/${repo}/installation`,
-    {
-      headers: {
-        Authorization: `Bearer ${appJwt}`,
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-      },
-      signal: AbortSignal.timeout(10_000),
-    },
-  );
-  if (!res.ok) return null;
-  const installation = (await res.json()) as { id?: number };
-  if (typeof installation.id !== "number") return null;
-
-  const readToken = await mintReadOnlyInstallationToken(installation.id).catch(
-    () => null,
-  );
-  if (!readToken) return null;
-  try {
-    const repoRes = await fetch(
-      `https://api.github.com/repos/${owner}/${repo}`,
-      {
-        headers: {
-          Authorization: `Bearer ${readToken}`,
-          Accept: "application/vnd.github+json",
-          "X-GitHub-Api-Version": "2022-11-28",
-        },
-        signal: AbortSignal.timeout(10_000),
-      },
-    );
-    if (!repoRes.ok) return null;
-    const repoData = (await repoRes.json()) as { id?: number };
-    if (typeof repoData.id !== "number") return null;
-    return {
-      installationId: installation.id,
-      repositoryId: repoData.id,
-    };
-  } finally {
-    await revokeInstallationToken(readToken).catch(() => {});
-  }
 }
 
 export type BotInlineComment = {
@@ -472,15 +300,15 @@ async function fetchExistingBotInlineComments(params: {
 }
 
 /**
- * Reply "Addressed in commit <sha>" to previously-posted inline comments whose
- * finding is no longer reported. Threads are intentionally NOT resolved:
+ * Reply a non-resolution notice to previously-posted inline comments whose
+ * finding is no longer reported. Never infer a fix from absence. Threads are intentionally NOT resolved:
  * an outdated line only means the code shifted, not that the finding was
  * fixed; a human closes the thread after confirming.
  * Best effort: never throws.
  */
 /**
- * Pure predicate: which previously-posted bot comments are now considered
- * addressed and should have their thread resolved?
+ * Pure predicate: which previously-posted bot comments are outdated and not
+ * repeated in the new review? These are not verified fixes.
  *
  * Guards (all required):
  *  - the review was structured (parsed JSON, real verdict)
@@ -520,7 +348,10 @@ export function selectAddressedComments(params: {
   });
 }
 
-/** True when a prior bot "Addressed in <sha>" reply already exists. */
+/** True when a prior bot thread follow-up already exists, including legacy notices. */
+export function buildReviewThreadFollowUp(headSha: string): string {
+  return `Not repeated in the review of ${headSha.slice(0, 7)}. The original finding has not been independently verified as fixed; please check it before resolving this thread.`;
+}
 export function hasBotAddressedReply(
   comments: Array<{ author?: { login?: string } | null; body?: string }>,
   botLogin: string | undefined,
@@ -530,7 +361,9 @@ export function hasBotAddressedReply(
     (c) =>
       c.author?.login === botLogin &&
       typeof c.body === "string" &&
-      /^Addressed in [0-9a-f]{7,40}\b/i.test(c.body.trim()),
+      /^(?:Addressed in|Not repeated in the review of) [0-9a-f]{7,40}\b/i.test(
+        c.body.trim(),
+      ),
   );
 }
 
@@ -690,29 +523,30 @@ async function resolveAddressedThreads(params: {
   const repliedThreads = new Set<string>();
   for (const comment of addressed) {
     const thread = threadByCommentId.get(comment.id);
-    // Already resolved: do not spam another "Addressed in" reply.
-    if (thread?.isResolved) continue;
+    // A missing/incomplete GraphQL mapping is not evidence of an open thread.
+    if (!thread || thread.isResolved) continue;
     // Already annotated on an earlier review: never reply twice (threads stay
     // open, so the resolved check alone would repeat this on every review).
-    if (thread?.hasAddressedReply) continue;
-    if (thread && repliedThreads.has(thread.threadId)) continue;
-    const shortSha = params.headSha.slice(0, 7);
+    if (thread.hasAddressedReply) continue;
+    if (repliedThreads.has(thread.threadId)) continue;
     const replyRes = await fetch(
       `https://api.github.com/repos/${owner}/${repo}/pulls/${params.prNumber}/comments/${comment.id}/replies`,
       {
         method: "POST",
         headers,
-        body: JSON.stringify({ body: `Addressed in ${shortSha}` }),
+        body: JSON.stringify({
+          body: buildReviewThreadFollowUp(params.headSha),
+        }),
         signal: AbortSignal.timeout(15_000),
       },
     ).catch(() => null);
     // Leave the thread open if the note could not be posted; it will be
     // retried on the next review rather than closing silently.
     if (!replyRes?.ok) continue;
-    if (thread) repliedThreads.add(thread.threadId);
+    repliedThreads.add(thread.threadId);
     // Do not auto-resolve: an outdated line only means the code shifted, not
-    // that the finding was fixed. The reply notes the commit; a human closes
-    // the thread after confirming.
+    // that the finding was fixed. The reply explicitly says it was not
+    // independently verified; a human closes the thread after confirming.
   }
 }
 
@@ -776,40 +610,64 @@ export function buildReviewBodyLines(args: {
   return lines;
 }
 
-/** Count prior reviews by our bot on this PR (paginated, best effort). */
-async function fetchBotReviewCount(params: {
+/** Reconcile a previous remote publication of this run before any retry.
+ * Only trust the bot's own final marker. An incomplete scan fails closed. */
+async function scanBotPosts(params: {
   token: string;
   repoOwner: string;
   repoName: string;
   prNumber: number;
   botLogin: string;
-}): Promise<number> {
+  marker: string;
+  custom: boolean;
+}): Promise<{
+  count: number;
+  complete: boolean;
+  post?: { reviewId: string; commentUrl?: string };
+}> {
   const owner = encodeURIComponent(params.repoOwner);
   const repo = encodeURIComponent(params.repoName);
+  const path = params.custom
+    ? `issues/${params.prNumber}/comments`
+    : `pulls/${params.prNumber}/reviews`;
   let count = 0;
   for (let page = 1; page <= 10; page++) {
     const res = await fetch(
-      `https://api.github.com/repos/${owner}/${repo}/pulls/${params.prNumber}/reviews?per_page=100&page=${page}`,
+      `https://api.github.com/repos/${owner}/${repo}/${path}?per_page=100&page=${page}`,
       {
         headers: {
           Authorization: `Bearer ${params.token}`,
           Accept: "application/vnd.github+json",
           "X-GitHub-Api-Version": "2022-11-28",
         },
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(15000),
       },
     ).catch(() => null);
-    if (!res?.ok) break;
-    const rows = (await res.json().catch(() => [])) as Array<{
+    if (!res?.ok) return { count, complete: false };
+    const rows = (await res.json().catch(() => null)) as Array<{
       user?: { login?: string };
-    }>;
-    if (!Array.isArray(rows) || rows.length === 0) break;
-    for (const r of rows) {
-      if (r.user?.login === params.botLogin) count += 1;
+      id?: number;
+      html_url?: string;
+      body?: string;
+    }> | null;
+    if (!Array.isArray(rows)) return { count, complete: false };
+    for (const row of rows) {
+      if (row.user?.login?.toLowerCase() !== params.botLogin) continue;
+      count++;
+      if (
+        typeof row.id === "number" &&
+        row.body?.trimEnd().endsWith(params.marker)
+      ) {
+        return {
+          count,
+          complete: true,
+          post: { reviewId: String(row.id), commentUrl: row.html_url },
+        };
+      }
     }
-    if (rows.length < 100) break;
+    if (rows.length < 100) return { count, complete: true };
   }
-  return count;
+  return { count, complete: false };
 }
 
 /**
@@ -819,8 +677,7 @@ async function fetchBotReviewCount(params: {
  * - The lease row stores an owner token; release deletes only if owner matches
  *   so a stale holder cannot delete a lease another run has stolen.
  * - The table is created once per process (not per request).
- * - Real DB errors are logged; only "no database configured" (local/tests)
- *   proceeds without a lease.
+ * - Missing DB configuration and real DB failures both fail closed.
  */
 let leaseTableReady: Promise<void> | null = null;
 function ensureLeaseTable(): Promise<void> {
@@ -866,13 +723,15 @@ let lastLeasePruneAt = 0;
 
 async function acquirePostingLease(key: string): Promise<{
   acquired: boolean;
+  unavailable?: boolean;
   refresh: () => Promise<boolean>;
   release: () => Promise<void>;
 }> {
   if (!process.env.POSTGRES_URL) {
     return {
-      acquired: true,
-      refresh: async () => true,
+      acquired: false,
+      unavailable: true,
+      refresh: async () => false,
       release: async () => {},
     };
   }
@@ -906,7 +765,7 @@ async function acquirePostingLease(key: string): Promise<{
         if (!acquired) return false;
         const updated = (await db
           .execute(
-            sql`update review_post_leases set expires_at = now() + interval '180 seconds' where key = ${key} and owner = ${owner} returning key`,
+            sql`update review_post_leases set expires_at = now() + interval '180 seconds' where key = ${key} and owner = ${owner} and expires_at > now() returning key`,
           )
           .catch(() => [])) as Array<{ key?: string }>;
         return Array.isArray(updated) && updated.length > 0;
@@ -928,6 +787,7 @@ async function acquirePostingLease(key: string): Promise<{
     );
     return {
       acquired: false,
+      unavailable: true,
       refresh: async () => false,
       release: async () => {},
     };
@@ -948,6 +808,27 @@ export function sanitizeBotText(text: string): string {
     .trim();
 }
 
+export function isInlineValidationError(detail: unknown): boolean {
+  if (
+    !detail ||
+    typeof detail !== "object" ||
+    !("errors" in detail) ||
+    !Array.isArray(detail.errors)
+  )
+    return false;
+  return detail.errors.some((error: unknown) => {
+    if (!error || typeof error !== "object") return false;
+    const field = "field" in error ? error.field : undefined;
+    const message = "message" in error ? error.message : undefined;
+    return (
+      (typeof field === "string" &&
+        /(?:^|\.)(?:line|position|path|side)$/i.test(field)) ||
+      (typeof message === "string" &&
+        /(?:line|position).*(?:diff|invalid|must|could not)/i.test(message))
+    );
+  });
+}
+
 async function postGithubReviewOrComment(params: {
   userId: string;
   repoOwner: string;
@@ -962,8 +843,8 @@ async function postGithubReviewOrComment(params: {
   findings: PrReviewFinding[];
   confidence?: number | null;
   structured?: boolean;
-  idempotencyKey?: string;
-  rawAssistantText: string;
+  mentionReply?: string;
+  refreshRunLease: () => Promise<boolean>;
 }): Promise<{ reviewId?: string; commentUrl?: string }> {
   const tokenInfo = await resolveGithubBotToken({
     userId: params.userId,
@@ -990,18 +871,14 @@ async function postGithubReviewOrComment(params: {
   // auto review) all read the same pre-post snapshot, so splitting the lock by
   // commit would let both POST duplicate findings. Wait up to ~10s for the
   // holder to finish before giving up.
-  const leaseKey = `pr-review-post:${params.repoOwner}/${params.repoName}#${params.prNumber}`;
+  const leaseKey = `pr-review-post:${params.repoOwner.toLowerCase()}/${params.repoName.toLowerCase()}#${params.prNumber}`;
   let lease = await acquirePostingLease(leaseKey);
   for (let attempt = 0; !lease.acquired && attempt < 20; attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 500));
     lease = await acquirePostingLease(leaseKey);
   }
   try {
-    if (
-      !lease.acquired &&
-      !params.isMentionCustomTask &&
-      params.headSha !== "issue"
-    ) {
+    if (!lease.acquired) {
       // Another run holds the posting lease for this PR (or lease acquisition
       // failed closed after retries). That run is responsible for posting the
       // review; skip posting a duplicate here. Token is revoked in finally.
@@ -1015,14 +892,51 @@ async function postGithubReviewOrComment(params: {
       );
       return {};
     }
+    const latestRun = await getPrReviewRunById(params.prReviewRunId);
+    if (
+      !latestRun ||
+      (latestRun.status !== "queued" && latestRun.status !== "running")
+    )
+      return {};
+    const botLogin = `${(
+      process.env.NEXT_PUBLIC_GITHUB_APP_SLUG || "entry-agents"
+    )
+      .trim()
+      .toLowerCase()}[bot]`;
+    const marker = `<!-- entry-review-run:${params.prReviewRunId} -->`;
+    const custom = params.isMentionCustomTask || params.headSha === "issue";
+    const scan = await scanBotPosts({
+      token: tokenInfo.token,
+      repoOwner: params.repoOwner,
+      repoName: params.repoName,
+      prNumber: params.prNumber,
+      botLogin,
+      marker,
+      custom,
+    });
+    if (scan.post) return scan.post;
+    if (!scan.complete) return {};
+
+    const mayPublish = async () => {
+      const current = await getPrReviewRunById(params.prReviewRunId);
+      return Boolean(
+        current &&
+        (current.status === "queued" || current.status === "running") &&
+        (await lease.refresh().catch(() => false)) &&
+        (await params.refreshRunLease().catch(() => false)),
+      );
+    };
+
     // For custom "@entry-agents <anything>" mentions on PRs or Issues, post a clean issue comment reply
     if (params.isMentionCustomTask || params.headSha === "issue") {
-      const cleanBody = params.rawAssistantText.trim().slice(0, 60_000);
+      if (!params.mentionReply || !(await mayPublish())) return {};
       const commentBody = [
-        cleanBody || params.summary || "Completed request.",
+        params.mentionReply,
         "",
         "---",
         `[Open in Entry →](${chatUrl})`,
+        "",
+        marker,
       ].join("\n");
 
       const res = await fetch(
@@ -1044,17 +958,12 @@ async function postGithubReviewOrComment(params: {
       return {};
     }
 
-    // Structured Pull Request Review
-
+    // Structured Pull Request Review. A verdict for an old or unknown SHA
+    // must not be published as a review of a newer revision.
     // Findings anchored to file+line get their detail in an INLINE review
     // comment; the body keeps a compact index for them. Everything else
     // (unanchored, or anchored but already posted earlier and therefore not
     // re-posted) keeps full detail + Fix link in the body so nothing is lost.
-    const botLogin = `${(
-      process.env.NEXT_PUBLIC_GITHUB_APP_SLUG || "entry-agents"
-    )
-      .trim()
-      .toLowerCase()}[bot]`;
     const existingScan = await fetchExistingBotInlineComments({
       token: tokenInfo.token,
       repoOwner: params.repoOwner,
@@ -1148,14 +1057,7 @@ async function postGithubReviewOrComment(params: {
     // Build body lines; `inlineRenderedIdx` shrinks to empty on a
     // summary-only retry so the body becomes self-sufficient again.
     // Greptile-style footer: how many times this PR has been reviewed.
-    const priorReviews = await fetchBotReviewCount({
-      token: tokenInfo.token,
-      repoOwner: params.repoOwner,
-      repoName: params.repoName,
-      prNumber: params.prNumber,
-      botLogin,
-    }).catch(() => 0);
-    const reviewCounter = priorReviews + 1;
+    const reviewCounter = scan.count + 1;
 
     const makeLines = (inlineIdx: Set<number>) =>
       buildReviewBodyLines({
@@ -1169,27 +1071,34 @@ async function postGithubReviewOrComment(params: {
         reviewCounter,
       });
 
-    const postReview = (
+    const postReview = async (
       comments: typeof inlineComments,
       inlineIdx: Set<number>,
-    ) =>
-      fetch(
+    ) => {
+      const latestHead = await getReviewPullRequestHead({
+        token: tokenInfo.token,
+        repoOwner: params.repoOwner,
+        repoName: params.repoName,
+        prNumber: params.prNumber,
+      });
+      if (latestHead !== params.headSha || !(await mayPublish())) {
+        return new Response(null, { status: 409 });
+      }
+      return fetch(
         `https://api.github.com/repos/${owner}/${repo}/pulls/${params.prNumber}/reviews`,
         {
           method: "POST",
           headers,
           body: JSON.stringify({
-            commit_id:
-              params.headSha && params.headSha.length >= 7
-                ? params.headSha
-                : undefined,
-            body: makeLines(inlineIdx).join("\n"),
+            commit_id: params.headSha,
+            body: [...makeLines(inlineIdx), "", marker].join("\n"),
             event: ghEvent,
             ...(comments.length > 0 ? { comments } : {}),
           }),
           signal: AbortSignal.timeout(15_000),
         },
       );
+    };
 
     // Refresh the lease right before the POST. If the lease was lost (another
     // run stole it, or the DB errored), abort posting entirely: falling through
@@ -1210,12 +1119,23 @@ async function postGithubReviewOrComment(params: {
     // Attempt PR review API with inline comments; if GitHub rejects a line
     // (stale/outside diff), retry summary-only WITH FULL DETAIL in the body.
     let reviewRes = await postReview(inlineComments, inlineRenderedIdx);
-    if (!reviewRes.ok && inlineComments.length > 0) {
-      reviewRes = await postReview([], new Set<number>());
+    if (reviewRes.status === 422 && inlineComments.length > 0) {
+      const detail = await reviewRes
+        .clone()
+        .json()
+        .catch(() => null);
+      // 422 may mean spam/rate limits, not necessarily an invalid anchor.
+      // Retry only when GitHub explicitly identifies an invalid line/comment.
+      if (
+        isInlineValidationError(detail) &&
+        (await lease.refresh().catch(() => false))
+      ) {
+        reviewRes = await postReview([], new Set<number>());
+      }
     }
 
     if (reviewRes.ok) {
-      // Lifecycle: reply "Addressed in <sha>" on outdated threads (no auto-resolve).
+      // Lifecycle: factual non-resolution notices on outdated threads (no auto-resolve).
       await resolveAddressedThreads({
         token: tokenInfo.token,
         repoOwner: params.repoOwner,
@@ -1240,25 +1160,6 @@ async function postGithubReviewOrComment(params: {
       };
     }
 
-    const fallbackRes = await fetch(
-      `https://api.github.com/repos/${owner}/${repo}/issues/${params.prNumber}/comments`,
-      {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ body: makeLines(new Set<number>()).join("\n") }),
-        signal: AbortSignal.timeout(15_000),
-      },
-    );
-    if (fallbackRes.ok) {
-      const data = (await fallbackRes.json()) as {
-        id?: number;
-        html_url?: string;
-      };
-      return {
-        reviewId: data.id ? String(data.id) : undefined,
-        commentUrl: data.html_url,
-      };
-    }
     return {};
   } catch (err) {
     console.warn(
@@ -1353,6 +1254,7 @@ export async function finalizeAutomationOrPrReviewRun(params: {
       if (params.workflowStatus === "aborted") {
         await finalizePrReviewRunRecord({
           runId: params.prReviewRunId,
+          onlyIfActive: true,
           status: "cancelled",
           costUsd: params.costUsd,
           durationMs: params.durationMs,
@@ -1363,6 +1265,7 @@ export async function finalizeAutomationOrPrReviewRun(params: {
       if (params.workflowStatus === "failed") {
         await finalizePrReviewRunRecord({
           runId: params.prReviewRunId,
+          onlyIfActive: true,
           status: "failed",
           errorMessage: params.errorMessage ?? "PR review run failed.",
           costUsd: params.costUsd,
@@ -1371,57 +1274,120 @@ export async function finalizeAutomationOrPrReviewRun(params: {
         return;
       }
 
-      const extracted = extractPrReviewPayload(params.assistantText);
       const isCustom =
-        Boolean(params.isMentionCustomTask) || !extracted.isStructuredReview;
+        Boolean(params.isMentionCustomTask) ||
+        existingReview.headSha === "issue";
+      const mentionReply = isCustom
+        ? extractMentionReply(params.assistantText)
+        : null;
+      const extracted = isCustom
+        ? {
+            verdict: "comment" as const,
+            summary: mentionReply ?? "",
+            findings: [],
+            confidence: null,
+            isStructuredReview: false,
+          }
+        : extractPrReviewPayload(params.assistantText);
+      if (isCustom ? !mentionReply : !extracted.isStructuredReview) {
+        await finalizePrReviewRunRecord({
+          runId: existingReview.id,
+          onlyIfActive: true,
+          status: "failed",
+          errorMessage:
+            "No valid final publishable review output. Nothing was posted to GitHub.",
+          costUsd: params.costUsd,
+          durationMs: params.durationMs,
+        });
+        return;
+      }
 
-      const posted = await postGithubReviewOrComment({
-        userId: params.userId,
-        repoOwner: existingReview.repoOwner,
-        repoName: existingReview.repoName,
-        prNumber: existingReview.prNumber,
-        headSha: existingReview.headSha,
-        chatId: params.chatId,
-        prReviewRunId: existingReview.id,
-        isMentionCustomTask: isCustom,
-        verdict: extracted.verdict,
-        summary: extracted.summary,
-        findings: extracted.findings,
-        confidence: extracted.confidence,
-        structured: extracted.isStructuredReview,
-        rawAssistantText: params.assistantText,
-      });
-
-      await finalizePrReviewRunRecord({
-        runId: existingReview.id,
-        status: "completed",
-        verdict: extracted.verdict,
-        summary: extracted.summary,
-        findings: extracted.findings,
-        githubReviewId: posted.reviewId ?? null,
-        githubCommentUrl: posted.commentUrl ?? null,
-        costUsd: params.costUsd,
-        durationMs: params.durationMs,
-      });
-
-      const cfg = await getRepoReviewConfig(
-        params.userId,
-        existingReview.repoOwner,
-        existingReview.repoName,
-      ).catch(() => undefined);
-
-      if (cfg?.notifyEmail !== false) {
-        await sendPrReviewCompletedEmail({
+      // Per-run lease covers the external publication and DB completion.
+      // A duplicate finalizer must never mark an in-flight or completed run failed.
+      const runLease = await acquirePostingLease(
+        `pr-review-finalize:${existingReview.id}`,
+      );
+      if (!runLease.acquired) {
+        if (runLease.unavailable) {
+          await finalizePrReviewRunRecord({
+            runId: existingReview.id,
+            onlyIfActive: true,
+            status: "failed",
+            errorMessage: "Review publication lock unavailable.",
+            costUsd: params.costUsd,
+            durationMs: params.durationMs,
+          });
+        }
+        return;
+      }
+      try {
+        const current = await getPrReviewRunById(existingReview.id);
+        if (
+          !current ||
+          (current.status !== "queued" && current.status !== "running")
+        )
+          return;
+        const posted = await postGithubReviewOrComment({
           userId: params.userId,
-          prReviewRunId: existingReview.id,
-          repoFullName: `${existingReview.repoOwner}/${existingReview.repoName}`,
+          repoOwner: existingReview.repoOwner,
+          repoName: existingReview.repoName,
           prNumber: existingReview.prNumber,
-          prTitle: existingReview.prTitle,
-          verdict: extracted.verdict,
-          findingsCount: extracted.findings.length,
-          summary: extracted.summary,
+          headSha: existingReview.headSha,
           chatId: params.chatId,
-        }).catch(() => {});
+          prReviewRunId: existingReview.id,
+          isMentionCustomTask: isCustom,
+          verdict: extracted.verdict,
+          summary: extracted.summary,
+          findings: extracted.findings,
+          confidence: extracted.confidence,
+          structured: extracted.isStructuredReview,
+          refreshRunLease: runLease.refresh,
+          ...(mentionReply ? { mentionReply } : {}),
+        });
+
+        // A stale lease holder must not overwrite a newer finalizer.
+        if (!(await runLease.refresh().catch(() => false))) return;
+        const committed = await finalizePrReviewRunRecord({
+          runId: existingReview.id,
+          onlyIfActive: true,
+          status: posted.reviewId ? "completed" : "failed",
+          ...(!posted.reviewId
+            ? {
+                errorMessage:
+                  "GitHub publication could not be confirmed. Review retained in Entry.",
+              }
+            : {}),
+          verdict: extracted.verdict,
+          summary: extracted.summary,
+          findings: extracted.findings,
+          githubReviewId: posted.reviewId ?? null,
+          githubCommentUrl: posted.commentUrl ?? null,
+          costUsd: params.costUsd,
+          durationMs: params.durationMs,
+        });
+
+        if (!committed) return;
+        const cfg = await getRepoReviewConfig(
+          params.userId,
+          existingReview.repoOwner,
+          existingReview.repoName,
+        ).catch(() => undefined);
+
+        if (posted.reviewId && cfg?.notifyEmail !== false) {
+          await sendPrReviewCompletedEmail({
+            userId: params.userId,
+            prReviewRunId: existingReview.id,
+            repoFullName: `${existingReview.repoOwner}/${existingReview.repoName}`,
+            prNumber: existingReview.prNumber,
+            prTitle: existingReview.prTitle,
+            verdict: extracted.verdict,
+            findingsCount: extracted.findings.length,
+            summary: extracted.summary,
+            chatId: params.chatId,
+          }).catch(() => {});
+        }
+      } finally {
+        await runLease.release().catch(() => {});
       }
     }
   }

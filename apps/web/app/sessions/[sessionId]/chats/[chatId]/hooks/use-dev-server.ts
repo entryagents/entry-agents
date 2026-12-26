@@ -1,10 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type {
-  DevServerLaunchResponse,
-  DevServerStatusResponse,
-} from "@/app/api/sessions/[sessionId]/dev-server/route";
+import type { DevServerLaunchResponse } from "@/app/api/sessions/[sessionId]/dev-server/route";
+import { interpretDevServerStatus } from "@/lib/preview/dev-server-status";
 
 export type DevServerLaunchState =
   | { status: "idle" }
@@ -77,76 +75,90 @@ export function useDevServer({
   ensureSandboxReady?: EnsureSandboxReady;
 }): DevServerControls {
   const [state, setState] = useState<DevServerLaunchState>({ status: "idle" });
-  const stoppedManuallyRef = useRef(false);
+  const actionGenerationRef = useRef(0);
+  const actionPendingRef = useRef(false);
 
   useEffect(() => {
-    stoppedManuallyRef.current = false;
+    actionGenerationRef.current += 1;
+    actionPendingRef.current = false;
     setState({ status: "idle" });
   }, [sessionId]);
 
   useEffect(() => {
     if (!canRun) {
+      setState({ status: "idle" });
       return;
     }
-
     let cancelled = false;
     let pollInFlight = false;
 
-    async function syncAndKeepAlive() {
-      if (cancelled || stoppedManuallyRef.current || pollInFlight) {
+    async function syncStatus() {
+      if (
+        document.hidden ||
+        cancelled ||
+        actionPendingRef.current ||
+        pollInFlight
+      )
         return;
-      }
-
+      const generation = actionGenerationRef.current;
+      const current = () =>
+        !cancelled &&
+        generation === actionGenerationRef.current &&
+        !actionPendingRef.current;
       pollInFlight = true;
       try {
         const response = await fetch(
           `/api/sessions/${sessionId}/dev-server?autoStart=false`,
-          {
-            cache: "no-store",
-            signal: AbortSignal.timeout(15_000),
-          },
+          { cache: "no-store", signal: AbortSignal.timeout(15_000) },
         );
-        if (!response.ok || cancelled || stoppedManuallyRef.current) {
+        const body: unknown = await response.json().catch(() => null);
+        if (!current()) return;
+        if (!response.ok) {
+          setState((previous) =>
+            previous.status === "ready"
+              ? {
+                  status: "error",
+                  message: getErrorMessage(
+                    body,
+                    "Dev server status unavailable. Check again.",
+                  ),
+                }
+              : previous,
+          );
           return;
         }
-
-        const body = (await response.json()) as DevServerStatusResponse;
-        if (cancelled || stoppedManuallyRef.current) {
-          return;
-        }
-
-        if (
-          body.running &&
-          typeof body.packagePath === "string" &&
-          typeof body.port === "number" &&
-          typeof body.url === "string"
-        ) {
-          setState({
-            status: "ready",
-            info: {
-              packagePath: body.packagePath,
-              port: body.port,
-              url: normalizeUrl(body.url),
-            },
-          });
-        }
+        setState(interpretDevServerStatus(body));
       } catch {
-        // Silent background check; explicit user clicks still surface errors.
+        if (current())
+          setState((previous) =>
+            previous.status === "ready"
+              ? {
+                  status: "error",
+                  message: "Dev server status unavailable. Check again.",
+                }
+              : previous,
+          );
       } finally {
         pollInFlight = false;
       }
     }
-
-    void syncAndKeepAlive();
-    const intervalId = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        void syncAndKeepAlive();
+    let timer: number | undefined;
+    const syncVisibility = () => {
+      if (timer !== undefined) window.clearInterval(timer);
+      timer = undefined;
+      if (!document.hidden) {
+        void syncStatus();
+        timer = window.setInterval(() => void syncStatus(), 30_000);
       }
-    }, 15_000);
-
+    };
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
     return () => {
       cancelled = true;
-      window.clearInterval(intervalId);
+      actionGenerationRef.current += 1;
+      actionPendingRef.current = false;
+      if (timer !== undefined) window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", syncVisibility);
     };
   }, [canRun, sessionId]);
 
@@ -161,17 +173,21 @@ export function useDevServer({
         if (shouldOpenTab) {
           openDevServerUrl(state.info.url);
         }
-        void fetch(`/api/sessions/${sessionId}/dev-server`, {
-          cache: "no-store",
-        }).catch(() => undefined);
         return;
       }
 
-      if (state.status === "starting" || state.status === "stopping") {
+      if (
+        !canRun ||
+        actionPendingRef.current ||
+        state.status === "starting" ||
+        state.status === "stopping"
+      ) {
         return;
       }
 
-      stoppedManuallyRef.current = false;
+      const generation = ++actionGenerationRef.current;
+      actionPendingRef.current = true;
+      const current = () => generation === actionGenerationRef.current;
       setState({ status: "starting" });
 
       try {
@@ -189,6 +205,7 @@ export function useDevServer({
           throw new Error("Invalid dev server response");
         }
 
+        if (!current()) return;
         setState({
           status: "ready",
           info: launchResponse,
@@ -197,6 +214,7 @@ export function useDevServer({
           openDevServerUrl(launchResponse.url);
         }
       } catch (error) {
+        if (!current()) return;
         console.error("Failed to launch dev server:", error);
         setState({
           status: "error",
@@ -205,17 +223,21 @@ export function useDevServer({
               ? error.message
               : "Failed to launch dev server",
         });
+      } finally {
+        if (current()) actionPendingRef.current = false;
       }
     },
-    [openDevServerUrl, sessionId, state],
+    [canRun, openDevServerUrl, sessionId, state],
   );
 
   const handleStopAction = useCallback(async () => {
-    if (state.status !== "ready") {
+    if (state.status !== "ready" || actionPendingRef.current) {
       return;
     }
 
-    stoppedManuallyRef.current = true;
+    const generation = ++actionGenerationRef.current;
+    actionPendingRef.current = true;
+    const current = () => generation === actionGenerationRef.current;
     setState({ status: "stopping", info: state.info });
 
     try {
@@ -228,14 +250,17 @@ export function useDevServer({
         throw new Error(getErrorMessage(body, "Failed to stop dev server"));
       }
 
-      setState({ status: "idle" });
+      if (current()) setState({ status: "idle" });
     } catch (error) {
+      if (!current()) return;
       console.error("Failed to stop dev server:", error);
       setState({
         status: "error",
         message:
           error instanceof Error ? error.message : "Failed to stop dev server",
       });
+    } finally {
+      if (current()) actionPendingRef.current = false;
     }
   }, [sessionId, state]);
 

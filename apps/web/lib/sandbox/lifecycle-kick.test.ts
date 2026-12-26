@@ -153,12 +153,17 @@ describe("kickSandboxLifecycleWorkflow", () => {
     expect(spies.evaluateSandboxLifecycle).not.toHaveBeenCalled();
 
     const startCalls = spies.start.mock.calls as unknown as Array<
-      [unknown, [string, string, string]]
+      [unknown, [string, string, string, string]]
     >;
     const startArgs = startCalls[0];
     expect(startArgs?.[0]).toBe(sandboxLifecycleWorkflow);
     expect(startArgs?.[1]?.[0]).toBe("session-1");
     expect(startArgs?.[1]?.[1]).toBe("status-check-overdue");
+    expect(startArgs?.[1]?.[3]).toBe(
+      process.env.OPEN_AGENTS_RESOURCE_PROFILE === "hobby"
+        ? "hobby"
+        : "standard",
+    );
     expect(sessionRecord?.lifecycleRunId).not.toBeNull();
   });
 

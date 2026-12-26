@@ -5,6 +5,8 @@ import {
   upsertRepoReviewConfig,
 } from "@/lib/db/automations";
 
+import { verifyReviewRepoAccess } from "@/lib/github/review-repo-access";
+
 export const dynamic = "force-dynamic";
 
 const upsertSchema = z.object({
@@ -70,6 +72,20 @@ export async function PUT(req: Request) {
   }
 
   const d = parsed.data;
+  const access = await verifyReviewRepoAccess({
+    userId: auth.userId,
+    repoOwner: d.repoOwner,
+    repoName: d.repoName,
+  });
+  if (!access) {
+    return Response.json(
+      {
+        error:
+          "Repository write access and an Entry GitHub App installation are required",
+      },
+      { status: 403 },
+    );
+  }
   const config = await upsertRepoReviewConfig({
     userId: auth.userId,
     repoOwner: d.repoOwner,

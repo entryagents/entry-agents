@@ -367,23 +367,23 @@ export async function getUsageWindowTotals(
   const now = Date.now();
   const mode = await getUserEntryWindowMode(userId);
   const {
-    addOneCalendarMonth: _addOneCalendarMonth,
     computeFixedWindowBoundaries,
     computeRollingWindowBoundaries,
-    computeRollingResetTimestamp,
     subtractOneCalendarMonth,
   } = await import("@/lib/billing/plans");
+  const { rollingPlanResetTimestamp, passResetReporting } =
+    await import("./window-reset-reporting");
 
   const userRow = await db
     .select({
       billingCycleAnchor: users.billingCycleAnchor,
+      plan: users.plan,
     })
     .from(users)
     .where(eq(users.id, userId))
     .limit(1);
 
-  const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
-  const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+  const plan = getPlanDefinition(userRow[0]?.plan);
 
   // Never fall back to users.createdAt (which would sum lifetime spend if
   // billingCycleAnchor is null). Bound fallback to 1 calendar month ago.
@@ -397,7 +397,6 @@ export async function getUsageWindowTotals(
   let cutoff30d: Date;
   let resetsAt5h: string | null = null;
   let resetsAt7d: string | null = null;
-  let resetsAt30d: string | null = null;
   let cutoff5hMs = 0;
   let cutoff7dMs = 0;
 
@@ -408,7 +407,6 @@ export async function getUsageWindowTotals(
     cutoff30d = new Date(boundaries.cycleStart30dMs);
     resetsAt5h = boundaries.resetsAt5h;
     resetsAt7d = boundaries.resetsAt7d;
-    resetsAt30d = billingCycleAnchor ? boundaries.resetsAt30d : null;
   } else {
     // Rolling / sliding 5h and 7d sub-windows; bounded by the 1-month subscription
     // cycle anchor so a new subscription cycle resets all allowances to 100%.
@@ -418,7 +416,6 @@ export async function getUsageWindowTotals(
     cutoff5hIso = new Date(cutoff5hMs).toISOString();
     cutoff7dIso = new Date(cutoff7dMs).toISOString();
     cutoff30d = new Date(boundaries.cutoff30dMs);
-    resetsAt30d = billingCycleAnchor ? boundaries.resetsAt30d : null;
   }
 
   const [row] = await db
@@ -440,7 +437,7 @@ export async function getUsageWindowTotals(
   const last7DaysCents = row?.last7DaysCents ?? 0;
   const last30DaysCents = row?.last30DaysCents ?? 0;
 
-  if (mode !== "fixed") {
+  if (mode !== "fixed" && plan.usageWindows) {
     const { asc } = await import("drizzle-orm");
 
     if (last5HoursCents > 0) {
@@ -459,11 +456,11 @@ export async function getUsageWindowTotals(
         )
         .orderBy(asc(creditTransactions.createdAt));
 
-      resetsAt5h = computeRollingResetTimestamp(
+      resetsAt5h = rollingPlanResetTimestamp(
+        plan,
+        "fiveHour",
         txs5h,
         last5HoursCents,
-        1000,
-        FIVE_HOURS_MS,
       );
     }
 
@@ -483,11 +480,11 @@ export async function getUsageWindowTotals(
         )
         .orderBy(asc(creditTransactions.createdAt));
 
-      resetsAt7d = computeRollingResetTimestamp(
+      resetsAt7d = rollingPlanResetTimestamp(
+        plan,
+        "weekly",
         txs7d,
         last7DaysCents,
-        2500,
-        SEVEN_DAYS_MS,
       );
     }
   }
@@ -497,9 +494,12 @@ export async function getUsageWindowTotals(
     last7DaysCents,
     last30DaysCents,
     mode,
-    resetsAt5h,
-    resetsAt7d,
-    resetsAt30d,
+    ...passResetReporting(
+      plan,
+      billingCycleAnchor,
+      { resetsAt5h, resetsAt7d },
+      now,
+    ),
   };
 }
 

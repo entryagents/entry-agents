@@ -190,7 +190,9 @@ export type DeadTurnRetryAction = "continue" | "regenerate" | "none";
 export function getDeadTurnRetryAction(
   messages: WebAgentUIMessage[],
   strategy: RetryStrategy,
+  automatic = false,
 ): DeadTurnRetryAction {
+  if (automatic) return "none";
   const last = messages[messages.length - 1];
   if (!last || last.role !== "assistant") {
     return strategy === "hard" ? "regenerate" : "none";

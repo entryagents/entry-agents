@@ -39,7 +39,6 @@ type ReadCcResult = {
   unchanged?: boolean;
   error?: string;
 };
-const { resetReadDedupStoreForTests } = await import("./read-ceilings");
 
 const workingDirectory = await mkdtemp(path.join(tmpdir(), "read-cc-"));
 
@@ -63,7 +62,6 @@ function createContext() {
 
 describe("readFileTool Command Code upgrades", () => {
   test("negative offset reads the tail", async () => {
-    resetReadDedupStoreForTests();
     const p = path.join(workingDirectory, "tail.txt");
     await writeFile(
       p,
@@ -88,7 +86,6 @@ describe("readFileTool Command Code upgrades", () => {
   });
 
   test("huge single line is clamped, not dumped", async () => {
-    resetReadDedupStoreForTests();
     const p = path.join(workingDirectory, "bundle.js");
     await writeFile(p, "x".repeat(20_000), "utf-8");
     const result = (await readFileTool().execute?.({ filePath: p }, {
@@ -102,21 +99,21 @@ describe("readFileTool Command Code upgrades", () => {
   });
 
   test("unchanged re-read returns the cheap notice, then content again", async () => {
-    resetReadDedupStoreForTests();
     const p = path.join(workingDirectory, "dedup.txt");
     await writeFile(p, "stable", "utf-8");
 
+    const context = createContext();
     const first = (await readFileTool().execute?.({ filePath: p }, {
       toolCallId: "tc-1",
       messages: [],
-      experimental_context: createContext(),
+      experimental_context: context,
     } as never)) as ReadCcResult;
     expect(first.content).toContain("stable");
 
     const second = (await readFileTool().execute?.({ filePath: p }, {
       toolCallId: "tc-1",
       messages: [],
-      experimental_context: createContext(),
+      experimental_context: context,
     } as never)) as ReadCcResult;
     expect(second.unchanged).toBe(true);
     expect(second.content).toContain("unchanged since your previous read");
@@ -124,13 +121,20 @@ describe("readFileTool Command Code upgrades", () => {
     const third = (await readFileTool().execute?.({ filePath: p }, {
       toolCallId: "tc-1",
       messages: [],
-      experimental_context: createContext(),
+      experimental_context: context,
     } as never)) as ReadCcResult;
     expect(third.content).toContain("stable");
+
+    const independent = (await readFileTool().execute?.({ filePath: p }, {
+      toolCallId: "tc-other",
+      messages: [],
+      experimental_context: createContext(),
+    } as never)) as ReadCcResult;
+    expect(independent.unchanged).toBeUndefined();
+    expect(independent.content).toContain("stable");
   });
 
   test("empty file returns a success note, not an error", async () => {
-    resetReadDedupStoreForTests();
     const p = path.join(workingDirectory, "empty.txt");
     await writeFile(p, "", "utf-8");
     const result = (await readFileTool().execute?.({ filePath: p }, {
@@ -143,7 +147,6 @@ describe("readFileTool Command Code upgrades", () => {
   });
 
   test("binary file returns a recovery note", async () => {
-    resetReadDedupStoreForTests();
     const p = path.join(workingDirectory, "blob.bin");
     await writeFile(p, `text\x00binary\x00junk`, "utf-8");
     const result = (await readFileTool().execute?.({ filePath: p }, {
@@ -166,7 +169,6 @@ describe("readFileTool Command Code upgrades", () => {
   });
 
   test("truncated long read precomputes nextOffset", async () => {
-    resetReadDedupStoreForTests();
     const p = path.join(workingDirectory, "long.txt");
     await writeFile(
       p,

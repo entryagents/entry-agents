@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { ensureAutomationSchedulerRunning } from "@/app/workflows/automation-scheduler";
+import { ensureAutomationSchedulerRunning } from "@/lib/automations/scheduler-control";
 import {
   getAdminAutomationsTelemetry,
   listOverdueActiveAutomationIds,

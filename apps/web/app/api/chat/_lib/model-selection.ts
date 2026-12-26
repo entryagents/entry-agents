@@ -1,4 +1,5 @@
 import type { AgentModelSelection } from "@entry-agents/agent";
+import { resolveGatewayProtocol } from "@entry-agents/agent/gateway-protocol";
 import { isModelDisabled } from "@/lib/model-availability";
 import {
   sanitizeReasoningEffort,
@@ -62,13 +63,25 @@ export async function resolveChatModelSelection({
     reasoningEffort,
     liveModels,
   );
+  const liveModel = liveModels.find((model) => model.id === resolvedModelId);
+  const protocol =
+    liveModel?.protocols === undefined
+      ? undefined
+      : resolveGatewayProtocol(resolvedModelId, liveModel.protocols);
   const providerOptionsOverrides = toReasoningProviderOptions(
     effort,
     resolvedModelId,
+    protocol,
   );
 
   return {
     id: resolvedModelId as AgentModelSelection["id"],
+    ...(liveModel?.protocols !== undefined
+      ? { gatewayProtocols: liveModel.protocols }
+      : {}),
+    ...(liveModel?.owned_by !== undefined
+      ? { gatewayOwnedBy: liveModel.owned_by }
+      : {}),
     ...(providerOptionsOverrides ? { providerOptionsOverrides } : {}),
   };
 }

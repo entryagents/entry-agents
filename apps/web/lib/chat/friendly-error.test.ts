@@ -48,7 +48,69 @@ describe("isFriendlyChatErrorText", () => {
   });
 });
 
+describe("repeat-failure recovery hints", () => {
+  test("keeps one-off errors concise and repeated unknown errors actionable", () => {
+    const err = new Error("boom");
+    expect(toFriendlyChatErrorText(err)).toBe(
+      "Interrupted before finishing. Try again.",
+    );
+    const repeated = toFriendlyChatErrorText(err, true);
+    expect(repeated).toBe(
+      "The model request was interrupted before finishing. Send your next message or switch models if the issue persists.",
+    );
+    expect(isFriendlyChatErrorText(repeated)).toBe(true);
+    expect(toFriendlyChatErrorText(new Error(repeated))).toBe(repeated);
+  });
+
+  test("does not change billing or stop copy for repeated events", () => {
+    for (const error of [
+      new Error("operation aborted"),
+      new Error("out of credits"),
+      new Error("usage window is full"),
+    ]) {
+      expect(toFriendlyChatErrorText(error, true)).toBe(
+        toFriendlyChatErrorText(error),
+      );
+    }
+  });
+
+  test("recognizes exact modern and historical notices, not assistant work sharing a prefix", () => {
+    expect(isFriendlyChatErrorText("Stopped.")).toBe(true);
+    expect(
+      isFriendlyChatErrorText(
+        "The AI provider is temporarily unavailable. Please try again in a moment. This looks like a repeating issue rather than a one-off, so retrying probably won't help -- try switching models, or let us know if it keeps happening.",
+      ),
+    ).toBe(true);
+    expect(
+      isFriendlyChatErrorText(
+        "Stopped. I have saved your work and pushed the commit.",
+      ),
+    ).toBe(false);
+  });
+});
+
 describe("classifyChatError", () => {
+  test("Muse paid-only 404 is unavailable, not empty output; no raw provider slug is exposed", () => {
+    const error = Object.assign(
+      new Error(
+        "This model is unavailable for free. The paid version is available now - use this slug instead: meta/muse-ember-1.1",
+      ),
+      { name: "AI_APICallError", statusCode: 404, isRetryable: false },
+    );
+    expect(classifyChatError(error)).toBe("model_unavailable");
+    expect(toFriendlyChatErrorText(error)).toBe(
+      "Model unavailable. Pick another model and resend.",
+    );
+  });
+  test("classifies SDK no-output error from its name even with a generic message", () => {
+    expect(
+      classifyChatError(
+        Object.assign(new Error("provider ended"), {
+          name: "AI_NoOutputGeneratedError",
+        }),
+      ),
+    ).toBe("no_output");
+  });
   test("classifies AI_InvalidToolInputError as tool_failure even when message mentions type validation failed", () => {
     const err = new Error(
       'AI_InvalidToolInputError: Invalid input for tool sandbox: Type validation failed: Value: {"action":"ports"}.',

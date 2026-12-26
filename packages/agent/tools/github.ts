@@ -184,6 +184,15 @@ export function githubCliTool() {
 
       const { github } = experimental_context;
 
+      if (github.readOnly) {
+        return {
+          success: false,
+          action: input.action,
+          error:
+            "Read-only PR review mode: use GitHub read tools, or start a separate fix chat.",
+        };
+      }
+
       const requestPath = input.path ?? "";
       const needsRepo =
         input.action === "commit_and_push" ||

@@ -25,8 +25,12 @@ export default async function SessionsLayout({
     getSessionsWithUnreadByUserId(session.user.id, {
       status: "active",
       excludeDesktop: true,
+      includeAllKinds: true,
     }),
-    getArchivedSessionCountByUserId(session.user.id),
+    getArchivedSessionCountByUserId(session.user.id, {
+      includeAllKinds: true,
+      excludeDesktop: true,
+    }),
   ]);
 
   return (

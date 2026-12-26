@@ -87,14 +87,31 @@ describe("Sable 1:1 tool-call grouping & checkpoint flow", () => {
     const summary = summarizeTurnWork(msg);
     expect(summary.stepCount).toBe(3); // read + write + edit (todos excluded)
     expect(summary.thoughtOnly).toBe(false);
-    expect(summary.changes).toEqual({ files: 2, add: 3, del: 2 });
+    expect(summary.changes).toEqual({ files: 1, add: 3, del: 0 });
     expect(summary.liveLabel).toBe("Editing app.ts");
 
     const turnFlow = buildAssistantTurnFlow(msg, false);
     expect(turnFlow.changedFileDetails).toEqual([
       { path: "src/new.ts", added: 3, removed: 0 },
-      { path: "src/app.ts", added: 0, removed: 2 },
     ]);
+    // The exact same edit counts only once the tool has actually completed.
+    const completed = makeMessage(
+      msg.parts.map((part) =>
+        part.type === "tool-edit"
+          ? ({
+              ...part,
+              state: "output-available",
+              output: { success: true },
+            } as unknown as WebAgentUIMessage["parts"][number])
+          : part,
+      ),
+    );
+    expect(buildAssistantTurnFlow(completed, false).changedFileDetails).toEqual(
+      [
+        { path: "src/new.ts", added: 3, removed: 0 },
+        { path: "src/app.ts", added: 0, removed: 2 },
+      ],
+    );
     const stepsChunk = turnFlow.flow[0];
     expect(stepsChunk?.kind).toBe("steps");
     if (stepsChunk?.kind === "steps") {

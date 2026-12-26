@@ -15,7 +15,10 @@ type AuthResult =
 type OwnedSessionChatResult =
   | {
       ok: true;
-      sessionRecord: { id: string };
+      sessionRecord: {
+        id: string;
+        kind?: "interactive" | "automation" | "pr_review";
+      };
       chat: {
         id: string;
         sessionId: string;
@@ -140,6 +143,21 @@ describe("/api/sessions/[sessionId]/chats/[chatId]/fork", () => {
     };
     getChatByIdCalls.length = 0;
     forkCalls.length = 0;
+  });
+
+  test("cannot fork review history inside its original isolated session", async () => {
+    if (!ownedSessionChatResult.ok) throw new Error("missing fixture");
+    ownedSessionChatResult.sessionRecord.kind = "pr_review";
+    const { POST } = await routeModulePromise;
+    expect(
+      (
+        await POST(
+          createPostRequest({ messageId: "message-2" }),
+          createContext(),
+        )
+      ).status,
+    ).toBe(409);
+    expect(forkCalls).toHaveLength(0);
   });
 
   test("returns auth error from guard", async () => {

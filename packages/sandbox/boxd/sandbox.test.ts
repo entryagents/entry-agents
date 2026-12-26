@@ -181,12 +181,10 @@ function createFakeBoxdClient() {
           calls.push({ method: "files.mkdir", args: [machineId, path] });
         },
       },
-      exec: async () => ({
-        stdout: "",
-        stderr: "",
-        exitCode: 0,
-        success: true,
-      }),
+      exec: async (machineId: string, params: unknown) => {
+        calls.push({ method: "machines.exec", args: [machineId, params] });
+        return { stdout: "", stderr: "", exitCode: 0, success: true };
+      },
     },
     close: async () => {
       calls.push({ method: "close", args: [] });
@@ -201,6 +199,50 @@ function createFakeBoxdClient() {
     },
   };
 }
+
+test("passive Boxd inspection never creates a PID file, workspace directory, proxy, or wakes a VM after attach", async () => {
+  const { client, calls } = createFakeBoxdClient();
+  const sandbox = new BoxdSandbox(
+    client,
+    "vm_1",
+    "entry-test",
+    { lightweight: true, resume: false },
+    "boxd.sh",
+    new Set(),
+    false,
+    new Map([[3000, "p3000.entry-test.boxd.sh"]]),
+  );
+  expect(sandbox.domain(3000)).toBe("https://p3000.entry-test.boxd.sh");
+  expect(() => sandbox.domain(9999)).toThrow("No existing proxy route");
+  await sandbox.exec("kill -0 42", sandbox.workingDirectory, 5000);
+  expect(calls.map((call) => call.method)).toEqual(["machines.exec"]);
+  expect(calls[0]?.args[1]).toMatchObject({
+    command: ["bash", "-c", "kill -0 42"],
+  });
+
+  // The machine can suspend after connect's initial status check.
+  calls.length = 0;
+  const failingClient = {
+    machines: {
+      exec: async () => {
+        throw new Error("machine is suspended");
+      },
+      get: async () => {
+        throw new Error("unexpected wake/recovery check");
+      },
+    },
+  };
+  const raced = new BoxdSandbox(
+    failingClient as unknown as Boxd,
+    "vm_1",
+    "entry-test",
+    { lightweight: true, resume: false },
+  );
+  await expect(
+    raced.exec("ss -tln", raced.workingDirectory, 5000),
+  ).rejects.toThrow("machine is suspended");
+  expect(calls).toHaveLength(0);
+});
 
 describe("BoxdSandbox capabilities", () => {
   test("creates native snapshots and checkpoints, and waits for readiness on restore", async () => {
@@ -431,4 +473,15 @@ describe("BoxdSandbox capabilities", () => {
     expect(timedOutResult.stdout).toContain("installing deps...");
     expect(timedOutResult.stderr).toContain("Command timed out");
   });
+});
+
+test("Boxd terminal stop writes a cancellation sentinel and targets only exact command ID", async () => {
+  const { client, calls } = createFakeBoxdClient();
+  const sandbox = new BoxdSandbox(client, "vm_1", "entry-test");
+  await sandbox.killCommand("boxd_123_abc");
+  const call = calls.find((c) => c.method === "machines.exec");
+  expect(JSON.stringify(call?.args)).toContain(
+    "touch /tmp/.entry_cancel_boxd_123_abc",
+  );
+  expect(JSON.stringify(call?.args)).toContain("/tmp/.entry_pid_boxd_123_abc");
 });

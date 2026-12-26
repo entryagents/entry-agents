@@ -4,6 +4,8 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { db } from "@/lib/db/client";
 import { chats, sessions } from "@/lib/db/schema";
+import { listLatestLinkedReviewsForRepo } from "@/lib/db/automations";
+import type { LinkedPrReview } from "@/lib/github/review-history";
 import { verifyRepoAccess } from "@/lib/github/access";
 import { withScopedInstallationOctokit } from "@/lib/github/app";
 import { getUserOctokit } from "@/lib/github/client";
@@ -62,6 +64,7 @@ async function resolveLinkedChatsByPrNumber(params: {
       .where(
         and(
           eq(sessions.userId, params.userId),
+          eq(sessions.kind, "interactive"),
           sql`lower(${sessions.repoOwner}) = ${params.owner.toLowerCase()}`,
           sql`lower(${sessions.repoName}) = ${params.repo.toLowerCase()}`,
           isNotNull(sessions.prNumber),
@@ -90,6 +93,7 @@ async function fetchRepoOverviewWithOctokit(params: {
   repo: string;
   requestedBranch?: string | null;
   linkedChatByPrNumber?: Map<number, string>;
+  latestReviewByPrNumber?: Map<number, LinkedPrReview>;
 }): Promise<{
   repo: RepoOverviewSummary;
   activeBranch: string;
@@ -98,8 +102,14 @@ async function fetchRepoOverviewWithOctokit(params: {
   branches: RepoOverviewBranch[];
   commits: RepoOverviewCommit[];
 }> {
-  const { octokit, owner, repo, requestedBranch, linkedChatByPrNumber } =
-    params;
+  const {
+    octokit,
+    owner,
+    repo,
+    requestedBranch,
+    linkedChatByPrNumber,
+    latestReviewByPrNumber,
+  } = params;
 
   const { data: repoData } = await octokit.rest.repos.get({ owner, repo });
   const defaultBranch = repoData.default_branch || "main";
@@ -214,6 +224,7 @@ async function fetchRepoOverviewWithOctokit(params: {
       ? (checkStateBySha.get(pr.head.sha) ?? null)
       : null,
     linkedChatUrl: linkedChatByPrNumber?.get(pr.number) ?? null,
+    latestReview: latestReviewByPrNumber?.get(pr.number) ?? null,
   }));
 
   const issues: RepoOverviewIssue[] = rawIssues
@@ -331,19 +342,25 @@ export async function GET(request: Request) {
   const repo = parsedRepo.data;
 
   try {
-    const [access, linkedChatByPrNumber] = await Promise.all([
-      verifyRepoAccess({
-        userId: session.user.id,
-        owner,
-        repo,
-        requiredUserPermission: "read",
-      }).catch(() => null),
-      resolveLinkedChatsByPrNumber({
-        userId: session.user.id,
-        owner,
-        repo,
-      }),
-    ]);
+    const [access, linkedChatByPrNumber, latestReviewByPrNumber] =
+      await Promise.all([
+        verifyRepoAccess({
+          userId: session.user.id,
+          owner,
+          repo,
+          requiredUserPermission: "read",
+        }).catch(() => null),
+        resolveLinkedChatsByPrNumber({
+          userId: session.user.id,
+          owner,
+          repo,
+        }),
+        listLatestLinkedReviewsForRepo({
+          userId: session.user.id,
+          repoOwner: owner,
+          repoName: repo,
+        }).catch(() => new Map<number, LinkedPrReview>()),
+      ]);
 
     let overview: Awaited<
       ReturnType<typeof fetchRepoOverviewWithOctokit>
@@ -367,6 +384,7 @@ export async function GET(request: Request) {
             repo,
             requestedBranch,
             linkedChatByPrNumber,
+            latestReviewByPrNumber,
           }),
       });
     } else {
@@ -394,6 +412,7 @@ export async function GET(request: Request) {
         repo,
         requestedBranch,
         linkedChatByPrNumber,
+        latestReviewByPrNumber,
       });
     }
 

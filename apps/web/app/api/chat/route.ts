@@ -7,7 +7,6 @@ import { checkBotProtection } from "@/lib/botid";
 import { start } from "workflow/api";
 import type { WebAgentUIMessage } from "@/app/types";
 import {
-  ACTIVE_CHAT_RUN_STATUSES,
   claimChatActiveStreamIdWithStatus,
   compareAndSetChatActiveStreamId,
   createChatMessageIfNotExists,
@@ -21,6 +20,7 @@ import {
 import { createCancelableReadableStream } from "@/lib/chat/create-cancelable-readable-stream";
 import { withSseHeartbeat } from "@/lib/chat/sse-heartbeat";
 import { verifyRunState } from "@/lib/workflow-run-recovery";
+import { resolveFollowUpConstraints } from "@/lib/chat/follow-up-constraints";
 import { sanitizeMessageForDatabase } from "@/lib/chat/sanitize-db-message";
 import {
   requireAuthenticatedUser,
@@ -145,6 +145,11 @@ export async function POST(req: Request) {
     }
   }
 
+  const followUpConstraints = await resolveFollowUpConstraints(
+    sessionRecord,
+    chatId,
+  );
+
   // Mark the chat queued BEFORE persisting messages: it is one lightweight
   // UPDATE, and running it first keeps concurrent stream probes from
   // observing an idle window (activeStreamId null, status not queued) while
@@ -199,11 +204,11 @@ export async function POST(req: Request) {
           requestUrl: req.url,
           authSession: session ?? null,
           assistantId: generateId(),
-          maxSteps: 400,
           // Skip redundant workflow persistInputMessages step ONLY when both
           // ingress DB writes actually succeeded; on transient failure the
           // durable workflow step retries persistence automatically.
           inputMessagesPersisted,
+          ...followUpConstraints,
           ...(sanitizedTeamRoleModels
             ? { teamRoleModels: sanitizedTeamRoleModels }
             : {}),
@@ -276,6 +281,11 @@ export async function POST(req: Request) {
       stream,
       headers: {
         "x-workflow-run-id": run.runId,
+        ...(userPersisted &&
+        messages.at(-1)?.role === "user" &&
+        /^[a-zA-Z0-9._:-]{1,128}$/.test(messages.at(-1)!.id)
+          ? { "x-entry-input-message-id": messages.at(-1)!.id }
+          : {}),
       },
     }),
   );
@@ -329,27 +339,16 @@ async function reconcileExistingActiveStream(
     }
 
     if (outcome === "unknown") {
-      const latestChat = await getChatById(chatId);
-      const isRecentlyActive =
-        latestChat &&
-        ACTIVE_CHAT_RUN_STATUSES.some((s) => s === latestChat.status) &&
-        (latestChat.runStatusUpdatedAt
-          ? Date.now() - latestChat.runStatusUpdatedAt.getTime() <
-            15 * 60 * 1000
-          : Date.now() - latestChat.updatedAt.getTime() < 15 * 60 * 1000);
-
-      if (isRecentlyActive) {
-        console.warn(
-          `[chat-route] workflow run ${currentStreamId} state is indeterminate but chat ${chatId} was recently active. Refusing to clear activeStreamId.`,
-        );
-        return { action: "conflict" };
-      }
+      // Age is not proof of death; background workflows can spend long
+      // periods in provider calls, durable sleeps, or transient outages.
+      console.warn(
+        "Workflow state indeterminate; preserving stream ownership",
+        currentStreamId,
+      );
+      return { action: "conflict" };
     }
 
-    // "gone" clears the stale id. "unknown" clears ONLY when the chat is no
-    // longer recently active (older than 15 minutes without status update),
-    // ensuring transient Workflow API lookup blips never abort a live running
-    // workflow. The CAS guards against stomping a slot another request re-claimed.
+    // Only a definitive terminal/not-found outcome can clear ownership.
     const cleared = await compareAndSetChatActiveStreamId(
       chatId,
       currentStreamId,

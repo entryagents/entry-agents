@@ -9,7 +9,7 @@ type SessionRecord = NonNullable<Awaited<ReturnType<typeof getSessionById>>>;
 type DiscoveredSkills = Awaited<ReturnType<typeof discoverSkills>>;
 
 export type ResolvedChatSandboxRuntime = {
-  sandboxState: SandboxState;
+  sandboxState?: SandboxState;
   /**
    * Present only when a live sandbox was actually connected this turn.
    * Absent when the sandbox is still provisioning, migrating, or failed --
@@ -61,6 +61,7 @@ type ReadySessionSandbox = {
 async function getReadySessionSandbox(params: {
   sessionId: string;
   userId: string;
+  sandboxFreeOnly?: boolean;
 }): Promise<ReadySessionSandbox> {
   const { getSessionById } = await import("@/lib/db/sessions");
   const session = await getSessionById(params.sessionId);
@@ -74,6 +75,15 @@ async function getReadySessionSandbox(params: {
     throw new Error("Session is archived");
   }
 
+  // A sandbox-free turn needs the repository metadata for GitHub read tools,
+  // not a VM, provision state, skill scan or connection.
+  if (params.sandboxFreeOnly) {
+    return { session, didSetupWorkspace: false, liveSandbox: false };
+  }
+
+  if (session.lifecycleState === "hibernating")
+    throw new Error("Workspace backup in progress; retry shortly");
+
   let activeSession = session;
   if (isSandboxActive(activeSession.sandboxState)) {
     const [
@@ -81,7 +91,7 @@ async function getReadySessionSandbox(params: {
       { isUserAdmin },
       { getUserBillingState },
       { getPlanDefinition },
-      { isSandboxSharedAcrossSessions },
+      { isSandboxSharedAcrossSessions, isReadOnlyReviewSandbox },
     ] = await Promise.all([
       import("@/lib/db/sessions"),
       import("@/lib/db/users"),
@@ -92,8 +102,23 @@ async function getReadySessionSandbox(params: {
 
     const [isAdmin, userSessions] = await Promise.all([
       isUserAdmin(params.userId).catch(() => false),
-      getSessionsByUserId(params.userId).catch(() => []),
+      getSessionsByUserId(params.userId).catch((error) => {
+        if (isReadOnlyReviewSandbox(activeSession)) throw error;
+        return [];
+      }),
     ]);
+    if (
+      isReadOnlyReviewSandbox(activeSession) &&
+      isSandboxSharedAcrossSessions(
+        activeSession.id,
+        activeSession.sandboxState,
+        userSessions,
+      )
+    ) {
+      throw new Error(
+        "Read-only review cannot use a shared workspace. Start a new isolated review.",
+      );
+    }
     const billingState = await getUserBillingState(params.userId, {
       isAdmin,
     }).catch(() => null);
@@ -169,6 +194,7 @@ async function getReadySessionSandbox(params: {
 export async function resolveChatSandboxRuntime(params: {
   userId: string;
   sessionId: string;
+  sandboxFreeOnly?: boolean;
 }): Promise<ResolvedChatSandboxRuntime> {
   "use step";
 
@@ -176,7 +202,19 @@ export async function resolveChatSandboxRuntime(params: {
     await getReadySessionSandbox({
       sessionId: params.sessionId,
       userId: params.userId,
+      sandboxFreeOnly: params.sandboxFreeOnly,
     });
+
+  if (params.sandboxFreeOnly) {
+    return withoutUndefined({
+      didSetupWorkspace: false,
+      sessionTitle: session.title,
+      ...(session.repoOwner ? { repoOwner: session.repoOwner } : {}),
+      ...(session.repoName ? { repoName: session.repoName } : {}),
+      ...(session.branch ? { currentBranch: session.branch } : {}),
+      skills: [],
+    });
+  }
 
   let sandboxState = session.sandboxState;
   if (!sandboxState) {

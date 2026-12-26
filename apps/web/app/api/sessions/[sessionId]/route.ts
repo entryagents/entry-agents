@@ -1,6 +1,7 @@
 import {
   deleteSession,
   getSessionById,
+  unarchiveBoxdSession,
   updateSession,
 } from "@/lib/db/sessions";
 import { getProjectById } from "@/lib/db/projects";
@@ -89,12 +90,49 @@ export async function PATCH(
     return Response.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return Response.json({ error: "Invalid session update" }, { status: 400 });
+  }
+  // Session kind and read-only policy are server-owned. TypeScript alone
+  // does not remove extra fields from the JSON object passed to updateSession.
+  const allowedFields = new Set([
+    "title",
+    "projectId",
+    "status",
+    "linesAdded",
+    "linesRemoved",
+    "prNumber",
+    "prStatus",
+    "permissionModeOverride",
+    "autoCommitPushOverride",
+    "autoCreatePrOverride",
+  ]);
+  if (Object.keys(body).some((key) => !allowedFields.has(key))) {
+    return Response.json(
+      { error: "Unsupported session update field" },
+      { status: 400 },
+    );
+  }
+  if (
+    (existingSession.kind === "pr_review" || existingSession.readOnlyGithub) &&
+    existingSession.status === "archived" &&
+    body.status &&
+    body.status !== "archived"
+  ) {
+    return Response.json(
+      { error: "Completed review is read-only. Start a separate fix chat." },
+      { status: 409 },
+    );
+  }
+
   const shouldStopSandboxAfterArchive =
     body.status === "archived" && existingSession.status !== "archived";
 
   const shouldUnarchive =
     body.status === "running" && existingSession.status === "archived";
 
+  const isBoxdUnarchive =
+    shouldUnarchive && existingSession.sandboxState?.type === "boxd";
   const ARCHIVE_STOP_GRACE_MS = 30_000;
   const hasPendingArchiveSandbox =
     shouldUnarchive &&
@@ -104,11 +142,17 @@ export async function PATCH(
     ? new Date(existingSession.updatedAt).getTime()
     : 0;
   const isFreshArchiveStop =
+    !isBoxdUnarchive &&
     hasPendingArchiveSandbox &&
     Number.isFinite(archiveUpdatedMs) &&
     Date.now() - archiveUpdatedMs < ARCHIVE_STOP_GRACE_MS;
 
-  if (isFreshArchiveStop) {
+  if (
+    isFreshArchiveStop ||
+    (isBoxdUnarchive &&
+      (existingSession.lifecycleState === "hibernating" ||
+        existingSession.lifecycleRunId?.startsWith("verified-cleanup:")))
+  ) {
     return Response.json(
       {
         error:
@@ -156,7 +200,7 @@ export async function PATCH(
     // runtime handle here instead of permanently deadlocking unarchive with 409.
     updatePayload.lifecycleState = null;
     updatePayload.lifecycleError = null;
-    if (hasPendingArchiveSandbox) {
+    if (hasPendingArchiveSandbox && !isBoxdUnarchive) {
       updatePayload.sandboxState = null;
     }
   }
@@ -169,9 +213,20 @@ export async function PATCH(
           logPrefix: "[Sessions]",
         })
       ).session
-    : await updateSession(sessionId, updatePayload);
+    : isBoxdUnarchive
+      ? await unarchiveBoxdSession(sessionId, updatePayload)
+      : await updateSession(sessionId, updatePayload);
 
   if (!updatedSession) {
+    if (isBoxdUnarchive) {
+      return Response.json(
+        {
+          error:
+            "Workspace changed or backup is in progress; retry unarchiving.",
+        },
+        { status: 409 },
+      );
+    }
     return Response.json({ error: "Session not found" }, { status: 404 });
   }
 
@@ -215,6 +270,14 @@ export async function DELETE(
     return Response.json({ error: "Forbidden" }, { status: 403 });
   }
 
-  await deleteSession(sessionId);
+  if (!(await deleteSession(sessionId))) {
+    return Response.json(
+      {
+        error:
+          "Workspace still has a retained machine or is provisioning. Archive it instead; permanent deletion requires verified cleanup.",
+      },
+      { status: 409 },
+    );
+  }
   return Response.json({ success: true });
 }

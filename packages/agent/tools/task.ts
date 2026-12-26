@@ -264,11 +264,15 @@ IMPORTANT:
         // refuse the launch with zero spend. Wording mirrors the main
         // model's window/credit exhaustion notices.
         const reasonText =
-          plan.reason === "window" ? "usage window" : "credit balance";
+          plan.reason === "window"
+            ? "usage window"
+            : plan.reason === "turn"
+              ? "turn spend limit"
+              : "credit balance";
         const refused: ModelMessage[] = [
           {
             role: "assistant",
-            content: `**Task launch deferred**: The user's ${reasonText} is currently exhausted. Please allow the window to reset or replenish credits before launching subagent tasks.`,
+            content: `**Task launch deferred**: The user's ${reasonText} is currently exhausted. Wait for the applicable budget to become available before launching subagent tasks.`,
           },
         ];
         yield {
@@ -343,7 +347,7 @@ IMPORTANT:
 
     try {
       let budgetStopped = false;
-      let budgetStopReason: "window" | "credit" | undefined;
+      let budgetStopReason: "window" | "credit" | "turn" | undefined;
 
       const worktreeNotice = worktreeBranch
         ? `\n- You are isolated in git worktree branch \`${worktreeBranch}\`. Work exclusively within your claimed \`files\`; uncommitted edits are checkpointed onto \`${worktreeBranch}\` automatically on completion.`
@@ -416,6 +420,13 @@ IMPORTANT:
           getOrCreateTeamBoard(teamId),
         );
 
+        const subagentBudgetPlan = billingGuard?.planSubagent(subagentModelId);
+        if (subagentBudgetPlan?.stop) {
+          budgetStopped = true;
+          budgetStopReason = subagentBudgetPlan.reason;
+          break;
+        }
+
         const sharedCallOptions = {
           task,
           instructions,
@@ -443,13 +454,8 @@ IMPORTANT:
           ...(parentContext?.sandboxLifecycleHooks
             ? { sandboxLifecycleHooks: parentContext.sandboxLifecycleHooks }
             : {}),
-          ...(billingGuard
-            ? (() => {
-                const plan = billingGuard.planSubagent(subagentModelId);
-                return plan.maxOutputTokens
-                  ? { maxOutputTokens: plan.maxOutputTokens }
-                  : {};
-              })()
+          ...(subagentBudgetPlan?.maxOutputTokens !== undefined
+            ? { maxOutputTokens: subagentBudgetPlan.maxOutputTokens }
             : {}),
         };
 

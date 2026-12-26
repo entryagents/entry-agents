@@ -35,6 +35,8 @@ const realResolveMcpServerConfig =
 
 const writtenChunks: UIMessageChunk[] = [];
 let runStatus: string = "running";
+const sleepCalls: unknown[] = [];
+let onDurableSleep: (() => void) | undefined;
 
 type TestResolvedChatSandboxRuntime = {
   sandboxState: {
@@ -221,6 +223,9 @@ let testPreferences: {
 
 // Track what the agent stream yields
 let agentStreamParts: Array<Record<string, unknown>> = [];
+let agentStreamSetupError: Error | undefined;
+let agentRawStreamError: Error | undefined;
+let agentStreamAttempts = 0;
 let agentAssistantParts: Array<Record<string, unknown>> | undefined;
 let agentFinishReason = "stop";
 let agentRawFinishReason: string | undefined = "provider_stop";
@@ -282,6 +287,10 @@ function buildAgentSteps() {
 mock.module("workflow", () => ({
   ...realWorkflowModule,
   getWorkflowMetadata: () => ({ workflowRunId: "wrun_test-123" }),
+  sleep: async (duration: unknown) => {
+    sleepCalls.push(duration);
+    onDurableSleep?.();
+  },
   getWritable: () => {
     const writable = new WritableStream<UIMessageChunk>({
       write(chunk) {
@@ -314,7 +323,9 @@ mock.module("@/app/config", () => ({
   webAgent: {
     tools: {},
     stream: async ({ messages }: { messages: unknown }) => {
-      agentInputMessages = messages;
+      agentStreamAttempts++;
+      if (agentStreamSetupError) throw agentStreamSetupError;
+      agentInputMessages = structuredClone(messages);
       return {
         toUIMessageStream: (opts: {
           sendStart?: boolean;
@@ -324,6 +335,7 @@ mock.module("@/app/config", () => ({
             part: Record<string, unknown>;
           }) => unknown;
           onFinish?: (args: { responseMessage: unknown }) => void;
+          onError?: (error: unknown) => string;
         }) => {
           const priorAssistantMessage = opts.originalMessages?.at(-1);
           const assistantMessage = (
@@ -348,6 +360,22 @@ mock.module("@/app/config", () => ({
           // Return an async iterable that yields parts and calls onFinish
           return {
             async *[Symbol.asyncIterator]() {
+              if (agentRawStreamError) {
+                // Mirror the actual SDK: metadata sees the raw top-level
+                // error, then onError converts it into a safe UI chunk.
+                opts.messageMetadata?.({
+                  part: { type: "error", error: agentRawStreamError },
+                });
+                yield {
+                  type: "error",
+                  errorText:
+                    opts.onError?.(agentRawStreamError) ??
+                    "Model request failed",
+                };
+                throw Object.assign(new Error("No output generated"), {
+                  name: "AI_NoOutputGeneratedError",
+                });
+              }
               for (const part of agentStreamParts) {
                 yield part;
 
@@ -479,6 +507,13 @@ mock.module("@/lib/db/platform-settings", () => ({
 
 let testBillingPlan: "free" | "pro" = "pro";
 const realCreditLedger = await import("@/lib/billing/credit-ledger");
+const meteredDebits = mock(
+  async (
+    _userId: string,
+    _usd: number,
+    _options: { billingReference: string },
+  ) => ({ debitedCents: 0 }),
+);
 mock.module("@/lib/billing/credit-ledger", () => ({
   ...realCreditLedger,
   getUserBillingState: mock(() =>
@@ -502,7 +537,7 @@ mock.module("@/lib/billing/credit-ledger", () => ({
   expireStaleTopUps: mock(() => Promise.resolve({ expiredCents: 0 })),
   claimUserBillingTurn: mock(() => Promise.resolve(true)),
   heartbeatUserBillingTurn: mock(() => Promise.resolve()),
-  recordBillableUsage: mock(() => Promise.resolve({ debitedCents: 0 })),
+  recordBillableUsage: meteredDebits,
   releaseUserBillingTurn: mock(() => Promise.resolve()),
 }));
 
@@ -659,13 +694,25 @@ const spyDefaults = new Map(
 beforeEach(() => {
   writtenChunks.length = 0;
   runStatus = "running";
-  agentStreamParts = [{ type: "text-delta", textDelta: "Hi" }];
+  sleepCalls.length = 0;
+  meteredDebits.mockClear();
+  onDurableSleep = undefined;
+  agentStreamSetupError = undefined;
+  agentRawStreamError = undefined;
+  agentStreamAttempts = 0;
+  agentStreamParts = [
+    { type: "text-start", id: "test-text" },
+    { type: "text-delta", id: "test-text", delta: "Hello!" },
+    { type: "text-end", id: "test-text" },
+  ];
   agentAssistantParts = undefined;
   agentFinishReason = "stop";
   agentRawFinishReason = "provider_stop";
   agentTotalUsage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
   mockModelCostCatalog = [];
-  agentResponseMessages = [];
+  agentResponseMessages = [
+    { role: "assistant", content: [{ type: "text", text: "Hello!" }] },
+  ];
   agentResponse = { messages: agentResponseMessages };
   agentWarnings = undefined;
   agentRequestBody = undefined;
@@ -763,8 +810,279 @@ describe("runAgentWorkflow", () => {
     const types = writtenChunks.map((chunk) => chunk.type);
     expect(types[0]).toBe("start");
     expect(types[types.length - 1]).toBe("finish");
-    expect(spies.persistAssistantMessageInternal).toHaveBeenCalledTimes(1);
+    expect(spies.persistAssistantMessageInternal).toHaveBeenCalledTimes(2);
     expect(spies.persistAssistantMessage).not.toHaveBeenCalled();
+  });
+
+  test("empty provider stop does not end a background turn; durable retry produces the missing reply", async () => {
+    agentStreamParts = [
+      { type: "start-step" },
+      { type: "finish-step", finishReason: "stop", usage: agentTotalUsage },
+    ];
+    agentAssistantParts = [];
+    agentResponseMessages = [];
+    agentResponse = { messages: agentResponseMessages };
+    onDurableSleep = () => {
+      agentStreamParts = [
+        { type: "text-start", id: "retry-text" },
+        { type: "text-delta", id: "retry-text", delta: "Recovered reply" },
+        { type: "text-end", id: "retry-text" },
+      ];
+      agentAssistantParts = [{ type: "text", text: "Recovered reply" }];
+      agentResponseMessages = [
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "Recovered reply" }],
+        },
+      ];
+      agentResponse = { messages: agentResponseMessages };
+    };
+    await runAgentWorkflow(makeOptions());
+    expect(sleepCalls.length).toBe(1);
+    expect(
+      writtenChunks.some(
+        (chunk) =>
+          chunk.type === "text-delta" && chunk.delta === "Recovered reply",
+      ),
+    ).toBe(true);
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalledTimes(1);
+  });
+
+  test("metered empty attempt carries its reported usage and cost into the next attempt and distinct debit reference", async () => {
+    mockModelCostCatalog = [
+      {
+        id: "gpt-4",
+        name: "Priced Gateway Model",
+        modelType: "language",
+        cost: { input: 100, output: 300 },
+      },
+    ];
+    const finish = {
+      type: "finish-step",
+      finishReason: "stop",
+      usage: agentTotalUsage,
+    };
+    agentStreamParts = [{ type: "start-step" }, finish];
+    agentAssistantParts = [];
+    agentResponseMessages = [];
+    agentResponse = { messages: agentResponseMessages };
+    onDurableSleep = () => {
+      agentStreamParts = [
+        { type: "text-start", id: "retry" },
+        { type: "text-delta", id: "retry", delta: "Recovered" },
+        { type: "text-end", id: "retry" },
+        finish,
+      ];
+      agentAssistantParts = [{ type: "text", text: "Recovered" }];
+      agentResponseMessages = [
+        { role: "assistant", content: [{ type: "text", text: "Recovered" }] },
+      ];
+      agentResponse = { messages: agentResponseMessages };
+    };
+    await runAgentWorkflow(makeOptions());
+    expect(sleepCalls).toHaveLength(1);
+    expect(
+      meteredDebits.mock.calls.map((call) => call[2].billingReference),
+    ).toEqual([
+      "wrun_test-123:main-step:1",
+      "wrun_test-123:main-step:1:retry:1",
+    ]);
+    expect(meteredDebits.mock.calls.map((call) => call[1])).toEqual([
+      0.0025, 0.0025,
+    ]);
+    const recorded = spies.recordWorkflowUsage.mock.calls as unknown[][];
+    expect(recorded.at(-1)?.[2]).toMatchObject({
+      inputTokens: 20,
+      outputTokens: 10,
+    });
+    const finalCalls = spies.persistFinalAssistantMessage.mock
+      .calls as unknown[][];
+    expect(finalCalls.at(-1)?.[1]).toMatchObject({
+      metadata: {
+        totalMessageCost: 0.005,
+        totalMessageUsage: { inputTokens: 20, outputTokens: 10 },
+      },
+    });
+  });
+
+  test("reported costs of empty retries count toward turn cap and stop further attempts", async () => {
+    mockModelCostCatalog = [
+      {
+        id: "gpt-4",
+        name: "Priced Gateway Model",
+        modelType: "language",
+        cost: { input: 0.4, output: 1 },
+      },
+    ];
+    // A realistic input-only empty response: 10k tokens at $0.40/M.
+    agentTotalUsage = {
+      inputTokens: 10_000,
+      outputTokens: 0,
+      totalTokens: 10_000,
+    };
+    agentStreamParts = [
+      { type: "start-step" },
+      { type: "finish-step", finishReason: "stop", usage: agentTotalUsage },
+    ];
+    agentAssistantParts = [];
+    agentResponseMessages = [];
+    agentResponse = { messages: agentResponseMessages };
+    // Each reported attempt costs $0.004; cumulative $0.008 rounds to
+    // the existing one-cent cap. It must not schedule a third attempt.
+    await runAgentWorkflow(makeOptions({ maxTurnSpendCents: 1 }));
+    expect(sleepCalls).toHaveLength(1);
+    expect(agentStreamAttempts).toBe(2);
+    expect(meteredDebits.mock.calls.map((call) => call[1])).toEqual([
+      0.004, 0.004,
+    ]);
+  });
+
+  test("turn cap rejects unaffordable input before the provider is called", async () => {
+    mockModelCostCatalog = [
+      {
+        id: "gpt-4",
+        name: "Expensive Gateway Model",
+        modelType: "language",
+        cost: { input: 200, output: 400 },
+      },
+    ];
+    await runAgentWorkflow(makeOptions({ maxTurnSpendCents: 1 }));
+    expect(agentStreamAttempts).toBe(0);
+    expect(sleepCalls).toHaveLength(0);
+    expect(meteredDebits).not.toHaveBeenCalled();
+  });
+
+  test.each([400, 180_000])(
+    "turn spend preflight checks %p chars of next-step tool context before calling model",
+    async (size) => {
+      mockModelCostCatalog = [
+        {
+          id: "gpt-4",
+          name: "Priced model",
+          modelType: "language",
+          cost: { input: 2, output: 6 },
+        },
+      ];
+      agentTotalUsage = {
+        inputTokens: 10_000,
+        outputTokens: 100,
+        totalTokens: 10_100,
+      };
+      agentFinishReason = "tool-calls";
+      agentStreamParts = [
+        {
+          type: "finish-step",
+          finishReason: "tool-calls",
+          usage: agentTotalUsage,
+        },
+      ];
+      agentResponseMessages = [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool-call",
+              toolCallId: "read-1",
+              toolName: "read",
+              input: { path: "src" },
+            },
+          ],
+        },
+        {
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: "read-1",
+              toolName: "read",
+              output: { type: "text", value: "x".repeat(size) },
+            },
+          ],
+        },
+      ];
+      agentResponse = { messages: agentResponseMessages };
+      await runAgentWorkflow(
+        makeOptions({ maxSteps: 2, maxTurnSpendCents: 10 }),
+      );
+      expect(agentStreamAttempts).toBe(size < 1000 ? 2 : 1);
+      if (size >= 1000) expect(meteredDebits.mock.calls).toHaveLength(1);
+    },
+  );
+
+  function paidRouteUnavailableError() {
+    return Object.assign(
+      new Error(
+        "This model is unavailable for free. The paid version is available now - use this slug instead: meta/muse-ember-1.1",
+      ),
+      {
+        name: "AI_APICallError",
+        statusCode: 404,
+        isRetryable: false,
+        url: "https://offline.invalid/v1/chat/completions",
+      },
+    );
+  }
+
+  test("permanent Muse route 404 in a streamed error is not converted into no-output or retried", async () => {
+    agentRawStreamError = paidRouteUnavailableError();
+    await expect(runAgentWorkflow(makeOptions())).rejects.toThrow(
+      "Model unavailable. Pick another model and resend.",
+    );
+    expect(agentStreamAttempts).toBe(1);
+    expect(sleepCalls).toHaveLength(0);
+    expect(meteredDebits).not.toHaveBeenCalled();
+    expect(spies.persistAssistantMessage).toHaveBeenCalledWith(
+      "chat-1",
+      expect.objectContaining({
+        parts: expect.arrayContaining([
+          {
+            type: "text",
+            text: "Model unavailable. Pick another model and resend.",
+          },
+        ]),
+      }),
+    );
+    const recorded = spies.recordWorkflowUsage.mock.calls as unknown[][];
+    expect(recorded.at(-1)?.[5]).toMatchObject({
+      errorMessage: expect.stringContaining("Provider HTTP 404"),
+    });
+    expect(JSON.stringify(writtenChunks)).not.toContain(
+      "paid version is available",
+    );
+  });
+
+  test("permanent provider setup errors make one attempt without transport or durable retry", async () => {
+    agentStreamSetupError = paidRouteUnavailableError();
+    await expect(runAgentWorkflow(makeOptions())).rejects.toThrow(
+      /model unavailable/i,
+    );
+    expect(agentStreamAttempts).toBe(1);
+    expect(sleepCalls).toHaveLength(0);
+    expect(meteredDebits).not.toHaveBeenCalled();
+  });
+
+  test("persistent provider no-output is retried twice durably, never in a nested transport loop", async () => {
+    agentStreamSetupError = Object.assign(
+      new Error("No output generated by provider"),
+      { name: "AI_NoOutputGeneratedError" },
+    );
+    await expect(runAgentWorkflow(makeOptions())).rejects.toThrow(
+      /empty response/i,
+    );
+    expect(agentStreamAttempts).toBe(3);
+    expect(sleepCalls).toHaveLength(2);
+    expect(meteredDebits).not.toHaveBeenCalled();
+    expect(spies.persistAssistantMessage).toHaveBeenCalledWith(
+      "chat-1",
+      expect.objectContaining({
+        parts: expect.arrayContaining([
+          expect.objectContaining({
+            type: "text",
+            text: expect.stringMatching(/empty response/i),
+          }),
+        ]),
+      }),
+    );
   });
 
   test("sends start and finish chunks to writable", async () => {
@@ -901,7 +1219,7 @@ describe("runAgentWorkflow", () => {
   test("persists assistant message after run", async () => {
     await runAgentWorkflow(makeOptions());
 
-    expect(spies.persistAssistantMessageInternal).toHaveBeenCalledTimes(1);
+    expect(spies.persistAssistantMessageInternal).toHaveBeenCalledTimes(2);
     expect(spies.persistAssistantMessage).not.toHaveBeenCalled();
     const paCalls = spies.persistAssistantMessageInternal.mock
       .calls as unknown[][];
@@ -1557,6 +1875,36 @@ describe("runAgentWorkflow", () => {
     );
   });
 
+  test("forwards sandbox-free mode to runtime and blocks automatic commits even with an existing sandbox", async () => {
+    await runAgentWorkflow(
+      makeOptions({
+        sandboxFreeOnly: true,
+        autoCommitEnabled: true,
+        autoCreatePrEnabled: true,
+      }),
+    );
+    expect(spies.resolveChatSandboxRuntime).toHaveBeenCalledWith({
+      userId: "user-1",
+      sessionId: "session-1",
+      sandboxFreeOnly: true,
+    });
+    expect(spies.hasAutoCommitChangesStep).not.toHaveBeenCalled();
+    expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+    expect(spies.runAutoCreatePrStep).not.toHaveBeenCalled();
+  });
+
+  test("read-only review does not auto-commit or push even with enabled user settings", async () => {
+    await runAgentWorkflow(
+      makeOptions({
+        readOnlyGithub: true,
+        autoCommitEnabled: true,
+        autoCreatePrEnabled: true,
+      }),
+    );
+    expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+    expect(spies.runAutoCreatePrStep).not.toHaveBeenCalled();
+  });
+
   test("runs auto PR creation when enabled and not aborted", async () => {
     await runAgentWorkflow(
       makeOptions({
@@ -1865,6 +2213,41 @@ describe("runAgentWorkflow", () => {
     expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
   });
 
+  test("stop plus pending approval does not dequeue a user prompt or mutate GitHub", async () => {
+    agentAssistantParts = [
+      {
+        type: "tool-bash",
+        toolCallId: "approval-1",
+        state: "approval-requested",
+        input: { command: "pnpm test" },
+        approval: { id: "approval-1" },
+      },
+      { type: "text", text: "Waiting for approval." },
+    ];
+
+    await runAgentWorkflow(
+      makeOptions({ autoCommitEnabled: true, autoCreatePrEnabled: true }),
+    );
+
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalled();
+    expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+    expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+    expect(spies.runAutoCreatePrStep).not.toHaveBeenCalled();
+  });
+
+  test("known length stop preserves explicit queued user continuation without an auto-commit", async () => {
+    agentFinishReason = "length";
+    agentRawFinishReason = "length";
+    await runAgentWorkflow(
+      makeOptions({ autoCommitEnabled: true, autoCreatePrEnabled: true }),
+    );
+
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalled();
+    expect(spies.startNextQueuedWorkflowStep).toHaveBeenCalledTimes(1);
+    expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+    expect(spies.runAutoCreatePrStep).not.toHaveBeenCalled();
+  });
+
   test("chains next queued prompt into a fresh durable workflow after turn finalization", async () => {
     const callOrder: string[] = [];
     spies.persistFinalAssistantMessage.mockImplementationOnce(async () => {
@@ -2013,7 +2396,9 @@ describe("runAgentWorkflow", () => {
       webAgent: {
         tools: {},
         stream: async () => {
-          throw new Error("Agent failed");
+          throw Object.assign(new Error("Session is archived"), {
+            name: "FatalError",
+          });
         },
       },
     }));
@@ -2052,6 +2437,7 @@ describe("runAgentWorkflow", () => {
       webAgent: {
         tools: {},
         stream: async () => {
+          runStatus = "cancelled";
           throw Object.assign(new Error("The operation was aborted"), {
             name: "AbortError",
           });
@@ -2263,6 +2649,122 @@ describe("runAgentWorkflow", () => {
       "HIGH-PRIORITY STEERING INBOX INTERVENTION",
     );
     expect(step2Text).toContain("tc-inbox-1");
+  });
+
+  test("reasoning-only stream interrupted after finish metadata retries rather than returning a false success", async () => {
+    let streamCalls = 0;
+    mock.module("@/app/config", () => ({
+      ...realAppConfig,
+      webAgent: {
+        tools: {},
+        stream: async () => {
+          streamCalls++;
+          const interrupted = streamCalls === 1;
+          return {
+            toUIMessageStream: async function* ({
+              messageMetadata,
+              onFinish,
+            }: {
+              messageMetadata?: (ev: {
+                part: Record<string, unknown>;
+              }) => unknown;
+              onFinish?: (ev: { responseMessage: unknown }) => void;
+            }) {
+              yield { type: "start-step" };
+              if (interrupted) {
+                yield { type: "reasoning-start", id: "r1" };
+                yield { type: "reasoning-delta", id: "r1", delta: "Thinking" };
+                messageMetadata?.({
+                  part: {
+                    type: "finish-step",
+                    finishReason: "stop",
+                    rawFinishReason: "stop",
+                    usage: { inputTokens: 10, outputTokens: 5 },
+                  },
+                });
+                throw new Error("provider stream closed");
+              }
+              yield { type: "text-start", id: "recovered" };
+              yield { type: "text-delta", id: "recovered", delta: "Recovered" };
+              onFinish?.({
+                responseMessage: {
+                  id: "assistant-1",
+                  role: "assistant",
+                  parts: [{ type: "text", text: "Recovered" }],
+                },
+              });
+            },
+            totalUsage: Promise.resolve({ inputTokens: 10, outputTokens: 5 }),
+            finishReason: Promise.resolve("stop"),
+            rawFinishReason: Promise.resolve("stop"),
+            response: Promise.resolve({
+              messages: interrupted
+                ? []
+                : [{ role: "assistant", content: "Recovered" }],
+            }),
+            steps: Promise.resolve([]),
+          };
+        },
+      },
+    }));
+    const { runAgentWorkflow: reloadedRun } = await import("./chat");
+    await reloadedRun(makeOptions({ maxSteps: 10 }));
+    expect(streamCalls).toBe(2);
+    expect(sleepCalls).toHaveLength(1);
+    expect(
+      writtenChunks.some(
+        (chunk) => chunk.type === "text-delta" && chunk.delta === "Recovered",
+      ),
+    ).toBe(true);
+  });
+
+  test("does not replay a tool after its stream is interrupted before a result", async () => {
+    let streamCalls = 0;
+    mock.module("@/app/config", () => ({
+      ...realAppConfig,
+      webAgent: {
+        tools: {},
+        stream: async () => {
+          streamCalls++;
+          return {
+            toUIMessageStream: async function* ({
+              messageMetadata,
+            }: {
+              messageMetadata?: (ev: {
+                part: Record<string, unknown>;
+              }) => unknown;
+            }) {
+              yield { type: "start-step" };
+              yield {
+                type: "tool-input-available",
+                toolCallId: "possibly-executed-write",
+                toolName: "write",
+                input: { filePath: "app/page.tsx", content: "hello" },
+              };
+              messageMetadata?.({
+                part: {
+                  type: "finish-step",
+                  finishReason: "tool-calls",
+                  rawFinishReason: "tool_calls",
+                  usage: { inputTokens: 10, outputTokens: 5 },
+                },
+              });
+              throw new Error("provider stream closed after tool execution");
+            },
+            totalUsage: Promise.resolve({ inputTokens: 10, outputTokens: 5 }),
+            finishReason: Promise.resolve("error"),
+            rawFinishReason: Promise.resolve("error"),
+            response: Promise.resolve({ messages: [] }),
+            steps: Promise.resolve([]),
+          };
+        },
+      },
+    }));
+    const { runAgentWorkflow: reloadedRun } = await import("./chat");
+    await expect(reloadedRun(makeOptions({ maxSteps: 10 }))).rejects.toThrow();
+    expect(streamCalls).toBe(1);
+    expect(sleepCalls).toHaveLength(0);
+    expect(spies.persistAssistantMessageInternal).toHaveBeenCalled();
   });
 
   test("reconstructs completed tool history on metadata rejection and breaks zero-progress tool-calls loops instead of repeating forever", async () => {

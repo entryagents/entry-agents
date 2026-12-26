@@ -3,7 +3,7 @@ import { getAdminModelAlerts } from "@/lib/db/admin-activity";
 import { getStuckArchivedSessions } from "@/lib/db/sessions";
 import { kickArchiveSandboxStopWorkflow } from "@/lib/sandbox/archive-sandbox-kick";
 import { reapExpiredBoxdSnapshots } from "@/lib/sandbox/snapshot-retention";
-import { ensureAutomationSchedulerRunning } from "@/app/workflows/automation-scheduler";
+import { ensureAutomationSchedulerRunning } from "@/lib/automations/scheduler-control";
 import { listOverdueActiveAutomations } from "@/lib/db/automations";
 import { checkAndNotifyTelegramAlerts } from "@/lib/telegram-alerts";
 

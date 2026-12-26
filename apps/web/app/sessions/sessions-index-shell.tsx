@@ -1,6 +1,11 @@
 "use client";
 
 import { Lock } from "lucide-react";
+import { fetchReviewFixDraft } from "@/components/github/review-fix-draft-dialog";
+import {
+  parseReviewFixQuery,
+  type ReviewFixDraft,
+} from "@/lib/review/fix-draft";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -50,6 +55,54 @@ export function SessionsIndexShell() {
   const paramRepoName = searchParams.get("repoName");
   const paramBranch = searchParams.get("branch");
   const paramPrompt = searchParams.get("prompt");
+  const reviewRunId = searchParams.get("reviewFixRunId");
+  const reviewFixKey = searchParams.toString();
+  const [loadedReviewFixDraft, setReviewFixDraft] =
+    useState<ReviewFixDraft | null>(null);
+  const [reviewFixError, setReviewFixError] = useState<string | null>(null);
+  const expectedSelection = reviewRunId
+    ? parseReviewFixQuery(new URLSearchParams(reviewFixKey), reviewRunId)
+    : null;
+  const reviewFixDraft =
+    loadedReviewFixDraft &&
+    expectedSelection &&
+    loadedReviewFixDraft.selection.runId === expectedSelection.runId &&
+    loadedReviewFixDraft.selection.chatId === expectedSelection.chatId &&
+    loadedReviewFixDraft.selection.findingIndex ===
+      expectedSelection.findingIndex &&
+    loadedReviewFixDraft.selection.expectedHeadSha ===
+      expectedSelection.expectedHeadSha
+      ? loadedReviewFixDraft
+      : null;
+  useEffect(() => {
+    setReviewFixDraft(null);
+    setReviewFixError(null);
+    if (!reviewRunId) return;
+    const selection = parseReviewFixQuery(
+      new URLSearchParams(reviewFixKey),
+      reviewRunId,
+    );
+    if (!selection?.expectedHeadSha) {
+      setReviewFixError(
+        "This review fix link is missing its verified revision.",
+      );
+      return;
+    }
+    const controller = new AbortController();
+    void fetchReviewFixDraft(selection, controller.signal)
+      .then((draft) => {
+        if (!controller.signal.aborted) setReviewFixDraft(draft);
+      })
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted)
+          setReviewFixError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load the review fix draft.",
+          );
+      });
+    return () => controller.abort();
+  }, [reviewRunId, reviewFixKey]);
 
   const { mutate: globalMutate } = useSWRConfig();
   const { createSession } = useSessionsShell();
@@ -69,7 +122,11 @@ export function SessionsIndexShell() {
   } = useModelOptions();
 
   const { projects: projectGroups, standaloneSessions } = useMemo(
-    () => groupSessionsByProject(sessions, projects),
+    () =>
+      groupSessionsByProject(
+        sessions.filter((s) => !s.kind || s.kind === "interactive"),
+        projects,
+      ),
     [projects, sessions],
   );
 
@@ -260,7 +317,24 @@ export function SessionsIndexShell() {
 
   const handleSubmitMessage = useCallback(
     async (built: BuiltComposerMessage) => {
-      if (isCreating || composerGate || isPaidModelBlockedForFreeUser) return;
+      if (isCreating || composerGate || isPaidModelBlockedForFreeUser)
+        return false;
+      if (
+        reviewRunId &&
+        (!reviewFixDraft ||
+          selectedTarget.kind !== "github" ||
+          selectedTarget.repoOwner.toLowerCase() !==
+            reviewFixDraft.repoOwner.toLowerCase() ||
+          selectedTarget.repoName.toLowerCase() !==
+            reviewFixDraft.repoName.toLowerCase() ||
+          selectedBranch !== reviewFixDraft.branch ||
+          isNewBranch)
+      ) {
+        toast.error(
+          "The review fix target changed. Reopen the verified review draft.",
+        );
+        return false;
+      }
       setIsCreating(true);
       try {
         const trimmedDisplayText = built.displayText.trim();
@@ -273,12 +347,18 @@ export function SessionsIndexShell() {
         // prompt submission (never eagerly on sidebar click) so both chats
         // share the same sandbox seamlessly.
         if (selectedTarget.kind === "session") {
+          const initialMessage = buildUserMessageFromComposerPayload(
+            built.payload,
+            built.clientMessageId,
+          );
           const res = await fetch(
             `/api/sessions/${selectedTarget.sessionId}/chats`,
             {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
+                id: `chat_${initialMessage.id}`,
+                initialMessage,
                 ...(initialTitle ? { title: initialTitle } : {}),
                 ...(effectiveModelId ? { modelId: effectiveModelId } : {}),
                 ...(reasoningEffort !== null ? { reasoningEffort } : {}),
@@ -287,40 +367,22 @@ export function SessionsIndexShell() {
           );
           const data = (await res.json()) as {
             chat?: { id: string; title: string; modelId?: string | null };
+            initialMessagePersisted?: boolean;
             error?: string;
           };
-          if (!res.ok || !data.chat) {
-            throw new Error(data.error ?? "Failed to create chat");
+          if (!res.ok || !data.chat || !data.initialMessagePersisted) {
+            throw new Error(data.error ?? "Failed to save child chat prompt");
           }
-
-          const createdChat = data.chat;
           void globalMutate(`/api/sessions/${selectedTarget.sessionId}/chats`);
-
-          router.push(`/chats/${createdChat.id}`, { scroll: false });
-
-          void startInitialChatOnServer({
-            sessionId: selectedTarget.sessionId,
-            chatId: createdChat.id,
-            built,
-          }).catch((error) => {
-            console.error("Failed to start child chat on server:", error);
-          });
-
-          void generateAndApplyInitialTitle({
-            sessionId: selectedTarget.sessionId,
-            chatId: createdChat.id,
-            displayText: built.displayText,
-            onTitleResolved: () => {
-              void globalMutate(
-                `/api/sessions/${selectedTarget.sessionId}/chats`,
-              );
-            },
-          });
-          return;
+          // The server has acknowledged the exact first user row; navigating
+          // or closing the page cannot erase the prompt.
+          router.push(`/chats/${data.chat.id}`, { scroll: false });
+          return true;
         }
 
         const initialMessage = buildUserMessageFromComposerPayload(
           built.payload,
+          built.clientMessageId,
         );
 
         const repoPayload =
@@ -349,6 +411,7 @@ export function SessionsIndexShell() {
           chat,
           workflowRunId,
           initialWorkflowScheduled,
+          initialMessageAccepted,
         } = await createSession({
           ...(initialTitle ? { title: initialTitle } : {}),
           ...repoPayload,
@@ -359,63 +422,70 @@ export function SessionsIndexShell() {
           ...(effectiveModelId ? { modelId: effectiveModelId } : {}),
           ...(reasoningEffort !== null ? { reasoningEffort } : {}),
           initialMessage,
-        });
-
-        router.push(`/chats/${chat.id}`, {
-          scroll: false,
+          ...(reviewRunId && reviewFixDraft
+            ? {
+                reviewFix: reviewFixDraft.selection,
+                autoCommitPush: false,
+                autoCreatePr: false,
+                permissionModeOverride: "ask" as const,
+              }
+            : {}),
         });
 
         const serverStartedWorkflow = Boolean(
           workflowRunId || initialWorkflowScheduled,
         );
 
-        if (!serverStartedWorkflow) {
-          void startInitialChatOnServer({
+        const startFallbackWorkflow =
+          !serverStartedWorkflow && !initialMessageAccepted;
+        if (startFallbackWorkflow) {
+          await startInitialChatOnServer({
             sessionId: createdSession.id,
             chatId: chat.id,
-            built,
-          }).catch((error) => {
-            console.error("Failed to start initial chat on server:", error);
+            built: { ...built, clientMessageId: initialMessage.id },
           });
         }
 
-        void globalMutate<{
-          sessions: SessionWithUnread[];
-          archivedCount?: number;
-        }>(
-          "/api/sessions",
-          (current) => {
-            if (!current) return current;
-            return {
-              ...current,
-              sessions: current.sessions.map((s) =>
-                s.id === createdSession.id
-                  ? { ...s, hasStreaming: true, latestChatId: chat.id }
-                  : s,
-              ),
-            };
-          },
-          { revalidate: false },
-        );
+        router.push(`/chats/${chat.id}`, { scroll: false });
 
-        void globalMutate<{
-          chats?: Array<Record<string, unknown>>;
-          defaultModelId?: string | null;
-        }>(
-          `/api/sessions/${createdSession.id}/chats`,
-          (current) => {
-            if (!current?.chats) return current;
-            return {
-              ...current,
-              chats: current.chats.map((c) =>
-                c.id === chat.id ? { ...c, isStreaming: true } : c,
-              ),
-            };
-          },
-          { revalidate: false },
-        );
+        if (!initialMessageAccepted || serverStartedWorkflow) {
+          void globalMutate<{
+            sessions: SessionWithUnread[];
+            archivedCount?: number;
+          }>(
+            "/api/sessions",
+            (current) => {
+              if (!current) return current;
+              return {
+                ...current,
+                sessions: current.sessions.map((s) =>
+                  s.id === createdSession.id
+                    ? { ...s, hasStreaming: true, latestChatId: chat.id }
+                    : s,
+                ),
+              };
+            },
+            { revalidate: false },
+          );
 
-        if (!serverStartedWorkflow) {
+          void globalMutate<{
+            chats?: Array<Record<string, unknown>>;
+            defaultModelId?: string | null;
+          }>(
+            `/api/sessions/${createdSession.id}/chats`,
+            (current) => {
+              if (!current?.chats) return current;
+              return {
+                ...current,
+                chats: current.chats.map((c) =>
+                  c.id === chat.id ? { ...c, isStreaming: true } : c,
+                ),
+              };
+            },
+            { revalidate: false },
+          );
+        }
+        if (startFallbackWorkflow) {
           void generateAndApplyInitialTitle({
             sessionId: createdSession.id,
             chatId: chat.id,
@@ -442,15 +512,19 @@ export function SessionsIndexShell() {
             },
           });
         }
+        return true;
       } catch (error) {
         setIsCreating(false);
         toast.error(
           error instanceof Error ? error.message : "Failed to start chat",
         );
+        return false;
       }
     },
     [
       composerGate,
+      reviewRunId,
+      reviewFixDraft,
       createSession,
       effectiveModelId,
       globalMutate,
@@ -489,100 +563,148 @@ export function SessionsIndexShell() {
         <div className="w-full max-w-3xl space-y-3">
           <div className="mb-3 text-center">
             <h1 className="text-2xl font-medium tracking-tight text-foreground sm:text-3xl">
-              What do you want to build?
+              {reviewRunId ? "Review fix draft" : "What do you want to build?"}
             </h1>
           </div>
 
           {/* Clean project / repo picker on left, branch picker on right above composer */}
-          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-            <NewChatProjectPicker
-              target={selectedTarget}
-              projectGroups={projectGroups}
-              standaloneSessions={standaloneSessions}
-              onSelectTarget={handleSelectTarget}
-              onCreateFolder={createProject}
-              onCreateRepoProject={createRepoProject}
-            />
-            {selectedTarget.kind === "github" && (
-              <NewChatBranchPicker
-                owner={selectedTarget.repoOwner}
-                repo={selectedTarget.repoName}
-                selectedBranch={selectedBranch}
-                isNewBranch={isNewBranch}
-                onChange={({ branch, isNewBranch: nextNew }) => {
-                  setSelectedBranch(branch);
-                  setIsNewBranch(nextNew);
-                }}
+          {reviewRunId ? (
+            <div className="space-y-2 rounded-lg border p-3 text-sm">
+              {reviewFixError ? (
+                <p role="alert" className="text-destructive">
+                  {reviewFixError}
+                </p>
+              ) : reviewFixDraft ? (
+                <>
+                  <p className="break-all font-medium">
+                    {reviewFixDraft.repoOwner}/{reviewFixDraft.repoName} · PR #
+                    {reviewFixDraft.prNumber}
+                  </p>
+                  <p className="break-all text-xs text-muted-foreground">
+                    Branch {reviewFixDraft.branch} · reviewed commit{" "}
+                    {reviewFixDraft.selection.expectedHeadSha.slice(0, 12)} ·{" "}
+                    {reviewFixDraft.findings.length} finding(s)
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Send uses your model credits and workspace allowance. Ask
+                    approvals; no automatic push or PR creation.
+                  </p>
+                </>
+              ) : (
+                <p role="status" className="text-muted-foreground">
+                  Validating review draft…
+                </p>
+              )}
+              <button
+                className="text-xs underline"
+                type="button"
+                onClick={() => router.replace("/chats")}
+              >
+                Leave review draft
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+              <NewChatProjectPicker
+                target={selectedTarget}
+                projectGroups={projectGroups}
+                standaloneSessions={standaloneSessions}
+                onSelectTarget={handleSelectTarget}
+                onCreateFolder={createProject}
+                onCreateRepoProject={createRepoProject}
               />
-            )}
-          </div>
+              {selectedTarget.kind === "github" && (
+                <NewChatBranchPicker
+                  owner={selectedTarget.repoOwner}
+                  repo={selectedTarget.repoName}
+                  selectedBranch={selectedBranch}
+                  isNewBranch={isNewBranch}
+                  onChange={({ branch, isNewBranch: nextNew }) => {
+                    setSelectedBranch(branch);
+                    setIsNewBranch(nextNew);
+                  }}
+                />
+              )}
+            </div>
+          )}
 
-          <ChatComposer
-            isArchived={false}
-            isChatInFlight={isCreating}
-            hasPendingResponse={isCreating}
-            composerGate={composerGate}
-            modelId={effectiveModelId}
-            reasoningEffort={reasoningEffort}
-            modelOptions={modelOptions}
-            modelOptionsLoading={modelOptionsLoading}
-            isFreeTierLocked={isFreeTierLocked}
-            freePlanModelId={freePlanModelId}
-            freeTierAllowedModelIds={freeTierAllowedModelIds}
-            onModelChange={setSelectedModelId}
-            onReasoningEffortChange={setReasoningEffort}
-            onUpgradeRequired={() => {
-              router.push("/pricing");
-            }}
-            permissionMode={permissionMode}
-            isTogglingPermissionMode={false}
-            onPermissionModeChange={setPermissionMode}
-            files={null}
-            filesLoading={false}
-            skills={null}
-            skillsLoading={false}
-            pendingQuestions={[]}
-            hasPendingQuestion={false}
-            onSubmitQuestionAnswers={() => {}}
-            onCancelQuestion={() => {}}
-            queuedCount={0}
-            inboxUnreadCount={0}
-            isSendingInbox={false}
-            onSubmitMessage={handleSubmitMessage}
-            onEnqueueMessage={() => {}}
-            onSendInboxMessage={async () => false}
-            onStopStream={() => {}}
-            initialDraftText={paramPrompt}
-            overlaySlot={
-              composerGate ? (
-                <div className="absolute inset-0 z-20 flex flex-wrap items-center justify-center gap-2 rounded-2xl bg-background/80 px-4 backdrop-blur-md">
-                  <button
-                    type="button"
-                    onClick={() => router.push("/pricing")}
-                    className="flex items-center gap-2 rounded-full bg-background px-4 py-2 text-sm font-medium text-foreground shadow-md ring-1 ring-border transition-colors hover:bg-muted cursor-pointer"
-                  >
-                    <Lock className="h-4 w-4 shrink-0" />
-                    <span>
-                      {composerGate.reason ||
-                        "Free tier ended — upgrade your account to use Entry"}
-                    </span>
-                  </button>
-                  {!freeTierGate &&
-                    !creditGate?.blocked &&
-                    isPaidModelBlockedForFreeUser &&
-                    unlockedFreeModelId && (
-                      <button
-                        type="button"
-                        onClick={() => setSelectedModelId(unlockedFreeModelId)}
-                        className="rounded-full border border-border bg-muted/60 px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-muted cursor-pointer"
-                      >
-                        Use free model
-                      </button>
-                    )}
-                </div>
-              ) : null
-            }
-          />
+          {!reviewRunId || reviewFixDraft ? (
+            <ChatComposer
+              isArchived={false}
+              isChatInFlight={isCreating}
+              hasPendingResponse={isCreating}
+              composerGate={composerGate}
+              modelId={effectiveModelId}
+              reasoningEffort={reasoningEffort}
+              modelOptions={modelOptions}
+              modelOptionsLoading={modelOptionsLoading}
+              isFreeTierLocked={isFreeTierLocked}
+              freePlanModelId={freePlanModelId}
+              freeTierAllowedModelIds={freeTierAllowedModelIds}
+              onModelChange={setSelectedModelId}
+              onReasoningEffortChange={setReasoningEffort}
+              onUpgradeRequired={() => {
+                router.push("/pricing");
+              }}
+              permissionMode={reviewFixDraft ? "ask" : permissionMode}
+              isTogglingPermissionMode={Boolean(reviewFixDraft)}
+              onPermissionModeChange={
+                reviewFixDraft ? () => {} : setPermissionMode
+              }
+              files={null}
+              filesLoading={false}
+              skills={null}
+              skillsLoading={false}
+              pendingQuestions={[]}
+              hasPendingQuestion={false}
+              onSubmitQuestionAnswers={() => {}}
+              onCancelQuestion={() => {}}
+              queuedCount={0}
+              inboxUnreadCount={0}
+              isSendingInbox={false}
+              onSubmitMessage={handleSubmitMessage}
+              onEnqueueMessage={() => false}
+              onSendInboxMessage={async () => false}
+              onStopStream={() => {}}
+              key={
+                reviewFixDraft
+                  ? `${reviewFixDraft.selection.runId}:${reviewFixDraft.selection.findingIndex ?? "all"}`
+                  : "new-chat"
+              }
+              initialDraftText={reviewFixDraft?.prompt ?? paramPrompt}
+              overlaySlot={
+                composerGate ? (
+                  <div className="absolute inset-0 z-20 flex flex-wrap items-center justify-center gap-2 rounded-2xl bg-background/80 px-4 backdrop-blur-md">
+                    <button
+                      type="button"
+                      onClick={() => router.push("/pricing")}
+                      className="flex items-center gap-2 rounded-full bg-background px-4 py-2 text-sm font-medium text-foreground shadow-md ring-1 ring-border transition-colors hover:bg-muted cursor-pointer"
+                    >
+                      <Lock className="h-4 w-4 shrink-0" />
+                      <span>
+                        {composerGate.reason ||
+                          "Free tier ended — upgrade your account to use Entry"}
+                      </span>
+                    </button>
+                    {!freeTierGate &&
+                      !creditGate?.blocked &&
+                      isPaidModelBlockedForFreeUser &&
+                      unlockedFreeModelId && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedModelId(unlockedFreeModelId)
+                          }
+                          className="rounded-full border border-border bg-muted/60 px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-muted cursor-pointer"
+                        >
+                          Use free model
+                        </button>
+                      )}
+                  </div>
+                ) : null
+              }
+            />
+          ) : null}
         </div>
       </div>
 

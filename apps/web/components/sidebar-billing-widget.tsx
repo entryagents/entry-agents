@@ -7,6 +7,7 @@ import useSWR, { mutate } from "swr";
 import { EntryMark } from "@/components/entry-mark";
 import { cn } from "@/lib/utils";
 import { formatUsdCents } from "@/lib/format-usd";
+import { createBillingSyncScheduler } from "./billing-sync-scheduler";
 
 export interface UsageWindowMetric {
   usedCents: number;
@@ -82,6 +83,28 @@ export function formatExpirationDate(isoString: string): string {
 
 const BILLING_SWR_KEY = "/api/billing/me";
 const BILLING_SYNC_CHANNEL = "entry-billing-sync";
+const scheduleBillingSync = createBillingSyncScheduler({
+  intervalMs: 5_000,
+  now: () => Date.now(),
+  setTimer: (fn, delay) => {
+    setTimeout(fn, delay);
+  },
+  revalidate: () => {
+    void mutate(BILLING_SWR_KEY);
+  },
+  broadcast: () => {
+    if (typeof window === "undefined" || !("BroadcastChannel" in window))
+      return;
+    try {
+      const channel = new BroadcastChannel(BILLING_SYNC_CHANNEL);
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin
+      channel.postMessage({ type: "sync", at: Date.now() });
+      channel.close();
+    } catch {
+      // Some browser contexts do not support BroadcastChannel.
+    }
+  },
+});
 
 async function fetchBillingMeNoStore(url: string): Promise<BillingMeResponse> {
   const res = await fetch(url, {
@@ -97,23 +120,10 @@ async function fetchBillingMeNoStore(url: string): Promise<BillingMeResponse> {
   return res.json() as Promise<BillingMeResponse>;
 }
 
-/**
- * Triggers an immediate revalidation of `/api/billing/me` in the current tab
- * and broadcasts to all other open tabs/windows on the same device.
- * Other devices stay synchronized within ~2 seconds via `refreshInterval: 2000`.
- */
+/** Stream events revalidate at most once per five seconds with a trailing
+ * update; ordinary visible idle tabs poll every thirty seconds. */
 export function triggerBillingSync(): void {
-  void mutate(BILLING_SWR_KEY);
-  if (typeof window !== "undefined" && "BroadcastChannel" in window) {
-    try {
-      const bc = new BroadcastChannel(BILLING_SYNC_CHANNEL);
-      // oxlint-disable-next-line unicorn/require-post-message-target-origin
-      bc.postMessage({ type: "sync", at: Date.now() });
-      bc.close();
-    } catch {
-      // Ignore BroadcastChannel errors in restricted contexts
-    }
-  }
+  scheduleBillingSync(true);
 }
 
 export const PLAN_STYLES: Record<
@@ -160,8 +170,8 @@ export function useBillingMe() {
     BILLING_SWR_KEY,
     fetchBillingMeNoStore,
     {
-      refreshInterval: 2_000,
-      dedupingInterval: 800,
+      refreshInterval: 30_000,
+      dedupingInterval: 5_000,
       revalidateOnFocus: true,
       revalidateOnReconnect: true,
       refreshWhenHidden: false,
@@ -176,7 +186,7 @@ export function useBillingMe() {
     try {
       bc = new BroadcastChannel(BILLING_SYNC_CHANNEL);
       bc.addEventListener("message", () => {
-        void swr.mutate();
+        scheduleBillingSync(false);
       });
     } catch {
       // Ignore if unsupported
@@ -188,7 +198,7 @@ export function useBillingMe() {
         // Ignore close error
       }
     };
-  }, [swr]);
+  }, []);
 
   return swr;
 }

@@ -12,12 +12,13 @@ import {
 const here = dirname(fileURLToPath(import.meta.url));
 
 describe("rail-tabs", () => {
-  it("defines the 7 Sable rail tabs in shortcut order", () => {
+  it("defines the 8 workspace rail tabs in shortcut order", () => {
     expect(RAIL_TABS.map((t) => t.id)).toEqual([
       "review",
       "files",
       "preview",
       "terminal",
+      "deploy",
       "tasks",
       "context",
       "agents",
@@ -32,19 +33,21 @@ describe("rail-tabs", () => {
     expect(isBuiltinRailTab("")).toBe(false);
   });
 
-  it("maps Alt+1 through Alt+7 shortcuts", () => {
+  it("maps Alt+1 through Alt+8 shortcuts", () => {
     expect(railTabShortcut("review")).toBe("Alt+1");
     expect(railTabShortcut("files")).toBe("Alt+2");
     expect(railTabShortcut("preview")).toBe("Alt+3");
     expect(railTabShortcut("terminal")).toBe("Alt+4");
-    expect(railTabShortcut("tasks")).toBe("Alt+5");
-    expect(railTabShortcut("context")).toBe("Alt+6");
-    expect(railTabShortcut("agents")).toBe("Alt+7");
+    expect(railTabShortcut("deploy")).toBe("Alt+5");
+    expect(railTabShortcut("tasks")).toBe("Alt+6");
+    expect(railTabShortcut("context")).toBe("Alt+7");
+    expect(railTabShortcut("agents")).toBe("Alt+8");
 
     expect(railTabAt(1)).toBe("review");
-    expect(railTabAt(7)).toBe("agents");
+    expect(railTabAt(5)).toBe("deploy");
+    expect(railTabAt(8)).toBe("agents");
     expect(railTabAt(0)).toBeUndefined();
-    expect(railTabAt(8)).toBeUndefined();
+    expect(railTabAt(9)).toBeUndefined();
   });
 });
 
@@ -62,7 +65,13 @@ describe("sable rail visibility and interaction contracts", () => {
     expect(panelSrc).toContain('data-active={isActive ? "" : undefined}');
     expect(panelSrc).toContain('role="tabpanel"');
     expect(panelSrc).not.toContain('data-on={isActive ? "" : undefined}');
-    expect(filesTabSrc).toContain("fl-layer fl-preview");
+    // File windows are now keyed tabs; the former fl-preview layer was
+    // removed so a new file cannot flash the previously selected file.
+    expect(filesTabSrc).toMatch(
+      /<WorkspaceFileTab[\s\S]*?key=\{selectedFile\}[\s\S]*?filePath=\{selectedFile\}/,
+    );
+    expect(filesTabSrc).toContain("<WorkspaceFileTree");
+    expect(panelSrc).toContain("inert={!isActive}");
 
     expect(cssSrc).toContain(".sable-rail .rail-pane[data-active]");
     expect(cssSrc).toContain(
@@ -88,6 +97,11 @@ describe("sable rail visibility and interaction contracts", () => {
     expect(panelSrc).toContain('import("./workspace-files-tab")');
     expect(panelSrc).toContain('import("./workspace-preview-tab")');
     expect(panelSrc).toContain('import("./workspace-terminal-tab")');
+    expect(panelSrc).toContain('import("./workspace-deploy-tab")');
+    // Mounted-but-hidden preview panes must know visibility so polling pauses.
+    expect(panelSrc).toMatch(
+      /<WorkspacePreviewTab[\s\S]*?isActive=\{isActive\}/,
+    );
     expect(filesTabSrc).toContain('import("./workspace-file-tab")');
   });
 

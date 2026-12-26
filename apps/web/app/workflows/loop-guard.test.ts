@@ -42,3 +42,68 @@ describe("TurnLoopGuard", () => {
     }
   });
 });
+
+describe("normalizeToolCallSignature", () => {
+  test("recognizes reordered keys including nested objects in arrays", () => {
+    const a = {
+      command: "pnpm test",
+      options: { timeoutMs: 5000, cwd: "/repo" },
+      metadata: [{ a: 1, b: 2 }],
+    };
+    const b = {
+      metadata: [{ b: 2, a: 1 }],
+      options: { cwd: "/repo", timeoutMs: 5000 },
+      command: "pnpm test",
+    };
+    expect(normalizeToolCallSignature("bash", a)).toBe(
+      normalizeToolCallSignature("bash", b),
+    );
+
+    const guard = new TurnLoopGuard();
+    const actions = [a, b, a, b].map((input) =>
+      guard.recordStep([
+        {
+          toolName: "bash",
+          signature: normalizeToolCallSignature("bash", input),
+        },
+      ]),
+    );
+    expect(actions.map((outcome) => outcome.action)).toEqual([
+      "continue",
+      "continue",
+      "warn",
+      "break",
+    ]);
+  });
+
+  test("preserves array order, scalar values, and different read paths", () => {
+    const sig = (input: unknown) => normalizeToolCallSignature("read", input);
+    expect(sig({ paths: ["a", "b"] })).not.toBe(sig({ paths: ["b", "a"] }));
+    expect(sig({ path: "a", start: 1 })).not.toBe(sig({ path: "a", start: 2 }));
+    expect(sig({ path: "a" })).not.toBe(sig({ path: "b" }));
+
+    const guard = new TurnLoopGuard();
+    for (let index = 0; index < 10; index++) {
+      expect(
+        guard.recordStep([
+          { toolName: "read", signature: sig({ path: `file-${index}.ts` }) },
+        ]).action,
+      ).toBe("continue");
+    }
+  });
+
+  test("preserves the existing serialization semantics for optional and inbox inputs", () => {
+    expect(normalizeToolCallSignature("read", null)).toBe(
+      normalizeToolCallSignature("read", {}),
+    );
+    expect(
+      normalizeToolCallSignature("read", { path: "a", b: undefined }),
+    ).toBe(normalizeToolCallSignature("read", { path: "a" }));
+    expect(
+      normalizeToolCallSignature("inbox", { action: "list", limit: 10 }),
+    ).toBe(normalizeToolCallSignature("inbox", { action: "list", limit: 30 }));
+    expect(normalizeToolCallSignature("inbox", { action: "list" })).not.toBe(
+      normalizeToolCallSignature("inbox", { action: "check" }),
+    );
+  });
+});

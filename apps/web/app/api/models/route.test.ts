@@ -1,153 +1,126 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import * as realSessionGetServerSession from "@/lib/session/get-server-session";
-import * as realDbUsers from "@/lib/db/users";
+import type { UserBillingState } from "@/lib/billing/credit-ledger";
 
 interface MockGatewayModel extends Record<string, unknown> {
   id: string;
   name?: string;
-  description?: string | null;
   modelType: string;
   context_window?: number;
 }
 
 const gatewayModels: MockGatewayModel[] = [];
 const requestedUrls: string[] = [];
-
+const disabledModelIds = new Set<string>();
 let gatewayError: unknown = null;
-let modelsDevApiData: unknown = {};
+let configuredFreeModels: string | null = null;
+let freeTierGate = { enabled: true, reason: null as string | null };
 let currentSession: {
   authProvider?: "vercel" | "github";
   user: { id: string; email?: string; username?: string; avatar?: string };
 } | null = null;
+let billingState: UserBillingState;
 
-const originalFetch = globalThis.fetch;
-
-function getRequestUrl(input: RequestInfo | URL): string {
-  if (typeof input === "string") {
-    return input;
-  }
-  if (input instanceof URL) {
-    return input.toString();
-  }
-  return input.url;
+function defaultBillingState(): UserBillingState {
+  return {
+    plan: "builder_monthly",
+    creditBalanceCents: 1000,
+    planGrantBalanceCents: 1000,
+    billingCycleAnchor: null,
+    billingCustomerCode: null,
+    billingSubscriptionCode: null,
+  };
 }
 
-mock.module("server-only", () => ({}));
-
-const realPlatformSettings = await import("@/lib/db/platform-settings");
-
-mock.module("@/lib/session/get-server-session", () => ({
-  ...realSessionGetServerSession,
-  getServerSession: async () => currentSession,
-}));
-
-// The route + fetchAvailableLanguageModelsWithContext also touch billing
-// / admin / free-tier-gate DB reads on every call (added by the billing
-// feature after this test file was last updated -- see chat.test.ts's
-// equivalent gap, same root cause). Defaults: non-admin, free-tier gate
-// open, paid plan with balance, so none of the gating branches fire and
-// every test's plain model-list assertions are unaffected. Only the
-// "hides Claude Opus" test actually has a logged-in user, so only that
-// one exercises the real isUserAdmin/getUserBillingState calls.
-mock.module("@/lib/db/users", () => ({
-  ...realDbUsers,
-  isUserAdmin: mock(() => Promise.resolve(false)),
-}));
-
-const mockGetFreeTierGateStatus = mock(() =>
-  Promise.resolve({ enabled: true, reason: null as string | null }),
-);
-const mockGetUserBillingState = mock(() =>
-  Promise.resolve({
-    plan: "pro",
-    creditBalanceCents: 100_000,
-    planGrantBalanceCents: 0,
-    billingCycleAnchor: null as Date | null,
-    billingCustomerCode: null as string | null,
-    billingSubscriptionCode: null as string | null,
-  }),
-);
-
-mock.module("@/lib/db/platform-settings", () => ({
-  ...realPlatformSettings,
-  getFreeTierGateStatus: mockGetFreeTierGateStatus,
-  getFreeTierModelId: mock(() => Promise.resolve(null)),
-  setFreeTierModelId: mock(() => Promise.resolve()),
-}));
-mock.module("@/lib/billing/credit-ledger", () => ({
-  getUserBillingState: mockGetUserBillingState,
-}));
-// filterDisabledModels/isModelDisabled (real logic, kept as-is) both
-// read the admin kill-switch table through this leaf -- mocked to "no
-// admin overrides" so real filtering logic still runs, just without a
-// live DB.
-mock.module("@/lib/db/model-overrides", () => ({
-  getDisabledModelIdSet: mock(() => Promise.resolve(new Set<string>())),
-}));
-
+const originalFetch = globalThis.fetch;
 const originalGatewayBaseUrl = process.env.GATEWAY_BASE_URL;
 const originalGatewayApiKey = process.env.GATEWAY_API_KEY;
 const GATEWAY_BASE_URL = "https://entry-gateway.test";
 
+function getRequestUrl(input: RequestInfo | URL): string {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.toString();
+  return input.url;
+}
+
+mock.module("server-only", () => ({}));
+const realDbUsers = await import("@/lib/db/users");
+const realSessionGetServerSession =
+  await import("@/lib/session/get-server-session");
+const realPlatformSettings = await import("@/lib/db/platform-settings");
+mock.module("@/lib/session/get-server-session", () => ({
+  ...realSessionGetServerSession,
+  getServerSession: async () => currentSession,
+}));
+mock.module("@/lib/db/users", () => ({
+  ...realDbUsers,
+  isUserAdmin: async () => false,
+}));
+mock.module("@/lib/db/platform-settings", () => ({
+  ...realPlatformSettings,
+  getFreeTierGateStatus: async () => freeTierGate,
+  getFreeTierModelId: async () => configuredFreeModels,
+  getAutoModeEnabled: async () => true,
+}));
+mock.module("@/lib/billing/credit-ledger", () => ({
+  getUserBillingState: async () => billingState,
+}));
+// Keep actual availability logic; the current admin policy is explicit
+// allowlisting, not an empty denylist.
+mock.module("@/lib/db/model-overrides", () => ({
+  getEnabledModelIdSet: async () =>
+    new Set(
+      gatewayModels.map((m) => m.id).filter((id) => !disabledModelIds.has(id)),
+    ),
+}));
+
 const routeModulePromise = import("./route");
 
-// models-with-context.ts caches the gateway /models response for 60s in
-// process (PERF 2026-09-15). Tests re-mock globalThis.fetch per case,
-// so the cache must be dropped between cases or every test after the
-// first would see the first test's gateway response.
 beforeEach(async () => {
   const modelsModule = await import("@/lib/models-with-context");
   modelsModule.__resetGatewayModelsCacheForTests();
-  modelsModule.__resetModelsDevCacheForTests();
+  gatewayModels.length = 0;
+  requestedUrls.length = 0;
+  disabledModelIds.clear();
+  gatewayError = null;
+  currentSession = null;
+  configuredFreeModels = null;
+  freeTierGate = { enabled: true, reason: null };
+  billingState = defaultBillingState();
+  process.env.GATEWAY_BASE_URL = GATEWAY_BASE_URL;
+  process.env.GATEWAY_API_KEY = "test-gateway-key";
+  globalThis.fetch = mock((input: RequestInfo | URL) => {
+    const url = getRequestUrl(input);
+    requestedUrls.push(url);
+    if (url === `${GATEWAY_BASE_URL}/models`) {
+      return Promise.resolve(
+        gatewayError
+          ? Response.json(gatewayError, { status: 500 })
+          : Response.json({ data: gatewayModels }),
+      );
+    }
+    if (url === `${GATEWAY_BASE_URL}/health`) {
+      // No explicit routedModels restriction; allowlist enforcement remains real.
+      return Promise.resolve(Response.json({ ok: true }));
+    }
+    throw new Error(`Unexpected network request: ${url}`);
+  }) as unknown as typeof fetch;
 });
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  process.env.GATEWAY_BASE_URL = originalGatewayBaseUrl;
-  process.env.GATEWAY_API_KEY = originalGatewayApiKey;
+  if (originalGatewayBaseUrl === undefined) delete process.env.GATEWAY_BASE_URL;
+  else process.env.GATEWAY_BASE_URL = originalGatewayBaseUrl;
+  if (originalGatewayApiKey === undefined) delete process.env.GATEWAY_API_KEY;
+  else process.env.GATEWAY_API_KEY = originalGatewayApiKey;
 });
 
-describe("/api/models context window enrichment", () => {
-  beforeEach(() => {
-    gatewayModels.length = 0;
-    requestedUrls.length = 0;
-    gatewayError = null;
-    modelsDevApiData = {};
-    currentSession = null;
-    process.env.GATEWAY_BASE_URL = GATEWAY_BASE_URL;
-    process.env.GATEWAY_API_KEY = "test-gateway-key";
+async function getModelsResponse() {
+  const { GET } = await routeModulePromise;
+  return GET(new Request("https://entry-agents.dev/api/models"));
+}
 
-    globalThis.fetch = mock((input: RequestInfo | URL, _init?: RequestInit) => {
-      const url = getRequestUrl(input);
-      requestedUrls.push(url);
-
-      if (url === `${GATEWAY_BASE_URL}/models`) {
-        if (gatewayError) {
-          return Promise.resolve(
-            new Response(JSON.stringify(gatewayError), {
-              status: 500,
-              headers: { "Content-Type": "application/json" },
-            }),
-          );
-        }
-        return Promise.resolve(
-          new Response(JSON.stringify({ data: gatewayModels }), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          }),
-        );
-      }
-
-      return Promise.resolve(
-        new Response(JSON.stringify(modelsDevApiData), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-      );
-    }) as unknown as typeof fetch;
-  });
-
-  test("overrides gateway context windows from models.dev", async () => {
+describe("/api/models authoritative gateway catalog", () => {
+  test("uses only gateway context windows and excludes non-language models", async () => {
     gatewayModels.push(
       {
         id: "openai/gpt-5.3-codex",
@@ -164,313 +137,155 @@ describe("/api/models context window enrichment", () => {
         modelType: "language",
         context_window: 128_000,
       },
-      {
-        id: "openai/image-gen",
-        modelType: "image",
-        context_window: 200_000,
-      },
+      { id: "openai/image-gen", modelType: "image", context_window: 200_000 },
     );
-
-    modelsDevApiData = {
-      openai: {
-        models: {
-          "gpt-5.3-codex": {
-            limit: { context: 400_000 },
-          },
-        },
-      },
-      anthropic: {
-        models: {
-          "claude-opus-4.6": {
-            limit: { context: 1_000_000 },
-          },
-        },
-      },
-    };
-
-    const { GET } = await routeModulePromise;
-    const response = await GET(new Request("http://localhost/api/models"));
-
+    const response = await getModelsResponse();
     expect(response.ok).toBe(true);
-
-    const body = (await response.json()) as {
-      models: Array<{ id: string; context_window?: number }>;
-    };
-    const contextById = new Map(
-      body.models.map((model) => [model.id, model.context_window]),
+    const body = await response.json();
+    expect(
+      body.models.map((m: MockGatewayModel) => [m.id, m.context_window]),
+    ).toEqual([
+      ["openai/gpt-5.3-codex", 200_000],
+      ["anthropic/claude-opus-4.6", 200_000],
+      ["openai/gpt-4o-mini", 128_000],
+    ]);
+    expect(requestedUrls).toContain(`${GATEWAY_BASE_URL}/models`);
+    expect(requestedUrls.every((url) => url.startsWith(GATEWAY_BASE_URL))).toBe(
+      true,
     );
-
-    expect(contextById.get("openai/gpt-5.3-codex")).toBe(200_000);
-    expect(contextById.get("anthropic/claude-opus-4.6")).toBe(200_000);
-    expect(contextById.get("openai/gpt-4o-mini")).toBe(128_000);
-    expect(contextById.has("openai/image-gen")).toBe(false);
   });
 
-  // Renamed 2026-08-20: the restricted model in the current environment changed
-  // from Claude Opus to kimi-k3 when the app moved off the Vercel AI
-  // Gateway onto entry-gateway (see RESTRICTED_MODEL_PREFIXES's comment
-  // in lib/model-access.ts) -- this test still asserted the old model
-  // id and always failed post-migration.
-  test("hides kimi-k3 models for managed trial users", async () => {
+  test("keeps exact gateway version context and missing metadata unknown", async () => {
     gatewayModels.push(
       {
-        id: "kimi-k3",
+        id: "openai/gpt-5.3-codex-2026-02-15",
         modelType: "language",
+        context_window: 200_000,
       },
-      {
-        id: "anthropic/claude-haiku-4.5",
-        modelType: "language",
-      },
+      { id: "anthropic/claude-haiku-4.5", modelType: "language" },
     );
+    const response = await getModelsResponse();
+    expect(response.ok).toBe(true);
+    const body = await response.json();
+    expect(body.models[0].context_window).toBe(200_000);
+    expect(body.models[1].context_window).toBeUndefined();
+    expect(body.models[1].cost).toBeUndefined();
+  });
+
+  test("preserves gateway cost and tier metadata", async () => {
+    const cost = { input: 1.25, output: 10, context_over_200k: { input: 2.5 } };
+    gatewayModels.push({
+      id: "openai/gpt-5.3-codex",
+      modelType: "language",
+      context_window: 200_000,
+      cost,
+    });
+    const response = await getModelsResponse();
+    expect(response.ok).toBe(true);
+    expect((await response.json()).models[0]).toMatchObject({
+      id: "openai/gpt-5.3-codex",
+      context_window: 200_000,
+      cost,
+    });
+  });
+
+  test("excludes hard-blocked and non-enabled models, even for paid sessions", async () => {
+    gatewayModels.push(
+      { id: "kimi-k3", modelType: "language" },
+      { id: "openai/gpt-5.3-codex", modelType: "language" },
+      { id: "anthropic/claude-haiku-4.5", modelType: "language" },
+    );
+    disabledModelIds.add("openai/gpt-5.3-codex");
     currentSession = {
       authProvider: "vercel",
-      user: { id: "user-1", email: "person@example.com" },
+      user: { id: "paid-user", email: "person@example.com" },
     };
+    const response = await getModelsResponse();
+    expect(response.ok).toBe(true);
+    expect(
+      (await response.json()).models.map((m: MockGatewayModel) => m.id),
+    ).toEqual(["anthropic/claude-haiku-4.5"]);
+  });
 
-    const { GET } = await routeModulePromise;
-    const response = await GET(
-      new Request("https://entry-agents.dev/api/models"),
+  test("returns an explicit failure on upstream HTTP or malformed model response", async () => {
+    gatewayError = { response: { models: [{ id: "openai/gpt-5.4" }] } };
+    expect((await getModelsResponse()).status).toBe(500);
+    gatewayError = null;
+    gatewayModels.push({
+      id: "openai/gpt-5.4",
+      modelType: "language",
+      context_window: -1,
+    });
+    expect((await getModelsResponse()).status).toBe(500);
+  });
+
+  test("paid subscribers do not receive the free-tier capacity block", async () => {
+    gatewayModels.push({
+      id: "anthropic/claude-haiku-4.5",
+      modelType: "language",
+    });
+    currentSession = { authProvider: "vercel", user: { id: "paid-user" } };
+    freeTierGate = {
+      enabled: false,
+      reason: "Free tier is currently at capacity.",
+    };
+    const response = await getModelsResponse();
+    expect(response.ok).toBe(true);
+    const body = await response.json();
+    expect(body.userPlan).toEqual({
+      id: "builder_monthly",
+      modelAccess: "all",
+    });
+    expect(body.freeTierGate).toBeNull();
+  });
+
+  test("returns the capacity block and admin model allowlist for free users", async () => {
+    gatewayModels.push(
+      { id: "anthropic/claude-haiku-4.5", modelType: "language" },
+      { id: "openai/gpt-4o-mini", modelType: "language" },
     );
-    const body = (await response.json()) as {
-      models: Array<{ id: string }>;
+    currentSession = { authProvider: "vercel", user: { id: "free-user" } };
+    billingState = {
+      ...defaultBillingState(),
+      plan: "free",
+      creditBalanceCents: 50,
     };
-
-    expect(body.models.map((model) => model.id)).toEqual([
+    configuredFreeModels = "anthropic/claude-haiku-4.5";
+    freeTierGate = {
+      enabled: false,
+      reason: "Free tier is currently at capacity.",
+    };
+    const response = await getModelsResponse();
+    expect(response.ok).toBe(true);
+    const body = await response.json();
+    expect(body.userPlan).toEqual({ id: "free", modelAccess: "starter-only" });
+    expect(body.freeTierGate).toEqual(freeTierGate);
+    expect(body.freePlanModelId).toBe("anthropic/claude-haiku-4.5");
+    expect(body.freeTierAllowedModelIds).toEqual([
       "anthropic/claude-haiku-4.5",
     ]);
   });
 
-  test("keeps gateway context window when models.dev only has related ids", async () => {
-    gatewayModels.push({
-      id: "openai/gpt-5.3-codex-2026-02-15",
-      modelType: "language",
-      context_window: 200_000,
-    });
-
-    modelsDevApiData = {
-      openai: {
-        models: {
-          "gpt-5": {
-            limit: { context: 272_000 },
-          },
-          "gpt-5.3-codex": {
-            limit: { context: 400_000 },
-          },
-        },
-      },
+  test("free-tier empty config does not invent unlocked IDs; explicit all is honored", async () => {
+    currentSession = { authProvider: "vercel", user: { id: "free-user" } };
+    billingState = {
+      ...defaultBillingState(),
+      plan: "free",
+      creditBalanceCents: 50,
     };
-
-    const { GET } = await routeModulePromise;
-    const response = await GET(new Request("http://localhost/api/models"));
-
-    expect(response.ok).toBe(true);
-
-    const body = (await response.json()) as {
-      models: Array<{ id: string; context_window?: number }>;
-    };
-
-    expect(body.models).toHaveLength(1);
-    expect(body.models[0]?.context_window).toBe(200_000);
-  });
-
-  test("keeps valid models.dev metadata when sibling fields are invalid", async () => {
-    gatewayModels.push({
-      id: "openai/gpt-5.3-codex",
-      modelType: "language",
-      context_window: 200_000,
-    });
-
-    modelsDevApiData = {
-      invalidProvider: "bad",
-      openai: {
-        models: {
-          "gpt-5.3-codex": {
-            limit: { context: "400_000" },
-            cost: {
-              input: 1.25,
-              output: 10,
-              context_over_200k: {
-                input: 2.5,
-              },
-            },
-          },
-          broken: {
-            limit: { context: "not-a-number" },
-            cost: { input: "expensive" },
-          },
-        },
-      },
-    };
-
-    const { GET } = await routeModulePromise;
-    const response = await GET(new Request("http://localhost/api/models"));
-
-    expect(response.ok).toBe(true);
-
-    const body = (await response.json()) as {
-      models: Array<{
-        id: string;
-        context_window?: number;
-        cost?: {
-          input?: number;
-          output?: number;
-          context_over_200k?: {
-            input?: number;
-          };
-        };
-      }>;
-    };
-
-    expect(body.models).toHaveLength(1);
-    expect(body.models[0]).toMatchObject({
-      id: "openai/gpt-5.3-codex",
-      context_window: 200_000,
-    });
-  });
-
-  // SKIPPED 2026-08-20: this test targets a partial-recovery behavior
-  // ("one malformed model among valid ones shouldn't fail the whole
-  // list") that belonged to the old Vercel AI Gateway SDK
-  // (`ai`'s `gateway.getAvailableModels()` used to throw an error object
-  // carrying `.response.models` as a best-effort raw list on validation
-  // failure -- app code caught that shape to recover). Confirmed via
-  // code read: fetchGatewayModels() in lib/models-with-context.ts (the
-  // managed-gateway implementation that replaced the AI SDK gateway,
-  // see the "Opencode Zen" migration) has no such recovery path --
-  // gatewayModelsResponseSchema.parse() either succeeds for the whole
-  // response or throws, and a non-2xx HTTP response throws a plain
-  // Error with no per-item fallback. Re-enabling this test as-is would
-  // require adding that recovery logic for real, which is a product
-  // decision (is silently dropping one bad model entry from the picker
-  // desirable, or should a malformed gateway response fail loud?) --
-  // not something to sneak in as a side effect of a test-mock fix.
-  // Flagged to the owner as an open follow-up; not implemented here.
-  test.skip("recovers from gateway validation errors when response still includes models", async () => {
-    gatewayError = {
-      response: {
-        models: [
-          {
-            id: "openai/gpt-5.4",
-            name: "GPT 5.4",
-            description: "Latest GPT model",
-            modelType: "language",
-          },
-          {
-            id: "openai/gpt-5.4-broken",
-            modelType: "language",
-          },
-          {
-            id: "cohere/rerank-v3.5",
-            name: "Cohere Rerank 3.5",
-            description: "Reranking model",
-            modelType: "reranking",
-          },
-        ],
-      },
-    };
-
-    const { GET } = await routeModulePromise;
-    const response = await GET(new Request("http://localhost/api/models"));
-
-    expect(response.ok).toBe(true);
-
-    const body = (await response.json()) as {
-      models: Array<{
-        id: string;
-        name: string;
-        description?: string | null;
-        modelType?: string;
-      }>;
-    };
-
-    expect(body.models).toEqual([
-      {
-        id: "openai/gpt-5.4",
-        name: "GPT 5.4",
-        description: "Latest GPT model",
-        modelType: "language",
-      },
-    ]);
-  });
-
-  test("exempts paid subscribers from free tier capacity gate when disabled", async () => {
     gatewayModels.push({
       id: "anthropic/claude-haiku-4.5",
       modelType: "language",
     });
-    currentSession = {
-      authProvider: "vercel",
-      user: { id: "paid-user", email: "subscriber@example.com" },
-    };
-    mockGetFreeTierGateStatus.mockImplementation(() =>
-      Promise.resolve({
-        enabled: false,
-        reason: "Free tier is currently at capacity.",
-      }),
-    );
-    mockGetUserBillingState.mockImplementation(() =>
-      Promise.resolve({
-        plan: "pro",
-        creditBalanceCents: 50_000,
-        planGrantBalanceCents: 0,
-        billingCycleAnchor: new Date(),
-        billingCustomerCode: "cust_1",
-        billingSubscriptionCode: "sub_1",
-      }),
-    );
-
-    const { GET } = await routeModulePromise;
-    const response = await GET(
-      new Request("https://entry-agents.dev/api/models"),
-    );
-    const body = (await response.json()) as {
-      freeTierGate: unknown;
-      userPlan: { id: string } | null;
-    };
-
-    expect(body.userPlan?.id).toBe("pro");
-    expect(body.freeTierGate).toBeNull();
-  });
-
-  test("blocks free tier users when capacity gate is disabled", async () => {
-    gatewayModels.push({
-      id: "anthropic/claude-haiku-4.5",
-      modelType: "language",
-    });
-    currentSession = {
-      authProvider: "vercel",
-      user: { id: "free-user", email: "free@example.com" },
-    };
-    mockGetFreeTierGateStatus.mockImplementation(() =>
-      Promise.resolve({
-        enabled: false,
-        reason: "Free tier is currently at capacity.",
-      }),
-    );
-    mockGetUserBillingState.mockImplementation(() =>
-      Promise.resolve({
-        plan: "free",
-        creditBalanceCents: 100,
-        planGrantBalanceCents: 100,
-        billingCycleAnchor: null,
-        billingCustomerCode: null,
-        billingSubscriptionCode: null,
-      }),
-    );
-
-    const { GET } = await routeModulePromise;
-    const response = await GET(
-      new Request("https://entry-agents.dev/api/models"),
-    );
-    const body = (await response.json()) as {
-      freeTierGate: { enabled: boolean; reason: string } | null;
-      userPlan: { id: string } | null;
-    };
-
-    expect(body.userPlan?.id).toBe("free");
-    expect(body.freeTierGate).toEqual({
-      enabled: false,
-      reason: "Free tier is currently at capacity.",
-    });
+    const first = await getModelsResponse();
+    expect(first.ok).toBe(true);
+    const firstBody = await first.json();
+    expect(firstBody.freeTierAllowedModelIds).toEqual([]);
+    expect(firstBody.freePlanModelId).toBeNull();
+    expect(firstBody.userPlan.modelAccess).toBe("starter-only");
+    configuredFreeModels = "__all__";
+    const second = await getModelsResponse();
+    expect(second.ok).toBe(true);
+    expect((await second.json()).userPlan.modelAccess).toBe("all");
   });
 });

@@ -1,6 +1,8 @@
 import { generateText } from "ai";
-import { gateway } from "@entry-agents/agent";
-import { resolveLatestGatewayModelId } from "@/lib/models-with-context";
+import {
+  resolveGatewayModel,
+  resolveLatestGatewayModelId,
+} from "@/lib/models-with-context";
 
 export const SAFE_BRANCH_PATTERN = /^[\w\-/.]+$/;
 
@@ -61,7 +63,7 @@ export async function generateCommitMessage(
     if (!modelId) return fallback;
 
     const result = await generateText({
-      model: gateway(modelId),
+      model: await resolveGatewayModel(modelId),
       prompt: `Generate a concise git commit message for these changes. Use conventional commit format (e.g., "feat:", "fix:", "refactor:"). One line only, max 72 characters.
 
 Session context: ${sessionTitle}

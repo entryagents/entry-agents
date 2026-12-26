@@ -446,3 +446,67 @@ describe("selectIdleSandboxesToEvict", () => {
     ]);
   });
 });
+
+describe("review sandbox isolation", () => {
+  const state = boxdState("shared_vm");
+  const other = {
+    id: "ordinary",
+    status: "running",
+    sandboxState: state,
+    repoOwner: "entry",
+    repoName: "agents",
+  };
+  const review = {
+    ...other,
+    id: "review",
+    kind: "pr_review",
+    readOnlyGithub: true,
+  };
+  const base = {
+    currentSessionId: "new",
+    currentSandboxState: boxdState(),
+    currentRepoOwner: "entry",
+    currentRepoName: "agents",
+    requestedProviderType: "boxd",
+  };
+  test("review never borrows interactive workspace on shared or paid plans", () => {
+    for (const userPlan of ["free", "plus", "pro"]) {
+      expect(
+        resolveFreeTierSandboxReuse({
+          ...base,
+          userPlan,
+          currentReviewIsolation: true,
+          userSessions: [other],
+        }),
+      ).toEqual({ mode: "dedicated" });
+      expect(
+        resolveFreeTierSandboxReuse({
+          ...base,
+          userPlan,
+          currentReviewIsolation: true,
+          currentSandboxState: state,
+          userSessions: [other],
+        }),
+      ).toEqual({ mode: "detach-and-provision-fresh" });
+    }
+  });
+  test("interactive sessions never attach to a review workspace", () => {
+    for (const userPlan of ["free", "plus", "pro"]) {
+      expect(
+        resolveFreeTierSandboxReuse({
+          ...base,
+          userPlan,
+          userSessions: [review],
+        }).mode,
+      ).not.toBe("attach-existing");
+      expect(
+        resolveFreeTierSandboxReuse({
+          ...base,
+          userPlan,
+          currentSandboxState: state,
+          userSessions: [review],
+        }),
+      ).toEqual({ mode: "detach-and-provision-fresh" });
+    }
+  });
+});

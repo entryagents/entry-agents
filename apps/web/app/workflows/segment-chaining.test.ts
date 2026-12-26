@@ -20,6 +20,8 @@ const cancelledRunIds: string[] = [];
 let startedPayloads: unknown[] = [];
 let simulateSegment2WinsRaceBeforeCas = false;
 let simulateHijackBeforeCas = false;
+let simulateCasResponseLost = false;
+let simulateCancelBeforeCas = false;
 
 const realDbSessions = await import("@/lib/db/sessions");
 const realCreditLedger = await import("@/lib/billing/credit-ledger");
@@ -57,7 +59,19 @@ mock.module("@/lib/db/sessions", () => ({
     return false;
   }),
   compareAndSetChatActiveStreamId: mock(
-    async (_chatId: string, expected: string | null, next: string | null) => {
+    async (
+      _chatId: string,
+      expected: string | null,
+      next: string | null,
+      guards?: { onlyIfNotCancelled?: boolean },
+    ) => {
+      if (guards?.onlyIfNotCancelled && chatRow.status === "cancelled")
+        return false;
+      if (simulateCasResponseLost) {
+        simulateCasResponseLost = false;
+        if (chatRow.activeStreamId === expected) chatRow.activeStreamId = next;
+        throw new Error("DB response lost");
+      }
       if (chatRow.activeStreamId === expected) {
         chatRow.activeStreamId = next;
         return true;
@@ -79,6 +93,7 @@ mock.module("workflow/api", () => ({
     callOrder.push("workflow.start");
     startedPayloads.push(args[0]);
     const nextRunId = "wrun_seg_2";
+    if (simulateCancelBeforeCas) chatRow.status = "cancelled";
     if (simulateSegment2WinsRaceBeforeCas) {
       // Simulate segment 2's claimActiveStream running before segment 1's CAS
       chatRow.activeStreamId = nextRunId;
@@ -117,6 +132,8 @@ describe("Vercel Workflow background segment chaining", () => {
     startedPayloads = [];
     simulateSegment2WinsRaceBeforeCas = false;
     simulateHijackBeforeCas = false;
+    simulateCasResponseLost = false;
+    simulateCancelBeforeCas = false;
   });
 
   test("claimActiveStream atomically promotes activeStreamId when segment 2 starts before segment 1 CAS", async () => {
@@ -263,4 +280,46 @@ describe("Vercel Workflow background segment chaining", () => {
     expect(cancelledRunIds).toEqual(["wrun_seg_2"]);
     expect(chatRow.activeStreamId).toBe("wrun_other_hijack");
   });
+});
+
+test("lost CAS response after successful swap must not cancel successor", async () => {
+  chatRow = { id: "chat-1", status: "running", activeStreamId: "wrun_seg_1" };
+  cancelledRunIds.length = 0;
+  simulateCasResponseLost = true;
+  simulateHijackBeforeCas = false;
+  simulateSegment2WinsRaceBeforeCas = false;
+  const result = await continueAgentWorkflowSegmentStep({
+    chatId: "chat-1",
+    sessionId: "sess-1",
+    userId: "user-1",
+    requestUrl: "https://entry.app/api/chat",
+    authSession: null,
+    currentWorkflowRunId: "wrun_seg_1",
+    assistantId: "asst-1",
+    pendingAssistantResponse: makePendingAssistant(),
+    turnStartedAt: 1,
+    nextStepOffset: 50,
+  });
+  expect(result).toEqual({ continued: true, nextRunId: "wrun_seg_2" });
+  expect(cancelledRunIds).toEqual([]);
+});
+test("cancelled chat cannot be promoted to successor during handoff", async () => {
+  chatRow = { id: "chat-1", status: "running", activeStreamId: "wrun_seg_1" };
+  cancelledRunIds.length = 0;
+  simulateCancelBeforeCas = true;
+  const result = await continueAgentWorkflowSegmentStep({
+    chatId: "chat-1",
+    sessionId: "sess-1",
+    userId: "user-1",
+    requestUrl: "https://entry.app/api/chat",
+    authSession: null,
+    currentWorkflowRunId: "wrun_seg_1",
+    assistantId: "asst-1",
+    pendingAssistantResponse: makePendingAssistant(),
+    turnStartedAt: 1,
+    nextStepOffset: 50,
+  });
+  expect(result).toEqual({ continued: false });
+  expect(cancelledRunIds).toEqual(["wrun_seg_2"]);
+  expect(chatRow.activeStreamId).toBe("wrun_seg_1");
 });

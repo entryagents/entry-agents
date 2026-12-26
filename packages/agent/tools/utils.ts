@@ -1,3 +1,4 @@
+import { resolveGatewayProtocol } from "../gateway-protocol";
 import { connectSandbox, type Sandbox } from "@entry-agents/sandbox";
 import type { LanguageModel, ModelMessage } from "ai";
 import * as path from "path";
@@ -304,10 +305,16 @@ export function getSubagentModel(
     ? context.teamRoleModels?.[subagentType]?.trim()
     : undefined;
   if (pinnedModelId) {
-    return sharedProvider(
-      pinnedModelId,
-      context.gatewayConfig ? { config: context.gatewayConfig } : {},
-    );
+    const route = context.teamModelRoutes?.[pinnedModelId];
+    return sharedProvider(pinnedModelId, {
+      ...(context.gatewayConfig ? { config: context.gatewayConfig } : {}),
+      ...(route
+        ? {
+            protocol: resolveGatewayProtocol(pinnedModelId, route.protocols),
+            ownedBy: route.ownedBy,
+          }
+        : {}),
+    });
   }
   return context.subagentModel ?? context.model;
 }

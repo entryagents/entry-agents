@@ -1,6 +1,7 @@
 import { getServerSession } from "@/lib/session/get-server-session";
 import { getCheckoutSession } from "@/lib/billing/bachs";
 import { processChargeSuccess } from "@/lib/billing/process-charge";
+import { isConfirmedPaidCheckout } from "@/lib/billing/charge-dedup";
 import { getUserBillingState } from "@/lib/billing/credit-ledger";
 
 /**
@@ -49,8 +50,20 @@ export async function GET(req: Request) {
       });
     }
 
-    await processChargeSuccess({
-      reference: checkout.reference ?? checkout.checkoutId,
+    // A completed checkout is not enough: Bachs requires payment_status
+    // paid and a noncontradictory charge before fulfillment.
+    if (!isConfirmedPaidCheckout(checkout)) {
+      return Response.json({ status: "processing", credited: false });
+    }
+
+    // All Entry checkouts are created with a stable merchant reference.
+    // Don't use a different identifier from the webhook and risk a second grant.
+    if (!checkout.reference) {
+      return Response.json({ status: "processing", credited: false });
+    }
+    const outcome = await processChargeSuccess({
+      reference: checkout.reference,
+      checkoutId: checkout.checkoutId,
       customerId: checkout.customerId,
       subscriptionId: checkout.subscriptionId,
       metadataUserId:
@@ -82,6 +95,9 @@ export async function GET(req: Request) {
       paymentMethod: checkout.paymentMethod,
     });
 
+    if (!outcome.credited && !outcome.alreadyProcessed) {
+      return Response.json({ status: "processing", credited: false });
+    }
     const billingState = await getUserBillingState(session.user.id);
 
     const kind =
@@ -98,6 +114,7 @@ export async function GET(req: Request) {
 
     return Response.json({
       status: "success",
+      credited: true,
       kind,
       amountCents,
       creditBalanceCents: billingState?.creditBalanceCents ?? null,
@@ -106,7 +123,7 @@ export async function GET(req: Request) {
   } catch (error) {
     console.error("[billing/verify] Failed to verify checkout:", error);
     return Response.json(
-      { error: error instanceof Error ? error.message : "Verify failed" },
+      { error: "Payment verification temporarily unavailable" },
       { status: 500 },
     );
   }

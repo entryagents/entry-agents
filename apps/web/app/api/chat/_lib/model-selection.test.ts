@@ -1,18 +1,57 @@
-import { describe, expect, mock, test } from "bun:test";
+import { beforeEach, describe, expect, mock, test } from "bun:test";
 
 mock.module("server-only", () => ({}));
+const defaultModels = [
+  { id: "anthropic/claude-sonnet-4.6", isDefault: true },
+  { id: "openai/gpt-5", supportsReasoningEffort: false },
+  { id: "deepseek-v4-pro", supportsReasoningEffort: true },
+];
+const fetchModels = mock(async () => defaultModels);
+const getEnabled = mock(async () => new Set(defaultModels.map((m) => m.id)));
 mock.module("@/lib/models-with-context", () => ({
-  fetchAvailableLanguageModels: mock(async () => [
-    { id: "anthropic/claude-sonnet-4.6" },
-  ]),
+  fetchAvailableLanguageModels: fetchModels,
 }));
 mock.module("@/lib/db/model-overrides", () => ({
-  getDisabledModelIdSet: mock(async () => new Set<string>()),
+  getEnabledModelIdSet: getEnabled,
 }));
+
+beforeEach(() => {
+  fetchModels.mockReset();
+  fetchModels.mockImplementation(async () => defaultModels);
+  getEnabled.mockReset();
+  getEnabled.mockImplementation(
+    async () => new Set(defaultModels.map((m) => m.id)),
+  );
+});
 
 const { resolveChatModelSelection } = await import("./model-selection");
 
 describe("resolveChatModelSelection", () => {
+  test("uses live conifer protocol instead of Claude model-name heuristic", async () => {
+    (fetchModels as unknown as ReturnType<typeof mock>).mockImplementation(
+      async () => [
+        {
+          id: "claude-opus-5-5",
+          protocols: ["openai-chat"],
+          owned_by: "conifer",
+          supportsReasoningEffort: true,
+        },
+      ],
+    );
+    getEnabled.mockImplementation(async () => new Set(["claude-opus-5-5"]));
+    const selection = await resolveChatModelSelection({
+      selectedModelId: "claude-opus-5-5",
+      reasoningEffort: "high",
+      missingModelLabel: "Selected model",
+    });
+    expect(selection).toEqual({
+      id: "claude-opus-5-5",
+      gatewayProtocols: ["openai-chat"],
+      gatewayOwnedBy: "conifer",
+      providerOptionsOverrides: { openai: { reasoningEffort: "high" } },
+    });
+  });
+
   test("returns direct model ids unchanged when the model isn't reasoning-capable", async () => {
     const selection = await resolveChatModelSelection({
       selectedModelId: "openai/gpt-5",
@@ -89,10 +128,7 @@ describe("resolveChatModelSelection", () => {
   });
 
   test("self-heals to live gateway model for an admin-disabled model from DB override table", async () => {
-    const { getDisabledModelIdSet } = await import("@/lib/db/model-overrides");
-    (
-      getDisabledModelIdSet as unknown as ReturnType<typeof mock>
-    ).mockImplementationOnce(async () => new Set(["deepseek-v4-pro"]));
+    getEnabled.mockImplementationOnce(async () => new Set(["openai/gpt-5"]));
 
     const { fetchAvailableLanguageModels } =
       await import("@/lib/models-with-context");

@@ -63,7 +63,8 @@ export interface ConnectOptions {
    * capabilities report `drives: false`.
    */
   drives?: DriveMountConfig;
-  /** Whether to resume a stopped persistent sandbox session */
+  /** Whether to resume a stopped persistent sandbox session. Boxd with
+   * false only attaches to an already-running VM (no wake or create). */
   resume?: boolean;
   /** Whether to create the named sandbox when it does not already exist */
   createIfMissing?: boolean;

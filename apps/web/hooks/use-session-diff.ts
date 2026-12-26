@@ -64,8 +64,8 @@ export function useSessionDiff(
       isLoading: liveLoading,
       isValidating: liveValidating,
       error: liveError?.message ?? null,
-      isStale: false,
-      cachedAt: null,
+      isStale: Boolean(!liveData && options?.initialData) || Boolean(liveError),
+      cachedAt: !liveData ? (options?.initialCachedAt ?? null) : null,
       refresh: mutateLive,
     };
   }

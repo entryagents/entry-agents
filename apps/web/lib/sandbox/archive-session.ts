@@ -51,7 +51,12 @@ async function refreshArchiveGitState(
   }
 
   try {
-    const sandbox = await connectSandbox(currentSession.sandboxState);
+    const sandbox = await connectSandbox(
+      currentSession.sandboxState,
+      currentSession.sandboxState.type === "boxd"
+        ? { lightweight: true, resume: false, createIfMissing: false }
+        : undefined,
+    );
     const cwd = sandbox.workingDirectory;
     const branchResult = await sandbox.exec(
       "git symbolic-ref --short HEAD",
@@ -159,6 +164,12 @@ export async function finalizeArchivedSessionSandboxInline(
       return;
     }
     if (!canOperateOnSandbox(archivedSession.sandboxState)) {
+      return;
+    }
+
+    if (archivedSession.sandboxState.type === "boxd") {
+      const { cleanupBoxdWorkspace } = await import("./verified-boxd-cleanup");
+      await cleanupBoxdWorkspace(sessionId, { requireArchived: true });
       return;
     }
 

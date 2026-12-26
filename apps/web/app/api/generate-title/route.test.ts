@@ -9,6 +9,7 @@ mock.module("@/lib/db/platform-settings", () => ({
 }));
 mock.module("@/lib/models-with-context", () => ({
   resolveLatestGatewayModelId: async () => "latest-gateway-model",
+  resolveGatewayModel: async (modelId: string) => modelId,
 }));
 
 const generateTextCalls: Array<{

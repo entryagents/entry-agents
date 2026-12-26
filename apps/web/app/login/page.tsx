@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
+import { sanitizeInternalRedirect } from "@/lib/redirect-safety";
 import { getServerSession } from "@/lib/session/get-server-session";
 import { LoginShell } from "./login-shell";
 
@@ -33,10 +34,7 @@ export default async function LoginPage({
   const nextParam = Array.isArray(params.next) ? params.next[0] : params.next;
 
   // Only accept same-origin paths as the post-login destination.
-  const callbackUrl =
-    nextParam && nextParam.startsWith("/") && !nextParam.startsWith("//")
-      ? nextParam
-      : "/chats";
+  const callbackUrl = sanitizeInternalRedirect(nextParam, "/chats");
 
   const session = await getServerSession();
   if (session?.user) {

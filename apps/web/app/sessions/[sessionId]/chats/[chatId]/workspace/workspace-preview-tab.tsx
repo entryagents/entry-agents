@@ -15,15 +15,12 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { safeExternalPreviewUrl } from "@/lib/preview/browser-view-state";
 import type { DevServerControls } from "../hooks/use-dev-server";
 import {
   type AgentBrowserHandle,
   AgentBrowserView,
 } from "./agent-browser-view";
-import {
-  extractAgentBrowserCommands,
-  resolveBrowserUrlForPreview,
-} from "./browser-tabs-sync";
 import { normalizeBrowserAddress } from "./sable-rail-helpers";
 
 type DevicePreset = "desktop" | "tablet" | "mobile";
@@ -46,6 +43,7 @@ type WorkspacePreviewTabProps = {
   isDeploymentStale?: boolean;
   isDeploymentFailed?: boolean;
   canRun?: boolean;
+  isActive: boolean;
   hideAddressBarOnMobile?: boolean;
   onMentionInChat?: (mention: string) => void;
 };
@@ -57,9 +55,10 @@ type WorkspacePreviewTabProps = {
 export function WorkspacePreviewTab({
   devServer,
   sessionId,
-  messages = [],
+  messages: _messages = [],
   previewDeploymentTargetUrl,
   canRun = true,
+  isActive,
   hideAddressBarOnMobile = false,
 }: WorkspacePreviewTabProps) {
   const [currentUrl, setCurrentUrl] = useState<string | null>(null);
@@ -67,10 +66,17 @@ export function WorkspacePreviewTab({
   const [draftUrl, setDraftUrl] = useState("");
   const [editingAddress, setEditingAddress] = useState(false);
   const [device, setDevice] = useState<DevicePreset>("desktop");
+  const [pageVisible, setPageVisible] = useState(true);
+  useEffect(() => {
+    if (window.innerWidth < 768) setDevice("mobile");
+    const sync = () => setPageVisible(!document.hidden);
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, []);
 
   const browserRef = useRef<AgentBrowserHandle | null>(null);
   const autoStartedRef = useRef(false);
-  const seenCmdIdsRef = useRef<Set<string>>(new Set());
 
   const devServerUrl =
     devServer.state.status === "ready" ? devServer.state.info.url : null;
@@ -81,42 +87,56 @@ export function WorkspacePreviewTab({
   useEffect(() => {
     if (
       autoStartedRef.current ||
+      !isActive ||
+      !pageVisible ||
+      document.hidden ||
       !canRun ||
+      !!previewDeploymentTargetUrl ||
       devServer.state.status !== "idle"
     ) {
       return;
     }
     autoStartedRef.current = true;
     void devServer.handlePrimaryAction({ openInNewTab: false });
-  }, [canRun, devServer]);
+  }, [isActive, canRun, pageVisible, devServer, previewDeploymentTargetUrl]);
 
-  // Keep address bar synced when the agent opens a URL with its browser tool.
-  useEffect(() => {
-    const commands = extractAgentBrowserCommands(messages);
-    for (const cmd of commands) {
-      if (seenCmdIdsRef.current.has(cmd.toolCallId)) continue;
-      seenCmdIdsRef.current.add(cmd.toolCallId);
-      const resolved = resolveBrowserUrlForPreview(cmd.url, devServerUrl);
-      if (resolved) {
-        setCurrentUrl(resolved);
-      }
-    }
-  }, [messages, devServerUrl]);
-
-  const lastOpenedDeployUrlRef = useRef<string | null>(null);
+  // The confirmed frame owns the address. Agent tool inputs and deployment
+  // targets alone do not prove navigation success.
+  const lastOpenedDeployUrlRef = useRef(previewDeploymentTargetUrl);
   useEffect(() => {
     if (
+      !isActive ||
+      !canRun ||
+      !pageVisible ||
+      document.hidden ||
       !previewDeploymentTargetUrl ||
       previewDeploymentTargetUrl === lastOpenedDeployUrlRef.current
-    ) {
+    )
       return;
-    }
     lastOpenedDeployUrlRef.current = previewDeploymentTargetUrl;
-    setCurrentUrl(previewDeploymentTargetUrl);
     browserRef.current?.openUrl(previewDeploymentTargetUrl);
-  }, [previewDeploymentTargetUrl]);
+  }, [isActive, canRun, pageVisible, previewDeploymentTargetUrl]);
 
+  const lastDevServerUrlRef = useRef(devServerUrl);
+  useEffect(() => {
+    if (devServerUrl) lastDevServerUrlRef.current = devServerUrl;
+  }, [devServerUrl]);
+  const isKnownLocalOffline =
+    !devServerUrl &&
+    !!lastDevServerUrlRef.current &&
+    (() => {
+      try {
+        return (
+          !!currentUrl &&
+          new URL(currentUrl).origin ===
+            new URL(lastDevServerUrlRef.current!).origin
+        );
+      } catch {
+        return false;
+      }
+    })();
   const activeUrl = currentUrl ?? initialUrl;
+  const externalPreviewUrl = safeExternalPreviewUrl(activeUrl);
 
   const devServerOrigin = (() => {
     if (!devServerUrl) return null;
@@ -160,7 +180,6 @@ export function WorkspacePreviewTab({
       return;
     }
     setEditingAddress(false);
-    setCurrentUrl(normalized);
     browserRef.current?.openUrl(normalized);
   };
 
@@ -228,6 +247,7 @@ export function WorkspacePreviewTab({
             type="text"
             value={editingAddress ? draftUrl : displayAddress}
             placeholder={devServerOrigin ? "/" : "Enter URL"}
+            disabled={!canRun}
             aria-label="Browser route or address"
             onFocus={() => {
               setDraftUrl(displayAddress);
@@ -266,11 +286,11 @@ export function WorkspacePreviewTab({
           })}
         </div>
 
-        {activeUrl ? (
+        {externalPreviewUrl && !isKnownLocalOffline ? (
           <button
             type="button"
             onClick={() =>
-              window.open(activeUrl, "_blank", "noopener,noreferrer")
+              window.open(externalPreviewUrl, "_blank", "noopener,noreferrer")
             }
             aria-label="Open in new tab"
             title="Open in new tab"
@@ -281,15 +301,27 @@ export function WorkspacePreviewTab({
         ) : null}
       </div>
 
+      {isKnownLocalOffline ? (
+        <p
+          role="status"
+          className="border-b border-border px-3 py-1.5 text-xs text-amber-600 dark:text-amber-400"
+        >
+          Local dev server is stopped or could not be verified. Use the dev
+          server menu to check or restart it.
+        </p>
+      ) : null}
       <AgentBrowserView
+        key={sessionId}
         ref={browserRef}
         sessionId={sessionId}
+        isActive={isActive}
+        canRun={canRun}
         initialUrl={initialUrl}
         devServerUrl={devServerUrl}
         devicePreset={device}
         showConsole={false}
         onUrlChange={(nextUrl) => {
-          if (nextUrl) setCurrentUrl(nextUrl);
+          setCurrentUrl(nextUrl);
         }}
         onBusyChange={setBusy}
       />

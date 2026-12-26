@@ -43,7 +43,7 @@
     "@react-symbols/icons": "^1.4.1",
     "@vercel/analytics": "^1.4.1",
     "@vercel/oidc": "^2.0.0",
-    "@workflow/ai": "5.0.5",
+    "@workflow/ai": "5.0.11",
     "ai": "catalog:",
     "arctic": "^3.7.0",
     "better-auth": "^1.7.22",
@@ -70,7 +70,7 @@
     "tailwind-merge": "^3.4.0",
     "three": "^0.187.0",
     "vaul": "^1.1.2",
-    "workflow": "5.8.0",
+    "workflow": "5.13.2",
     "zod": "catalog:"
   },
   "devDependencies": {

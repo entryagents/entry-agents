@@ -12,6 +12,9 @@ type QueuedPrompt = {
 
 // The single chat row's queued_prompts column, as the fake tx sees it.
 let queuedPrompts: QueuedPrompt[] | null = null;
+let consumedMessageRows: Array<{ id: string }> = [];
+let inboxRows: Array<{ content: string }> = [];
+let failInboxInsert = false;
 
 // When set, the next FOR UPDATE read only resolves once this gate
 // resolves -- models a transaction pausing while holding the row lock.
@@ -28,40 +31,29 @@ const spies = {
   writeQueuedPrompts: mock((_next: QueuedPrompt[] | null) => {}),
 };
 
-type FakeTx = {
-  select: () => {
-    from: () => {
-      where: () => {
-        limit: () => {
-          for: (
-            strength: string,
-          ) => Promise<Array<{ queuedPrompts: QueuedPrompt[] | null }>>;
-        };
-      };
-    };
-  };
-  update: () => {
-    set: (patch: { queuedPrompts: QueuedPrompt[] | null }) => {
-      where: () => Promise<void>;
-    };
-  };
-};
-
-function makeTx(): FakeTx {
+function makeTx() {
   return {
-    select: () => ({
+    select: (fields: Record<string, unknown>) => ({
       from: () => ({
         where: () => ({
-          limit: () => ({
-            for: (strength: string) => {
-              spies.selectForUpdate(strength);
-              const gate = gateNextSelect;
-              gateNextSelect = null;
-              // The row snapshot is taken when the lock is acquired.
-              const row = [{ queuedPrompts }];
-              return gate ? gate.then(() => row) : Promise.resolve(row);
-            },
-          }),
+          limit: () =>
+            Object.assign(Promise.resolve(consumedMessageRows), {
+              for: (strength: string) => {
+                spies.selectForUpdate(strength);
+                if (!("queuedPrompts" in fields))
+                  throw new Error("Expected queue row lock");
+                const gate = gateNextSelect;
+                gateNextSelect = null;
+                const row = [
+                  {
+                    queuedPrompts,
+                    activeStreamId: currentChat.activeStreamId,
+                    status: currentChat.status,
+                  },
+                ];
+                return gate ? gate.then(() => row) : Promise.resolve(row);
+              },
+            }),
         }),
       }),
     }),
@@ -69,15 +61,21 @@ function makeTx(): FakeTx {
       set: (patch: { queuedPrompts: QueuedPrompt[] | null }) => {
         spies.writeQueuedPrompts(patch.queuedPrompts);
         return {
-          where: () => {
+          where: async () => {
             queuedPrompts = patch.queuedPrompts;
-            return Promise.resolve();
           },
         };
       },
     }),
+    insert: () => ({
+      values: async (row: { content: string }) => {
+        if (failInboxInsert) throw new Error("Inbox insert failed");
+        inboxRows.push(row);
+      },
+    }),
   };
 }
+type FakeTx = ReturnType<typeof makeTx>;
 
 // ── Module mocks (must appear before the module-under-test import) ──
 
@@ -99,7 +97,15 @@ mock.module("@/lib/db/client", () => ({
       });
       try {
         await prev;
-        return await runTx(makeTx());
+        const beforeQueue = queuedPrompts;
+        const beforeInbox = [...inboxRows];
+        try {
+          return await runTx(makeTx());
+        } catch (error) {
+          queuedPrompts = beforeQueue;
+          inboxRows = beforeInbox;
+          throw error;
+        }
       } finally {
         release();
       }
@@ -157,7 +163,8 @@ mock.module("@/lib/session/get-server-session", () => ({
   getServerSession: async () => null,
 }));
 
-const { GET, POST, DELETE } = await import("../api/chat/[chatId]/queue/route");
+const { GET, POST, DELETE, PATCH, PUT } =
+  await import("../api/chat/[chatId]/queue/route");
 
 // ── Helpers ────────────────────────────────────────────────────────
 
@@ -200,6 +207,9 @@ function queuedIds(): string[] {
 
 beforeEach(() => {
   queuedPrompts = null;
+  consumedMessageRows = [];
+  inboxRows = [];
+  failInboxInsert = false;
   gateNextSelect = null;
   txChain = Promise.resolve();
   currentChat = {
@@ -215,6 +225,63 @@ beforeEach(() => {
 });
 
 describe("queue route mutations", () => {
+  function mutate(
+    body: unknown,
+    method: "PATCH" | "PUT" = "PATCH",
+  ): Promise<Response> {
+    const handler = method === "PATCH" ? PATCH : PUT;
+    return handler(
+      new Request("http://localhost/api/chat/chat-1/queue", {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      { params: Promise.resolve({ chatId: "chat-1" }) },
+    );
+  }
+
+  test("consumed prompt ID retry does not requeue it", async () => {
+    consumedMessageRows = [{ id: "already-consumed" }];
+    queuedPrompts = [makePrompt("next")];
+    const response = await post({
+      id: "already-consumed",
+      text: "original",
+      payload: { text: "original" },
+    });
+    expect(response.status).toBe(200);
+    expect(queuedIds()).toEqual(["next"]);
+  });
+
+  test("stale reorder/legacy whole-list replacement cannot resurrect a departed prompt", async () => {
+    queuedPrompts = [makePrompt("b"), makePrompt("new")];
+    const response = await mutate({
+      op: "reorder",
+      expectedIds: ["a", "b"],
+      orderedIds: ["b", "a"],
+    });
+    expect(response.status).toBe(409);
+    const legacy = await mutate({ queued: [makePrompt("a")] }, "PUT");
+    expect(legacy.status).toBe(409);
+    expect(queuedIds()).toEqual(["b", "new"]);
+  });
+
+  test("steering commits inbox insertion and removal together; failed insert retains queue", async () => {
+    queuedPrompts = [makePrompt("a"), makePrompt("b")];
+    const body = { op: "steer", id: "a", expectedText: "prompt a" };
+    failInboxInsert = true;
+    await expect(mutate(body)).rejects.toThrow("Inbox insert failed");
+    expect(queuedIds()).toEqual(["a", "b"]);
+    expect(inboxRows).toHaveLength(0);
+    failInboxInsert = false;
+    expect((await mutate(body)).status).toBe(200);
+    expect(queuedIds()).toEqual(["b"]);
+    expect(inboxRows).toEqual([
+      expect.objectContaining({ content: "prompt a" }),
+    ]);
+    expect((await mutate(body)).status).toBe(409);
+    expect(inboxRows).toHaveLength(1);
+  });
+
   test("enqueue rejects with 409 when the queue is already full", async () => {
     queuedPrompts = Array.from({ length: 20 }, (_, i) => makePrompt(`p-${i}`));
     const before = queuedIds();

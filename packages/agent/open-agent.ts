@@ -1,3 +1,12 @@
+import {
+  normalizeToolMessagePairs,
+  isOpenAICompatibleToolHistory,
+} from "./context-management/tool-message-pairing";
+import {
+  buildPreparedContextFingerprint,
+  selectPreparedContinuation,
+  type PreparedContextGuard,
+} from "./context-management/context-identity";
 import type { Sandbox, SandboxState } from "@entry-agents/sandbox";
 import { stepCountIs, ToolLoopAgent, type ToolSet } from "ai";
 import { z } from "zod";
@@ -17,8 +26,10 @@ import { repairMalformedToolCall } from "./tools/repair-tool-call";
 import {
   type SharedProviderModelId,
   type GatewayConfig,
+  resolveGatewayProtocol,
   createInertPlaceholderModel,
   sharedProvider,
+  getProviderOptionsForModel,
   type ProviderOptionsByProvider,
 } from "./models";
 import { defaultModelLabel } from "./default-model";
@@ -51,6 +62,11 @@ import type {
   VercelToolContext,
 } from "./types";
 import { buildSystemPrompt, buildSystemPromptParts } from "./system-prompt";
+import {
+  filterReviewTools,
+  filterSandboxFreeTools,
+  isReviewPromptMode,
+} from "./unattended-prompt";
 import { filterToolsForPlanMode } from "./tools/plan-mode";
 import { browserTool } from "./tools/browser";
 import { renderPdfTool } from "./tools/render-pdf";
@@ -110,6 +126,8 @@ import {
 export interface AgentModelSelection {
   id: SharedProviderModelId;
   providerOptionsOverrides?: ProviderOptionsByProvider;
+  gatewayProtocols?: string[];
+  gatewayOwnedBy?: string;
   /**
    * Per-call gateway transport override (desktop/Phase 6, 2026-10-01).
    * When set, prepareCall passes it to sharedProvider() as `config` so the
@@ -151,6 +169,15 @@ const callOptionsSchema = z.object({
   model: z.custom<OpenAgentModelInput>().optional(),
   subagentModel: z.custom<OpenAgentModelInput>().optional(),
   teamRoleModels: z.record(z.string(), z.string()).optional(),
+  teamModelRoutes: z
+    .record(
+      z.string(),
+      z.object({
+        protocols: z.array(z.string()).optional(),
+        ownedBy: z.string().optional(),
+      }),
+    )
+    .optional(),
   customInstructions: z.string().optional(),
   skills: z.custom<SkillMetadata[]>().optional(),
   // Permission mode for this call, threaded to every tool via
@@ -227,9 +254,21 @@ const callOptionsSchema = z.object({
     .optional(),
   subagentMessageHistory: z.record(z.string(), z.array(z.unknown())).optional(),
   promptCacheKey: z.string().optional(),
+  // Only server-side invocation code supplies this callback. It is never
+  // serialized as a workflow argument or exposed as a user tool.
+  preparedContextGuard: z.custom<PreparedContextGuard>().optional(),
   lastKnownInputTokens: z.number().int().nonnegative().optional(),
   skipCompaction: z.boolean().optional(),
   unattended: z.boolean().optional(),
+  unattendedPromptMode: z
+    .enum([
+      "pr_review",
+      "github_mention",
+      "review_followup",
+      "automation_sandbox",
+      "automation_sandbox_free",
+    ])
+    .optional(),
   sandboxFreeOnly: z.boolean().optional(),
   automationMemory: z.custom<AutomationMemoryContext>().optional(),
 });
@@ -404,17 +443,24 @@ export const openAgent = new ToolLoopAgent({
         ? (context.reportedBackgroundTaskIds as Set<string>)
         : new Set<string>();
 
-    rebuildReadFileState(messages, readFileState);
-    rebuildTeamBoardFromMessages(messages, context.teamId ?? "default-team");
-    const currentTodos = extractLatestTodos(messages);
+    const pairedMessages = normalizeToolMessagePairs(messages, {
+      openAICompatible: isOpenAICompatibleToolHistory(model),
+      allowTrailingApprovals: false,
+    });
+    rebuildReadFileState(pairedMessages, readFileState);
+    rebuildTeamBoardFromMessages(
+      pairedMessages,
+      context.teamId ?? "default-team",
+    );
+    const currentTodos = extractLatestTodos(pairedMessages);
 
     // Check if any detached background commands started earlier in the turn
     // (e.g., pnpm install, pnpm build, cargo build) have finished since the
     // previous step. If so, automatically inject a concise completion reminder
     // with exit code + output tail so the model never has to poll blindly.
-    let stepMessages = messages;
+    let stepMessages = pairedMessages;
     const pendingTaskIds = extractPendingBackgroundTaskIds(
-      messages,
+      pairedMessages,
       backgroundTaskIds,
       reportedBackgroundTaskIds,
     );
@@ -432,7 +478,7 @@ export const openAgent = new ToolLoopAgent({
         });
         if (completedTasks.length > 0) {
           stepMessages = [
-            ...messages,
+            ...pairedMessages,
             {
               role: "user" as const,
               content: formatBackgroundTaskReminders(completedTasks),
@@ -444,16 +490,22 @@ export const openAgent = new ToolLoopAgent({
 
     return {
       messages: addCacheControl({
-        messages: context.skipCompaction
-          ? stepMessages
-          : maybeCompactMessages({
-              messages: stepMessages,
-              model,
-              contextWindowOverride: context.contextWindow,
-              compactionThresholdOverride: context.compactionThreshold,
-              systemAndToolsTokensOverride: context.systemAndToolsTokens,
-              lastKnownInputTokens: context.lastKnownInputTokens,
-            }),
+        messages: normalizeToolMessagePairs(
+          context.skipCompaction
+            ? stepMessages
+            : maybeCompactMessages({
+                messages: stepMessages,
+                model,
+                contextWindowOverride: context.contextWindow,
+                compactionThresholdOverride: context.compactionThreshold,
+                systemAndToolsTokensOverride: context.systemAndToolsTokens,
+                lastKnownInputTokens: context.lastKnownInputTokens,
+              }),
+          {
+            openAICompatible: isOpenAICompatibleToolHistory(model),
+            allowTrailingApprovals: false,
+          },
+        ),
         model,
       }),
       experimental_context: {
@@ -465,7 +517,7 @@ export const openAgent = new ToolLoopAgent({
       },
     };
   },
-  prepareCall: ({ options, ...settings }) => {
+  prepareCall: async ({ options, ...settings }) => {
     if (!options) {
       throw new Error("Entry Agent requires call options with sandbox.");
     }
@@ -478,9 +530,15 @@ export const openAgent = new ToolLoopAgent({
       ? normalizeAgentModelSelection(options.subagentModel, defaultModelLabel)
       : undefined;
 
+    const mainProtocol = resolveGatewayProtocol(
+      mainSelection.id,
+      mainSelection.gatewayProtocols,
+    );
     const callModel = sharedProvider(mainSelection.id, {
       providerOptionsOverrides: mainSelection.providerOptionsOverrides,
       promptCacheKey: options.promptCacheKey,
+      protocol: mainProtocol,
+      ownedBy: mainSelection.gatewayOwnedBy,
       // Desktop (Phase 6): per-call transport/auth config — keeps the
       // session token out of the process environment entirely. Web hosts
       // omit it and keep the env-var path.
@@ -491,6 +549,11 @@ export const openAgent = new ToolLoopAgent({
     const subagentModel = subagentSelection
       ? sharedProvider(subagentSelection.id, {
           providerOptionsOverrides: subagentSelection.providerOptionsOverrides,
+          protocol: resolveGatewayProtocol(
+            subagentSelection.id,
+            subagentSelection.gatewayProtocols,
+          ),
+          ownedBy: subagentSelection.gatewayOwnedBy,
           ...(subagentSelection.gatewayConfig
             ? { config: subagentSelection.gatewayConfig }
             : {}),
@@ -596,10 +659,14 @@ export const openAgent = new ToolLoopAgent({
       modelId: mainSelection.id,
       guidedFrontendWorkflow: options.guidedFrontendWorkflow,
       planMode: options.planMode,
+      unattendedPromptMode: options.unattendedPromptMode,
     });
 
     const resolvedTools = (() => {
       let current: Record<string, unknown> = { ...baseMergedTools };
+      if (isReviewPromptMode(options.unattendedPromptMode)) {
+        current = filterReviewTools(current, Boolean(options.sandboxFreeOnly));
+      }
       if (options.planMode) {
         current = filterToolsForPlanMode(current);
       }
@@ -611,28 +678,7 @@ export const openAgent = new ToolLoopAgent({
         delete current.automation_memory;
       }
       if (options.sandboxFreeOnly) {
-        for (const sandboxTool of [
-          "bash",
-          "read",
-          "write",
-          "edit",
-          "grep",
-          "glob",
-          "git_clone",
-          "git_status",
-          "sandbox",
-          "process_status",
-          "kill_process",
-          "browser",
-          "render_pdf",
-          "sightline_map",
-          "sightline_list",
-          "sightline_file",
-          "sightline_find",
-          "sightline_callers",
-        ]) {
-          delete current[sandboxTool];
-        }
+        current = filterSandboxFreeTools(current);
       }
       if (options.toolset) {
         const picked: Record<string, unknown> = {};
@@ -672,18 +718,97 @@ export const openAgent = new ToolLoopAgent({
         (promptParts.staticCore.length + promptParts.dynamicContext.length) / 4,
       ) + estimateToolSetTokens(resolvedTools as ToolSet);
 
+    const preparedTools = addCacheControl({
+      tools: resolvedTools,
+      model: callModel,
+    });
+    const preparedInstructions = addCacheControl({
+      instructions: [promptParts.staticCore, promptParts.dynamicContext],
+      model: callModel,
+    });
+    let continuationMessages;
+    if (options.preparedContextGuard) {
+      const fingerprint = await buildPreparedContextFingerprint({
+        gatewayBaseUrl:
+          mainSelection.gatewayConfig?.baseURL ?? process.env.GATEWAY_BASE_URL,
+        // Per-call alternative gateways have no independently verified
+        // continuation identity; never reuse their opaque projection.
+        routeIdentity: mainSelection.gatewayConfig
+          ? undefined
+          : process.env.GATEWAY_CONTEXT_ROUTE_REVISION,
+        deploymentRevision:
+          process.env.VERCEL_GIT_COMMIT_SHA ??
+          process.env.ENTRY_CONTEXT_BUILD_REVISION,
+        modelId: typeof callModel === "object" ? callModel.modelId : undefined,
+        provider:
+          typeof callModel === "object" ? callModel.provider : undefined,
+        modelSpecificationVersion:
+          typeof callModel === "object"
+            ? callModel.specificationVersion
+            : undefined,
+        providerOptions: {
+          middleware: getProviderOptionsForModel(
+            mainSelection.id,
+            mainSelection.providerOptionsOverrides,
+            options.promptCacheKey,
+            mainProtocol,
+            mainSelection.gatewayOwnedBy,
+          ),
+          call: settings.providerOptions ?? null,
+        },
+        samplingOptions: {
+          temperature: settings.temperature,
+          topP: settings.topP,
+          topK: settings.topK,
+          presencePenalty: settings.presencePenalty,
+          frequencyPenalty: settings.frequencyPenalty,
+          stopSequences: settings.stopSequences,
+          seed: settings.seed,
+          activeTools: settings.activeTools,
+        },
+        policyOptions: {
+          permissionMode: options.permissionMode ?? "ask",
+          planMode: Boolean(options.planMode),
+          unattended: Boolean(options.unattended),
+          sandboxFreeOnly: Boolean(options.sandboxFreeOnly),
+        },
+        system: preparedInstructions,
+        tools: preparedTools,
+        maxOutputTokens:
+          options.maxOutputTokens ?? mainSelection.maxOutputTokens,
+      });
+      const candidate = options.preparedContextGuard.candidateMessages;
+      const pairedCandidate =
+        candidate &&
+        normalizeToolMessagePairs(candidate, {
+          openAICompatible: isOpenAICompatibleToolHistory(callModel),
+        });
+      // A malformed opaque projection is not exact continuation.
+      continuationMessages = selectPreparedContinuation(
+        {
+          ...options.preparedContextGuard,
+          candidateMessages:
+            pairedCandidate === candidate ? candidate : undefined,
+        },
+        fingerprint,
+      );
+    }
+
     return {
       ...settings,
       model: callModel,
       maxOutputTokens: options.maxOutputTokens ?? mainSelection.maxOutputTokens,
-      tools: addCacheControl({
-        tools: resolvedTools,
-        model: callModel,
-      }),
-      instructions: addCacheControl({
-        instructions: [promptParts.staticCore, promptParts.dynamicContext],
-        model: callModel,
-      }),
+      tools: preparedTools,
+      instructions: preparedInstructions,
+      ...(continuationMessages
+        ? { messages: continuationMessages }
+        : settings.messages
+          ? {
+              messages: normalizeToolMessagePairs(settings.messages, {
+                openAICompatible: isOpenAICompatibleToolHistory(callModel),
+              }),
+            }
+          : {}),
       experimental_context: {
         // Key omitted entirely when there is no workspace yet: an
         // explicitly-undefined sandbox would make `"sandbox" in context`
@@ -695,7 +820,10 @@ export const openAgent = new ToolLoopAgent({
         subagentModel,
         ...(options.teamRoleModels &&
         Object.keys(options.teamRoleModels).length > 0
-          ? { teamRoleModels: options.teamRoleModels }
+          ? {
+              teamRoleModels: options.teamRoleModels,
+              teamModelRoutes: options.teamModelRoutes,
+            }
           : {}),
         ...((mainSelection.gatewayConfig ?? subagentSelection?.gatewayConfig)
           ? {

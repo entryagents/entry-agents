@@ -1,14 +1,15 @@
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
-import * as realAiModule from "ai";
-import * as realChatCreateCancelableReadableStream from "@/lib/chat/create-cancelable-readable-stream";
-import * as realDbSessions from "@/lib/db/sessions";
-import * as realDbUserPreferences from "@/lib/db/user-preferences";
-import * as realLibSkillsCache from "@/lib/skills-cache";
-import * as realSandboxConfig from "@/lib/sandbox/config";
-import * as realSandboxUtils from "@/lib/sandbox/utils";
-import * as realSessionGetServerSession from "@/lib/session/get-server-session";
-
 mock.module("server-only", () => ({}));
+const realAiModule = await import("ai");
+const realChatCreateCancelableReadableStream =
+  await import("@/lib/chat/create-cancelable-readable-stream");
+const realDbSessions = await import("@/lib/db/sessions");
+const realDbUserPreferences = await import("@/lib/db/user-preferences");
+const realLibSkillsCache = await import("@/lib/skills-cache");
+const realSandboxConfig = await import("@/lib/sandbox/config");
+const realSandboxUtils = await import("@/lib/sandbox/utils");
+const realSessionGetServerSession =
+  await import("@/lib/session/get-server-session");
 
 interface TestSessionRecord {
   id: string;
@@ -18,6 +19,8 @@ interface TestSessionRecord {
   repoOwner: string;
   repoName: string;
   status: "running" | "archived";
+  kind?: "interactive" | "automation" | "pr_review";
+  readOnlyGithub?: boolean;
   prNumber?: number | null;
   autoCommitPushOverride?: boolean | null;
   autoCreatePrOverride?: boolean | null;
@@ -34,6 +37,14 @@ interface TestChatRecord {
   lastAssistantMessageAt?: Date | null;
 }
 
+let originalAutomationRun: {
+  sessionId: string;
+  userId: string;
+  executionMode: string;
+} | null = null;
+mock.module("@/lib/db/automations", () => ({
+  getAutomationRunByChatId: async () => originalAutomationRun,
+}));
 let sessionRecord: TestSessionRecord | null;
 let chatRecord: TestChatRecord | null;
 let currentAuthSession: {
@@ -66,7 +77,7 @@ let cachedSkillsState: unknown = null;
 let discoverSkillDirsCalls: string[][] = [];
 
 const claimChatActiveStreamIdSpy = mock(
-  async () => claimActiveStreamDefaultResult,
+  async (_chatId?: string, _runId?: string) => claimActiveStreamDefaultResult,
 );
 
 const compareAndSetChatActiveStreamIdSpy = mock(async () => {
@@ -183,6 +194,15 @@ mock.module("@entry-agents/sandbox", () => ({
 mock.module("@/lib/db/sessions", () => ({
   ...realDbSessions,
   claimChatActiveStreamId: claimChatActiveStreamIdSpy,
+  claimChatActiveStreamIdWithStatus: async (chatId: string, runId: string) => ({
+    claimed: await (
+      claimChatActiveStreamIdSpy as unknown as (
+        chatId: string,
+        runId: string,
+      ) => Promise<boolean>
+    )(chatId, runId),
+    status: chatRecord?.status ?? null,
+  }),
   compareAndSetChatActiveStreamId: compareAndSetChatActiveStreamIdSpy,
   countUserMessagesByUserId: async () => existingUserMessageCount,
   createChatMessageIfNotExists: createChatMessageIfNotExistsSpy,
@@ -292,6 +312,7 @@ describe("/api/chat route", () => {
     compareAndSetDefaultResult = true;
     compareAndSetResults = [];
     startCalls = [];
+    originalAutomationRun = null;
     routeEvents = [];
     cachedSkillsState = null;
     discoverSkillDirsCalls = [];
@@ -370,6 +391,7 @@ describe("/api/chat route", () => {
     const response = await POST(createValidRequest());
 
     expect(response.ok).toBe(true);
+    expect(response.headers.get("x-entry-input-message-id")).toBe("user-1");
     expect(createChatMessageIfNotExistsSpy).toHaveBeenCalledWith({
       id: "user-1",
       chatId: "chat-1",
@@ -385,7 +407,7 @@ describe("/api/chat route", () => {
     );
   });
 
-  test("passes the 400 maxSteps limit to the workflow", async () => {
+  test("defers maxSteps to the verified server plan limit", async () => {
     const { POST } = await routeModulePromise;
 
     const response = await POST(createValidRequest());
@@ -395,11 +417,48 @@ describe("/api/chat route", () => {
     expect(startCalls[0]?.[1]).toEqual([
       expect.objectContaining({
         assistantId: "gen-id-1",
-        maxSteps: 400,
         requestUrl: "http://localhost/api/chat",
         authSession: currentAuthSession,
       }),
     ]);
+    expect(
+      (startCalls[0]?.[1] as Array<{ maxSteps?: number }> | undefined)?.[0]
+        ?.maxSteps,
+    ).toBeUndefined();
+  });
+
+  test("review follow-up preserves server-owned read-only and sandbox-free flags without reposting the original review", async () => {
+    if (!sessionRecord) throw new Error("missing fixture");
+    sessionRecord.kind = "pr_review";
+    const { POST } = await routeModulePromise;
+    expect((await POST(createValidRequest())).ok).toBe(true);
+    const options = (
+      startCalls[0]?.[1] as Array<Record<string, unknown>> | undefined
+    )?.[0];
+    expect(options).toMatchObject({
+      readOnlyGithub: true,
+      sandboxFreeOnly: true,
+    });
+    expect(options?.prReviewRunId).toBeUndefined();
+    expect(options?.unattended).toBeUndefined();
+  });
+
+  test("sandbox-free automation follow-up retains sandbox-free runtime flags", async () => {
+    if (!sessionRecord) throw new Error("missing fixture");
+    sessionRecord.kind = "automation";
+    originalAutomationRun = {
+      userId: sessionRecord.userId,
+      sessionId: sessionRecord.id,
+      executionMode: "sandbox_free",
+    };
+    const { POST } = await routeModulePromise;
+    expect((await POST(createValidRequest())).ok).toBe(true);
+    const options = (
+      startCalls[0]?.[1] as Array<Record<string, unknown>> | undefined
+    )?.[0];
+    expect(options).toMatchObject({ sandboxFreeOnly: true });
+    expect(options?.automationRunId).toBeUndefined();
+    expect(options?.automationId).toBeUndefined();
   });
 
   test("defers selected model resolution to the workflow", async () => {
@@ -609,31 +668,19 @@ describe("/api/chat route", () => {
     );
   });
 
-  // RELIABILITY TEST (updated 2026-10-12): a transient run-lookup failure
-  // must never surface the old 503 "verify" message bricking submissions;
-  // after bounded retries it fails open (loudly logged, CAS-guarded clear)
-  // so a fresh run can start, matching the billing-lock staleness fallback.
-  test("fails open when the run lookup keeps failing transiently", async () => {
+  test("preserves possibly live run ownership even when an old lookup keeps failing transiently", async () => {
     if (!chatRecord) throw new Error("chatRecord must be set");
     chatRecord.activeStreamId = "wrun_live-999";
+    chatRecord.status = "running";
+    (chatRecord as { runStatusUpdatedAt?: Date | null }).runStatusUpdatedAt =
+      new Date(Date.now() - 60 * 60_000);
     getRunShouldThrow = true;
     getRunErrorName = "WorkflowWorldError";
-
     const { POST } = await routeModulePromise;
-
     const response = await POST(createValidRequest());
-
-    expect(response.ok).toBe(true);
-    expect(response.headers.get("x-workflow-run-id")).toBe("wrun_test-123");
-    expect(startCalls).toHaveLength(1);
-
-    const compareAndSetCalls = compareAndSetChatActiveStreamIdSpy.mock
-      .calls as unknown[][];
-    expect(compareAndSetCalls).toEqual([["chat-1", "wrun_live-999", null]]);
-    expect(claimChatActiveStreamIdSpy).toHaveBeenCalledWith(
-      "chat-1",
-      "wrun_test-123",
-    );
+    expect(response.status).toBe(409);
+    expect(startCalls).toHaveLength(0);
+    expect(compareAndSetChatActiveStreamIdSpy).not.toHaveBeenCalled();
   });
 
   test("refuses to clear activeStreamId on transient lookup error while a sleeping or resuming workflow is recently active", async () => {

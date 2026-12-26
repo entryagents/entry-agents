@@ -1,0 +1,47 @@
+import type { Boxd } from "@boxd-sh/sdk";
+
+/** Only a definitive provider 404 proves absence; never infer it from a timeout. */
+export function isBoxdNotFound(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const value = error as {
+    status?: number;
+    statusCode?: number;
+    grpcCode?: number;
+    response?: { status?: number };
+  };
+  return (
+    value.grpcCode === 5 ||
+    value.status === 404 ||
+    value.statusCode === 404 ||
+    value.response?.status === 404
+  );
+}
+export class BoxdMachineNotFoundError extends Error {
+  constructor(public readonly machineId: string) {
+    super("Boxd machine not found: " + machineId);
+    this.name = "BoxdMachineNotFoundError";
+  }
+}
+export async function getBoxdMachineOrNull(client: Boxd, id: string) {
+  try {
+    return await client.machines.get(id);
+  } catch (error) {
+    if (isBoxdNotFound(error)) return null;
+    throw error;
+  }
+}
+export async function deleteAndConfirmBoxdMachine(client: Boxd, id: string) {
+  try {
+    await client.machines.delete(id);
+  } catch (error) {
+    if (!isBoxdNotFound(error)) {
+      if (await getBoxdMachineOrNull(client, id)) throw error;
+      return;
+    }
+  }
+  for (let attempt = 0; attempt < 6; attempt++) {
+    if (!(await getBoxdMachineOrNull(client, id))) return;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error("Boxd deletion not confirmed; machine handle retained");
+}

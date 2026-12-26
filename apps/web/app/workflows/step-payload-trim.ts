@@ -36,6 +36,38 @@ export function measureUtf8JsonBytes(value: unknown): number {
   }
 }
 
+/** Byte-to-text-token heuristics must not treat image/file payloads as text.
+ * Inspect only SDK content-part containers, not arbitrary large JSON bodies. */
+export function hasMediaPayload(messages: readonly ModelMessage[]): boolean {
+  const hasMediaPart = (part: unknown): boolean => {
+    if (!part || typeof part !== "object") return false;
+    const record = part as Record<string, unknown>;
+    if (
+      ["image", "file", "file-data", "image-data", "audio"].includes(
+        String(record.type),
+      )
+    )
+      return true;
+    const mediaParts = (value: unknown) =>
+      Array.isArray(value) && value.some(hasMediaPart);
+    if (record.type !== "tool-result") return false;
+    if (mediaParts(record.content)) return true;
+    const output = record.output;
+    return Boolean(
+      output &&
+      typeof output === "object" &&
+      "type" in output &&
+      output.type === "content" &&
+      "value" in output &&
+      mediaParts(output.value),
+    );
+  };
+  return messages.some(
+    (message) =>
+      Array.isArray(message.content) && message.content.some(hasMediaPart),
+  );
+}
+
 /** True when a code unit is a UTF-16 high surrogate. */
 function isHighSurrogate(code: number): boolean {
   return code >= 0xd800 && code <= 0xdbff;

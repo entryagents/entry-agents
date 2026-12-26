@@ -1,10 +1,11 @@
 import type { McpServerConfig } from "@entry-agents/agent";
-import { and, asc, eq, ne } from "drizzle-orm";
+import { and, asc, eq, gte, lt, ne } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import {
   decryptMcpHeaders,
   encryptMcpHeaders,
 } from "@/lib/mcp/header-encryption";
+import { shouldAttemptMcpConnection } from "@/lib/mcp/connection-cooldown";
 import { resolveAndAssertPublic } from "@/lib/mcp/url-safety";
 import { db } from "./client";
 import { InvalidMcpServerConfigError } from "./mcp-server-errors";
@@ -151,9 +152,13 @@ export async function listMcpServers(
  * enabled servers with their headers/env decrypted, ready to hand to
  * createMcpToolSet(). Never expose this return value to a client.
  */
-export async function getEnabledMcpServersForRequest(
-  userId: string,
-): Promise<(McpServerConfig & { id: string })[]> {
+export async function getEnabledMcpServersForRequest(userId: string): Promise<
+  (McpServerConfig & {
+    id: string;
+    lastConnectionError: string | null;
+    configUpdatedAt: Date;
+  })[]
+> {
   const rows = await db
     .select()
     .from(mcpServers)
@@ -166,10 +171,31 @@ export async function getEnabledMcpServersForRequest(
     )
     .orderBy(asc(mcpServers.name));
 
-  return rows.map((row) => ({
-    id: row.id,
-    ...rowToMcpConfig(row),
-  }));
+  const eligible = rows.filter((row) => shouldAttemptMcpConnection(row));
+  const configs = await Promise.all(
+    eligible.map(async (row) => {
+      try {
+        return {
+          id: row.id,
+          lastConnectionError: row.lastConnectionError,
+          configUpdatedAt: row.updatedAt,
+          ...rowToMcpConfig(row),
+        };
+      } catch {
+        // Invalid encrypted settings affect only this server, not every
+        // other MCP integration in the user's turn. Never expose ciphertext
+        // or raw decryption errors.
+        await recordMcpServerConnectionResult(
+          row.id,
+          "Unable to read MCP authentication settings. Edit or re-save the server and test again.",
+          undefined,
+          row.updatedAt,
+        ).catch(() => {});
+        return null;
+      }
+    }),
+  );
+  return configs.filter((config) => config !== null);
 }
 
 /** Internal execution helper for single-server test endpoint. */
@@ -300,6 +326,9 @@ export async function updateMcpServer(params: {
         ? { encryptedEnv: encryptMcpHeaders(params.env) }
         : {}),
       ...(params.enabled !== undefined ? { enabled: params.enabled } : {}),
+      // Any explicit edit/toggle authorizes an immediate fresh test.
+      lastConnectionError: null,
+      lastConnectionCheckedAt: null,
       updatedAt: new Date(),
     })
     .where(
@@ -336,6 +365,7 @@ export async function recordMcpServerConnectionResult(
   id: string,
   error: string | null,
   tools?: McpCachedToolSummary[],
+  configUpdatedAt?: Date,
 ): Promise<void> {
   const sanitizedTools = tools
     ? tools.slice(0, 100).map((t) => ({
@@ -356,5 +386,13 @@ export async function recordMcpServerConnectionResult(
           }
         : {}),
     })
-    .where(eq(mcpServers.id, id));
+    .where(
+      configUpdatedAt
+        ? and(
+            eq(mcpServers.id, id),
+            gte(mcpServers.updatedAt, configUpdatedAt),
+            lt(mcpServers.updatedAt, new Date(configUpdatedAt.getTime() + 1)),
+          )
+        : eq(mcpServers.id, id),
+    );
 }

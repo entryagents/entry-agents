@@ -1,5 +1,6 @@
 import "server-only";
 
+import { buildVerifiedArchiveCommand } from "./verified-archive-command";
 import type { Sandbox } from "@entry-agents/sandbox";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
@@ -22,7 +23,7 @@ export function isR2SnapshotUrl(url: string | null | undefined): boolean {
 }
 
 export function extractR2KeyFromSnapshotUrl(url: string): string {
-  return url.slice(R2_SNAPSHOT_PREFIX.length);
+  return url.slice(R2_SNAPSHOT_PREFIX.length).split("#sha256=")[0]!;
 }
 
 function shellQuote(value: string): string {
@@ -160,6 +161,12 @@ export async function restoreSandboxWorkspaceFromR2(params: {
   const cmd = [
     `trap 'rm -f ${shellQuote(tmpTar)}' EXIT`,
     `curl -sfS -o ${shellQuote(tmpTar)} ${shellQuote(getUrl)}`,
+    ...(params.snapshotUrl.includes("/verified/")
+      ? [
+          `test $(sha256sum ${shellQuote(tmpTar)} | cut -d' ' -f1) = ${shellQuote(params.snapshotUrl.split("#sha256=")[1] ?? "missing")}`,
+          `tar -tzf ${shellQuote(tmpTar)} >/dev/null`,
+        ]
+      : []),
     restoreCmd,
   ].join(" && ");
 
@@ -175,4 +182,122 @@ export async function restoreSandboxWorkspaceFromR2(params: {
   }
 
   return { restored: true, bytes: head.bytes };
+}
+
+/** A destructive cleanup requires an immutable, complete, read-back verified workspace. */
+export async function saveVerifiedSandboxWorkspaceToR2(params: {
+  sandbox: Sandbox;
+  userId: string;
+  sessionId: string;
+  projectId?: string | null;
+  machineId: string;
+  purpose?: "cleanup" | "checkpoint";
+  previous?: { snapshotUrl: string; bytes: number };
+}): Promise<{ snapshotUrl: string; bytes: number }> {
+  const config = getR2Config();
+  if (!config) throw new Error("R2 is not configured; workspace retained");
+  await r2EnsureBucket(config);
+  const limits = getR2WorkspaceUploadLimits(
+    await resolveUserPlanId(params.userId),
+  );
+  const base = buildWorkspaceArchiveKey(params).replace(/[^/]+$/, "");
+  const id = crypto.randomUUID();
+  const key =
+    base +
+    (params.purpose === "checkpoint" ? "verified/autosave/" : "verified/") +
+    encodeURIComponent(params.machineId) +
+    "/" +
+    id +
+    ".tar.gz";
+  const put = r2PresignUrl({ config, method: "PUT", key, expiresSeconds: 900 });
+  const get = r2PresignUrl({ config, method: "GET", key, expiresSeconds: 900 });
+  const tmp = "/tmp/.entry_verified_" + id + ".tar.gz";
+  const prior = params.previous;
+  let previousSha: string | undefined;
+  if (
+    params.purpose === "checkpoint" &&
+    prior?.snapshotUrl.startsWith(
+      R2_SNAPSHOT_PREFIX +
+        base +
+        "verified/autosave/" +
+        encodeURIComponent(params.machineId) +
+        "/",
+    )
+  ) {
+    const match = /#sha256=([a-f0-9]{64})$/.exec(prior.snapshotUrl);
+    if (match) {
+      const head = await r2HeadObject(
+        config,
+        extractR2KeyFromSnapshotUrl(prior.snapshotUrl),
+      );
+      if (head.exists && head.bytes === prior.bytes) previousSha = match[1];
+    }
+  }
+  const command = buildVerifiedArchiveCommand(
+    params.sandbox.workingDirectory,
+    tmp,
+    put,
+    get,
+    Math.min(limits.maxArchiveBytes, 2_147_483_647),
+    previousSha,
+  );
+  const result = await params.sandbox.exec(command, "/tmp", limits.timeoutMs);
+  const unchanged = /^unchanged (\d+) ([a-f0-9]{64})$/.exec(
+    result.stdout.trim(),
+  );
+  if (
+    result.success &&
+    unchanged &&
+    prior &&
+    previousSha === unchanged[2] &&
+    Number(unchanged[1]) === prior.bytes
+  )
+    return prior;
+  const match = /^(\d+) ([a-f0-9]{64})$/.exec(result.stdout.trim());
+  if (!result.success && result.stderr?.includes("ENTRY_BACKUP_SIZE_LIMIT")) {
+    const error = new Error(
+      "Workspace archive exceeds your plan backup size limit; VM retained. Remove only files you no longer need or request a larger archive limit before retrying.",
+    );
+    error.name = "VerifiedBackupSizeLimit";
+    throw error;
+  }
+  if (!result.success || !match)
+    throw new Error(
+      "R2 complete workspace backup or read-back checksum failed; workspace retained",
+    );
+  const bytes = Number(match[1]);
+  const head = await r2HeadObject(config, key);
+  if (!head.exists || bytes <= 0 || head.bytes !== bytes)
+    throw new Error("R2 archive size verification failed; workspace retained");
+  return {
+    snapshotUrl: R2_SNAPSHOT_PREFIX + key + "#sha256=" + match[2],
+    bytes,
+  };
+}
+
+export async function verifyPreviousMachineArchive(params: {
+  snapshotUrl: string | null;
+  bytes: number | null;
+  userId: string;
+  machineId: string;
+}): Promise<boolean> {
+  const config = getR2Config();
+  if (
+    !config ||
+    !params.snapshotUrl ||
+    !/#sha256=[a-f0-9]{64}$/.test(params.snapshotUrl) ||
+    !params.bytes ||
+    !isR2SnapshotUrl(params.snapshotUrl)
+  )
+    return false;
+  const key = extractR2KeyFromSnapshotUrl(params.snapshotUrl);
+  const user = params.userId.replace(/[^a-zA-Z0-9_-]/g, "_");
+  if (
+    key.includes("/verified/autosave/") ||
+    !key.startsWith("workspaces/" + user + "/") ||
+    !key.includes("/verified/" + encodeURIComponent(params.machineId) + "/")
+  )
+    return false;
+  const head = await r2HeadObject(config, key);
+  return head.exists && head.bytes === params.bytes;
 }

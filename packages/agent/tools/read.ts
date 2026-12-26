@@ -3,15 +3,11 @@ import { tool } from "ai";
 import { z } from "zod";
 import { wrapExternalFileContent } from "./content-boundary";
 import { ensureReadFileState, normalizeGatePath } from "./read-state";
-import {
-  ensureReadLedger,
-  getReadEvidence,
-  isRangeCovered,
-  recordReadEvidence,
-} from "./read-ledger";
+import { ensureReadLedger, recordReadEvidence } from "./read-ledger";
 import type { SecretRedactor } from "../lib/secret-redactor";
 import {
   checkUnchangedRead,
+  getReadDedupStore,
   type SelectedLines as SelectedLinesResult,
   clampLine,
   hashFileContent,
@@ -46,12 +42,12 @@ const readInputSchema = z.object({
   limit: z
     .number()
     .optional()
-    .describe("Maximum number of lines to read. Default: 500"),
+    .describe("Maximum number of lines to read, up to 2000. Default: 500"),
   freshness: z
     .enum(["auto", "force"])
     .optional()
     .describe(
-      "Read freshness policy. Default 'auto' uses the range-aware read ledger to return a compact 10-line anchor when the requested lines were already read and the file is unchanged. Pass 'force' to re-read full content.",
+      "Read freshness policy. Default 'auto' deduplicates a consecutive read of the exact same unchanged requested window in this invocation context. Pass 'force' to return content again.",
     ),
 });
 
@@ -126,7 +122,7 @@ USAGE:
 - By default reads up to 500 lines starting from line 1 (pass a higher limit if you know you need more)
 - Use offset and limit for long files (both are line-based, 1-indexed)
 - Negative offset reads the tail: offset=-50 is the last 50 lines
-- Ceilings protect the context window: 500-line default window (explicit limit allowed), 25KB per text read, 30KB raw (~40KB base64) per image read, and 2000 chars per line (over-long lines are clamped with a visible marker)
+- Ceilings protect the context window: 500-line default window (up to 2000 explicitly), 25KiB of numbered UTF-8 text per read, 30KB raw (~40KB base64) per image read, and 2000 chars per line (over-long lines are clamped with a visible marker)
 - If the file was cut, the result includes nextOffset — pass it as the next offset to resume exactly where it stopped
 - Re-reading the SAME range of an unchanged file returns a cheap "unchanged" notice instead of the full content; a different offset/limit always returns the requested lines
 - Results include line numbers starting at 1 in "N: content" format
@@ -159,6 +155,7 @@ EXAMPLES:
         };
       }
       const workingDirectory = sandbox.workingDirectory;
+      const readDedupStore = getReadDedupStore(experimental_context);
 
       try {
         // Refuse device and virtual file paths before any I/O
@@ -212,7 +209,10 @@ EXAMPLES:
           const buffer = await sandbox.readFileBuffer(absolutePath);
           const contentHash = createHash("sha256").update(buffer).digest("hex");
           const dedupKey = `${workingDirectory}:${absolutePath}:image`;
-          if (checkUnchangedRead(dedupKey, contentHash)) {
+          if (
+            freshness !== "force" &&
+            checkUnchangedRead(readDedupStore, dedupKey, contentHash)
+          ) {
             return {
               success: true,
               path: toDisplayPath(absolutePath, workingDirectory),
@@ -223,9 +223,8 @@ EXAMPLES:
                 "Image unchanged since your previous read — same pixels, same resolution. Read again if you need to re-inspect.",
             };
           }
-          recordRead(dedupKey, contentHash);
-
           if (buffer.byteLength <= MAX_IMAGE_RESULT_BYTES) {
+            recordRead(readDedupStore, dedupKey, contentHash);
             return {
               success: true,
               path: toDisplayPath(absolutePath, workingDirectory),
@@ -264,18 +263,22 @@ EXAMPLES:
         const lines = splitLines(content);
         const displayPath = toDisplayPath(absolutePath, workingDirectory);
         const contentHash = hashFileContent(content);
-        // Read-gate state (read-state.ts): hash of the FULL file so
-        // partial/tail/empty reads all count as "seen". Attached
-        // lazily when the host (prepareStep / subagents) hasn't.
-        const readState = ensureReadFileState(
-          (experimental_context ?? {}) as { readFileState?: unknown },
-        );
-        readState.set(displayPath, contentHash);
-        readState.set(normalizeGatePath(displayPath), contentHash);
+        // Read-gate evidence is earned only when actual content is
+        // returned (including a genuinely empty file), not on a past-EOF
+        // request or a dedup notice that a later compaction might retain
+        // without the original evidence.
+        const markRead = () => {
+          const readState = ensureReadFileState(
+            (experimental_context ?? {}) as { readFileState?: unknown },
+          );
+          readState.set(displayPath, contentHash);
+          readState.set(normalizeGatePath(displayPath), contentHash);
+        };
 
         // Empty-file note with recovery (Command Code): an empty read
         // is a success, not an error — the model shouldn't retry.
         if (content.length === 0) {
+          markRead();
           return {
             success: true,
             path: displayPath,
@@ -304,7 +307,7 @@ EXAMPLES:
         const dedupKey = `${workingDirectory}:${absolutePath}:${offset}:${limit}`;
         if (
           freshness !== "force" &&
-          checkUnchangedRead(dedupKey, contentHash)
+          checkUnchangedRead(readDedupStore, dedupKey, contentHash)
         ) {
           return {
             success: true,
@@ -332,6 +335,7 @@ EXAMPLES:
             totalLines: lines.length,
             startLine: lines.length + 1,
             endLine: lines.length,
+            readEvidence: false,
             contentHash,
             content: `Nothing to read: offset ${offset} is past the end of this file (${lines.length} lines). Use offset ${lines.length} or lower, or a negative offset to read the tail.`,
           };
@@ -343,50 +347,13 @@ EXAMPLES:
             | undefined
         )?.secretRedactor;
 
-        // Sightline-style range-aware ledger (hybrid policy): if the model
-        // already read every line in [startLine, endLine] and the file hash
-        // is unchanged, return a compact 10-line anchor instead of re-sending
-        // thousands of tokens. Pass freshness="force" to bypass.
+        // Keep range evidence for the edit/read ledger, but never use merged
+        // coverage to withhold a different explicit window: previous bytes
+        // may no longer be in the model context, especially after compaction.
+        // Exact consecutive same-window dedup above consumes itself on hit.
         const readLedger = ensureReadLedger(
           (experimental_context ?? {}) as { readLedger?: unknown },
         );
-        const existingEvidence = getReadEvidence(readLedger, displayPath);
-        if (
-          freshness !== "force" &&
-          existingEvidence &&
-          existingEvidence.contentHash === contentHash &&
-          isRangeCovered(
-            [selection.startLine, selection.endLine],
-            existingEvidence.ranges,
-          )
-        ) {
-          const anchorLines = selection.lines
-            .slice(0, 10)
-            .map(
-              (line, i) =>
-                `${selection.startLine + i}: ${clampLine(line).line}`,
-            );
-          const anchorText = redactor?.hasSecrets()
-            ? redactor.redact(anchorLines.join("\n"))
-            : anchorLines.join("\n");
-          const notice = `[already read: lines ${selection.startLine}-${selection.endLine} of ${lines.length}, unchanged — showing ${anchorLines.length}-line anchor; pass freshness="force" to re-read full content]`;
-          return {
-            success: true,
-            path: displayPath,
-            totalLines: lines.length,
-            startLine: selection.startLine,
-            endLine: selection.endLine,
-            unchanged: true,
-            ledgerHit: true,
-            contentHash,
-            content: wrapExternalFileContent(
-              displayPath,
-              `${notice}\n${anchorText}`,
-            ),
-          };
-        }
-
-        recordRead(dedupKey, contentHash);
 
         const clamped = selection.lines.map((line) => clampLine(line));
         selection = applyByteCeiling({
@@ -394,6 +361,8 @@ EXAMPLES:
           lines: clamped.map((c) => c.line),
         });
 
+        markRead();
+        recordRead(readDedupStore, dedupKey, contentHash);
         recordReadEvidence(
           readLedger,
           displayPath,

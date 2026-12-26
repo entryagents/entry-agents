@@ -218,6 +218,12 @@ function buildMockConnectedSandbox() {
 }
 
 const connectSandboxMock = mock(async () => buildMockConnectedSandbox());
+const releaseWorkspaceOperation = mock(async () => {});
+const acquireWorkspaceOperation = mock(async () => releaseWorkspaceOperation);
+mock.module("@/lib/sandbox/workspace-operation-lease", () => ({
+  acquireWorkspaceOperation,
+  WorkspaceOperationBusyError: class extends Error {},
+}));
 
 mock.module("@/app/api/sessions/_lib/session-context", () => ({
   ...realLibSessionContext,
@@ -270,6 +276,8 @@ describe("/api/sessions/[sessionId]/dev-server", () => {
     requireOwnedSessionMock.mockClear();
     kickSandboxProvisioningWorkflowMock.mockClear();
     connectSandboxMock.mockClear();
+    acquireWorkspaceOperation.mockClear();
+    releaseWorkspaceOperation.mockClear();
     execMock.mockClear();
     readFileMock.mockClear();
     writeFileMock.mockClear();
@@ -305,7 +313,7 @@ describe("/api/sessions/[sessionId]/dev-server", () => {
       {
         ports: [3000, 5173, 4321, 8000, 8888],
         resume: true,
-        createIfMissing: true,
+        createIfMissing: false,
       },
     );
     expect(execDetachedMock).toHaveBeenCalledTimes(1);
@@ -544,13 +552,12 @@ describe("/api/sessions/[sessionId]/dev-server", () => {
     expect(execDetachedMock).toHaveBeenCalledTimes(0);
   });
 
-  test("returns a friendly 409 and clears dead resume state when the sandbox snapshot is gone (2026-08-30)", async () => {
+  test("returns a friendly 409 without creating a replacement when the sandbox snapshot is gone", async () => {
     // Found 2026-08-30 in production: clicking "start dev server" returned a
     // bare 500 because connectSandbox's implicit resume threw 400 "Cannot
     // resume sandbox: no snapshot available" when the saved snapshot was
-    // cleaned up. The connect fallback (createIfMissing) should provision a
-    // fresh sandbox, and a still-dead sandbox must surface a friendly 409,
-    // not a hard 500 on every retry.
+    // cleaned up. Existing workspace recovery must not create a replacement
+    // VM merely because resume failed; report a clear 409 instead.
     const { POST } = await routeModulePromise;
 
     connectSandboxError = new Error(
@@ -602,14 +609,44 @@ describe("/api/sessions/[sessionId]/dev-server", () => {
       );
       expect(activeResponse.status).toBe(200);
       expect(connectSandboxMock).toHaveBeenCalledTimes(1);
+      expect(acquireWorkspaceOperation).not.toHaveBeenCalled();
+      expect(releaseWorkspaceOperation).not.toHaveBeenCalled();
       const calls = connectSandboxMock.mock.calls as unknown[][];
       expect(calls[0]?.[1]).toMatchObject({
         lightweight: true,
+        resume: false,
+        createIfMissing: false,
       });
+      expect(acquireWorkspaceOperation).not.toHaveBeenCalled();
+      expect(writeFileMock).not.toHaveBeenCalled();
     } finally {
       (currentSessionRecord as { sandboxState: unknown }).sandboxState =
         originalSandboxState;
     }
+  });
+
+  test("passive GET leaves stale preview metadata unchanged and does not acquire activity lease", async () => {
+    const { GET } = await routeModulePromise;
+    setMockFile(
+      DEV_SERVER_STATE_FILE,
+      JSON.stringify({ packageDir: "apps/web", port: 3000 }),
+    );
+    setMockFile(DEV_SERVER_PID_FILE, "4242");
+    const response = await GET(
+      new Request(
+        "http://localhost/api/sessions/session-1/dev-server?autoStart=false",
+      ),
+      createRouteContext(),
+    );
+    expect(response.ok).toBe(true);
+    expect(acquireWorkspaceOperation).not.toHaveBeenCalled();
+    expect(writeFileMock).not.toHaveBeenCalled();
+    expect(execDetachedMock).not.toHaveBeenCalled();
+    expect(fileContents.has(DEV_SERVER_STATE_FILE)).toBe(true);
+    expect(fileContents.has(DEV_SERVER_PID_FILE)).toBe(true);
+    expect(
+      execMock.mock.calls.some(([command]) => command.startsWith("rm -f ")),
+    ).toBe(false);
   });
 
   test("provisions a sandbox when the session has none instead of 409-ing", async () => {

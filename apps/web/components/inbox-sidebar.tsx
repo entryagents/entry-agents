@@ -163,6 +163,8 @@ const SessionRow = memo(function SessionRow({
   onOpenBranchPicker,
 }: SessionRowProps) {
   const isMobile = useIsMobile();
+  const isArchivedReview =
+    session.kind === "pr_review" && session.status === "archived";
   const { setOpenMobile } = useSidebar();
   const [isHovered, setIsHovered] = useState(false);
   const [moveMenuOpen, setMoveMenuOpen] = useState(false);
@@ -338,8 +340,13 @@ const SessionRow = memo(function SessionRow({
           <button
             type="button"
             className="rounded p-0.5 text-muted-foreground/60 transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:text-muted-foreground"
+            disabled={isArchivedReview}
             aria-label={
-              session.status === "archived" ? "Unarchive chat" : "Archive chat"
+              isArchivedReview
+                ? "Review history is read-only"
+                : session.status === "archived"
+                  ? "Unarchive chat"
+                  : "Archive chat"
             }
             onClick={(event) => {
               event.stopPropagation();
@@ -354,7 +361,11 @@ const SessionRow = memo(function SessionRow({
           </button>
         </TooltipTrigger>
         <TooltipContent side="top" sideOffset={4}>
-          {session.status === "archived" ? "Unarchive chat" : "Archive chat"}
+          {isArchivedReview
+            ? "Review history is read-only"
+            : session.status === "archived"
+              ? "Unarchive chat"
+              : "Archive chat"}
         </TooltipContent>
       </Tooltip>
     </>
@@ -413,6 +424,7 @@ const SessionRow = memo(function SessionRow({
             </DropdownMenuItem>
           ) : null}
           <DropdownMenuItem
+            disabled={isArchivedReview}
             onSelect={() => {
               if (session.status === "archived") {
                 onUnarchiveSession(session);
@@ -423,9 +435,11 @@ const SessionRow = memo(function SessionRow({
           >
             <Archive className="h-3.5 w-3.5" strokeWidth={1.5} />
             <span>
-              {session.status === "archived"
-                ? "Unarchive chat"
-                : "Archive chat"}
+              {isArchivedReview
+                ? "Review history is read-only"
+                : session.status === "archived"
+                  ? "Unarchive chat"
+                  : "Archive chat"}
             </span>
           </DropdownMenuItem>
         </DropdownMenuContent>
@@ -566,6 +580,8 @@ function areSessionRowsEqual(
   return (
     prev.session.id === next.session.id &&
     prev.session.title === next.session.title &&
+    prev.session.kind === next.session.kind &&
+    prev.session.status === next.session.status &&
     prev.session.hasStreaming === next.session.hasStreaming &&
     prev.session.hasUnread === next.session.hasUnread &&
     prev.session.repoOwner === next.session.repoOwner &&

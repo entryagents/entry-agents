@@ -1,49 +1,69 @@
-export type PricingWindowMode = "rolling" | "fixed";
+import {
+  ACTIVE_PLAN_IDS,
+  PLAN_CATALOG,
+  type PlanId,
+} from "@/lib/billing/plans";
+
+export type PaidPricingPlanId = Exclude<
+  PlanId,
+  "free" | "plus" | "entry" | "pro" | "max"
+>;
+export type PricingCurrency = "USD" | "NGN";
 
 export interface PricingSubscribeIntent {
-  planId: "plus" | "entry" | null;
-  windowMode: PricingWindowMode | null;
+  planId: PaidPricingPlanId | null;
+  currency: PricingCurrency | null;
+  cadence: "weekly" | "monthly" | null;
 }
 
-/**
- * Builds the `/login?next=...` redirect URL when a signed-out visitor clicks
- * Subscribe on `/pricing`, preserving their selected plan so post-auth
- * navigation lands back on `/pricing` ready to complete subscription.
- */
+export function isPaidPricingPlanId(
+  value: unknown,
+): value is PaidPricingPlanId {
+  return (
+    typeof value === "string" &&
+    value !== "free" &&
+    ACTIVE_PLAN_IDS.some((id) => id === value)
+  );
+}
+
+/** This is only a navigation intent. Returning from login never starts payment. */
 export function buildPricingLoginRedirectUrl(
   planId: string,
-  windowMode?: PricingWindowMode,
+  currency: PricingCurrency,
 ): string {
   const params = new URLSearchParams();
-  if (planId === "plus" || planId === "entry") {
+  if (isPaidPricingPlanId(planId)) {
     params.set("subscribe", planId);
-  }
-  if (windowMode === "rolling" || windowMode === "fixed") {
-    params.set("windowMode", windowMode);
+    params.set("currency", currency);
   }
   const query = params.toString();
-  const nextPath = query ? `/pricing?${query}` : "/pricing";
-  return `/login?next=${encodeURIComponent(nextPath)}`;
+  return `/login?next=${encodeURIComponent(query ? `/pricing?${query}` : "/pricing")}`;
 }
 
-/**
- * Parses `?subscribe=...&windowMode=...` from `window.location.search` when
- * returning to `/pricing` after authenticating.
- */
 export function parsePricingSubscribeIntent(
   search: string,
 ): PricingSubscribeIntent {
-  const params = new URLSearchParams(
-    search.startsWith("?") ? search.slice(1) : search,
-  );
+  const params = new URLSearchParams(search);
   const rawPlan = params.get("subscribe");
-  const planId = rawPlan === "plus" || rawPlan === "entry" ? rawPlan : null;
-  const rawMode = params.get("windowMode");
-  const windowMode =
-    rawMode === "rolling" || rawMode === "fixed" ? rawMode : null;
+  const rawCurrency = params.get("currency");
+  const planId = isPaidPricingPlanId(rawPlan) ? rawPlan : null;
+  const currency =
+    planId && (rawCurrency === "USD" || rawCurrency === "NGN")
+      ? rawCurrency
+      : null;
+  const cadence =
+    planId && PLAN_CATALOG[planId].cadence === "weekly"
+      ? "weekly"
+      : planId
+        ? "monthly"
+        : null;
+  return { planId, currency, cadence };
+}
 
-  return {
-    planId,
-    windowMode,
-  };
+/** A failed billing probe is not equivalent to a known signed-out visitor. */
+export function classifyBillingAuthResponse(
+  status: number,
+): "signed-out" | "authenticated" | "unavailable" {
+  if (status === 401) return "signed-out";
+  return status >= 200 && status < 300 ? "authenticated" : "unavailable";
 }

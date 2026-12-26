@@ -24,6 +24,18 @@ const {
   sightlineMapTool,
 } = await import("./sightline");
 
+// AI SDK execute also permits streaming tools. Sightline's test contract is
+// a single result: reject an unexpected stream instead of casting it away.
+async function expectSingleResult<T extends object>(
+  execution: T | AsyncIterable<T> | PromiseLike<T | AsyncIterable<T>>,
+): Promise<T> {
+  const result = await execution;
+  if (Symbol.asyncIterator in result) {
+    throw new Error("Sightline tool unexpectedly yielded a streaming result");
+  }
+  return result;
+}
+
 type ExecCall = { cmd: string; cwd: string; timeout?: number };
 type ExecHandler = (
   cmd: string,
@@ -60,6 +72,15 @@ afterEach(() => {
 });
 
 describe("sightline tools", () => {
+  test("single-result fixture rejects unexpected async-iterable output", async () => {
+    async function* stream() {
+      yield { success: true };
+    }
+    await expect(expectSingleResult(stream())).rejects.toThrow(
+      "Sightline tool unexpectedly yielded a streaming result",
+    );
+  });
+
   test("always prepends ~/.local/bin to PATH and quotes CODEMAP_BIN", async () => {
     process.env.CODEMAP_BIN = "/opt/my tools/sightline";
     const { calls } = makeSandbox(() => ({
@@ -67,9 +88,10 @@ describe("sightline tools", () => {
       stdout: "src/\n  a.ts [10]\n",
       stderr: "",
     }));
-    const res = await sightlineListTool().execute!(
-      { path: "src", symbols: false },
-      { experimental_context: {} } as never,
+    const res = await expectSingleResult(
+      sightlineListTool().execute!({ path: "src", symbols: false }, {
+        experimental_context: {},
+      } as never),
     );
     expect(res.success).toBe(true);
     expect(calls).toHaveLength(1);
@@ -95,7 +117,11 @@ describe("sightline tools", () => {
     );
     const tool = sightlineMapTool();
     expect(
-      (await tool.execute!({}, { experimental_context: {} } as never)).success,
+      (
+        await expectSingleResult(
+          tool.execute!({}, { experimental_context: {} } as never),
+        )
+      ).success,
     ).toBe(false);
     const second = makeSandbox(
       (cmd) =>
@@ -109,9 +135,11 @@ describe("sightline tools", () => {
       "/workspace",
       stableId,
     );
-    const secondResult = await tool.execute!({}, {
-      experimental_context: {},
-    } as never);
+    const secondResult = await expectSingleResult(
+      tool.execute!({}, {
+        experimental_context: {},
+      } as never),
+    );
     expect(secondResult.error).toContain("previous auto-install failed");
     expect(
       first.calls.filter((c) => c.cmd.includes("pip install")),
@@ -137,7 +165,9 @@ describe("sightline tools", () => {
             };
       },
     };
-    await tool.execute!({}, { experimental_context: {} } as never);
+    await expectSingleResult(
+      tool.execute!({}, { experimental_context: {} } as never),
+    );
     const secondCalls: string[] = [];
     activeSandbox = {
       workingDirectory: "/workspace",
@@ -152,7 +182,9 @@ describe("sightline tools", () => {
             };
       },
     };
-    await tool.execute!({}, { experimental_context: {} } as never);
+    await expectSingleResult(
+      tool.execute!({}, { experimental_context: {} } as never),
+    );
     expect(firstCalls.some((c) => c.includes("pip install"))).toBe(true);
     expect(secondCalls.some((c) => c.includes("pip install"))).toBe(true);
   });
@@ -172,9 +204,11 @@ describe("sightline tools", () => {
         stderr: "",
       };
     });
-    const res = await sightlineFindTool().execute!({ query: "main" }, {
-      experimental_context: {},
-    } as never);
+    const res = await expectSingleResult(
+      sightlineFindTool().execute!({ query: "main" }, {
+        experimental_context: {},
+      } as never),
+    );
     expect(res.success).toBe(true);
     expect(res.count).toBe(1);
     expect(calls.some((c) => c.cmd.includes("'index'"))).toBe(true);
@@ -205,8 +239,12 @@ describe("sightline tools", () => {
     };
     const tool = sightlineFindTool();
     const [a, b] = await Promise.all([
-      tool.execute!({ query: "fn" }, { experimental_context: {} } as never),
-      tool.execute!({ query: "fn" }, { experimental_context: {} } as never),
+      expectSingleResult(
+        tool.execute!({ query: "fn" }, { experimental_context: {} } as never),
+      ),
+      expectSingleResult(
+        tool.execute!({ query: "fn" }, { experimental_context: {} } as never),
+      ),
     ]);
     expect(a.success).toBe(true);
     expect(b.success).toBe(true);
@@ -235,12 +273,16 @@ describe("sightline tools", () => {
       },
     };
     const tool = sightlineMapTool();
-    const first = await tool.execute!({}, {
-      experimental_context: {},
-    } as never);
-    const second = await tool.execute!({}, {
-      experimental_context: {},
-    } as never);
+    const first = await expectSingleResult(
+      tool.execute!({}, {
+        experimental_context: {},
+      } as never),
+    );
+    const second = await expectSingleResult(
+      tool.execute!({}, {
+        experimental_context: {},
+      } as never),
+    );
     expect(first.success).toBe(false);
     expect(second.success).toBe(true);
     expect(indexCalls).toBe(1);
@@ -252,9 +294,10 @@ describe("sightline tools", () => {
       stdout: "",
       stderr: "file not found: src/missing.ts",
     }));
-    const result = await sightlineFileTool().execute!(
-      { path: "src/missing.ts" },
-      { experimental_context: {} } as never,
+    const result = await expectSingleResult(
+      sightlineFileTool().execute!({ path: "src/missing.ts" }, {
+        experimental_context: {},
+      } as never),
     );
     expect(result.success).toBe(false);
     expect(calls.some((c) => c.cmd.includes("pip install"))).toBe(false);
@@ -272,9 +315,11 @@ describe("sightline tools", () => {
         return { exitCode: 0, stdout: "# live map", stderr: "" };
       return { exitCode: 1, stdout: "", stderr: "unexpected" };
     });
-    const result = await sightlineMapTool().execute!({ focus: "src" }, {
-      experimental_context: {},
-    } as never);
+    const result = await expectSingleResult(
+      sightlineMapTool().execute!({ focus: "src" }, {
+        experimental_context: {},
+      } as never),
+    );
     expect(result.success).toBe(true);
     expect(result.map).toContain("live map");
     expect(calls.some((c) => c.cmd.includes("'--live'"))).toBe(true);
@@ -295,14 +340,18 @@ describe("sightline tools", () => {
           },
     );
     const tool = sightlineFindTool();
-    const noMatch = await tool.execute!({ query: "zzz_missing" }, {
-      experimental_context: {},
-    } as never);
+    const noMatch = await expectSingleResult(
+      tool.execute!({ query: "zzz_missing" }, {
+        experimental_context: {},
+      } as never),
+    );
     expect(noMatch.success).toBe(true);
     expect(noMatch.count).toBe(0);
-    const warnOnly = await tool.execute!({ query: "def" }, {
-      experimental_context: {},
-    } as never);
+    const warnOnly = await expectSingleResult(
+      tool.execute!({ query: "def" }, {
+        experimental_context: {},
+      } as never),
+    );
     expect(warnOnly.success).toBe(true);
     expect(warnOnly.count).toBe(0);
   });
@@ -331,16 +380,20 @@ describe("sightline tools", () => {
     };
     const tool = sightlineMapTool();
     process.env.CODEMAP_BIN = "/opt/a/sightline";
-    const first = tool.execute!({ refresh: true }, {
-      experimental_context: {},
-    } as never);
+    const first = expectSingleResult(
+      tool.execute!({ refresh: true }, {
+        experimental_context: {},
+      } as never),
+    );
     while (seenCmds.length === 0) {
       await new Promise((_resolve) => setTimeout(_resolve, 1));
     }
     process.env.CODEMAP_BIN = "/opt/b/sightline";
-    const second = tool.execute!({ refresh: true }, {
-      experimental_context: {},
-    } as never);
+    const second = expectSingleResult(
+      tool.execute!({ refresh: true }, {
+        experimental_context: {},
+      } as never),
+    );
     await Promise.all([first, second]);
     expect(indexCalls).toBe(2);
     expect(seenCmds.some((c) => c.includes("/opt/a/sightline"))).toBe(true);
@@ -357,9 +410,11 @@ describe("sightline tools", () => {
       return { exitCode: 2, stdout: "", stderr: "no index for /workspace" };
     });
     const tool = sightlineFindTool();
-    const res = await tool.execute!({ query: "x" }, {
-      experimental_context: {},
-    } as never);
+    const res = await expectSingleResult(
+      tool.execute!({ query: "x" }, {
+        experimental_context: {},
+      } as never),
+    );
     expect(res.success).toBe(false);
     expect(res.error).toContain("stale");
     expect(indexCalls).toBe(2);
@@ -389,9 +444,11 @@ describe("sightline tools", () => {
       return { exitCode: 0, stdout: "src/a.ts [1]", stderr: "" };
     });
     const tool = sightlineMapTool();
-    const result = await tool.execute!({ refresh: true }, {
-      experimental_context: {},
-    } as never);
+    const result = await expectSingleResult(
+      tool.execute!({ refresh: true }, {
+        experimental_context: {},
+      } as never),
+    );
     expect(result.success).toBe(true);
     const indexCallsAfterInstall = calls.filter((c) =>
       c.cmd.includes("'index'"),
@@ -412,9 +469,11 @@ describe("sightline tools", () => {
       return { exitCode: 2, stdout: "", stderr: "no index for /workspace" };
     });
     const tool = sightlineMapTool();
-    const result = await tool.execute!({ focus: "src", refresh: true }, {
-      experimental_context: {},
-    } as never);
+    const result = await expectSingleResult(
+      tool.execute!({ focus: "src", refresh: true }, {
+        experimental_context: {},
+      } as never),
+    );
     expect(result.success).toBe(false);
     expect(calls.some((c) => c.cmd.includes("'--live'"))).toBe(false);
   });
@@ -426,9 +485,11 @@ describe("sightline tools", () => {
       stderr: "",
     }));
     const tool = sightlineListTool();
-    await tool.execute!({ path: "src", budget: 16000 }, {
-      experimental_context: {},
-    } as never);
+    await expectSingleResult(
+      tool.execute!({ path: "src", budget: 16000 }, {
+        experimental_context: {},
+      } as never),
+    );
     expect(calls[0]!.cmd).toContain("'--budget' '16000'");
   });
 
@@ -438,9 +499,11 @@ describe("sightline tools", () => {
       stdout: "partial output",
       stderr: "Traceback: boom",
     }));
-    const res = await sightlineListTool().execute!({}, {
-      experimental_context: {},
-    } as never);
+    const res = await expectSingleResult(
+      sightlineListTool().execute!({}, {
+        experimental_context: {},
+      } as never),
+    );
     expect(res.success).toBe(false);
     expect(res.error).toContain("exited 1");
     expect(res.error).toContain("Traceback: boom");
@@ -463,14 +526,18 @@ describe("sightline tools", () => {
     const tool = sightlineFindTool();
     expect(
       (
-        await tool.execute!({ query: "zzz_missing" }, {
-          experimental_context: {},
-        } as never)
+        await expectSingleResult(
+          tool.execute!({ query: "zzz_missing" }, {
+            experimental_context: {},
+          } as never),
+        )
       ).count,
     ).toBe(0);
-    const noisy = await tool.execute!({ query: "--def" }, {
-      experimental_context: {},
-    } as never);
+    const noisy = await expectSingleResult(
+      tool.execute!({ query: "--def" }, {
+        experimental_context: {},
+      } as never),
+    );
     expect(noisy.warning).toContain("warning: caution");
     expect(noisy.matches).not.toContain("warning:");
   });
@@ -486,16 +553,20 @@ describe("sightline tools", () => {
     const tool = sightlineCallersTool();
     expect(
       (
-        await tool.execute!({ symbol: "shared", limit: 20 }, {
-          experimental_context: {},
-        } as never)
+        await expectSingleResult(
+          tool.execute!({ symbol: "shared", limit: 20 }, {
+            experimental_context: {},
+          } as never),
+        )
       ).truncated,
     ).toBe(false);
     expect(
       (
-        await tool.execute!({ symbol: "shared", limit: 2 }, {
-          experimental_context: {},
-        } as never)
+        await expectSingleResult(
+          tool.execute!({ symbol: "shared", limit: 2 }, {
+            experimental_context: {},
+          } as never),
+        )
       ).truncated,
     ).toBe(true);
   });
@@ -506,9 +577,11 @@ describe("sightline tools", () => {
       stdout: "",
       stderr: "not in index: image.png",
     }));
-    const result = await sightlineFileTool().execute!({ path: "image.png" }, {
-      experimental_context: {},
-    } as never);
+    const result = await expectSingleResult(
+      sightlineFileTool().execute!({ path: "image.png" }, {
+        experimental_context: {},
+      } as never),
+    );
     expect(result.success).toBe(false);
     expect(result.error).toContain("not in the index");
     expect(result.error).toContain("Use read instead");
@@ -521,14 +594,18 @@ describe("sightline tools", () => {
       stderr: "",
     }));
     const tool = sightlineMapTool();
-    const bad = await tool.execute!({ focus: ["src", "../../etc"] }, {
-      experimental_context: {},
-    } as never);
+    const bad = await expectSingleResult(
+      tool.execute!({ focus: ["src", "../../etc"] }, {
+        experimental_context: {},
+      } as never),
+    );
     expect(bad.success).toBe(false);
     expect(bad.error).toContain("outside the workspace");
-    const ok = await tool.execute!(
-      { focus: ["src/a", "src/b"], maxFiles: 50, live: true, budget: 1000 },
-      { experimental_context: {} } as never,
+    const ok = await expectSingleResult(
+      tool.execute!(
+        { focus: ["src/a", "src/b"], maxFiles: 50, live: true, budget: 1000 },
+        { experimental_context: {} } as never,
+      ),
     );
     expect(ok.success).toBe(true);
     expect(calls[0]!.cmd).toContain("'--max-files' '50'");

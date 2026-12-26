@@ -3,10 +3,10 @@ import { requireAuthenticatedUser } from "@/app/api/chat/_lib/chat-context";
 import {
   cancelAutomationScheduler,
   ensureAutomationSchedulerRunning,
-} from "@/app/workflows/automation-scheduler";
+} from "@/lib/automations/scheduler-control";
 import { computeNextRunAt, validateSchedule } from "@/lib/automations/schedule";
 import {
-  deleteAutomation,
+  deleteInactiveAutomation,
   getAutomationById,
   listAutomationRuns,
   updateAutomation,
@@ -147,7 +147,7 @@ export async function PATCH(req: Request, context: RouteContext) {
   return Response.json({ automation: updated });
 }
 
-export async function DELETE(_req: Request, context: RouteContext) {
+export async function DELETE(req: Request, context: RouteContext) {
   const auth = await requireAuthenticatedUser();
   if (!auth.ok) return auth.response;
 
@@ -157,8 +157,35 @@ export async function DELETE(_req: Request, context: RouteContext) {
     return Response.json({ error: "Automation not found" }, { status: 404 });
   }
 
+  const parsed = z
+    .object({ confirmName: z.string() })
+    .strict()
+    .safeParse(await req.json().catch(() => null));
+  if (!parsed.success || parsed.data.confirmName !== existing.name) {
+    return Response.json(
+      { error: "Confirm the automation name to permanently delete it." },
+      { status: 400 },
+    );
+  }
+  if (existing.status === "active") {
+    return Response.json(
+      { error: "Pause the automation before deleting it." },
+      { status: 409 },
+    );
+  }
+  const deleted = await deleteInactiveAutomation({
+    id: existing.id,
+    userId: auth.userId,
+    confirmedName: parsed.data.confirmName,
+  });
+  if (!deleted)
+    return Response.json(
+      {
+        error:
+          "The automation changed or has an active run. Stop all runs and try again.",
+      },
+      { status: 409 },
+    );
   await cancelAutomationScheduler(existing.schedulerRunId);
-  await deleteAutomation(existing.id);
-
   return Response.json({ deleted: true });
 }

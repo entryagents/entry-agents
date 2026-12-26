@@ -181,7 +181,19 @@ describe("closures never cross the workflow -> step boundary", () => {
 
   test("WorkflowAgentOptions omits every field that holds functions", async () => {
     const source = await readChatSource();
-    expect(source).toContain('"github" | "vercel" | "sandboxControl"');
+    const omitted = source.match(
+      /type WorkflowAgentOptions = Omit<[\s\S]*?>/u,
+    )?.[0];
+    expect(omitted).toBeDefined();
+    for (const field of [
+      "github",
+      "vercel",
+      "sandboxControl",
+      "automationMemory",
+      "preparedContextGuard",
+    ]) {
+      expect(omitted).toContain(`"${field}"`);
+    }
   });
 
   test("the closures are rebuilt inside runAgentStep", async () => {
@@ -220,30 +232,58 @@ describe("durable execution workflow hygiene", () => {
     for (const file of workflowFiles) {
       const text = await Bun.file(new URL(file, import.meta.url)).text();
       expect(text).not.toMatch(
-        /^import\s+(?!type\b).*from\s+["'](?:@\/lib\/db\/|@entry-agents\/sandbox|node:|@entry-agents\/agent)/m,
+        /^import\s+(?!type\b).*from\s+["'](?:@\/lib\/db\/|@entry-agents\/sandbox|node:|@entry-agents\/agent(?!\/tool-message-pairing["']))/m,
       );
     }
   });
 
-  test("dequeueNextQueuedUserMessageStep calls persistUserMessageInternal rather than a nested step", async () => {
+  test("the tool pairing workflow import is a dependency-free pure module", async () => {
+    const text = await Bun.file(
+      new URL(
+        "../../../../packages/agent/context-management/tool-message-pairing.ts",
+        import.meta.url,
+      ),
+    ).text();
+    // Only erased type imports are permitted in this explicitly allowed leaf.
+    expect(text).not.toMatch(/^import\s+(?!type\b)/m);
+    expect(text).not.toMatch(/\b(?:import|require)\s*\(/);
+  });
+
+  test("dequeue persists user message and queue update in one transaction without nested workflow steps", async () => {
     const postFinish = await Bun.file(
       new URL("chat-post-finish.ts", import.meta.url),
     ).text();
-    expect(postFinish).toContain(
-      "await persistUserMessageInternal(chatId, popped.message);",
+    const dequeue = postFinish.slice(
+      postFinish.indexOf(
+        "export async function dequeueNextQueuedUserMessageInternal",
+      ),
+      postFinish.indexOf(
+        "export async function dequeueNextQueuedUserMessageStep",
+      ),
     );
+    expect(dequeue).toContain("db.transaction");
+    expect(dequeue.indexOf(".insert(chatMessages)")).toBeLessThan(
+      dequeue.indexOf(".update(chats)"),
+    );
+    expect(dequeue).not.toContain("persistUserMessage");
   });
 
   test("vercel.json enables supportsCancellation on workflow v1 webhooks and keeps /api/chat disconnect-safe", async () => {
     const vercelConfig = (await Bun.file(
       new URL("../../vercel.json", import.meta.url),
     ).json()) as {
-      functions?: Record<string, { supportsCancellation?: boolean }>;
+      functions?: Record<
+        string,
+        { supportsCancellation?: boolean; maxDuration?: string | number }
+      >;
     };
     expect(
       vercelConfig.functions?.["app/.well-known/workflow/v1/**"]
         ?.supportsCancellation,
     ).toBe(true);
+    expect(
+      vercelConfig.functions?.["app/.well-known/workflow/v1/**"]?.maxDuration,
+    ).toBe("max");
     expect(
       vercelConfig.functions?.["app/api/chat/**"]?.supportsCancellation,
     ).not.toBe(true);

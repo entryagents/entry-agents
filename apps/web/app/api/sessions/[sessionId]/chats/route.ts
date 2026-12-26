@@ -1,3 +1,9 @@
+import { after } from "next/server";
+import type { WebAgentUIMessage } from "@/app/types";
+import { isIsolatedRunSession } from "@/lib/chat/follow-up-constraints";
+import { sanitizeMessageForDatabase } from "@/lib/chat/sanitize-db-message";
+import { sanitizePromptToTitle } from "@/lib/random-city";
+import { reasoningEffortSchema } from "@/lib/model-reasoning";
 import { nanoid } from "nanoid";
 import {
   requireAuthenticatedUser,
@@ -5,11 +11,15 @@ import {
 } from "@/app/api/sessions/_lib/session-context";
 import {
   createChat,
+  createChatWithInitialMessage,
   getChatById,
   getChatSummariesBySessionId,
 } from "@/lib/db/sessions";
 import { getUserPreferences } from "@/lib/db/user-preferences";
-import { sanitizeUserPreferencesForSession } from "@/lib/model-access";
+import {
+  sanitizeSelectedModelIdForSession,
+  sanitizeUserPreferencesForSession,
+} from "@/lib/model-access";
 import { getServerSession } from "@/lib/session/get-server-session";
 
 type RouteContext = {
@@ -73,6 +83,16 @@ export async function POST(req: Request, context: RouteContext) {
     return sessionContext.response;
   }
 
+  if (isIsolatedRunSession(sessionContext.sessionRecord)) {
+    return Response.json(
+      {
+        error:
+          "Start a separate chat rather than adding a child to an isolated run.",
+      },
+      { status: 409 },
+    );
+  }
+
   let requestedChatId: string | null = null;
   if (
     typeof parsedBody === "object" &&
@@ -86,7 +106,39 @@ export async function POST(req: Request, context: RouteContext) {
     requestedChatId = parsedBody.id;
   }
 
-  if (requestedChatId) {
+  const body =
+    parsedBody && typeof parsedBody === "object"
+      ? (parsedBody as Record<string, unknown>)
+      : {};
+  let initialMessage: WebAgentUIMessage | null = null;
+  if (body.initialMessage !== undefined) {
+    const initial = body.initialMessage as Partial<WebAgentUIMessage> | null;
+    if (
+      !initial ||
+      initial.role !== "user" ||
+      typeof initial.id !== "string" ||
+      !initial.id ||
+      !Array.isArray(initial.parts) ||
+      initial.parts.length === 0 ||
+      initial.parts.some(
+        (p) => !p || typeof p !== "object" || typeof p.type !== "string",
+      ) ||
+      initial.parts.filter(
+        (p) => p.type === "file" || p.type === "data-snippet",
+      ).length > 5
+    ) {
+      return Response.json(
+        { error: "Invalid initial user message" },
+        { status: 400 },
+      );
+    }
+    initialMessage = { id: initial.id, role: "user", parts: initial.parts };
+    if (sessionContext.sessionRecord.status === "archived") {
+      return Response.json({ error: "Session is archived" }, { status: 400 });
+    }
+  }
+
+  if (requestedChatId && !initialMessage) {
     const existing = await getChatById(requestedChatId);
     if (existing) {
       if (existing.sessionId !== sessionId) {
@@ -101,16 +153,104 @@ export async function POST(req: Request, context: RouteContext) {
     session,
     req.url,
   );
-  const chat = await createChat({
+  const modelId =
+    (typeof body.modelId === "string" && body.modelId.trim()
+      ? sanitizeSelectedModelIdForSession(body.modelId.trim(), session, req.url)
+      : preferences.defaultModelId) ??
+    (await (
+      await import("@/lib/models-with-context")
+    ).resolveLatestGatewayModelId());
+  const reasoning =
+    body.reasoningEffort == null
+      ? null
+      : reasoningEffortSchema.safeParse(body.reasoningEffort);
+  if (reasoning && !reasoning.success)
+    return Response.json({ error: "Invalid reasoningEffort" }, { status: 400 });
+  const chatData = {
     id: requestedChatId ?? nanoid(),
     sessionId,
-    title: "New chat",
-    modelId:
-      preferences.defaultModelId ??
-      (await (
-        await import("@/lib/models-with-context")
-      ).resolveLatestGatewayModelId()),
-  });
+    title:
+      typeof body.title === "string" && body.title.trim()
+        ? sanitizePromptToTitle(body.title)
+        : "New chat",
+    modelId,
+    ...(reasoning?.success ? { reasoningEffort: reasoning.data } : {}),
+  };
+  if (!initialMessage) {
+    const chat = await createChat(chatData);
+    return Response.json({ chat });
+  }
 
-  return Response.json({ chat });
+  const messageToRun = initialMessage;
+  let result: Awaited<ReturnType<typeof createChatWithInitialMessage>>;
+  try {
+    result = await createChatWithInitialMessage(
+      { ...chatData, status: "queued", runStatusUpdatedAt: new Date() },
+      {
+        id: messageToRun.id,
+        role: "user",
+        parts: sanitizeMessageForDatabase(messageToRun),
+      },
+    );
+  } catch (error) {
+    console.error("Failed to create child chat with initial message", error);
+    return Response.json(
+      { error: "Could not save child chat and prompt" },
+      { status: 409 },
+    );
+  }
+  if (result.created) {
+    // Scheduling happens only after the first prompt is durably committed.
+    // If startup fails, the prompt remains available for an explicit retry.
+    const launch = async () => {
+      const { setChatRunStatus, claimChatActiveStreamId } =
+        await import("@/lib/db/sessions");
+      try {
+        const [{ generateId }, { start, getRun }, { runAgentWorkflow }] =
+          await Promise.all([
+            import("ai"),
+            import("workflow/api"),
+            import("@/app/workflows/chat"),
+          ]);
+        const run = await start(
+          runAgentWorkflow,
+          [
+            {
+              messages: [messageToRun],
+              chatId: result.chat.id,
+              sessionId,
+              userId: authResult.userId,
+              requestUrl: req.url,
+              authSession: session ?? null,
+              assistantId: generateId(),
+              inputMessagesPersisted: true,
+            },
+          ],
+          {
+            attributes: {
+              chatId: result.chat.id,
+              sessionId,
+              userId: authResult.userId,
+            },
+          },
+        );
+        if (!(await claimChatActiveStreamId(result.chat.id, run.runId))) {
+          await getRun(run.runId)
+            .cancel()
+            .catch(() => {});
+        }
+      } catch (error) {
+        console.error("Failed to start child chat workflow", error);
+        await setChatRunStatus(result.chat.id, "failed", {
+          onlyIfActiveStreamId: null,
+        }).catch(() => {});
+      }
+    };
+    try {
+      after(launch);
+    } catch {
+      await launch();
+    }
+  }
+  return Response.json({ chat: result.chat, initialMessagePersisted: true });
 }

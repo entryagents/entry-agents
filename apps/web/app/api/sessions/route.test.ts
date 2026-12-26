@@ -1,12 +1,30 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import type { VercelProjectSelection } from "@/lib/vercel/types";
-import * as realSessionGetServerSession from "@/lib/session/get-server-session";
-import * as realLibRandomCity from "@/lib/random-city";
-import * as realDbUserPreferences from "@/lib/db/user-preferences";
-import * as realDbVercelProjectLinks from "@/lib/db/vercel-project-links";
-import * as realDbSessions from "@/lib/db/sessions";
-
+// Bun evaluates static imports before mock.module registrations. Mock the
+// server-only marker before loading the actual server modules for spreading.
 mock.module("server-only", () => ({}));
+const realSessionGetServerSession =
+  await import("@/lib/session/get-server-session");
+const realLibRandomCity = await import("@/lib/random-city");
+const realDbUserPreferences = await import("@/lib/db/user-preferences");
+const realDbVercelProjectLinks = await import("@/lib/db/vercel-project-links");
+const realDbSessions = await import("@/lib/db/sessions");
+const realNextServer = await import("next/server");
+
+const backgroundTasks: Array<() => Promise<void>> = [];
+// Emulate Next's after-response execution explicitly; never rely on a fixed
+// timeout while cold dynamic imports or background work are still pending.
+mock.module("next/server", () => ({
+  ...realNextServer,
+  after: (task: () => Promise<void>) => {
+    backgroundTasks.push(task);
+  },
+}));
+
+async function drainBackgroundTasks(): Promise<void> {
+  const tasks = backgroundTasks.splice(0);
+  for (const task of tasks) await task();
+}
 
 let currentSession: {
   authProvider?: "vercel" | "github";
@@ -24,11 +42,22 @@ let currentSession: {
   },
 };
 let existingSessionCount = 0;
+let replayedCreationStatus: "failed" | "running" | null = null;
+const historyListCalls: Array<{
+  userId: string;
+  options: Record<string, unknown>;
+}> = [];
+const archivedCountCalls: Array<{
+  userId: string;
+  options: Record<string, unknown>;
+}> = [];
 let savedLink: VercelProjectSelection | null = null;
 let currentVercelToken: string | null = "vercel-token";
 let matchingProjects: VercelProjectSelection[] = [];
 let matchingProjectsError: Error | null = null;
 let startWorkflowGate: Promise<void> | null = null;
+let releaseWorkflowStart: (() => void) | null = null;
+let notifyWorkflowStartEntered: (() => void) | null = null;
 const createCalls: Array<Record<string, unknown>> = [];
 const createChatCalls: Array<Record<string, unknown>> = [];
 const upsertCalls: Array<Record<string, unknown>> = [];
@@ -41,6 +70,7 @@ const originalNodeEnv = process.env.NODE_ENV;
 
 mock.module("workflow/api", () => ({
   start: async (_fn: unknown, args: Array<Record<string, unknown>>) => {
+    notifyWorkflowStartEntered?.();
     if (startWorkflowGate) {
       await startWorkflowGate;
     }
@@ -113,6 +143,18 @@ mock.module("@/lib/db/sessions", () => ({
     initialChat: Record<string, unknown>;
     initialMessage?: Record<string, unknown>;
   }) => {
+    if (replayedCreationStatus)
+      return {
+        session: { ...input.session, id: "accepted-session" },
+        chat: {
+          ...input.initialChat,
+          id: "accepted-chat",
+          status: replayedCreationStatus,
+          activeStreamId:
+            replayedCreationStatus === "running" ? "wrun-accepted" : null,
+        },
+        created: false,
+      };
     createCalls.push(input.session);
     createChatCalls.push(input.initialChat);
     if (input.initialMessage) {
@@ -153,8 +195,23 @@ mock.module("@/lib/db/sessions", () => ({
   touchChat: async () => {},
   updateChat: async () => null,
   updateSession: async () => null,
-  getArchivedSessionCountByUserId: async () => 0,
-  getSessionsWithUnreadByUserId: async () => [],
+  getArchivedSessionCountByUserId: async (
+    userId: string,
+    options: Record<string, unknown>,
+  ) => {
+    archivedCountCalls.push({ userId, options });
+    return 3;
+  },
+  getSessionsWithUnreadByUserId: async (
+    userId: string,
+    options: Record<string, unknown>,
+  ) => {
+    historyListCalls.push({ userId, options });
+    return [
+      { id: "automation-session", kind: "automation" },
+      { id: "review-session", kind: "pr_review" },
+    ];
+  },
   getUsedSessionTitles: async () => new Set<string>(),
 }));
 
@@ -163,6 +220,39 @@ mock.module("@/lib/sandbox/provisioning-kick", () => ({
     provisioningKickCalls.push(sessionId);
     return { status: "started", runId: `provision-${sessionId}` };
   },
+}));
+
+const reviewSha = "a".repeat(40);
+let fixVerificationOk = true;
+const markedFixRuns: string[] = [];
+mock.module("@/lib/review/verify-fix-draft", () => ({
+  verifyReviewFixDraft: async (
+    _userId: string,
+    selection: Record<string, unknown>,
+  ) =>
+    fixVerificationOk
+      ? {
+          ok: true,
+          draft: {
+            selection,
+            repoOwner: "owner",
+            repoName: "repo",
+            branch: "fix",
+            prNumber: 42,
+            findings: [],
+            prompt: "Fix race",
+          },
+        }
+      : { ok: false, status: 409, error: "Stale review" },
+}));
+mock.module("@/lib/db/automations", () => ({
+  markPrReviewFixTriggered: async (runId: string) => {
+    markedFixRuns.push(runId);
+    return { alreadyTriggered: false };
+  },
+}));
+mock.module("@/app/api/generate-title/route", () => ({
+  generateSessionTitle: async () => "Mock title",
 }));
 
 const routeModulePromise = import("./route");
@@ -179,7 +269,9 @@ function createJsonRequest(
 }
 
 describe("/api/sessions POST vercel project linking", () => {
-  afterEach(() => {
+  afterEach(async () => {
+    releaseWorkflowStart?.();
+    await drainBackgroundTasks();
     Object.assign(process.env, { NODE_ENV: originalNodeEnv });
   });
 
@@ -197,6 +289,10 @@ describe("/api/sessions POST vercel project linking", () => {
     matchingProjects = [];
     matchingProjectsError = null;
     startWorkflowGate = null;
+    releaseWorkflowStart = null;
+    notifyWorkflowStartEntered = null;
+    backgroundTasks.length = 0;
+    replayedCreationStatus = null;
     createCalls.length = 0;
     createChatCalls.length = 0;
     upsertCalls.length = 0;
@@ -204,6 +300,44 @@ describe("/api/sessions POST vercel project linking", () => {
     persistedMessages.length = 0;
     claimedStreamCalls.length = 0;
     startedWorkflowArgs.length = 0;
+    fixVerificationOk = true;
+    markedFixRuns.length = 0;
+  });
+
+  test("includes automation and PR review in shared history with matching archive pagination", async () => {
+    const { GET } = await routeModulePromise;
+    historyListCalls.length = 0;
+    archivedCountCalls.length = 0;
+    const response = await GET(
+      new Request("http://localhost/api/sessions?status=archived&limit=2"),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      sessions: [
+        { id: "automation-session", kind: "automation" },
+        { id: "review-session", kind: "pr_review" },
+      ],
+      archivedCount: 3,
+      pagination: { limit: 2, offset: 0, hasMore: true, nextOffset: 2 },
+    });
+    expect(historyListCalls).toEqual([
+      {
+        userId: "user-1",
+        options: {
+          status: "archived",
+          includeAllKinds: true,
+          excludeDesktop: true,
+          limit: 2,
+          offset: 0,
+        },
+      },
+    ]);
+    expect(archivedCountCalls).toEqual([
+      {
+        userId: "user-1",
+        options: { includeAllKinds: true, excludeDesktop: true },
+      },
+    ]);
   });
 
   test("explicit Vercel project is validated against live repo matches before it is persisted", async () => {
@@ -256,6 +390,8 @@ describe("/api/sessions POST vercel project linking", () => {
     });
     expect(body.session.vercelProjectId).toBe("project-1");
     expect(body.session.vercelProjectName).toBe("app");
+    expect(backgroundTasks).toHaveLength(1);
+    await drainBackgroundTasks();
     expect(provisioningKickCalls).toEqual([String(body.session.id)]);
   });
 
@@ -457,9 +593,11 @@ describe("/api/sessions POST vercel project linking", () => {
   test("atomically persists initialMessage in transaction and returns immediately while starting runAgentWorkflow in background", async () => {
     const { POST } = await routeModulePromise;
 
-    let releaseWorkflowStart!: () => void;
     startWorkflowGate = new Promise<void>((resolve) => {
       releaseWorkflowStart = resolve;
+    });
+    const startEntered = new Promise<void>((resolve) => {
+      notifyWorkflowStartEntered = resolve;
     });
 
     const response = await POST(
@@ -492,10 +630,17 @@ describe("/api/sessions POST vercel project linking", () => {
       role: "user",
     });
     expect(startedWorkflowArgs).toHaveLength(0);
+    expect(backgroundTasks).toHaveLength(1);
 
-    // Release the background workflow start and verify it runs & claims stream
-    releaseWorkflowStart();
-    await new Promise((resolve) => setTimeout(resolve, 25));
+    // Execute the actual callback registered through Next.after, then wait for
+    // the workflow mock to enter its gate. The response and persisted message
+    // already exist while the workflow handshake remains unresolved.
+    const background = drainBackgroundTasks();
+    await startEntered;
+    expect(startedWorkflowArgs).toHaveLength(0);
+    expect(claimedStreamCalls).toHaveLength(0);
+    releaseWorkflowStart?.();
+    await background;
 
     expect(startedWorkflowArgs).toHaveLength(1);
     expect(startedWorkflowArgs[0]).toMatchObject({
@@ -535,5 +680,123 @@ describe("/api/sessions POST vercel project linking", () => {
     expect(body.error).toBe("Maximum 5 attachments allowed per message");
     expect(createCalls).toHaveLength(0);
     expect(persistedMessages).toHaveLength(0);
+  });
+  const fixDraftRequest = {
+    repoOwner: "owner",
+    repoName: "repo",
+    branch: "fix",
+    cloneUrl: "https://github.com/owner/repo",
+    reviewFix: {
+      runId: "review-1",
+      chatId: "review-chat",
+      expectedHeadSha: reviewSha,
+      findingIndex: 0,
+    },
+    title: "Fix review",
+    initialMessage: {
+      id: "mess-fix-1",
+      role: "user",
+      parts: [{ type: "text", text: "Fix the race" }],
+    },
+  };
+
+  test("review fix Send rejects stale scope or a changed branch before creating a session", async () => {
+    const { POST } = await routeModulePromise;
+    fixVerificationOk = false;
+    expect((await POST(createJsonRequest(fixDraftRequest))).status).toBe(409);
+    fixVerificationOk = true;
+    expect(
+      (await POST(createJsonRequest({ ...fixDraftRequest, branch: "main" })))
+        .status,
+    ).toBe(409);
+    expect(
+      (await POST(createJsonRequest({ ...fixDraftRequest, repoName: "other" })))
+        .status,
+    ).toBe(409);
+    expect(
+      (await POST(createJsonRequest({ ...fixDraftRequest, isNewBranch: true })))
+        .status,
+    ).toBe(409);
+    expect(createCalls).toHaveLength(0);
+    expect(markedFixRuns).toHaveLength(0);
+  });
+
+  test("review fix Send requires actual user prompt and a verified SHA", async () => {
+    const { POST } = await routeModulePromise;
+    expect(
+      (
+        await POST(
+          createJsonRequest({ ...fixDraftRequest, initialMessage: null }),
+        )
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await POST(
+          createJsonRequest({
+            ...fixDraftRequest,
+            reviewFix: {
+              ...fixDraftRequest.reviewFix,
+              expectedHeadSha: "bogus",
+            },
+          }),
+        )
+      ).status,
+    ).toBe(400);
+    expect(createCalls).toHaveLength(0);
+  });
+
+  test("review fix Send creates an independent conservative session and persists the HEAD guard", async () => {
+    const { POST } = await routeModulePromise;
+    const response = await POST(
+      createJsonRequest({
+        ...fixDraftRequest,
+        autoCommitPush: true,
+        autoCreatePr: true,
+        permissionModeOverride: "fullAccess",
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(createCalls[0]).toMatchObject({
+      permissionModeOverride: "ask",
+      autoCommitPushOverride: false,
+      autoCreatePrOverride: false,
+      repoOwner: "owner",
+      repoName: "repo",
+      branch: "fix",
+    });
+    expect(createChatCalls[0]?.id).not.toBe("review-chat");
+    expect(JSON.stringify(persistedMessages[0])).toContain(reviewSha);
+    expect(markedFixRuns).toEqual(["review-1"]);
+  });
+
+  test("replay of persisted initial input reflects scheduling state without launching again", async () => {
+    const { POST } = await routeModulePromise;
+    const data = {
+      initialMessage: {
+        id: "existing-input",
+        role: "user",
+        parts: [{ type: "text", text: "Existing request" }],
+      },
+    };
+    replayedCreationStatus = "failed";
+    const failed = await POST(createJsonRequest(data));
+    expect(failed.status).toBe(200);
+    const failedBody = await failed.json();
+    expect(failedBody).toMatchObject({
+      initialMessageAccepted: true,
+      chat: { id: "accepted-chat", status: "failed" },
+    });
+    expect(failedBody.initialWorkflowScheduled).toBeUndefined();
+    expect(backgroundTasks).toHaveLength(0);
+    replayedCreationStatus = "running";
+    const active = await POST(createJsonRequest(data));
+    expect(await active.json()).toMatchObject({
+      initialMessageAccepted: true,
+      initialWorkflowScheduled: true,
+      workflowRunId: "wrun-accepted",
+    });
+    expect(backgroundTasks).toHaveLength(0);
+    replayedCreationStatus = null;
   });
 });

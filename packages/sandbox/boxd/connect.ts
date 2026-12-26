@@ -11,7 +11,10 @@ import {
 } from "./config.ts";
 import type { BoxdState } from "./state.ts";
 import { BoxdSandbox } from "./sandbox.ts";
-import { provisionBoxdMachineWithEviction } from "./eviction.ts";
+import {
+  getBoxdMachineOrNull,
+  BoxdMachineNotFoundError,
+} from "./machine-identity.ts";
 import { ensureBoxdMachineAgentReady } from "./recovery.ts";
 import { buildToolchainBootstrapScript } from "../toolchain.ts";
 
@@ -117,7 +120,7 @@ async function createBoxdMachine(
         isolated: true,
         config: {
           autoSuspendTimeout: options.autoSuspendSeconds ?? 180,
-          autoDestroyTimeout: options.autoDestroySeconds ?? 14 * 24 * 3600,
+          autoDestroyTimeout: 0,
           ssh: true,
         },
       });
@@ -144,7 +147,7 @@ async function createBoxdMachine(
       memory: size.memory,
       disk: BOXD_DISK,
       autoSuspendTimeout: options?.autoSuspendSeconds ?? 180,
-      autoDestroyTimeout: options?.autoDestroySeconds ?? 14 * 24 * 3600,
+      autoDestroyTimeout: 0,
       ssh: true,
     },
   });
@@ -397,11 +400,13 @@ export async function connectBoxd(
   // user into a manual reprovision flow.
   let name = state.machineName;
   let machine = state.machineId
-    ? await client.machines.get(state.machineId).catch(() => null)
+    ? await getBoxdMachineOrNull(client, state.machineId)
     : name
-      ? await client.machines.get(name).catch(() => null)
+      ? await getBoxdMachineOrNull(client, name)
       : null;
 
+  if (!machine && state.machineId)
+    throw new BoxdMachineNotFoundError(state.machineId);
   if (!name && machine?.name) {
     name = machine.name;
   }
@@ -412,22 +417,25 @@ export async function connectBoxd(
   }
 
   const isLightweight = Boolean(options?.lightweight);
+  // Passive status inspection must not wake, boot, or wait for a VM.
+  if (options?.resume === false && machine?.status !== "running") {
+    throw new Error("Boxd sandbox is not running");
+  }
 
   if (!machine) {
-    if (isLightweight) {
-      throw new Error("Sandbox machine is not running");
+    if (
+      state.machineId ||
+      isLightweight ||
+      options?.createIfMissing === false
+    ) {
+      throw new BoxdMachineNotFoundError(state.machineId ?? name);
     }
     try {
-      machine = await provisionBoxdMachineWithEviction({
-        targetMachineName: name,
-        createMachine: () => createBoxdMachine(client, name, options),
-        listMachines: () => client.machines.list(),
-        deleteMachine: (machineId) => client.machines.delete(machineId),
-      });
+      machine = await createBoxdMachine(client, name, options);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (!message.toLowerCase().includes("already taken")) throw error;
-      machine = await client.machines.get(name).catch(() => null);
+      machine = await getBoxdMachineOrNull(client, name);
       if (!machine) {
         const machines = await client.machines.list();
         machine = machines.find((candidate) => candidate.name === name) ?? null;
@@ -459,6 +467,21 @@ export async function connectBoxd(
     const isLegacyContainerImage =
       typeof machine.imageRef === "string" &&
       /^ubuntu:/i.test(machine.imageRef);
+    const passiveProxyDomains = new Map<number, string>();
+    if (options?.resume === false) {
+      const routes = await client.machines.proxies
+        .list(machine.id)
+        .catch(() => []);
+      for (const route of routes) {
+        if (typeof route.port !== "number" || !route.domain) continue;
+        // Prefer the normal per-port domain over the default/custom route.
+        if (
+          !passiveProxyDomains.has(route.port) ||
+          route.name === `p${route.port}`
+        )
+          passiveProxyDomains.set(route.port, route.domain);
+      }
+    }
     return new BoxdSandbox(
       client,
       machine.id,
@@ -467,6 +490,7 @@ export async function connectBoxd(
       baseDomain,
       new Set<number>(),
       isLegacyContainerImage,
+      passiveProxyDomains,
     );
   }
 
@@ -483,37 +507,9 @@ export async function connectBoxd(
 
   const wasAlreadyRunning = machine.status === "running";
   if (!wasAlreadyRunning) {
-    try {
-      await client.machines.waitUntilReady(machine.id, {
-        timeout: isLightweight ? 25_000 : 60_000,
-      });
-    } catch (readyError) {
-      const errorMsg =
-        readyError instanceof Error ? readyError.message : String(readyError);
-      // Only evict a VM if it genuinely died (`terminal state`) or never
-      // booted (`did not reach 'running'`). Never delete a `running` VM on a
-      // slow `exec` probe during heavy `bun install` / build load — that wiped
-      // active agent workspaces mid-command.
-      const shouldEvictDeadVm =
-        !isLightweight &&
-        (errorMsg.includes("terminal state") ||
-          errorMsg.includes("did not reach 'running'"));
-
-      if (shouldEvictDeadVm) {
-        console.warn(
-          `[boxd] Machine ${machine.id} (${machine.name}) failed startup: ${errorMsg}. Evicting and provisioning fresh VM.`,
-        );
-        await client.machines.delete(machine.id).catch(() => {});
-        machine = await createBoxdMachine(client, name, options);
-        await Promise.allSettled([
-          client.machines.setAutoSuspendTimeout(machine.id, suspendSeconds),
-          client.machines.setAutoHibernateTimeout(machine.id, hibernateSeconds),
-        ]);
-        await client.machines.waitUntilReady(machine.id);
-      } else {
-        throw readyError;
-      }
-    }
+    await client.machines.waitUntilReady(machine.id, {
+      timeout: isLightweight ? 25_000 : 60_000,
+    });
   }
 
   if (isLightweight) {
@@ -556,29 +552,13 @@ export async function connectBoxd(
     waitUntilReady: async (machineId, timeoutMs) => {
       await client.machines.waitUntilReady(machineId, { timeout: timeoutMs });
     },
-    deleteMachine: async (machineId) => {
-      await client.machines.delete(machineId);
+    deleteMachine: async () => {
+      throw new Error("Unverified Boxd deletion disabled");
     },
-    createReplacement: async ({ deleteSucceeded }) => {
-      const replacementName = deleteSucceeded
-        ? name
-        : `${name.replace(/-r[a-z0-9]+$/, "").slice(0, 54)}-r${Date.now().toString(36).slice(-5)}`;
-      const replacement = await provisionBoxdMachineWithEviction({
-        targetMachineName: replacementName,
-        createMachine: () =>
-          createBoxdMachine(client, replacementName, options),
-        listMachines: () => client.machines.list(),
-        deleteMachine: (machineId) => client.machines.delete(machineId),
-      });
-      await Promise.allSettled([
-        client.machines.setAutoSuspendTimeout(replacement.id, suspendSeconds),
-        client.machines.setAutoHibernateTimeout(
-          replacement.id,
-          hibernateSeconds,
-        ),
-      ]);
-      return replacement;
+    createReplacement: async () => {
+      throw new Error("Unverified Boxd replacement disabled");
     },
+    preserveDisk: true,
     onWarn: (msg) => console.warn(msg),
   });
   machine = recovery.machine;

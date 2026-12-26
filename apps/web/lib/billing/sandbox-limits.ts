@@ -246,10 +246,16 @@ export function resolveSandboxVcpusForPlan(input: {
 export interface SessionSandboxCandidate {
   id: string;
   status: string;
+  kind?: string | null;
+  readOnlyGithub?: boolean | null;
   sandboxState: SandboxState | null;
   projectId?: string | null;
   repoOwner?: string | null;
   repoName?: string | null;
+  branch?: string | null;
+  lifecycleState?: string | null;
+  activeSandboxCommand?: unknown;
+  sandboxProvisioningRunId?: string | null;
   lastActivityAt?: Date | null;
   updatedAt?: Date | null;
   /** Effective vCPU weight of this session's VM (defaults to 1 when omitted). */
@@ -350,6 +356,13 @@ function pickBestSandboxCandidate(
   })[0];
 }
 
+export function isReadOnlyReviewSandbox(session: {
+  kind?: string | null;
+  readOnlyGithub?: boolean | null;
+}): boolean {
+  return session.kind === "pr_review" || session.readOnlyGithub === true;
+}
+
 /**
  * Pure policy for sandbox reuse, project-level sandbox sharing, and
  * paid-upgrade self-healing:
@@ -368,17 +381,45 @@ function pickBestSandboxCandidate(
  */
 export function resolveFreeTierSandboxReuse(input: {
   currentSessionId: string;
+  currentReviewIsolation?: boolean;
   currentSandboxState: SandboxState | null | undefined;
   currentProjectId?: string | null;
   currentRepoOwner?: string | null;
   currentRepoName?: string | null;
+  currentBranch?: string | null;
   requestedProviderType: string;
   userPlan: string | null | undefined;
   isAdmin?: boolean;
   userSessions: SessionSandboxCandidate[];
 }): FreeTierSandboxResolution {
-  const plan = getPlanDefinition(input.userPlan);
-  const isSharedPlan = plan.id === "free" || plan.id === "plus";
+  // A review model may run untrusted repository tests. Never attach it
+  // to another session's VM, even if it reviews the same repository.
+  if (input.currentReviewIsolation) {
+    return isSandboxSharedAcrossSessions(
+      input.currentSessionId,
+      input.currentSandboxState,
+      input.userSessions,
+    )
+      ? { mode: "detach-and-provision-fresh" }
+      : { mode: "dedicated" };
+  }
+  const reviewCandidates = input.userSessions.filter(isReadOnlyReviewSandbox);
+  if (
+    isSandboxSharedAcrossSessions(
+      input.currentSessionId,
+      input.currentSandboxState,
+      reviewCandidates,
+    )
+  ) {
+    return { mode: "detach-and-provision-fresh" };
+  }
+  const reusableSessions = input.userSessions.filter(
+    (session) => !isReadOnlyReviewSandbox(session),
+  );
+  const isSharedPlan = getSandboxPlanPolicy(
+    input.userPlan,
+    input.isAdmin,
+  ).sharedVm;
 
   const hasProjectScope = Boolean(
     input.currentProjectId || (input.currentRepoOwner && input.currentRepoName),
@@ -390,6 +431,32 @@ export function resolveFreeTierSandboxReuse(input: {
     repoName: input.currentRepoName,
   });
 
+  const compatibleWorkspace = (candidate: SessionSandboxCandidate): boolean => {
+    if (
+      ["hibernating", "migrating", "restoring", "provisioning"].includes(
+        candidate.lifecycleState ?? "",
+      )
+    )
+      return false;
+    const candidateHasScope = Boolean(
+      candidate.projectId || (candidate.repoOwner && candidate.repoName),
+    );
+    if (!hasProjectScope && !candidateHasScope) return true;
+    if (!hasProjectScope || !candidateHasScope) return false;
+    if (getSessionSandboxGroupKey(candidate) !== currentGroupKey) return false;
+    if (input.currentRepoOwner && input.currentRepoName) {
+      // Missing persisted branches are legacy data. Only an explicit
+      // mismatch proves the physical checkout would need to be changed.
+      if (
+        input.currentBranch &&
+        candidate.branch &&
+        input.currentBranch !== candidate.branch
+      )
+        return false;
+    }
+    return true;
+  };
+
   if (!isSharedPlan) {
     // Only detach if sharing a sandbox with a session OUTSIDE this project
     // (e.g., upgraded from Free/Plus shared VM). Sharing within the same
@@ -400,7 +467,16 @@ export function resolveFreeTierSandboxReuse(input: {
       input.userSessions,
       { excludeGroupKey: hasProjectScope ? currentGroupKey : null },
     );
-    if (sharedOutsideProject) {
+    const existingHandle = getSandboxRuntimeHandle(input.currentSandboxState);
+    const incompatibleBranchAlias =
+      existingHandle !== null &&
+      input.userSessions.some(
+        (other) =>
+          other.id !== input.currentSessionId &&
+          getSandboxRuntimeHandle(other.sandboxState) === existingHandle &&
+          !compatibleWorkspace(other),
+      );
+    if (sharedOutsideProject || incompatibleBranchAlias) {
       return { mode: "detach-and-provision-fresh" };
     }
 
@@ -411,7 +487,7 @@ export function resolveFreeTierSandboxReuse(input: {
     // If this session belongs to a project, reuse an existing sandbox from a
     // sibling session in the exact same project so project chats share 1 VM.
     if (hasProjectScope) {
-      const sameProjectCandidates = input.userSessions.filter((s) => {
+      const sameProjectCandidates = reusableSessions.filter((s) => {
         if (s.id === input.currentSessionId) return false;
         if (s.status === "archived") return false;
         if (!s.sandboxState) return false;
@@ -419,7 +495,7 @@ export function resolveFreeTierSandboxReuse(input: {
           return false;
         }
         if (getSandboxRuntimeHandle(s.sandboxState) === null) return false;
-        return getSessionSandboxGroupKey(s) === currentGroupKey;
+        return compatibleWorkspace(s);
       });
       const bestProjectMatch = pickBestSandboxCandidate(sameProjectCandidates);
       if (bestProjectMatch?.sandboxState) {
@@ -434,16 +510,26 @@ export function resolveFreeTierSandboxReuse(input: {
     return { mode: "dedicated" };
   }
 
-  if (getSandboxRuntimeHandle(input.currentSandboxState) !== null) {
-    return { mode: "keep-existing" };
+  const existingHandle = getSandboxRuntimeHandle(input.currentSandboxState);
+  if (existingHandle !== null) {
+    const incompatibleAlias = input.userSessions.some(
+      (other) =>
+        other.id !== input.currentSessionId &&
+        getSandboxRuntimeHandle(other.sandboxState) === existingHandle &&
+        !compatibleWorkspace(other),
+    );
+    return incompatibleAlias
+      ? { mode: "detach-and-provision-fresh" }
+      : { mode: "keep-existing" };
   }
 
-  const candidates = input.userSessions.filter((s) => {
+  const candidates = reusableSessions.filter((s) => {
     if (s.id === input.currentSessionId) return false;
     if (!s.sandboxState) return false;
     if (String(s.sandboxState.type) !== input.requestedProviderType) {
       return false;
     }
+    if (!compatibleWorkspace(s)) return false;
     return getSandboxRuntimeHandle(s.sandboxState) !== null;
   });
 
@@ -473,7 +559,7 @@ export interface IdleSandboxEvictionCandidate {
  * a new VM that would exceed `maxConcurrentActiveVms` OR `maxConcurrentVcpus`.
  * Never evicts a sandbox that currently has an actively running turn.
  */
-export function selectIdleSandboxesToEvict(input: {
+type SandboxAdmissionInput = {
   currentSessionId: string;
   currentSandboxState?: SandboxState | null;
   requestedProviderType: string;
@@ -482,11 +568,51 @@ export function selectIdleSandboxesToEvict(input: {
   requestedVcpus?: number;
   userSessions: SessionSandboxCandidate[];
   busySessionIds: ReadonlySet<string>;
-}): IdleSandboxEvictionCandidate[] {
-  if (input.maxConcurrentActiveVms <= 0) {
-    return [];
-  }
+};
 
+/** A stale heartbeat does not prove a durable workflow has ended. */
+export function getSandboxAdmissionBusySessionIds(
+  rows: readonly {
+    sessionId: string;
+    status: string;
+    activeStreamId?: string | null;
+  }[],
+): Set<string> {
+  const live = new Set(["queued", "running", "sleeping", "resuming"]);
+  return new Set(
+    rows
+      .filter((row) => row.activeStreamId || live.has(row.status))
+      .map((row) => row.sessionId),
+  );
+}
+
+export function hasSandboxAdmissionWriter(
+  session: SessionSandboxCandidate,
+): boolean {
+  return Boolean(
+    session.activeSandboxCommand ||
+    session.sandboxProvisioningRunId ||
+    ["provisioning", "restoring", "migrating", "hibernating"].includes(
+      session.lifecycleState ?? "",
+    ),
+  );
+}
+
+export function selectIdleSandboxesToEvict(
+  input: SandboxAdmissionInput,
+): IdleSandboxEvictionCandidate[] {
+  return planSandboxAdmission(input).evictions;
+}
+
+/** Plan admission before any destructive operation. An insufficient set of
+ * idle victims is a refusal, never a partial eviction followed by overcommit. */
+export function planSandboxAdmission(input: SandboxAdmissionInput): {
+  allowed: boolean;
+  evictions: IdleSandboxEvictionCandidate[];
+} {
+  if (input.maxConcurrentActiveVms <= 0) {
+    return { allowed: false, evictions: [] };
+  }
   const requestedVcpus = Math.max(1, Math.floor(input.requestedVcpus ?? 1));
   const maxVcpus =
     typeof input.maxConcurrentVcpus === "number" &&
@@ -507,15 +633,50 @@ export function selectIdleSandboxesToEvict(input: {
     }
   >();
 
+  let reservedVmCount = 0;
+  let reservedVcpuCount = 0;
+  const knownHandles = new Set(
+    input.userSessions
+      .filter(
+        (s) =>
+          s.status !== "archived" ||
+          input.busySessionIds.has(s.id) ||
+          hasSandboxAdmissionWriter(s),
+      )
+      .map((s) => getSandboxRuntimeHandle(s.sandboxState))
+      .filter((handle): handle is string => handle !== null),
+  );
   for (const s of input.userSessions) {
-    if (s.status === "archived" || !s.sandboxState) continue;
-    if (String(s.sandboxState.type) !== input.requestedProviderType) continue;
+    const writer = hasSandboxAdmissionWriter(s);
+    if (
+      s.sandboxState &&
+      String(s.sandboxState.type) !== input.requestedProviderType
+    )
+      continue;
     const handle = getSandboxRuntimeHandle(s.sandboxState);
-    if (!handle || handle === currentHandle) continue;
+    if (!handle) {
+      if (
+        s.id !== input.currentSessionId &&
+        s.status !== "archived" &&
+        writer
+      ) {
+        reservedVmCount += 1;
+        reservedVcpuCount += Math.max(1, s.vcpus ?? 1);
+      }
+      continue;
+    }
+    if (
+      !s.sandboxState ||
+      handle === currentHandle ||
+      !knownHandles.has(handle)
+    )
+      continue;
 
     const activityMs = (s.lastActivityAt ?? s.updatedAt)?.getTime() ?? 0;
     const isBusy =
-      s.id === input.currentSessionId || input.busySessionIds.has(s.id);
+      s.id === input.currentSessionId ||
+      input.busySessionIds.has(s.id) ||
+      writer;
     const sessionVcpus =
       typeof s.vcpus === "number" && Number.isFinite(s.vcpus) && s.vcpus > 0
         ? Math.floor(s.vcpus)
@@ -543,8 +704,8 @@ export function selectIdleSandboxesToEvict(input: {
     }
   }
 
-  let activeVmCount = byHandle.size;
-  let activeVcpuCount = 0;
+  let activeVmCount = byHandle.size + reservedVmCount;
+  let activeVcpuCount = reservedVcpuCount;
   for (const entry of byHandle.values()) {
     activeVcpuCount += entry.vcpus;
   }
@@ -552,7 +713,7 @@ export function selectIdleSandboxesToEvict(input: {
   const fitsVmCount = activeVmCount + 1 <= input.maxConcurrentActiveVms;
   const fitsVcpuCount = activeVcpuCount + requestedVcpus <= maxVcpus;
   if (fitsVmCount && fitsVcpuCount) {
-    return [];
+    return { allowed: true, evictions: [] };
   }
 
   const idleCandidates: IdleSandboxEvictionCandidate[] = [];
@@ -582,5 +743,8 @@ export function selectIdleSandboxesToEvict(input: {
     activeVcpuCount -= candidate.vcpus;
   }
 
-  return selected;
+  const allowed =
+    activeVmCount + 1 <= input.maxConcurrentActiveVms &&
+    activeVcpuCount + requestedVcpus <= maxVcpus;
+  return { allowed, evictions: allowed ? selected : [] };
 }

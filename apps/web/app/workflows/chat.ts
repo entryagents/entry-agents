@@ -1,3 +1,26 @@
+import {
+  shouldApplyPlanWindows,
+  shouldMonitorPlanLimits,
+  getBillingMonitorStopReason,
+  classifyProviderAbort,
+  canRetryInterruptedStep,
+  observeNewUiStepEvidence,
+  type MonitorStopReason,
+} from "@/lib/chat/background-runtime-policy";
+import {
+  makeContinuationModelProjection,
+  restoreContinuationModelProjection,
+  type ContinuationModelProjection,
+} from "@/lib/compact/model-projection";
+import {
+  boundToolResultHistory,
+  effectiveCompactionHistory,
+  estimatedHistoryTokens,
+  restoreCheckpointHistory,
+  selectContinuationAssistant,
+  shouldMeasureHistory,
+} from "@/lib/compact/continuation";
+import { extractReviewFinalText } from "@/lib/review/publishable-output";
 import type {
   FinishReason,
   LanguageModelUsage,
@@ -40,7 +63,9 @@ import {
   canScheduleRetryRecovery,
   decideTerminalReconcileNeeded,
   decideTerminalTelemetryNeeded,
+  findProviderApiError,
   isRecoverableStepError,
+  isTerminalProviderApiError,
   isWorkflowStepAutoRecoverable,
   MAX_CONSECUTIVE_STEP_RECOVERIES,
   WORKFLOW_COMPACTION_RETRY_DELIVERIES,
@@ -62,10 +87,19 @@ import {
   boundStepModelMessagesForSerialization,
   DEFAULT_SEGMENT_MAX_STEPS,
   MAX_SEGMENT_SERIALIZED_BYTES,
+  measureUtf8JsonBytes,
+  hasMediaPayload,
+  STEP_PAYLOAD_STRICT_THRESHOLD_BYTES,
 } from "./step-payload-trim";
 import {
+  canChainQueuedUserTurn,
+  classifyTurnCompletion,
+  hasUnsettledToolParts,
+  resolveTerminalTelemetryRetryStopCause,
   resolveWorkflowStopCause,
+  type TurnCompletionOutcome,
   type WorkflowStopCause,
+  type WorkflowTelemetrySnapshot,
   WorkflowTelemetryTracker,
 } from "./workflow-telemetry-tracker";
 import {
@@ -74,8 +108,12 @@ import {
   buildSubagentBudgetGuard,
   computeRealtimeSpendCap,
   estimateNextStepInputTokens,
+  estimateSerializedPromptGrowth,
+  estimateCachedInputTokens,
+  estimateMillionOutputCostForContext,
 } from "@/lib/chat/realtime-spend-cap";
 import { createCoalescingStreamWriter } from "@/lib/chat/coalescing-stream-writer";
+import { createMidStepCheckpointWriter } from "@/lib/chat/mid-step-checkpoint-writer";
 import type {
   WebAgentCommitData,
   WebAgentCommitDataPart,
@@ -127,6 +165,7 @@ import {
   serializeErrorForDiagnostics,
   formatActionableToolStreamError,
   toFriendlyChatErrorText,
+  toSafeChatError,
 } from "@/lib/chat/friendly-error";
 import {
   sanitizeSelectedModelIdForSession,
@@ -144,7 +183,7 @@ import {
   resolveChatSandboxRuntime,
 } from "./chat-sandbox-runtime";
 import {
-  buildFallbackCompactionSummary,
+  buildEmergencyCompactionHistory,
   compactAndCheckpointStep,
   stripDanglingToolCalls,
 } from "./chat-compaction";
@@ -176,11 +215,15 @@ type Options = {
   overrideModelId?: string | null;
   overrideReasoningEffort?: string | null;
   teamRoleModels?: Record<string, string>;
-  agentOptions?: Omit<OpenAgentCallOptions, "sandbox" | "skills">;
+  agentOptions?: Omit<
+    OpenAgentCallOptions,
+    "sandbox" | "skills" | "preparedContextGuard"
+  >;
   assistantId?: string;
   inputMessagesPersisted?: boolean;
   isContinuationSegment?: boolean;
   previousWorkflowRunId?: string;
+  continuationModelProjection?: ContinuationModelProjection;
   turnStartedAt?: number;
   originTurnStartedAt?: number;
   autoContinueCount?: number;
@@ -217,7 +260,10 @@ type UsageBlocked = { blockedNotice: string };
 type ChatModelRuntime = {
   selectedModelId: string;
   modelId: string;
-  agentOptions: Omit<OpenAgentCallOptions, "sandbox" | "skills">;
+  agentOptions: Omit<
+    OpenAgentCallOptions,
+    "sandbox" | "skills" | "preparedContextGuard"
+  >;
   autoCommitEnabled: boolean;
   autoCreatePrEnabled: boolean;
   /** From user_preferences -- see hasGuidedFrontendWorkflowTrigger below
@@ -262,6 +308,12 @@ function attachLiveModelContextWindow(
 
   return {
     ...base,
+    ...(match?.protocols !== undefined
+      ? { gatewayProtocols: match.protocols }
+      : {}),
+    ...(match?.owned_by !== undefined
+      ? { gatewayOwnedBy: match.owned_by }
+      : {}),
     ...(typeof contextWindow === "number" && contextWindow > 0
       ? { contextWindow }
       : {}),
@@ -318,15 +370,24 @@ type SerializableSandboxControlContext = {
 
 type WorkflowAgentOptions = Omit<
   OpenAgentCallOptions,
-  "github" | "vercel" | "sandboxControl" | "automationMemory"
+  | "github"
+  | "vercel"
+  | "sandboxControl"
+  | "automationMemory"
+  | "preparedContextGuard"
 > & {
   github?: SerializableGithubContext;
   vercel?: SerializableVercelContext;
   sandboxControl?: SerializableSandboxControlContext;
   automationId?: string;
   maxTurnSpendCents?: number;
+  spendInputGrowthBytes?: number;
   /** Explicit caller override; when omitted, runAgentStep resolves live permissionMode from DB. */
   permissionModeOverride?: PermissionMode;
+  continuationCandidate?: {
+    fingerprint: string;
+    modelMessages: ModelMessage[];
+  };
 };
 
 /**
@@ -984,13 +1045,15 @@ async function resolveChatModelRuntime(params: {
         blockedNotice: concurrency.reason,
       };
     }
-    planUsageWindows = plan.usageWindows ?? null;
+    planUsageWindows = shouldApplyPlanWindows(isAdminUser)
+      ? (plan.usageWindows ?? null)
+      : null;
     startingBalanceCents = billingState?.creditBalanceCents ?? 0;
   }
 
   // Entry Windows (2026-09-15, shared gate): rolling or fixed 5-hour / weekly /
-  // monthly usage pacing for plans that define windows (only the Entry
-  // plan today), enforced for admins and non-admins alike. Debits land
+  // monthly usage pacing for plans that define windows. Verified admins
+  // bypass plan pacing just like the live stop monitor.  Debits land
   // in credit_transactions as usage_debit rows in real time (see
   // runAgentStep), so this pre-turn sum is always complete. The
   // mid-turn budget below is a SEPARATE counter from the balance
@@ -2514,7 +2577,8 @@ async function performAgentVercelCli(params: {
   if (!token) {
     return {
       success: false,
-      error: "No Vercel account is connected for this user.",
+      error:
+        "No usable Vercel access token. Connect or reconnect Vercel in Settings → Accounts. Repeated retries will not repair credentials; continue the rest of the task without Vercel.",
     };
   }
 
@@ -2576,6 +2640,16 @@ async function performAgentVercelCli(params: {
         result = await withTemporaryVercelAuth(sandbox, refreshed, () =>
           sandbox.exec(command, params.workingDirectory, 120000),
         );
+      }
+      if (
+        !result.success &&
+        isVercelAuthFailure({ text: `${result.stdout}\n${result.stderr}` })
+      ) {
+        return {
+          success: false,
+          error:
+            "Vercel rejected the credentials after the bounded refresh attempt. Reconnect Vercel in Settings → Accounts before retrying.",
+        };
       }
     }
 
@@ -2832,7 +2906,8 @@ async function performAgentVercelApiRequest(params: {
   if (!token) {
     return {
       success: false,
-      error: "No Vercel account is connected for this user.",
+      error:
+        "No usable Vercel access token. Connect or reconnect Vercel in Settings → Accounts. Repeated retries will not repair credentials; continue the rest of the task without Vercel.",
     };
   }
 
@@ -2874,6 +2949,14 @@ async function performAgentVercelApiRequest(params: {
         response = await send(refreshed);
         text = await response.text();
       }
+      if (isVercelAuthFailure({ status: response.status, text })) {
+        return {
+          success: false,
+          status: response.status,
+          error:
+            "Vercel rejected the credentials after the bounded refresh attempt. Reconnect Vercel in Settings → Accounts before retrying.",
+        };
+      }
     }
 
     let data: unknown = null;
@@ -2911,7 +2994,11 @@ export async function runAgentWorkflow(options: Options) {
       ? await loadContinuationMessagesStep(options.chatId)
       : options.messages;
 
-  const latestMessage = resolvedMessages.at(-1);
+  const effectiveMessages = effectiveCompactionHistory(resolvedMessages);
+  const latestMessage = selectContinuationAssistant(
+    effectiveMessages,
+    options.isContinuationSegment ? options.assistantId : undefined,
+  );
 
   if (latestMessage == null) {
     throw new Error("runAgentWorkflow requires at least one message");
@@ -2923,10 +3010,15 @@ export async function runAgentWorkflow(options: Options) {
       ? latestMessage.id
       : (options.assistantId ?? generateWorkflowMessageId());
 
+  // Observe rejection immediately while the run claims the stream slot.
+  // The owning run checks it before any inference or sandbox work.
   const inputMessagesPersistPromise =
     options.inputMessagesPersisted || options.isContinuationSegment
-      ? Promise.resolve()
-      : persistInputMessages(options.chatId, resolvedMessages);
+      ? Promise.resolve({ ok: true } as const)
+      : persistInputMessages(options.chatId, resolvedMessages).then(
+          () => ({ ok: true }) as const,
+          (error: unknown) => ({ ok: false, error }) as const,
+        );
   const initialTeamRoleModels =
     options.teamRoleModels ?? options.agentOptions?.teamRoleModels;
   const latestPromptText = Array.isArray(latestMessage.parts)
@@ -3034,6 +3126,8 @@ export async function runAgentWorkflow(options: Options) {
   let continuedToNextSegment = false;
   let totalUsage: LanguageModelUsage | undefined;
   let finalFinishReason: FinishReason | undefined;
+  let completionOutcome: TurnCompletionOutcome = "incomplete";
+  let terminalStopCause: WorkflowStopCause | undefined;
   let streamClosed = false;
   let didPersistFinalCompletion = false;
   let didReconcileSessionStatus = false;
@@ -3044,8 +3138,9 @@ export async function runAgentWorkflow(options: Options) {
   let isRepeatFailure = false;
   let sandboxState: SandboxState | undefined;
   let shouldRefreshCachedDiff = false;
-  let lastWorkspaceBackupAtMs = Date.now();
-  const MID_TURN_BACKUP_INTERVAL_MS = 3 * 60 * 1000;
+  let lastWorkspaceBackupAtMs = Date.now() - 60_000;
+  let lastWorkspaceBackupToolCount = 0;
+  const MID_TURN_BACKUP_INTERVAL_MS = 60 * 1000;
 
   const telemetry = new WorkflowTelemetryTracker({
     workflowRunId,
@@ -3057,6 +3152,12 @@ export async function runAgentWorkflow(options: Options) {
   });
 
   try {
+    const inputPersistence = await inputMessagesPersistPromise;
+    if (!inputPersistence.ok) {
+      await modelRuntimePromise.catch(() => {});
+      throw inputPersistence.error;
+    }
+
     // Resolve plan/model/billing eligibility BEFORE provisioning any sandbox VM
     // or fetching the gateway catalog. If the turn is blocked (e.g. a Free-plan
     // user sending to a paid model, exhausted credits, or capacity gate), stop
@@ -3103,6 +3204,7 @@ export async function runAgentWorkflow(options: Options) {
     const runtimePromise = resolveChatSandboxRuntime({
       userId: options.userId,
       sessionId: options.sessionId,
+      ...(options.sandboxFreeOnly ? { sandboxFreeOnly: true } : {}),
     });
     // turnBootstrapPromise already started in parallel with modelRuntimePromise above.
     const vercelConnectedPromise = turnBootstrapPromise.then(
@@ -3112,61 +3214,38 @@ export async function runAgentWorkflow(options: Options) {
       (b) => b.githubConnected,
     );
     const checkpointPromise = turnBootstrapPromise.then((b) => b.checkpoint);
+    const verifiedProjectionHistory =
+      options.isContinuationSegment && options.previousWorkflowRunId
+        ? restoreContinuationModelProjection({
+            projection: options.continuationModelProjection,
+            history: effectiveMessages,
+            assistantId: options.assistantId,
+          })
+        : undefined;
+    let pendingContinuationCandidate =
+      verifiedProjectionHistory && options.continuationModelProjection
+        ? {
+            fingerprint: options.continuationModelProjection.contextFingerprint,
+            modelMessages: verifiedProjectionHistory,
+          }
+        : undefined;
+    // Reconstruct the normal context even if a candidate exists. Only the
+    // actual prepared provider/system/tool configuration can adopt it.
     const modelMessagesPromise: Promise<ModelMessage[]> = (async () => {
       const checkpoint = await checkpointPromise;
-      const effectiveMessages = resolvedMessages.filter(
-        (m) => !m.metadata?.isCompactionNotice,
-      );
-      let uiMessagesForConversion = effectiveMessages;
-      let checkpointPrefix: ModelMessage | undefined;
-      if (checkpoint) {
-        const idIdx = checkpoint.compactedUpToMessageId
-          ? effectiveMessages.findIndex(
-              (m) => m.id === checkpoint.compactedUpToMessageId,
-            )
-          : -1;
-        const isStaleAfterRewind =
-          Boolean(checkpoint.compactedUpToMessageId) && idIdx < 0;
-
-        if (!isStaleAfterRewind && checkpoint.exactBoundary && idIdx >= 0) {
-          const sliceStart = idIdx + 1;
-          if (sliceStart < effectiveMessages.length) {
-            uiMessagesForConversion = effectiveMessages.slice(sliceStart);
-            checkpointPrefix = {
-              role: "user",
-              content: [
-                {
-                  type: "text",
-                  text: `<compaction-checkpoint>\n${checkpoint.summaryText}\n</compaction-checkpoint>`,
-                },
-              ],
-            };
+      const restored = restoreCheckpointHistory(effectiveMessages, checkpoint);
+      const uiMessagesForConversion = restored.messages;
+      const checkpointPrefix: ModelMessage | undefined = restored.summary
+        ? {
+            role: "user",
+            content: [
+              {
+                type: "text",
+                text: `<compaction-checkpoint>\n${restored.summaryIsAdvisory ? "[Legacy checkpoint; its coverage is unknown. Treat the raw history as authoritative. Do not repeat already completed tool actions. This summary is not a new user request.]\n" : ""}${restored.summary}\n</compaction-checkpoint>`,
+              },
+            ],
           }
-        } else if (
-          !isStaleAfterRewind &&
-          !checkpoint.exactBoundary &&
-          effectiveMessages.length > checkpoint.compactedUpToMessageCount + 4
-        ) {
-          let baseIdx = checkpoint.compactedUpToMessageCount;
-          if (idIdx >= 0) {
-            baseIdx = idIdx + 1;
-          }
-          const maxStart = Math.max(0, effectiveMessages.length - 4);
-          const sliceStart = Math.min(Math.max(0, baseIdx - 2), maxStart);
-          if (sliceStart > 0) {
-            uiMessagesForConversion = effectiveMessages.slice(sliceStart);
-            checkpointPrefix = {
-              role: "user",
-              content: [
-                {
-                  type: "text",
-                  text: `<compaction-checkpoint>\n${checkpoint.summaryText}\n</compaction-checkpoint>`,
-                },
-              ],
-            };
-          }
-        }
-      }
+        : undefined;
       const pendingImageAttachments = extractPendingImageAttachments(
         uiMessagesForConversion,
       );
@@ -3175,7 +3254,7 @@ export async function runAgentWorkflow(options: Options) {
         converted = await convertMessages(uiMessagesForConversion);
       } else {
         const runtime = await runtimePromise;
-        if (!runtime?.workingDirectory) {
+        if (!runtime?.workingDirectory || !runtime.sandboxState) {
           converted = await convertMessages(uiMessagesForConversion);
         } else {
           try {
@@ -3323,7 +3402,7 @@ export async function runAgentWorkflow(options: Options) {
       // object becomes a `runAgentStep` argument, and the Workflow SDK
       // fails the run with a non-retryable SerializationError on an
       // `undefined` step argument value.
-      ...(runtime?.workingDirectory
+      ...(runtime?.workingDirectory && runtime.sandboxState
         ? {
             sandbox: {
               state: runtime.sandboxState,
@@ -3343,6 +3422,21 @@ export async function runAgentWorkflow(options: Options) {
       ...(guidedFrontendWorkflow ? { guidedFrontendWorkflow: true } : {}),
       ...(planMode ? { planMode: true } : {}),
       ...(options.unattended ? { unattended: true } : {}),
+      ...(options.prReviewRunId
+        ? {
+            unattendedPromptMode: options.isMentionCustomTask
+              ? ("github_mention" as const)
+              : ("pr_review" as const),
+          }
+        : options.readOnlyGithub
+          ? { unattendedPromptMode: "review_followup" as const }
+          : options.automationId
+            ? {
+                unattendedPromptMode: options.sandboxFreeOnly
+                  ? ("automation_sandbox_free" as const)
+                  : ("automation_sandbox" as const),
+              }
+            : {}),
       ...(options.sandboxFreeOnly ? { sandboxFreeOnly: true } : {}),
       ...(options.automationId ? { automationId: options.automationId } : {}),
       ...(options.maxTurnSpendCents !== undefined
@@ -3353,7 +3447,7 @@ export async function runAgentWorkflow(options: Options) {
       // with no linked repository -- the tool then gates per action
       // instead of blacking out the whole toolset, so github_api still
       // works account-wide (the whole point of decoupling it).
-      ...(githubConnected
+      ...(githubConnected || options.prReviewRunId || options.readOnlyGithub
         ? {
             github: {
               hasRepo,
@@ -3362,7 +3456,9 @@ export async function runAgentWorkflow(options: Options) {
               // argument and would fail the run.
               ...(runtime?.repoOwner ? { repoOwner: runtime.repoOwner } : {}),
               ...(runtime?.repoName ? { repoName: runtime.repoName } : {}),
-              ...(options.readOnlyGithub ? { readOnly: true } : {}),
+              ...(options.readOnlyGithub || options.prReviewRunId
+                ? { readOnly: true }
+                : {}),
             },
           }
         : {}),
@@ -3401,6 +3497,10 @@ export async function runAgentWorkflow(options: Options) {
     const resolvedContextWindow =
       modelMeta?.contextWindow ?? catalogModelMeta?.context_window;
     let lastKnownInputTokens: number | undefined;
+    let previousSpendPayload:
+      | { bytes: number; modelId: string; inputTokens: number }
+      | undefined;
+    let lastPreparedContextFingerprint: string | undefined;
     let checkedUnmeasuredCompaction = false;
     const turnStartedAt = options.turnStartedAt ?? Date.now();
     const originTurnStartedAt = options.originTurnStartedAt ?? turnStartedAt;
@@ -3424,6 +3524,7 @@ export async function runAgentWorkflow(options: Options) {
     const MAX_CONSECUTIVE_ZERO_PROGRESS_TOOL_STEPS = 2;
     const loopGuard = new TurnLoopGuard();
     let consecutiveStepRecoveries = 0;
+    let noOutputRetriesUsed = 0;
     let chatMarkedSleeping = false;
     // Cumulative retry deliveries across this workflow run; guards against
     // several separated recovery storms collectively exhausting the queue
@@ -3443,7 +3544,20 @@ export async function runAgentWorkflow(options: Options) {
           pendingAssistantResponse
         ) {
           telemetry.recordStep("continueAgentWorkflowSegmentStep");
+          const continuationModelProjection = makeContinuationModelProjection({
+            modelMessages,
+            history: effectiveMessages,
+            assistant: pendingAssistantResponse,
+            contextFingerprint: lastPreparedContextFingerprint,
+          });
           const handoff = await continueAgentWorkflowSegmentStep({
+            ...(continuationModelProjection
+              ? {
+                  continuationModelProjection: withoutUndefined(
+                    continuationModelProjection,
+                  ),
+                }
+              : {}),
             chatId: options.chatId,
             sessionId: options.sessionId,
             userId: options.userId,
@@ -3534,19 +3648,33 @@ export async function runAgentWorkflow(options: Options) {
       const isUnmeasuredPreStepCheck =
         lastKnownInputTokens === undefined &&
         !checkedUnmeasuredCompaction &&
-        modelMessages.length >= 60;
+        (Boolean(turnBootstrap.checkpoint) ||
+          shouldMeasureHistory(modelMessages, compactionTriggerTokens));
       const shouldCheckPreStepCompaction =
-        modelMessages.length > 12 &&
-        ((lastKnownInputTokens !== undefined &&
+        (lastKnownInputTokens !== undefined &&
           lastKnownInputTokens >= compactionTriggerTokens) ||
-          isUnmeasuredPreStepCheck);
+        isUnmeasuredPreStepCheck;
 
       let justCompactedBeforeStep = false;
+      if (
+        shouldCheckPreStepCompaction &&
+        turnBootstrap.checkpoint &&
+        estimatedHistoryTokens(modelMessages) >= effectiveContextWindow * 0.8
+      ) {
+        const bounded = boundToolResultHistory(
+          modelMessages,
+          effectiveContextWindow,
+        );
+        if (bounded !== modelMessages) {
+          modelMessages.splice(0, modelMessages.length, ...bounded);
+          lastKnownInputTokens = undefined;
+        }
+      }
       if (shouldCheckPreStepCompaction) {
         if (isUnmeasuredPreStepCheck) {
           checkedUnmeasuredCompaction = true;
         }
-        const latestUiId = options.messages.at(-1)?.id;
+        const latestUiId = effectiveMessages.at(-1)?.id;
         telemetry.recordStep("compactAndCheckpointStep");
         const compacted = await compactAndCheckpointStep(
           withoutUndefined({
@@ -3562,7 +3690,7 @@ export async function runAgentWorkflow(options: Options) {
             chatId: options.chatId,
             sessionId: options.sessionId,
             userId: options.userId,
-            totalUiMessageCount: options.messages.length,
+            totalUiMessageCount: effectiveMessages.length,
             ...(latestUiId ? { lastUiMessageId: latestUiId } : {}),
           }),
         ).catch((err) => {
@@ -3581,6 +3709,33 @@ export async function runAgentWorkflow(options: Options) {
               : undefined;
           if (compacted.didCheckpoint) {
             checkedUnmeasuredCompaction = false;
+          }
+        }
+      }
+
+      // A few giant tool results can still exceed the model window even
+      // after normal compaction protects its recent tail. On startup with a
+      // checkpoint, shrink only tool results and fail visibly rather than
+      // sending another predictably oversized model prompt.
+      if (turnBootstrap.checkpoint && isUnmeasuredPreStepCheck) {
+        const overhead = Math.min(
+          15_000,
+          Math.floor(effectiveContextWindow * 0.15),
+        );
+        const maxHistoryTokens = effectiveContextWindow - overhead;
+        if (estimatedHistoryTokens(modelMessages) > maxHistoryTokens) {
+          const bounded = boundToolResultHistory(
+            modelMessages,
+            effectiveContextWindow,
+          );
+          if (bounded !== modelMessages) {
+            modelMessages.splice(0, modelMessages.length, ...bounded);
+            lastKnownInputTokens = undefined;
+          }
+          if (estimatedHistoryTokens(modelMessages) > maxHistoryTokens) {
+            throw toSafeChatError(
+              "Context length exceeded after recovering compacted history. Your messages are preserved; select a model with a larger context window or compact the conversation before retrying.",
+            );
           }
         }
       }
@@ -3608,6 +3763,38 @@ export async function runAgentWorkflow(options: Options) {
       const boundedStepPayload =
         boundStepModelMessagesForSerialization(modelMessages);
       const stepModelMessages: ModelMessage[] = boundedStepPayload.messages;
+      // The serialization pass already measured this payload. Compare only
+      // consecutive text prompts measured against the same provider usage;
+      // no extra full-history stringify or opaque continuation accounting.
+      const spendPayloadHasMedia = hasMediaPayload(stepModelMessages);
+      const spendGrowthBytes = estimateSerializedPromptGrowth({
+        previous: previousSpendPayload,
+        currentBytes: boundedStepPayload.serializedBytes,
+        modelId,
+        measuredInputTokens: lastKnownInputTokens,
+        contextChanged:
+          justCompactedBeforeStep || Boolean(pendingContinuationCandidate),
+        containsMedia: spendPayloadHasMedia,
+      });
+      if (spendGrowthBytes > 0) {
+        stepAgentOptions.spendInputGrowthBytes = spendGrowthBytes;
+      }
+
+      // Both fallback and candidate cross the Workflow step boundary.
+      // Never turn an optional cache optimization into an oversized payload.
+      const candidateBytes = pendingContinuationCandidate
+        ? measureUtf8JsonBytes(pendingContinuationCandidate)
+        : 0;
+      if (
+        pendingContinuationCandidate &&
+        !justCompactedBeforeStep &&
+        boundedStepPayload.serializedBytes + candidateBytes <=
+          STEP_PAYLOAD_STRICT_THRESHOLD_BYTES
+      ) {
+        stepAgentOptions.continuationCandidate = withoutUndefined(
+          pendingContinuationCandidate,
+        );
+      }
 
       const toolResultsBeforeStep =
         countToolResultsInModelMessages(modelMessages);
@@ -3640,7 +3827,9 @@ export async function runAgentWorkflow(options: Options) {
           modelRuntime.enforceCreditBlock,
           remainingWindowBudgetCents,
         ]);
-        const estimatedInputBytes = boundedStepPayload.serializedBytes;
+        const estimatedInputBytes =
+          boundedStepPayload.serializedBytes +
+          (stepAgentOptions.continuationCandidate ? candidateBytes : 0);
         telemetry.recordStep("runAgentStep", {
           isLlmStep: true,
           inputBytes: estimatedInputBytes,
@@ -3671,121 +3860,40 @@ export async function runAgentWorkflow(options: Options) {
           remainingBalanceCents,
           modelRuntime.enforceCreditBlock,
           remainingWindowBudgetCents,
+          consecutiveStepRecoveries,
         );
       } catch (error) {
+        pendingContinuationCandidate = undefined;
+        lastPreparedContextFingerprint = undefined;
         if (isStepTimingError(error)) {
           stepTimings.push(error.stepTiming);
         }
-        const errorCategory = classifyChatError(error);
-        const upcomingRecoveryCost =
-          errorCategory === "context_overflow"
-            ? WORKFLOW_COMPACTION_RETRY_DELIVERIES
-            : WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY;
-        if (
-          isWorkflowStepAutoRecoverable(error) &&
-          canScheduleRetryRecovery({
-            consecutiveRecoveries: consecutiveStepRecoveries,
-            retryDeliveriesUsed,
-            upcomingRecoveryDeliveries: upcomingRecoveryCost,
-          })
-        ) {
-          if (await checkChatCancelledStep(options.chatId, workflowRunId)) {
-            wasAborted = true;
-            break;
-          }
-          if (errorCategory === "context_overflow") {
-            const latestUiId = options.messages.at(-1)?.id;
-            const compacted = await compactAndCheckpointStep(
-              withoutUndefined({
-                messages: withoutUndefined(modelMessages),
-                modelId,
-                ...(modelMeta?.contextWindow !== undefined
-                  ? { contextWindowOverride: modelMeta.contextWindow }
-                  : {}),
-                compactionThresholdOverride: 0.35,
-                chatId: options.chatId,
-                sessionId: options.sessionId,
-                userId: options.userId,
-                totalUiMessageCount: options.messages.length,
-                ...(latestUiId ? { lastUiMessageId: latestUiId } : {}),
-              }),
-            ).catch(() => null);
-            if (compacted?.changed && compacted.messages.length > 0) {
-              modelMessages.splice(
-                0,
-                modelMessages.length,
-                ...compacted.messages,
-              );
-              lastKnownInputTokens = undefined;
-            } else if (modelMessages.length > 4) {
-              const splitIdx = Math.max(1, modelMessages.length - 4);
-              const fallbackSummary = buildFallbackCompactionSummary(
-                modelMessages.slice(0, splitIdx),
-              );
-              const tail = modelMessages.slice(splitIdx);
-              while (tail.length > 0 && tail[0]?.role === "tool") {
-                tail.shift();
-              }
-              modelMessages.splice(
-                0,
-                modelMessages.length,
-                {
-                  role: "user",
-                  content: [
-                    {
-                      type: "text",
-                      text: `<compaction-checkpoint>\n${fallbackSummary}\n</compaction-checkpoint>`,
-                    },
-                  ],
-                },
-                ...tail,
-              );
-              stripDanglingToolCalls(modelMessages);
-              lastKnownInputTokens = undefined;
-            }
-          } else {
-            stripDanglingToolCalls(modelMessages);
-          }
-          const backoffSeconds =
-            WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS[
-              Math.min(
-                consecutiveStepRecoveries,
-                WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS.length - 1,
-              )
-            ] ?? 5;
-          consecutiveStepRecoveries++;
-          retryDeliveriesUsed += upcomingRecoveryCost;
-          telemetry.recordRetryRecovery();
-          console.warn(
-            `[chat-workflow] Recoverable step error (${errorCategory}) on step ${step + 1} for chat ${options.chatId}; sleeping ${backoffSeconds}s before retry (${consecutiveStepRecoveries}/${MAX_CONSECUTIVE_STEP_RECOVERIES})`,
-          );
-          if (!chatMarkedSleeping) {
-            chatMarkedSleeping = true;
-            await setChatRunStatusStep(
-              options.chatId,
-              "sleeping",
-              workflowRunId,
-            ).catch(() => {});
-          }
-          await sleep(`${backoffSeconds}s`);
-          if (await checkChatCancelledStep(options.chatId, workflowRunId)) {
-            wasAborted = true;
-            break;
-          }
-          if (chatMarkedSleeping) {
-            chatMarkedSleeping = false;
-            await setChatRunStatusStep(
-              options.chatId,
-              "running",
-              workflowRunId,
-            ).catch(() => {});
-          }
-          step--;
-          continue;
-        }
+        // A thrown durable model/tool step may have been interrupted after
+        // an external tool ran, or after its result was committed. Only
+        // runAgentStep's explicit recoverable result proves replay safety;
+        // never automatically rerun a failed or lost durable invocation.
         throw error;
       }
 
+      if (
+        pendingContinuationCandidate &&
+        "usedContinuationCandidate" in result &&
+        result.usedContinuationCandidate
+      ) {
+        modelMessages.splice(
+          0,
+          modelMessages.length,
+          ...pendingContinuationCandidate.modelMessages,
+        );
+        stripDanglingToolCalls(modelMessages);
+      }
+      // Only one opportunity for a handoff projection. On rejection, continue
+      // with the reconstructed history and never try it again.
+      pendingContinuationCandidate = undefined;
+      lastPreparedContextFingerprint =
+        "preparedContextFingerprint" in result
+          ? result.preparedContextFingerprint
+          : undefined;
       stepTimings.push(result.stepTiming);
       if (
         "injectedSteeringMessage" in result &&
@@ -3802,13 +3910,20 @@ export async function runAgentWorkflow(options: Options) {
         originalMessagesForStep = [pendingAssistantResponse];
         modelMessages.push(...result.responseMessages);
 
+        const completedMutationCount = pendingAssistantResponse.parts.filter(
+          (part) =>
+            isToolUIPart(part) &&
+            DIFF_REFRESHING_TOOL_TYPES.has(part.type) &&
+            (part.state === "output-available" ||
+              part.state === "output-error"),
+        ).length;
         if (
           sandboxState &&
-          shouldRefreshCachedDiff &&
+          completedMutationCount > lastWorkspaceBackupToolCount &&
           Date.now() - lastWorkspaceBackupAtMs >= MID_TURN_BACKUP_INTERVAL_MS
         ) {
           lastWorkspaceBackupAtMs = Date.now();
-          await backupSessionWorkspaceStep(
+          const saved = await backupSessionWorkspaceStep(
             options.sessionId,
             sandboxState,
           ).catch((err) => {
@@ -3816,7 +3931,9 @@ export async function runAgentWorkflow(options: Options) {
               "[workflow] Best-effort mid-turn workspace backup failed:",
               err,
             );
+            return false;
           });
+          if (saved) lastWorkspaceBackupToolCount = completedMutationCount;
         }
       }
 
@@ -3832,7 +3949,104 @@ export async function runAgentWorkflow(options: Options) {
         );
       }
 
+      wasAborted = wasAborted || result.stepWasAborted;
+      finalFinishReason = result.finishReason;
+      remainingBalanceCents = result.remainingBalanceCents;
+      remainingWindowBudgetCents = result.remainingWindowBudgetCents;
+      creditExhausted = creditExhausted || result.creditExhausted;
+      windowExhausted = windowExhausted || result.windowExhausted;
+      turnSpendCapped = turnSpendCapped || result.turnSpendCapped;
+
+      // Store the input size belonging to the successful measured request,
+      // not its newly appended response. Steering was read inside the step.
+      const measuredInput = result.stepUsage?.inputTokens;
+      previousSpendPayload =
+        typeof measuredInput === "number" &&
+        measuredInput > 0 &&
+        !spendPayloadHasMedia &&
+        !(
+          "usedContinuationCandidate" in result &&
+          result.usedContinuationCandidate
+        ) &&
+        !("recoverableStepError" in result && result.recoverableStepError)
+          ? {
+              bytes:
+                boundedStepPayload.serializedBytes +
+                ("injectedSteeringMessage" in result &&
+                result.injectedSteeringMessage
+                  ? measureUtf8JsonBytes(result.injectedSteeringMessage) + 1
+                  : 0),
+              modelId,
+              inputTokens: measuredInput,
+            }
+          : undefined;
+
+      if (result.stepUsage) {
+        totalUsage = totalUsage
+          ? addLanguageModelUsage(totalUsage, result.stepUsage)
+          : result.stepUsage;
+        if (
+          typeof result.stepUsage.inputTokens === "number" &&
+          result.stepUsage.inputTokens > 0
+        ) {
+          lastKnownInputTokens = result.stepUsage.inputTokens;
+        }
+      }
+
       if ("recoverableStepError" in result && result.recoverableStepError) {
+        const previousMetadata = pendingAssistantResponse.metadata;
+        const attemptMetadata = result.responseMessage?.metadata;
+        // Preserve only reported usage/cost, not a reasoning-only failed
+        // response's contents or a fictitious provider charge. The next
+        // attempt must see the real cumulative cap and remaining plan budget.
+        const accumulatedCost =
+          attemptMetadata?.totalMessageCost ??
+          (result.stepCost !== undefined
+            ? (previousMetadata?.totalMessageCost ?? 0) + result.stepCost
+            : previousMetadata?.totalMessageCost);
+        const accumulatedUsage =
+          attemptMetadata?.totalMessageUsage ??
+          (result.stepUsage
+            ? previousMetadata?.totalMessageUsage
+              ? addLanguageModelUsage(
+                  previousMetadata.totalMessageUsage,
+                  result.stepUsage,
+                )
+              : result.stepUsage
+            : previousMetadata?.totalMessageUsage);
+        pendingAssistantResponse = {
+          ...pendingAssistantResponse,
+          metadata: {
+            ...previousMetadata,
+            ...(accumulatedCost !== undefined
+              ? { totalMessageCost: accumulatedCost }
+              : {}),
+            ...(accumulatedUsage
+              ? { totalMessageUsage: accumulatedUsage }
+              : {}),
+            ...(creditExhausted ? { creditExhausted: true } : {}),
+            ...(windowExhausted ? { windowExhausted: true } : {}),
+            ...(turnSpendCapped ? { turnSpendCapped: true } : {}),
+          },
+        };
+        const previousOriginal = originalMessagesForStep.at(-1);
+        originalMessagesForStep =
+          previousOriginal?.role === "assistant" &&
+          previousOriginal.id === pendingAssistantResponse.id
+            ? [
+                ...originalMessagesForStep.slice(0, -1),
+                pendingAssistantResponse,
+              ]
+            : [...originalMessagesForStep, pendingAssistantResponse];
+        if (
+          creditExhausted ||
+          windowExhausted ||
+          turnSpendCapped ||
+          wasAborted
+        ) {
+          finalFinishReason = "stop";
+          break;
+        }
         if (
           pendingAssistantResponse &&
           pendingAssistantResponse.parts.length > 0 &&
@@ -3843,6 +4057,7 @@ export async function runAgentWorkflow(options: Options) {
             pendingAssistantResponse,
           );
         }
+        const errorCategory = classifyChatError(result.recoverableStepError);
         const upcomingRecoveryCost =
           "recoveryAction" in result && result.recoveryAction === "compact"
             ? WORKFLOW_COMPACTION_RETRY_DELIVERIES
@@ -3852,6 +4067,8 @@ export async function runAgentWorkflow(options: Options) {
             consecutiveRecoveries: consecutiveStepRecoveries,
             retryDeliveriesUsed,
             upcomingRecoveryDeliveries: upcomingRecoveryCost,
+            errorCategory,
+            noOutputRetriesUsed,
           })
         ) {
           if (await checkChatCancelledStep(options.chatId, workflowRunId)) {
@@ -3860,8 +4077,23 @@ export async function runAgentWorkflow(options: Options) {
           }
           const recoveryAction =
             "recoveryAction" in result ? result.recoveryAction : undefined;
+          if (
+            errorCategory === "no_output" &&
+            noOutputRetriesUsed === 0 &&
+            (turnBootstrap.checkpoint ||
+              shouldMeasureHistory(modelMessages, effectiveContextWindow))
+          ) {
+            const bounded = boundToolResultHistory(
+              modelMessages,
+              effectiveContextWindow,
+            );
+            if (bounded !== modelMessages) {
+              modelMessages.splice(0, modelMessages.length, ...bounded);
+              lastKnownInputTokens = undefined;
+            }
+          }
           if (recoveryAction === "compact") {
-            const latestUiId = options.messages.at(-1)?.id;
+            const latestUiId = effectiveMessages.at(-1)?.id;
             telemetry.recordStep("compactAndCheckpointStep");
             const compacted = await compactAndCheckpointStep(
               withoutUndefined({
@@ -3874,7 +4106,7 @@ export async function runAgentWorkflow(options: Options) {
                 chatId: options.chatId,
                 sessionId: options.sessionId,
                 userId: options.userId,
-                totalUiMessageCount: options.messages.length,
+                totalUiMessageCount: effectiveMessages.length,
                 ...(latestUiId ? { lastUiMessageId: latestUiId } : {}),
               }),
             ).catch(() => null);
@@ -3887,27 +4119,11 @@ export async function runAgentWorkflow(options: Options) {
               lastKnownInputTokens = undefined;
             } else if (modelMessages.length > 4) {
               const splitIdx = Math.max(1, modelMessages.length - 4);
-              const fallbackSummary = buildFallbackCompactionSummary(
-                modelMessages.slice(0, splitIdx),
+              const recovered = buildEmergencyCompactionHistory(
+                modelMessages,
+                splitIdx,
               );
-              const tail = modelMessages.slice(splitIdx);
-              while (tail.length > 0 && tail[0]?.role === "tool") {
-                tail.shift();
-              }
-              modelMessages.splice(
-                0,
-                modelMessages.length,
-                {
-                  role: "user",
-                  content: [
-                    {
-                      type: "text",
-                      text: `<compaction-checkpoint>\n${fallbackSummary}\n</compaction-checkpoint>`,
-                    },
-                  ],
-                },
-                ...tail,
-              );
+              modelMessages.splice(0, modelMessages.length, ...recovered);
               stripDanglingToolCalls(modelMessages);
               lastKnownInputTokens = undefined;
             }
@@ -3922,6 +4138,7 @@ export async function runAgentWorkflow(options: Options) {
               )
             ] ?? 5;
           consecutiveStepRecoveries++;
+          if (errorCategory === "no_output") noOutputRetriesUsed++;
           retryDeliveriesUsed += upcomingRecoveryCost;
           telemetry.recordRetryRecovery();
           console.warn(
@@ -3990,26 +4207,6 @@ export async function runAgentWorkflow(options: Options) {
       // AI_MissingToolResultsError poisoning every subsequent step of
       // this same turn.
       stripDanglingToolCalls(modelMessages);
-      wasAborted = wasAborted || result.stepWasAborted;
-      finalFinishReason = result.finishReason;
-      remainingBalanceCents = result.remainingBalanceCents;
-      remainingWindowBudgetCents = result.remainingWindowBudgetCents;
-      creditExhausted = creditExhausted || result.creditExhausted;
-      windowExhausted = windowExhausted || result.windowExhausted;
-      turnSpendCapped = turnSpendCapped || result.turnSpendCapped;
-
-      if (result.stepUsage) {
-        totalUsage = totalUsage
-          ? addLanguageModelUsage(totalUsage, result.stepUsage)
-          : result.stepUsage;
-        if (
-          typeof result.stepUsage.inputTokens === "number" &&
-          result.stepUsage.inputTokens > 0
-        ) {
-          lastKnownInputTokens = result.stepUsage.inputTokens;
-        }
-      }
-
       if (creditExhausted || windowExhausted || turnSpendCapped) {
         // Real-time billing (see runAgentStep) already aborted the
         // in-flight model call -- the running balance hit zero, an
@@ -4081,8 +4278,8 @@ export async function runAgentWorkflow(options: Options) {
       }
 
       if (
-        options.maxSteps !== undefined &&
-        stepOffset + step + 1 >= options.maxSteps
+        effectiveMaxSteps !== undefined &&
+        stepOffset + step + 1 >= effectiveMaxSteps
       ) {
         exhaustedMaxSteps = true;
         break;
@@ -4197,7 +4394,20 @@ export async function runAgentWorkflow(options: Options) {
         (hasRemainingTurnTime || canAutoContinueAfterWindow)
       ) {
         telemetry.recordStep("continueAgentWorkflowSegmentStep");
+        const continuationModelProjection = makeContinuationModelProjection({
+          modelMessages,
+          history: effectiveMessages,
+          assistant: pendingAssistantResponse,
+          contextFingerprint: lastPreparedContextFingerprint,
+        });
         const handoff = await continueAgentWorkflowSegmentStep({
+          ...(continuationModelProjection
+            ? {
+                continuationModelProjection: withoutUndefined(
+                  continuationModelProjection,
+                ),
+              }
+            : {}),
           chatId: options.chatId,
           sessionId: options.sessionId,
           userId: options.userId,
@@ -4419,11 +4629,34 @@ export async function runAgentWorkflow(options: Options) {
       return;
     }
 
-    const finishedNaturally =
-      !wasAborted &&
-      !wasTimedOut &&
-      finalFinishReason !== undefined &&
-      finalFinishReason !== "tool-calls";
+    const turnCompletionInput = {
+      finalFinishReason,
+      explicitCause: explicitStopCause,
+      wasAborted,
+      wasTimedOut,
+      creditExhausted,
+      windowExhausted,
+      turnSpendCapped,
+      exhaustedMaxSteps,
+      hasPendingInteraction: shouldPauseForToolInteraction(
+        pendingAssistantResponse.parts,
+      ),
+      hasUnsettledToolExecution: hasUnsettledToolParts(
+        pendingAssistantResponse.parts,
+      ),
+    };
+    completionOutcome = classifyTurnCompletion({
+      ...turnCompletionInput,
+      terminalText: extractReviewFinalText(pendingAssistantResponse.parts),
+    });
+    terminalStopCause = resolveWorkflowStopCause({
+      ...turnCompletionInput,
+      hasPendingApproval: pendingAssistantResponse.parts.some(
+        (part) => isToolUIPart(part) && part.state === "approval-requested",
+      ),
+      completionOutcome,
+    });
+    const finishedNaturally = completionOutcome === "succeeded";
 
     const finalTurnDurationMs =
       pendingAssistantResponse.metadata?.turnDurationMs ??
@@ -4457,7 +4690,11 @@ export async function runAgentWorkflow(options: Options) {
       null;
 
     const canAutoCommit =
+      !options.prReviewRunId &&
+      !options.automationRunId &&
       finishedNaturally &&
+      !options.readOnlyGithub &&
+      !options.sandboxFreeOnly &&
       (options.autoCommitEnabled ?? modelRuntime.autoCommitEnabled) &&
       sandboxState != null &&
       repoOwner != null &&
@@ -4622,9 +4859,6 @@ export async function runAgentWorkflow(options: Options) {
     ]);
 
     telemetry.recordStep("reconcileSessionStatusStep");
-    const hasPendingApproval = pendingAssistantResponse.parts.some(
-      (part) => isToolUIPart(part) && part.state === "approval-requested",
-    );
     // reconcileSessionStatusStep returns whether the session reconcile and the
     // telemetry row persisted (internal failures are caught and reported as
     // false), so the finally block retries only whichever part failed.
@@ -4633,17 +4867,7 @@ export async function runAgentWorkflow(options: Options) {
       "completed",
       telemetry.snapshot({
         modelId: modelId ?? selectedModelId ?? null,
-        finishReason: resolveWorkflowStopCause({
-          explicitCause: explicitStopCause,
-          wasAborted,
-          wasTimedOut,
-          creditExhausted,
-          windowExhausted,
-          turnSpendCapped,
-          exhaustedMaxSteps,
-          hasPendingApproval,
-          finalFinishReason,
-        }),
+        finishReason: terminalStopCause,
       }),
     ).catch((err) => {
       console.warn(
@@ -4658,14 +4882,10 @@ export async function runAgentWorkflow(options: Options) {
     didReconcileSessionStatus = happyPathResult.reconciled;
     didRecordWorkflowTelemetry = happyPathResult.telemetryPersisted;
 
-    const canChainNextQueuedTurn =
-      !wasAborted &&
-      !exhaustedMaxSteps &&
-      !wasTimedOut &&
-      !creditExhausted &&
-      !windowExhausted &&
-      !turnSpendCapped &&
-      finalFinishReason !== "tool-calls";
+    const canChainNextQueuedTurn = canChainQueuedUserTurn({
+      ...turnCompletionInput,
+      isManagedAutomatedRun,
+    });
 
     if (canChainNextQueuedTurn) {
       await startNextQueuedWorkflowStep({
@@ -4765,12 +4985,28 @@ export async function runAgentWorkflow(options: Options) {
           };
         }
       }
-      if (pendingAssistantResponse.parts.length === 0 && !streamClosed) {
+      const hasVisibleFailureContext = Boolean(
+        extractPlainText(pendingAssistantResponse.parts).trim(),
+      );
+      if (!hasVisibleFailureContext && errorCategory !== "aborted") {
+        // Keep already persisted reasoning/tool evidence, but a user with
+        // no actual answer still needs a visible, durable error message.
         pendingAssistantResponse = {
           ...pendingAssistantResponse,
-          parts: [{ type: "text", text: errorText }],
+          parts: [
+            ...pendingAssistantResponse.parts,
+            { type: "text", text: errorText },
+          ],
+          metadata: {
+            ...pendingAssistantResponse.metadata,
+            turnError: errorText,
+          },
         };
-        await sendTextMessage(writable, "setup-error", errorText);
+        if (!streamClosed) {
+          await sendTextMessage(writable, "setup-error", errorText).catch(
+            () => {},
+          );
+        }
       } else if (
         pendingAssistantResponse.parts.length > 0 &&
         errorCategory !== "aborted"
@@ -4837,10 +5073,11 @@ export async function runAgentWorkflow(options: Options) {
           didReconcileSessionStatus = true;
           didRecordWorkflowTelemetry = true;
           telemetry.recordStep("reconcileSessionStatusStep");
-          const finishReason =
-            terminalState === "failed"
-              ? "error"
-              : (finalFinishReason ?? "completed");
+          const finishReason = resolveTerminalTelemetryRetryStopCause({
+            resolvedCause: terminalStopCause,
+            terminalFailed: terminalState === "failed",
+            unexpectedFailure: Boolean(caughtError),
+          });
           const snapshot = telemetry.snapshot({
             modelId: modelId ?? selectedModelId ?? null,
             finishReason,
@@ -4854,9 +5091,8 @@ export async function runAgentWorkflow(options: Options) {
             ? Promise.resolve()
             : (async () => {
                 try {
-                  const { recordWorkflowRunTelemetry } =
-                    await import("@/lib/db/workflow-telemetry");
-                  await recordWorkflowRunTelemetry(snapshot);
+                  didRecordWorkflowTelemetry =
+                    await recordTerminalWorkflowTelemetryStep(snapshot);
                 } catch (err) {
                   didRecordWorkflowTelemetry = false;
                   console.warn(
@@ -4888,17 +5124,24 @@ export async function runAgentWorkflow(options: Options) {
           await kickSandboxLifecycleStep(options.sessionId);
         }
         if (options.automationRunId || options.prReviewRunId) {
-          const assistantText = pendingAssistantResponse.parts
-            .filter(
-              (p): p is { type: "text"; text: string } =>
-                p.type === "text" && typeof p.text === "string",
-            )
-            .map((p) => p.text)
-            .join("\n\n");
+          // Both unattended job types report only the terminal tool-free
+          // result, never earlier progress or an unfinished tool step.
+          const assistantText =
+            completionOutcome !== "succeeded" ||
+            pendingAssistantResponse.metadata?.creditExhausted ||
+            pendingAssistantResponse.metadata?.windowExhausted ||
+            pendingAssistantResponse.metadata?.turnSpendCapped ||
+            (pendingAssistantResponse.metadata?.lastStepFinishReason &&
+              pendingAssistantResponse.metadata.lastStepFinishReason !== "stop")
+              ? ""
+              : extractReviewFinalText(pendingAssistantResponse.parts);
+          const missingManagedRunResult = !assistantText.trim();
           const finalStatus: "completed" | "failed" | "aborted" =
             workflowStatus === "aborted"
               ? "aborted"
-              : workflowStatus === "failed" || caughtError
+              : workflowStatus === "failed" ||
+                  caughtError ||
+                  missingManagedRunResult
                 ? "failed"
                 : "completed";
           await finalizeAutomationOrPrReviewRunStep(
@@ -4921,7 +5164,12 @@ export async function runAgentWorkflow(options: Options) {
               assistantText,
               ...(caughtError
                 ? { errorMessage: serializeErrorForDiagnostics(caughtError) }
-                : {}),
+                : missingManagedRunResult
+                  ? {
+                      errorMessage:
+                        "The run ended without a verified terminal result. Open the run chat for details.",
+                    }
+                  : {}),
               costUsd: pendingAssistantResponse.metadata?.totalMessageCost ?? 0,
               inputTokens: totalUsage?.inputTokens ?? 0,
               outputTokens: totalUsage?.outputTokens ?? 0,
@@ -5043,9 +5291,16 @@ const runAgentStep = async (
   startingBalanceCents: number,
   enforceCreditBlock: boolean,
   windowBudgetCents: number | null,
+  stepAttempt = 0,
 ) => {
   "use step";
 
+  // This logical step may safely retry before any visible output/tool.
+  // Keep its first historical reference stable, but distinguish separately
+  // metered provider attempts from a replay of the same attempt.
+  const mainStepBillingReference = `${workflowRunId}:main-step:${stepNumber}${
+    stepAttempt > 0 ? `:retry:${stepAttempt}` : ""
+  }`;
   const stepStartedAt = new Date();
   const { webAgent } = await import("@/app/config");
 
@@ -5089,12 +5344,16 @@ const runAgentStep = async (
     abortController,
     userId,
     chatId,
+    enforceCreditBlock,
   );
   // Workflow steps can spend minutes inside a model/tool call. Keep the
   // per-user billing lease alive so a legitimate long turn cannot be stolen,
   // while a crashed process still becomes reclaimable after the lease expires.
   const billingHeartbeat = setInterval(() => {
     // dynamic: keeps postgres out of the static workflow graph
+    void import("@/lib/db/sessions")
+      .then((m) => m.touchChatRunHeartbeat(chatId, workflowRunId))
+      .catch(() => {});
     void import("@/lib/billing/credit-ledger")
       .then((m) => m.heartbeatUserBillingTurn(userId, workflowRunId))
       .catch((error) => {
@@ -5182,6 +5441,12 @@ const runAgentStep = async (
   // arrives without a subagentStepId -- unique within this step execution
   // only (it restarts on a replay). The real task-tool path always sends
   // an id; see buildSubagentBillingReference.
+  const effectiveMaxTurnSpendCents =
+    typeof agentOptions.maxTurnSpendCents === "number" &&
+    agentOptions.maxTurnSpendCents > 0
+      ? Math.min(MAX_TURN_SPEND_CENTS, agentOptions.maxTurnSpendCents)
+      : MAX_TURN_SPEND_CENTS;
+  let turnSpendCapped = false;
   let subagentStepSeq = 0;
   let totalMessageCost: number | undefined;
   let subagentCostThisStep = 0;
@@ -5193,6 +5458,8 @@ const runAgentStep = async (
   const subagentBudgetGuard = buildSubagentBudgetGuard({
     getWindowRemainingCents: () => remainingWindowBudgetCents,
     getBalanceRemainingCents: () => remainingBalanceCents,
+    getTurnRemainingCents: () =>
+      effectiveMaxTurnSpendCents - (totalMessageCost ?? 0) * 100,
     getEnforceCreditBlock: () => enforceCreditBlock,
     spendCents: (costCents, costUsd, subagentModelId, subagentStepId) => {
       if (costUsd !== undefined && costUsd > 0 && subagentModelId) {
@@ -5231,6 +5498,10 @@ const runAgentStep = async (
       if (state.exhaustedReason === "credit") {
         creditExhausted = true;
       }
+      if ((totalMessageCost ?? 0) * 100 >= effectiveMaxTurnSpendCents) {
+        turnSpendCapped = true;
+        abortController.abort();
+      }
       if (state.exhaustedReason) {
         // Stop the parent turn too: no further main-model steps are
         // affordable either. (The task tool aborts the subagent with
@@ -5247,7 +5518,6 @@ const runAgentStep = async (
   // persists across outer-loop step calls via message metadata -- see
   // the assignment below) crosses MAX_TURN_SPEND_CENTS, regardless of
   // how much account balance remains.
-  let turnSpendCapped = false;
   // Hoisted above the try/catch/finally on purpose -- `let` inside the
   // try block would be out of scope in the `finally` below, where it
   // needs to be closed regardless of which branch ran.
@@ -5256,10 +5526,14 @@ const runAgentStep = async (
   let coalescingWriter:
     | ReturnType<typeof createCoalescingStreamWriter<UIMessageChunk>>
     | undefined;
+  let midStepCheckpointWriter:
+    | ReturnType<typeof createMidStepCheckpointWriter<WebAgentUIMessage>>
+    | undefined;
   let streamWriteFailed = false;
   let didWriteOutputToWritable = false;
   let stepFinishedThisInvocation = false;
   let inStreamErrorText: string | undefined;
+  let rawTopLevelStreamError: unknown;
   let responseMessage: WebAgentUIMessage | undefined;
   const streamedTextById = new Map<string, string>();
   const streamedTextOrder: string[] = [];
@@ -5287,6 +5561,8 @@ const runAgentStep = async (
     }
   };
   let injectedSteeringMessage: ModelMessage | undefined;
+  let preparedContextFingerprint: string | undefined;
+  let usedContinuationCandidate = false;
 
   try {
     const {
@@ -5299,6 +5575,8 @@ const runAgentStep = async (
       permissionModeOverride,
       automationId: _stepAutoId,
       maxTurnSpendCents: _stepMaxTurnSpend,
+      spendInputGrowthBytes = 0,
+      continuationCandidate,
       ...restAgentOptions
     } = agentOptions;
     const preflight = await runStepPreflightChecks({
@@ -5390,21 +5668,51 @@ const runAgentStep = async (
     //     OUTPUT fits what's left. Residual overshoot shrinks from one
     //     whole step to input-estimate error (cents).
     const lastStepBreakdown = existingStepBreakdown.at(-1);
+    // Previous provider usage is only an eligible baseline for a same-model,
+    // non-compacted prompt. A resumed or replaced context uses the old
+    // first-step heuristic instead of stale token/cache measurements.
+    const previousSpendUsage =
+      lastStepBreakdown?.modelId === modelId &&
+      !agentOptions.skipCompaction &&
+      agentOptions.lastKnownInputTokens === lastStepBreakdown.usage?.inputTokens
+        ? lastStepBreakdown.usage
+        : undefined;
     const estimatedInputTokens = estimateNextStepInputTokens(
-      lastStepBreakdown?.usage,
-      // LAZY (perf): the stringify only runs on the FIRST step of a
-      // turn (no measured baseline); every later step is O(1) off the
-      // last step's real token count.
+      previousSpendUsage,
       () => JSON.stringify(stepMessagesWithSteering).length,
+      spendInputGrowthBytes +
+        (injectedSteeringMessage
+          ? measureUtf8JsonBytes(injectedSteeringMessage) + 1
+          : 0),
     );
+    const activeModel = modelCostCatalog.find((m) => m.id === modelId);
     const spendCap = computeRealtimeSpendCap({
       remainingWindowBudgetCents,
+      remainingTurnBudgetCents:
+        effectiveMaxTurnSpendCents - (totalMessageCost ?? 0) * 100,
+      requireKnownPricing:
+        typeof agentOptions.maxTurnSpendCents === "number" &&
+        agentOptions.maxTurnSpendCents > 0,
+      modelMaxOutputTokens: activeModel?.max_output_tokens,
       remainingBalanceCents,
       enforceCreditBlock,
       estimatedInputTokens,
-      lastStepUsage: lastStepBreakdown?.usage,
-      cost: modelCostCatalog.find((m) => m.id === modelId)?.cost,
+      lastStepUsage: previousSpendUsage,
+      cost: activeModel?.cost,
     });
+    if (spendCap.blockReason === "unpriced") {
+      throw new Error(
+        "The configured automation spend cap cannot be enforced without model pricing. Choose a model with a known price.",
+      );
+    }
+    if (spendCap.blockReason === "turn") {
+      turnSpendCapped = true;
+      abortController.abort();
+      throw new DOMException(
+        "Turn spend cap reached before step start",
+        "AbortError",
+      );
+    }
     if (spendCap.blockReason === "window") {
       windowExhausted = true;
       abortController.abort();
@@ -5427,11 +5735,6 @@ const runAgentStep = async (
     // WorkflowAgentOptions) because functions cannot cross the
     // workflow-to-step serialization boundary. This runs with full
     // Node/DB access since we're already inside a step.
-    const effectiveMaxTurnSpendCents =
-      typeof agentOptions.maxTurnSpendCents === "number" &&
-      agentOptions.maxTurnSpendCents > 0
-        ? Math.min(MAX_TURN_SPEND_CENTS, agentOptions.maxTurnSpendCents)
-        : MAX_TURN_SPEND_CENTS;
     const stepAutomationId = agentOptions.automationId;
     const githubContext = agentOptions.github;
     const stepReadOnlyGithub = Boolean(githubContext?.readOnly);
@@ -5439,6 +5742,44 @@ const runAgentStep = async (
     const controlContext = agentOptions.sandboxControl;
     const fullAgentOptions: OpenAgentCallOptions = {
       ...restAgentOptions,
+      // For resumed pre-upgrade turns, fill missing metadata from the locally
+      // cached catalog; existing turns retain their chosen wire protocol.
+      model:
+        typeof restAgentOptions.model === "object" &&
+        restAgentOptions.model?.gatewayProtocols !== undefined
+          ? restAgentOptions.model
+          : attachLiveModelContextWindow(
+              restAgentOptions.model,
+              modelCostCatalog,
+            ),
+      ...(restAgentOptions.subagentModel
+        ? {
+            subagentModel:
+              typeof restAgentOptions.subagentModel === "object" &&
+              restAgentOptions.subagentModel.gatewayProtocols !== undefined
+                ? restAgentOptions.subagentModel
+                : attachLiveModelContextWindow(
+                    restAgentOptions.subagentModel,
+                    modelCostCatalog,
+                  ),
+          }
+        : {}),
+      ...(restAgentOptions.teamRoleModels
+        ? {
+            teamModelRoutes: Object.fromEntries(
+              modelCostCatalog
+                .filter((model) =>
+                  Object.values(restAgentOptions.teamRoleModels ?? {}).includes(
+                    model.id,
+                  ),
+                )
+                .map((model) => [
+                  model.id,
+                  { protocols: model.protocols, ownedBy: model.owned_by },
+                ]),
+            ),
+          }
+        : {}),
       permissionMode: preflight.permissionMode,
       teamId: chatId,
       billingGuard: subagentBudgetGuard,
@@ -5483,7 +5824,7 @@ const runAgentStep = async (
             repoName: githubContext.repoName,
             readOnly: stepReadOnlyGithub,
             commitAndPush: async (input) => {
-              if (stepReadOnlyGithub) {
+              if (stepReadOnlyGithub || agentOptions.sandboxFreeOnly) {
                 return {
                   committed: false,
                   pushed: false,
@@ -5523,6 +5864,13 @@ const runAgentStep = async (
               });
             },
             createPullRequest: async (input) => {
+              if (stepReadOnlyGithub || agentOptions.sandboxFreeOnly) {
+                return {
+                  success: false,
+                  error:
+                    "This run cannot create a pull request. Start a separate fix chat.",
+                };
+              }
               if (
                 !githubContext.hasRepo ||
                 !githubContext.repoOwner ||
@@ -5555,6 +5903,13 @@ const runAgentStep = async (
               });
             },
             request: async (input) => {
+              if (stepReadOnlyGithub) {
+                return {
+                  success: false,
+                  error:
+                    "Read-only PR review mode: use scoped GitHub read tools.",
+                };
+              }
               // Absolute API paths need no repository at all -- that is
               // what makes github_api usable account-wide. Repo-relative
               // paths still expand against the connected repo, and fall
@@ -5590,6 +5945,13 @@ const runAgentStep = async (
               });
             },
             cli: async (input): Promise<GithubRawCliResult> => {
+              if (stepReadOnlyGithub || agentOptions.sandboxFreeOnly) {
+                return {
+                  success: false,
+                  error:
+                    "This run cannot use the GitHub CLI. Use read-only GitHub tools.",
+                };
+              }
               const sandbox = await resolveCurrentSandboxContext(
                 agentOptions,
                 sessionId,
@@ -5610,22 +5972,39 @@ const runAgentStep = async (
               );
             },
             getReadToken: async (): Promise<string | null> => {
-              const { getUserGitHubToken } = await import("@/lib/github/token");
-              const oauthToken = await getUserGitHubToken(userId).catch(
-                () => null,
-              );
-              if (oauthToken) return oauthToken;
+              // Unattended review must not inherit the user's account-wide
+              // OAuth token; resolve a repository-scoped installation token.
+              if (!stepReadOnlyGithub) {
+                const { getUserGitHubToken } =
+                  await import("@/lib/github/token");
+                const oauthToken = await getUserGitHubToken(userId).catch(
+                  () => null,
+                );
+                if (oauthToken) return oauthToken;
+              }
               if (githubContext.repoOwner && githubContext.repoName) {
                 const { verifyRepoAccess } =
                   await import("@/lib/github/access");
                 const { mintInstallationToken } =
                   await import("@/lib/github/app");
-                const access = await verifyRepoAccess({
-                  userId,
-                  owner: githubContext.repoOwner,
-                  repo: githubContext.repoName,
-                }).catch(() => ({ ok: false as const }));
-                if (access.ok) {
+                const access = stepReadOnlyGithub
+                  ? await import("@/lib/github/review-repo-access")
+                      .then(({ verifyReviewRepoAccess }) =>
+                        verifyReviewRepoAccess({
+                          userId,
+                          repoOwner: githubContext.repoOwner!,
+                          repoName: githubContext.repoName!,
+                        }),
+                      )
+                      .catch(() => null)
+                  : await verifyRepoAccess({
+                      userId,
+                      owner: githubContext.repoOwner,
+                      repo: githubContext.repoName,
+                    })
+                      .then((result) => (result.ok ? result : null))
+                      .catch(() => null);
+                if (access) {
                   const scoped = await mintInstallationToken({
                     installationId: access.installationId,
                     repositoryIds: [access.repositoryId],
@@ -5683,7 +6062,8 @@ const runAgentStep = async (
               if (!vercelContext.connected) {
                 return {
                   success: false,
-                  error: "No Vercel account is connected for this user.",
+                  error:
+                    "No usable Vercel access token. Connect or reconnect Vercel in Settings → Accounts. Repeated retries will not repair credentials; continue the rest of the task without Vercel.",
                 };
               }
               const sandbox = await resolveCurrentSandboxContext(
@@ -5703,7 +6083,8 @@ const runAgentStep = async (
               if (!vercelContext.connected) {
                 return {
                   success: false,
-                  error: "No Vercel account is connected for this user.",
+                  error:
+                    "No usable Vercel access token. Connect or reconnect Vercel in Settings → Accounts. Repeated retries will not repair credentials; continue the rest of the task without Vercel.",
                 };
               }
               return performAgentVercelApiRequest({
@@ -5795,6 +6176,11 @@ const runAgentStep = async (
       // sandbox. See SandboxLifecycleHooksContext + lib/sandbox/migration.ts.
       sandboxLifecycleHooks: {
         beforeCommand: async () => {
+          if (agentOptions.sandboxFreeOnly) {
+            throw new Error(
+              "Sandbox-free run: workspace commands and provisioning are disabled.",
+            );
+          }
           const { getSessionById, updateSession } =
             await import("@/lib/db/sessions");
           const { hasResumableSandboxState } =
@@ -5923,6 +6309,8 @@ const runAgentStep = async (
                 `The workspace did not finish starting after ${waitedSec}s (state: ${current.lifecycleState ?? "pending"}). Do not keep retrying this tool in a loop — tell the user the workspace is still starting and to try again shortly.`,
               );
             }
+            if (gateState.type === "boxd")
+              await updateSession(sessionId, { lastActivityAt: new Date() });
             return {
               sandboxState: gateState,
               ...(waitedForMigration ? { waitedForMigration: true } : {}),
@@ -5934,8 +6322,9 @@ const runAgentStep = async (
           const { updateSession } = await import("@/lib/db/sessions");
           try {
             await updateSession(sessionId, {
-              activeSandboxCommand: info,
+              activeSandboxCommand: { ...info, workflowRunId },
               lifecycleState: "active",
+              lastActivityAt: new Date(),
             });
           } catch (error) {
             console.warn(
@@ -5956,7 +6345,10 @@ const runAgentStep = async (
             // bash tool calls are sequential per session, but cheap to
             // guard against).
             if (current?.activeSandboxCommand?.cmdId === cmdId) {
-              await updateSession(sessionId, { activeSandboxCommand: null });
+              await updateSession(sessionId, {
+                activeSandboxCommand: null,
+                lastActivityAt: new Date(),
+              });
             }
           } catch (error) {
             console.warn(
@@ -6055,13 +6447,21 @@ const runAgentStep = async (
     // Kick off independent DB fetches in parallel at the start of runAgentStep
     // so secrets, integration access, and enabled plugins overlap instead of
     // paying 3 sequential DB round-trips on every single tool call.
-    const integrationAccessPromise =
-      import("@/lib/billing/integration-access-server")
-        .then((m) => m.getUserExternalIntegrationAccess(userId))
-        .catch(() => ({ allowed: true }));
-    const enabledPluginsPromise = import("@/lib/db/plugins")
-      .then((m) => m.getEnabledPluginsForExecution(userId))
-      .catch(() => []);
+    const reviewPrompt =
+      agentOptions.unattendedPromptMode === "pr_review" ||
+      agentOptions.unattendedPromptMode === "github_mention" ||
+      agentOptions.unattendedPromptMode === "review_followup" ||
+      stepReadOnlyGithub;
+    const integrationAccessPromise = reviewPrompt
+      ? Promise.resolve({ allowed: false })
+      : import("@/lib/billing/integration-access-server")
+          .then((m) => m.getUserExternalIntegrationAccess(userId))
+          .catch(() => ({ allowed: true }));
+    const enabledPluginsPromise = reviewPrompt
+      ? Promise.resolve([])
+      : import("@/lib/db/plugins")
+          .then((m) => m.getEnabledPluginsForExecution(userId))
+          .catch(() => []);
 
     let runtimeSecrets: {
       secretCatalog: NonNullable<OpenAgentCallOptions["secretCatalog"]>;
@@ -6075,8 +6475,10 @@ const runAgentStep = async (
         import("@entry-agents/agent"),
         import("@/lib/db/secrets"),
       ]);
-      runtimeSecrets =
-        await secretsDb.getDecryptedUserSecretsForExecution(userId);
+      if (!reviewPrompt) {
+        runtimeSecrets =
+          await secretsDb.getDecryptedUserSecretsForExecution(userId);
+      }
       if (typeof agentPkg.createSecretRedactor === "function") {
         stepSecretRedactor = agentPkg.createSecretRedactor(
           runtimeSecrets.secrets,
@@ -6175,7 +6577,11 @@ const runAgentStep = async (
           ]);
         const { resolvedServers: enabledServers, failures: prepFailures } =
           await prepareMcpServersForExecution(
-            rawEnabledServers,
+            agentOptions.sandboxFreeOnly
+              ? rawEnabledServers.filter(
+                  (server) => server.transport !== "stdio",
+                )
+              : rawEnabledServers,
             runtimeSecrets.secrets,
             trackSecretUsed,
           );
@@ -6191,6 +6597,9 @@ const runAgentStep = async (
                 recordMcpServerConnectionResult(
                   failure.id as string,
                   failure.error,
+                  undefined,
+                  rawEnabledServers.find((server) => server.id === failure.id)
+                    ?.configUpdatedAt,
                 ).catch(() => {}),
               ),
           );
@@ -6279,12 +6688,16 @@ const runAgentStep = async (
                   await recordMcpServerConnectionResult(
                     server.id,
                     failure.error,
+                    undefined,
+                    server.configUpdatedAt,
                   ).catch(() => {});
                 }
               }),
             );
           }
-          if (stepNumber === 1 && mcpToolSet?.toolsByServer) {
+          if (mcpToolSet?.toolsByServer) {
+            const { shouldRecordMcpConnectionSuccess } =
+              await import("@/lib/mcp/connection-cooldown");
             await Promise.all(
               Object.entries(mcpToolSet.toolsByServer).map(
                 async ([serverName, discovered]: [
@@ -6294,7 +6707,13 @@ const runAgentStep = async (
                   const match = rawEnabledServers.find(
                     (s) => s.name === serverName,
                   );
-                  if (match) {
+                  if (
+                    match &&
+                    shouldRecordMcpConnectionSuccess(
+                      stepNumber,
+                      match.lastConnectionError,
+                    )
+                  ) {
                     await recordMcpServerConnectionResult(
                       match.id,
                       null,
@@ -6304,6 +6723,7 @@ const runAgentStep = async (
                           ? { description: t.description }
                           : {}),
                       })),
+                      match.configUpdatedAt,
                     ).catch(() => {});
                   }
                 },
@@ -6371,7 +6791,7 @@ const runAgentStep = async (
 
     const turnDirectives: string[] = [];
 
-    if (teamOrSpecialistMatch?.[1]) {
+    if (!agentOptions.unattendedPromptMode && teamOrSpecialistMatch?.[1]) {
       const target = teamOrSpecialistMatch[1].toLowerCase();
       const args = teamOrSpecialistMatch[2]?.trim();
       const builtInDirective =
@@ -6395,7 +6815,10 @@ const runAgentStep = async (
               .join("\n");
 
       turnDirectives.push(builtInDirective);
-    } else if (inlineSpecialistTags.length > 0) {
+    } else if (
+      !agentOptions.unattendedPromptMode &&
+      inlineSpecialistTags.length > 0
+    ) {
       const tagDirective = inlineSpecialistTags.includes("team")
         ? '## Tagged Multi-Agent Team (@team)\nThe user tagged `@team` in their message. Coordinate specialist teammates (`architect`, `explorer`, `executor`, `design`, `reviewer`) across dependency waves: define Wave 0 `plan_tasks` (with non-overlapping `files` claims and `"parked"` deferral for skipped scope) and `contract` entries, run write-capable roles in `team/<role>-<shortId>` isolated worktrees via `task`, exchange `@authorRole -> @targetRole` `debate`/`challenge`/`handoff` notes, and close with a `reviewer` `verification` pass on `team_board`.'
         : `## Tagged Specialist Subagents (${inlineSpecialistTags.map((r) => `@${r}`).join(", ")})\nThe user explicitly tagged ${inlineSpecialistTags.map((r) => `\`@${r}\``).join(", ")}. Dispatch ${inlineSpecialistTags.length === 1 ? "that specialist subagent" : "those specialist subagents"} via \`task\` and coordinate their findings/handoffs on \`team_board\`.`;
@@ -6414,7 +6837,11 @@ const runAgentStep = async (
         const slashMatch = latestUserText.match(
           /^\/([a-z0-9][a-z0-9_-]*)(?:\s+([\s\S]*))?$/i,
         );
-        if (slashMatch?.[1] && !teamOrSpecialistMatch) {
+        if (
+          !agentOptions.unattendedPromptMode &&
+          slashMatch?.[1] &&
+          !teamOrSpecialistMatch
+        ) {
           const cmdName = slashMatch[1].toLowerCase();
           const cmdArgs = slashMatch[2]?.trim();
           for (const plugin of enabledPlugins) {
@@ -6477,22 +6904,11 @@ const runAgentStep = async (
         const stepModelCost = modelCostCatalog.find(
           (m) => m.id === modelId,
         )?.cost;
-        const lastInputTokensForEst =
-          lastStepBreakdown?.usage?.inputTokens ?? 0;
-        const lastCachedForEst = Math.min(
-          lastStepBreakdown?.usage?.inputTokenDetails?.cacheReadTokens ??
-            lastStepBreakdown?.usage?.cachedInputTokens ??
-            0,
-          lastInputTokensForEst,
-        );
-        const cachedRatioForEst =
-          lastInputTokensForEst > 0
-            ? Math.min(1, lastCachedForEst / lastInputTokensForEst)
-            : estimatedInputTokens > 8_000
-              ? 0.75
-              : 0;
-        const estCachedTokens = Math.floor(
-          Math.max(0, estimatedInputTokens) * cachedRatioForEst,
+        // Match preflight: absent eligible provider usage means no assumed
+        // cache discount, including the first step, model swap or compaction.
+        const estCachedTokens = estimateCachedInputTokens(
+          estimatedInputTokens,
+          previousSpendUsage,
         );
         const estInputCostUsd = stepModelCost
           ? (estimateModelUsageCost(
@@ -6504,16 +6920,11 @@ const runAgentStep = async (
               stepModelCost,
             ) ?? 0)
           : 0;
-        const estMillionOutputCostUsd = stepModelCost
-          ? (estimateModelUsageCost(
-              {
-                inputTokens: 0,
-                cachedInputTokens: 0,
-                outputTokens: 1_000_000,
-              },
-              stepModelCost,
-            ) ?? 0)
-          : 0;
+        const estMillionOutputCostUsd =
+          estimateMillionOutputCostForContext(
+            estimatedInputTokens,
+            stepModelCost,
+          ) ?? 0;
         let liveStreamedChars = 0;
         let midStreamDebited = false;
         let midStreamDebitedUsd = 0;
@@ -6533,6 +6944,30 @@ const runAgentStep = async (
               maxOutputTokens: spendCap.maxOutputTokens,
             }
           : fullAgentOptions;
+        const candidateMessages =
+          continuationCandidate &&
+          !injectedSteeringMessage &&
+          estimatedHistoryTokens(continuationCandidate.modelMessages) <=
+            estimatedHistoryTokens(stepMessagesWithSteering)
+            ? appendTurnDirectiveToUserMessage(
+                compactImageVisionContext(continuationCandidate.modelMessages),
+                turnDirectives.join("\n\n"),
+              )
+            : undefined;
+        const onPreparedContext: NonNullable<
+          OpenAgentCallOptions["preparedContextGuard"]
+        >["onPrepared"] = ({ fingerprint, usedCandidate }) => {
+          preparedContextFingerprint = fingerprint;
+          usedContinuationCandidate = usedCandidate;
+        };
+        currentStreamOptions = {
+          ...currentStreamOptions,
+          preparedContextGuard: {
+            expectedFingerprint: continuationCandidate?.fingerprint,
+            candidateMessages,
+            onPrepared: onPreparedContext,
+          },
+        };
         let contextRecoveryTriggered = false;
         const MAX_TRANSIENT_ATTEMPTS = 4;
 
@@ -6546,11 +6981,35 @@ const runAgentStep = async (
             });
             break;
           } catch (streamErr: unknown) {
+            // A failed candidate attempt must never be replayed into a
+            // context-overflow recovery or an ordinary transport retry.
+            preparedContextFingerprint = undefined;
+            usedContinuationCandidate = false;
+            currentStreamOptions = {
+              ...currentStreamOptions,
+              preparedContextGuard: {
+                onPrepared: onPreparedContext,
+              },
+            };
             streamAttempts++;
-            if (abortController.signal.aborted) {
+            if (
+              abortController.signal.aborted ||
+              (isAbortError(streamErr) &&
+                (await checkChatCancelledInternal(chatId, workflowRunId)))
+            ) {
+              if (!abortController.signal.aborted) abortController.abort();
               throw streamErr;
             }
 
+            // Empty results belong to the workflow's single bounded
+            // recovery budget. Do not multiply it by this transport loop.
+            if (
+              isTerminalProviderApiError(streamErr) ||
+              classifyChatError(streamErr) === "no_output" ||
+              (!isAbortError(streamErr) &&
+                !isWorkflowStepAutoRecoverable(streamErr))
+            )
+              throw streamErr;
             const errSignal = String(
               (streamErr as Error)?.message || streamErr || "",
             ).toLowerCase();
@@ -6592,29 +7051,10 @@ const runAgentStep = async (
                 ) {
                   const tailIdx = selectProtectedRecentStart(recovered);
                   if (tailIdx > 1) {
-                    const fallbackSummary = buildFallbackCompactionSummary(
-                      recovered.slice(0, tailIdx),
+                    recovered = buildEmergencyCompactionHistory(
+                      recovered,
+                      tailIdx,
                     );
-                    const tail = recovered.slice(tailIdx);
-                    let offset = 0;
-                    while (
-                      offset < tail.length &&
-                      tail[offset]?.role === "tool"
-                    ) {
-                      offset++;
-                    }
-                    recovered = [
-                      {
-                        role: "user",
-                        content: [
-                          {
-                            type: "text",
-                            text: `<compaction-checkpoint>\n${fallbackSummary}\n</compaction-checkpoint>`,
-                          },
-                        ],
-                      },
-                      ...tail.slice(offset),
-                    ];
                     stripDanglingToolCalls(recovered);
                   }
                 }
@@ -6660,7 +7100,9 @@ const runAgentStep = async (
               errSignal.includes("no healthy upstream");
 
             const shouldRetryInStep =
-              (isTransient || isWorkflowStepAutoRecoverable(streamErr)) &&
+              (isTransient ||
+                isAbortError(streamErr) ||
+                isWorkflowStepAutoRecoverable(streamErr)) &&
               streamAttempts < MAX_TRANSIENT_ATTEMPTS;
 
             if (shouldRetryInStep) {
@@ -6683,12 +7125,6 @@ const runAgentStep = async (
         coalescingWriter =
           createCoalescingStreamWriter<UIMessageChunk>(streamWriter);
 
-        let lastMidStepCheckpointAt = 0;
-        let midStepCheckpointInFlight = false;
-        let pendingMidStepCheckpoint = false;
-        let pendingMidStepCheckpointForced = false;
-        let midStepCheckpointTimer: ReturnType<typeof setTimeout> | null = null;
-        let midStepCheckpointsStopped = false;
         const liveToolStartedAt: Record<string, number> = {
           ...(lastOriginalMessage?.role === "assistant" &&
           lastOriginalMessage.metadata?.toolStartedAt
@@ -6764,53 +7200,12 @@ const runAgentStep = async (
           return snapshot;
         };
 
-        const maybeScheduleMidStepCheckpoint = (force = false) => {
-          if (midStepCheckpointsStopped) return;
-          if (midStepCheckpointInFlight) {
-            // Never drop a forced checkpoint (e.g. tool-input-available) or
-            // trailing text update while an earlier write is still in flight.
-            pendingMidStepCheckpoint = true;
-            if (force) {
-              pendingMidStepCheckpointForced = true;
-            }
-            return;
-          }
-          const now = Date.now();
-          const elapsed = now - lastMidStepCheckpointAt;
-          if (!force && elapsed < 1_500) {
-            if (!midStepCheckpointTimer) {
-              midStepCheckpointTimer = setTimeout(() => {
-                midStepCheckpointTimer = null;
-                maybeScheduleMidStepCheckpoint(false);
-              }, 1_500 - elapsed);
-            }
-            return;
-          }
-          if (midStepCheckpointTimer) {
-            clearTimeout(midStepCheckpointTimer);
-            midStepCheckpointTimer = null;
-          }
-          const snapshot = buildLiveAssistantSnapshot();
-          if (!snapshot) return;
-          lastMidStepCheckpointAt = now;
-          midStepCheckpointInFlight = true;
-          pendingMidStepCheckpoint = false;
-          pendingMidStepCheckpointForced = false;
-          void persistAssistantMessageInternal(chatId, snapshot)
-            .catch(() => {})
-            .finally(() => {
-              midStepCheckpointInFlight = false;
-              if (
-                !midStepCheckpointsStopped &&
-                (pendingMidStepCheckpoint || pendingMidStepCheckpointForced)
-              ) {
-                const retryForced = pendingMidStepCheckpointForced;
-                pendingMidStepCheckpoint = false;
-                pendingMidStepCheckpointForced = false;
-                maybeScheduleMidStepCheckpoint(retryForced);
-              }
-            });
-        };
+        midStepCheckpointWriter = createMidStepCheckpointWriter({
+          snapshot: buildLiveAssistantSnapshot,
+          persist: (snapshot) =>
+            persistAssistantMessageInternal(chatId, snapshot),
+        });
+        const maybeScheduleMidStepCheckpoint = midStepCheckpointWriter.schedule;
 
         for await (const part of stream.toUIMessageStream<WebAgentUIMessage>({
           originalMessages,
@@ -6830,6 +7225,19 @@ const runAgentStep = async (
               : formatted;
           },
           messageMetadata: ({ part: streamPart }) => {
+            // The SDK calls this before formatting a top-level error into a
+            // safe UI string. Preserve its typed original server-side; tool
+            // output errors must remain tool results, not fatal model errors.
+            if (streamPart.type === "error") {
+              const raw = streamPart.error;
+              if (
+                rawTopLevelStreamError === undefined ||
+                (!isTerminalProviderApiError(rawTopLevelStreamError) &&
+                  isTerminalProviderApiError(raw))
+              )
+                rawTopLevelStreamError = raw;
+              return undefined;
+            }
             speedTracker.onStreamChunk(streamPart);
 
             if (
@@ -6896,7 +7304,7 @@ const runAgentStep = async (
                   lastStepCost = liveStepCostUsd;
                   totalMessageCost = (totalMessageCost ?? 0) + liveStepCostUsd;
                   recordDebit(liveStepCostUsd, {
-                    billingReference: `${workflowRunId}:main-step:${stepNumber}:midstream`,
+                    billingReference: `${mainStepBillingReference}:midstream`,
                     modelId,
                     description: `Usage: ${modelId}`,
                   });
@@ -7042,8 +7450,8 @@ const runAgentStep = async (
                   );
                   recordDebit(residualCostUsd, {
                     billingReference: midStreamDebited
-                      ? `${workflowRunId}:main-step:${stepNumber}:final`
-                      : `${workflowRunId}:main-step:${stepNumber}`,
+                      ? `${mainStepBillingReference}:final`
+                      : mainStepBillingReference,
                     modelId,
                     description: `Usage: ${modelId}`,
                   });
@@ -7322,13 +7730,7 @@ const runAgentStep = async (
             }
           }
         }
-        midStepCheckpointsStopped = true;
-        pendingMidStepCheckpoint = false;
-        pendingMidStepCheckpointForced = false;
-        if (midStepCheckpointTimer) {
-          clearTimeout(midStepCheckpointTimer);
-          midStepCheckpointTimer = null;
-        }
+        await midStepCheckpointWriter.close();
         if (!streamWriteFailed) {
           try {
             await Promise.race([coalescingWriter.flush(), delay(20_000)]);
@@ -7428,6 +7830,20 @@ const runAgentStep = async (
       },
     );
 
+    if (rawTopLevelStreamError !== undefined) {
+      // Observe metadata rejections without replacing the original provider
+      // error with AI_NoOutputGeneratedError when no assistant was produced.
+      for (const promise of [
+        result.totalUsage,
+        result.finishReason,
+        result.rawFinishReason,
+        result.response,
+        result.steps,
+      ]) {
+        void Promise.resolve(promise).catch(() => {});
+      }
+      throw rawTopLevelStreamError;
+    }
     if (responseMessage == null) {
       throw new Error("Agent stream finished without a response message");
     }
@@ -7480,6 +7896,15 @@ const runAgentStep = async (
         liveStepToolParts,
       });
       response = { messages: reconstructed.messages };
+      // A dropped metadata stream does not prove that an initiated tool
+      // completed. An incomplete tool cannot be silently downgraded to a
+      // successful stop or automatically replayed.
+      if (liveStepToolParts.size > reconstructed.completedToolCount) {
+        throw new Error(
+          "Provider stream ended before tool completion could be confirmed",
+          { cause: metadataError },
+        );
+      }
       // Never continue a tool-calls loop without at least one completed
       // (tool-call, tool-result) pair in response.messages; otherwise the next
       // step replays the exact same prompt with amnesia and repeats forever.
@@ -7732,19 +8157,53 @@ const runAgentStep = async (
       ? stepSecretRedactor.redactUnknown(response.messages)
       : response.messages;
 
-    const hasCompletedTextReply = Boolean(
-      responseMessage?.parts?.some(
-        (part) => part.type === "text" && part.text.trim().length > 0,
-      ),
+    // Only inspect this invocation's output, not an earlier textual preamble
+    // already in the accumulated assistant response. Empty/analysis-only model
+    // turns need recovery, not a false successful final answer.
+    const priorUi = originalMessages.at(-1);
+    const freshUiEvidence = observeNewUiStepEvidence(
+      priorUi?.role === "assistant" && priorUi.id === responseMessage.id
+        ? priorUi.parts
+        : [],
+      responseMessage.parts,
     );
+    const hasCompletedTextReply =
+      freshUiEvidence.visibleText ||
+      [...streamedTextById.values()].some((text) => text.trim().length > 0) ||
+      safeResponseMessages.some(
+        (message) =>
+          message.role === "assistant" &&
+          (typeof message.content === "string"
+            ? message.content.trim().length > 0
+            : Array.isArray(message.content) &&
+              message.content.some(
+                (part) => part.type === "text" && part.text.trim().length > 0,
+              )),
+      );
+    const safeToRetryEmptyStep = canRetryInterruptedStep({
+      visibleText: hasCompletedTextReply,
+      toolStarted:
+        freshUiEvidence.toolStarted ||
+        liveStepToolParts.size > 0 ||
+        safeResponseMessages.some(
+          (message) =>
+            message.role === "tool" ||
+            (message.role === "assistant" &&
+              Array.isArray(message.content) &&
+              message.content.some((part) => part.type === "tool-call")),
+        ),
+    });
+    const emptyModelStop = finishReason === "stop" && safeToRetryEmptyStep;
 
     if (
       !abortController.signal.aborted &&
       !creditExhausted &&
       !windowExhausted &&
       !turnSpendCapped &&
-      !hasCompletedTextReply &&
-      (inStreamErrorText !== undefined || finishReason === "error")
+      safeToRetryEmptyStep &&
+      (inStreamErrorText !== undefined ||
+        finishReason === "error" ||
+        emptyModelStop)
     ) {
       const shouldPersistErrorCheckpoint = responseMessage.parts.length > 0;
       await Promise.all([
@@ -7755,14 +8214,16 @@ const runAgentStep = async (
       ]);
       const recoverableErrorText =
         inStreamErrorText ??
-        `Model step ended with finishReason=${finishReason}`;
+        (emptyModelStop
+          ? "No output generated by provider"
+          : `Model step ended with finishReason=${finishReason}`);
       return withoutUndefined({
         responseMessage,
         responseMessages: safeResponseMessages,
         ...(injectedSteeringMessage ? { injectedSteeringMessage } : {}),
         finishReason: "error" as FinishReason,
         rawFinishReason,
-        stepUsage,
+        stepUsage: rawStepUsageIncludesExisting ? lastStepUsage : stepUsage,
         stepCost: stepsCost,
         stepWasAborted: false,
         checkpointPersisted: shouldPersistErrorCheckpoint,
@@ -7795,13 +8256,17 @@ const runAgentStep = async (
       persistAssistantMessageInternal(chatId, responseMessage),
     ]);
 
+    creditExhausted ||= stopMonitor.reason === "credit";
+    windowExhausted ||= stopMonitor.reason === "window";
     return withoutUndefined({
       responseMessage,
       responseMessages: safeResponseMessages,
+      ...(preparedContextFingerprint ? { preparedContextFingerprint } : {}),
+      ...(usedContinuationCandidate ? { usedContinuationCandidate: true } : {}),
       ...(injectedSteeringMessage ? { injectedSteeringMessage } : {}),
       finishReason,
       rawFinishReason,
-      stepUsage,
+      stepUsage: rawStepUsageIncludesExisting ? lastStepUsage : stepUsage,
       stepCost: stepsCost,
       stepWasAborted: abortController.signal.aborted || postStepCancelled,
       checkpointPersisted: true,
@@ -7821,9 +8286,33 @@ const runAgentStep = async (
       ),
     });
   } catch (error) {
+    // No stale timer or asynchronous DB save may outlive the step's
+    // recovery/abort snapshot. This also flushes the last pending live tail.
+    await midStepCheckpointWriter?.close();
     const stepFinishedAt = new Date();
 
-    if (abortController.signal.aborted || isAbortError(error)) {
+    // A formatter/onFinish failure can interrupt iteration after the raw API
+    // error was recorded. Restore that cause, never the later no-output error.
+    const stepError =
+      rawTopLevelStreamError !== undefined &&
+      (!abortController.signal.aborted ||
+        isTerminalProviderApiError(rawTopLevelStreamError))
+        ? rawTopLevelStreamError
+        : error;
+    const abortLike = isAbortError(stepError);
+    const { checkChatCancelledInternal: checkCancellation } =
+      await import("./chat-batch-steps");
+    const abortDisposition = classifyProviderAbort({
+      controllerAborted: abortController.signal.aborted,
+      errorAbortLike: abortLike,
+      verifiedCancelled:
+        abortLike && !abortController.signal.aborted
+          ? await checkCancellation(chatId, workflowRunId)
+          : false,
+    });
+    if (abortDisposition === "stop") {
+      creditExhausted ||= stopMonitor.reason === "credit";
+      windowExhausted ||= stopMonitor.reason === "window";
       const abortedFinishReason: FinishReason = "stop";
       // Deliberately `withoutUndefined`: this branch sets optional fields to
       // `undefined` explicitly, and an `undefined` step return value cannot
@@ -7952,12 +8441,39 @@ const runAgentStep = async (
     }
 
     const lastRecordedFinishReason = stepFinishReasons.at(-1)?.finishReason;
+    const priorUi = originalMessages.at(-1);
+    const freshPartialEvidence = observeNewUiStepEvidence(
+      priorUi?.role === "assistant" && priorUi.id === messageId
+        ? priorUi.parts
+        : [],
+      partialMessage?.parts ?? [],
+    );
+    const hasVisiblePartialText =
+      freshPartialEvidence.visibleText ||
+      [...streamedTextById.values()].some((text) => text.trim().length > 0);
+    const mayHaveExecutedTool =
+      freshPartialEvidence.toolStarted || liveStepToolParts.size > 0;
+    const maySafelyRetry = canRetryInterruptedStep({
+      visibleText: hasVisiblePartialText,
+      toolStarted: mayHaveExecutedTool,
+    });
+    const reconstructedPartial = reconstructStepModelMessages({
+      streamedTextOrder,
+      streamedTextById,
+      liveStepToolOrder,
+      liveStepToolParts,
+    });
     if (
       stepFinishedThisInvocation &&
       partialMessage &&
       !inStreamErrorText &&
+      rawTopLevelStreamError === undefined &&
       lastRecordedFinishReason &&
-      lastRecordedFinishReason !== "error"
+      lastRecordedFinishReason !== "error" &&
+      (hasVisiblePartialText || reconstructedPartial.completedToolCount > 0) &&
+      (!mayHaveExecutedTool ||
+        (reconstructedPartial.completedToolCount > 0 &&
+          reconstructedPartial.completedToolCount === liveStepToolParts.size))
     ) {
       const { checkChatCancelledInternal } = await import("./chat-batch-steps");
       const [, postStepCancelled] = await Promise.all([
@@ -7966,12 +8482,7 @@ const runAgentStep = async (
           ? Promise.resolve(true)
           : checkChatCancelledInternal(chatId, workflowRunId),
       ]);
-      const reconstructed = reconstructStepModelMessages({
-        streamedTextOrder,
-        streamedTextById,
-        liveStepToolOrder,
-        liveStepToolParts,
-      });
+      const reconstructed = reconstructedPartial;
       const recoveredFinishReason: FinishReason =
         lastRecordedFinishReason === "tool-calls" &&
         reconstructed.completedToolCount > 0
@@ -7986,7 +8497,7 @@ const runAgentStep = async (
         ...(injectedSteeringMessage ? { injectedSteeringMessage } : {}),
         finishReason: recoveredFinishReason,
         rawFinishReason: stepFinishReasons.at(-1)?.rawFinishReason,
-        stepUsage: lastStepUsage ?? totalMessageUsage,
+        stepUsage: lastStepUsage,
         stepCost: lastStepCost,
         stepWasAborted: abortController.signal.aborted || postStepCancelled,
         checkpointPersisted: true,
@@ -8006,8 +8517,16 @@ const runAgentStep = async (
       });
     }
 
+    const providerError = findProviderApiError(stepError);
     const errorWithStepTiming =
-      error instanceof Error ? error : new Error(String(error));
+      abortDisposition === "provider_interruption"
+        ? new Error(
+            "Provider stream interrupted unexpectedly; network connection closed",
+          )
+        : (providerError ??
+          (stepError instanceof Error
+            ? stepError
+            : new Error(String(stepError))));
     if (stepSecretRedactor?.hasSecrets() && errorWithStepTiming.message) {
       errorWithStepTiming.message = stepSecretRedactor.redact(
         errorWithStepTiming.message,
@@ -8024,15 +8543,19 @@ const runAgentStep = async (
     });
 
     const errorCategory = classifyChatError(errorWithStepTiming);
-    const recoveryAction =
-      errorCategory === "context_overflow"
+    const terminalProviderError =
+      isTerminalProviderApiError(errorWithStepTiming);
+    const recoveryAction = terminalProviderError
+      ? undefined
+      : errorCategory === "context_overflow"
         ? ("compact" as const)
         : errorCategory === "invalid_prompt"
           ? ("sanitize" as const)
           : undefined;
 
     if (
-      !didWriteOutputToWritable &&
+      maySafelyRetry &&
+      !terminalProviderError &&
       (recoveryAction !== undefined ||
         isRecoverableStepError(errorWithStepTiming) ||
         isWorkflowStepAutoRecoverable(errorWithStepTiming))
@@ -8044,11 +8567,14 @@ const runAgentStep = async (
         ...(injectedSteeringMessage ? { injectedSteeringMessage } : {}),
         finishReason: "error" as FinishReason,
         rawFinishReason: undefined,
-        stepUsage: lastStepUsage ?? totalMessageUsage,
+        stepUsage: lastStepUsage,
         stepCost: lastStepCost,
         stepWasAborted: abortController.signal.aborted,
         checkpointPersisted: Boolean(partialMessage),
-        recoverableStepError: errorWithStepTiming.message,
+        recoverableStepError:
+          errorCategory === "no_output"
+            ? "No output generated by provider"
+            : errorWithStepTiming.message,
         ...(recoveryAction ? { recoveryAction } : {}),
         failedDebits: failedDebits.length > 0 ? failedDebits : undefined,
         remainingBalanceCents,
@@ -8067,10 +8593,7 @@ const runAgentStep = async (
     }
 
     // Use `FatalError` only for genuinely unrecoverable terminal errors.
-    if (
-      isNonRetryableApiCallError(errorWithStepTiming) ||
-      didWriteOutputToWritable
-    ) {
+    if (terminalProviderError || didWriteOutputToWritable || !maySafelyRetry) {
       const hasStructuredInvalidRequest =
         isApiCallErrorLike(errorWithStepTiming) &&
         errorWithStepTiming.statusCode === 400 &&
@@ -8085,17 +8608,25 @@ const runAgentStep = async (
           .includes("invalid_request_error")
           ? `invalid_request_error: ${errorWithStepTiming.message}`
           : errorWithStepTiming.message;
-      const fatalError = new FatalError(fatalMessage);
+      const fatalError = new FatalError(
+        providerError?.statusCode !== undefined
+          ? `Provider HTTP ${providerError.statusCode}: ${fatalMessage}`
+          : fatalMessage,
+      );
       Object.assign(fatalError, {
         stepTiming: (errorWithStepTiming as { stepTiming?: unknown })
           .stepTiming,
         cause: errorWithStepTiming,
+        ...(providerError?.statusCode !== undefined
+          ? { statusCode: providerError.statusCode }
+          : {}),
       });
       throw fatalError;
     }
 
     throw errorWithStepTiming;
   } finally {
+    await midStepCheckpointWriter?.close();
     try {
       if (coalescingWriter) {
         if (
@@ -8121,7 +8652,12 @@ const runAgentStep = async (
     stopMonitor.stop();
     await Promise.allSettled([
       Promise.allSettled(pendingDebits),
-      mcpToolSet?.close(),
+      mcpToolSet
+        ? import("@/lib/chat/bounded-step-cleanup").then(
+            ({ settleBestEffortWithin }) =>
+              settleBestEffortWithin(() => mcpToolSet!.close(), 5_000),
+          )
+        : Promise.resolve(),
       stopMonitor.done,
       usedSecretNames.size > 0
         ? import("@/lib/db/secrets")
@@ -8138,6 +8674,29 @@ const runAgentStep = async (
     ]);
   }
 };
+
+// The model step includes external tool execution. Workflows must not
+// automatically replay a lost result or arbitrary thrown exception; safe
+// provider retries are explicit, bounded recoverable results above.
+runAgentStep.maxRetries = 0;
+
+// Terminal failure telemetry must run in a durable Node step, not in the
+// workflow VM (which cannot load Postgres or other Node-only modules).
+async function recordTerminalWorkflowTelemetryStep(
+  snapshot: WorkflowTelemetrySnapshot,
+): Promise<boolean> {
+  "use step";
+
+  try {
+    const { recordWorkflowRunTelemetry } =
+      await import("@/lib/db/workflow-telemetry");
+    await recordWorkflowRunTelemetry(snapshot);
+    return true;
+  } catch (error) {
+    console.warn("[workflow] Best-effort terminal telemetry failed:", error);
+    return false;
+  }
+}
 
 async function getPersistedAssistantMessageStep(
   chatId: string,
@@ -8200,17 +8759,16 @@ function startStopMonitor(
   abortController: AbortController,
   userId: string,
   chatId: string,
+  enforceCreditBlock: boolean,
 ) {
   let shouldStop = false;
+  let reason: MonitorStopReason | null = null;
   const monitorStopController = new AbortController();
 
   const done = (async () => {
     const run = getRun(runId);
-    // Resolved once per turn, not re-checked per tick -- admin status
-    // doesn't change mid-stream, only the free-tier gate flag does (see
-    // the dynamic import below, polled every tick for that reason).
-    const { isUserAdmin } = await import("@/lib/db/users");
-    const isAdminUser = await isUserAdmin(userId).catch(() => false);
+    // Use the server-verified model-runtime entitlement instead of a second
+    // fallible role lookup that can degrade an admin into a free user.
     const { getChatById } = await import("@/lib/db/sessions");
 
     const withMonitorTimeout = <T>(
@@ -8237,10 +8795,13 @@ function startStopMonitor(
           console.warn(
             `[chat-workflow] Stop requested via DB for chat ${chatId} (status: ${chat.status}, activeStreamId: ${chat.activeStreamId}). Aborting step controller.`,
           );
+          reason = chat.status === "cancelled" ? "cancelled" : "superseded";
           abortController.abort();
           const { releaseUserBillingTurn } =
             await import("@/lib/billing/credit-ledger");
-          await releaseUserBillingTurn(userId, runId).catch(() => {});
+          await withMonitorTimeout(releaseUserBillingTurn(userId, runId)).catch(
+            () => {},
+          );
           return;
         }
       } catch {
@@ -8263,6 +8824,7 @@ function startStopMonitor(
       }
 
       if (runStatus === "cancelled") {
+        reason = "cancelled";
         abortController.abort();
         // The post-finish step that normally releases the billing-turn
         // lock never runs for a cancelled run. Stopping a response
@@ -8272,45 +8834,65 @@ function startStopMonitor(
         // is exactly what the owner hit on 2026-09-26.
         const { releaseUserBillingTurn } =
           await import("@/lib/billing/credit-ledger");
-        await releaseUserBillingTurn(userId, runId).catch(() => {});
+        await withMonitorTimeout(releaseUserBillingTurn(userId, runId)).catch(
+          () => {},
+        );
         return;
       }
 
-      if (!isAdminUser) {
+      if (shouldMonitorPlanLimits(enforceCreditBlock)) {
         try {
-          const { getUserBillingState, getUsageWindowTotals } =
-            await import("@/lib/billing/credit-ledger");
+          const {
+            getUserBillingState,
+            getUsageWindowTotals,
+            getUserCreditBreakdown,
+          } = await import("@/lib/billing/credit-ledger");
           const { getPlanDefinition, findExceededUsageWindow } =
             await import("@/lib/billing/plans");
-          const liveBilling = await getUserBillingState(userId);
-
-          if (!liveBilling || liveBilling.plan === "free") {
-            const { getFreeTierGateStatus } =
-              await import("@/lib/db/platform-settings");
-            const gate = await getFreeTierGateStatus().catch(() => ({
-              enabled: true,
-              reason: null,
-            }));
-            if (!gate.enabled) {
-              abortController.abort();
-              return;
+          const liveBilling = await withMonitorTimeout(
+            getUserBillingState(userId),
+          );
+          // A timed out lookup does not prove the user is free or out of credit.
+          if (liveBilling !== undefined) {
+            let freeGateEnabled: boolean | undefined;
+            if (!liveBilling || liveBilling.plan === "free") {
+              const { getFreeTierGateStatus } =
+                await import("@/lib/db/platform-settings");
+              freeGateEnabled = (
+                await withMonitorTimeout(getFreeTierGateStatus())
+              )?.enabled;
             }
-          }
-
-          if (liveBilling && liveBilling.creditBalanceCents <= 0) {
-            abortController.abort();
-            return;
-          }
-          const liveWindows = getPlanDefinition(liveBilling?.plan).usageWindows;
-          if (liveWindows) {
-            const liveTotals = await getUsageWindowTotals(userId);
-            if (findExceededUsageWindow(liveTotals, liveWindows) !== null) {
+            let exceededWindow: boolean | undefined;
+            let purchasedCreditCents: number | undefined;
+            const liveWindows = getPlanDefinition(
+              liveBilling?.plan,
+            ).usageWindows;
+            if (liveWindows) {
+              const [totals, breakdown] = await Promise.all([
+                withMonitorTimeout(getUsageWindowTotals(userId)),
+                withMonitorTimeout(getUserCreditBreakdown(userId)),
+              ]);
+              if (totals && breakdown) {
+                exceededWindow =
+                  findExceededUsageWindow(totals, liveWindows) !== null;
+                purchasedCreditCents = breakdown.purchasedCreditCents;
+              }
+            }
+            const stopReason = getBillingMonitorStopReason({
+              enforceCreditBlock,
+              creditBalanceCents: liveBilling?.creditBalanceCents,
+              freeGateEnabled,
+              exceededWindow,
+              purchasedCreditCents,
+            });
+            if (stopReason && !shouldStop) {
+              reason = stopReason;
               abortController.abort();
               return;
             }
           }
         } catch {
-          // Ignore transient DB poll errors inside stop monitor
+          // Transient entitlement/usage reads are not proof of exhaustion.
         }
       }
 
@@ -8319,6 +8901,9 @@ function startStopMonitor(
   })();
 
   return {
+    get reason() {
+      return reason;
+    },
     stop() {
       shouldStop = true;
       monitorStopController.abort();
@@ -8384,41 +8969,6 @@ function isAbortError(error: unknown, depth = 0): boolean {
   }
   if ("cause" in error && error.cause !== undefined && error.cause !== error) {
     return isAbortError(error.cause, depth + 1);
-  }
-  return false;
-}
-
-/**
- * See the FatalError-throwing block above (2026-08-17 incident: a
- * guaranteed-to-fail bad-param request retried 4 identical times before
- * failing for good -- gpt-5.6-luna rejecting reasoning_effort "max"). An
- * AI SDK `APICallError` is authoritative here -- the SDK itself already
- * inspects the HTTP status code/response shape and sets `isRetryable`
- * accordingly (false for 4xx client errors like an unsupported param
- * value, true for 429/5xx). If some future provider/route sends back a
- * 4xx without APICallError's own retry heuristic catching it, this also
- * treats any explicit "invalid_request_error" statusCode-400 response
- * as non-retryable on its own merits, independent of `isRetryable` --
- * belt and suspenders, since a malformed request will never succeed on
- * retry regardless of what any single provider's error-classification
- * happens to set.
- */
-function isNonRetryableApiCallError(error: unknown): boolean {
-  if (!isApiCallErrorLike(error)) {
-    return false;
-  }
-  if (error.isRetryable === false) {
-    return true;
-  }
-  const status = error.statusCode;
-  if (
-    status === 400 ||
-    status === 401 ||
-    status === 403 ||
-    status === 404 ||
-    status === 422
-  ) {
-    return true;
   }
   return false;
 }

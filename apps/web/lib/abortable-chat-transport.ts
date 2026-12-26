@@ -1,3 +1,4 @@
+import { acknowledgeUserMessage } from "@/lib/chat/message-acknowledgment";
 import type { UIMessage } from "ai";
 import {
   WorkflowChatTransport,
@@ -359,6 +360,15 @@ export class AbortableChatTransport<
           chat?: { activeStreamId?: string | null };
           messages?: Array<{ id?: string; role?: string }>;
         };
+        const hasExactUserMessage = Boolean(
+          identifiers.lastUserMessageId &&
+          snapshot.messages?.some(
+            (m) => m.id === identifiers.lastUserMessageId && m.role === "user",
+          ),
+        );
+        if (hasExactUserMessage && identifiers.lastUserMessageId) {
+          acknowledgeUserMessage(identifiers.lastUserMessageId);
+        }
         const isActiveOnServer =
           Boolean(snapshot.isStreaming) ||
           Boolean(snapshot.chat?.activeStreamId) ||
@@ -492,6 +502,16 @@ export class AbortableChatTransport<
                 continue;
               }
 
+              const acceptedId = response.headers.get(
+                "x-entry-input-message-id",
+              );
+              if (
+                response.ok &&
+                acceptedId &&
+                acceptedId === identifiers?.lastUserMessageId
+              ) {
+                acknowledgeUserMessage(acceptedId);
+              }
               return tapSseResponse(response, readSignal);
             } catch (error) {
               if (combinedSignal.aborted || Date.now() >= deadline) {

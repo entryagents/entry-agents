@@ -9,7 +9,14 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import type { GoogleGenerativeAIProviderOptions } from "@ai-sdk/google";
 import type { AnthropicLanguageModelOptions } from "@ai-sdk/anthropic";
-import type { OpenAIResponsesProviderOptions } from "@ai-sdk/openai";
+import {
+  createOpenAI,
+  type OpenAIResponsesProviderOptions,
+} from "@ai-sdk/openai";
+import {
+  resolveGatewayProtocol,
+  type GatewayProtocol,
+} from "./gateway-protocol";
 
 /**
  * Shared AI provider (owner decision, 2026-08-10): all model calls in this
@@ -174,12 +181,19 @@ export interface GatewayConfig {
   apiKey: string;
 }
 
+export {
+  resolveGatewayProtocol,
+  type GatewayProtocol,
+} from "./gateway-protocol";
+
 export interface GatewayOptions {
   config?: GatewayConfig;
   providerOptionsOverrides?: ProviderOptionsByProvider;
   appName?: string;
   appUrl?: string;
   promptCacheKey?: string;
+  protocol?: GatewayProtocol;
+  ownedBy?: string;
 }
 
 export type { LanguageModel, JSONValue };
@@ -196,6 +210,8 @@ export function getProviderOptionsForModel(
   modelId: string,
   providerOptionsOverrides?: ProviderOptionsByProvider,
   promptCacheKey?: string,
+  protocol: GatewayProtocol = resolveGatewayProtocol(modelId),
+  ownedBy?: string,
 ): ProviderOptionsByProvider {
   const defaultProviderOptions: ProviderOptionsByProvider = {};
 
@@ -206,7 +222,7 @@ export function getProviderOptionsForModel(
   // entry-gateway's flat catalog IDs, silently disabling extended-thinking
   // settings for every Claude model since (found alongside the woino
   // caching bug, 2026-08-13).
-  if (isClaudeModelId(modelId)) {
+  if (protocol === "anthropic-messages") {
     defaultProviderOptions.anthropic = toProviderOptionsRecord(
       getAnthropicSettings(modelId),
     );
@@ -222,25 +238,31 @@ export function getProviderOptionsForModel(
   // explicit low/medium/high UI selection (mapped in model-reasoning.ts to
   // providerOptions.google.thinkingConfig.thinkingLevel) overrides this
   // "medium" default via providerOptionsOverrides below.
-  if (modelId.startsWith("gemini-")) {
+  if (protocol === "gemini-generate" && modelId.startsWith("gemini-")) {
     defaultProviderOptions.google = toProviderOptionsRecord({
       thinkingConfig: { includeThoughts: true, thinkingLevel: "medium" },
     } satisfies GoogleGenerativeAIProviderOptions);
   }
 
   // OpenAI model responses should never be persisted.
-  if (modelId.startsWith("openai/")) {
+  if (modelId.startsWith("openai/") || protocol === "openai-responses") {
     defaultProviderOptions.openai = toProviderOptionsRecord({
       store: false,
       ...(promptCacheKey ? { promptCacheKey } : {}),
     } satisfies OpenAIResponsesProviderOptions);
-  } else if (promptCacheKey) {
+  } else if (promptCacheKey && protocol === "openai-chat") {
     // Pass a deterministic per-chat sticky-routing key for OpenAI-compatible
     // gateway models (e.g., meta/muse-ember-1.1, DeepSeek, Qwen, Kimi) so
     // consecutive tool-loop steps route to the same KV-cache replica instead
     // of round-robining into 0%-cache-hit cold replicas.
+    // Conifer's Mistral endpoint rejects the literal camelCase SDK option.
+    // Preserve the usual user affinity hint, but do not invent a snake_case
+    // parameter for this reseller until its support is verified.
+    const rejectsCamel =
+      ownedBy?.toLowerCase() === "conifer" &&
+      /(?:^|\/)mistral(?:[-_.]|$)/i.test(modelId);
     defaultProviderOptions.openai = toProviderOptionsRecord({
-      promptCacheKey,
+      ...(rejectsCamel ? {} : { promptCacheKey }),
       user: promptCacheKey,
     });
   }
@@ -273,7 +295,7 @@ export function getProviderOptionsForModel(
   );
 
   // Enforce OpenAI non-persistence even when custom provider overrides are present.
-  if (modelId.startsWith("openai/")) {
+  if (modelId.startsWith("openai/") || protocol === "openai-responses") {
     providerOptions.openai = mergeRecords(
       providerOptions.openai ?? {},
       toProviderOptionsRecord({
@@ -326,8 +348,15 @@ export function sharedProvider(
   modelId: SharedProviderModelId,
   options: GatewayOptions = {},
 ): LanguageModel {
-  const { config, providerOptionsOverrides, appName, appUrl, promptCacheKey } =
-    options;
+  const {
+    config,
+    providerOptionsOverrides,
+    appName,
+    appUrl,
+    promptCacheKey,
+    ownedBy,
+  } = options;
+  const protocol = options.protocol ?? resolveGatewayProtocol(modelId);
 
   const attributionHeaders = {
     "http-referer": appUrl ?? "https://entry-agents.dev",
@@ -356,7 +385,7 @@ export function sharedProvider(
   // `x-api-key` header Anthropic's own API expects (the gateway ignores
   // x-api-key -- it rebuilds upstream headers itself from route config).
   let model: LanguageModel;
-  if (isClaudeModelId(modelId)) {
+  if (protocol === "anthropic-messages") {
     const anthropicProvider = createAnthropic({
       name: "anthropic",
       baseURL,
@@ -364,7 +393,7 @@ export function sharedProvider(
       headers: attributionHeaders,
     });
     model = anthropicProvider(modelId);
-  } else if (isGeminiModelId(modelId)) {
+  } else if (protocol === "gemini-generate") {
     // Google models go over the gateway's native Gemini passthrough
     // (POST {root}/v1beta/models/{id}:generateContent, or
     // :streamGenerateContent?alt=sse while streaming), same rationale as
@@ -389,6 +418,13 @@ export function sharedProvider(
       headers: { ...attributionHeaders, Authorization: `Bearer ${apiKey}` },
     });
     model = googleProvider(modelId);
+  } else if (protocol === "openai-responses") {
+    const openai = createOpenAI({
+      baseURL,
+      apiKey,
+      headers: attributionHeaders,
+    });
+    model = openai.responses(modelId);
   } else {
     // Use @ai-sdk/openai-compatible, NOT @ai-sdk/openai, even though this is
     // a standard OpenAI Chat Completions-shaped API. Reason (found 2026-08-11):
@@ -421,6 +457,8 @@ export function sharedProvider(
     modelId,
     providerOptionsOverrides,
     promptCacheKey,
+    protocol,
+    ownedBy,
   );
 
   if (Object.keys(providerOptions).length > 0) {

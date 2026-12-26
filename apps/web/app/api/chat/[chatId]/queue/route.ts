@@ -1,6 +1,11 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
-import { chats } from "@/lib/db/schema";
+import { chats, chatMessages, chatSteeringInbox } from "@/lib/db/schema";
+import {
+  applyQueueMutation,
+  queueMutationSchema,
+  type QueuedPrompt,
+} from "@/lib/chat/queue-mutations";
 import { getChatById } from "@/lib/db/sessions";
 import {
   type ChatRecord,
@@ -27,21 +32,6 @@ type QueuePostOutcome = {
   queued: QueuedPrompt[];
 };
 
-type QueuedPrompt = {
-  id: string;
-  text: string;
-  /**
-   * The composer's full message payload, not just its text. The queue
-   * has to be re-sendable after a reload or on another device, and the
-   * composer payload (attachments, model choice, structured content) is
-   * what /api/chat actually accepts -- text alone cannot be replayed.
-   */
-  payload: unknown;
-  modelId?: string | null;
-  reasoningEffort?: string | null;
-  createdAt: string;
-};
-
 type RouteContext = { params: Promise<{ chatId: string }> };
 
 function normalize(value: unknown): QueuedPrompt[] {
@@ -57,15 +47,6 @@ function normalize(value: unknown): QueuedPrompt[] {
   );
 }
 
-function parseQueuedList(value: unknown): QueuedPrompt[] | null {
-  if (!Array.isArray(value) || value.length > MAX_QUEUED_PROMPTS) return null;
-  const normalized = normalize(value);
-  if (normalized.length !== value.length) return null;
-  if (normalized.some((item) => item.text.length > MAX_TEXT_LENGTH))
-    return null;
-  return normalized;
-}
-
 async function readQueue(chatId: string): Promise<QueuedPrompt[]> {
   const rows = await db
     .select({ queuedPrompts: chats.queuedPrompts })
@@ -77,17 +58,31 @@ async function readQueue(chatId: string): Promise<QueuedPrompt[]> {
 
 async function withQueuedPrompts<T>(
   chatId: string,
-  mutate: (queue: QueuedPrompt[]) => { next: QueuedPrompt[]; result: T },
+  mutate: (
+    queue: QueuedPrompt[],
+    tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+    canSteer: boolean,
+  ) =>
+    | Promise<{ next: QueuedPrompt[]; result: T }>
+    | { next: QueuedPrompt[]; result: T },
 ): Promise<T> {
   return db.transaction(async (tx) => {
     const rows = await tx
-      .select({ queuedPrompts: chats.queuedPrompts })
+      .select({
+        queuedPrompts: chats.queuedPrompts,
+        activeStreamId: chats.activeStreamId,
+        status: chats.status,
+      })
       .from(chats)
       .where(eq(chats.id, chatId))
       .limit(1)
       .for("update");
 
-    const { next, result } = mutate(normalize(rows[0]?.queuedPrompts));
+    const { next, result } = await mutate(
+      normalize(rows[0]?.queuedPrompts),
+      tx,
+      Boolean(rows[0]?.activeStreamId && rows[0]?.status !== "cancelled"),
+    );
 
     await tx
       .update(chats)
@@ -147,6 +142,23 @@ export async function POST(req: Request, context: RouteContext) {
   const auth = await authorize(context);
   if (!auth.ok) return auth.response;
 
+  if (
+    auth.sessionRecord.kind === "pr_review" ||
+    auth.sessionRecord.readOnlyGithub ||
+    (auth.sessionRecord.kind === "automation" &&
+      (auth.chat.activeStreamId ||
+        auth.chat.status === "queued" ||
+        auth.chat.status === "running"))
+  ) {
+    return Response.json(
+      {
+        error:
+          "Original automated run history is isolated. Wait for completion or start a separate chat.",
+      },
+      { status: 409 },
+    );
+  }
+
   const body = (await req.json().catch(() => ({}))) as {
     text?: unknown;
     payload?: unknown;
@@ -194,7 +206,28 @@ export async function POST(req: Request, context: RouteContext) {
 
   const outcome = await withQueuedPrompts(
     auth.chatId,
-    (queued): { next: QueuedPrompt[]; result: QueuePostOutcome } => {
+    async (
+      queued,
+      tx,
+    ): Promise<{ next: QueuedPrompt[]; result: QueuePostOutcome }> => {
+      // An acknowledgement may have been lost after the queue worker already
+      // persisted this exact user message. Do not re-enqueue it.
+      if (typeof body.id === "string" && body.id) {
+        if (queued.some((item) => item.id === body.id))
+          return { next: queued, result: { full: false, queued } };
+        const [consumed] = await tx
+          .select({ id: chatMessages.id })
+          .from(chatMessages)
+          .where(
+            and(
+              eq(chatMessages.id, body.id),
+              eq(chatMessages.chatId, auth.chatId),
+              eq(chatMessages.role, "user"),
+            ),
+          )
+          .limit(1);
+        if (consumed) return { next: queued, result: { full: false, queued } };
+      }
       if (queued.length >= MAX_QUEUED_PROMPTS) {
         return { next: queued, result: { full: true, queued } };
       }
@@ -301,25 +334,61 @@ export async function POST(req: Request, context: RouteContext) {
   return Response.json({ queued, ...(started ? { started: true } : {}) });
 }
 
-export async function PUT(req: Request, context: RouteContext) {
+// The old whole-list PUT is not safe: even with a DB lock it can replace
+// newer queue entries from a stale browser. Older clients must refresh.
+export async function PUT(_req: Request, context: RouteContext) {
   const auth = await authorize(context);
   if (!auth.ok) return auth.response;
+  return Response.json(
+    {
+      error: "Queue editing changed; refresh this page",
+      queued: await readQueue(auth.chatId),
+    },
+    { status: 409 },
+  );
+}
 
-  const body = (await req.json().catch(() => ({}))) as { queued?: unknown };
-  const queued = parseQueuedList(body.queued);
-  if (!queued) {
+export async function PATCH(req: Request, context: RouteContext) {
+  const auth = await authorize(context);
+  if (!auth.ok) return auth.response;
+  const parsed = queueMutationSchema.safeParse(
+    await req.json().catch(() => null),
+  );
+  if (!parsed.success)
+    return Response.json({ error: "Invalid queue operation" }, { status: 400 });
+  if (
+    parsed.data.op === "steer" &&
+    (auth.sessionRecord.kind === "pr_review" ||
+      auth.sessionRecord.kind === "automation" ||
+      auth.sessionRecord.readOnlyGithub)
+  ) {
     return Response.json(
-      { error: "queued must be a valid list of at most 20 messages" },
-      { status: 400 },
+      {
+        error:
+          "Original automated run history is isolated. Start a separate chat to steer an agent.",
+      },
+      { status: 409 },
     );
   }
-
-  const queuedAfterWrite = await withQueuedPrompts(auth.chatId, () => ({
-    next: queued,
-    result: queued,
-  }));
-
-  return Response.json({ queued: queuedAfterWrite });
+  const result = await withQueuedPrompts(
+    auth.chatId,
+    async (queue, tx, canSteer) => {
+      const outcome = applyQueueMutation(queue, parsed.data, canSteer);
+      if (outcome.ok && outcome.steeringText !== undefined) {
+        // Inbox insert and queue removal are one transaction. A network drop
+        // can no longer lose the prompt between two independent requests.
+        await tx.insert(chatSteeringInbox).values({
+          id: `inbox_${crypto.randomUUID()}`,
+          chatId: auth.chatId,
+          userId: auth.userId,
+          content: outcome.steeringText,
+          status: "unread",
+        });
+      }
+      return { next: outcome.queued, result: outcome };
+    },
+  );
+  return Response.json(result, { status: result.ok ? 200 : 409 });
 }
 
 export async function DELETE(req: Request, context: RouteContext) {

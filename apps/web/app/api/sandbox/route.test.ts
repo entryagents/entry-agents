@@ -2,13 +2,20 @@ import { beforeEach, describe, expect, mock, test } from "bun:test";
 import * as realSessionGetServerSession from "@/lib/session/get-server-session";
 import * as realGithubUrls from "@/lib/github/urls";
 import * as realGithubApp from "@/lib/github/app";
+import * as realR2Workspace from "@/lib/sandbox/r2-workspace";
+import * as realR2SandboxIO from "@/lib/sandbox/r2-sandbox-io";
+import * as realCreditLedger from "@/lib/billing/credit-ledger";
+import * as realDbUsers from "@/lib/db/users";
+import * as realSandbox from "@entry-agents/sandbox";
 import * as realDbSessions from "@/lib/db/sessions";
-import {
-  DEFAULT_SANDBOX_TIMEOUT_MS,
-  DEFAULT_SANDBOX_VCPUS,
-} from "@/lib/sandbox/config";
+import { DEFAULT_SANDBOX_TIMEOUT_MS } from "@/lib/sandbox/config";
 
 mock.module("server-only", () => ({}));
+
+mock.module("@/lib/rate-limit", () => ({
+  checkRateLimit: async () => null,
+  rateLimitKey: (parts: string[]) => parts.join(":"),
+}));
 
 mock.module("botid/server", () => ({
   checkBotId: async () => ({ isBot: false }),
@@ -18,7 +25,18 @@ interface TestSessionRecord {
   id: string;
   userId: string;
   lifecycleVersion: number;
-  sandboxState: { type: "boxd"; machineName?: string } | null;
+  cloneUrl?: string;
+  repoOwner?: string;
+  repoName?: string;
+  branch?: string;
+  sandboxState: {
+    type: "boxd";
+    machineName?: string;
+    machineId?: string;
+  } | null;
+  status?: string;
+  snapshotUrl?: string;
+  snapshotCreatedAt?: Date;
   vercelProjectId: string | null;
   vercelProjectName: string | null;
   vercelTeamId: string | null;
@@ -40,6 +58,7 @@ interface ConnectConfig {
   state: {
     type: "boxd";
     machineName?: string;
+    machineId?: string;
     source?: {
       repo?: string;
       branch?: string;
@@ -54,12 +73,14 @@ interface ConnectConfig {
     persistent?: boolean;
     resume?: boolean;
     createIfMissing?: boolean;
+    lightweight?: boolean;
     timeout?: number;
     vcpus?: number;
   };
 }
 
 const kickCalls: KickCall[] = [];
+const revokedTokens: string[] = [];
 const updateCalls: Array<{
   sessionId: string;
   patch: Record<string, unknown>;
@@ -69,6 +90,16 @@ const writeFileCalls: Array<{ path: string; content: string }> = [];
 const execCalls: Array<{ command: string; cwd: string; timeoutMs: number }> =
   [];
 const dotenvSyncCalls: Array<Record<string, unknown>> = [];
+const stopCalls: string[] = [];
+const restoreCalls: unknown[] = [];
+let allUserSessions: TestSessionRecord[] = [];
+let busyRows: Array<{
+  sessionId: string;
+  status: string;
+  activeStreamId: string | null;
+}> = [];
+let archiveDuringProvisioning = false;
+let testPlan: import("@/lib/billing/plans").PlanId = "free";
 
 let sessionRecord: TestSessionRecord;
 let currentVercelAuthInfo: TestVercelAuthInfo | null;
@@ -133,7 +164,9 @@ mock.module("@/lib/github/app", () => ({
     repositoryIds: [123],
     permissions: { contents: "read" },
   }),
-  revokeInstallationToken: async () => {},
+  revokeInstallationToken: async (token: string) => {
+    revokedTokens.push(token);
+  },
 }));
 
 mock.module("@/lib/vercel/token", () => ({
@@ -153,9 +186,64 @@ mock.module("@/lib/vercel/projects", () => ({
   },
 }));
 
+// Exercise the real provisionSessionSandbox with a fake database and provider,
+// not the retired in-route provisioning implementation.
+mock.module("@/lib/db/client", () => ({
+  db: {
+    select: (fields?: Record<string, unknown>) => {
+      const query = Object.assign(
+        Promise.resolve(fields && "activeStreamId" in fields ? busyRows : []),
+        {
+          from: () => query,
+          innerJoin: () => query,
+          where: () => query,
+          limit: async () => [
+            {
+              id: "user-1",
+              username: "nico",
+              name: "Nico",
+              email: "nico@example.com",
+            },
+          ],
+        },
+      );
+      return query;
+    },
+  },
+}));
+mock.module("@/lib/db/users", () => ({
+  ...realDbUsers,
+  isUserAdmin: async () => true,
+}));
+mock.module("@/lib/billing/credit-ledger", () => ({
+  ...realCreditLedger,
+  getUserBillingState: async () => ({ plan: testPlan }),
+}));
+mock.module("@/lib/sandbox/r2-sandbox-io", () => ({
+  ...realR2SandboxIO,
+  restoreSandboxWorkspaceFromR2: async (params: unknown) => {
+    restoreCalls.push(params);
+    return { restored: true, bytes: 100 };
+  },
+}));
+mock.module("@/lib/sandbox/r2-workspace", () => ({
+  ...realR2Workspace,
+  isR2WorkspaceConfigured: () => false,
+  buildWorkspaceArchiveKey: () => {
+    throw new Error("Unexpected R2 key");
+  },
+}));
 mock.module("@/lib/db/sessions", () => ({
   ...realDbSessions,
   getChatsBySessionId: async () => [],
+  getSessionsByUserId: async () => allUserSessions,
+  updateSessionIfNotArchived: async (
+    sessionId: string,
+    patch: Record<string, unknown>,
+  ) => {
+    updateCalls.push({ sessionId, patch });
+    return archiveDuringProvisioning ? null : { ...sessionRecord, ...patch };
+  },
   getSessionById: async () => sessionRecord,
   updateSession: async (sessionId: string, patch: Record<string, unknown>) => {
     updateCalls.push({ sessionId, patch });
@@ -208,6 +296,7 @@ mock.module("@/lib/skills/global-skill-installer", () => ({
 }));
 
 mock.module("@entry-agents/sandbox", () => ({
+  ...realSandbox,
   connectSandbox: async (config: ConnectConfig) => {
     connectConfigs.push(config);
 
@@ -217,6 +306,9 @@ mock.module("@entry-agents/sandbox", () => ({
       getState: () => ({
         type: "boxd" as const,
         machineName: config.state.machineName ?? "entry-session",
+        ...(config.state.machineId
+          ? { machineId: config.state.machineId }
+          : {}),
         expiresAt: Date.now() + 120_000,
       }),
       exec: async (command: string, cwd: string, timeoutMs: number) => {
@@ -242,7 +334,9 @@ mock.module("@entry-agents/sandbox", () => ({
       writeFile: async (path: string, content: string) => {
         writeFileCalls.push({ path, content });
       },
-      stop: async () => {},
+      stop: async () => {
+        stopCalls.push(config.state.machineId ?? "new");
+      },
     };
   },
 }));
@@ -251,12 +345,19 @@ const routeModulePromise = import("./route");
 
 describe("/api/sandbox lifecycle kicks", () => {
   beforeEach(() => {
+    revokedTokens.length = 0;
     kickCalls.length = 0;
     updateCalls.length = 0;
     connectConfigs.length = 0;
     writeFileCalls.length = 0;
     execCalls.length = 0;
     dotenvSyncCalls.length = 0;
+    stopCalls.length = 0;
+    restoreCalls.length = 0;
+    allUserSessions = [];
+    busyRows = [];
+    archiveDuringProvisioning = false;
+    testPlan = "free";
     currentVercelAuthInfo = {
       token: "vercel-token",
       expiresAt: 1_700_000_000,
@@ -268,12 +369,106 @@ describe("/api/sandbox lifecycle kicks", () => {
       id: "session-1",
       userId: "user-1",
       lifecycleVersion: 3,
-      sandboxState: null,
+      sandboxState: { type: "boxd" },
       vercelProjectId: "project-1",
       vercelProjectName: "entry-agents-web",
       vercelTeamId: "team-1",
       globalSkillRefs: [],
     };
+  });
+
+  test("a new compatible chat attaches without restarting or restoring over an active workspace", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    sessionRecord.snapshotUrl = "r2:old-snapshot";
+    sessionRecord.snapshotCreatedAt = new Date();
+    const old = {
+      ...sessionRecord,
+      id: "old-chat",
+      status: "running",
+      sandboxState: {
+        type: "boxd" as const,
+        machineName: "old-machine",
+        machineId: "physical-live",
+      },
+    };
+    allUserSessions = [old, sessionRecord];
+    busyRows = [
+      {
+        sessionId: "old-chat",
+        status: "sleeping",
+        activeStreamId: "existing-run",
+      },
+    ];
+    await provisionSessionSandbox({ sessionId: sessionRecord.id });
+    expect(connectConfigs).toHaveLength(1);
+    expect(connectConfigs[0]?.state.machineId).toBe("physical-live");
+    expect(connectConfigs[0]?.options?.lightweight).toBe(true);
+    expect(connectConfigs[0]?.options?.createIfMissing).toBe(false);
+    expect(restoreCalls).toHaveLength(0);
+    expect(stopCalls).toHaveLength(0);
+  });
+
+  test("archiving a newly attached chat while provisioning never stops its existing source VM", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    archiveDuringProvisioning = true;
+    allUserSessions = [
+      {
+        ...sessionRecord,
+        id: "old-chat",
+        status: "running",
+        sandboxState: {
+          type: "boxd",
+          machineName: "old-machine",
+          machineId: "physical-live",
+        },
+      },
+      sessionRecord,
+    ];
+    await expect(
+      provisionSessionSandbox({ sessionId: sessionRecord.id }),
+    ).rejects.toThrow("archived during sandbox provisioning");
+    expect(connectConfigs[0]?.state.machineId).toBe("physical-live");
+    expect(stopCalls).toHaveLength(0);
+  });
+
+  test("Sprint new project with an existing live stream refuses before connecting or stopping a VM", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    testPlan = "sprint_weekly";
+    sessionRecord = {
+      ...sessionRecord,
+      repoOwner: "owner",
+      repoName: "new",
+      branch: "main",
+    };
+    allUserSessions = [
+      {
+        ...sessionRecord,
+        id: "old-chat",
+        repoName: "old",
+        status: "running",
+        sandboxState: {
+          type: "boxd",
+          machineName: "old-machine",
+          machineId: "physical-live",
+        },
+      },
+      sessionRecord,
+    ];
+    busyRows = [
+      {
+        sessionId: "old-chat",
+        status: "idle",
+        activeStreamId: "durable-live-run",
+      },
+    ];
+    await expect(
+      provisionSessionSandbox({ sessionId: sessionRecord.id }),
+    ).rejects.toThrow("SANDBOX_CONCURRENCY_LIMIT_REACHED");
+    expect(connectConfigs).toHaveLength(0);
+    expect(stopCalls).toHaveLength(0);
   });
 
   test("uses deterministic hash as the persistent sandbox machineName", async () => {
@@ -295,6 +490,7 @@ describe("/api/sandbox lifecycle kicks", () => {
 
     const response = await POST(request);
 
+    if (!response.ok) throw new Error(await response.text());
     expect(response.ok).toBe(true);
     expect(kickCalls).toEqual([
       {
@@ -305,12 +501,12 @@ describe("/api/sandbox lifecycle kicks", () => {
     expect(connectConfigs[0]).toMatchObject({
       state: {
         type: "boxd",
-        machineName: expect.any(String),
+        machineName: "entry-84097828fc31a8c8d29210df",
       },
       options: {
         timeout: DEFAULT_SANDBOX_TIMEOUT_MS,
-        vcpus: DEFAULT_SANDBOX_VCPUS,
-        persistent: true,
+        vcpus: 1,
+        persistent: false,
         resume: true,
         createIfMissing: true,
       },
@@ -325,6 +521,11 @@ describe("/api/sandbox lifecycle kicks", () => {
     sessionRecord.vercelProjectName = null;
     sessionRecord.vercelTeamId = null;
 
+    sessionRecord.cloneUrl = "https://github.com/acme/private-repo";
+    sessionRecord.repoOwner = "acme";
+    sessionRecord.repoName = "private-repo";
+    sessionRecord.branch = "main";
+
     const response = await POST(
       new Request("http://localhost/api/sandbox", {
         method: "POST",
@@ -338,6 +539,7 @@ describe("/api/sandbox lifecycle kicks", () => {
       }),
     );
 
+    if (!response.ok) throw new Error(await response.text());
     expect(response.ok).toBe(true);
     expect(connectConfigs[0]).toMatchObject({
       state: {
@@ -353,9 +555,10 @@ describe("/api/sandbox lifecycle kicks", () => {
       },
     });
     expect(connectConfigs[0]?.state.source).not.toHaveProperty("token");
+    expect(revokedTokens).toEqual(["installation-token-mock"]);
   });
 
-  test("rejects repo URLs that only contain github.com in the path", async () => {
+  test("never provisions a repo URL supplied only in the request body", async () => {
     const { POST } = await routeModulePromise;
 
     const response = await POST(
@@ -371,10 +574,11 @@ describe("/api/sandbox lifecycle kicks", () => {
       }),
     );
 
-    const payload = (await response.json()) as { error: string };
-    expect(response.status).toBe(400);
-    expect(payload.error).toBe("Invalid GitHub repository URL");
-    expect(connectConfigs).toHaveLength(0);
+    if (!response.ok) throw new Error(await response.text());
+    expect(response.ok).toBe(true);
+    expect(connectConfigs).toHaveLength(1);
+    expect(connectConfigs[0]?.state.source).toBeUndefined();
+    expect(connectConfigs[0]?.options?.githubToken).toBeUndefined();
   });
 
   test("new boxd sandbox does not sync linked Development env vars while code is commented out", async () => {
@@ -391,6 +595,7 @@ describe("/api/sandbox lifecycle kicks", () => {
 
     const response = await POST(request);
 
+    if (!response.ok) throw new Error(await response.text());
     expect(response.ok).toBe(true);
     expect(kickCalls).toEqual([
       {
@@ -429,6 +634,7 @@ describe("/api/sandbox lifecycle kicks", () => {
       }),
     );
 
+    if (!response.ok) throw new Error(await response.text());
     expect(response.ok).toBe(true);
     expect(kickCalls).toEqual([
       {
@@ -458,6 +664,7 @@ describe("/api/sandbox lifecycle kicks", () => {
       }),
     );
 
+    if (!response.ok) throw new Error(await response.text());
     expect(response.ok).toBe(true);
     expect(execCalls).toEqual(
       expect.arrayContaining([

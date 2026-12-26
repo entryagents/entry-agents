@@ -31,7 +31,19 @@ export function normalizeToolCallSignature(
     return `inbox:{"action":"${action}"}`;
   }
   try {
-    return `${name}:${JSON.stringify(rawInput ?? {})}`;
+    // Tool inputs are JSON, and object key order carries no meaning. Preserve
+    // array order and values (including command strings) while sorting keys at
+    // every nesting level so harmless reordering cannot evade duplicate checks.
+    const serialized = JSON.stringify(rawInput ?? {}, (_key, value: unknown) =>
+      value !== null && typeof value === "object" && !Array.isArray(value)
+        ? Object.fromEntries(
+            Object.entries(value).sort(([left], [right]) =>
+              left < right ? -1 : left > right ? 1 : 0,
+            ),
+          )
+        : value,
+    );
+    return `${name}:${serialized}`;
   } catch {
     return name;
   }

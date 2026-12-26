@@ -1,6 +1,6 @@
 import type { SandboxState } from "@entry-agents/sandbox";
 import { isKnownSandboxType } from "@entry-agents/sandbox/registry.js";
-import { SANDBOX_EXPIRES_BUFFER_MS } from "./config";
+import { SANDBOX_EXPIRES_BUFFER_MS } from "./lifecycle-policy";
 
 /**
  * Modal's state shape. Declared structurally (not imported from
@@ -297,6 +297,7 @@ export function clearUnavailableSandboxState(
   state: SandboxState | null | undefined,
   message: string,
 ): SandboxState | null {
+  if (state?.type === "boxd") return clearSandboxState(state);
   return isSandboxNotFoundError(message)
     ? clearSandboxResumeState(state)
     : clearSandboxState(state);

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "bun:test";
+import { resolveTerminalTelemetryRetryStopCause } from "../../app/workflows/workflow-telemetry-tracker";
 import {
+  findProviderApiError,
   isRecoverableStepError,
+  isTerminalProviderApiError,
   isWorkflowStepAutoRecoverable,
   WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS,
 } from "./recoverable-step-error";
@@ -63,6 +66,38 @@ describe("isRecoverableStepError", () => {
   });
 });
 
+describe("permanent provider error contract", () => {
+  for (const statusCode of [400, 401, 402, 403, 404, 422, 451]) {
+    it(`does not retry HTTP ${statusCode} or a wrapped no-output error`, () => {
+      const original = Object.assign(new Error("Rejected"), {
+        name: "AI_APICallError",
+        statusCode,
+        isRetryable: false,
+      });
+      const wrapped = new Error("No output generated", { cause: original });
+      expect(findProviderApiError(wrapped)).toBe(original);
+      expect(isTerminalProviderApiError(wrapped)).toBe(true);
+      expect(isRecoverableStepError(wrapped)).toBe(false);
+      expect(isWorkflowStepAutoRecoverable(wrapped)).toBe(false);
+    });
+  }
+  it("keeps actual context overflow repairable but does not retry arbitrary invalid schema", () => {
+    const error = Object.assign(new Error("prompt is too long"), {
+      name: "AI_APICallError",
+      statusCode: 400,
+      isRetryable: false,
+    });
+    expect(isTerminalProviderApiError(error)).toBe(false);
+    expect(isWorkflowStepAutoRecoverable(error)).toBe(true);
+    const schema = Object.assign(
+      new Error("invalid_request_error: messages do not match"),
+      { name: "AI_APICallError", statusCode: 400, isRetryable: false },
+    );
+    expect(isTerminalProviderApiError(schema)).toBe(true);
+    expect(isWorkflowStepAutoRecoverable(schema)).toBe(false);
+  });
+});
+
 describe("isWorkflowStepAutoRecoverable", () => {
   it("keeps backoff steps fast within seconds", () => {
     expect(
@@ -102,6 +137,17 @@ describe("isWorkflowStepAutoRecoverable", () => {
       name: "FatalError",
     });
     expect(isWorkflowStepAutoRecoverable(setupFatal)).toBe(false);
+  });
+
+  it("never replays a step explicitly marked FatalError after possible tool execution", () => {
+    expect(
+      isWorkflowStepAutoRecoverable(
+        Object.assign(
+          new Error("provider stream closed after tool execution"),
+          { name: "FatalError" },
+        ),
+      ),
+    ).toBe(false);
   });
 
   it("does not retry structured 400 invalid_request_error unless it is auto-fixable", () => {
@@ -260,6 +306,22 @@ describe("workflow retry queue delivery budget", () => {
     );
   });
 
+  it("caps provider no-output retries even when the queue budget still has room", async () => {
+    const { canScheduleRetryRecovery, MAX_NO_OUTPUT_RETRIES_PER_SEGMENT } =
+      await import("./recoverable-step-error");
+    expect(MAX_NO_OUTPUT_RETRIES_PER_SEGMENT).toBe(2);
+    const base = {
+      consecutiveRecoveries: 0,
+      retryDeliveriesUsed: 0,
+      errorCategory: "no_output" as const,
+    };
+    expect(canScheduleRetryRecovery({ ...base, noOutputRetriesUsed: 1 })).toBe(
+      true,
+    );
+    expect(canScheduleRetryRecovery({ ...base, noOutputRetriesUsed: 2 })).toBe(
+      false,
+    );
+  });
   it("terminal reconcile/telemetry decisions retry any failed part", async () => {
     const { decideTerminalReconcileNeeded, decideTerminalTelemetryNeeded } =
       await import("./recoverable-step-error");
@@ -302,7 +364,7 @@ describe("workflow retry queue delivery budget", () => {
     ).toBe(true);
   });
 
-  it("charges the path-specific recovery cost in both chat.ts retry branches", async () => {
+  it("charges path-specific recovery cost and disables implicit model step retries", async () => {
     const src = await Bun.file(
       new URL("../../app/workflows/chat.ts", import.meta.url),
     ).text();
@@ -310,6 +372,8 @@ describe("workflow retry queue delivery budget", () => {
       "retryDeliveriesUsed += WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY;",
     );
     expect(src).toContain("retryDeliveriesUsed += upcomingRecoveryCost;");
+    expect(src).toContain("runAgentStep.maxRetries = 0;");
+    expect(src).toContain("noOutputRetriesUsed");
   });
 
   it("fatal path persists error finishReason and records telemetry at most once", async () => {
@@ -317,7 +381,22 @@ describe("workflow retry queue delivery budget", () => {
       new URL("../../app/workflows/chat.ts", import.meta.url),
     ).text();
     expect(src).toContain('terminalState === "failed"');
-    expect(src).toContain('? "error"');
+    expect(src).toContain("resolveTerminalTelemetryRetryStopCause({");
+    expect(src).toContain("unexpectedFailure: Boolean(caughtError)");
+    expect(
+      resolveTerminalTelemetryRetryStopCause({
+        resolvedCause: "stop",
+        terminalFailed: true,
+        unexpectedFailure: true,
+      }),
+    ).toBe("error");
+    expect(
+      resolveTerminalTelemetryRetryStopCause({
+        resolvedCause: "spend_capped",
+        terminalFailed: true,
+        unexpectedFailure: false,
+      }),
+    ).toBe("spend_capped");
     expect(src).toContain("didRecordWorkflowTelemetry");
     expect(src).toContain("runAgentWorkflow");
   });

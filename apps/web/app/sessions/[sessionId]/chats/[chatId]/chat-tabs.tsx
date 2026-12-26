@@ -37,7 +37,7 @@ type ChatTabsProps = {
 
 export function ChatTabs({ activeChatId }: ChatTabsProps) {
   const router = useRouter();
-  const { chats, createChat, switchChat, deleteChat, renameChat } =
+  const { session, chats, createChat, switchChat, deleteChat, renameChat } =
     useSessionLayout();
   const {
     activeView,
@@ -509,18 +509,20 @@ export function ChatTabs({ activeChatId }: ChatTabsProps) {
         >
           {tabElements}
 
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                onClick={handleNewChat}
-                className="ml-1 flex shrink-0 items-center justify-center rounded p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">New chat</TooltipContent>
-          </Tooltip>
+          {!session.isolatedRun && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  onClick={handleNewChat}
+                  className="ml-1 flex shrink-0 items-center justify-center rounded p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">New chat</TooltipContent>
+            </Tooltip>
+          )}
         </div>
       </div>
 

@@ -471,39 +471,60 @@ export async function r2DeleteObject(
 export async function r2ListObjects(
   config: R2Config,
   prefix = "workspaces/",
+  maxPages = 1,
 ): Promise<Array<{ key: string; bytes: number; lastModified: string | null }>> {
-  const signed = signR2Request({
-    config,
-    method: "GET",
-    path: `/${config.bucket}`,
-    query: { "list-type": "2", prefix },
-  });
-  const res = await fetch(signed.url, {
-    method: "GET",
-    headers: signed.headers,
-  });
-  if (!res.ok) {
-    throw new Error(
-      `R2 LIST '${prefix}' failed: HTTP ${res.status} ${await res.text()}`,
-    );
-  }
-  const xml = await res.text();
   const results: Array<{
     key: string;
     bytes: number;
     lastModified: string | null;
   }> = [];
-  const blockRe = /<Contents>([\s\S]*?)<\/Contents>/g;
-  for (const match of xml.matchAll(blockRe)) {
-    const block = match[1] ?? "";
-    const key = block.match(/<Key>([^<]+)<\/Key>/)?.[1];
-    const size = Number(block.match(/<Size>(\d+)<\/Size>/)?.[1] ?? "0");
-    const lastModified =
-      block.match(/<LastModified>([^<]+)<\/LastModified>/)?.[1] ?? null;
-    if (key) {
-      results.push({ key, bytes: size, lastModified });
+  const unescape = (s: string) =>
+    s
+      .replace(/&amp;/g, "&")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'");
+  let continuation: string | undefined;
+  for (let page = 0; page < maxPages; page++) {
+    const signed = signR2Request({
+      config,
+      method: "GET",
+      path: `/${config.bucket}`,
+      query: {
+        "list-type": "2",
+        prefix,
+        ...(continuation ? { "continuation-token": continuation } : {}),
+      },
+    });
+    const res = await fetch(signed.url, {
+      method: "GET",
+      headers: signed.headers,
+    });
+    if (!res.ok) throw new Error(`R2 LIST failed: HTTP ${res.status}`);
+    const xml = await res.text();
+    for (const match of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
+      const block = match[1] ?? "";
+      const key = block.match(/<Key>([^<]+)<\/Key>/)?.[1];
+      if (key)
+        results.push({
+          key: unescape(key),
+          bytes: Number(block.match(/<Size>(\d+)<\/Size>/)?.[1] ?? "0"),
+          lastModified:
+            block.match(/<LastModified>([^<]+)<\/LastModified>/)?.[1] ?? null,
+        });
     }
+    if (!/<IsTruncated>true<\/IsTruncated>/i.test(xml)) return results;
+    const token = xml.match(
+      /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/,
+    )?.[1];
+    if (!token)
+      throw new Error("R2 truncated listing has no continuation token");
+    continuation = unescape(token);
   }
+  // Preserve existing callers' one-page listing, but GC demands a complete inventory.
+  if (maxPages > 1)
+    throw new Error("R2 listing limit exceeded; refusing incomplete GC");
   return results;
 }
 

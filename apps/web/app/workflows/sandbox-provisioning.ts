@@ -8,14 +8,17 @@ async function runProvisioning(sessionId: string, runId: string) {
     {
       claimSessionSandboxProvisioningRunId,
       clearSessionSandboxProvisioningRunIdIfOwned,
+      failSessionSandboxProvisioningRunIfOwned,
       getSessionById,
       updateSession,
     },
     { provisionSessionSandbox, SessionArchivedDuringProvisioningError },
+    { classifyProvisioningBlocker, getUnchangedProvisioningBlocker },
   ] = await Promise.all([
     import("@entry-agents/sandbox"),
     import("@/lib/db/sessions"),
     import("@/lib/sandbox/provisioning"),
+    import("@/lib/sandbox/provisioning-blockers"),
   ]);
 
   const session = await getSessionById(sessionId);
@@ -23,9 +26,16 @@ async function runProvisioning(sessionId: string, runId: string) {
     return { skipped: true, reason: "session-not-found" };
   }
   if (session.sandboxProvisioningRunId === null) {
+    const blocked = await getUnchangedProvisioningBlocker(session, async () => {
+      const { getUserGitHubToken } = await import("@/lib/github/token");
+      return Boolean(await getUserGitHubToken(session.userId));
+    });
+    if (blocked)
+      return { skipped: true, reason: "blocked-setup", blocker: blocked };
     const claimed = await claimSessionSandboxProvisioningRunId(
       sessionId,
       runId,
+      session.updatedAt,
     );
     if (!claimed) {
       return { skipped: true, reason: "run-replaced" };
@@ -55,6 +65,25 @@ async function runProvisioning(sessionId: string, runId: string) {
     // helper stayed provider-neutral and moved into the sandbox
     // package root.
     const message = await toErrorMessage(error);
+    const blocker = classifyProvisioningBlocker(message);
+    if (blocker) {
+      const persisted = await failSessionSandboxProvisioningRunIfOwned(
+        sessionId,
+        runId,
+        message,
+      );
+      // An archive can win while this run still owns the provisioning ID.
+      // Release that ID without changing archived lifecycle; a successor's
+      // claim is protected by the same compare-and-set.
+      if (!persisted) {
+        await clearSessionSandboxProvisioningRunIdIfOwned(sessionId, runId);
+      }
+      // Returning a terminal step result prevents Workflow SDK retries for
+      // deterministic setup errors; consumers read the failed lifecycle.
+      return persisted
+        ? { skipped: true, reason: "blocked-setup", blocker }
+        : { skipped: true, reason: "run-replaced" };
+    }
     await updateSession(sessionId, {
       lifecycleState: "failed",
       lifecycleError: message,

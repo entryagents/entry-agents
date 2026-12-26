@@ -6,6 +6,9 @@ import {
   computeAffordableOutputTokens,
   computeRealtimeSpendCap,
   estimateNextStepInputTokens,
+  estimateSerializedPromptGrowth,
+  estimateCachedInputTokens,
+  estimateMillionOutputCostForContext,
 } from "./realtime-spend-cap";
 import type { AvailableModelCost } from "@/lib/models";
 
@@ -47,6 +50,66 @@ describe("estimateNextStepInputTokens", () => {
     });
     expect(result).toBe(12_000);
     expect(calls).toBe(0);
+  });
+});
+
+describe("measured textual prompt growth", () => {
+  const previous = { bytes: 40_000, modelId: "model-a", inputTokens: 10_000 };
+  const current = {
+    previous,
+    currentBytes: 240_000,
+    modelId: "model-a",
+    measuredInputTokens: 10_000,
+    contextChanged: false,
+    containsMedia: false,
+  };
+  test("large append exceeds the old margin without invoking a full stringify", () => {
+    const grow = estimateSerializedPromptGrowth(current);
+    expect(grow).toBe(200_000);
+    expect(
+      estimateNextStepInputTokens(
+        usage(10_000),
+        () => {
+          throw new Error("should not serialize");
+        },
+        grow,
+      ),
+    ).toBe(60_000);
+    expect(estimateNextStepInputTokens(usage(10_000), () => 0, 500)).toBe(
+      12_000,
+    );
+    expect(
+      estimateSerializedPromptGrowth({ ...current, currentBytes: 38_000 }),
+    ).toBe(0);
+  });
+  test("model swap, unmatched usage, media, compaction, and missing prior baseline invalidate byte growth", () => {
+    for (const patch of [
+      { modelId: "model-b" },
+      { measuredInputTokens: 9_000 },
+      { containsMedia: true },
+      { contextChanged: true },
+      { previous: undefined },
+    ]) {
+      expect(estimateSerializedPromptGrowth({ ...current, ...patch })).toBe(0);
+    }
+  });
+  test("a newly injected steering message can independently exceed the margin", () => {
+    expect(estimateNextStepInputTokens(usage(10_000), () => 0, 100_000)).toBe(
+      35_000,
+    );
+  });
+  test("newly appended tokens cannot all inherit the previous cache ratio", () => {
+    expect(estimateCachedInputTokens(60_000, usage(10_000, 9_000))).toBe(9_000);
+    expect(estimateCachedInputTokens(5_000, usage(10_000, 9_000))).toBe(4_500);
+    const cap = computeRealtimeSpendCap({
+      remainingWindowBudgetCents: 10,
+      remainingBalanceCents: 1000,
+      enforceCreditBlock: true,
+      estimatedInputTokens: 60_000,
+      lastStepUsage: usage(10_000, 9_000),
+      cost: COST,
+    });
+    expect(cap.blockReason).toBe("window"); // real 51k uncached input alone is > 10 cents
   });
 });
 
@@ -392,5 +455,104 @@ describe("subagent budget guard fails closed on unpriced models", () => {
     expect(
       guard.noteSubagentStepUsage("model-removed-from-gateway", usage(10_000)),
     ).toEqual({ stop: false });
+  });
+});
+
+describe("explicit turn caps and tiered model pricing", () => {
+  const tiered: AvailableModelCost = {
+    input: 0,
+    output: 1,
+    context_over_200k: { output: 20 },
+  };
+  const budget = {
+    remainingWindowBudgetCents: null,
+    remainingBalanceCents: 5_000,
+    enforceCreditBlock: false,
+    estimatedInputTokens: 250_000,
+    lastStepUsage: undefined,
+    remainingTurnBudgetCents: 5,
+    requireKnownPricing: true,
+    cost: tiered,
+  };
+
+  test("long-context output price binds both main and subagent output budgets", () => {
+    expect(estimateMillionOutputCostForContext(200_000, tiered)).toBe(1);
+    expect(estimateMillionOutputCostForContext(250_000, tiered)).toBe(20);
+    expect(computeRealtimeSpendCap(budget)).toEqual({
+      blockReason: null,
+      maxOutputTokens: 2_450,
+    });
+    expect(computeAffordableOutputTokens(5, tiered)).toEqual({
+      stop: false,
+      maxOutputTokens: 2_450,
+    });
+  });
+
+  test("uncached input alone can exhaust the turn budget, even for admins", () => {
+    expect(computeRealtimeSpendCap({ ...budget, cost: COST })).toEqual({
+      blockReason: "turn",
+    });
+    expect(
+      computeRealtimeSpendCap({ ...budget, remainingTurnBudgetCents: 0 }),
+    ).toEqual({ blockReason: "turn" });
+  });
+
+  test("explicit cap fails closed when model rates are unavailable", () => {
+    expect(computeRealtimeSpendCap({ ...budget, cost: undefined })).toEqual({
+      blockReason: "unpriced",
+    });
+    expect(computeRealtimeSpendCap({ ...budget, cost: { input: 1 } })).toEqual({
+      blockReason: "unpriced",
+    });
+    expect(computeRealtimeSpendCap({ ...budget, cost: { input: 0 } })).toEqual({
+      blockReason: "unpriced",
+    });
+  });
+
+  test("large-output models clamp above the former 32k ceiling when required", () => {
+    const input = {
+      ...budget,
+      estimatedInputTokens: 0,
+      cost: { input: 0, output: 1 },
+      modelMaxOutputTokens: 128_000,
+    };
+    expect(computeRealtimeSpendCap(input)).toEqual({
+      blockReason: null,
+      maxOutputTokens: 49_000,
+    });
+    expect(
+      computeRealtimeSpendCap({ ...input, modelMaxOutputTokens: 32_000 }),
+    ).toEqual({ blockReason: null });
+    expect(
+      computeRealtimeSpendCap({ ...input, modelMaxOutputTokens: undefined }),
+    ).toEqual({ blockReason: null, maxOutputTokens: 32_768 });
+  });
+
+  test("subagent spend stops subsequent calls under the same turn budget", () => {
+    let turnRemaining = 2;
+    const guard = buildSubagentBudgetGuard({
+      getWindowRemainingCents: () => null,
+      getBalanceRemainingCents: () => 1000,
+      getEnforceCreditBlock: () => false,
+      getTurnRemainingCents: () => turnRemaining,
+      getCost: () => COST,
+      spendCents: (_costCents, costUsd) => {
+        turnRemaining -= (costUsd ?? 0) * 100;
+        return {
+          remainingWindowBudgetCents: null,
+          remainingBalanceCents: 1000,
+          exhaustedReason: null,
+        };
+      },
+    });
+    expect(guard.planSubagent("example").maxOutputTokens).toBeGreaterThan(200);
+    expect(guard.noteSubagentStepUsage("example", usage(10_000))).toEqual({
+      stop: true,
+      reason: "turn",
+    });
+    expect(guard.planSubagent("example")).toEqual({
+      stop: true,
+      reason: "turn",
+    });
   });
 });

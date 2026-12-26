@@ -130,6 +130,14 @@ export async function requireOwnedSessionWithSandboxGuard(
     return ownedSessionResult;
   }
 
+  if (ownedSessionResult.sessionRecord.lifecycleState === "hibernating")
+    return {
+      ok: false,
+      response: Response.json(
+        { error: "Workspace backup in progress; retry shortly" },
+        { status: 409 },
+      ),
+    };
   if (!sandboxGuard(ownedSessionResult.sessionRecord.sandboxState)) {
     return {
       ok: false,

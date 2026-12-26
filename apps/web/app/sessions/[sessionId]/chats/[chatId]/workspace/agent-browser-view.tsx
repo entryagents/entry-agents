@@ -11,8 +11,16 @@ import {
 } from "react";
 import type { AgentBrowserFrameResponse } from "@/app/api/sessions/[sessionId]/agent-browser/route";
 import type { AgentBrowserOp } from "@/lib/preview/agent-browser-commands";
+import {
+  canPollPreview,
+  chunkBrowserText,
+  createPreviewCommandLane,
+  mapContainedViewportPoint,
+} from "@/lib/preview/browser-view-state";
 
 const IDLE_POLL_INTERVAL_MS = 2500;
+const MAX_PENDING_ACTIONS = 20;
+const FRAME_RETRY_INTERVAL_MS = 10_000;
 
 export interface AgentBrowserHandle {
   openUrl: (url: string) => void;
@@ -26,6 +34,8 @@ type Props = {
   devServerUrl?: string | null;
   devicePreset?: "desktop" | "tablet" | "mobile";
   showConsole: boolean;
+  isActive: boolean;
+  canRun: boolean;
   onUrlChange?: (url: string | null) => void;
   onBusyChange?: (busy: boolean) => void;
 };
@@ -43,6 +53,8 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
       devServerUrl,
       devicePreset = "desktop",
       showConsole,
+      isActive,
+      canRun,
       onUrlChange,
       onBusyChange,
     },
@@ -55,13 +67,37 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
     const [url, setUrl] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
+    const [frameStatus, setFrameStatus] = useState<
+      "checking" | "live" | "stale" | "offline" | "empty"
+    >("checking");
+    const [pageVisible, setPageVisible] = useState(true);
+    const [draftText, setDraftText] = useState("");
+    const [inputNotice, setInputNotice] = useState<string | null>(null);
+    const [inputPending, setInputPending] = useState(false);
+    const [composing, setComposing] = useState(false);
 
     const [consoleOutput, setConsoleOutput] = useState<string>("");
     const [consoleLoading, setConsoleLoading] = useState(false);
 
     const imgRef = useRef<HTMLImageElement | null>(null);
     const inFlightRef = useRef(false);
-    const busyRef = useRef(false);
+    const pendingActionsRef = useRef(0);
+    const commandLaneRef = useRef(createPreviewCommandLane());
+    const currentRef = useRef({ isActive, canRun, onUrlChange, onBusyChange });
+    useEffect(() => {
+      currentRef.current = { isActive, canRun, onUrlChange, onBusyChange };
+    }, [isActive, canRun, onUrlChange, onBusyChange]);
+    const mountedRef = useRef(false);
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+      };
+    }, []);
+    const hasImageRef = useRef(false);
+    const pollGenerationRef = useRef(0);
+    const lastFrameAtRef = useRef(0);
+    const nextPollAtRef = useRef(0);
     const openedInitialRef = useRef(false);
     const syncedMobileRef = useRef(false);
     const wheelAccumRef = useRef<{ x: number; y: number; dy: number } | null>(
@@ -70,14 +106,11 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
     const wheelTimerRef = useRef<number | null>(null);
     const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
-    const setBusyState = useCallback(
-      (next: boolean) => {
-        busyRef.current = next;
-        setBusy(next);
-        onBusyChange?.(next);
-      },
-      [onBusyChange],
-    );
+    const setBusyState = useCallback((next: boolean) => {
+      if (!mountedRef.current) return;
+      setBusy(next);
+      currentRef.current.onBusyChange?.(next);
+    }, []);
 
     const sendCommand = useCallback(
       async (op: AgentBrowserOp): Promise<AgentBrowserFrameResponse | null> => {
@@ -86,8 +119,15 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify(op),
+            signal: AbortSignal.timeout(op.op === "open" ? 60_000 : 35_000),
           });
-          return (await res.json()) as AgentBrowserFrameResponse;
+          const data = (await res.json()) as AgentBrowserFrameResponse;
+          if (!res.ok)
+            return {
+              ok: false,
+              error: data.error ?? "Workspace browser request failed",
+            };
+          return data;
         } catch {
           return null;
         }
@@ -97,71 +137,167 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
 
     const applyFrameResponse = useCallback(
       (data: AgentBrowserFrameResponse | null) => {
-        if (!data) {
-          setError("Could not reach the workspace browser");
-          return;
-        }
-        if (data.ok && data.image) {
+        if (!mountedRef.current) return false;
+        if (data?.ok && data.image) {
+          hasImageRef.current = true;
+          lastFrameAtRef.current = Date.now();
+          nextPollAtRef.current = 0;
           setImage(data.image);
           setMimeType(data.mimeType ?? "image/jpeg");
           setUrl(data.url ?? null);
           setError(null);
-          onUrlChange?.(data.url ?? null);
-        } else if (data.error) {
-          setError(data.error);
+          setFrameStatus(
+            currentRef.current.isActive && !document.hidden ? "live" : "stale",
+          );
+          currentRef.current.onUrlChange?.(data.url ?? null);
+          return true;
         }
+        nextPollAtRef.current = Date.now() + FRAME_RETRY_INTERVAL_MS;
+        setError(data?.error ?? "Could not reach the workspace browser");
+        setFrameStatus(
+          hasImageRef.current
+            ? "stale"
+            : data?.error?.startsWith("No page open")
+              ? "empty"
+              : "offline",
+        );
+        return false;
       },
-      [onUrlChange],
+      [],
     );
 
     const pullFrame = useCallback(async () => {
-      if (inFlightRef.current || busyRef.current || document.hidden) return;
+      const { isActive, canRun } = currentRef.current;
+      if (
+        hasImageRef.current &&
+        Date.now() - lastFrameAtRef.current > IDLE_POLL_INTERVAL_MS * 3
+      )
+        setFrameStatus("stale");
+      if (Date.now() < nextPollAtRef.current) return;
+      if (
+        !canPollPreview({
+          active: isActive && canRun,
+          visible: !document.hidden,
+          pendingActions: pendingActionsRef.current,
+          frameInFlight: inFlightRef.current,
+        })
+      )
+        return;
       inFlightRef.current = true;
-      const data = await sendCommand({ op: "frame" });
-      inFlightRef.current = false;
-      if (data?.ok && data.image) {
-        applyFrameResponse(data);
-      } else if (!image && data?.error) {
-        setError(data.error);
+      const generation = pollGenerationRef.current;
+      try {
+        const data = await commandLaneRef.current.run(() =>
+          sendCommand({ op: "frame" }),
+        );
+        if (
+          generation === pollGenerationRef.current &&
+          !pendingActionsRef.current &&
+          !document.hidden
+        ) {
+          applyFrameResponse(data);
+        }
+      } finally {
+        inFlightRef.current = false;
       }
-    }, [sendCommand, applyFrameResponse, image]);
+    }, [sendCommand, applyFrameResponse]);
 
     useEffect(() => {
-      void pullFrame();
-      const id = window.setInterval(
-        () => void pullFrame(),
-        IDLE_POLL_INTERVAL_MS,
-      );
-      return () => window.clearInterval(id);
-    }, [pullFrame]);
+      setPageVisible(!document.hidden);
+      if (!isActive || !canRun) {
+        pollGenerationRef.current += 1;
+        setFrameStatus(hasImageRef.current ? "stale" : "offline");
+        return;
+      }
+      let timer: number | undefined;
+      let first: number | undefined;
+      const stop = () => {
+        if (first !== undefined) window.clearTimeout(first);
+        first = undefined;
+        if (timer !== undefined) window.clearInterval(timer);
+        timer = undefined;
+        pollGenerationRef.current += 1;
+      };
+      const syncVisibility = () => {
+        stop();
+        setPageVisible(!document.hidden);
+        if (document.hidden) {
+          setFrameStatus(hasImageRef.current ? "stale" : "offline");
+          return;
+        }
+        setFrameStatus(hasImageRef.current ? "stale" : "checking");
+        nextPollAtRef.current = 0;
+        first = window.setTimeout(() => void pullFrame(), 0);
+        timer = window.setInterval(
+          () => void pullFrame(),
+          IDLE_POLL_INTERVAL_MS,
+        );
+      };
+      syncVisibility();
+      document.addEventListener("visibilitychange", syncVisibility);
+      return () => {
+        stop();
+        document.removeEventListener("visibilitychange", syncVisibility);
+      };
+    }, [isActive, canRun, pullFrame]);
 
+    // Commands never overlap each other or a screenshot request. Multiple
+    // keystrokes remain ordered; a hidden/unmounted panel drops unsent actions.
     const runAction = useCallback(
-      async (op: AgentBrowserOp) => {
+      async (op: AgentBrowserOp): Promise<boolean> => {
+        if (
+          !currentRef.current.isActive ||
+          !currentRef.current.canRun ||
+          document.hidden
+        )
+          return false;
+        if (pendingActionsRef.current >= MAX_PENDING_ACTIONS) {
+          setError("Browser busy. Wait for the current actions to finish.");
+          return false;
+        }
+        pendingActionsRef.current += 1;
         setBusyState(true);
         setError(null);
-        const data = await sendCommand(op);
-        applyFrameResponse(data);
-        setBusyState(false);
+        try {
+          return await commandLaneRef.current.run(async () => {
+            if (
+              !mountedRef.current ||
+              !currentRef.current.isActive ||
+              !currentRef.current.canRun ||
+              document.hidden
+            )
+              return false;
+            const data = await sendCommand(op);
+            return applyFrameResponse(data);
+          });
+        } finally {
+          pendingActionsRef.current -= 1;
+          setBusyState(pendingActionsRef.current > 0);
+        }
       },
       [sendCommand, applyFrameResponse, setBusyState],
     );
 
     const loadConsole = useCallback(async () => {
+      if (
+        !currentRef.current.isActive ||
+        !currentRef.current.canRun ||
+        document.hidden
+      )
+        return;
       setConsoleLoading(true);
-      const res = await sendCommand({ op: "console" });
+      const res = await commandLaneRef.current.run(() =>
+        sendCommand({ op: "console" }),
+      );
+      if (!mountedRef.current) return;
       setConsoleLoading(false);
-      if (res?.ok) {
-        setConsoleOutput(res.output ?? "");
-      } else {
-        setConsoleOutput(res?.error ?? "Could not read console");
-      }
+      setConsoleOutput(
+        res?.ok ? (res.output ?? "") : (res?.error ?? "Could not read console"),
+      );
     }, [sendCommand]);
 
     useEffect(() => {
-      if (showConsole) {
-        void loadConsole();
-      }
-    }, [showConsole, loadConsole]);
+      if (showConsole && isActive && canRun) void loadConsole();
+    }, [showConsole, isActive, canRun, loadConsole]);
 
     useImperativeHandle(
       ref,
@@ -182,48 +318,53 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
     // On mobile screens (< 768px), automatically size the remote browser to a
     // mobile viewport so pages fit cleanly without needing a switcher.
     useEffect(() => {
-      if (syncedMobileRef.current) return;
+      if (
+        !isActive ||
+        !canRun ||
+        !pageVisible ||
+        document.hidden ||
+        syncedMobileRef.current
+      )
+        return;
       if (typeof window !== "undefined" && window.innerWidth < 768) {
         syncedMobileRef.current = true;
         void runAction({ op: "set_device", preset: "mobile" });
       }
-    }, [runAction]);
+    }, [isActive, canRun, pageVisible, runAction]);
 
     useEffect(() => {
-      if (openedInitialRef.current || !initialUrl) return;
+      if (
+        !isActive ||
+        !canRun ||
+        !pageVisible ||
+        document.hidden ||
+        openedInitialRef.current ||
+        !initialUrl
+      )
+        return;
       openedInitialRef.current = true;
       void runAction({ op: "open", url: initialUrl });
-    }, [initialUrl, runAction]);
+    }, [isActive, canRun, pageVisible, initialUrl, runAction]);
 
     useEffect(() => {
       return () => {
         if (wheelTimerRef.current !== null) {
           window.clearTimeout(wheelTimerRef.current);
+          wheelTimerRef.current = null;
+          wheelAccumRef.current = null;
         }
       };
-    }, []);
+    }, [isActive]);
 
     const toViewportPoint = (clientX: number, clientY: number) => {
       const img = imgRef.current;
-      if (!img || !img.naturalWidth) return null;
-      const rect = img.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return null;
-      return {
-        x: Math.max(
-          0,
-          Math.min(
-            img.naturalWidth,
-            ((clientX - rect.left) / rect.width) * img.naturalWidth,
-          ),
-        ),
-        y: Math.max(
-          0,
-          Math.min(
-            img.naturalHeight,
-            ((clientY - rect.top) / rect.height) * img.naturalHeight,
-          ),
-        ),
-      };
+      if (!img || frameStatus !== "live") return null;
+      return mapContainedViewportPoint(
+        img.getBoundingClientRect(),
+        { width: img.naturalWidth, height: img.naturalHeight },
+        clientX,
+        clientY,
+      );
     };
 
     const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -311,17 +452,45 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
     };
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      // Let real Tab focus navigation escape the remote viewport.
+      // The explicit mobile/text entry below handles composed Unicode/paste.
+      if (e.key === "Escape") {
+        e.currentTarget.blur();
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey || e.nativeEvent.isComposing)
+        return;
       if (e.key.length === 1) {
         e.preventDefault();
         void runAction({ op: "type", text: e.key });
       } else if (
-        /^(Enter|Tab|Backspace|Escape|ArrowUp|ArrowDown|ArrowLeft|ArrowRight)$/.test(
-          e.key,
-        )
+        /^(Enter|Backspace|ArrowUp|ArrowDown|ArrowLeft|ArrowRight)$/.test(e.key)
       ) {
         e.preventDefault();
         void runAction({ op: "press", key: e.key });
+      }
+    };
+
+    const sendDraftText = async (event: React.FormEvent) => {
+      event.preventDefault();
+      if (!draftText || composing || inputPending || frameStatus !== "live")
+        return;
+      setInputPending(true);
+      setInputNotice(null);
+      let sent = 0;
+      try {
+        for (const text of chunkBrowserText(draftText)) {
+          if (!(await runAction({ op: "type", text }))) {
+            setInputNotice(
+              "Text delivery not confirmed. Check the remote field before retrying the retained text.",
+            );
+            break;
+          }
+          sent += text.length;
+        }
+        setDraftText((current) => current.slice(sent));
+      } finally {
+        setInputPending(false);
       }
     };
 
@@ -333,12 +502,35 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
 
     return (
       <div className="flex min-h-0 flex-1 flex-col bg-background">
-        {/* Error bar when a page is already visible but a new action fails */}
-        {visibleError && image ? (
-          <div className="border-b border-border bg-destructive/10 px-3 py-1.5 text-xs text-destructive">
-            {visibleError}
-          </div>
-        ) : null}
+        <div
+          role="status"
+          className="flex items-center gap-2 border-b border-border/60 px-3 py-1 text-xs text-muted-foreground"
+        >
+          <span
+            className={
+              frameStatus === "live"
+                ? "text-emerald-600 dark:text-emerald-400"
+                : "text-amber-600 dark:text-amber-400"
+            }
+          >
+            {busy
+              ? "Updating…"
+              : frameStatus === "live"
+                ? "Live"
+                : frameStatus === "checking"
+                  ? "Connecting…"
+                  : frameStatus === "stale"
+                    ? "Last known frame · not live"
+                    : frameStatus === "empty"
+                      ? "No page open"
+                      : "Offline"}
+          </span>
+          {visibleError && image ? (
+            <span className="truncate" title={visibleError}>
+              {visibleError}
+            </span>
+          ) : null}
+        </div>
 
         {/* Interactive browser viewport — edge-to-edge on mobile, framed on desktop when emulating */}
         <div
@@ -359,6 +551,7 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
                   : ""
               }`}
               aria-label="Browser viewport"
+              disabled={!canRun}
               onClick={handleClick}
               onDoubleClick={handleDoubleClick}
               onKeyDown={handleKeyDown}
@@ -368,7 +561,7 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
                 ref={imgRef}
                 src={`data:${mimeType};base64,${image}`}
                 alt={url ? `Page at ${url}` : "Workspace browser"}
-                className="block h-full w-full select-none object-cover object-top md:h-auto md:max-h-full md:w-auto md:max-w-full md:object-contain"
+                className="block h-full w-full select-none object-contain object-center md:h-auto md:max-h-full md:w-auto md:max-w-full md:object-contain"
                 draggable={false}
               />
             </button>
@@ -404,6 +597,58 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
             </div>
           )}
         </div>
+
+        {image ? (
+          <form
+            onSubmit={sendDraftText}
+            className="flex shrink-0 items-center gap-2 border-t border-border px-2 py-1.5"
+          >
+            <input
+              aria-label="Type text in remote browser"
+              placeholder="Tap a field above, then type or paste here"
+              value={draftText}
+              onChange={(e) => setDraftText(e.target.value)}
+              onCompositionStart={() => setComposing(true)}
+              onCompositionEnd={() => setComposing(false)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") e.currentTarget.blur();
+              }}
+              disabled={inputPending || !canRun}
+              maxLength={2000}
+              className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-base sm:text-xs"
+            />
+            <button
+              type="submit"
+              disabled={
+                !draftText ||
+                composing ||
+                inputPending ||
+                !canRun ||
+                frameStatus !== "live"
+              }
+              className="min-h-9 rounded-md border border-border px-3 text-xs disabled:opacity-50"
+            >
+              Send text
+            </button>
+            <button
+              type="button"
+              disabled={!canRun || inputPending || frameStatus !== "live"}
+              onClick={() => void runAction({ op: "press", key: "Enter" })}
+              className="min-h-9 rounded-md border border-border px-3 text-xs disabled:opacity-50"
+            >
+              Enter
+            </button>
+          </form>
+        ) : null}
+
+        {inputNotice ? (
+          <p
+            role="alert"
+            className="px-3 py-1.5 text-xs text-amber-600 dark:text-amber-400"
+          >
+            {inputNotice}
+          </p>
+        ) : null}
 
         {/* Simple Console drawer (only when toggled) */}
         {showConsole ? (

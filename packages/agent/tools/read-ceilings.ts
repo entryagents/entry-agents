@@ -81,9 +81,12 @@ export function clampLine(
   if (line.length <= maxChars) {
     return { line, clampedChars: 0 };
   }
+  // Never split a UTF-16 surrogate pair at the clamp boundary.
+  const last = line.charCodeAt(maxChars - 1);
+  const end = last >= 0xd800 && last <= 0xdbff ? maxChars - 1 : maxChars;
   return {
-    line: `${line.slice(0, maxChars)} … [line clamped: ${line.length - maxChars} more chars]`,
-    clampedChars: line.length - maxChars,
+    line: `${line.slice(0, end)} … [line clamped: ${line.length - end} more chars]`,
+    clampedChars: line.length - end,
   };
 }
 
@@ -101,13 +104,16 @@ export function selectLines(
 ): SelectedLines {
   const totalLines = lines.length;
   const normalizedLimit =
-    Number.isFinite(limit) && limit > 0 ? limit : READ_MAX_LINES;
+    Number.isFinite(limit) && limit >= 1
+      ? Math.min(READ_MAX_LINES, Math.trunc(limit))
+      : READ_MAX_LINES;
+  const normalizedOffset = Number.isFinite(offset) ? Math.trunc(offset) : 1;
 
   let startIdx: number;
   let endIdx: number;
 
-  if (offset < 0) {
-    startIdx = Math.max(0, totalLines + offset);
+  if (normalizedOffset < 0) {
+    startIdx = Math.max(0, totalLines + normalizedOffset);
     endIdx = Math.min(totalLines, startIdx + normalizedLimit);
   } else {
     // Clamp to totalLines, not just to 0: an offset past EOF used to
@@ -115,10 +121,7 @@ export function selectLines(
     // startLine 50, endLine 10) -- an inverted range the model then
     // tried to reason about. A past-EOF offset is a legitimate "read
     // from here" that simply has nothing left.
-    startIdx = Math.min(
-      totalLines,
-      Math.max(0, (Number.isFinite(offset) ? offset : 1) - 1),
-    );
+    startIdx = Math.min(totalLines, Math.max(0, normalizedOffset - 1));
     endIdx = Math.min(totalLines, startIdx + normalizedLimit);
   }
 
@@ -142,36 +145,57 @@ export function applyByteCeiling(
   selection: SelectedLines,
   maxBytes = READ_BYTE_CEILING,
 ): SelectedLines & { nextOffset: number | null } {
+  const budget = Math.floor(maxBytes);
+  if (!Number.isFinite(budget) || budget < 1) {
+    throw new RangeError("Read byte budget must be positive");
+  }
   let used = 0;
+  let firstLineClamped = false;
   const kept: string[] = [];
 
   for (const line of selection.lines) {
-    const cost = line.length + 1;
-    if (used + cost > maxBytes) {
+    const lineNumber = selection.startLine + kept.length;
+    // Account for actual UTF-8 bytes, the rendered line number and newline.
+    const framingBytes = Buffer.byteLength(`${lineNumber}: \n`, "utf8");
+    const cost = Buffer.byteLength(line, "utf8") + framingBytes;
+    if (used + cost > budget) {
+      if (kept.length > 0) break;
+      // Normal reads already clamp individual lines; defend this helper
+      // against a single wider line anyway. Returning zero lines with the
+      // same nextOffset would trap the model in a read loop.
+      const marker = " … [line clamped by byte ceiling]";
+      const available =
+        budget - framingBytes - Buffer.byteLength(marker, "utf8");
+      if (available < 0) {
+        throw new RangeError("Read byte budget too small for a numbered line");
+      }
+      let prefixBytes = 0;
+      let prefixEnd = 0;
+      for (const character of line) {
+        const bytes = Buffer.byteLength(character, "utf8");
+        if (prefixBytes + bytes > available) break;
+        prefixBytes += bytes;
+        prefixEnd += character.length;
+      }
+      kept.push(line.slice(0, prefixEnd) + marker);
+      firstLineClamped = true;
       break;
     }
     kept.push(line);
     used += cost;
   }
 
-  const truncated = kept.length < selection.lines.length || selection.truncated;
+  const moreLines = kept.length < selection.lines.length || selection.truncated;
   const endLine = selection.startLine + kept.length - 1;
-
-  // Precomputed resume offset (Command Code): the line the model
-  // should pass as the next offset to continue reading. When the byte
-  // budget cut mid-window, resume right after the last KEPT line; when
-  // only the line window cut, resume right after the window.
-  const nextOffset =
-    kept.length < selection.lines.length
-      ? selection.startLine + kept.length
-      : selection.endLine + 1;
 
   return {
     ...selection,
     lines: kept,
     endLine: Math.max(endLine, 0),
-    truncated,
-    nextOffset: truncated ? nextOffset : null,
+    truncated: moreLines || firstLineClamped,
+    // The model may continue at the next unseen line, never the same line.
+    // For a single clamped final line, there is no next *line* to read.
+    nextOffset: moreLines ? selection.startLine + kept.length : null,
   };
 }
 
@@ -188,41 +212,48 @@ export function hashFileContent(content: string): string {
 }
 
 const MAX_DEDUP_ENTRIES = 512;
-const readDedupStore = new Map<string, string>();
+export type ReadDedupStore = Map<string, string>;
 
-export function resetReadDedupStoreForTests(): void {
-  readDedupStore.clear();
+// Scope unchanged-read evidence to one actual tool invocation context.
+// A process-global path/hash cache can claim another chat already saw the
+// result or suppress a read after context reconstruction/compaction.
+const dedupByContext = new WeakMap<object, ReadDedupStore>();
+
+export function getReadDedupStore(
+  context: unknown,
+): ReadDedupStore | undefined {
+  if (!context || typeof context !== "object") return undefined;
+  let store = dedupByContext.get(context);
+  if (!store) {
+    store = new Map();
+    dedupByContext.set(context, store);
+  }
+  return store;
 }
 
-/**
- * Unchanged-read dedup that consumes itself on hit: the FIRST
- * consecutive re-read of an unchanged file returns a cheap notice
- * instead of the full content; the very next read returns content
- * again, so the agent is never locked out of a file.
- *
- * `key` is the caller's responsibility and MUST include the requested
- * window (path + offset + limit), not just the file: a range the model
- * has never seen must never be answered with the "unchanged" notice,
- * or the model ends up reasoning about content it never received.
- */
-export function checkUnchangedRead(key: string, contentHash: string): boolean {
-  const seen = readDedupStore.get(key);
-  if (seen === undefined) {
-    return false;
-  }
-  if (seen === contentHash) {
-    readDedupStore.delete(key);
+/** Exact-window unchanged notice is consumed on hit so another read restores content. */
+export function checkUnchangedRead(
+  store: ReadDedupStore | undefined,
+  key: string,
+  contentHash: string,
+): boolean {
+  const seen = store?.get(key);
+  if (store && seen === contentHash) {
+    store.delete(key);
     return true;
   }
   return false;
 }
 
-export function recordRead(key: string, contentHash: string): void {
-  if (readDedupStore.size >= MAX_DEDUP_ENTRIES) {
-    const oldest = readDedupStore.keys().next();
-    if (!oldest.done) {
-      readDedupStore.delete(oldest.value);
-    }
+export function recordRead(
+  store: ReadDedupStore | undefined,
+  key: string,
+  contentHash: string,
+): void {
+  if (!store) return;
+  if (store.size >= MAX_DEDUP_ENTRIES) {
+    const oldest = store.keys().next();
+    if (!oldest.done) store.delete(oldest.value);
   }
-  readDedupStore.set(key, contentHash);
+  store.set(key, contentHash);
 }

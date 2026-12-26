@@ -3,6 +3,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { billingWebhookEvents, users } from "@/lib/db/schema";
 import { verifyBachsSignature } from "@/lib/billing/bachs";
+import { pickChargeReference } from "@/lib/billing/charge-dedup";
 import { processChargeSuccess } from "@/lib/billing/process-charge";
 import { resolvePlanForProductId } from "@/lib/billing/plans";
 import {
@@ -145,12 +146,22 @@ export async function POST(req: Request) {
         const customerId =
           data.customer?.id ?? data.customer?.customer_id ?? null;
 
-        const reference =
-          data.reference ??
-          data.checkout_id ??
-          data.invoice_id ??
-          data.id ??
-          `evt_${event.id ?? "unknown"}`;
+        const reference = pickChargeReference({
+          reference: data.reference,
+          checkoutId: data.checkout_id,
+          invoiceId: data.invoice_id,
+          chargeId: data.id,
+          eventId: event.id,
+          metadataKind,
+        });
+        if (!reference) {
+          // Do not credit under an unrelated delivery id. An authoritative
+          // provider retry or reconciliation can complete this payment.
+          return Response.json(
+            { error: "Payment identity unavailable" },
+            { status: 503 },
+          );
+        }
 
         const subscriptionObj = data as {
           subscription?: {
@@ -201,6 +212,7 @@ export async function POST(req: Request) {
 
         await processChargeSuccess({
           reference,
+          checkoutId: data.checkout_id,
           customerId,
           subscriptionId,
           metadataUserId,
