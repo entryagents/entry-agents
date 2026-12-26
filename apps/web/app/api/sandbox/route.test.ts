@@ -111,6 +111,7 @@ let busyRows: Array<{
   activeStreamId: string | null;
 }> = [];
 let archiveDuringProvisioning = false;
+let changeWorkspaceDuringConnect = false;
 let connectErrorOnce: Error | null = null;
 let queueRows: AdmissionQueueRow[] = [];
 const admissionWorkerKicks: Array<{ sessionId: string; queueId: string }> = [];
@@ -276,6 +277,28 @@ mock.module("@/lib/db/sessions", () => ({
 // actual provisioning and pure queue policy against mocked provider IO.
 mock.module("@/lib/db/sandbox-admissions", () => ({
   sandboxAdmissionWorkspaceFingerprint: () => "fixture-fingerprint",
+  sandboxWorkspacePublicationFence: (record: TestSessionRecord) => ({
+    sessionId: record.id,
+    userId: record.userId,
+    expectedLifecycleVersion: record.lifecycleVersion,
+    expectedRuntimeHandle: record.sandboxState?.machineId
+      ? `boxd:${record.sandboxState.machineId}`
+      : null,
+    workspaceFingerprint: "fixture-fingerprint",
+  }),
+  publishExistingSandbox: async (
+    fence: { sessionId: string; expectedLifecycleVersion: number },
+    patch: Record<string, unknown>,
+  ) => {
+    if (archiveDuringProvisioning) {
+      sessionRecord = { ...sessionRecord, status: "archived" };
+      return undefined;
+    }
+    if (fence.expectedLifecycleVersion !== sessionRecord.lifecycleVersion)
+      return undefined;
+    updateCalls.push({ sessionId: fence.sessionId, patch });
+    return { ...sessionRecord, ...patch };
+  },
   requestSandboxAdmission: async (input: {
     userId: string;
     sessionId: string;
@@ -427,6 +450,17 @@ mock.module("@entry-agents/sandbox", () => ({
   ...realSandbox,
   connectSandbox: async (config: ConnectConfig) => {
     connectConfigs.push(config);
+    if (changeWorkspaceDuringConnect) {
+      sessionRecord = {
+        ...sessionRecord,
+        lifecycleVersion: sessionRecord.lifecycleVersion + 1,
+        sandboxState: {
+          type: "boxd",
+          machineId: "new-owner-vm",
+          machineName: "new-owner-name",
+        },
+      };
+    }
     if (connectErrorOnce) {
       const error = connectErrorOnce;
       connectErrorOnce = null;
@@ -491,6 +525,7 @@ describe("/api/sandbox lifecycle kicks", () => {
     allUserSessions = [];
     busyRows = [];
     archiveDuringProvisioning = false;
+    changeWorkspaceDuringConnect = false;
     connectErrorOnce = null;
     queueRows = [];
     admissionWorkerKicks.length = 0;
@@ -614,6 +649,22 @@ describe("/api/sandbox lifecycle kicks", () => {
     expect(stopCalls).toHaveLength(0);
   });
 
+  test("known workspace reconnect cannot overwrite a newer lifecycle or machine after provider await", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    sessionRecord.sandboxState = {
+      type: "boxd",
+      machineId: "old-vm",
+      machineName: "old-name",
+    };
+    changeWorkspaceDuringConnect = true;
+    await expect(
+      provisionSessionSandbox({ sessionId: sessionRecord.id }),
+    ).rejects.toThrow("Workspace changed");
+    expect(updateCalls).toHaveLength(0);
+    expect(stopCalls).toHaveLength(0);
+    expect(sessionRecord.sandboxState?.machineId).toBe("new-owner-vm");
+  });
   test("archiving a newly attached chat while provisioning never stops its existing source VM", async () => {
     const { provisionSessionSandbox } =
       await import("@/lib/sandbox/provisioning");

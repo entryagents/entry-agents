@@ -10,17 +10,23 @@ let status: "waiting" | "reserved" | "uncertain" | undefined;
 let waitingDeleted = false;
 const locks: string[] = [];
 let sessionDeleted = false;
+let deletionBlocked = false;
 const adapter = {
   select: () => ({
     from: (table: PgTable) => ({
-      where: () => {
+      where: (where: SQL) => {
         const name = getTableName(table);
+        const eligiblePredicate =
+          name === "sessions" &&
+          dialect.sqlToQuery(where).sql.includes("sandbox_provisioning_run_id");
         const result =
-          name === "sandbox_admissions"
-            ? status
-              ? [{ status }]
-              : []
-            : [{ id: "owned-session", userId: "owned-user" }];
+          eligiblePredicate && deletionBlocked
+            ? []
+            : name === "sandbox_admissions"
+              ? status
+                ? [{ status }]
+                : []
+              : [{ id: "owned-session", userId: "owned-user" }];
         return Object.assign(Promise.resolve(result), {
           for: async () => {
             locks.push(name);
@@ -44,8 +50,11 @@ const adapter = {
       }
       rendered = query.sql;
       parameters = query.params;
-      sessionDeleted = true;
-      return { returning: async () => [{ id: "owned-session" }] };
+      sessionDeleted = !deletionBlocked;
+      return {
+        returning: async () =>
+          deletionBlocked ? [] : [{ id: "owned-session" }],
+      };
     },
   }),
 };
@@ -61,6 +70,7 @@ beforeEach(() => {
   status = undefined;
   waitingDeleted = false;
   sessionDeleted = false;
+  deletionBlocked = false;
   locks.length = 0;
 });
 
@@ -88,4 +98,12 @@ test("reserved or uncertain identity prevents deletion without touching allocati
     expect(waitingDeleted).toBe(false);
     expect(sessionDeleted).toBe(false);
   }
+});
+
+test("blocked deletion preserves waiting request for ongoing worker or retained disk", async () => {
+  status = "waiting";
+  deletionBlocked = true;
+  expect(await deleteSession("owned-session")).toBe(false);
+  expect(waitingDeleted).toBe(false);
+  expect(sessionDeleted).toBe(false);
 });

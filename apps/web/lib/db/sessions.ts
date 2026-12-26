@@ -750,10 +750,24 @@ export async function deleteSession(sessionId: string): Promise<boolean> {
       .where(eq(users.id, owner.userId))
       .for("update");
     if (!user) return false;
+    // Check the actual deletion predicate under the row lock before touching
+    // a waiter. An unsuccessful delete must not also cancel ongoing work.
+    const eligible = and(
+      eq(sessions.id, sessionId),
+      eq(sessions.userId, owner.userId),
+      isNull(sessions.sandboxProvisioningRunId),
+      or(
+        sql`COALESCE(${sessions.sandboxState}->>'type', '') <> 'boxd'`,
+        and(
+          sql`COALESCE(${sessions.sandboxState}->>'machineId', '') = ''`,
+          sql`COALESCE(${sessions.sandboxState}->>'machineName', '') = ''`,
+        ),
+      ),
+    );
     const [session] = await tx
       .select({ id: sessions.id })
       .from(sessions)
-      .where(and(eq(sessions.id, sessionId), eq(sessions.userId, owner.userId)))
+      .where(eligible)
       .for("update");
     if (!session) return false;
     const [admission] = await tx
@@ -778,24 +792,14 @@ export async function deleteSession(sessionId: string): Promise<boolean> {
           ),
         );
     }
-    // Never remove the last durable reference to an allocated Boxd disk.
+    // Same predicate as the locked eligibility read. If a trigger suppresses
+    // the DELETE, roll back any waiter removal rather than reporting false.
     const deleted = await tx
       .delete(sessions)
-      .where(
-        and(
-          eq(sessions.id, sessionId),
-          eq(sessions.userId, owner.userId),
-          isNull(sessions.sandboxProvisioningRunId),
-          or(
-            sql`COALESCE(${sessions.sandboxState}->>'type', '') <> 'boxd'`,
-            and(
-              sql`COALESCE(${sessions.sandboxState}->>'machineId', '') = ''`,
-              sql`COALESCE(${sessions.sandboxState}->>'machineName', '') = ''`,
-            ),
-          ),
-        ),
-      )
+      .where(eligible)
       .returning({ id: sessions.id });
+    if (!deleted.length && admission)
+      throw new Error("Session deletion changed during transaction");
     return deleted.length > 0;
   });
 }

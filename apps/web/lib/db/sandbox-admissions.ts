@@ -77,9 +77,31 @@ export function sandboxAdmissionWorkspaceFingerprint(
   ]);
 }
 
+export type SandboxWorkspacePublicationFence = Pick<
+  SandboxAdmissionReservation,
+  | "userId"
+  | "sessionId"
+  | "expectedLifecycleVersion"
+  | "expectedRuntimeHandle"
+  | "workspaceFingerprint"
+>;
+
+export function sandboxWorkspacePublicationFence(
+  session: WorkspaceIdentity &
+    Pick<typeof sessions.$inferSelect, "id" | "userId" | "lifecycleVersion">,
+): SandboxWorkspacePublicationFence {
+  return {
+    userId: session.userId,
+    sessionId: session.id,
+    expectedLifecycleVersion: session.lifecycleVersion,
+    expectedRuntimeHandle: getSandboxRuntimeHandle(session.sandboxState),
+    workspaceFingerprint: sandboxAdmissionWorkspaceFingerprint(session),
+  };
+}
+
 function matchesReservationWorkspace(
   session: typeof sessions.$inferSelect,
-  reservation: SandboxAdmissionReservation,
+  reservation: SandboxWorkspacePublicationFence,
 ): boolean {
   return (
     session.status !== "archived" &&
@@ -559,6 +581,88 @@ export async function publishSandboxAdmission(
       .returning({ id: sandboxAdmissions.id });
     if (!released)
       throw new Error("Sandbox reservation ownership changed during publish");
+    return published;
+  });
+}
+
+/** Reconnect/attach does not allocate capacity but it may not publish a stale
+ * physical handle or destination. Check both target and source under the same
+ * per-user lock; an in-flight fresh allocation must never be overwritten. */
+export async function publishExistingSandbox(
+  fence: SandboxWorkspacePublicationFence,
+  data: Partial<Omit<NewSession, "id" | "userId" | "createdAt">>,
+  source?: SandboxWorkspacePublicationFence,
+): Promise<typeof sessions.$inferSelect | undefined> {
+  const state = data.sandboxState;
+  const expectedHandle = source
+    ? source.expectedRuntimeHandle
+    : fence.expectedRuntimeHandle;
+  if (
+    !state ||
+    data.lifecycleVersion !== fence.expectedLifecycleVersion + 1 ||
+    getSandboxRuntimeHandle(state) !== expectedHandle ||
+    (state.type === "boxd" && !expectedHandle) ||
+    (source &&
+      (source.userId !== fence.userId ||
+        source.sessionId === fence.sessionId ||
+        !expectedHandle))
+  )
+    return undefined;
+  return db.transaction(async (tx) => {
+    const [user] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, fence.userId))
+      .for("update");
+    if (!user) return undefined;
+    const [target] = await tx
+      .select()
+      .from(sessions)
+      .where(
+        and(
+          eq(sessions.id, fence.sessionId),
+          eq(sessions.userId, fence.userId),
+        ),
+      )
+      .for("update");
+    if (!target || !matchesReservationWorkspace(target, fence))
+      return undefined;
+    if (source) {
+      const [owner] = await tx
+        .select()
+        .from(sessions)
+        .where(
+          and(
+            eq(sessions.id, source.sessionId),
+            eq(sessions.userId, fence.userId),
+          ),
+        )
+        .for("update");
+      if (!owner || !matchesReservationWorkspace(owner, source))
+        return undefined;
+    }
+    const [allocation] = await tx
+      .select({ status: sandboxAdmissions.status })
+      .from(sandboxAdmissions)
+      .where(
+        and(
+          eq(sandboxAdmissions.sessionId, fence.sessionId),
+          eq(sandboxAdmissions.userId, fence.userId),
+        ),
+      )
+      .for("update");
+    if (allocation) return undefined;
+    const [published] = await tx
+      .update(sessions)
+      .set({ ...data, updatedAt: new Date() })
+      .where(
+        and(
+          eq(sessions.id, fence.sessionId),
+          eq(sessions.userId, fence.userId),
+          eq(sessions.lifecycleVersion, fence.expectedLifecycleVersion),
+        ),
+      )
+      .returning();
     return published;
   });
 }

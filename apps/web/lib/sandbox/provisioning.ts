@@ -9,6 +9,8 @@ import {
   releaseUndispatchedSandboxAdmission,
   markSandboxAdmissionUncertain,
   publishSandboxAdmission,
+  publishExistingSandbox,
+  sandboxWorkspacePublicationFence,
   sandboxAdmissionWorkspaceFingerprint,
   getSandboxAdmissionBySessionId,
   cancelSandboxAdmission,
@@ -32,7 +34,6 @@ import {
 import {
   getSessionById,
   getSessionsByUserId,
-  updateSessionIfNotArchived,
   type SessionRecord,
 } from "@/lib/db/sessions";
 import { getUserBillingState } from "@/lib/billing/credit-ledger";
@@ -266,43 +267,6 @@ async function installSessionGlobalSkills(params: {
   }
 }
 
-async function stopSandboxAfterArchiveRace(params: {
-  sessionId: string;
-  userId: string;
-  sandbox: Sandbox;
-  sandboxState: SandboxState;
-  reusedExistingWorkspace: boolean;
-}): Promise<never> {
-  try {
-    // An attach did not create/own the source VM. Never stop it because
-    // a newly attached session was archived, even if its alias disappeared.
-    if (
-      !params.reusedExistingWorkspace &&
-      getSandboxRuntimeHandle(params.sandboxState)
-    ) {
-      const liveSessions = await getSessionsByUserId(params.userId, {
-        includeAllKinds: true,
-      });
-      if (
-        !isSandboxSharedAcrossSessions(
-          params.sessionId,
-          params.sandboxState,
-          liveSessions,
-        )
-      ) {
-        await params.sandbox.stop();
-      }
-    }
-  } catch (error) {
-    console.warn(
-      `Sandbox retained after session ${params.sessionId} was archived during provisioning; exclusive ownership could not be proved:`,
-      error,
-    );
-  }
-
-  throw new SessionArchivedDuringProvisioningError(params.sessionId);
-}
-
 export async function provisionSessionSandbox(params: {
   sessionId: string;
   userId?: string;
@@ -358,6 +322,19 @@ export async function provisionSessionSandbox(params: {
     isAdmin,
     userSessions,
   });
+
+  const publicationFence = sandboxWorkspacePublicationFence(session);
+  const sourceSession =
+    reuseDecision.mode === "attach-existing"
+      ? userSessions.find(
+          (candidate) => candidate.id === reuseDecision.sourceSessionId,
+        )
+      : undefined;
+  if (reuseDecision.mode === "attach-existing" && !sourceSession)
+    throw new Error("Workspace source changed before connection");
+  const sourceFence = sourceSession
+    ? sandboxWorkspacePublicationFence(sourceSession)
+    : undefined;
 
   if (
     mustRetainBoxdWorkspace({
@@ -725,7 +702,11 @@ export async function provisionSessionSandbox(params: {
     };
     const updatedSession = admissionReservation
       ? await publishSandboxAdmission(admissionReservation, lifecycleUpdate)
-      : await updateSessionIfNotArchived(params.sessionId, lifecycleUpdate);
+      : await publishExistingSandbox(
+          publicationFence,
+          lifecycleUpdate,
+          sourceFence,
+        );
 
     if (!updatedSession && admissionReservation) {
       // The provider result may now be real, but the old workspace identity
@@ -735,13 +716,18 @@ export async function provisionSessionSandbox(params: {
     }
 
     if (!updatedSession) {
-      await stopSandboxAfterArchiveRace({
-        sessionId: params.sessionId,
-        userId: session.userId,
-        sandbox,
-        sandboxState,
-        reusedExistingWorkspace,
-      });
+      // Connecting an existing VM conveys no authority to stop it or
+      // overwrite a newer owner. Preserve both old and current identities.
+      const latest = await getSessionById(params.sessionId);
+      if (
+        !latest ||
+        latest.status === "archived" ||
+        latest.lifecycleState === "archived"
+      )
+        throw new SessionArchivedDuringProvisioningError(params.sessionId);
+      throw new Error(
+        "Workspace changed during sandbox connection; retry from current workspace state",
+      );
     }
 
     // Install global skills in the background once the sandbox is already active

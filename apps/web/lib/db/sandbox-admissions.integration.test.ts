@@ -149,6 +149,8 @@ const {
   assertSandboxAdmissionOwner,
   cancelSandboxAdmission,
   publishSandboxAdmission,
+  publishExistingSandbox,
+  sandboxWorkspacePublicationFence,
   getSandboxAdmissionBySessionId,
   markSandboxAdmissionUncertain,
   releaseUndispatchedSandboxAdmission,
@@ -424,6 +426,122 @@ describe("Entry actual queue storage API (SQL adapter)", () => {
       "plan capacity",
     );
     expect(rows.sandbox_admissions).toHaveLength(0);
+  });
+  test("existing reconnect publishes only matching runtime and increments version", async () => {
+    rows.sessions[0].sandboxState = {
+      type: "boxd",
+      machineId: "old-vm",
+      machineName: "old-name",
+    };
+    const target = sandboxWorkspacePublicationFence(
+      rows.sessions[0] as Parameters<
+        typeof sandboxWorkspacePublicationFence
+      >[0],
+    );
+    const data = {
+      lifecycleVersion: 1,
+      sandboxState: {
+        type: "boxd" as const,
+        machineId: "old-vm",
+        machineName: "old-name",
+      },
+    };
+    expect(
+      await publishExistingSandbox(target, {
+        ...data,
+        sandboxState: { ...data.sandboxState, machineId: "wrong" },
+      }),
+    ).toBeUndefined();
+    expect(await publishExistingSandbox(target, data)).toMatchObject(data);
+    expect(await publishExistingSandbox(target, data)).toBeUndefined();
+  });
+  test("existing reconnect rejects target branch and handle changes without touching state", async () => {
+    rows.sessions[0].sandboxState = {
+      type: "boxd",
+      machineId: "old-vm",
+      machineName: "old-name",
+    };
+    const target = sandboxWorkspacePublicationFence(
+      rows.sessions[0] as Parameters<
+        typeof sandboxWorkspacePublicationFence
+      >[0],
+    );
+    const data = {
+      lifecycleVersion: 1,
+      sandboxState: {
+        type: "boxd" as const,
+        machineId: "old-vm",
+        machineName: "old-name",
+      },
+    };
+    rows.sessions[0].branch = "changed";
+    expect(await publishExistingSandbox(target, data)).toBeUndefined();
+    rows.sessions[0].branch = null;
+    rows.sessions[0].sandboxState = {
+      type: "boxd",
+      machineId: "other",
+      machineName: "other",
+    };
+    expect(await publishExistingSandbox(target, data)).toBeUndefined();
+    expect(rows.sessions[0].sandboxState).toMatchObject({ machineId: "other" });
+  });
+  test("attach requires source ownership and unchanged source checkout", async () => {
+    const sourceState = {
+      type: "boxd" as const,
+      machineId: "source-vm",
+      machineName: "source-name",
+    };
+    rows.sessions[1].sandboxState = sourceState;
+    const target = sandboxWorkspacePublicationFence(
+      rows.sessions[0] as Parameters<
+        typeof sandboxWorkspacePublicationFence
+      >[0],
+    );
+    const source = sandboxWorkspacePublicationFence(
+      rows.sessions[1] as Parameters<
+        typeof sandboxWorkspacePublicationFence
+      >[0],
+    );
+    const data = { lifecycleVersion: 1, sandboxState: sourceState };
+    expect(
+      await publishExistingSandbox(target, data, { ...source, userId: "b" }),
+    ).toBeUndefined();
+    rows.sessions[1].branch = "changed";
+    expect(await publishExistingSandbox(target, data, source)).toBeUndefined();
+    expect(rows.sessions[0].sandboxState).toBeNull();
+    rows.sessions[1].branch = null;
+    expect(await publishExistingSandbox(target, data, source)).toMatchObject(
+      data,
+    );
+    expect(rows.sessions[1].sandboxState).toEqual(sourceState);
+  });
+  test("existing attach cannot overwrite a distinct in-flight allocation", async () => {
+    await request("a1");
+    const sourceState = {
+      type: "boxd" as const,
+      machineId: "source-vm",
+      machineName: "source-name",
+    };
+    rows.sessions[1].sandboxState = sourceState;
+    const target = sandboxWorkspacePublicationFence(
+      rows.sessions[0] as Parameters<
+        typeof sandboxWorkspacePublicationFence
+      >[0],
+    );
+    const source = sandboxWorkspacePublicationFence(
+      rows.sessions[1] as Parameters<
+        typeof sandboxWorkspacePublicationFence
+      >[0],
+    );
+    expect(
+      await publishExistingSandbox(
+        target,
+        { lifecycleVersion: 1, sandboxState: sourceState },
+        source,
+      ),
+    ).toBeUndefined();
+    expect(rows.sandbox_admissions[0].status).toBe("reserved");
+    expect(rows.sessions[0].sandboxState).toBeNull();
   });
   test("stale lifecycle version does not insert a queue row", async () => {
     await expect(
