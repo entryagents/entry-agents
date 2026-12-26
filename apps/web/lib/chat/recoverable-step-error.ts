@@ -58,12 +58,6 @@ const TERMINAL_NON_RECOVERABLE_CATEGORIES = new Set([
   "blocked",
 ]);
 
-const TERMINAL_SETUP_SIGNAL_PATTERNS = [
-  "session not found",
-  "session is archived",
-  "unauthorized",
-];
-
 /**
  * Determines whether a failed agent step should be retried at the workflow
  * level using a durable `sleep()` rather than immediately failing the turn.
@@ -112,7 +106,12 @@ export function isRecoverableStepError(error: unknown): boolean {
 export function isWorkflowStepAutoRecoverable(error: unknown): boolean {
   if (!error) return false;
 
-  if (error instanceof Error && error.name === "AbortError") {
+  // A Workflow FatalError is already an explicit non-retryable boundary,
+  // including when a tool may have executed before its stream failed.
+  if (
+    error instanceof Error &&
+    (error.name === "AbortError" || error.name === "FatalError")
+  ) {
     return false;
   }
 
@@ -125,14 +124,6 @@ export function isWorkflowStepAutoRecoverable(error: unknown): boolean {
     error instanceof Error
       ? `${error.name} ${error.message}`.toLowerCase()
       : String(error).toLowerCase();
-
-  if (
-    error instanceof Error &&
-    error.name === "FatalError" &&
-    TERMINAL_SETUP_SIGNAL_PATTERNS.some((pattern) => message.includes(pattern))
-  ) {
-    return false;
-  }
 
   if (
     (message.includes("invalid_request_error") ||

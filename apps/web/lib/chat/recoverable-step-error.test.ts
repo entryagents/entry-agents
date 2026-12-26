@@ -104,6 +104,17 @@ describe("isWorkflowStepAutoRecoverable", () => {
     expect(isWorkflowStepAutoRecoverable(setupFatal)).toBe(false);
   });
 
+  it("never replays a step explicitly marked FatalError after possible tool execution", () => {
+    expect(
+      isWorkflowStepAutoRecoverable(
+        Object.assign(
+          new Error("provider stream closed after tool execution"),
+          { name: "FatalError" },
+        ),
+      ),
+    ).toBe(false);
+  });
+
   it("does not retry structured 400 invalid_request_error unless it is auto-fixable", () => {
     const structuredInvalidReq = Object.assign(
       new Error("model: invalid model id"),

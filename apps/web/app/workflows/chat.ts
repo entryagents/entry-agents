@@ -7664,6 +7664,14 @@ const runAgentStep = async (
         liveStepToolParts,
       });
       response = { messages: reconstructed.messages };
+      // A dropped metadata stream does not prove that an initiated tool
+      // completed. An incomplete tool cannot be silently downgraded to a
+      // successful stop or automatically replayed.
+      if (liveStepToolParts.size > reconstructed.completedToolCount) {
+        throw new Error(
+          "Provider stream ended before tool completion could be confirmed", { cause: metadataError },
+        );
+      }
       // Never continue a tool-calls loop without at least one completed
       // (tool-call, tool-result) pair in response.messages; otherwise the next
       // step replays the exact same prompt with amnesia and repeats forever.
@@ -8186,12 +8194,38 @@ const runAgentStep = async (
     }
 
     const lastRecordedFinishReason = stepFinishReasons.at(-1)?.finishReason;
+    const priorUi = originalMessages.at(-1);
+    const freshPartialEvidence = observeNewUiStepEvidence(
+      priorUi?.role === "assistant" && priorUi.id === messageId
+        ? priorUi.parts
+        : [],
+      partialMessage?.parts ?? [],
+    );
+    const hasVisiblePartialText =
+      freshPartialEvidence.visibleText ||
+      [...streamedTextById.values()].some((text) => text.trim().length > 0);
+    const mayHaveExecutedTool =
+      freshPartialEvidence.toolStarted || liveStepToolParts.size > 0;
+    const maySafelyRetry = canRetryInterruptedStep({
+      visibleText: hasVisiblePartialText,
+      toolStarted: mayHaveExecutedTool,
+    });
+    const reconstructedPartial = reconstructStepModelMessages({
+      streamedTextOrder,
+      streamedTextById,
+      liveStepToolOrder,
+      liveStepToolParts,
+    });
     if (
       stepFinishedThisInvocation &&
       partialMessage &&
       !inStreamErrorText &&
       lastRecordedFinishReason &&
-      lastRecordedFinishReason !== "error"
+      lastRecordedFinishReason !== "error" &&
+      (hasVisiblePartialText || reconstructedPartial.completedToolCount > 0) &&
+      (!mayHaveExecutedTool ||
+        (reconstructedPartial.completedToolCount > 0 &&
+          reconstructedPartial.completedToolCount === liveStepToolParts.size))
     ) {
       const { checkChatCancelledInternal } = await import("./chat-batch-steps");
       const [, postStepCancelled] = await Promise.all([
@@ -8200,12 +8234,7 @@ const runAgentStep = async (
           ? Promise.resolve(true)
           : checkChatCancelledInternal(chatId, workflowRunId),
       ]);
-      const reconstructed = reconstructStepModelMessages({
-        streamedTextOrder,
-        streamedTextById,
-        liveStepToolOrder,
-        liveStepToolParts,
-      });
+      const reconstructed = reconstructedPartial;
       const recoveredFinishReason: FinishReason =
         lastRecordedFinishReason === "tool-calls" &&
         reconstructed.completedToolCount > 0
@@ -8272,13 +8301,7 @@ const runAgentStep = async (
           : undefined;
 
     if (
-      (!didWriteOutputToWritable ||
-        canRetryInterruptedStep({
-          visibleText: [...streamedTextById.values()].some(
-            (text) => text.trim().length > 0,
-          ),
-          toolStarted: liveStepToolParts.size > 0,
-        })) &&
+      maySafelyRetry &&
       (recoveryAction !== undefined ||
         isRecoverableStepError(errorWithStepTiming) ||
         isWorkflowStepAutoRecoverable(errorWithStepTiming))
@@ -8315,7 +8338,8 @@ const runAgentStep = async (
     // Use `FatalError` only for genuinely unrecoverable terminal errors.
     if (
       isNonRetryableApiCallError(errorWithStepTiming) ||
-      didWriteOutputToWritable
+      didWriteOutputToWritable ||
+      !maySafelyRetry
     ) {
       const hasStructuredInvalidRequest =
         isApiCallErrorLike(errorWithStepTiming) &&

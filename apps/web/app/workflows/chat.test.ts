@@ -2346,6 +2346,122 @@ describe("runAgentWorkflow", () => {
     expect(step2Text).toContain("tc-inbox-1");
   });
 
+  test("reasoning-only stream interrupted after finish metadata retries rather than returning a false success", async () => {
+    let streamCalls = 0;
+    mock.module("@/app/config", () => ({
+      ...realAppConfig,
+      webAgent: {
+        tools: {},
+        stream: async () => {
+          streamCalls++;
+          const interrupted = streamCalls === 1;
+          return {
+            toUIMessageStream: async function* ({
+              messageMetadata,
+              onFinish,
+            }: {
+              messageMetadata?: (ev: {
+                part: Record<string, unknown>;
+              }) => unknown;
+              onFinish?: (ev: { responseMessage: unknown }) => void;
+            }) {
+              yield { type: "start-step" };
+              if (interrupted) {
+                yield { type: "reasoning-start", id: "r1" };
+                yield { type: "reasoning-delta", id: "r1", delta: "Thinking" };
+                messageMetadata?.({
+                  part: {
+                    type: "finish-step",
+                    finishReason: "stop",
+                    rawFinishReason: "stop",
+                    usage: { inputTokens: 10, outputTokens: 5 },
+                  },
+                });
+                throw new Error("provider stream closed");
+              }
+              yield { type: "text-start", id: "recovered" };
+              yield { type: "text-delta", id: "recovered", delta: "Recovered" };
+              onFinish?.({
+                responseMessage: {
+                  id: "assistant-1",
+                  role: "assistant",
+                  parts: [{ type: "text", text: "Recovered" }],
+                },
+              });
+            },
+            totalUsage: Promise.resolve({ inputTokens: 10, outputTokens: 5 }),
+            finishReason: Promise.resolve("stop"),
+            rawFinishReason: Promise.resolve("stop"),
+            response: Promise.resolve({
+              messages: interrupted
+                ? []
+                : [{ role: "assistant", content: "Recovered" }],
+            }),
+            steps: Promise.resolve([]),
+          };
+        },
+      },
+    }));
+    const { runAgentWorkflow: reloadedRun } = await import("./chat");
+    await reloadedRun(makeOptions({ maxSteps: 10 }));
+    expect(streamCalls).toBe(2);
+    expect(sleepCalls).toHaveLength(1);
+    expect(
+      writtenChunks.some(
+        (chunk) => chunk.type === "text-delta" && chunk.delta === "Recovered",
+      ),
+    ).toBe(true);
+  });
+
+  test("does not replay a tool after its stream is interrupted before a result", async () => {
+    let streamCalls = 0;
+    mock.module("@/app/config", () => ({
+      ...realAppConfig,
+      webAgent: {
+        tools: {},
+        stream: async () => {
+          streamCalls++;
+          return {
+            toUIMessageStream: async function* ({
+              messageMetadata,
+            }: {
+              messageMetadata?: (ev: {
+                part: Record<string, unknown>;
+              }) => unknown;
+            }) {
+              yield { type: "start-step" };
+              yield {
+                type: "tool-input-available",
+                toolCallId: "possibly-executed-write",
+                toolName: "write",
+                input: { filePath: "app/page.tsx", content: "hello" },
+              };
+              messageMetadata?.({
+                part: {
+                  type: "finish-step",
+                  finishReason: "tool-calls",
+                  rawFinishReason: "tool_calls",
+                  usage: { inputTokens: 10, outputTokens: 5 },
+                },
+              });
+              throw new Error("provider stream closed after tool execution");
+            },
+            totalUsage: Promise.resolve({ inputTokens: 10, outputTokens: 5 }),
+            finishReason: Promise.resolve("error"),
+            rawFinishReason: Promise.resolve("error"),
+            response: Promise.resolve({ messages: [] }),
+            steps: Promise.resolve([]),
+          };
+        },
+      },
+    }));
+    const { runAgentWorkflow: reloadedRun } = await import("./chat");
+    await expect(reloadedRun(makeOptions({ maxSteps: 10 }))).rejects.toThrow();
+    expect(streamCalls).toBe(1);
+    expect(sleepCalls).toHaveLength(0);
+    expect(spies.persistAssistantMessageInternal).toHaveBeenCalled();
+  });
+
   test("reconstructs completed tool history on metadata rejection and breaks zero-progress tool-calls loops instead of repeating forever", async () => {
     let streamCalls = 0;
     mock.module("@/app/config", () => ({
