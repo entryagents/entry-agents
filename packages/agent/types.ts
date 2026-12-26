@@ -221,7 +221,7 @@ export interface GithubToolContext {
    */
   getGitToken?: () => Promise<string | null>;
   /** Read-only token resolver for sandbox-free github_read tool. */
-  getReadToken?: () => Promise<string | null>;
+  getReadToken?: (signal?: AbortSignal) => Promise<string | null>;
   /** When true (e.g. automated PR reviews), block all write/push/PR-create GitHub operations. */
   readOnly?: boolean;
 }

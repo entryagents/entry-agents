@@ -6145,7 +6145,9 @@ const runAgentStep = async (
                 }),
               );
             },
-            getReadToken: async (): Promise<string | null> => {
+            getReadToken: async (
+              signal?: AbortSignal,
+            ): Promise<string | null> => {
               // Unattended review must not inherit the user's account-wide
               // OAuth token; resolve a repository-scoped installation token.
               if (!stepReadOnlyGithub) {
@@ -6156,6 +6158,7 @@ const runAgentStep = async (
                 );
                 if (oauthToken) return oauthToken;
               }
+              if (signal?.aborted) return null;
               if (githubContext.repoOwner && githubContext.repoName) {
                 const { verifyRepoAccess } =
                   await import("@/lib/github/access");
@@ -6164,11 +6167,14 @@ const runAgentStep = async (
                 const access = stepReadOnlyGithub
                   ? await import("@/lib/github/review-repo-access")
                       .then(({ verifyReviewRepoAccess }) =>
-                        verifyReviewRepoAccess({
-                          userId,
-                          repoOwner: githubContext.repoOwner!,
-                          repoName: githubContext.repoName!,
-                        }),
+                        verifyReviewRepoAccess(
+                          {
+                            userId,
+                            repoOwner: githubContext.repoOwner!,
+                            repoName: githubContext.repoName!,
+                          },
+                          signal,
+                        ),
                       )
                       .catch(() => null)
                   : await verifyRepoAccess({
@@ -6178,17 +6184,28 @@ const runAgentStep = async (
                     })
                       .then((result) => (result.ok ? result : null))
                       .catch(() => null);
-                if (access) {
+                if (access && !signal?.aborted) {
                   const scoped = await mintInstallationToken({
                     installationId: access.installationId,
                     repositoryIds: [access.repositoryId],
+                    ...(signal ? { signal } : {}),
                     permissions: {
                       contents: "read",
                       pull_requests: "read",
                       issues: "read",
                     },
                   }).catch(() => null);
-                  if (scoped?.token) return scoped.token;
+                  if (scoped?.token && !signal?.aborted) return scoped.token;
+                  if (scoped?.token) {
+                    // A minted token returned after deadline is not usable.
+                    // Revocation gets its own bounded signal for cleanup.
+                    const { revokeInstallationToken } =
+                      await import("@/lib/github/app");
+                    await revokeInstallationToken(
+                      scoped.token,
+                      AbortSignal.timeout(10_000),
+                    ).catch(() => {});
+                  }
                 }
               }
               return null;

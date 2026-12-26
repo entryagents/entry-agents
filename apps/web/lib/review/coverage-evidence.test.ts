@@ -3,6 +3,7 @@ import {
   collectReviewCoverageEvidence,
   hasVerifiedReviewCoverage,
 } from "./coverage-evidence";
+import { extractPrReviewPayload } from "./publishable-output";
 
 const sha = "a".repeat(40);
 const target = {
@@ -94,6 +95,41 @@ test("approval evidence requires exact head/base bracketing and complete modern 
     verify({ type: "text", text: JSON.stringify([head, receipt, file, head]) }),
   ).toBe(false);
   expect(verify(head, list, diff, file, head)).toBe(false);
+});
+test("an authorization timeout never substitutes for required evidence or publishes approval", () => {
+  const receipt = patchPage(1, false, changed("a.ts"));
+  const timedOutFile = {
+    ...file,
+    output: {
+      ok: false,
+      error: "GitHub read authorization was interrupted or timed out.",
+    },
+  };
+  const evidence = collectReviewCoverageEvidence([
+    head,
+    receipt,
+    timedOutFile,
+    head,
+  ]);
+  expect(evidence.some((entry) => entry.action === "file")).toBe(false);
+  const complete = hasVerifiedReviewCoverage(evidence, target);
+  expect(complete).toBe(false);
+  // Even a dishonest or mistaken model claiming complete coverage can't
+  // produce a GitHub approval without successful required read evidence.
+  const declaredApproval =
+    "```json\n" +
+    JSON.stringify({
+      verdict: "approve",
+      summary: "No blocking issues.",
+      coverage: "complete",
+      confidence: 5,
+      findings: [],
+    }) +
+    "\n```";
+  expect(extractPrReviewPayload(declaredApproval, complete).verdict).toBe(
+    "comment",
+  );
+  expect(verify(head, receipt, timedOutFile, file, head)).toBe(true);
 });
 test("deleted files require validated per-file patch, no impossible head file read", () => {
   const deleted = { ...changed("a.ts", "removed"), additions: 0, deletions: 1 };

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { githubReadTool } from "./github-read";
 
 const originalFetch = globalThis.fetch;
@@ -67,6 +67,96 @@ describe("read-only review GitHub scope", () => {
       error: "No authorized repository-scoped review read token.",
     });
     expect(getGitToken).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  test("a stalled scoped-token resolver cannot consume the entire workflow step", async () => {
+    // Accelerate the actual auth deadline, not the resolver.
+    const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
+      originalTimeout(ms === 30_000 ? 10 : ms),
+    );
+    const fetchMock = mock(async () => Response.json({}));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const getGitToken = mock(async () => "must-not-be-used");
+    let receivedSignal: AbortSignal | undefined;
+    let rejectLate: (error: Error) => void = () => {};
+    const getReadToken = mock(
+      (signal?: AbortSignal) =>
+        new Promise<string | null>((_resolve, reject) => {
+          receivedSignal = signal;
+          rejectLate = reject;
+        }),
+    );
+    let fixtureTimer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([
+        githubReadTool.execute!(
+          { action: "get_pr", prNumber: 1 },
+          {
+            toolCallId: "test",
+            messages: [],
+            experimental_context: {
+              github: {
+                readOnly: true,
+                repoOwner: "owner",
+                repoName: "repo",
+                getReadToken,
+                getGitToken,
+              },
+            },
+          },
+        ),
+        new Promise<never>((_resolve, reject) => {
+          fixtureTimer = setTimeout(
+            () => reject(new Error("review auth did not settle")),
+            250,
+          );
+        }),
+      ]);
+      expect(result).toMatchObject({
+        ok: false,
+        error: "GitHub read authorization was interrupted or timed out.",
+      });
+      expect(receivedSignal?.aborted).toBe(true);
+      expect(getReadToken).toHaveBeenCalledTimes(1);
+      expect(getGitToken).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+      rejectLate(new Error("late dependency rejection"));
+      await Promise.resolve();
+    } finally {
+      if (fixtureTimer !== undefined) clearTimeout(fixtureTimer);
+      timeout.mockRestore();
+    }
+  });
+
+  test("caller cancellation is propagated before dispatching another read", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const fetchMock = mock(async () => Response.json({}));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const getReadToken = mock(async () => "must-not-be-used");
+    const result = await githubReadTool.execute!(
+      { action: "get_pr", prNumber: 1 },
+      {
+        toolCallId: "test",
+        messages: [],
+        abortSignal: controller.signal,
+        experimental_context: {
+          github: {
+            readOnly: true,
+            repoOwner: "owner",
+            repoName: "repo",
+            getReadToken,
+          },
+        },
+      },
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: "GitHub read authorization was interrupted or timed out.",
+    });
+    expect(getReadToken).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

@@ -92,6 +92,7 @@ export async function mintInstallationToken(params: {
   installationId: number;
   repositoryIds: number[];
   permissions: GitHubInstallationTokenPermissions;
+  signal?: AbortSignal;
 }): Promise<ScopedInstallationToken> {
   const { installationId, repositoryIds, permissions } = params;
 
@@ -100,6 +101,7 @@ export async function mintInstallationToken(params: {
   }
 
   const appJwt = await getAppJwt();
+  params.signal?.throwIfAborted();
   const response = await fetch(
     `https://api.github.com/app/installations/${installationId}/access_tokens`,
     {
@@ -109,6 +111,7 @@ export async function mintInstallationToken(params: {
         Accept: "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
       },
+      ...(params.signal ? { signal: params.signal } : {}),
       body: JSON.stringify({
         repository_ids: repositoryIds,
         permissions,
@@ -146,8 +149,10 @@ export async function mintInstallationToken(params: {
  */
 export async function mintReadOnlyInstallationToken(
   installationId: number,
+  signal?: AbortSignal,
 ): Promise<string> {
   const appJwt = await getAppJwt();
+  signal?.throwIfAborted();
   const response = await fetch(
     `https://api.github.com/app/installations/${installationId}/access_tokens`,
     {
@@ -157,6 +162,7 @@ export async function mintReadOnlyInstallationToken(
         Accept: "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
       },
+      ...(signal ? { signal } : {}),
       body: JSON.stringify({
         permissions: { metadata: "read" },
       }),
@@ -179,9 +185,13 @@ export async function mintReadOnlyInstallationToken(
   return parsed.data.token;
 }
 
-export async function revokeInstallationToken(token: string): Promise<void> {
+export async function revokeInstallationToken(
+  token: string,
+  signal?: AbortSignal,
+): Promise<void> {
   const response = await fetch("https://api.github.com/installation/token", {
     method: "DELETE",
+    ...(signal ? { signal } : {}),
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github+json",
@@ -202,19 +212,25 @@ export async function withScopedInstallationOctokit<T>(params: {
   repositoryId: number;
   permissions: GitHubInstallationTokenPermissions;
   operation: (octokit: Octokit) => Promise<T>;
+  signal?: AbortSignal;
 }): Promise<T> {
   const scopedToken = await mintInstallationToken({
     installationId: params.installationId,
     repositoryIds: [params.repositoryId],
     permissions: params.permissions,
+    ...(params.signal ? { signal: params.signal } : {}),
   });
 
   const octokit = new Octokit({ auth: scopedToken.token });
 
   try {
+    params.signal?.throwIfAborted();
     return await params.operation(octokit);
   } finally {
-    await revokeInstallationToken(scopedToken.token);
+    await revokeInstallationToken(
+      scopedToken.token,
+      params.signal ? AbortSignal.timeout(10_000) : undefined,
+    );
   }
 }
 

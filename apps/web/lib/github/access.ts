@@ -73,11 +73,20 @@ export async function verifyRepoAccess(params: {
   owner: string;
   repo: string;
   requiredUserPermission?: RequiredRepoUserPermission;
+  signal?: AbortSignal;
 }): Promise<RepoAccessResult> {
-  const { userId, owner, repo, requiredUserPermission = "read" } = params;
+  const {
+    userId,
+    owner,
+    repo,
+    requiredUserPermission = "read",
+    signal,
+  } = params;
+  signal?.throwIfAborted();
 
   // 1. check user can see the repo
   const userOctokit = await getUserOctokit(userId);
+  signal?.throwIfAborted();
   if (!userOctokit) {
     return { ok: false, reason: "no_user_token" };
   }
@@ -85,7 +94,11 @@ export async function verifyRepoAccess(params: {
   let repositoryId: number;
   let defaultBranch: string;
   try {
-    const userRepoResponse = await userOctokit.rest.repos.get({ owner, repo });
+    const userRepoResponse = await userOctokit.rest.repos.get({
+      owner,
+      repo,
+      ...(signal ? { request: { signal } } : {}),
+    });
     repositoryId = userRepoResponse.data.id;
     defaultBranch = userRepoResponse.data.default_branch;
     if (
@@ -102,8 +115,10 @@ export async function verifyRepoAccess(params: {
     throw error;
   }
 
+  signal?.throwIfAborted();
   // 2. check installation exists for this owner
   let installation = await getInstallationByAccountLogin(userId, owner);
+  signal?.throwIfAborted();
   if (!installation) {
     // The DB row can be missing even though the user genuinely has the
     // GitHub App installed -- e.g. the install-flow callback's sync call
@@ -111,11 +126,18 @@ export async function verifyRepoAccess(params: {
     // retried. Before telling the user "go install the app" (misleading if
     // they already did), attempt one live re-sync against GitHub's API.
     const token = await getUserGitHubToken(userId);
+    signal?.throwIfAborted();
     if (token) {
       try {
-        await syncUserInstallationsWithRetry(userId, token);
+        await syncUserInstallationsWithRetry(
+          userId,
+          token,
+          signal ? { signal } : undefined,
+        );
+        signal?.throwIfAborted();
         installation = await getInstallationByAccountLogin(userId, owner);
       } catch (error) {
+        signal?.throwIfAborted();
         if (error instanceof GitHubSyncTransientError) {
           // We genuinely can't tell right now whether the installation
           // exists -- surface a distinct, retryable reason instead of the
@@ -132,14 +154,20 @@ export async function verifyRepoAccess(params: {
     }
   }
 
+  signal?.throwIfAborted();
   // 3. check installation covers this specific repo
   try {
     await withScopedInstallationOctokit({
       installationId: installation.installationId,
       repositoryId,
       permissions: { contents: "read" },
+      ...(signal ? { signal } : {}),
       operation: async (installationOctokit) => {
-        await installationOctokit.rest.repos.get({ owner, repo });
+        await installationOctokit.rest.repos.get({
+          owner,
+          repo,
+          ...(signal ? { request: { signal } } : {}),
+        });
       },
     });
   } catch (error: unknown) {
@@ -156,6 +184,7 @@ export async function verifyRepoAccess(params: {
     throw error;
   }
 
+  signal?.throwIfAborted();
   return {
     ok: true,
     installationId: installation.installationId,
