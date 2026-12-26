@@ -1499,6 +1499,48 @@ function mergeAssistantPayloadPreservingText(
   return { parts: finalPartsCol, metadata: mergedMeta };
 }
 
+/** A terminal unknown outcome may have completed external side effects after
+ * the workflow's last returned step. Never replace newer saved tool/text or
+ * usage receipts with the orchestration frame's stale in-memory assistant.
+ * Existing metadata column retains merged fields; mirror it into the wrapper
+ * so both storage formats render the same safe failure notice. */
+function annotateUnconfirmedAssistantCheckpoint(
+  storedParts: unknown,
+  storedMetadata: unknown,
+  failureNotice: string,
+): { parts: unknown; metadata: Record<string, unknown> } {
+  const wrapped =
+    isRecord(storedParts) && !Array.isArray(storedParts)
+      ? storedParts
+      : undefined;
+  const parts = Array.isArray(storedParts)
+    ? storedParts
+    : Array.isArray(wrapped?.parts)
+      ? wrapped.parts
+      : [];
+  const metadata = {
+    ...(isRecord(wrapped?.metadata) ? wrapped.metadata : {}),
+    ...(isRecord(storedMetadata) ? storedMetadata : {}),
+    turnError: failureNotice,
+  };
+  const containsText = parts.some(
+    (part) =>
+      isRecord(part) &&
+      part.type === "text" &&
+      typeof part.text === "string" &&
+      part.text.trim().length > 0,
+  );
+  const annotatedParts = containsText
+    ? parts
+    : [...parts, { type: "text", text: failureNotice }];
+  return {
+    parts: wrapped
+      ? { ...wrapped, parts: annotatedParts, metadata }
+      : annotatedParts,
+    metadata,
+  };
+}
+
 /**
  * Browser stop snapshots are observations of a streaming prefix, not edits.
  * Retain the durable spine and accept only compatible progress. A divergent
@@ -1751,8 +1793,21 @@ type UpsertChatMessageAndClearActiveStreamResult =
 export async function upsertChatMessageAndClearActiveStream(
   data: NewChatMessage,
   workflowRunId: string,
-  opts?: { finalizeStatus?: ChatRunStatus },
+  opts?: {
+    finalizeStatus?: ChatRunStatus;
+    /** Safe server-authored notice for a lost/unconfirmed execution outcome. */
+    unconfirmedFailureNotice?: string;
+  },
 ): Promise<UpsertChatMessageAndClearActiveStreamResult> {
+  const failureNotice = opts?.unconfirmedFailureNotice;
+  if (
+    failureNotice !== undefined &&
+    (!failureNotice.trim() ||
+      data.role !== "assistant" ||
+      opts?.finalizeStatus !== "failed")
+  ) {
+    return { status: "conflict" };
+  }
   return db.transaction(async (tx) => {
     // Acquire ownership BEFORE mutating the message, not just before
     // clearing the pointer. Same assistant IDs span continuation segments.
@@ -1761,10 +1816,18 @@ export async function upsertChatMessageAndClearActiveStream(
         activeStreamId: chats.activeStreamId,
         lastSettledStreamId: chats.lastSettledStreamId,
         status: chats.status,
+        activeAssistantIdentity: chats.activeAssistantIdentity,
       })
       .from(chats)
       .where(eq(chats.id, data.chatId))
       .for("update");
+    if (
+      failureNotice !== undefined &&
+      (owner?.activeAssistantIdentity?.workflowRunId !== workflowRunId ||
+        owner.activeAssistantIdentity.assistantMessageId !== data.id)
+    ) {
+      return { status: "conflict" };
+    }
     if (
       !owner ||
       owner.activeStreamId !== workflowRunId ||
@@ -1791,9 +1854,20 @@ export async function upsertChatMessageAndClearActiveStream(
       }
       return { status: "conflict" };
     }
+    const insertData =
+      failureNotice === undefined
+        ? data
+        : {
+            ...data,
+            ...annotateUnconfirmedAssistantCheckpoint(
+              data.parts,
+              data.metadata,
+              failureNotice,
+            ),
+          };
     const [inserted] = await tx
       .insert(chatMessages)
-      .values(data)
+      .values(insertData)
       .onConflictDoNothing({ target: chatMessages.id })
       .returning();
 
@@ -1814,14 +1888,20 @@ export async function upsertChatMessageAndClearActiveStream(
         status = "conflict";
       } else {
         const merged =
-          data.role === "assistant"
-            ? mergeAssistantPayloadPreservingText(
+          failureNotice !== undefined
+            ? annotateUnconfirmedAssistantCheckpoint(
                 existing.parts,
                 existing.metadata,
-                data.parts,
-                data.metadata,
+                failureNotice,
               )
-            : { parts: data.parts, metadata: data.metadata };
+            : data.role === "assistant"
+              ? mergeAssistantPayloadPreservingText(
+                  existing.parts,
+                  existing.metadata,
+                  data.parts,
+                  data.metadata,
+                )
+              : { parts: data.parts, metadata: data.metadata };
 
         if (
           data.role === "assistant" &&

@@ -91,6 +91,14 @@ const spies = {
   persistAssistantMessageInternal: mock(
     (_chatId?: unknown, _message?: unknown) => Promise.resolve(),
   ),
+  persistUnconfirmedAssistantFailureStep: mock(
+    (
+      _chatId: unknown,
+      fallback: unknown,
+      _runId: unknown,
+      _errorText: unknown,
+    ) => Promise.resolve({ kind: "settled", message: fallback }),
+  ),
   persistFinalAssistantMessage: mock(
     (_chatId?: unknown, _message?: unknown, _workflowRunId?: unknown) =>
       Promise.resolve(true),
@@ -140,6 +148,7 @@ const spies = {
     }
   }),
   recordWorkflowUsage: mock(() => Promise.resolve()),
+  notifyChatFailedStep: mock((_params: unknown) => Promise.resolve()),
   finalizeAutomationOrPrReviewRunStep: mock((_params: unknown) =>
     Promise.resolve(),
   ),
@@ -229,6 +238,12 @@ let agentStreamParts: Array<Record<string, unknown>> = [];
 let agentStreamSetupError: Error | undefined;
 let agentRawStreamError: Error | undefined;
 let agentStreamAttempts = 0;
+let agentMetadataStalls = false;
+let onAgentAttempt: ((attempt: number) => void) | undefined;
+let agentSkipFinishCallback = false;
+let testStoredAssistantRow:
+  | { id: string; role: string; parts: unknown; metadata?: unknown }
+  | undefined;
 let simulateWorkspaceToolDemand = false;
 let demandKickCalls = 0;
 let agentAssistantParts: Array<Record<string, unknown>> | undefined;
@@ -316,7 +331,10 @@ mock.module("workflow/api", () => ({
   }),
 }));
 
-mock.module("./chat-post-finish", () => spies);
+mock.module("./chat-post-finish", () => ({
+  ...spies,
+  normalizeStoredChatMessage: realChatPostFinish.normalizeStoredChatMessage,
+}));
 
 mock.module("@/lib/db/workflow-runs", () => ({
   ...realDbWorkflowRuns,
@@ -339,6 +357,7 @@ mock.module("@/app/config", () => ({
     }) => {
       agentStreamOptions.push(options);
       agentStreamAttempts++;
+      onAgentAttempt?.(agentStreamAttempts);
       if (simulateWorkspaceToolDemand) {
         const gate = options?.sandboxLifecycleHooks?.beforeCommand;
         if (!gate) throw new Error("Missing workspace demand gate");
@@ -348,6 +367,7 @@ mock.module("@/app/config", () => ({
       }
       if (agentStreamSetupError) throw agentStreamSetupError;
       agentInputMessages = structuredClone(messages);
+      const agentSteps = buildAgentSteps();
       return {
         toUIMessageStream: (opts: {
           sendStart?: boolean;
@@ -416,7 +436,7 @@ mock.module("@/app/config", () => ({
                   };
                 }
               }
-              if (streamOnFinishCallback) {
+              if (streamOnFinishCallback && !agentSkipFinishCallback) {
                 streamOnFinishCallback({
                   responseMessage: assistantMessage,
                 });
@@ -428,7 +448,11 @@ mock.module("@/app/config", () => ({
         finishReason: Promise.resolve(agentFinishReason),
         rawFinishReason: Promise.resolve(agentRawFinishReason),
         response: Promise.resolve(agentResponse),
-        steps: Promise.resolve(buildAgentSteps()),
+        steps: agentMetadataStalls
+          ? new Promise((resolve) => {
+              setTimeout(() => resolve(agentSteps), 12_000);
+            })
+          : Promise.resolve(agentSteps),
       };
     },
   },
@@ -508,6 +532,10 @@ mock.module("@entry-agents/agent", () => ({}));
 mock.module("@/lib/db/sessions", () => ({
   ...realDbSessions,
   getChatById: async () => testChatRecord,
+  getChatMessageByIdForChat: async (messageId: string, chatId: string) =>
+    chatId === "chat-1" && testStoredAssistantRow?.id === messageId
+      ? testStoredAssistantRow
+      : undefined,
   getSessionById: async () => testSessionRecord,
 }));
 
@@ -772,6 +800,10 @@ beforeEach(() => {
   agentStreamSetupError = undefined;
   agentRawStreamError = undefined;
   agentStreamAttempts = 0;
+  agentMetadataStalls = false;
+  onAgentAttempt = undefined;
+  agentSkipFinishCallback = false;
+  testStoredAssistantRow = undefined;
   simulateWorkspaceToolDemand = false;
   demandKickCalls = 0;
   agentStreamParts = [
@@ -1172,6 +1204,239 @@ describe("runAgentWorkflow", () => {
       "paid version is available",
     );
   });
+
+  test("metadata stall after a later UI step retains its newer fenced checkpoint and fails the review without replay", async () => {
+    agentFinishReason = "tool-calls";
+    agentAssistantParts = [{ type: "text", text: "Initial review progress" }];
+    agentStreamParts = [
+      { type: "text-start", id: "first-text" },
+      {
+        type: "text-delta",
+        id: "first-text",
+        delta: "Initial review progress",
+      },
+      { type: "text-end", id: "first-text" },
+      {
+        type: "finish-step",
+        finishReason: "tool-calls",
+        usage: agentTotalUsage,
+      },
+    ];
+    agentResponseMessages = [
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "first",
+            toolName: "github_read",
+            input: {},
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "first",
+            toolName: "github_read",
+            output: { type: "json", value: { ok: true } },
+          },
+        ],
+      },
+    ];
+    agentResponse = { messages: agentResponseMessages };
+    const laterTool = {
+      type: "tool-github_read",
+      toolCallId: "second",
+      state: "output-available",
+      input: {},
+      output: { ok: true },
+    };
+    const oldUsage = { ...agentTotalUsage };
+    onAgentAttempt = (attempt) => {
+      if (attempt !== 2) return;
+      agentMetadataStalls = true;
+      agentSkipFinishCallback = true;
+      agentFinishReason = "stop";
+      agentTotalUsage = { inputTokens: 40, outputTokens: 12, totalTokens: 52 };
+      agentStreamParts = [
+        { type: "start-step" },
+        { type: "text-start", id: "later" },
+        { type: "text-delta", id: "later", delta: "New second-step progress" },
+        { type: "text-end", id: "later" },
+        {
+          type: "tool-input-available",
+          toolCallId: "second",
+          toolName: "github_read",
+          input: {},
+        },
+        {
+          type: "tool-output-available",
+          toolCallId: "second",
+          output: { ok: true },
+        },
+        { type: "finish-step", finishReason: "stop", usage: agentTotalUsage },
+      ];
+    };
+    spies.persistUnconfirmedAssistantFailureStep.mockImplementationOnce(
+      async (_chatId, fallback, _runId, errorText) => {
+        const old = fallback as { parts: unknown[] };
+        expect(old.parts).not.toContainEqual({
+          type: "text",
+          text: "New second-step progress",
+        });
+        const current = spies.persistAssistantMessageInternal.mock.calls.at(
+          -1,
+        )?.[1] as {
+          id: string;
+          role: "assistant";
+          parts: unknown[];
+          metadata: Record<string, unknown>;
+        };
+        expect(current.parts).toContainEqual({
+          type: "text",
+          text: "New second-step progress",
+        });
+        expect(current.parts).toContainEqual(
+          expect.objectContaining(laterTool),
+        );
+        expect(current.metadata.totalMessageUsage).toMatchObject({
+          inputTokens: 50,
+          outputTokens: 17,
+        });
+        return {
+          kind: "settled",
+          message: {
+            ...current,
+            metadata: { ...current.metadata, turnError: errorText },
+          },
+        };
+      },
+    );
+
+    await expect(
+      runAgentWorkflow(
+        makeOptions({
+          prReviewRunId: "review-test",
+          unattended: true,
+          maxSteps: 10,
+        }),
+      ),
+    ).rejects.toThrow(
+      "The run was interrupted before its last step could be confirmed.",
+    );
+    expect(agentStreamAttempts).toBe(2);
+    expect(sleepCalls).toHaveLength(0);
+    expect(spies.persistUnconfirmedAssistantFailureStep).toHaveBeenCalledTimes(
+      1,
+    );
+    expect(spies.persistAssistantMessage).not.toHaveBeenCalled();
+    expect(spies.releaseUserBillingTurnStep).toHaveBeenCalledWith(
+      "user-1",
+      "wrun_test-123",
+    );
+    expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+      expect.objectContaining({ workflowStatus: "failed", assistantText: "" }),
+    );
+    const usage = spies.recordWorkflowUsage.mock.calls.at(-1) as
+      | unknown[]
+      | undefined;
+    expect(usage?.[2]).toMatchObject(oldUsage);
+    expect(usage?.[3]).toMatchObject({
+      parts: expect.arrayContaining([expect.objectContaining(laterTool)]),
+      metadata: expect.objectContaining({
+        totalMessageUsage: expect.objectContaining({
+          inputTokens: 50,
+          outputTokens: 17,
+        }),
+      }),
+    });
+  }, 20_000);
+
+  test.each(["interactive", "review"])(
+    "lost-step recovery with superseded/cancelled %s ownership skips session and PR finalization",
+    async (kind) => {
+      agentStreamSetupError = new Error(
+        'Step "runAgentStep" exceeded max retries (0 retries): attempt 1 started and never recorded a result.',
+      );
+      spies.persistUnconfirmedAssistantFailureStep.mockImplementationOnce(
+        async () => ({ kind: "conflict", message: undefined }),
+      );
+      await runAgentWorkflow(
+        makeOptions(
+          kind === "review"
+            ? { prReviewRunId: "review-stale", unattended: true }
+            : {},
+        ),
+      );
+      expect(
+        spies.persistUnconfirmedAssistantFailureStep,
+      ).toHaveBeenCalledTimes(1);
+      expect(spies.persistAssistantMessage).not.toHaveBeenCalled();
+      expect(spies.reconcileSessionStatusStep).not.toHaveBeenCalled();
+      expect(spies.finalizeAutomationOrPrReviewRunStep).not.toHaveBeenCalled();
+      expect(spies.notifyChatFailedStep).not.toHaveBeenCalled();
+      expect(spies.releaseUserBillingTurnStep).toHaveBeenCalledWith(
+        "user-1",
+        "wrun_test-123",
+      );
+      expect(spies.closeStream).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test("lost-step recovery DB error is not proof of superseded ownership", async () => {
+    agentStreamSetupError = new Error(
+      'Step "runAgentStep" exceeded max retries (0 retries): attempt 1 started and never recorded a result.',
+    );
+    spies.persistUnconfirmedAssistantFailureStep.mockImplementationOnce(
+      async () => {
+        throw new Error("DB unavailable");
+      },
+    );
+    await expect(
+      runAgentWorkflow(
+        makeOptions({ prReviewRunId: "review-db-error", unattended: true }),
+      ),
+    ).rejects.toThrow(/last step could be confirmed/);
+    expect(spies.persistAssistantMessage).not.toHaveBeenCalled();
+    expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+      expect.objectContaining({ workflowStatus: "failed", assistantText: "" }),
+    );
+  });
+
+  test.each(["legacy", "wrapped"])(
+    "generic failure recovery reads the stored %s assistant",
+    async (shape) => {
+      const wrapped = shape === "wrapped";
+      const parts = [{ type: "text", text: "Saved live progress" }];
+      const metadata = { totalMessageCost: 0.005 };
+      testStoredAssistantRow = {
+        id: "gen-id-1",
+        role: "assistant",
+        parts: wrapped
+          ? { id: "gen-id-1", role: "assistant", parts, metadata }
+          : parts,
+        metadata,
+      };
+      agentStreamSetupError = paidRouteUnavailableError();
+      await expect(runAgentWorkflow(makeOptions())).rejects.toThrow(
+        /model unavailable/i,
+      );
+      expect(spies.persistAssistantMessage).toHaveBeenCalledWith(
+        "chat-1",
+        expect.objectContaining({
+          parts,
+          metadata: expect.objectContaining({
+            totalMessageCost: 0.005,
+            turnError: expect.stringContaining("Model unavailable"),
+          }),
+        }),
+        "wrun_test-123",
+      );
+    },
+  );
 
   test("permanent provider setup errors make one attempt without transport or durable retry", async () => {
     agentStreamSetupError = paidRouteUnavailableError();

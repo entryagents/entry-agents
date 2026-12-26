@@ -55,11 +55,14 @@ export async function getGitHubUsername(
  */
 export async function getGitHubUsernameStrict(
   userId: string,
+  signal?: AbortSignal,
 ): Promise<string | null> {
   const token = await getUserGitHubToken(userId);
+  signal?.throwIfAborted();
   if (!token) return null;
 
   const res = await fetch("https://api.github.com/user", {
+    ...(signal ? { signal } : {}),
     headers: {
       Authorization: `Bearer ${token}`,
       Accept: "application/vnd.github.v3+json",

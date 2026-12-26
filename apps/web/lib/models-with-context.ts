@@ -214,10 +214,15 @@ async function fetchGatewayModelsUncached(): Promise<GatewayModel[]> {
   // workflow context too (it's a no-op wrapper around globalThis.fetch when
   // there's no active workflow run), so this one import works for both the
   // plain /api/models route handler and the workflow call site.
-  const fetchImpl =
-    typeof globalThis.fetch === "function" ? globalThis.fetch : workflowFetch;
+  const hasNativeFetch = typeof globalThis.fetch === "function";
+  const fetchImpl = hasNativeFetch ? globalThis.fetch : workflowFetch;
   const response = await fetchImpl(`${baseURL.replace(/\/$/, "")}/models`, {
     headers: { Authorization: `Bearer ${apiKey}` },
+    // Native fetch is used by route handlers and runAgentStep. Bound both
+    // opening the connection and consuming the response body, before the
+    // step's regular cancellation monitor starts. Preserve the workflow
+    // fallback's serializable request options (AbortSignal is a live object).
+    ...(hasNativeFetch ? { signal: AbortSignal.timeout(10_000) } : {}),
   });
 
   if (!response.ok) {

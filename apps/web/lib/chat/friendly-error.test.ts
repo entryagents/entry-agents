@@ -90,6 +90,35 @@ describe("repeat-failure recovery hints", () => {
 });
 
 describe("classifyChatError", () => {
+  test("a lost durable step is a failed run, not an intentional stop", () => {
+    const raw =
+      'Step "runAgentStep" exceeded max retries (0 retries): attempt 1 started and never recorded a result. The invocation running it likely crashed, ran out of memory, hit its timeout, or was stopped before it could record the result.';
+    for (const error of [
+      raw,
+      new Error(raw),
+      new Error("outer", { cause: new Error(raw) }),
+    ]) {
+      expect(classifyChatError(error)).toBe("durable_step_lost");
+      const safeText = toFriendlyChatErrorText(error);
+      expect(safeText).toBe(
+        "The run was interrupted before its last step could be confirmed. Review saved progress before continuing.",
+      );
+      expect(isFriendlyChatErrorText(safeText)).toBe(true);
+      expect(classifyChatError(safeText)).toBe("durable_step_lost");
+      expect(classifyChatError(new Error(safeText))).toBe("durable_step_lost");
+      expect(classifyChatError({ message: safeText })).toBe(
+        "durable_step_lost",
+      );
+      expect(classifyChatError({ cause: { message: safeText } })).toBe(
+        "durable_step_lost",
+      );
+      expect(toFriendlyChatErrorText(error, true)).toBe(safeText);
+    }
+    expect(classifyChatError(new Error("operation aborted"))).toBe("aborted");
+    expect(toFriendlyChatErrorText(new Error("operation aborted"))).toBe(
+      "Stopped.",
+    );
+  });
   test("Muse paid-only 404 is unavailable, not empty output; no raw provider slug is exposed", () => {
     const error = Object.assign(
       new Error(

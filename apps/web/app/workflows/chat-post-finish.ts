@@ -286,6 +286,58 @@ export async function persistAssistantMessage(
   await persistAssistantMessageInternal(chatId, message, workflowRunId);
 }
 
+/** Atomically attach a terminal failure notice to the exact currently owned
+ * assistant. The database, not a stale workflow frame, selects the latest
+ * checkpoint and fences off subsequent writes by clearing the stream. */
+export async function persistUnconfirmedAssistantFailureStep(
+  chatId: string,
+  fallback: WebAgentUIMessage,
+  workflowRunId: string,
+  errorText: string,
+): Promise<
+  { kind: "settled"; message: WebAgentUIMessage } | { kind: "conflict" }
+> {
+  "use step";
+
+  try {
+    const {
+      upsertChatMessageAndClearActiveStream,
+      updateChatAssistantActivity,
+    } = await import("@/lib/db/sessions");
+    const sanitized = sanitizeMessageForDatabase(dedupeMessageParts(fallback));
+    const result = await upsertChatMessageAndClearActiveStream(
+      {
+        id: fallback.id,
+        chatId,
+        role: "assistant",
+        parts: sanitized,
+        metadata: sanitized.metadata
+          ? sanitizePostgresJsonValue(withoutUndefined(sanitized.metadata))
+          : undefined,
+      },
+      workflowRunId,
+      { finalizeStatus: "failed", unconfirmedFailureNotice: errorText },
+    );
+    if (result.status === "conflict" || !result.chatFinalized)
+      return { kind: "conflict" };
+    await updateChatAssistantActivity(chatId, new Date()).catch(() => {});
+    return {
+      kind: "settled",
+      message: withoutUndefined({
+        ...normalizeStoredChatMessage(result.message),
+        id: result.message.id,
+        role: "assistant" as const,
+      }),
+    };
+  } catch (error) {
+    console.warn(
+      "[workflow] Failed to settle unconfirmed assistant failure:",
+      error,
+    );
+    throw error;
+  }
+}
+
 /**
  * Atomic final persist (upstream open-agents #845): the assistant
  * message, the activeStreamId clear and the terminal "completed"
@@ -1230,7 +1282,7 @@ export interface StartNextQueuedWorkflowParams {
   rethrowOnStartError?: boolean;
 }
 
-function normalizeStoredChatMessage(row: {
+export function normalizeStoredChatMessage(row: {
   id: string;
   role: string;
   parts: unknown;

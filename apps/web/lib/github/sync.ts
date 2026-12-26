@@ -128,7 +128,7 @@ async function delay(ms: number): Promise<void> {
 export async function syncUserInstallationsWithRetry(
   userId: string,
   token: string,
-  options: { attempts?: number; delayMs?: number } = {},
+  options: { attempts?: number; delayMs?: number; signal?: AbortSignal } = {},
 ): Promise<number | null> {
   const attempts = options.attempts ?? 3;
   const delayMs = options.delayMs ?? 500;
@@ -137,13 +137,22 @@ export async function syncUserInstallationsWithRetry(
 
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
-      const username = await getGitHubUsernameStrict(userId);
+      options.signal?.throwIfAborted();
+      const username = options.signal
+        ? await getGitHubUsernameStrict(userId, options.signal)
+        : await getGitHubUsernameStrict(userId);
       if (!username) {
         // Real auth failure (401/403) -- not transient, don't retry.
         return null;
       }
-      return await syncUserInstallations(userId, token, username);
+      return await syncUserInstallations(
+        userId,
+        token,
+        username,
+        options.signal,
+      );
     } catch (error) {
+      options.signal?.throwIfAborted();
       lastError = error;
       if (!isTransientSyncError(error)) {
         // Real auth failure surfaced via syncUserInstallations -- don't retry.
@@ -161,17 +170,19 @@ export async function syncUserInstallationsWithRetry(
   );
 }
 
-async function fetchUserInstallations(userToken: string) {
+async function fetchUserInstallations(userToken: string, signal?: AbortSignal) {
   const installations: z.infer<typeof userInstallationSchema>[] = [];
   const perPage = 100;
   let page = 1;
 
   while (true) {
+    signal?.throwIfAborted();
     const url = new URL("https://api.github.com/user/installations");
     url.searchParams.set("per_page", String(perPage));
     url.searchParams.set("page", String(page));
 
     const response = await fetch(url, {
+      ...(signal ? { signal } : {}),
       headers: {
         Authorization: `Bearer ${userToken}`,
         Accept: "application/vnd.github.v3+json",
@@ -211,8 +222,11 @@ async function fetchUserInstallations(userToken: string) {
 async function fetchAppInstallationByUrl(
   url: string,
   appJwt: string,
+  signal?: AbortSignal,
 ): Promise<z.infer<typeof userInstallationSchema> | null> {
+  signal?.throwIfAborted();
   const response = await fetch(url, {
+    ...(signal ? { signal } : {}),
     headers: {
       Authorization: `Bearer ${appJwt}`,
       Accept: "application/vnd.github+json",
@@ -254,6 +268,7 @@ const githubOrgListSchema = z.array(
 async function fetchUserInstallationsViaAppJwt(
   userToken: string,
   personalAccountLogin: string,
+  signal?: AbortSignal,
 ): Promise<z.infer<typeof userInstallationSchema>[]> {
   const { getAppJwt, isGitHubAppConfigured } = await import("./app");
   if (!isGitHubAppConfigured()) {
@@ -266,14 +281,17 @@ async function fetchUserInstallationsViaAppJwt(
   const personal = await fetchAppInstallationByUrl(
     `https://api.github.com/users/${encodeURIComponent(personalAccountLogin.trim())}/installation`,
     appJwt,
+    signal,
   );
   if (personal) {
     found.set(personal.id, personal);
   }
 
+  signal?.throwIfAborted();
   const orgsResponse = await fetch(
     "https://api.github.com/user/orgs?per_page=100",
     {
+      ...(signal ? { signal } : {}),
       headers: {
         Authorization: `Bearer ${userToken}`,
         Accept: "application/vnd.github.v3+json",
@@ -301,9 +319,11 @@ async function fetchUserInstallationsViaAppJwt(
           fetchAppInstallationByUrl(
             `https://api.github.com/orgs/${encodeURIComponent(org.login)}/installation`,
             appJwt,
+            signal,
           ).catch(() => null),
         ),
       );
+      signal?.throwIfAborted();
       for (const inst of orgInstallations) {
         if (inst) {
           found.set(inst.id, inst);
@@ -319,16 +339,24 @@ export async function syncUserInstallations(
   userId: string,
   userToken: string,
   personalAccountLogin: string,
+  signal?: AbortSignal,
 ): Promise<number> {
+  signal?.throwIfAborted();
   const { isGitHubOAuthAppToken } = await import("./oauth-config");
   const installations = isGitHubOAuthAppToken(userToken)
-    ? await fetchUserInstallationsViaAppJwt(userToken, personalAccountLogin)
-    : await fetchUserInstallations(userToken);
+    ? await fetchUserInstallationsViaAppJwt(
+        userToken,
+        personalAccountLogin,
+        signal,
+      )
+    : await fetchUserInstallations(userToken, signal);
+  signal?.throwIfAborted();
   const syncableInstallations = installations.filter((installation) =>
     isSyncableInstallation(installation, personalAccountLogin),
   );
 
   for (const installation of syncableInstallations) {
+    signal?.throwIfAborted();
     await upsertInstallation({
       userId,
       installationId: installation.id,
@@ -339,6 +367,7 @@ export async function syncUserInstallations(
     });
   }
 
+  signal?.throwIfAborted();
   await deleteInstallationsNotInList(
     userId,
     syncableInstallations.map((installation) => installation.id),
