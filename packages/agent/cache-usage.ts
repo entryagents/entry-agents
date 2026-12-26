@@ -192,7 +192,15 @@ function extractCounts(
   ]);
   const records = usageRecords(usage, providerMetadata);
   let read = directRead ?? readFromRecords(records) ?? 0;
-  let write = directWrite ?? writeFromRecords(records);
+  const persistedZero =
+    (
+      usage as
+        | (LanguageModelUsage & { entryReportedCacheWriteZero?: true })
+        | undefined
+    )?.entryReportedCacheWriteZero === true &&
+    usage?.inputTokenDetails?.cacheWriteTokens === 0;
+  let write =
+    directWrite ?? writeFromRecords(records) ?? (persistedZero ? 0 : undefined);
 
   // SDK inputTokens is total input, including cached read/write portions.
   // Reject conflicting fallback data rather than clamp it to an invented
@@ -258,13 +266,18 @@ export function enrichUsageWithProviderCache(
   // Keep validated lifetime details separate from the immutable provider
   // raw receipt. This survives a one-step subagent/synthesis handoff but
   // is deliberately not inferred or carried across aggregated steps.
-  const { entryCacheWriteDetails: priorDetails, ...baseUsage } =
-    usage as LanguageModelUsage & {
-      entryCacheWriteDetails?: CacheWriteDetails;
-    };
+  const {
+    entryCacheWriteDetails: priorDetails,
+    entryReportedCacheWriteZero: priorZero,
+    ...baseUsage
+  } = usage as LanguageModelUsage & {
+    entryCacheWriteDetails?: CacheWriteDetails;
+    entryReportedCacheWriteZero?: true;
+  };
   if (
     (read === 0 || currentRead === read) &&
     currentWrite === write &&
+    priorZero === (write === 0 ? true : undefined) &&
     JSON.stringify(priorDetails) === JSON.stringify(details) &&
     (usage.cachedInputTokens === read || read === 0)
   )
@@ -274,6 +287,7 @@ export function enrichUsageWithProviderCache(
   const enriched = {
     ...baseUsage,
     ...(details ? { entryCacheWriteDetails: details } : {}),
+    ...(write === 0 ? { entryReportedCacheWriteZero: true as const } : {}),
     cachedInputTokens: read,
     inputTokenDetails: {
       ...usage.inputTokenDetails,
