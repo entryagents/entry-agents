@@ -1,4 +1,5 @@
 import type { ModelMessage } from "ai";
+import { normalizeToolMessagePairs } from "@entry-agents/agent/tool-message-pairing";
 import { latestUserRequestsBeforeTail } from "@/lib/compact/continuation";
 import { withoutUndefined } from "@/app/workflows/serialization";
 import {
@@ -48,84 +49,8 @@ export type SerializableCompactionCheckpoint = {
  * `const` binding to a shared array across the loop.
  */
 export function stripDanglingToolCalls(messages: ModelMessage[]): void {
-  const resultedToolCallIds = new Set<string>();
-  const respondedApprovalIds = new Set<string>();
-  for (const message of messages) {
-    if (message.role === "tool" && Array.isArray(message.content)) {
-      for (const part of message.content) {
-        if (part.type === "tool-result") {
-          resultedToolCallIds.add(part.toolCallId);
-        } else if (part.type === "tool-approval-response") {
-          respondedApprovalIds.add(part.approvalId);
-        }
-      }
-    }
-  }
-  if (respondedApprovalIds.size > 0) {
-    for (const message of messages) {
-      if (message.role === "assistant" && Array.isArray(message.content)) {
-        for (const part of message.content) {
-          if (
-            part.type === "tool-approval-request" &&
-            respondedApprovalIds.has(part.approvalId)
-          ) {
-            resultedToolCallIds.add(part.toolCallId);
-          }
-        }
-      }
-    }
-  }
-
-  const callIds = new Set<string>();
-  const approvalIds = new Set<string>();
-  for (const message of messages) {
-    if (message.role === "assistant" && Array.isArray(message.content)) {
-      for (const part of message.content) {
-        if (part.type === "tool-call") callIds.add(part.toolCallId);
-        if (part.type === "tool-approval-request")
-          approvalIds.add(part.approvalId);
-      }
-    }
-  }
-  const sanitized = messages
-    .map((message): ModelMessage => {
-      if (message.role === "tool") {
-        const content = message.content.filter((part) =>
-          part.type === "tool-result"
-            ? callIds.has(part.toolCallId)
-            : approvalIds.has(part.approvalId),
-        );
-        return content.length === message.content.length
-          ? message
-          : { ...message, content };
-      }
-      if (message.role !== "assistant" || !Array.isArray(message.content)) {
-        return message;
-      }
-      const filteredContent = message.content.filter(
-        (part) =>
-          part.type !== "tool-call" ||
-          part.providerExecuted ||
-          resultedToolCallIds.has(part.toolCallId),
-      );
-      if (filteredContent.length === message.content.length) {
-        return message;
-      }
-      return { ...message, content: filteredContent };
-    })
-    .filter((message) => {
-      if (message.role !== "assistant" && message.role !== "tool") {
-        return true;
-      }
-      return !Array.isArray(message.content) || message.content.length > 0;
-    });
-
-  if (
-    sanitized.length !== messages.length ||
-    sanitized.some((message, index) => message !== messages[index])
-  ) {
-    messages.splice(0, messages.length, ...sanitized);
-  }
+  const sanitized = normalizeToolMessagePairs(messages);
+  if (sanitized !== messages) messages.splice(0, messages.length, ...sanitized);
 }
 
 export const loadCompactionCheckpointStep = async (

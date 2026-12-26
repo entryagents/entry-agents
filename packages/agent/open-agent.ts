@@ -1,4 +1,8 @@
 import {
+  normalizeToolMessagePairs,
+  isOpenAICompatibleToolHistory,
+} from "./context-management/tool-message-pairing";
+import {
   buildPreparedContextFingerprint,
   selectPreparedContinuation,
   type PreparedContextGuard,
@@ -427,17 +431,24 @@ export const openAgent = new ToolLoopAgent({
         ? (context.reportedBackgroundTaskIds as Set<string>)
         : new Set<string>();
 
-    rebuildReadFileState(messages, readFileState);
-    rebuildTeamBoardFromMessages(messages, context.teamId ?? "default-team");
-    const currentTodos = extractLatestTodos(messages);
+    const pairedMessages = normalizeToolMessagePairs(messages, {
+      openAICompatible: isOpenAICompatibleToolHistory(model),
+      allowTrailingApprovals: false,
+    });
+    rebuildReadFileState(pairedMessages, readFileState);
+    rebuildTeamBoardFromMessages(
+      pairedMessages,
+      context.teamId ?? "default-team",
+    );
+    const currentTodos = extractLatestTodos(pairedMessages);
 
     // Check if any detached background commands started earlier in the turn
     // (e.g., pnpm install, pnpm build, cargo build) have finished since the
     // previous step. If so, automatically inject a concise completion reminder
     // with exit code + output tail so the model never has to poll blindly.
-    let stepMessages = messages;
+    let stepMessages = pairedMessages;
     const pendingTaskIds = extractPendingBackgroundTaskIds(
-      messages,
+      pairedMessages,
       backgroundTaskIds,
       reportedBackgroundTaskIds,
     );
@@ -455,7 +466,7 @@ export const openAgent = new ToolLoopAgent({
         });
         if (completedTasks.length > 0) {
           stepMessages = [
-            ...messages,
+            ...pairedMessages,
             {
               role: "user" as const,
               content: formatBackgroundTaskReminders(completedTasks),
@@ -467,16 +478,22 @@ export const openAgent = new ToolLoopAgent({
 
     return {
       messages: addCacheControl({
-        messages: context.skipCompaction
-          ? stepMessages
-          : maybeCompactMessages({
-              messages: stepMessages,
-              model,
-              contextWindowOverride: context.contextWindow,
-              compactionThresholdOverride: context.compactionThreshold,
-              systemAndToolsTokensOverride: context.systemAndToolsTokens,
-              lastKnownInputTokens: context.lastKnownInputTokens,
-            }),
+        messages: normalizeToolMessagePairs(
+          context.skipCompaction
+            ? stepMessages
+            : maybeCompactMessages({
+                messages: stepMessages,
+                model,
+                contextWindowOverride: context.contextWindow,
+                compactionThresholdOverride: context.compactionThreshold,
+                systemAndToolsTokensOverride: context.systemAndToolsTokens,
+                lastKnownInputTokens: context.lastKnownInputTokens,
+              }),
+          {
+            openAICompatible: isOpenAICompatibleToolHistory(model),
+            allowTrailingApprovals: false,
+          },
+        ),
         model,
       }),
       experimental_context: {
@@ -735,8 +752,19 @@ export const openAgent = new ToolLoopAgent({
         maxOutputTokens:
           options.maxOutputTokens ?? mainSelection.maxOutputTokens,
       });
+      const candidate = options.preparedContextGuard.candidateMessages;
+      const pairedCandidate =
+        candidate &&
+        normalizeToolMessagePairs(candidate, {
+          openAICompatible: isOpenAICompatibleToolHistory(callModel),
+        });
+      // A malformed opaque projection is not exact continuation.
       continuationMessages = selectPreparedContinuation(
-        options.preparedContextGuard,
+        {
+          ...options.preparedContextGuard,
+          candidateMessages:
+            pairedCandidate === candidate ? candidate : undefined,
+        },
         fingerprint,
       );
     }
@@ -747,7 +775,15 @@ export const openAgent = new ToolLoopAgent({
       maxOutputTokens: options.maxOutputTokens ?? mainSelection.maxOutputTokens,
       tools: preparedTools,
       instructions: preparedInstructions,
-      ...(continuationMessages ? { messages: continuationMessages } : {}),
+      ...(continuationMessages
+        ? { messages: continuationMessages }
+        : settings.messages
+          ? {
+              messages: normalizeToolMessagePairs(settings.messages, {
+                openAICompatible: isOpenAICompatibleToolHistory(callModel),
+              }),
+            }
+          : {}),
       experimental_context: {
         // Key omitted entirely when there is no workspace yet: an
         // explicitly-undefined sandbox would make `"sandbox" in context`

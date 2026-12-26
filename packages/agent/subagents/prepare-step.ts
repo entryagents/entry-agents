@@ -10,62 +10,17 @@ import {
   rebuildReadFileState,
   type ReadFileState,
 } from "../tools/read-state";
+import {
+  normalizeToolMessagePairs,
+  isOpenAICompatibleToolHistory,
+} from "../context-management/tool-message-pairing";
 import { SUBAGENT_STEP_LIMIT, SUBAGENT_WRAP_UP_PROMPT } from "./constants";
 
-/**
- * Remove assistant tool-call parts that lack a matching tool-result part so a
- * partial or interrupted subagent step never poisons subsequent model calls with
- * `AI_MissingToolResultsError`.
- */
+/** Shared paired-history repair for subagent continuation. */
 export function sanitizeDanglingSubagentToolCalls(
   messages: ModelMessage[],
 ): ModelMessage[] {
-  const resultedIds = new Set<string>();
-  for (const message of messages) {
-    if (message.role === "tool" && Array.isArray(message.content)) {
-      for (const part of message.content) {
-        if (
-          part &&
-          typeof part === "object" &&
-          (part as { type?: string }).type === "tool-result" &&
-          typeof (part as { toolCallId?: unknown }).toolCallId === "string"
-        ) {
-          resultedIds.add((part as { toolCallId: string }).toolCallId);
-        }
-      }
-    }
-  }
-
-  let changed = false;
-  const sanitized = messages
-    .map((message) => {
-      if (message.role !== "assistant" || !Array.isArray(message.content)) {
-        return message;
-      }
-      const filtered = message.content.filter((part) => {
-        if (!part || typeof part !== "object") return true;
-        const p = part as { type?: string; toolCallId?: unknown };
-        if (p.type !== "tool-call") return true;
-        return (
-          typeof p.toolCallId === "string" && resultedIds.has(p.toolCallId)
-        );
-      });
-      if (filtered.length !== message.content.length) {
-        changed = true;
-        return { ...message, content: filtered } as ModelMessage;
-      }
-      return message;
-    })
-    .filter((message) => {
-      if (message.role !== "assistant") return true;
-      if (Array.isArray(message.content) && message.content.length === 0) {
-        changed = true;
-        return false;
-      }
-      return true;
-    });
-
-  return changed ? sanitized : messages;
+  return normalizeToolMessagePairs(messages);
 }
 
 function stripOlderReasoningParts(
@@ -269,7 +224,10 @@ export function prepareSubagentStep<TOOLS extends ToolSet = ToolSet>({
 
   return {
     messages: addCacheControl({
-      messages: workingMessages,
+      messages: normalizeToolMessagePairs(workingMessages, {
+        openAICompatible: isOpenAICompatibleToolHistory(model),
+        allowTrailingApprovals: false,
+      }),
       model,
     }),
     ...(atFinalBudgetStep ? { activeTools: [] as Array<keyof TOOLS> } : {}),
