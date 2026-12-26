@@ -452,12 +452,10 @@ describe("/api/sandbox lifecycle kicks", () => {
     for (const type of ["modal", "novita"] as const) {
       const retained = { type, sandboxId: `retained-${type}` };
       expect(
-        await realSandbox
-          .requireSandboxProvider(type)
-          .buildProvisionState({
-            existing: retained,
-            sessionId: sessionRecord.id,
-          }),
+        await realSandbox.requireSandboxProvider(type).buildProvisionState({
+          existing: retained,
+          sessionId: sessionRecord.id,
+        }),
       ).toMatchObject({ type: "boxd" });
       sessionRecord.sandboxState = retained;
       await expect(
