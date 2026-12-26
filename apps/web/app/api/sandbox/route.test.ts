@@ -30,9 +30,10 @@ interface TestSessionRecord {
   repoName?: string;
   branch?: string;
   sandboxState: {
-    type: "boxd";
+    type: "boxd" | "modal" | "novita";
     machineName?: string;
     machineId?: string;
+    sandboxId?: string;
   } | null;
   status?: string;
   snapshotUrl?: string;
@@ -99,6 +100,7 @@ let busyRows: Array<{
   activeStreamId: string | null;
 }> = [];
 let archiveDuringProvisioning = false;
+let connectErrorOnce: Error | null = null;
 let testPlan: import("@/lib/billing/plans").PlanId = "free";
 
 let sessionRecord: TestSessionRecord;
@@ -299,6 +301,11 @@ mock.module("@entry-agents/sandbox", () => ({
   ...realSandbox,
   connectSandbox: async (config: ConnectConfig) => {
     connectConfigs.push(config);
+    if (connectErrorOnce) {
+      const error = connectErrorOnce;
+      connectErrorOnce = null;
+      throw error;
+    }
 
     return {
       currentBranch: "main",
@@ -357,6 +364,7 @@ describe("/api/sandbox lifecycle kicks", () => {
     allUserSessions = [];
     busyRows = [];
     archiveDuringProvisioning = false;
+    connectErrorOnce = null;
     testPlan = "free";
     currentVercelAuthInfo = {
       token: "vercel-token",
@@ -406,6 +414,51 @@ describe("/api/sandbox lifecycle kicks", () => {
     expect(connectConfigs[0]?.options?.lightweight).toBe(true);
     expect(connectConfigs[0]?.options?.createIfMissing).toBe(false);
     expect(restoreCalls).toHaveLength(0);
+    expect(stopCalls).toHaveLength(0);
+  });
+
+  test("failed reuse of an active legacy workspace never clears its source or creates a replacement", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    sessionRecord.sandboxState = { type: "modal" };
+    const old = {
+      ...sessionRecord,
+      id: "old-chat",
+      status: "running",
+      sandboxState: { type: "modal" as const, sandboxId: "legacy-live" },
+    };
+    allUserSessions = [old, sessionRecord];
+    busyRows = [
+      { sessionId: old.id, status: "running", activeStreamId: "existing-run" },
+    ];
+    connectErrorOnce = new Error("provider attach temporarily unavailable");
+    await expect(
+      provisionSessionSandbox({ sessionId: sessionRecord.id }),
+    ).rejects.toThrow("provider attach temporarily unavailable");
+    expect(connectConfigs).toHaveLength(1);
+    expect(connectConfigs[0]?.options?.createIfMissing).toBe(false);
+    expect(
+      updateCalls.filter((call) => call.sessionId === old.id),
+    ).toHaveLength(0);
+    expect(stopCalls).toHaveLength(0);
+  });
+
+  test("reconnecting a known Boxd handle does not request creation on failure", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    sessionRecord.sandboxState = {
+      type: "boxd",
+      machineId: "existing-vm",
+      machineName: "entry-existing-vm",
+    };
+    connectErrorOnce = new Error("temporary lookup failure");
+    await expect(
+      provisionSessionSandbox({ sessionId: sessionRecord.id }),
+    ).rejects.toThrow("temporary lookup failure");
+    expect(connectConfigs).toHaveLength(1);
+    expect(connectConfigs[0]?.state.machineId).toBe("existing-vm");
+    expect(connectConfigs[0]?.options?.createIfMissing).toBe(false);
+    expect(updateCalls).toHaveLength(0);
     expect(stopCalls).toHaveLength(0);
   });
 

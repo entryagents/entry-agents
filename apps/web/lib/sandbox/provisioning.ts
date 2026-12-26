@@ -15,7 +15,6 @@ import {
   ACTIVE_CHAT_RUN_STATUSES,
   getSessionById,
   getSessionsByUserId,
-  updateSession,
   updateSessionIfNotArchived,
   type SessionRecord,
 } from "@/lib/db/sessions";
@@ -63,11 +62,7 @@ import {
   restoreSandboxWorkspaceFromR2,
 } from "@/lib/sandbox/r2-sandbox-io";
 import { enforceUserSnapshotCap } from "@/lib/sandbox/snapshot-retention";
-import {
-  clearSandboxState,
-  isSandboxActive,
-  isSandboxState,
-} from "@/lib/sandbox/utils";
+import { isSandboxActive, isSandboxState } from "@/lib/sandbox/utils";
 import { installGlobalSkills } from "@/lib/skills/global-skill-installer";
 import { and, eq, inArray, isNotNull, or } from "drizzle-orm";
 
@@ -643,26 +638,16 @@ export async function provisionSessionSandbox(params: {
     reuseDecision.mode === "detach-and-provision-fresh" ? null : undefined;
   try {
     if (reuseDecision.mode === "attach-existing") {
-      try {
-        sandbox = await connectWithOptions(
-          reuseDecision.targetState,
-          false,
-          true,
-        );
-        reusedExistingWorkspace = true;
-        stateOverrideForFallback = reuseDecision.targetState;
-      } catch (attachError) {
-        if (reuseDecision.targetState.type === "boxd") throw attachError;
-        console.warn(
-          `[sandbox] Failed to attach reusable sandbox from session ${reuseDecision.sourceSessionId}; clearing stale state and provisioning fresh:`,
-          attachError instanceof Error ? attachError.message : attachError,
-        );
-        await updateSession(reuseDecision.sourceSessionId, {
-          sandboxState: clearSandboxState(reuseDecision.targetState),
-        }).catch(() => {});
-        stateOverrideForFallback = null;
-        sandbox = await connectWithOptions(null, true);
-      }
+      // An attach error (including a timeout) is not proof that the source
+      // VM is gone. Never clear another session's pointer or fall back to a
+      // new allocation that did not pass admission.
+      sandbox = await connectWithOptions(
+        reuseDecision.targetState,
+        false,
+        true,
+      );
+      reusedExistingWorkspace = true;
+      stateOverrideForFallback = reuseDecision.targetState;
     } else if (reuseDecision.mode === "detach-and-provision-fresh") {
       sandbox = await connectWithOptions(null, true);
     } else {
@@ -675,7 +660,7 @@ export async function provisionSessionSandbox(params: {
       );
       sandbox = await connectWithOptions(
         undefined,
-        true,
+        !(provider.id === "boxd" && reusedExistingWorkspace),
         reusedExistingWorkspace && sharesWorkspace,
       );
     }
