@@ -1,5 +1,10 @@
 import { tool } from "ai";
 import { z } from "zod";
+import {
+  createSecretRedactor,
+  type RuntimeSecret,
+  type SecretRedactor,
+} from "../lib/secret-redactor";
 
 import {
   executeWebSearch,
@@ -92,7 +97,10 @@ USAGE:
 - Returns up to ${MAX_RESULTS} ranked results with short excerpts -- read a result's full page with web_fetch or agent-browser if the excerpt isn't enough.`,
   inputSchema: searchInputSchema,
   outputSchema: searchOutputSchema,
-  execute: async ({ queries, query, objective }, { abortSignal }) => {
+  execute: async (
+    { queries, query, objective },
+    { abortSignal, experimental_context },
+  ) => {
     const normalizedQueries = normalizeWebSearchQueries({ queries, query });
     if (normalizedQueries.length === 0) {
       return {
@@ -100,10 +108,18 @@ USAGE:
         error: "At least one non-empty search query is required in queries[].",
       };
     }
+    const secretContext = (
+      experimental_context && typeof experimental_context === "object"
+        ? experimental_context
+        : {}
+    ) as { secrets?: RuntimeSecret[]; secretRedactor?: SecretRedactor };
     return executeWebSearch(
       { queries: normalizedQueries, objective },
       readWebSearchConfig(process.env),
       abortSignal,
+      fetch,
+      secretContext.secretRedactor ??
+        createSecretRedactor(secretContext.secrets),
     );
   },
 });
