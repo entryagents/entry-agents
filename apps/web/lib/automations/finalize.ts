@@ -300,15 +300,15 @@ async function fetchExistingBotInlineComments(params: {
 }
 
 /**
- * Reply "Addressed in commit <sha>" to previously-posted inline comments whose
- * finding is no longer reported. Threads are intentionally NOT resolved:
+ * Reply a non-resolution notice to previously-posted inline comments whose
+ * finding is no longer reported. Never infer a fix from absence. Threads are intentionally NOT resolved:
  * an outdated line only means the code shifted, not that the finding was
  * fixed; a human closes the thread after confirming.
  * Best effort: never throws.
  */
 /**
- * Pure predicate: which previously-posted bot comments are now considered
- * addressed and should have their thread resolved?
+ * Pure predicate: which previously-posted bot comments are outdated and not
+ * repeated in the new review? These are not verified fixes.
  *
  * Guards (all required):
  *  - the review was structured (parsed JSON, real verdict)
@@ -348,7 +348,10 @@ export function selectAddressedComments(params: {
   });
 }
 
-/** True when a prior bot "Addressed in <sha>" reply already exists. */
+/** True when a prior bot thread follow-up already exists, including legacy notices. */
+export function buildReviewThreadFollowUp(headSha: string): string {
+  return `Not repeated in the review of ${headSha.slice(0, 7)}. The original finding has not been independently verified as fixed; please check it before resolving this thread.`;
+}
 export function hasBotAddressedReply(
   comments: Array<{ author?: { login?: string } | null; body?: string }>,
   botLogin: string | undefined,
@@ -358,7 +361,9 @@ export function hasBotAddressedReply(
     (c) =>
       c.author?.login === botLogin &&
       typeof c.body === "string" &&
-      /^Addressed in [0-9a-f]{7,40}\b/i.test(c.body.trim()),
+      /^(?:Addressed in|Not repeated in the review of) [0-9a-f]{7,40}\b/i.test(
+        c.body.trim(),
+      ),
   );
 }
 
@@ -518,29 +523,30 @@ async function resolveAddressedThreads(params: {
   const repliedThreads = new Set<string>();
   for (const comment of addressed) {
     const thread = threadByCommentId.get(comment.id);
-    // Already resolved: do not spam another "Addressed in" reply.
-    if (thread?.isResolved) continue;
+    // A missing/incomplete GraphQL mapping is not evidence of an open thread.
+    if (!thread || thread.isResolved) continue;
     // Already annotated on an earlier review: never reply twice (threads stay
     // open, so the resolved check alone would repeat this on every review).
-    if (thread?.hasAddressedReply) continue;
-    if (thread && repliedThreads.has(thread.threadId)) continue;
-    const shortSha = params.headSha.slice(0, 7);
+    if (thread.hasAddressedReply) continue;
+    if (repliedThreads.has(thread.threadId)) continue;
     const replyRes = await fetch(
       `https://api.github.com/repos/${owner}/${repo}/pulls/${params.prNumber}/comments/${comment.id}/replies`,
       {
         method: "POST",
         headers,
-        body: JSON.stringify({ body: `Addressed in ${shortSha}` }),
+        body: JSON.stringify({
+          body: buildReviewThreadFollowUp(params.headSha),
+        }),
         signal: AbortSignal.timeout(15_000),
       },
     ).catch(() => null);
     // Leave the thread open if the note could not be posted; it will be
     // retried on the next review rather than closing silently.
     if (!replyRes?.ok) continue;
-    if (thread) repliedThreads.add(thread.threadId);
+    repliedThreads.add(thread.threadId);
     // Do not auto-resolve: an outdated line only means the code shifted, not
-    // that the finding was fixed. The reply notes the commit; a human closes
-    // the thread after confirming.
+    // that the finding was fixed. The reply explicitly says it was not
+    // independently verified; a human closes the thread after confirming.
   }
 }
 
@@ -1129,7 +1135,7 @@ async function postGithubReviewOrComment(params: {
     }
 
     if (reviewRes.ok) {
-      // Lifecycle: reply "Addressed in <sha>" on outdated threads (no auto-resolve).
+      // Lifecycle: factual non-resolution notices on outdated threads (no auto-resolve).
       await resolveAddressedThreads({
         token: tokenInfo.token,
         repoOwner: params.repoOwner,

@@ -942,3 +942,30 @@ describe("mocked publication workflow", () => {
     expect(isInlineValidationError({ message: "server error" })).toBe(false);
   });
 });
+
+test("outdated but omitted findings never claim the issue was fixed and legacy/new thread notices dedupe", async () => {
+  const { buildReviewThreadFollowUp, hasBotAddressedReply } =
+    await finalizePromise;
+  const notice = buildReviewThreadFollowUp(
+    "a123456789012345678901234567890123456789",
+  );
+  expect(notice).toContain("Not repeated in the review of a123456");
+  expect(notice).toContain("has not been independently verified as fixed");
+  expect(notice).not.toContain("Addressed in");
+  const author = { login: "entry-agents[bot]" };
+  expect(hasBotAddressedReply([{ author, body: notice }], author.login)).toBe(
+    true,
+  );
+  expect(
+    hasBotAddressedReply(
+      [{ author, body: "Addressed in a123456" }],
+      author.login,
+    ),
+  ).toBe(true);
+  expect(
+    hasBotAddressedReply(
+      [{ author: { login: "other" }, body: notice }],
+      author.login,
+    ),
+  ).toBe(false);
+});
