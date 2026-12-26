@@ -174,7 +174,12 @@ export async function updateAutomationRun(
   const [row] = await db
     .update(automationRuns)
     .set(data)
-    .where(eq(automationRuns.id, runId))
+    .where(
+      and(
+        eq(automationRuns.id, runId),
+        inArray(automationRuns.status, ["queued", "running"]),
+      ),
+    )
     .returning();
   return row;
 }
@@ -194,69 +199,84 @@ export async function finalizeAutomationRunRecord(params: {
   autoPaused: boolean;
   consecutiveFailures: number;
 }> {
-  const completedAt = new Date();
-  const [run] = await db
-    .update(automationRuns)
-    .set({
-      status: params.status,
-      ...(params.summary !== undefined ? { summary: params.summary } : {}),
-      ...(params.errorMessage !== undefined
-        ? { errorMessage: params.errorMessage }
-        : {}),
-      ...(params.costUsd !== undefined
-        ? { costUsd: params.costUsd.toFixed(6) }
-        : {}),
-      ...(params.inputTokens !== undefined
-        ? { inputTokens: params.inputTokens }
-        : {}),
-      ...(params.outputTokens !== undefined
-        ? { outputTokens: params.outputTokens }
-        : {}),
-      ...(params.durationMs !== undefined
-        ? { durationMs: params.durationMs }
-        : {}),
-      completedAt,
-    })
-    .where(eq(automationRuns.id, params.runId))
-    .returning();
+  return db.transaction(async (tx) => {
+    // Lock the parent first to serialize distinct runs of the same
+    // automation and use the same locking order as parent deletion.
+    const [existing] = await tx
+      .select()
+      .from(automations)
+      .where(eq(automations.id, params.automationId))
+      .for("update");
+    if (!existing)
+      return { run: undefined, autoPaused: false, consecutiveFailures: 0 };
+    const completedAt = new Date();
+    const [run] = await tx
+      .update(automationRuns)
+      .set({
+        status: params.status,
+        ...(params.summary !== undefined ? { summary: params.summary } : {}),
+        ...(params.errorMessage !== undefined
+          ? { errorMessage: params.errorMessage }
+          : {}),
+        ...(params.costUsd !== undefined
+          ? { costUsd: params.costUsd.toFixed(6) }
+          : {}),
+        ...(params.inputTokens !== undefined
+          ? { inputTokens: params.inputTokens }
+          : {}),
+        ...(params.outputTokens !== undefined
+          ? { outputTokens: params.outputTokens }
+          : {}),
+        ...(params.durationMs !== undefined
+          ? { durationMs: params.durationMs }
+          : {}),
+        completedAt,
+      })
+      .where(
+        and(
+          eq(automationRuns.id, params.runId),
+          eq(automationRuns.automationId, params.automationId),
+          inArray(automationRuns.status, ["queued", "running"]),
+        ),
+      )
+      .returning();
 
-  const existing = await getAutomationById(params.automationId);
-  if (!existing) {
-    return { run, autoPaused: false, consecutiveFailures: 0 };
-  }
+    if (!run)
+      return { run: undefined, autoPaused: false, consecutiveFailures: 0 };
 
-  let nextFailures = existing.consecutiveFailures;
-  let nextStatus = existing.status;
-  let autoPaused = false;
+    let nextFailures = existing.consecutiveFailures;
+    let nextStatus = existing.status;
+    let autoPaused = false;
 
-  if (params.status === "succeeded") {
-    nextFailures = 0;
-  } else if (
-    params.status === "failed" ||
-    params.status === "skipped_insufficient_credits"
-  ) {
-    nextFailures = existing.consecutiveFailures + 1;
-    if (
-      nextFailures >= AUTOMATION_AUTO_PAUSE_FAILURE_THRESHOLD &&
-      existing.status === "active"
+    if (params.status === "succeeded") {
+      nextFailures = 0;
+    } else if (
+      params.status === "failed" ||
+      params.status === "skipped_insufficient_credits"
     ) {
-      nextStatus = "auto_paused";
-      autoPaused = true;
+      nextFailures = existing.consecutiveFailures + 1;
+      if (
+        nextFailures >= AUTOMATION_AUTO_PAUSE_FAILURE_THRESHOLD &&
+        existing.status === "active"
+      ) {
+        nextStatus = "auto_paused";
+        autoPaused = true;
+      }
     }
-  }
 
-  await db
-    .update(automations)
-    .set({
-      consecutiveFailures: nextFailures,
-      status: nextStatus,
-      lastRunAt: completedAt,
-      lastRunStatus: params.status,
-      updatedAt: completedAt,
-    })
-    .where(eq(automations.id, params.automationId));
+    await tx
+      .update(automations)
+      .set({
+        consecutiveFailures: nextFailures,
+        status: nextStatus,
+        lastRunAt: completedAt,
+        lastRunStatus: params.status,
+        updatedAt: completedAt,
+      })
+      .where(eq(automations.id, params.automationId));
 
-  return { run, autoPaused, consecutiveFailures: nextFailures };
+    return { run, autoPaused, consecutiveFailures: nextFailures };
+  });
 }
 
 // --- Automation Memory KV ---

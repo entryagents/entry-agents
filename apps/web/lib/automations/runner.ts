@@ -90,7 +90,7 @@ export async function triggerAutomationRun(params: {
       userId: automation.userId,
       triggerType,
       executionMode: automation.executionMode,
-      status: "skipped_insufficient_credits",
+      status: "queued",
       errorMessage: creditCheck.reason ?? "Insufficient credits",
       startedAt: new Date(),
     });

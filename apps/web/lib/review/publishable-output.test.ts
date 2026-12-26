@@ -135,3 +135,40 @@ describe("public review boundary", () => {
     ).toBe(false);
   });
 });
+
+describe("coverage-gated verdict", () => {
+  test("approval is never emitted without explicitly complete coverage", () => {
+    for (const coverage of [undefined, "partial", "unverified"]) {
+      const result = extractPrReviewPayload(
+        block({
+          verdict: "approve",
+          summary: "No blocking issues.",
+          findings: [],
+          confidence: 5,
+          ...(coverage ? { coverage } : {}),
+        }),
+      );
+      expect(result.isStructuredReview).toBe(true);
+      expect(result.verdict).toBe("comment");
+      expect(result.summary).toContain("coverage");
+      expect(result.confidence).toBeLessThanOrEqual(2);
+    }
+    expect(
+      extractPrReviewPayload(
+        block({
+          verdict: "approve",
+          summary: "No blocking issues.",
+          findings: [],
+          confidence: 5,
+          coverage: "complete",
+        }),
+      ).verdict,
+    ).toBe("approve");
+  });
+  test("invalid explicit coverage is rejected", () => {
+    expect(
+      extractPrReviewPayload(block({ ...review, coverage: "probably" }))
+        .isStructuredReview,
+    ).toBe(false);
+  });
+});

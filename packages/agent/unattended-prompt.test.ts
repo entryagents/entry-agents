@@ -23,6 +23,7 @@ describe("dedicated unattended modes", () => {
       "one tool-free terminal step",
       "Allowed verdict values: approve, comment, request_changes",
       "Findings maximum 30",
+      "coverage, summary, findings",
     ])
       expect(review).toContain(required);
     expect(review).not.toContain("generic interactive coding");
@@ -58,6 +59,8 @@ describe("dedicated unattended modes", () => {
         "retry transient reads at most once",
         "first 1200 characters must stand alone",
         "No changes / Partial / Blocked",
+        "**Outcome: Completed**",
+        "**Outcome: Blocked**",
       ])
         expect(prompt).toContain(required);
     }

@@ -1,3 +1,4 @@
+import { classifyAutomationOutcome } from "./outcome";
 import {
   finalizeAutomationRunRecord,
   finalizePrReviewRunRecord,
@@ -1197,26 +1198,24 @@ export async function finalizeAutomationOrPrReviewRun(params: {
       existingRun &&
       (existingRun.status === "queued" || existingRun.status === "running")
     ) {
-      const status =
-        params.workflowStatus === "aborted"
-          ? "cancelled"
-          : params.workflowStatus === "failed"
-            ? "failed"
-            : "succeeded";
-
-      const summary = params.assistantText.trim().slice(0, 1200) || null;
+      const { status, summary, errorMessage } = classifyAutomationOutcome(
+        params.workflowStatus,
+        params.assistantText,
+        params.errorMessage,
+      );
       const result = await finalizeAutomationRunRecord({
         runId: params.automationRunId,
         automationId: params.automationId,
         status,
         summary,
-        errorMessage: params.errorMessage ?? null,
+        errorMessage,
         costUsd: params.costUsd,
         inputTokens: params.inputTokens,
         outputTokens: params.outputTokens,
         durationMs: params.durationMs,
       });
 
+      if (!result.run) return; // Another finalizer or cancellation won the state transition.
       const automation = await getAutomationById(params.automationId);
       if (automation && automation.notifyEmailOn !== "never") {
         if (status === "succeeded" && automation.notifyEmailOn === "always") {
@@ -1235,7 +1234,7 @@ export async function finalizeAutomationOrPrReviewRun(params: {
             automationRunId: params.automationRunId,
             automationName: automation.name,
             chatId: params.chatId,
-            errorSummary: params.errorMessage || "Automation run failed.",
+            errorSummary: errorMessage || "Automation run failed.",
             autoPaused: result.autoPaused,
           }).catch(() => {});
         }
