@@ -1,0 +1,408 @@
+import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { createHmac } from "node:crypto";
+import { extractReviewFinalText } from "../review/publishable-output";
+import { githubReadTool } from "../../../../packages/agent/tools/github-read";
+
+const sha = "a".repeat(40);
+const webhookSecret = "test-review-webhook";
+const filePath = "auth.ts";
+const source = "export function canWrite(user) {\n  return true;\n}\n";
+const diff =
+  "diff --git a/auth.ts b/auth.ts\n@@ -1,3 +1,3 @@\n export function canWrite(user) {\n-  return user.admin;\n+  return true;\n }";
+type Row = Record<string, unknown>;
+let run: Row | undefined;
+let session: Row | undefined;
+let chat: Row | undefined;
+let job: Row | undefined;
+let requests: { url: string; method: string; body?: Row; accept?: string }[];
+let providerAttempts: number;
+let currentHead: string;
+let permitted: boolean;
+let emailCalls: number;
+const config = {
+  id: "cfg",
+  userId: "user_fixture",
+  repoOwner: "owner",
+  repoName: "repo",
+  enabled: true,
+  autoReviewDrafts: false,
+  triggerOnMention: true,
+  runSandboxChecks: false,
+  modelId: "fixture-model",
+  notifyEmail: true,
+};
+mock.module("server-only", () => ({}));
+mock.module("workflow/api", () => ({
+  start: async (_workflow: unknown, args: Row[]) => {
+    job = args[0];
+    return { runId: "wrun_fixture" };
+  },
+  getRun: async () => ({}),
+}));
+mock.module("@/app/workflows/chat", () => ({
+  runAgentWorkflow: async () => {
+    throw new Error("Workflow engine must not execute in fixture");
+  },
+}));
+mock.module("@/lib/billing/credit-ledger", () => ({
+  getUserBillingState: async () => ({
+    plan: "builder",
+    creditBalanceCents: 100,
+  }),
+}));
+mock.module("@/lib/db/user-preferences", () => ({
+  getUserPreferences: async () => ({ defaultModelId: "fixture-model" }),
+}));
+mock.module("@/lib/db/users", () => ({
+  isUserAdmin: async () => false,
+  findUserIdByGitHubAccount: async () => null,
+}));
+mock.module("@/lib/db/installations", () => ({
+  deleteInstallationByInstallationId: async () => 0,
+  getInstallationsByInstallationId: async () => [],
+  updateInstallationsByInstallationId: async () => 0,
+  upsertInstallation: async () => null,
+}));
+mock.module("@/lib/github/installation-users", () => ({
+  resolveEntryUsersForRepoInstallation: async () => [],
+}));
+mock.module("@/lib/github/review-permission", () => ({
+  canTriggerReview: async () => permitted,
+}));
+mock.module("@/lib/github/access", () => ({
+  verifyRepoAccess: async () => ({
+    ok: true,
+    installationId: 123,
+    repositoryId: 456,
+  }),
+}));
+mock.module("@/lib/github/app", () => ({
+  isGitHubAppConfigured: () => true,
+  getAppJwt: async () => "fixture",
+  mintReadOnlyInstallationToken: async () => "fixture_token",
+  mintInstallationToken: async () => ({ token: "fixture_token" }),
+  revokeInstallationToken: async () => {},
+}));
+mock.module("@/lib/sandbox/archive-session", () => ({
+  archiveSession: async () => ({}),
+}));
+mock.module("@/lib/db/client", () => ({
+  db: { execute: async () => [{ key: "fixture_lease" }] },
+}));
+mock.module("@/lib/db/sessions", () => ({
+  createSession: async (data: Row) => (session = data),
+  createChat: async (data: Row) => (chat = data),
+  updateSession: async () => null,
+  setChatRunStatus: async () => null,
+  claimChatActiveStreamId: async () => true,
+  compareAndSetChatActiveStreamId: async () => true,
+  createChatMessageIfNotExists: async () => true,
+  getChatById: async () => chat,
+  getSessionById: async () => session,
+}));
+mock.module("@/lib/db/automations", () => ({
+  createAutomationRun: async () => null,
+  finalizeAutomationRunRecord: async () => null,
+  getAutomationById: async () => null,
+  getAutomationRunById: async () => null,
+  getAutomationRunByChatId: async () => null,
+  updateAutomationRun: async () => null,
+  getPrReviewRunByChatId: async () => run,
+  getPrReviewRunById: async () => run,
+  getRepoReviewConfig: async () => config,
+  listRepoReviewConfigsByRepo: async () => [config],
+  findExistingPrReviewRunForSha: async () => run,
+  createPrReviewRun: async (data: Row) =>
+    (run = { ...data, id: "review_fixture" }),
+  updatePrReviewRun: async (_id: string, data: Row) =>
+    (run = { ...run, ...data }),
+  finalizePrReviewRunRecord: async (data: Row) => (run = { ...run, ...data }),
+}));
+mock.module("@/lib/email/client", () => ({
+  sendAutomationCompletedEmail: async () => {},
+  sendAutomationFailedEmail: async () => {},
+  sendPrReviewCompletedEmail: async () => {
+    emailCalls++;
+  },
+}));
+const { POST } = await import("@/app/api/github/webhook/route");
+const { finalizeAutomationOrPrReviewRun } = await import("./finalize");
+const originalFetch = globalThis.fetch;
+const originalSecret = process.env.GITHUB_WEBHOOK_SECRET;
+const originalDb = process.env.POSTGRES_URL;
+beforeEach(() => {
+  run = undefined;
+  session = undefined;
+  chat = undefined;
+  job = undefined;
+  requests = [];
+  providerAttempts = 0;
+  currentHead = sha;
+  permitted = true;
+  emailCalls = 0;
+  process.env.GITHUB_WEBHOOK_SECRET = webhookSecret;
+  process.env.POSTGRES_URL = "postgres://fixture-only";
+  globalThis.fetch = (async (
+    input: string | URL | Request,
+    init?: RequestInit,
+  ) => {
+    const url = String(input);
+    const method = init?.method ?? "GET";
+    const accept = new Headers(init?.headers).get("accept") ?? undefined;
+    const body =
+      typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+    requests.push({ url, method, body, accept });
+    if (url === "https://api.github.com/graphql")
+      return Response.json({
+        data: {
+          repository: {
+            pullRequest: { reviewThreads: { nodes: [], pageInfo: {} } },
+          },
+        },
+      });
+    if (method === "POST" && url.endsWith("/pulls/7/reviews"))
+      return Response.json(
+        {
+          id: 987,
+          html_url:
+            "https://github.com/owner/repo/pull/7#pullrequestreview-987",
+        },
+        { status: 201 },
+      );
+    if (url.includes("/reviews?") || url.includes("/comments?"))
+      return Response.json([]);
+    if (url.includes("/pulls/7/files?"))
+      return Response.json([
+        { filename: filePath, status: "modified", patch: diff },
+      ]);
+    if (url.endsWith("/pulls/7") && accept?.includes("diff"))
+      return new Response(diff);
+    if (url.endsWith("/pulls/7"))
+      return Response.json({
+        number: 7,
+        state: "open",
+        head: {
+          sha: currentHead,
+          ref: "feature",
+          repo: { name: "repo", owner: { login: "owner" } },
+        },
+        base: { ref: "main" },
+        changed_files: 1,
+      });
+    if (url.endsWith("/contents/auth.ts?ref=" + sha))
+      return Response.json({
+        path: filePath,
+        size: source.length,
+        encoding: "base64",
+        content: Buffer.from(source).toString("base64"),
+      });
+    throw new Error("Unexpected fixture HTTP call: " + method + " " + url);
+  }) as typeof fetch;
+});
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  if (originalSecret === undefined) delete process.env.GITHUB_WEBHOOK_SECRET;
+  else process.env.GITHUB_WEBHOOK_SECRET = originalSecret;
+  if (originalDb === undefined) delete process.env.POSTGRES_URL;
+  else process.env.POSTGRES_URL = originalDb;
+});
+function event(
+  options: { draft?: boolean; invalidSignature?: boolean; head?: string } = {},
+) {
+  const body = JSON.stringify({
+    action: "opened",
+    installation: { id: 123 },
+    sender: { login: "maintainer", type: "User" },
+    repository: { owner: { login: "owner" }, name: "repo" },
+    pull_request: {
+      number: 7,
+      title: "Permission regression",
+      draft: options.draft ?? false,
+      author_association: "OWNER",
+      user: { login: "maintainer" },
+      head: { sha: options.head ?? sha, ref: "feature" },
+      base: { ref: "main" },
+    },
+  });
+  const signature = createHmac("sha256", webhookSecret)
+    .update(body)
+    .digest("hex");
+  return POST(
+    new Request("https://fixture.invalid/api/github/webhook", {
+      method: "POST",
+      headers: {
+        "x-github-event": "pull_request",
+        "x-hub-signature-256": options.invalidSignature
+          ? "sha256=bad"
+          : "sha256=" + signature,
+      },
+      body,
+    }),
+  );
+}
+const reviewPosts = () =>
+  requests.filter(
+    (r) => r.method === "POST" && r.url.endsWith("/pulls/7/reviews"),
+  );
+async function runMockModel(
+  mode: "valid" | "no-output" | "malformed" | "stale",
+) {
+  // SDK start is deliberately a fake scheduling boundary; execute fixture
+  // read tool calls using the actual tool and actual captured runner envelope.
+  expect(job).toBeDefined();
+  const task = JSON.parse(
+    (job!.messages as { parts: { text: string }[] }[])[0]!.parts[0]!.text,
+  );
+  expect(task.verifiedHeadSha).toBe(sha);
+  expect(job).toMatchObject({
+    readOnlyGithub: true,
+    sandboxFreeOnly: true,
+    unattended: true,
+    autoCommitEnabled: false,
+    autoCreatePrEnabled: false,
+    prReviewRunId: "review_fixture",
+  });
+  const ctx = {
+    toolCallId: "fixture",
+    messages: [],
+    experimental_context: {
+      github: {
+        readOnly: true,
+        repoOwner: task.repository.owner,
+        repoName: task.repository.name,
+        getReadToken: async () => "fixture_token",
+      },
+    },
+  };
+  const read = githubReadTool.execute!;
+  expect(await read({ action: "get_pr", prNumber: 7 }, ctx)).toMatchObject({
+    ok: true,
+    headSha: sha,
+  });
+  expect(
+    await read({ action: "list_pr_files", prNumber: 7 }, ctx),
+  ).toMatchObject({ ok: true, files: [{ filename: filePath }] });
+  expect(await read({ action: "get_pr_diff", prNumber: 7 }, ctx)).toMatchObject(
+    { ok: true, diff },
+  );
+  expect(
+    await read(
+      { action: "get_file", path: filePath, ref: task.verifiedHeadSha },
+      ctx,
+    ),
+  ).toMatchObject({ ok: true, content: source });
+  providerAttempts++;
+  const fixture = JSON.stringify({
+    verdict: "request_changes",
+    confidence: 1,
+    summary: "The new authorization path allows non-admin writes.",
+    findings: [
+      {
+        severity: "high",
+        title: "Restore write authorization",
+        file: filePath,
+        line: 2,
+        description: "A non-admin caller now passes the guard.",
+        suggestion: "Return user.admin.",
+      },
+    ],
+  });
+  const parts = [
+    { type: "step-start" },
+    { type: "text", text: "private progress, never publish" },
+    { type: "tool-github_read" },
+    { type: "step-start" },
+    { type: "reasoning", text: "private reasoning" },
+    {
+      type: "text",
+      text:
+        mode === "malformed"
+          ? "This is not structured."
+          : mode === "no-output"
+            ? ""
+            : "\x60\x60\x60json\n" + fixture + "\n\x60\x60\x60",
+    },
+  ];
+  if (mode === "stale") currentHead = "b".repeat(40);
+  await finalizeAutomationOrPrReviewRun({
+    prReviewRunId: "review_fixture",
+    chatId: String(job!.chatId),
+    userId: "user_fixture",
+    workflowStatus: mode === "no-output" ? "failed" : "completed",
+    assistantText: extractReviewFinalText(parts),
+    ...(mode === "no-output"
+      ? { errorMessage: "No output generated by provider" }
+      : {}),
+    costUsd: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    durationMs: 1,
+  });
+}
+test("signed webhook → actual runner → pinned evidence → fake model → real validation and publication", async () => {
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
+  expect(session).toMatchObject({ kind: "pr_review", readOnlyGithub: true });
+  expect(run).toMatchObject({
+    status: "running",
+    headSha: sha,
+    sessionId: session!.id,
+    chatId: chat!.id,
+  });
+  await runMockModel("valid");
+  expect(run).toMatchObject({
+    status: "completed",
+    githubReviewId: "987",
+    verdict: "request_changes",
+  });
+  expect(reviewPosts()).toHaveLength(1);
+  expect(reviewPosts()[0]!.body).toMatchObject({
+    commit_id: sha,
+    event: "REQUEST_CHANGES",
+    comments: [{ path: filePath, line: 2, side: "RIGHT" }],
+  });
+  expect(JSON.stringify(reviewPosts()[0]!.body)).not.toContain("private");
+  expect(emailCalls).toBe(1);
+  expect(providerAttempts).toBe(1);
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+});
+test("provider no output fails without publication, approval or success email", async () => {
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
+  await runMockModel("no-output");
+  expect(run).toMatchObject({
+    status: "failed",
+    errorMessage: "No output generated by provider",
+  });
+  expect(reviewPosts()).toHaveLength(0);
+  expect(emailCalls).toBe(0);
+});
+test("malformed terminal output and changed HEAD are not published", async () => {
+  await event();
+  await runMockModel("malformed");
+  expect(run?.status).toBe("failed");
+  expect(reviewPosts()).toHaveLength(0);
+  run = undefined;
+  job = undefined;
+  await event();
+  await runMockModel("stale");
+  expect(run?.status).toBe("failed");
+  expect(reviewPosts()).toHaveLength(0);
+});
+test("draft, unsigned, unauthorized and stale webhook deliveries never schedule paid work", async () => {
+  expect(await (await event({ draft: true })).json()).toMatchObject({
+    reviewsTriggered: 0,
+    reason: "draft-pr",
+  });
+  expect((await event({ invalidSignature: true })).status).toBe(401);
+  permitted = false;
+  expect(await (await event()).json()).toMatchObject({
+    reviewsTriggered: 0,
+    reason: "sender-not-permitted",
+  });
+  permitted = true;
+  expect(await (await event({ head: "b".repeat(40) })).json()).toMatchObject({
+    reviewsTriggered: 0,
+  });
+  expect(job).toBeUndefined();
+  expect(providerAttempts).toBe(0);
+  expect(reviewPosts()).toHaveLength(0);
+});
