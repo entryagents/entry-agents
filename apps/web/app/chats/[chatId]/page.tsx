@@ -14,7 +14,10 @@ import {
   getAutomationRunByChatId,
   getPrReviewRunByChatId,
 } from "@/lib/db/automations";
-import { buildManagedChatPresentation } from "@/lib/chat/managed-chat-presentation";
+import {
+  buildManagedChatPresentation,
+  reviewPublicationFromRun,
+} from "@/lib/chat/managed-chat-presentation";
 import { getSessionByIdCached } from "@/lib/db/sessions-cache";
 import { getUserPreferences } from "@/lib/db/user-preferences";
 import { isUserAdmin } from "@/lib/db/users";
@@ -259,6 +262,7 @@ async function ChatPageContent({ params }: ChatPageProps) {
                 prNumber: run.prNumber,
                 headSha: run.headSha,
                 triggerType: run.triggerType,
+                publication: reviewPublicationFromRun(run),
               },
               initialMessages,
             );

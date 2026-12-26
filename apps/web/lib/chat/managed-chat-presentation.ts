@@ -1,9 +1,48 @@
 import type { WebAgentUIMessage } from "@/app/types";
+import type { PrReviewRunRow, PrReviewFinding } from "@/lib/db/schema";
 import {
+  containsPrivateOutput,
   extractMentionReply,
   extractPrReviewPayload,
   extractReviewFinalText,
 } from "@/lib/review/publishable-output";
+
+export type ManagedReviewPublication = {
+  runId: string;
+  status: PrReviewRunRow["status"];
+  verdict: PrReviewRunRow["verdict"];
+  summary: string | null;
+  findings: PrReviewFinding[];
+  githubReviewId: string | null;
+};
+
+/** Only call with a server-owned, chat-scoped run row. Do not use model
+ * output to infer whether GitHub received or accepted a review. */
+export function reviewPublicationFromRun(
+  run: Pick<
+    PrReviewRunRow,
+    "id" | "status" | "verdict" | "summary" | "findings" | "githubReviewId"
+  >,
+): ManagedReviewPublication {
+  return {
+    runId: run.id,
+    status: run.status,
+    verdict: run.verdict,
+    summary: run.summary,
+    findings: run.findings ?? [],
+    githubReviewId: run.githubReviewId,
+  };
+}
+
+export function isReviewPublicationPending(
+  publication: ManagedReviewPublication | undefined,
+): boolean {
+  return (
+    !publication ||
+    publication.status === "queued" ||
+    publication.status === "running"
+  );
+}
 
 /** Only built on the server from an ownership-checked run row and its original
  * task message. The raw message remains in the actual history. */
@@ -12,6 +51,7 @@ export type ManagedChatPresentation = {
   taskMessageId: string;
   sourceText: string;
   taskText: string;
+  publication?: ManagedReviewPublication;
 };
 
 type ManagedRun =
@@ -23,6 +63,7 @@ type ManagedRun =
       prNumber: number;
       headSha: string;
       triggerType: string;
+      publication?: ManagedReviewPublication;
     };
 
 export function buildManagedChatPresentation(
@@ -90,7 +131,15 @@ export function buildManagedChatPresentation(
       ? `${focus || "Inspect this item and provide helpful analysis."}\n\n${issue ? "Issue" : "Pull request"}: ${target}`
       : `Review pull request ${target}${typeof task.itemTitle === "string" && task.itemTitle.trim() ? `: ${task.itemTitle}` : ""}.\n\nCommit: ${run.headSha.slice(0, 7)}${focus ? `\n\nFocus: ${focus}` : ""}`;
   }
-  return { kind, taskMessageId: original.id, sourceText, taskText };
+  return {
+    kind,
+    taskMessageId: original.id,
+    sourceText,
+    taskText,
+    ...(run.kind === "pr_review" && run.publication
+      ? { publication: run.publication }
+      : {}),
+  };
 }
 
 /** Replace only the validated terminal fenced block in the initial review
@@ -98,23 +147,49 @@ export function buildManagedChatPresentation(
  * stay untouched. A verdict is a review result, not proof it was posted. */
 function reviewMarkdown(
   text: string,
-  kind: ManagedChatPresentation["kind"],
+  presentation: ManagedChatPresentation,
 ): string | undefined {
-  if (kind === "github_mention") return extractMentionReply(text) ?? undefined;
+  const { kind, publication } = presentation;
+  const confirmed =
+    publication?.status === "completed" && Boolean(publication.githubReviewId);
+  const pending = isReviewPublicationPending(publication);
+  if (kind === "github_mention") {
+    const draft = extractMentionReply(text);
+    if (!draft) return undefined;
+    const label = confirmed
+      ? "Reply posted to GitHub"
+      : pending
+        ? "Awaiting GitHub publication"
+        : "Not published to GitHub";
+    const body =
+      publication?.summary && !containsPrivateOutput(publication.summary)
+        ? publication.summary
+        : draft;
+    return `**${label}**\n\n${body}`;
+  }
   if (kind !== "pr_review") return undefined;
-  const parsed = extractPrReviewPayload(text);
-  if (!parsed.isStructuredReview) return undefined;
+  // Validate syntax and safety only. The server-owned run supplies the
+  // eventual verdict; a model's own approval declaration is never enough.
+  const draft = extractPrReviewPayload(text, true);
+  if (!draft.isStructuredReview) return undefined;
   const label =
-    parsed.verdict === "approve"
-      ? "Approve"
-      : parsed.verdict === "request_changes"
-        ? "Changes requested"
-        : "Comment";
-  const lines = [
-    `**Review result: ${label}**${parsed.confidence !== null ? ` · Confidence ${parsed.confidence}/5` : ""}`,
-    "",
-    parsed.summary,
-  ];
+    confirmed && publication?.verdict === "approve"
+      ? "Approved on GitHub"
+      : confirmed && publication?.verdict === "request_changes"
+        ? "Changes requested on GitHub"
+        : confirmed && publication?.verdict === "comment"
+          ? "Comment posted to GitHub"
+          : pending
+            ? "Awaiting GitHub publication"
+            : "Not published to GitHub";
+  // Published and retained review records use the finalizer's sanitized
+  // result (including a base-change downgrade) rather than model claims.
+  const stored =
+    publication?.summary && !containsPrivateOutput(publication.summary)
+      ? publication
+      : undefined;
+  const parsed = stored ?? draft;
+  const lines = [`**${label}**`, "", parsed.summary ?? ""];
   for (const finding of parsed.findings) {
     lines.push(
       "",
@@ -186,7 +261,7 @@ export function projectManagedChatMessages(
   if (start === undefined) return display;
   const fenced = part.text.slice(start);
   if (!terminal.trimEnd().endsWith(fenced.trimEnd())) return display;
-  const markdown = reviewMarkdown(fenced.trim(), presentation.kind);
+  const markdown = reviewMarkdown(fenced.trim(), presentation);
   if (!markdown) return display;
   const prefix = part.text.slice(0, start).trimEnd();
   display[1] = {

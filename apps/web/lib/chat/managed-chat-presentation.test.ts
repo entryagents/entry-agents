@@ -71,7 +71,7 @@ describe("managed root message presentation", () => {
     const shown = projectManagedChatMessages(source, descriptor, false);
     expect(text(shown[0])).toContain("Review pull request owner/repo #1");
     expect(text(shown[0])).toContain("Focus: Check authorization");
-    expect(text(shown[1])).toContain("Review result: Changes requested");
+    expect(text(shown[1])).toContain("Awaiting GitHub publication");
     expect(text(shown[1])).toContain("app.ts:12");
     expect(text(shown[1])).not.toContain("```json");
     expect(source).toEqual(original);
@@ -203,8 +203,91 @@ describe("managed root message presentation", () => {
       source,
     );
     expect(text(projectManagedChatMessages(source, descriptor, false)[1])).toBe(
-      "It validates permissions.",
+      "**Awaiting GitHub publication**\n\nIt validates permissions.",
     );
     expect(buildManagedChatPresentation(run, source)).toBeUndefined();
   });
+});
+
+test("a confirmed server-owned approval displays as posted, never recomputed without receipts", () => {
+  const output =
+    " ```json\n" +
+    JSON.stringify({
+      verdict: "approve",
+      confidence: 5,
+      coverage: "complete",
+      summary: "Review model checked the change.",
+      findings: [],
+    }) +
+    "\n```";
+  const source = [task, response(output.trim())];
+  const descriptor = buildManagedChatPresentation(
+    {
+      ...run,
+      publication: {
+        runId: "run",
+        status: "completed",
+        verdict: "approve",
+        summary: "Verified and posted.",
+        findings: [],
+        githubReviewId: "987",
+      },
+    },
+    source,
+  );
+  const shown = text(projectManagedChatMessages(source, descriptor, false)[1]);
+  expect(shown).toContain("Approved on GitHub");
+  expect(shown).toContain("Verified and posted.");
+  expect(shown).not.toContain("Approval withheld");
+});
+
+test("pending model approval, final downgrade, and failed publication display distinct factual states", () => {
+  const output =
+    "```json\n" +
+    JSON.stringify({
+      verdict: "approve",
+      confidence: 5,
+      coverage: "complete",
+      summary: "Review draft",
+      findings: [],
+    }) +
+    "\n```";
+  const source = [task, response(output)];
+  for (const state of [
+    {
+      status: "running",
+      verdict: null,
+      githubReviewId: null,
+      summary: null,
+      label: "Awaiting GitHub publication",
+    },
+    {
+      status: "failed",
+      verdict: "approve",
+      githubReviewId: null,
+      summary: "Posting failed.",
+      label: "Not published to GitHub",
+    },
+    {
+      status: "completed",
+      verdict: "comment",
+      githubReviewId: "987",
+      summary: "Base changed; approval withheld.",
+      label: "Comment posted to GitHub",
+    },
+  ] as const) {
+    const descriptor = buildManagedChatPresentation(
+      {
+        ...run,
+        publication: { ...state, runId: "run", findings: [] },
+      },
+      source,
+    );
+    const shown = text(
+      projectManagedChatMessages(source, descriptor, false)[1],
+    );
+    expect(shown).toContain(state.label);
+    expect(shown).not.toContain("Approved on GitHub");
+    if (state.summary) expect(shown).toContain(state.summary);
+  }
 });

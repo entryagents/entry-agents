@@ -55,7 +55,9 @@ import { consumePendingInitialPrompt } from "@/lib/chat/pending-initial-prompt";
 import { SubagentThreadView } from "@/components/team/subagent-thread-view";
 import { ChatMessageFeed } from "@/components/chat/chat-message-feed";
 import {
+  isReviewPublicationPending,
   projectManagedChatMessages,
+  type ManagedReviewPublication,
   type ManagedChatPresentation,
 } from "@/lib/chat/managed-chat-presentation";
 import { ChatNavigator } from "@/components/chat/chat-navigator";
@@ -1220,14 +1222,43 @@ export function SessionChatContent({
     if (getAutomaticUpgradeCode(attempt.code))
       openAfterBlockedAttempt(attempt.code, attempt.detail);
   }, [chatInfo.id, renderMessages, userPlan?.id, openAfterBlockedAttempt]);
+  // Actual finalizer may finish after the model stream. Read only this
+  // owned review's publication record; never infer success from terminal JSON.
+  const initialPublication = managedChatPresentation?.publication;
+  const { data: reviewPublication } = useSWR<ManagedReviewPublication>(
+    initialPublication && isReviewPublicationPending(initialPublication)
+      ? `/api/github/pr-reviews/${encodeURIComponent(initialPublication.runId)}/publication?chatId=${encodeURIComponent(chatInfo.id)}&sessionId=${encodeURIComponent(session.id)}`
+      : null,
+    async (url: string) => {
+      const response = await fetch(url, { cache: "no-store" });
+      if (!response.ok) throw new Error("Unable to refresh review publication");
+      return response.json();
+    },
+    {
+      refreshInterval: (record) =>
+        isReviewPublicationPending(record) ? 5000 : 0,
+      revalidateOnFocus: true,
+    },
+  );
+  const actualPublication =
+    reviewPublication?.runId === initialPublication?.runId
+      ? reviewPublication
+      : initialPublication;
   const presentationMessages = useMemo(
     () =>
       projectManagedChatMessages(
         renderMessages,
-        managedChatPresentation,
+        managedChatPresentation && actualPublication
+          ? { ...managedChatPresentation, publication: actualPublication }
+          : managedChatPresentation,
         isChatInFlight,
       ),
-    [renderMessages, managedChatPresentation, isChatInFlight],
+    [
+      renderMessages,
+      managedChatPresentation,
+      actualPublication,
+      isChatInFlight,
+    ],
   );
 
   const {
