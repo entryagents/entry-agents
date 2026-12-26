@@ -1,11 +1,15 @@
 import { beforeEach, expect, mock, test } from "bun:test";
 
 let providerStatus = "completed";
+let paymentStatus: string | null = "paid";
+let chargeStatus: string | null = "succeeded";
 let owner = "user-test";
 let reference: string | null = "pass-reference";
 let outcome = { credited: true, alreadyProcessed: false };
 const checkout = mock(async (_id: string) => ({
   status: providerStatus,
+  paymentStatus,
+  chargeStatus,
   reference,
   checkoutId: "checkout-1",
   metadata: {
@@ -47,6 +51,8 @@ function get() {
 
 beforeEach(() => {
   providerStatus = "completed";
+  paymentStatus = "paid";
+  chargeStatus = "succeeded";
   owner = "user-test";
   reference = "pass-reference";
   outcome = { credited: true, alreadyProcessed: false };
@@ -84,10 +90,13 @@ test("only authenticated ownership and confirmed ledger state report success", a
     credited: true,
   });
   expect(
-    grant.mock.calls.every(
-      ([input]) =>
-        (input as { reference: string }).reference === "pass-reference",
-    ),
+    grant.mock.calls.every(([input]) => {
+      const receipt = input as { reference: string; checkoutId: string };
+      return (
+        receipt.reference === "pass-reference" &&
+        receipt.checkoutId === "checkout-1"
+      );
+    }),
   ).toBe(true);
 });
 
@@ -97,5 +106,23 @@ test("missing stable reference is not credited under a different identifier", as
     status: "processing",
     credited: false,
   });
+  expect(grant).not.toHaveBeenCalled();
+});
+
+test("completed checkout with unpaid, underpaid or refunded payment cannot mint credits", async () => {
+  for (const [payment, charge] of [
+    ["unpaid", "open"],
+    [null, null],
+    ["paid", "underpaid"],
+    ["paid", "accepted"],
+    ["paid", "refunded"],
+  ] as const) {
+    paymentStatus = payment;
+    chargeStatus = charge;
+    expect(await (await get()).json()).toEqual({
+      status: "processing",
+      credited: false,
+    });
+  }
   expect(grant).not.toHaveBeenCalled();
 });

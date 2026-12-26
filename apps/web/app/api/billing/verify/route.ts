@@ -1,6 +1,7 @@
 import { getServerSession } from "@/lib/session/get-server-session";
 import { getCheckoutSession } from "@/lib/billing/bachs";
 import { processChargeSuccess } from "@/lib/billing/process-charge";
+import { isConfirmedPaidCheckout } from "@/lib/billing/charge-dedup";
 import { getUserBillingState } from "@/lib/billing/credit-ledger";
 
 /**
@@ -49,6 +50,12 @@ export async function GET(req: Request) {
       });
     }
 
+    // A completed checkout is not enough: Bachs requires payment_status
+    // paid and a noncontradictory charge before fulfillment.
+    if (!isConfirmedPaidCheckout(checkout)) {
+      return Response.json({ status: "processing", credited: false });
+    }
+
     // All Entry checkouts are created with a stable merchant reference.
     // Don't use a different identifier from the webhook and risk a second grant.
     if (!checkout.reference) {
@@ -56,6 +63,7 @@ export async function GET(req: Request) {
     }
     const outcome = await processChargeSuccess({
       reference: checkout.reference,
+      checkoutId: checkout.checkoutId,
       customerId: checkout.customerId,
       subscriptionId: checkout.subscriptionId,
       metadataUserId:
