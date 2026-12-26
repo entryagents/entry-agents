@@ -701,6 +701,13 @@
       "when": 1798288332876,
       "tag": "0099_assistant_checkpoint_revision",
       "breakpoints": true
+    },
+    {
+      "idx": 100,
+      "version": "7",
+      "when": 1798288485336,
+      "tag": "0100_automatic_pr_review_requests",
+      "breakpoints": true
     }
   ]
 }
