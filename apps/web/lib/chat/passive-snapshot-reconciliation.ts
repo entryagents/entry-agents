@@ -16,6 +16,11 @@ export async function reconcilePassiveSnapshot<T>(options: {
   const current = () =>
     options.currentRun() === options.observedRun && !options.hasActiveSend();
   if (!current()) return false;
+  // The SDK maintains a separate activeResponse during a resume. Setting its
+  // public messages array while that reader is active does not replace the
+  // response state; the next chunk can overwrite the injected checkpoint.
+  // Live snapshot catch-up belongs to the serialized reconnect path.
+  if (options.snapshot.isStreaming && options.hasLocalStream()) return false;
   if (!options.snapshot.isStreaming && options.hasLocalStream()) {
     await options.detachLocalStream();
     if (!current()) return false;

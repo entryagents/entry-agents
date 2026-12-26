@@ -175,7 +175,59 @@ describe("dedupeMessageParts", () => {
     expect((result.parts[0] as typeof part2).state).toBe("output-available");
   });
 
-  test("collapses orphaned input-available tool calls when a retried step completes the same command under a new toolCallId", () => {
+  test("retains a second legitimate invocation with identical arguments while it is running", () => {
+    const complete = {
+      type: "dynamic-tool" as const,
+      toolName: "poll",
+      toolCallId: "poll-1",
+      state: "output-available" as const,
+      input: { job: "abc" },
+      output: { done: false },
+    };
+    const pending = {
+      type: "dynamic-tool" as const,
+      toolName: "poll",
+      toolCallId: "poll-2",
+      state: "input-available" as const,
+      input: { job: "abc" },
+    };
+    const result = dedupeMessageParts(msg([complete, pending]));
+    expect(result.parts).toEqual([complete, pending]);
+  });
+  test("same-ID authoritative output error replaces a stale input available part", () => {
+    const pending = {
+      type: "dynamic-tool" as const,
+      toolName: "shell",
+      toolCallId: "call-1",
+      state: "input-available" as const,
+      input: { cmd: "pwd" },
+    };
+    const failed = {
+      ...pending,
+      state: "output-error" as const,
+      errorText: "Sandbox disconnected",
+    };
+    expect(dedupeMessageParts(msg([pending, failed])).parts).toEqual([failed]);
+  });
+  test("approval responded advances an older approval request rather than resurrecting it", () => {
+    const requested = {
+      type: "dynamic-tool" as const,
+      toolName: "shell",
+      toolCallId: "call-1",
+      state: "approval-requested" as const,
+      input: { cmd: "pwd" },
+      approval: { id: "approval-1" },
+    };
+    const responded = {
+      ...requested,
+      state: "approval-responded" as const,
+      approval: { id: "approval-1", approved: false },
+    };
+    expect(dedupeMessageParts(msg([requested, responded])).parts).toEqual([
+      responded,
+    ]);
+  });
+  test("retains distinguishable interrupted and completed calls rather than guessing retry identity", () => {
     const orphanedBash = {
       type: "tool-bash" as const,
       toolCallId: "call_attempt1_1",
@@ -207,14 +259,10 @@ describe("dedupeMessageParts", () => {
     ]);
 
     const result = dedupeMessageParts(message);
-    expect(result.parts).toHaveLength(2);
+    expect(result.parts).toHaveLength(3);
     expect(result.parts[0]?.type).toBe("reasoning");
-    expect((result.parts[1] as typeof completedBash).toolCallId).toBe(
-      "call_attempt2_1",
-    );
-    expect((result.parts[1] as typeof completedBash).state).toBe(
-      "output-available",
-    );
+    expect(result.parts[1]).toEqual(orphanedBash);
+    expect(result.parts[2]).toEqual(completedBash);
     expect(result.metadata?.turnError).toBe(inlineSetupError.text);
   });
   test("deduplicates replayed multi-step text parts separated by tool calls", () => {

@@ -306,10 +306,14 @@ export function useStreamRecovery({
           // with its stream stop/replace. Let reconnect own the reconcile.
           retryChatStream({ auto: true, strategy: "reconnect" });
         } else if (serverAdvancedWhileHidden) {
-          // Even if the SSE socket stayed alive across a tab switch, merge the
-          // latest Postgres checkpoint immediately so the UI catches up in <200ms
-          // instead of waiting for buffered/throttled browser frames.
-          void Promise.resolve(onReconcileSnapshot?.()).catch(() => {});
+          // Catch up through the serialized reader replacement, not a direct
+          // setMessages while the AI SDK's activeResponse is still consuming
+          // buffered frames and can overwrite the server checkpoint.
+          if (operationActive || live.isChatInFlight) {
+            retryChatStream({ auto: true, strategy: "reconnect" });
+          } else {
+            await onReconcileSnapshot?.();
+          }
         }
       } catch {
         // Ignore transient probe failures and try again on next interval.
