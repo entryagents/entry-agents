@@ -148,3 +148,14 @@ before changing the workspace pointer. This foundation does **not** change
 the existing upload or restore paths. See
 https://developers.cloudflare.com/r2/reference/consistency/ and
 https://developers.cloudflare.com/r2/api/s3/conditional-operations/.
+
+Native-snapshot creation in the admitted Boxd path is deliberately refused
+before dispatch until the receipt can identify the native snapshot source
+and ensure a single actual create. This prevents the legacy adapter's
+snapshot-error-to-fresh-create fallback from spending twice after an
+ambiguous timeout. The current app admission path uses retained R2 archives,
+not native snapshot create. SDK 0.2.14 also exposes no create-time immutable
+labels or idempotency key. Guest environment variables are mutable/exposed
+and are not ownership proof. A future SDK's verified immutable intent
+marker or an opaque per-intent name could strengthen positive identity,
+but still would not settle a negative lookup while a request is in flight.

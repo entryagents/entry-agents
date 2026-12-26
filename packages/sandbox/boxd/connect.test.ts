@@ -379,3 +379,85 @@ describe("admitted Boxd dispatch receipt ordering", () => {
     }
   });
 });
+
+test("admitted native-snapshot create cannot enter legacy fresh-create fallback", async () => {
+  calls.length = 0;
+  const create = fakeClient.machines.create;
+  const get = fakeClient.machines.get;
+  const oldKey = process.env.BOXD_API_KEY;
+  process.env.BOXD_API_KEY = "fixture-only";
+  fakeClient.machines.get = async () => {
+    throw { grpcCode: 5 };
+  };
+  fakeClient.machines.create = async () => {
+    calls.push({ method: "create.snapshot-timeout", args: [] });
+    throw new Error("provider timeout");
+  };
+  try {
+    await expect(
+      connectBoxd(
+        { machineName: "entry-test" },
+        {
+          createIfMissing: true,
+          fromSnapshot: "fixture-snapshot",
+          boxdAllocationEvidence: {
+            beforeCreate: async () => {
+              calls.push({ method: "receipt.dispatch", args: [] });
+            },
+            afterCreate: async () => {
+              throw new Error("must not run");
+            },
+          },
+        },
+      ),
+    ).rejects.toThrow("Admitted Boxd snapshot create is not supported");
+    expect(calls).toEqual([]);
+  } finally {
+    fakeClient.machines.get = get;
+    fakeClient.machines.create = create;
+    if (oldKey === undefined) delete process.env.BOXD_API_KEY;
+    else process.env.BOXD_API_KEY = oldKey;
+  }
+});
+
+test("admitted regular create timeout dispatches once without fallback", async () => {
+  calls.length = 0;
+  const create = fakeClient.machines.create;
+  const get = fakeClient.machines.get;
+  const oldKey = process.env.BOXD_API_KEY;
+  process.env.BOXD_API_KEY = "fixture-only";
+  fakeClient.machines.get = async () => {
+    throw { grpcCode: 5 };
+  };
+  fakeClient.machines.create = async () => {
+    calls.push({ method: "create.timeout", args: [] });
+    throw new Error("provider timeout");
+  };
+  try {
+    await expect(
+      connectBoxd(
+        { machineName: "entry-test" },
+        {
+          createIfMissing: true,
+          boxdAllocationEvidence: {
+            beforeCreate: async () => {
+              calls.push({ method: "receipt.dispatch", args: [] });
+            },
+            afterCreate: async () => {
+              throw new Error("must not run");
+            },
+          },
+        },
+      ),
+    ).rejects.toThrow("provider timeout");
+    expect(calls.map((c) => c.method)).toEqual([
+      "receipt.dispatch",
+      "create.timeout",
+    ]);
+  } finally {
+    fakeClient.machines.get = get;
+    fakeClient.machines.create = create;
+    if (oldKey === undefined) delete process.env.BOXD_API_KEY;
+    else process.env.BOXD_API_KEY = oldKey;
+  }
+});
