@@ -88,6 +88,7 @@ interface ConnectConfig {
     lightweight?: boolean;
     timeout?: number;
     vcpus?: number;
+    boxdAllocationEvidence?: import("@entry-agents/sandbox").ConnectOptions["boxdAllocationEvidence"];
   };
 }
 
@@ -114,6 +115,23 @@ let archiveDuringProvisioning = false;
 let changeWorkspaceDuringConnect = false;
 let connectErrorOnce: Error | null = null;
 let queueRows: AdmissionQueueRow[] = [];
+const dispatchReceipts = new Map<
+  string,
+  {
+    phase: "reserved" | "dispatching" | "candidate-returned";
+    machineId?: string;
+  }
+>();
+const dispatchEvents: string[] = [];
+function assertFixtureOwner(r: SandboxAdmissionReservation) {
+  if (
+    r.token !== "owner" ||
+    r.sessionId !== sessionRecord.id ||
+    r.expectedLifecycleVersion !== sessionRecord.lifecycleVersion ||
+    !queueRows.some((row) => row.id === r.id && row.status === "reserved")
+  )
+    throw new Error("invalid owner");
+}
 const admissionWorkerKicks: Array<{ sessionId: string; queueId: string }> = [];
 let testPlan: import("@/lib/billing/plans").PlanId = "free";
 
@@ -342,6 +360,7 @@ mock.module("@/lib/db/sandbox-admissions", () => ({
         "position" in decision ? (decision.position ?? 0) : 0,
       );
     row.status = "reserved";
+    dispatchReceipts.set(row.id, { phase: "reserved" });
     return {
       id: row.id,
       token: "owner",
@@ -354,16 +373,47 @@ mock.module("@/lib/db/sandbox-admissions", () => ({
       workspaceFingerprint: "fixture-fingerprint",
     };
   },
-  assertSandboxAdmissionOwner: async (r: SandboxAdmissionReservation) => {
-    if (!queueRows.some((row) => row.id === r.id && row.status === "reserved"))
-      throw new Error("invalid owner");
+  assertSandboxAdmissionOwner: async (r: SandboxAdmissionReservation) =>
+    assertFixtureOwner(r),
+  beginSandboxAllocationDispatch: async (r: SandboxAdmissionReservation) => {
+    assertFixtureOwner(r);
+    if (dispatchReceipts.get(r.id)?.phase !== "reserved")
+      throw new Error("dispatch unavailable");
+    dispatchReceipts.set(r.id, { phase: "dispatching" });
+    dispatchEvents.push("dispatch");
+  },
+  recordSandboxAllocationCandidate: async (
+    r: SandboxAdmissionReservation,
+    candidate: { machineId: string; machineName: string },
+  ) => {
+    if (
+      r.token !== "owner" ||
+      candidate.machineName !== r.machineName ||
+      dispatchReceipts.get(r.id)?.phase !== "dispatching"
+    )
+      throw new Error("candidate unavailable");
+    dispatchReceipts.set(r.id, {
+      phase: "candidate-returned",
+      machineId: candidate.machineId,
+    });
+    dispatchEvents.push("candidate");
+    assertFixtureOwner(r);
   },
   publishSandboxAdmission: async (
     r: SandboxAdmissionReservation,
     patch: Record<string, unknown>,
   ) => {
-    if (archiveDuringProvisioning) return undefined;
+    const receipt = dispatchReceipts.get(r.id);
+    const state = patch.sandboxState as { machineId?: string } | undefined;
+    if (
+      archiveDuringProvisioning ||
+      receipt?.phase !== "candidate-returned" ||
+      receipt.machineId !== state?.machineId
+    )
+      return undefined;
+    dispatchEvents.push("publish");
     queueRows = queueRows.filter((row) => row.id !== r.id);
+    dispatchReceipts.delete(r.id);
     updateCalls.push({ sessionId: r.sessionId, patch });
     return { ...sessionRecord, ...patch };
   },
@@ -450,6 +500,16 @@ mock.module("@entry-agents/sandbox", () => ({
   ...realSandbox,
   connectSandbox: async (config: ConnectConfig) => {
     connectConfigs.push(config);
+    const hooks = config.options?.boxdAllocationEvidence;
+    if (config.options?.createIfMissing) {
+      if (!hooks) throw new Error("missing durable dispatch hooks");
+      await hooks.beforeCreate({
+        explicitEndpoint: null,
+        accountDigest: null,
+        clusterZone: null,
+        organizationScope: "implicit-unverified",
+      });
+    }
     if (changeWorkspaceDuringConnect) {
       sessionRecord = {
         ...sessionRecord,
@@ -465,6 +525,17 @@ mock.module("@entry-agents/sandbox", () => ({
       const error = connectErrorOnce;
       connectErrorOnce = null;
       throw error;
+    }
+    if (hooks) {
+      const machineName = config.state.machineName!;
+      await hooks.afterCreate({
+        machineId: `vm-${machineName}`,
+        machineName,
+        observedVcpus: config.options?.vcpus ?? null,
+        observedMemoryBytes: null,
+        organizationDigest: null,
+        organizationScope: "unknown",
+      });
     }
 
     return {
@@ -528,6 +599,8 @@ describe("/api/sandbox lifecycle kicks", () => {
     changeWorkspaceDuringConnect = false;
     connectErrorOnce = null;
     queueRows = [];
+    dispatchReceipts.clear();
+    dispatchEvents.length = 0;
     admissionWorkerKicks.length = 0;
     testPlan = "free";
     currentVercelAuthInfo = {
@@ -664,6 +737,22 @@ describe("/api/sandbox lifecycle kicks", () => {
     expect(updateCalls).toHaveLength(0);
     expect(stopCalls).toHaveLength(0);
     expect(sessionRecord.sandboxState?.machineId).toBe("new-owner-vm");
+  });
+  test("new provider candidate records exact receipt but cannot publish after ownership changes", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    sessionRecord.sandboxState = null;
+    changeWorkspaceDuringConnect = true;
+    await expect(
+      provisionSessionSandbox({ sessionId: sessionRecord.id }),
+    ).rejects.toThrow("invalid owner");
+    expect(dispatchEvents).toEqual(["dispatch", "candidate"]);
+    expect(queueRows[0]?.status).toBe("uncertain");
+    expect(dispatchReceipts.get(queueRows[0]!.id)?.phase).toBe(
+      "candidate-returned",
+    );
+    expect(updateCalls).toHaveLength(0);
+    expect(stopCalls).toHaveLength(0);
   });
   test("archiving a newly attached chat while provisioning never stops its existing source VM", async () => {
     const { provisionSessionSandbox } =
@@ -841,6 +930,7 @@ describe("/api/sandbox lifecycle kicks", () => {
     expect(connectConfigs).toHaveLength(1);
     expect(stopCalls).toHaveLength(0);
     expect(queueRows).toHaveLength(0);
+    expect(dispatchEvents).toEqual(["dispatch", "candidate", "publish"]);
   });
 
   test("uses deterministic hash as the persistent sandbox machineName", async () => {

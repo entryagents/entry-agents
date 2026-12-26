@@ -147,6 +147,8 @@ mock.module("./client", () => ({
 }));
 const {
   assertSandboxAdmissionOwner,
+  beginSandboxAllocationDispatch,
+  recordSandboxAllocationCandidate,
   cancelSandboxAdmission,
   publishSandboxAdmission,
   publishExistingSandbox,
@@ -321,6 +323,11 @@ describe("Entry actual queue storage API (SQL adapter)", () => {
   });
   test("atomic publication requires matching provider identity and releases once", async () => {
     const reservation = await request("a1");
+    await beginSandboxAllocationDispatch(reservation, dispatchScope);
+    await recordSandboxAllocationCandidate(reservation, {
+      ...candidate,
+      machineId: "vm",
+    });
     const data = {
       lifecycleVersion: 1,
       sandboxState: {
@@ -343,6 +350,11 @@ describe("Entry actual queue storage API (SQL adapter)", () => {
   });
   test("publication refuses lifecycle version change and retains reservation", async () => {
     const reservation = await request("a1");
+    await beginSandboxAllocationDispatch(reservation, dispatchScope);
+    await recordSandboxAllocationCandidate(reservation, {
+      ...candidate,
+      machineId: "stale-vm",
+    });
     rows.sessions[0].lifecycleVersion = 1;
     await expect(assertSandboxAdmissionOwner(reservation)).rejects.toThrow(
       "workspace changed",
@@ -385,6 +397,11 @@ describe("Entry actual queue storage API (SQL adapter)", () => {
   });
   test("publication refuses conflicting physical handle already bound to another chat", async () => {
     const reservation = await request("a1");
+    await beginSandboxAllocationDispatch(reservation, dispatchScope);
+    await recordSandboxAllocationCandidate(reservation, {
+      ...candidate,
+      machineId: "shared-vm",
+    });
     rows.sessions[1].sandboxState = {
       type: "boxd",
       machineId: "shared-vm",
@@ -405,6 +422,11 @@ describe("Entry actual queue storage API (SQL adapter)", () => {
   });
   test("publication refuses branch change even without version increment", async () => {
     const reservation = await request("a1");
+    await beginSandboxAllocationDispatch(reservation, dispatchScope);
+    await recordSandboxAllocationCandidate(reservation, {
+      ...candidate,
+      machineId: "stale-vm",
+    });
     rows.sessions[0].branch = "changed";
     expect(
       await publishSandboxAdmission(reservation, {
@@ -600,6 +622,11 @@ describe("Entry actual queue storage API (SQL adapter)", () => {
   });
   test("stale reserved lease is retained as uncertain and original owner can complete verified result", async () => {
     const reservation = await request("a1");
+    await beginSandboxAllocationDispatch(reservation, dispatchScope);
+    await recordSandboxAllocationCandidate(reservation, {
+      ...candidate,
+      machineId: "late-vm",
+    });
     rows.sandbox_admissions[0].updatedAt = new Date(Date.now() - 11 * 60_000);
     await expect(request("a1")).rejects.toBeInstanceOf(
       SandboxAdmissionRecoveryRequiredError,
@@ -655,4 +682,188 @@ describe("Entry actual queue storage API (SQL adapter)", () => {
     expect(rows.sandbox_admissions).toHaveLength(1);
     expect(rows.sandbox_admissions[0].id).toBe(grant.id);
   });
+});
+
+const dispatchScope = {
+  explicitEndpoint: "https://example.invalid",
+  accountDigest: null,
+  clusterZone: null,
+  organizationScope: "implicit-unverified" as const,
+};
+const candidate = {
+  machineId: "fixture-created-id",
+  machineName: "machine-a1",
+  observedVcpus: 1,
+  observedMemoryBytes: 4 * 1024 ** 3,
+  organizationDigest: null,
+  organizationScope: "unknown" as const,
+};
+describe("durable actual provider dispatch receipts", () => {
+  test("pre-dispatch crash leaves evidence reserved and can release only exact pre-dispatch owner", async () => {
+    rows.sessions[0]!.sandboxProvisioningRunId = "origin-run";
+    const r = await request("a1");
+    expect(rows.sandbox_admissions[0]?.dispatchEvidence).toMatchObject({
+      phase: "reserved",
+      originRunId: "origin-run",
+      candidate: null,
+      provider: null,
+    });
+    await releaseUndispatchedSandboxAdmission({ ...r, token: "wrong" });
+    expect(rows.sandbox_admissions).toHaveLength(1);
+    await releaseUndispatchedSandboxAdmission(r);
+    expect(rows.sandbox_admissions).toHaveLength(0);
+  });
+  test("unknown dispatched result never releases; retry cannot dispatch again", async () => {
+    const r = await request("a1");
+    await beginSandboxAllocationDispatch(r, dispatchScope);
+    expect(rows.sandbox_admissions[0]?.dispatchEvidence).toMatchObject({
+      phase: "dispatching",
+      provider: dispatchScope,
+      candidate: null,
+    });
+    await expect(
+      beginSandboxAllocationDispatch(r, dispatchScope),
+    ).rejects.toThrow("already dispatched");
+    await releaseUndispatchedSandboxAdmission(r);
+    await markSandboxAdmissionUncertain(r);
+    expect(rows.sandbox_admissions).toMatchObject([
+      {
+        status: "uncertain",
+        dispatchEvidence: { phase: "dispatching", candidate: null },
+      },
+    ]);
+    await expect(request("a1")).rejects.toBeInstanceOf(
+      SandboxAdmissionRecoveryRequiredError,
+    );
+  });
+  test("actual candidate evidence is immutable, duplicate same receipt is safe, mismatch refused", async () => {
+    const r = await request("a1");
+    await beginSandboxAllocationDispatch(r, dispatchScope);
+    await recordSandboxAllocationCandidate(r, candidate);
+    await recordSandboxAllocationCandidate(r, { ...candidate });
+    await expect(
+      recordSandboxAllocationCandidate(r, {
+        ...candidate,
+        machineId: "different",
+      }),
+    ).rejects.toThrow("could not be recorded");
+    await expect(
+      recordSandboxAllocationCandidate(r, {
+        ...candidate,
+        machineName: "different",
+      }),
+    ).rejects.toThrow("could not be recorded");
+    expect(rows.sandbox_admissions[0]?.dispatchEvidence).toMatchObject({
+      phase: "candidate-returned",
+      candidate,
+    });
+  });
+  test("lost workspace ownership retains candidate but prohibits further setup", async () => {
+    const r = await request("a1");
+    await beginSandboxAllocationDispatch(r, dispatchScope);
+    rows.sessions[0]!.branch = "successor";
+    await expect(
+      recordSandboxAllocationCandidate(r, candidate),
+    ).rejects.toThrow("ownership or workspace changed");
+    expect(rows.sandbox_admissions[0]?.dispatchEvidence).toMatchObject({
+      phase: "candidate-returned",
+      candidate,
+    });
+  });
+  test("wrong token or changed workspace cannot mark dispatch", async () => {
+    const r = await request("a1");
+    await expect(
+      beginSandboxAllocationDispatch({ ...r, token: "wrong" }, dispatchScope),
+    ).rejects.toThrow("unavailable");
+    rows.sessions[0]!.branch = "changed";
+    await expect(
+      beginSandboxAllocationDispatch(r, dispatchScope),
+    ).rejects.toThrow("unavailable");
+    expect(rows.sandbox_admissions[0]?.dispatchEvidence).toMatchObject({
+      phase: "reserved",
+    });
+  });
+  test("late direct create response is evidence even after uncertainty; no setup", async () => {
+    const r = await request("a1");
+    await beginSandboxAllocationDispatch(r, dispatchScope);
+    await markSandboxAdmissionUncertain(r);
+    await expect(
+      recordSandboxAllocationCandidate(r, candidate),
+    ).rejects.toThrow("ownership or workspace changed");
+    expect(rows.sandbox_admissions[0]).toMatchObject({
+      status: "uncertain",
+      dispatchEvidence: { phase: "candidate-returned", candidate },
+    });
+  });
+  test("legacy receipt cannot be released as undispatched or acquire a new dispatch marker", async () => {
+    const r = await request("a1");
+    rows.sandbox_admissions[0]!.dispatchEvidence = null;
+    await releaseUndispatchedSandboxAdmission(r);
+    expect(rows.sandbox_admissions).toHaveLength(1);
+    await expect(
+      beginSandboxAllocationDispatch(r, dispatchScope),
+    ).rejects.toThrow("unavailable");
+  });
+});
+
+test("dispatch without candidate cannot publish, mismatched candidate cannot publish", async () => {
+  const r = await request("a1");
+  const data = {
+    lifecycleVersion: 1,
+    sandboxState: {
+      type: "boxd" as const,
+      machineId: candidate.machineId,
+      machineName: r.machineName,
+    },
+  };
+  await beginSandboxAllocationDispatch(r, dispatchScope);
+  expect(await publishSandboxAdmission(r, data)).toBeUndefined();
+  await recordSandboxAllocationCandidate(r, candidate);
+  expect(
+    await publishSandboxAdmission(r, {
+      ...data,
+      sandboxState: { ...data.sandboxState, machineId: "wrong" },
+    }),
+  ).toBeUndefined();
+  expect(await publishSandboxAdmission(r, data)).toMatchObject(data);
+});
+
+test("mismatched direct create name is preserved as evidence but setup stops", async () => {
+  const r = await request("a1");
+  await beginSandboxAllocationDispatch(r, dispatchScope);
+  const mismatch = { ...candidate, machineName: "unrelated" };
+  await expect(recordSandboxAllocationCandidate(r, mismatch)).rejects.toThrow(
+    "identity",
+  );
+  expect(rows.sandbox_admissions[0]?.dispatchEvidence).toMatchObject({
+    phase: "candidate-returned",
+    candidate: mismatch,
+  });
+  expect(
+    await publishSandboxAdmission(r, {
+      lifecycleVersion: 1,
+      sandboxState: {
+        type: "boxd",
+        machineName: r.machineName,
+        machineId: candidate.machineId,
+      },
+    }),
+  ).toBeUndefined();
+});
+
+test("new allocation publication cannot adopt reserved or legacy receipt without actual candidate", async () => {
+  const r = await request("a1");
+  const data = {
+    lifecycleVersion: 1,
+    sandboxState: {
+      type: "boxd" as const,
+      machineId: "preexisting",
+      machineName: r.machineName,
+    },
+  };
+  expect(await publishSandboxAdmission(r, data)).toBeUndefined();
+  rows.sandbox_admissions[0]!.dispatchEvidence = null;
+  expect(await publishSandboxAdmission(r, data)).toBeUndefined();
+  expect(rows.sessions[0]?.sandboxState).toBeNull();
+  expect(rows.sandbox_admissions).toHaveLength(1);
 });

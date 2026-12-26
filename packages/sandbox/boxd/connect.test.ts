@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 
 const calls: Array<{ method: string; args: unknown[] }> = [];
+const clientOptions: unknown[] = [];
 let machineStatus: string = "running";
 let waitUntilReadyError: Error | null = null;
 let originalBoxdApiKey: string | undefined;
@@ -93,6 +94,9 @@ const fakeClient = {
 
 mock.module("@boxd-sh/sdk", () => ({
   Boxd: class MockBoxd {
+    constructor(options?: unknown) {
+      clientOptions.push(options);
+    }
     machines = fakeClient.machines;
   },
 }));
@@ -262,4 +266,286 @@ describe("connectBoxd stability", () => {
       fakeClient.machines.get = origGet;
     }
   });
+});
+
+describe("admitted Boxd dispatch receipt ordering", () => {
+  test("actual create receipt precedes all setup; failed recording prevents provider mutation", async () => {
+    calls.length = 0;
+    const get = fakeClient.machines.get;
+    const oldKey = process.env.BOXD_API_KEY;
+    process.env.BOXD_API_KEY = "fixture-only";
+    fakeClient.machines.get = async () => {
+      throw { grpcCode: 5 };
+    };
+    try {
+      await expect(
+        connectBoxd(
+          { machineName: "entry-test" },
+          {
+            createIfMissing: true,
+            boxdAllocationEvidence: {
+              beforeCreate: async () => {
+                calls.push({ method: "receipt.dispatch", args: [] });
+              },
+              afterCreate: async (candidate) => {
+                calls.push({
+                  method: "receipt.candidate",
+                  args: [candidate.machineId],
+                });
+                throw new Error("local receipt failure");
+              },
+            },
+          },
+        ),
+      ).rejects.toThrow("local receipt failure");
+      expect(calls.map((c) => c.method)).toEqual([
+        "receipt.dispatch",
+        "machines.create",
+        "receipt.candidate",
+      ]);
+    } finally {
+      fakeClient.machines.get = get;
+      if (oldKey === undefined) delete process.env.BOXD_API_KEY;
+      else process.env.BOXD_API_KEY = oldKey;
+    }
+  });
+  test("dispatch receipt failure prevents actual create", async () => {
+    calls.length = 0;
+    const get = fakeClient.machines.get;
+    const oldKey = process.env.BOXD_API_KEY;
+    process.env.BOXD_API_KEY = "fixture-only";
+    fakeClient.machines.get = async () => {
+      throw { grpcCode: 5 };
+    };
+    try {
+      await expect(
+        connectBoxd(
+          { machineName: "entry-test" },
+          {
+            createIfMissing: true,
+            boxdAllocationEvidence: {
+              beforeCreate: async () => {
+                throw new Error("receipt lost");
+              },
+              afterCreate: async () => {
+                throw new Error("must not run");
+              },
+            },
+          },
+        ),
+      ).rejects.toThrow("receipt lost");
+      expect(calls).toEqual([]);
+    } finally {
+      fakeClient.machines.get = get;
+      if (oldKey === undefined) delete process.env.BOXD_API_KEY;
+      else process.env.BOXD_API_KEY = oldKey;
+    }
+  });
+  test("ambiguous or already-taken create cannot attach by name as a candidate", async () => {
+    calls.length = 0;
+    const create = fakeClient.machines.create,
+      get = fakeClient.machines.get;
+    const oldKey = process.env.BOXD_API_KEY;
+    process.env.BOXD_API_KEY = "fixture-only";
+    fakeClient.machines.get = async () => {
+      throw { grpcCode: 5 };
+    };
+    fakeClient.machines.create = async () => {
+      calls.push({ method: "create.timeout", args: [] });
+      throw new Error("already taken");
+    };
+    try {
+      await expect(
+        connectBoxd(
+          { machineName: "entry-test" },
+          {
+            createIfMissing: true,
+            boxdAllocationEvidence: {
+              beforeCreate: async () => {
+                calls.push({ method: "receipt.dispatch", args: [] });
+              },
+              afterCreate: async () => {
+                throw new Error("must not run");
+              },
+            },
+          },
+        ),
+      ).rejects.toThrow("already taken");
+      expect(calls.map((c) => c.method)).toEqual([
+        "receipt.dispatch",
+        "create.timeout",
+      ]);
+    } finally {
+      fakeClient.machines.get = get;
+      fakeClient.machines.create = create;
+      if (oldKey === undefined) delete process.env.BOXD_API_KEY;
+      else process.env.BOXD_API_KEY = oldKey;
+    }
+  });
+});
+
+test("admitted native-snapshot create cannot enter legacy fresh-create fallback", async () => {
+  calls.length = 0;
+  const create = fakeClient.machines.create;
+  const get = fakeClient.machines.get;
+  const oldKey = process.env.BOXD_API_KEY;
+  process.env.BOXD_API_KEY = "fixture-only";
+  fakeClient.machines.get = async () => {
+    throw { grpcCode: 5 };
+  };
+  fakeClient.machines.create = async () => {
+    calls.push({ method: "create.snapshot-timeout", args: [] });
+    throw new Error("provider timeout");
+  };
+  try {
+    await expect(
+      connectBoxd(
+        { machineName: "entry-test" },
+        {
+          createIfMissing: true,
+          fromSnapshot: "fixture-snapshot",
+          boxdAllocationEvidence: {
+            beforeCreate: async () => {
+              calls.push({ method: "receipt.dispatch", args: [] });
+            },
+            afterCreate: async () => {
+              throw new Error("must not run");
+            },
+          },
+        },
+      ),
+    ).rejects.toThrow("Admitted Boxd snapshot create is not supported");
+    expect(calls).toEqual([]);
+  } finally {
+    fakeClient.machines.get = get;
+    fakeClient.machines.create = create;
+    if (oldKey === undefined) delete process.env.BOXD_API_KEY;
+    else process.env.BOXD_API_KEY = oldKey;
+  }
+});
+
+test("admitted regular create timeout dispatches once without fallback", async () => {
+  calls.length = 0;
+  clientOptions.length = 0;
+  const create = fakeClient.machines.create;
+  const get = fakeClient.machines.get;
+  const oldKey = process.env.BOXD_API_KEY;
+  process.env.BOXD_API_KEY = "fixture-single-dispatch";
+  fakeClient.machines.get = async () => {
+    throw { grpcCode: 5 };
+  };
+  fakeClient.machines.create = async () => {
+    calls.push({ method: "create.timeout", args: [] });
+    throw new Error("provider timeout");
+  };
+  try {
+    await expect(
+      connectBoxd(
+        { machineName: "entry-test" },
+        {
+          createIfMissing: true,
+          boxdAllocationEvidence: {
+            beforeCreate: async () => {
+              calls.push({ method: "receipt.dispatch", args: [] });
+            },
+            afterCreate: async () => {
+              throw new Error("must not run");
+            },
+          },
+        },
+      ),
+    ).rejects.toThrow("provider timeout");
+    expect(clientOptions).toEqual([{ maxRetries: 0 }]);
+    expect(calls.map((c) => c.method)).toEqual([
+      "receipt.dispatch",
+      "create.timeout",
+    ]);
+  } finally {
+    fakeClient.machines.get = get;
+    fakeClient.machines.create = create;
+    if (oldKey === undefined) delete process.env.BOXD_API_KEY;
+    else process.env.BOXD_API_KEY = oldKey;
+  }
+});
+
+test("durable admitted name-only lookup never starts or adopts preexisting VM", async () => {
+  calls.length = 0;
+  const oldKey = process.env.BOXD_API_KEY;
+  process.env.BOXD_API_KEY = "fixture-preexisting-dispatch";
+  machineStatus = "stopped";
+  try {
+    await expect(
+      connectBoxd(
+        { machineName: "entry-test" },
+        {
+          createIfMissing: true,
+          boxdAllocationEvidence: {
+            beforeCreate: async () => {
+              calls.push({ method: "receipt.dispatch", args: [] });
+            },
+            afterCreate: async () => {
+              calls.push({ method: "receipt.candidate", args: [] });
+            },
+          },
+        },
+      ),
+    ).rejects.toThrow("verified recovery");
+    expect(calls.map((c) => c.method)).toEqual(["machines.get"]);
+  } finally {
+    machineStatus = "running";
+    if (oldKey === undefined) delete process.env.BOXD_API_KEY;
+    else process.env.BOXD_API_KEY = oldKey;
+  }
+});
+
+test("new actual candidate receipt succeeds; separate persisted-ID reconnect remains legitimate", async () => {
+  calls.length = 0;
+  const get = fakeClient.machines.get;
+  const oldKey = process.env.BOXD_API_KEY;
+  process.env.BOXD_API_KEY = "fixture-new-candidate";
+  machineStatus = "running";
+  fakeClient.machines.get = async () => {
+    throw { grpcCode: 5 };
+  };
+  try {
+    const created = await connectBoxd(
+      { machineName: "entry-test" },
+      {
+        createIfMissing: true,
+        boxdAllocationEvidence: {
+          beforeCreate: async () => {
+            calls.push({ method: "receipt.dispatch", args: [] });
+          },
+          afterCreate: async (c) => {
+            calls.push({ method: "receipt.candidate", args: [c.machineId] });
+          },
+        },
+      },
+    );
+    expect(created.getState?.()).toMatchObject({
+      machineId: "vm_2",
+      machineName: "entry-test",
+    });
+    expect(calls.slice(0, 3).map((c) => c.method)).toEqual([
+      "receipt.dispatch",
+      "machines.create",
+      "receipt.candidate",
+    ]);
+    expect(calls.slice(3).some((c) => c.method === "machines.exec")).toBe(true);
+    fakeClient.machines.get = get;
+    calls.length = 0;
+    machineStatus = "stopped";
+    const reconnected = await connectBoxd(
+      { machineId: "vm_1", machineName: "entry-test" },
+      { lightweight: true },
+    );
+    expect(reconnected.getState?.()).toMatchObject({ machineId: "vm_1" });
+    expect(calls.map((c) => c.method)).toContain("machines.start");
+    expect(calls.map((c) => c.method)).not.toContain("machines.create");
+  } finally {
+    fakeClient.machines.get = get;
+    machineStatus = "running";
+    if (oldKey === undefined) delete process.env.BOXD_API_KEY;
+    else process.env.BOXD_API_KEY = oldKey;
+  }
 });

@@ -1,4 +1,8 @@
 import { Boxd } from "@boxd-sh/sdk";
+import {
+  observeAllocationScope,
+  captureCreatedCandidate,
+} from "./allocation-evidence.ts";
 import type { ConnectOptions } from "../factory.ts";
 import type { Sandbox } from "../interface.ts";
 import {
@@ -368,19 +372,32 @@ async function bootstrapWorkspace(
 
 let cachedBoxdClient: Boxd | null = null;
 let cachedBoxdClientKey: string | null = null;
+let cachedBoxdAllocationClient: Boxd | null = null;
+let cachedBoxdAllocationClientKey: string | null = null;
 
 /**
  * Reuses a single `Boxd` client (and its cached 1-hour JWT + HTTP/2 gRPC
  * channel) across all sandbox operations in this worker instead of creating a
  * new `new Boxd()` per call and hitting Boxd's 30 token-exchanges / 60s limit.
  */
-function getSharedBoxdClient(): Boxd {
+function getSharedBoxdClient(singleDispatch = false): Boxd {
   const key = [
     process.env.BOXD_API_KEY ?? "",
     process.env.BOXD_TOKEN ?? "",
     process.env.BOXD_BASE_URL ?? "",
     process.env.BOXD_API_URL ?? "",
   ].join("\0");
+  // Pinned SDK retries connection failures by default. An admitted create
+  // must have one dispatch boundary even if the server returns UNAVAILABLE.
+  // Keep a separate shared transport so ordinary read/reconnect retry
+  // behavior and credential pooling do not change.
+  if (singleDispatch) {
+    if (!cachedBoxdAllocationClient || cachedBoxdAllocationClientKey !== key) {
+      cachedBoxdAllocationClient = new Boxd({ maxRetries: 0 });
+      cachedBoxdAllocationClientKey = key;
+    }
+    return cachedBoxdAllocationClient;
+  }
   if (!cachedBoxdClient || cachedBoxdClientKey !== key) {
     cachedBoxdClient = new Boxd();
     cachedBoxdClientKey = key;
@@ -394,7 +411,7 @@ export async function connectBoxd(
 ): Promise<Sandbox> {
   if (!isBoxdConfigured())
     throw new Error("boxd is not configured: set BOXD_API_KEY or BOXD_TOKEN");
-  const client = getSharedBoxdClient();
+  const client = getSharedBoxdClient(Boolean(options?.boxdAllocationEvidence));
   // Older sessions may have a durable machineId but no machineName because
   // they were created before deterministic naming was persisted. Resolve the
   // machine by id first and recover its provider name instead of forcing the
@@ -417,6 +434,15 @@ export async function connectBoxd(
     );
   }
 
+  // A new admitted allocation must come from its actual create receipt.
+  // A name-only lookup (including an orphan from a prior ambiguous create)
+  // cannot confer ownership. Refuse before any wake, resize or setup.
+  // Existing machine-ID reconnects have their own non-allocation path.
+  if (machine && options?.boxdAllocationEvidence)
+    throw new Error(
+      "Admitted Boxd allocation found an existing machine; verified recovery required",
+    );
+
   const isLightweight = Boolean(options?.lightweight);
   // Passive status inspection must not wake, boot, or wait for a VM.
   if (options?.resume === false && machine?.status !== "running") {
@@ -427,9 +453,25 @@ export async function connectBoxd(
     if (state.machineId || isLightweight || options?.createIfMissing !== true) {
       throw new BoxdMachineNotFoundError(state.machineId ?? name);
     }
+    // This receipt covers exactly one actual create dispatch. Snapshot
+    // fallback can dispatch a second create and is not eligible here.
+    if (options?.boxdAllocationEvidence) {
+      if (options.fromSnapshot)
+        throw new Error("Admitted Boxd snapshot create is not supported");
+      const scope = await observeAllocationScope(
+        client,
+        process.env.BOXD_BASE_URL ?? process.env.BOXD_API_URL,
+      );
+      await options.boxdAllocationEvidence.beforeCreate(scope);
+    }
+    let createdDirectly = false;
     try {
       machine = await createBoxdMachine(client, name, options);
+      createdDirectly = true;
     } catch (error) {
+      // A durable receipt cannot prove that a name collision belongs to
+      // this dispatch. Preserve uncertainty rather than attaching to it.
+      if (options?.boxdAllocationEvidence) throw error;
       const message = error instanceof Error ? error.message : String(error);
       if (!message.toLowerCase().includes("already taken")) throw error;
       machine = await getBoxdMachineOrNull(client, name);
@@ -439,6 +481,12 @@ export async function connectBoxd(
       }
       if (!machine) throw error;
     }
+    // A name collision or preexisting machine is NOT a successful creation
+    // receipt. A failed receipt write must stop setup, not trigger fallback.
+    if (createdDirectly && options?.boxdAllocationEvidence)
+      await options.boxdAllocationEvidence.afterCreate(
+        captureCreatedCandidate(machine),
+      );
   } else {
     const ignoreAlreadyRunning = (err: unknown) => {
       const m = err instanceof Error ? err.message.toLowerCase() : "";
