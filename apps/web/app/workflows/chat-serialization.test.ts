@@ -268,7 +268,7 @@ describe("durable execution workflow hygiene", () => {
     expect(dequeue).not.toContain("persistUserMessage");
   });
 
-  test("vercel.json enables supportsCancellation on workflow v1 webhooks and keeps /api/chat disconnect-safe", async () => {
+  test("Vercel durable workflow transport has request cancellation disabled while chat HTTP cancellation stays scoped", async () => {
     const vercelConfig = (await Bun.file(
       new URL("../../vercel.json", import.meta.url),
     ).json()) as {
@@ -280,12 +280,19 @@ describe("durable execution workflow hygiene", () => {
     expect(
       vercelConfig.functions?.["app/.well-known/workflow/v1/**"]
         ?.supportsCancellation,
-    ).toBe(true);
+    ).toBe(false);
     expect(
       vercelConfig.functions?.["app/.well-known/workflow/v1/**"]?.maxDuration,
     ).toBe("max");
     expect(
       vercelConfig.functions?.["app/api/chat/**"]?.supportsCancellation,
     ).not.toBe(true);
+    expect(
+      vercelConfig.functions?.["app/api/chat/route.ts"]?.supportsCancellation,
+    ).toBe(true);
+    expect(
+      vercelConfig.functions?.["app/api/chat/[chatId]/stream/route.ts"]
+        ?.supportsCancellation,
+    ).toBe(true);
   });
 });

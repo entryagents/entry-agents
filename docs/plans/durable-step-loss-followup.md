@@ -27,3 +27,29 @@ Slow-step phase diagnostics now emit only fixed metadata after preflight begins:
 5. Local fault harness: freeze provider before/after first token; stall checkpoint and debit separately; throw in tool before/after committing; lose execution acknowledgement; crash before/after durable receipt; race stale worker against successor; cross a real cancellation; verify preserved partial output and exact tool IDs. Test no retry after ambiguous mutation, dedupe by billing reference, and truthful terminal status. For DB faults use an isolated fixture, not production. For live canary use one ordinary approved review only after new source has passed independent review and deploy gates.
 
 The patch in this branch addresses the reproducible timer/listener defect and improves future diagnosis, but does not prove or claim that the sixth-step loss is fixed.
+
+### Transport cancellation finding (2026-12-26)
+
+Two production review failures lost the outcome of an agent step after the
+corresponding time window contained a Workflow `/flow` invocation returning
+HTTP 499. For #605, the invocation ran 51.054 seconds; for #607, 81.925
+seconds. The terminal recovery invocations returned HTTP 200. Neither
+initial invocation reported a platform timeout code; the trace lookup had no
+matching root span. The timing strongly suggests transport interruption, but
+run-ID correlation for both initial invocations and the exact reason the
+caller disconnected are still unconfirmed.
+
+Workflow SDK v5 can execute steps inline in the durable flow handler.
+Vercel's request cancellation documentation states that opt-in cancellation
+can terminate a matching function when its caller disconnects, even if the
+handler does not observe `Request.signal`. The prior config opted the
+internal Workflow transport into that behavior. Make it explicitly
+non-cancellable by transport disconnect, retaining maximum duration and
+leaving chat request/stream cancellation scoped to their existing API
+routes. Explicit user stop remains the authenticated stop route, which
+persists cancellation and calls `run.cancel()` with ownership checks.
+
+This is a configuration safety fix, not proof that every 499 was caused by
+this setting. Do not enable automatic replay of non-idempotent model/tool
+steps. Verify subsequent natural runs and inspect correlated runtime logs
+before declaring the incident resolved.
