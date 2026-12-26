@@ -22,13 +22,24 @@ function matching(row: Row, clause: SQL) {
   const { sql, params } = dialect.sqlToQuery(clause);
   const terms = sql.replaceAll(/[()]/g, "").split(" and ");
   return terms.every((term) => {
-    const match = /^"\w+"\."(\w+)" (=|<=) \$(\d+)$/.exec(term);
+    const match = /^"\w+"\."(\w+)" (=|<=|>|in) (.+)$/.exec(term);
     if (!match) throw new Error(`Unsupported test SQL: ${term}`);
     const field = match[1].replaceAll(/_([a-z])/g, (_, c: string) =>
       c.toUpperCase(),
     );
     const actual = row[field];
-    const expected = params[Number(match[3]) - 1];
+    const bound = [...match[3].matchAll(/\$(\d+)/g)].map(
+      (part) => params[Number(part[1]) - 1],
+    );
+    if (match[2] === "in") return bound.includes(actual);
+    const [expected] = bound;
+    if (
+      match[2] === ">" &&
+      typeof actual === "number" &&
+      typeof expected === "number"
+    ) {
+      return actual > expected;
+    }
     if (match[2] === "=") return actual === expected;
     if (actual instanceof Date) {
       return actual.getTime() <= new Date(String(expected)).getTime();
@@ -88,7 +99,12 @@ const adapter = {
       if (target.some((other) => other.sessionId === row.sessionId)) {
         throw new Error("Unique session admission violated");
       }
-      target.push({ ...row, sequence: ++sequence });
+      target.push({
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        ...row,
+        sequence: ++sequence,
+      });
     },
   }),
   delete: (table: PgTable) => ({
@@ -367,6 +383,52 @@ describe("Entry actual queue storage API (SQL adapter)", () => {
       }),
     );
     expect(await waiting("a1")).toBeInstanceOf(SandboxCapacityQueuedError);
+  });
+  test("stale reserved lease is retained as uncertain and original owner can complete verified result", async () => {
+    const reservation = await request("a1");
+    rows.sandbox_admissions[0].updatedAt = new Date(Date.now() - 11 * 60_000);
+    await expect(request("a1")).rejects.toBeInstanceOf(
+      SandboxAdmissionRecoveryRequiredError,
+    );
+    expect(rows.sandbox_admissions[0].status).toBe("uncertain");
+    rows.sessions[0].sandboxState = {
+      type: "boxd",
+      machineId: "late-vm",
+      machineName: reservation.machineName,
+    };
+    expect(await completeSandboxAdmission(reservation, "boxd:late-vm")).toBe(
+      true,
+    );
+    expect(rows.sandbox_admissions).toHaveLength(0);
+  });
+  test("immediate-only capacity failure does not leave a waiter", async () => {
+    occupy();
+    await expect(
+      request("a1", "a", { queueOnCapacity: false }),
+    ).rejects.toThrow("capacity is occupied");
+    expect(rows.sandbox_admissions).toHaveLength(0);
+    const pending = await waiting("a2");
+    await expect(
+      request("a2", "a", { queueOnCapacity: false }),
+    ).rejects.toThrow("capacity is occupied");
+    expect(rows.sandbox_admissions[0].id).toBe(pending.queueId);
+  });
+  test("downgrade removes incompatible waiting head without evicting reservations", async () => {
+    rows.users[0].plan = "scale_monthly";
+    rows.sessions.push(
+      session("heavy", "a", {
+        type: "boxd",
+        machineId: "heavy",
+        allocatedVcpus: 8,
+      }),
+    );
+    await expect(
+      request("a1", "a", { requestedVcpus: 4 }),
+    ).rejects.toBeInstanceOf(SandboxCapacityQueuedError);
+    rows.users[0].plan = "free";
+    const next = await waiting("a2");
+    expect(next.position).toBe(1);
+    expect(rows.sandbox_admissions).toMatchObject([{ sessionId: "a2" }]);
   });
   test("plan change is checked anew and impossible waiting row removed", async () => {
     rows.users[0].plan = "scale_monthly";
