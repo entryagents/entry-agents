@@ -37,9 +37,9 @@ describe("terminal completion side-effect gate", () => {
         classifyTurnCompletion({ ...healthy, finalFinishReason: reason }),
       ).toBe("incomplete");
     }
-    expect(
-      classifyTurnCompletion({ ...healthy, terminalText: " \n " }),
-    ).toBe("incomplete");
+    expect(classifyTurnCompletion({ ...healthy, terminalText: " \n " })).toBe(
+      "incomplete",
+    );
   });
 
   test("all resource stops and loop guards defeat an apparent stop result", () => {
@@ -60,9 +60,9 @@ describe("terminal completion side-effect gate", () => {
       "loop_guard",
       "identical_tool_loop",
     ] as const) {
-      expect(
-        classifyTurnCompletion({ ...healthy, explicitCause: cause }),
-      ).toBe("incomplete");
+      expect(classifyTurnCompletion({ ...healthy, explicitCause: cause })).toBe(
+        "incomplete",
+      );
     }
   });
 
@@ -92,9 +92,9 @@ describe("terminal completion side-effect gate", () => {
       { type: "tool-bash", state: "input-available" },
     ]) {
       const terminalText = extractReviewFinalText([...earlier, part]);
-      expect(
-        classifyTurnCompletion({ ...healthy, terminalText }),
-      ).toBe("incomplete");
+      expect(classifyTurnCompletion({ ...healthy, terminalText })).toBe(
+        "incomplete",
+      );
     }
     expect(
       classifyTurnCompletion({
@@ -110,10 +110,19 @@ describe("terminal completion side-effect gate", () => {
   test("queued user prompts continue only after a known terminal state and no pending tools", () => {
     const queue = { ...healthy, isManagedAutomatedRun: false };
     for (const finalFinishReason of ["stop", "length", "content-filter"]) {
-      expect(canChainQueuedUserTurn({ ...queue, finalFinishReason })).toBe(true);
+      expect(canChainQueuedUserTurn({ ...queue, finalFinishReason })).toBe(
+        true,
+      );
     }
-    for (const finalFinishReason of [undefined, "error", "other", "tool-calls"]) {
-      expect(canChainQueuedUserTurn({ ...queue, finalFinishReason })).toBe(false);
+    for (const finalFinishReason of [
+      undefined,
+      "error",
+      "other",
+      "tool-calls",
+    ]) {
+      expect(canChainQueuedUserTurn({ ...queue, finalFinishReason })).toBe(
+        false,
+      );
     }
     for (const flag of [
       "hasPendingInteraction",
@@ -128,18 +137,30 @@ describe("terminal completion side-effect gate", () => {
     ] as const) {
       expect(canChainQueuedUserTurn({ ...queue, [flag]: true })).toBe(false);
     }
-    expect(canChainQueuedUserTurn({ ...queue, explicitCause: "loop_guard" })).toBe(false);
-    for (const state of ["input-streaming", "input-available", "approval-requested", "approval-responded", undefined]) {
+    expect(
+      canChainQueuedUserTurn({ ...queue, explicitCause: "loop_guard" }),
+    ).toBe(false);
+    for (const state of [
+      "input-streaming",
+      "input-available",
+      "approval-requested",
+      "approval-responded",
+      undefined,
+    ]) {
       const parts = [{ type: "tool-bash", state }];
       expect(hasUnsettledToolParts(parts)).toBe(true);
-      expect(canChainQueuedUserTurn({
-        ...queue,
-        hasUnsettledToolExecution: hasUnsettledToolParts(parts),
-      })).toBe(false);
-      expect(classifyTurnCompletion({
-        ...healthy,
-        hasUnsettledToolExecution: hasUnsettledToolParts(parts),
-      })).toBe("incomplete");
+      expect(
+        canChainQueuedUserTurn({
+          ...queue,
+          hasUnsettledToolExecution: hasUnsettledToolParts(parts),
+        }),
+      ).toBe(false);
+      expect(
+        classifyTurnCompletion({
+          ...healthy,
+          hasUnsettledToolExecution: hasUnsettledToolParts(parts),
+        }),
+      ).toBe("incomplete");
     }
     for (const state of ["output-available", "output-error", "output-denied"]) {
       expect(hasUnsettledToolParts([{ type: "tool-bash", state }])).toBe(false);
@@ -157,26 +178,34 @@ describe("terminal completion side-effect gate", () => {
       "error",
       "max_steps",
     ] as const) {
-      expect(resolveTerminalTelemetryRetryStopCause({
-        resolvedCause,
-        terminalFailed: resolvedCause === "max_steps",
-        unexpectedFailure: false,
-      })).toBe(resolvedCause);
+      expect(
+        resolveTerminalTelemetryRetryStopCause({
+          resolvedCause,
+          terminalFailed: resolvedCause === "max_steps",
+          unexpectedFailure: false,
+        }),
+      ).toBe(resolvedCause);
     }
-    expect(resolveTerminalTelemetryRetryStopCause({
-      resolvedCause: "stop",
-      terminalFailed: false,
-      unexpectedFailure: false,
-    })).toBe("stop");
-    expect(resolveTerminalTelemetryRetryStopCause({
-      resolvedCause: "stop",
-      terminalFailed: true,
-      unexpectedFailure: true,
-    })).toBe("error");
-    expect(resolveTerminalTelemetryRetryStopCause({
-      terminalFailed: true,
-      unexpectedFailure: true,
-    })).toBe("error");
+    expect(
+      resolveTerminalTelemetryRetryStopCause({
+        resolvedCause: "stop",
+        terminalFailed: false,
+        unexpectedFailure: false,
+      }),
+    ).toBe("stop");
+    expect(
+      resolveTerminalTelemetryRetryStopCause({
+        resolvedCause: "stop",
+        terminalFailed: true,
+        unexpectedFailure: true,
+      }),
+    ).toBe("error");
+    expect(
+      resolveTerminalTelemetryRetryStopCause({
+        terminalFailed: true,
+        unexpectedFailure: true,
+      }),
+    ).toBe("error");
   });
 
   test("non-success telemetry is not counted as completed", () => {
