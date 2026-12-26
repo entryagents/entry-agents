@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { WebAgentUIMessage } from "@/app/types";
+import { dedupeMessageList } from "@/lib/chat/dedupe-message-reasoning";
 import type { ModelOption } from "@/lib/model-options";
 import {
   AUTO_COMPACT_BUFFER_RATIO,
   deriveContextWindowBreakdown,
   formatCostUsd,
+  formatCacheWriteTotal,
   formatPercentDisplay,
   formatShare,
 } from "./context-usage-model";
@@ -131,7 +133,7 @@ describe("deriveContextWindowBreakdown", () => {
     expect(view.modelName).toBe("Claude Sonnet 4.5");
     expect(view.segments.map((s) => [s.name, s.tokens])).toEqual([
       ["Cache read", 120_000],
-      ["New input", 30_000],
+      ["Other input", 30_000],
       ["Output", 14_000],
     ]);
     // Sum of all segments equals exact total tokens in context.
@@ -147,6 +149,7 @@ describe("deriveContextWindowBreakdown", () => {
       outputTokens: 14_000,
       cacheReadTokens: 120_000,
       cacheWriteTokens: 0,
+      cacheWriteCoverage: "unknown",
       reasoningTokens: 0,
       totalTokens: 164_000,
       cacheHitRate: 80,
@@ -276,6 +279,7 @@ describe("deriveContextWindowBreakdown", () => {
       outputTokens: 4_000,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
+      cacheWriteCoverage: "unknown",
       reasoningTokens: 0,
       totalTokens: 164_000,
       cacheHitRate: 0,
@@ -316,5 +320,160 @@ describe("deriveContextWindowBreakdown", () => {
     expect(view.buffer).toBe(5_000);
     expect(view.free).toBe(43_000);
     expect(view.warn).toBe(false);
+  });
+});
+
+describe("provider-reported cache writes and context occupancy", () => {
+  const haikuReceipt = {
+    inputTokens: 2257,
+    outputTokens: 4,
+    totalTokens: 2261,
+    inputTokenDetails: {
+      noCacheTokens: 13,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 2244,
+    },
+    outputTokenDetails: { textTokens: 4, reasoningTokens: 0 },
+    raw: {
+      prompt_tokens: 2257,
+      completion_tokens: 4,
+      total_tokens: 2261,
+      prompt_tokens_details: {
+        cached_tokens: 0,
+        cache_write_tokens: 2244,
+        audio_tokens: 0,
+        video_tokens: 0,
+      },
+    },
+  };
+  test("live Haiku receipt splits reported writes without duplicating input or step total", () => {
+    const view = deriveContextWindowBreakdown(
+      [
+        makeAssistantMessage("haiku", {
+          lastStepUsage: haikuReceipt,
+          totalMessageUsage: haikuReceipt,
+          stepBreakdown: [
+            { stepNumber: 1, finishReason: "stop", usage: haikuReceipt },
+          ],
+        }),
+      ],
+      MODELS[0]!.id,
+      MODELS,
+    );
+    expect(view.total).toBe(2261);
+    expect(view.segments.map((s) => [s.name, s.tokens])).toEqual([
+      ["Cache write", 2244],
+      ["New input", 13],
+      ["Output", 4],
+    ]);
+    expect(view.sessionTotals).toMatchObject({
+      totalInputTokens: 2257,
+      inputTokens: 13,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 2244,
+      cacheWriteCoverage: "complete",
+      totalTokens: 2261,
+      outputTokens: 4,
+    });
+    expect(formatCacheWriteTotal(view.sessionTotals)).toBe("2.2k");
+  });
+  test("missing synthetic zero is unknown, explicit provider zero is zero, mixed evidence is lower bound", () => {
+    const zero = {
+      ...haikuReceipt,
+      inputTokenDetails: {
+        noCacheTokens: 2257,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      },
+    };
+    const known = {
+      ...zero,
+      raw: {
+        ...zero.raw,
+        prompt_tokens_details: {
+          ...zero.raw.prompt_tokens_details,
+          cache_write_tokens: 0,
+        },
+      },
+    };
+    const unknown = { ...zero, raw: undefined };
+    const view = (receipts: import("ai").LanguageModelUsage[]) =>
+      deriveContextWindowBreakdown(
+        receipts.map((usage, i) =>
+          makeAssistantMessage(String(i), { lastStepUsage: usage }),
+        ),
+        MODELS[0]!.id,
+        MODELS,
+      );
+    expect(formatCacheWriteTotal(view([unknown]).sessionTotals)).toBe("—");
+    expect(formatCacheWriteTotal(view([known]).sessionTotals)).toBe("0");
+    expect(view([haikuReceipt, unknown]).sessionTotals.cacheWriteCoverage).toBe(
+      "partial",
+    );
+    expect(
+      formatCacheWriteTotal(view([haikuReceipt, unknown]).sessionTotals),
+    ).toBe("≥2.2k");
+    expect(view([haikuReceipt, unknown]).sessionTotals.totalTokens).toBe(4522);
+  });
+  test("shared deduped chat snapshot counts a streamed/server receipt only once", () => {
+    const message = makeAssistantMessage("same", {
+      lastStepUsage: haikuReceipt,
+      totalMessageCost: 0.01,
+    });
+    const messages = dedupeMessageList([message, { ...message }]);
+    expect(messages).toHaveLength(1);
+    const view = deriveContextWindowBreakdown(messages, MODELS[0]!.id, MODELS);
+    expect(view.sessionTotals.totalTokens).toBe(2261);
+    expect(view.sessionTotals.cacheWriteTokens).toBe(2244);
+    expect(view.sessionTotals.costUsd).toBe(0.01);
+  });
+  test("cumulative receipt never masquerades as an active context step", () => {
+    const cumulative = {
+      ...haikuReceipt,
+      inputTokens: 30_000,
+      totalTokens: 30_004,
+    };
+    const previous = makeAssistantMessage("a", { lastStepUsage: haikuReceipt });
+    const later = makeAssistantMessage("b", { totalMessageUsage: cumulative });
+    const view = deriveContextWindowBreakdown(
+      [previous, later],
+      MODELS[0]!.id,
+      MODELS,
+    );
+    expect(view.total).toBe(2261);
+    expect(view.sessionTotals.totalInputTokens).toBe(32257);
+    expect(
+      deriveContextWindowBreakdown([later], MODELS[0]!.id, MODELS).total,
+    ).toBe(0);
+  });
+  test("trailing empty step does not obscure the previous measured step", () => {
+    const zero = {
+      ...haikuReceipt,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      raw: undefined,
+      inputTokenDetails: {
+        noCacheTokens: 0,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+      },
+    };
+    const view = deriveContextWindowBreakdown(
+      [
+        makeAssistantMessage("a", {
+          lastStepUsage: zero,
+          stepBreakdown: [
+            { stepNumber: 1, finishReason: "tool-calls", usage: haikuReceipt },
+            { stepNumber: 2, finishReason: "stop", usage: zero },
+          ],
+        }),
+      ],
+      MODELS[0]!.id,
+      MODELS,
+    );
+    expect(view.total).toBe(2261);
+    expect(view.sessionTotals.cacheWriteTokens).toBe(2244);
+    expect(view.sessionTotals.cacheWriteCoverage).toBe("complete");
   });
 });

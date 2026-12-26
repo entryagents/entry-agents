@@ -16,6 +16,8 @@ import {
   type ContextSegment,
   deriveContextWindowBreakdown,
   formatCostUsd,
+  formatCacheWriteTotal,
+  cacheWriteTotalDescription,
   formatPercentDisplay,
   formatShare,
 } from "./context-usage-model";
@@ -135,13 +137,19 @@ function Stat({
   label,
   value,
   wide,
+  title,
 }: {
   label: string;
   value: string;
   wide?: boolean;
+  title?: string;
 }) {
   return (
-    <div className="sable-card cx-stat" data-wide={wide ? "" : undefined}>
+    <div
+      title={title}
+      className="sable-card cx-stat"
+      data-wide={wide ? "" : undefined}
+    >
       <span className="cx-stat-value num">{value}</span>
       <span className="cx-stat-label">{label}</span>
     </div>
@@ -344,6 +352,15 @@ export function WorkspaceContextTab({
               <Stat
                 label="Cache read"
                 value={formatTokens(view.sessionTotals.cacheReadTokens)}
+              />
+              <Stat
+                label="Cache write"
+                value={formatCacheWriteTotal(view.sessionTotals)}
+                title={cacheWriteTotalDescription(view.sessionTotals)}
+              />
+              <Stat
+                label="Total tokens"
+                value={formatTokens(view.sessionTotals.totalTokens)}
               />
               <Stat
                 label="Output"

@@ -118,6 +118,7 @@ export type WorkspacePanelProps = GitPanelProps & {
   isWorkspaceExpanded?: boolean;
   onToggleWorkspaceExpand?: () => void;
   messages?: WebAgentUIMessage[];
+  contextMessages?: WebAgentUIMessage[];
   modelId?: string | null;
   modelOptions?: ModelOption[];
   contextLimit?: number | null;
@@ -144,6 +145,7 @@ export function WorkspacePanel({
   filesLoading = false,
   refreshFiles,
   messages = [],
+  contextMessages,
   modelId = "",
   modelOptions = [],
   contextLimit = null,
@@ -385,7 +387,7 @@ export function WorkspacePanel({
               {def.id === "tasks" && <WorkspaceTasksTab messages={messages} />}
               {def.id === "context" && (
                 <WorkspaceContextTab
-                  messages={messages}
+                  messages={contextMessages ?? messages}
                   modelId={resolvedModelId}
                   modelOptions={modelOptions}
                   contextLimit={contextLimit}

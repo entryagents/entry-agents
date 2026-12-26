@@ -2984,8 +2984,8 @@ svg{display:block}
               '<div class="usg-view">' +
               '<div class="usg-head">' +
               "<div>" +
-              '<div class="usg-title">Usage &amp; Credit Telemetry</div>' +
-              '<div class="usg-desc">Real-time balance, active billing windows, and compute utilization.</div>' +
+              '<div class="usg-title">Usage &amp; Credit Telemetry (sample)</div>' +
+              '<div class="usg-desc">Sample balance, billing windows, and compute utilization. Live usage is not connected.</div>' +
               "</div>" +
               '<button type="button" class="usg-btn-pricing" id="btnUsgPricing">' +
               ico("credit-card") +
@@ -3071,7 +3071,7 @@ svg{display:block}
               '<div class="usg-sync-row">' +
               '<span class="usg-sync-status">' +
               ico("check") +
-              " Real-time ledger synchronization active</span>" +
+              " Sample ledger data (not live)</span>" +
               '<span style="font-family:var(--mono);color:var(--fg-4)">Next sync in ~2s</span>' +
               "</div>" +
               "</div>" +
@@ -4216,7 +4216,7 @@ svg{display:block}
               return;
             }
             if (a.type === "usage" || a.id === "usage") {
-              if (subTitle) subTitle.textContent = "Usage & Credit Telemetry";
+              if (subTitle) subTitle.textContent = "Usage & Credit Telemetry (sample)";
               renderUsageView(artBody);
               return;
             }
