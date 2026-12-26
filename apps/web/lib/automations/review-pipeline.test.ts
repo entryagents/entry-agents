@@ -39,6 +39,7 @@ let deferred: Row | undefined;
 let admissionHeld: boolean;
 let startCount: number;
 let failEnqueue: boolean;
+let balanceCents: number;
 let permissionChecks: number;
 let denyAfter: number;
 const touched = new Set<string>();
@@ -84,7 +85,7 @@ mock.module("@/app/workflows/chat", () => ({
 mock.module("@/lib/billing/credit-ledger", () => ({
   getUserBillingState: async () => ({
     plan: "builder",
-    creditBalanceCents: 100,
+    creditBalanceCents: balanceCents,
   }),
 }));
 mock.module("@/lib/db/user-preferences", () => ({
@@ -243,7 +244,8 @@ mock.module("@/lib/db/automations", () => ({
     run &&
     run.headSha === params.headSha &&
     run.status !== "cancelled" &&
-    run.status !== "failed"
+    run.status !== "failed" &&
+    run.status !== "skipped_insufficient_credits"
       ? run
       : undefined,
   findActivePrReviewRunForPr: async () =>
@@ -292,6 +294,7 @@ beforeEach(() => {
   admissionHeld = false;
   startCount = 0;
   failEnqueue = false;
+  balanceCents = 100;
   permissionChecks = 0;
   denyAfter = Infinity;
   touched.clear();
@@ -852,4 +855,23 @@ test("permission revoked during session setup never reaches paid start", async (
   expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
   expect(startCount).toBe(0);
   expect(run?.status).toBe("failed");
+});
+
+test("zero credit leaves a durable pending receipt; same exact head after top-up launches once", async () => {
+  run = {
+    id: "legacy-skipped",
+    status: "skipped_insufficient_credits",
+    headSha: sha,
+    triggerType: "pr_opened",
+  };
+  balanceCents = 0;
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(intents.get(sha)?.state).toBe("pending");
+  expect(startCount).toBe(0);
+  balanceCents = 100;
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
+  expect(run).toMatchObject({ status: "running", headSha: sha });
+  expect(intents.get(sha)?.state).toBe("consumed");
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(startCount).toBe(1);
 });

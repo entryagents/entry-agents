@@ -541,6 +541,9 @@ export async function findExistingPrReviewRunForSha(params: {
     where: and(
       prReviewScopeWhere(params),
       eq(prReviewRuns.headSha, params.headSha),
+      // A credit-gated receipt never started a paid attempt. A top-up
+      // must be able to admit its exact head once.
+      ne(prReviewRuns.status, "skipped_insufficient_credits"),
       or(
         and(
           ne(prReviewRuns.status, "failed"),
