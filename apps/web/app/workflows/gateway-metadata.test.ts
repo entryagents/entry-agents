@@ -90,3 +90,49 @@ describe("estimateStepCost cache accounting", () => {
     expect(cost).toBeUndefined();
   });
 });
+
+test("real main-step estimator uses native lifetime details only when matched to usage and catalog", () => {
+  const receipt = {
+    inputTokens: 100_000,
+    outputTokens: 1000,
+    inputTokenDetails: { cacheReadTokens: 30_000, cacheWriteTokens: 20_000 },
+    raw: {
+      cache_creation_input_tokens: 20_000,
+      cache_creation: {
+        ephemeral_5m_input_tokens: 5000,
+        ephemeral_1h_input_tokens: 15000,
+      },
+    },
+  };
+  const priced = [
+    {
+      id: "test-model",
+      cost: { ...catalog[0]!.cost, cache_write_5m: 3.75, cache_write_1h: 6 },
+    },
+  ];
+  expect(
+    estimateStepCost(undefined, "test-model", receipt, priced),
+  ).toBeCloseTo(0.28275, 8);
+  expect(
+    estimateStepCost(
+      undefined,
+      "test-model",
+      { ...receipt, raw: { cache_creation_input_tokens: 20_000 } },
+      priced,
+    ),
+  ).toBeCloseTo(0.249, 8);
+  expect(
+    estimateStepCost(
+      undefined,
+      "test-model",
+      {
+        ...receipt,
+        raw: {
+          cache_creation_input_tokens: 19_000,
+          cache_creation: receipt.raw.cache_creation,
+        },
+      },
+      priced,
+    ),
+  ).toBeCloseTo(0.249, 8);
+});

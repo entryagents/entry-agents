@@ -556,3 +556,45 @@ describe("explicit turn caps and tiered model pricing", () => {
     });
   });
 });
+
+test("subagent real-time debit includes cache-write premium and verified lifetime prices", () => {
+  let charged: number | undefined;
+  const guard = buildSubagentBudgetGuard({
+    getWindowRemainingCents: () => 10_000,
+    getBalanceRemainingCents: () => 10_000,
+    getEnforceCreditBlock: () => true,
+    getCost: () => ({
+      input: 3,
+      output: 15,
+      cache_read: 0.3,
+      cache_write: 3.75,
+      cache_write_5m: 3.75,
+      cache_write_1h: 6,
+    }),
+    spendCents: (_cents, usd) => {
+      charged = usd;
+      return {
+        remainingWindowBudgetCents: 10_000,
+        remainingBalanceCents: 10_000,
+        exhaustedReason: null,
+      };
+    },
+  });
+  guard.noteSubagentStepUsage("test", {
+    ...usage(100_000, 30_000),
+    outputTokens: 1000,
+    inputTokenDetails: {
+      noCacheTokens: 50_000,
+      cacheReadTokens: 30_000,
+      cacheWriteTokens: 20_000,
+    },
+    raw: {
+      cache_creation_input_tokens: 20_000,
+      cache_creation: {
+        ephemeral_5m_input_tokens: 5000,
+        ephemeral_1h_input_tokens: 15000,
+      },
+    },
+  });
+  expect(charged).toBeCloseTo(0.28275, 8);
+});

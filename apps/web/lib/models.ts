@@ -1,3 +1,8 @@
+import {
+  validateCacheWriteDetails,
+  type CacheWriteDetails,
+  type CacheWriteLifetime,
+} from "@entry-agents/agent/cache-write-lifetimes";
 // Changed 2026-08-17: deepseek-v4-flash was left as a "TEMP" default from
 // an old 2026-08-11 ling-3.0-flash-free outage, then got admin-disabled
 // itself on 2026-08-17 -- meaning any request that fell through to this
@@ -219,6 +224,10 @@ export interface AvailableModelCostTier {
    * providers actually price an uncached write.
    */
   cache_write?: number;
+  cache_write_5m?: number;
+  cache_write_1h?: number;
+  cache_write_30m?: number;
+  cache_write_12h?: number;
 }
 
 export interface AvailableModelCost extends AvailableModelCostTier {
@@ -299,7 +308,13 @@ function resolveCostTier(
     const tier = (cost as Record<string, AvailableModelCostTier | undefined>)[
       key
     ];
-    if (typeof tier?.input !== "number" && typeof tier?.output !== "number") {
+    if (
+      !tier ||
+      !Object.values(tier).some(
+        (value) =>
+          typeof value === "number" && Number.isFinite(value) && value >= 0,
+      )
+    ) {
       continue;
     }
     const thresholdTokens = Number(match[1]) * 1000;
@@ -321,6 +336,10 @@ function resolveCostTier(
     output: winningTier.output ?? cost.output,
     cache_read: winningTier.cache_read ?? cost.cache_read,
     cache_write: winningTier.cache_write ?? cost.cache_write,
+    cache_write_5m: winningTier.cache_write_5m ?? cost.cache_write_5m,
+    cache_write_1h: winningTier.cache_write_1h ?? cost.cache_write_1h,
+    cache_write_30m: winningTier.cache_write_30m ?? cost.cache_write_30m,
+    cache_write_12h: winningTier.cache_write_12h ?? cost.cache_write_12h,
   };
 }
 
@@ -334,6 +353,7 @@ export function estimateModelUsageCost(
      * don't report or charge for this separately.
      */
     cacheWriteInputTokens?: number;
+    cacheWriteDetails?: CacheWriteDetails;
     outputTokens: number;
   },
   cost: AvailableModelCost | undefined,
@@ -356,11 +376,33 @@ export function estimateModelUsageCost(
   );
   const cacheReadPrice = costTier?.cache_read ?? inputPrice;
   const cacheWritePrice = costTier?.cache_write ?? inputPrice;
+  const details =
+    cachedInputTokens + cacheWriteInputTokens <= usage.inputTokens
+      ? validateCacheWriteDetails(
+          usage.cacheWriteDetails,
+          cacheWriteInputTokens,
+        )
+      : undefined;
+  // No lifetime inference or native-provider multiplier: only actual
+  // catalog rates are used; missing/unsupported buckets keep the flat rate.
+  const cacheWriteCost = details
+    ? Object.entries(details).reduce((sum, [lifetime, tokens]) => {
+        const rate =
+          costTier?.[`cache_write_${lifetime as CacheWriteLifetime}`];
+        return (
+          sum +
+          tokens *
+            (typeof rate === "number" && Number.isFinite(rate) && rate >= 0
+              ? rate
+              : cacheWritePrice)
+        );
+      }, 0)
+    : cacheWriteInputTokens * cacheWritePrice;
 
   return (
     (uncachedInputTokens * inputPrice) / TOKENS_PER_MILLION +
     (cachedInputTokens * cacheReadPrice) / TOKENS_PER_MILLION +
-    (cacheWriteInputTokens * cacheWritePrice) / TOKENS_PER_MILLION +
+    cacheWriteCost / TOKENS_PER_MILLION +
     (Math.max(0, usage.outputTokens) * outputPrice) / TOKENS_PER_MILLION
   );
 }

@@ -1,5 +1,6 @@
 import { estimateModelUsageCost, type AvailableModelCost } from "@/lib/models";
 import type { LanguageModelUsage } from "ai";
+import { extractCacheWriteDetails } from "@entry-agents/agent/cache-write-lifetimes";
 import type { SubagentBudgetGuard } from "@entry-agents/agent";
 
 /**
@@ -533,6 +534,8 @@ export function buildSubagentBudgetGuard(
             usage.inputTokenDetails?.cacheReadTokens ??
             usage.cachedInputTokens ??
             0,
+          cacheWriteInputTokens: usage.inputTokenDetails?.cacheWriteTokens,
+          cacheWriteDetails: extractCacheWriteDetails(usage, undefined),
           outputTokens: usage.outputTokens ?? 0,
         },
         callbacks.getCost(modelId),
