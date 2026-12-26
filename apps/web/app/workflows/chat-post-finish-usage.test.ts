@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import type { LanguageModelUsage } from "ai";
 import type { WebAgentUIMessage } from "@/app/types";
+import { addLanguageModelUsage } from "./usage-utils";
 import * as realDbSessions from "@/lib/db/sessions";
 import * as realDbUsage from "@/lib/db/usage";
 import * as realDbWorkflowRuns from "@/lib/db/workflow-runs";
@@ -41,10 +42,8 @@ const spies = {
       }>,
   ),
   sumLanguageModelUsage: mock(
-    (a: LanguageModelUsage | undefined, b: LanguageModelUsage) => ({
-      inputTokens: (a?.inputTokens ?? 0) + (b?.inputTokens ?? 0),
-      outputTokens: (a?.outputTokens ?? 0) + (b?.outputTokens ?? 0),
-    }),
+    (a: LanguageModelUsage | undefined, b: LanguageModelUsage) =>
+      a ? addLanguageModelUsage(a, b) : b,
   ),
 };
 
@@ -104,7 +103,14 @@ mock.module("@/lib/models-with-context", () => ({
   fetchAvailableLanguageModels: mock(() => Promise.resolve([])),
   // chat-post-finish.ts switched its billing-catalog lookup to the
   // unfiltered pricing catalog on 2026-09-15.
-  fetchModelCostCatalog: mock(() => Promise.resolve([])),
+  fetchModelCostCatalog: mock(() =>
+    Promise.resolve([
+      {
+        id: "anthropic/claude-haiku",
+        cost: { input: 1, output: 5, cache_read: 0.1, cache_write: 1.25 },
+      },
+    ]),
+  ),
 }));
 
 const { recordWorkflowUsage } = await import("./chat-post-finish");
@@ -134,6 +140,178 @@ describe("recordWorkflowUsage", () => {
     });
   });
 
+  test("records provider-reported cache writes as prompt detail, priced once", async () => {
+    const usage = makeUsage({
+      inputTokens: 2257,
+      outputTokens: 4,
+      totalTokens: 2261,
+      inputTokenDetails: {
+        noCacheTokens: 13,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 2244,
+      },
+    });
+    await recordWorkflowUsage(
+      "user-1",
+      "anthropic/claude-haiku",
+      usage,
+      makeAssistantMessage(),
+    );
+    expect((spies.recordUsage.mock.calls as unknown[][])[0][1]).toMatchObject({
+      usage: {
+        inputTokens: 2257,
+        cachedInputTokens: 0,
+        cacheWriteInputTokens: 2244,
+        outputTokens: 4,
+      },
+    });
+    const row = (spies.recordUsage.mock.calls as unknown[][])[0][1] as {
+      usage: { costUsd: number };
+    };
+    expect(row.usage.costUsd).toBeCloseTo(
+      (13 + 2244 * 1.25 + 4 * 5) / 1_000_000,
+      9,
+    );
+  });
+  test("records unknown rather than inventing cache-write evidence", async () => {
+    for (const write of [undefined, -1, Infinity, 500]) {
+      const usage = makeUsage({
+        inputTokens: 100,
+        outputTokens: 4,
+        totalTokens: 104,
+        inputTokenDetails: {
+          noCacheTokens: undefined,
+          cacheReadTokens: 20,
+          cacheWriteTokens: write,
+        },
+      });
+      await recordWorkflowUsage(
+        "user-1",
+        "gpt-4",
+        usage,
+        makeAssistantMessage(),
+      );
+    }
+    for (const call of spies.recordUsage.mock.calls as unknown[][]) {
+      expect(call[1]).toMatchObject({
+        usage: {
+          inputTokens: 100,
+          cachedInputTokens: 20,
+          cacheWriteInputTokens: null,
+        },
+      });
+    }
+  });
+  test("preserves explicit normalized zero independently from missing receipts", async () => {
+    const usage = makeUsage({
+      inputTokens: 100,
+      outputTokens: 4,
+      totalTokens: 104,
+      inputTokenDetails: {
+        noCacheTokens: 80,
+        cacheReadTokens: 20,
+        cacheWriteTokens: 0,
+      },
+    });
+    await recordWorkflowUsage("user-1", "gpt-4", usage, makeAssistantMessage());
+    expect((spies.recordUsage.mock.calls as unknown[][])[0][1]).toMatchObject({
+      usage: {
+        inputTokens: 100,
+        cachedInputTokens: 20,
+        cacheWriteInputTokens: 0,
+      },
+    });
+  });
+  test("preserves a subagent's cache-write receipt alongside cache reads", async () => {
+    spies.collectTaskToolUsageEvents.mockReturnValueOnce([
+      {
+        modelId: "anthropic/claude-haiku",
+        toolCallId: "sub-1",
+        usage: makeUsage({
+          inputTokens: 100,
+          outputTokens: 5,
+          totalTokens: 105,
+          inputTokenDetails: {
+            noCacheTokens: 20,
+            cacheReadTokens: 30,
+            cacheWriteTokens: 50,
+          },
+        }),
+      },
+    ]);
+    await recordWorkflowUsage(
+      "user-1",
+      undefined,
+      undefined,
+      makeAssistantMessage(),
+    );
+    expect((spies.recordUsage.mock.calls as unknown[][])[0][1]).toMatchObject({
+      agentType: "subagent",
+      usage: {
+        inputTokens: 100,
+        cachedInputTokens: 30,
+        cacheWriteInputTokens: 50,
+        outputTokens: 5,
+      },
+    });
+  });
+  test("aggregates subagent cache-write receipts by model without duplicate input", async () => {
+    spies.collectTaskToolUsageEvents.mockReturnValueOnce([
+      {
+        modelId: "anthropic/claude-haiku",
+        toolCallId: "sub-a",
+        usage: makeUsage({
+          inputTokens: 100,
+          outputTokens: 5,
+          totalTokens: 105,
+          inputTokenDetails: {
+            noCacheTokens: 20,
+            cacheReadTokens: 30,
+            cacheWriteTokens: 50,
+          },
+        }),
+      },
+      {
+        modelId: "anthropic/claude-haiku",
+        toolCallId: "sub-b",
+        usage: makeUsage({
+          inputTokens: 200,
+          outputTokens: 2,
+          totalTokens: 202,
+          inputTokenDetails: {
+            noCacheTokens: 100,
+            cacheReadTokens: 80,
+            cacheWriteTokens: 20,
+          },
+        }),
+      },
+      {
+        modelId: "anthropic/claude-haiku",
+        toolCallId: "sub-c",
+        usage: makeUsage({
+          inputTokens: 30,
+          outputTokens: 1,
+          totalTokens: 31,
+        }),
+      },
+    ]);
+    await recordWorkflowUsage(
+      "user-1",
+      undefined,
+      undefined,
+      makeAssistantMessage(),
+    );
+    expect((spies.recordUsage.mock.calls as unknown[][])[0][1]).toMatchObject({
+      agentType: "subagent",
+      toolCallCount: 3,
+      usage: {
+        inputTokens: 330,
+        cachedInputTokens: 110,
+        cacheWriteInputTokens: 70,
+        outputTokens: 8,
+      },
+    });
+  });
   test("records workflow run timing when provided", async () => {
     await recordWorkflowUsage(
       "user-1",

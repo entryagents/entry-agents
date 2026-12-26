@@ -3893,6 +3893,7 @@ export function SessionChatContent({
         cwd={sandboxCwd}
         devServer={devServer}
         messages={messages}
+        contextMessages={renderMessages}
         hasRepo={hasRepo}
         hasExistingPr={hasExistingPr}
         existingPrUrl={existingPrUrl}

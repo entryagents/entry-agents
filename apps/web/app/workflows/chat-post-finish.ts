@@ -1,3 +1,4 @@
+import { normalizeCacheWriteInputTokens } from "@/lib/usage/cache-write";
 import type { ContinuationModelProjection } from "@/lib/compact/model-projection";
 import type { LanguageModelUsage, UIMessageChunk } from "ai";
 import { isToolUIPart } from "@/lib/chat/ui-part-guards";
@@ -25,6 +26,21 @@ import type { Session as AuthSession } from "@/lib/session/types";
 
 const cachedInputTokensFor = (usage: LanguageModelUsage) =>
   usage.inputTokenDetails?.cacheReadTokens ?? usage.cachedInputTokens ?? 0;
+
+/** Input is always total prompt tokens. Normalized SDK cache details are
+ * disjoint portions of that total; a missing receipt stays NULL. */
+function usageEventTokensFor(usage: LanguageModelUsage) {
+  const tokens = {
+    inputTokens: usage.inputTokens ?? 0,
+    cachedInputTokens: cachedInputTokensFor(usage),
+    cacheWriteInputTokens: usage.inputTokenDetails?.cacheWriteTokens,
+    outputTokens: usage.outputTokens ?? 0,
+  };
+  return {
+    ...tokens,
+    cacheWriteInputTokens: normalizeCacheWriteInputTokens(tokens),
+  };
+}
 
 type UsageByModel = {
   usage: LanguageModelUsage;
@@ -822,11 +838,7 @@ export async function recordWorkflowUsage(
     // Record main agent usage (analytics only -- billing already
     // happened in real time during the stream, see comment above).
     if (totalUsage && modelId) {
-      const mainUsage = {
-        inputTokens: totalUsage.inputTokens ?? 0,
-        cachedInputTokens: cachedInputTokensFor(totalUsage),
-        outputTokens: totalUsage.outputTokens ?? 0,
-      };
+      const mainUsage = usageEventTokensFor(totalUsage);
       await recordUsage(userId, {
         source: "web",
         agentType: "main",
@@ -837,7 +849,11 @@ export async function recordWorkflowUsage(
           ...mainUsage,
           costUsd:
             estimateModelUsageCost(
-              mainUsage,
+              {
+                ...mainUsage,
+                cacheWriteInputTokens:
+                  mainUsage.cacheWriteInputTokens ?? undefined,
+              },
               billingCatalog.find((m) => m.id === modelId)?.cost,
             ) ?? null,
         },
@@ -879,11 +895,7 @@ export async function recordWorkflowUsage(
       }
 
       for (const [eventModelId, modelUsage] of subagentUsageByModel) {
-        const subagentUsage = {
-          inputTokens: modelUsage.usage.inputTokens ?? 0,
-          cachedInputTokens: cachedInputTokensFor(modelUsage.usage),
-          outputTokens: modelUsage.usage.outputTokens ?? 0,
-        };
+        const subagentUsage = usageEventTokensFor(modelUsage.usage);
         await recordUsage(userId, {
           source: "web",
           agentType: "subagent",
@@ -894,7 +906,11 @@ export async function recordWorkflowUsage(
             ...subagentUsage,
             costUsd:
               estimateModelUsageCost(
-                subagentUsage,
+                {
+                  ...subagentUsage,
+                  cacheWriteInputTokens:
+                    subagentUsage.cacheWriteInputTokens ?? undefined,
+                },
                 billingCatalog.find((m) => m.id === eventModelId)?.cost,
               ) ?? null,
           },

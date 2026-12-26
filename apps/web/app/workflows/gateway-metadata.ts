@@ -1,4 +1,5 @@
 import type { ProviderMetadata } from "ai";
+import { extractCacheWriteDetails } from "@entry-agents/agent/cache-write-lifetimes";
 import { estimateModelUsageCost, type AvailableModelCost } from "@/lib/models";
 
 /**
@@ -61,11 +62,12 @@ export interface CatalogCostEntry {
  * the step's real token usage. No hardcoded fallback pricing is used.
  */
 export function estimateStepCost(
-  _providerMetadata: ProviderMetadata | undefined,
+  providerMetadata: ProviderMetadata | undefined,
   modelId: string,
   usage:
     | {
         inputTokens?: number;
+        raw?: unknown;
         outputTokens?: number;
         inputTokenDetails?: {
           cacheReadTokens?: number;
@@ -103,6 +105,11 @@ export function estimateStepCost(
       inputTokens: usage.inputTokens ?? 0,
       cachedInputTokens,
       cacheWriteInputTokens,
+      cacheWriteDetails: extractCacheWriteDetails(
+        usage,
+        providerMetadata,
+        cacheWriteInputTokens,
+      ),
       outputTokens: usage.outputTokens ?? 0,
     },
     model.cost,

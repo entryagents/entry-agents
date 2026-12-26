@@ -9,6 +9,9 @@ export interface AdminUsagePerModelRow {
   eventCount: number;
   totalInputTokens: number;
   totalCachedInputTokens: number;
+  /** Sum of reported cache writes only, null if none were reported. */
+  totalCacheWriteInputTokens: number | null;
+  cacheWriteReportedEvents: number;
   totalOutputTokens: number;
   /** undefined when one or more events have no persisted cost snapshot. */
   estimatedCostUsd: number | undefined;
@@ -31,6 +34,9 @@ export interface AdminPlatformUsageOverview {
   totalEvents: number;
   totalInputTokens: number;
   totalCachedInputTokens: number;
+  /** Sum of reported cache writes only, null if none were reported. */
+  totalCacheWriteInputTokens: number | null;
+  cacheWriteReportedEvents: number;
   totalOutputTokens: number;
   totalEstimatedCostUsd: number;
   /** True if any usage event has no persisted cost snapshot. */
@@ -48,6 +54,7 @@ interface RawUserEventRow {
   provider: string | null;
   inputTokens: number;
   cachedInputTokens: number;
+  cacheWriteInputTokens: number | null;
   outputTokens: number;
   costUsd: number | null;
 }
@@ -93,6 +100,7 @@ export async function getAdminPlatformUsageOverview(
       provider: usageEvents.provider,
       inputTokens: usageEvents.inputTokens,
       cachedInputTokens: usageEvents.cachedInputTokens,
+      cacheWriteInputTokens: usageEvents.cacheWriteInputTokens,
       outputTokens: usageEvents.outputTokens,
       costUsd: usageEvents.costUsd,
     })
@@ -107,6 +115,8 @@ export async function getAdminPlatformUsageOverview(
   let totalEvents = 0;
   let totalInputTokens = 0;
   let totalCachedInputTokens = 0;
+  let totalCacheWriteInputTokens: number | null = null;
+  let cacheWriteReportedEvents = 0;
   let totalOutputTokens = 0;
   let totalEstimatedCostUsd = 0;
   let hasUnpricedUsage = false;
@@ -116,6 +126,11 @@ export async function getAdminPlatformUsageOverview(
     totalEvents += 1;
     totalInputTokens += row.inputTokens;
     totalCachedInputTokens += row.cachedInputTokens;
+    if (row.cacheWriteInputTokens != null) {
+      totalCacheWriteInputTokens =
+        (totalCacheWriteInputTokens ?? 0) + row.cacheWriteInputTokens;
+      cacheWriteReportedEvents += 1;
+    }
     totalOutputTokens += row.outputTokens;
 
     // This is the cost snapshot captured when the event was processed.
@@ -135,6 +150,12 @@ export async function getAdminPlatformUsageOverview(
       existingModel.eventCount += 1;
       existingModel.totalInputTokens += row.inputTokens;
       existingModel.totalCachedInputTokens += row.cachedInputTokens;
+      if (row.cacheWriteInputTokens != null) {
+        existingModel.totalCacheWriteInputTokens =
+          (existingModel.totalCacheWriteInputTokens ?? 0) +
+          row.cacheWriteInputTokens;
+        existingModel.cacheWriteReportedEvents += 1;
+      }
       existingModel.totalOutputTokens += row.outputTokens;
       existingModel.estimatedCostUsd =
         existingModel.estimatedCostUsd === undefined &&
@@ -148,6 +169,8 @@ export async function getAdminPlatformUsageOverview(
         eventCount: 1,
         totalInputTokens: row.inputTokens,
         totalCachedInputTokens: row.cachedInputTokens,
+        totalCacheWriteInputTokens: row.cacheWriteInputTokens ?? null,
+        cacheWriteReportedEvents: row.cacheWriteInputTokens == null ? 0 : 1,
         totalOutputTokens: row.outputTokens,
         estimatedCostUsd: estimatedCost,
       });
@@ -195,6 +218,8 @@ export async function getAdminPlatformUsageOverview(
     totalEvents,
     totalInputTokens,
     totalCachedInputTokens,
+    totalCacheWriteInputTokens,
+    cacheWriteReportedEvents,
     totalOutputTokens,
     totalEstimatedCostUsd,
     hasUnpricedUsage,

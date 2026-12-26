@@ -1,4 +1,15 @@
 import type { LanguageModelUsage } from "ai";
+import { addReportedCacheWriteTokenCounts } from "@entry-agents/agent/cache-usage";
+
+/** Positive counts are known reported writes; zero is only known if every
+ * component explicitly reported zero. Unknown plus zero remains unknown. */
+export function sumReportedCacheWrites(
+  counts: readonly (number | undefined)[],
+): number | undefined {
+  return counts.length === 0
+    ? undefined
+    : counts.slice(1).reduce(addReportedCacheWriteTokenCounts, counts[0]);
+}
 
 /**
  * Add two LanguageModelUsage objects together.
@@ -29,10 +40,10 @@ export function addLanguageModelUsage(
         usage1.inputTokenDetails?.cacheReadTokens,
         usage2.inputTokenDetails?.cacheReadTokens,
       ),
-      cacheWriteTokens: addTokenCounts(
+      cacheWriteTokens: sumReportedCacheWrites([
         usage1.inputTokenDetails?.cacheWriteTokens,
         usage2.inputTokenDetails?.cacheWriteTokens,
-      ),
+      ]),
     },
     outputTokens: addTokenCounts(usage1.outputTokens, usage2.outputTokens),
     outputTokenDetails: {

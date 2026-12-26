@@ -726,6 +726,9 @@ export const usageEvents = pgTable(
     modelId: text("model_id"),
     inputTokens: integer("input_tokens").notNull().default(0),
     cachedInputTokens: integer("cached_input_tokens").notNull().default(0),
+    // Provider-reported writes are a portion of input_tokens, not extra input.
+    // NULL means unreported (including historical and older desktop rows).
+    cacheWriteInputTokens: integer("cache_write_input_tokens"),
     outputTokens: integer("output_tokens").notNull().default(0),
     // Estimated provider cost for this usage event in USD. Nullable so historical rows remain valid.
     costUsd: real("cost_usd"),
