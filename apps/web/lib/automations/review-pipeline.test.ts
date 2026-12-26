@@ -1,14 +1,30 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { extractReviewFinalText } from "../review/publishable-output";
+import {
+  collectReviewCoverageEvidence,
+  hasVerifiedReviewCoverage,
+} from "../review/coverage-evidence";
 import { githubReadTool } from "../../../../packages/agent/tools/github-read";
 
 const sha = "a".repeat(40);
+const baseSha = "c".repeat(40);
 const webhookSecret = "test-review-webhook";
 const filePath = "auth.ts";
-const source = "export function canWrite(user) {\n  return true;\n}\n";
-const diff =
-  "diff --git a/auth.ts b/auth.ts\n@@ -1,3 +1,3 @@\n export function canWrite(user) {\n-  return user.admin;\n+  return true;\n }";
+const unsafeSource = "export function canWrite(user) {\n  return true;\n}\n";
+const unsafePatch =
+  "@@ -1,3 +1,3 @@\n export function canWrite(user) {\n-  return user.admin;\n+  return true;\n }";
+let source = unsafeSource;
+let patch = unsafePatch;
+let diff = "diff --git a/auth.ts b/auth.ts\n" + patch;
+let currentBase = baseSha;
+function cleanFixture() {
+  source =
+    "export function canWrite(user) {\n  return user.admin === true;\n}\n";
+  patch =
+    "@@ -1,3 +1,3 @@\n export function canWrite(user) {\n-  return user.admin;\n+  return user.admin === true;\n }";
+  diff = "diff --git a/auth.ts b/auth.ts\n" + patch;
+}
 type Row = Record<string, unknown>;
 let run: Row | undefined;
 let session: Row | undefined;
@@ -192,6 +208,10 @@ beforeEach(() => {
   requests = [];
   providerAttempts = 0;
   currentHead = sha;
+  currentBase = baseSha;
+  source = unsafeSource;
+  patch = unsafePatch;
+  diff = "diff --git a/auth.ts b/auth.ts\n" + patch;
   permitted = true;
   emailCalls = 0;
   process.env.GITHUB_WEBHOOK_SECRET = webhookSecret;
@@ -227,7 +247,13 @@ beforeEach(() => {
       return Response.json([]);
     if (url.includes("/pulls/7/files?"))
       return Response.json([
-        { filename: filePath, status: "modified", patch: diff },
+        {
+          filename: filePath,
+          status: "modified",
+          additions: 1,
+          deletions: 1,
+          patch,
+        },
       ]);
     if (url.endsWith("/pulls/7") && accept?.includes("diff"))
       return new Response(diff);
@@ -240,13 +266,14 @@ beforeEach(() => {
           ref: "feature",
           repo: { name: "repo", owner: { login: "owner" } },
         },
-        base: { ref: "main" },
+        base: { ref: "main", sha: currentBase },
         changed_files: 1,
       });
     if (url.endsWith("/contents/auth.ts?ref=" + sha))
       return Response.json({
+        type: "file",
         path: filePath,
-        size: source.length,
+        size: Buffer.byteLength(source, "utf8"),
         encoding: "base64",
         content: Buffer.from(source).toString("base64"),
       });
@@ -275,7 +302,7 @@ function event(
       author_association: "OWNER",
       user: { login: "maintainer" },
       head: { sha: options.head ?? sha, ref: "feature" },
-      base: { ref: "main" },
+      base: { ref: "main", sha: currentBase },
     },
   });
   const signature = createHmac("sha256", webhookSecret)
@@ -299,7 +326,13 @@ const reviewPosts = () =>
     (r) => r.method === "POST" && r.url.endsWith("/pulls/7/reviews"),
   );
 async function runMockModel(
-  mode: "valid" | "no-output" | "malformed" | "stale",
+  mode:
+    | "valid"
+    | "no-output"
+    | "malformed"
+    | "stale"
+    | "approve"
+    | "base-changed",
 ) {
   // SDK start is deliberately a fake scheduling boundary; execute fixture
   // read tool calls using the actual tool and actual captured runner envelope.
@@ -329,38 +362,120 @@ async function runMockModel(
     },
   };
   const read = githubReadTool.execute!;
-  expect(await read({ action: "get_pr", prNumber: 7 }, ctx)).toMatchObject({
+  const receipts: Array<{
+    type: string;
+    state: string;
+    input: unknown;
+    output: unknown;
+  }> = [];
+  async function record(input: Parameters<typeof read>[0]) {
+    const scopedInput = {
+      ...input,
+      owner: task.repository.owner,
+      repo: task.repository.name,
+    };
+    const output = await read(scopedInput, ctx);
+    receipts.push({
+      type: "tool-github_read",
+      state: "output-available",
+      input: scopedInput,
+      output,
+    });
+    return output;
+  }
+  expect(await record({ action: "get_pr", prNumber: 7 })).toMatchObject({
     ok: true,
     headSha: sha,
+    baseSha,
+    changedFiles: 1,
   });
   expect(
-    await read({ action: "list_pr_files", prNumber: 7 }, ctx),
-  ).toMatchObject({ ok: true, files: [{ filename: filePath }] });
-  expect(await read({ action: "get_pr_diff", prNumber: 7 }, ctx)).toMatchObject(
-    { ok: true, diff },
-  );
+    await record({
+      action: "list_pr_files",
+      prNumber: 7,
+      page: 1,
+      limit: 1,
+      fileView: "manifest",
+    }),
+  ).toMatchObject({
+    ok: true,
+    page: 1,
+    perPage: 1,
+    hasNextPage: false,
+    files: [{ filename: filePath, additions: 1, deletions: 1 }],
+  });
   expect(
-    await read(
-      { action: "get_file", path: filePath, ref: task.verifiedHeadSha },
-      ctx,
-    ),
-  ).toMatchObject({ ok: true, content: source });
-  providerAttempts++;
-  const fixture = JSON.stringify({
-    verdict: "request_changes",
-    confidence: 1,
-    summary: "The new authorization path allows non-admin writes.",
-    findings: [
-      {
-        severity: "high",
-        title: "Restore write authorization",
-        file: filePath,
-        line: 2,
-        description: "A non-admin caller now passes the guard.",
-        suggestion: "Return user.admin.",
-      },
+    await record({
+      action: "list_pr_files",
+      prNumber: 7,
+      page: 1,
+      limit: 1,
+      fileView: "patches",
+    }),
+  ).toMatchObject({
+    ok: true,
+    files: [
+      { filename: filePath, patch, patchComplete: true, patchTruncated: false },
     ],
   });
+  expect(await record({ action: "get_pr_diff", prNumber: 7 })).toMatchObject({
+    ok: true,
+    diff,
+  });
+  expect(
+    await record({
+      action: "get_file",
+      path: filePath,
+      ref: task.verifiedHeadSha,
+    }),
+  ).toMatchObject({
+    ok: true,
+    content: source,
+    size: Buffer.byteLength(source, "utf8"),
+    encoding: "utf8",
+  });
+  if (mode === "base-changed") currentBase = "d".repeat(40);
+  expect(await record({ action: "get_pr", prNumber: 7 })).toMatchObject({
+    ok: true,
+    headSha: sha,
+    baseSha: currentBase,
+  });
+  const reviewCoverageEvidence = collectReviewCoverageEvidence(receipts);
+  expect(
+    hasVerifiedReviewCoverage(reviewCoverageEvidence, {
+      repoOwner: task.repository.owner,
+      repoName: task.repository.name,
+      prNumber: 7,
+      headSha: task.verifiedHeadSha,
+    }),
+  ).toBe(mode !== "base-changed");
+  providerAttempts++;
+  const fixture = JSON.stringify(
+    mode === "approve" || mode === "base-changed"
+      ? {
+          verdict: "approve",
+          confidence: 4,
+          coverage: "complete",
+          summary:
+            "The change requires an explicit true admin flag and preserves the write authorization contract.",
+          findings: [],
+        }
+      : {
+          verdict: "request_changes",
+          confidence: 1,
+          summary: "The new authorization path allows non-admin writes.",
+          findings: [
+            {
+              severity: "high",
+              title: "Restore write authorization",
+              file: filePath,
+              line: 2,
+              description: "A non-admin caller now passes the guard.",
+              suggestion: "Return user.admin.",
+            },
+          ],
+        },
+  );
   const parts = [
     { type: "step-start" },
     { type: "text", text: "private progress, never publish" },
@@ -383,7 +498,8 @@ async function runMockModel(
     chatId: String(job!.chatId),
     userId: "user_fixture",
     workflowStatus: mode === "no-output" ? "failed" : "completed",
-    assistantText: extractReviewFinalText(parts),
+    assistantText: extractReviewFinalText([...receipts, ...parts]),
+    reviewCoverageEvidence,
     ...(mode === "no-output"
       ? { errorMessage: "No output generated by provider" }
       : {}),
@@ -538,4 +654,37 @@ test("managed stop marks cancellation before remote call and cannot kill another
   expect(reviewPosts()).toHaveLength(0);
   expect(emailCalls).toBe(0);
   expect(run?.status).toBe("cancelled");
+});
+
+test("a clean complete review is approved through the actual paginated tools, collector and publisher", async () => {
+  cleanFixture();
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
+  await runMockModel("approve");
+  expect(run).toMatchObject({
+    status: "completed",
+    verdict: "approve",
+    githubReviewId: "987",
+  });
+  expect(reviewPosts()).toHaveLength(1);
+  expect(reviewPosts()[0]?.body).toMatchObject({
+    commit_id: sha,
+    event: "APPROVE",
+  });
+});
+
+test("same reviewed head but changing base between observations cannot publish approval", async () => {
+  cleanFixture();
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
+  await runMockModel("base-changed");
+  expect(run).toMatchObject({
+    status: "completed",
+    verdict: "comment",
+    githubReviewId: "987",
+  });
+  expect(reviewPosts()).toHaveLength(1);
+  expect(reviewPosts()[0]?.body).toMatchObject({
+    commit_id: sha,
+    event: "COMMENT",
+  });
+  expect(JSON.stringify(reviewPosts()[0]?.body)).toContain("Approval withheld");
 });

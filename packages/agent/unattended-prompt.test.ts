@@ -16,7 +16,10 @@ describe("dedicated unattended modes", () => {
     for (const required of [
       "compare headSha exactly",
       "ref set to the verified head SHA",
-      "Recheck the PR head",
+      "Recheck both PR headSha and baseSha",
+      "raw get_pr_diff is useful context but not approval coverage",
+      "patchComplete=true",
+      "if either changed, report incomplete coverage, not approval",
       "Never fabricate line numbers",
       "Never approve if the head changed",
       "request_changes only for proven merge-blocking issues",
