@@ -11,6 +11,7 @@ import { reportChatDiagnostic } from "@/lib/chat/report-chat-diagnostic";
 import { StreamDivergenceTracker } from "@/lib/chat/stream-divergence-tracker";
 import {
   SUBMITTED_PROBE_GRACE_MS,
+  getEffectiveAssistantCheckpointRevision,
   getStreamRecoveryDecision,
   getStreamRecoveryDelayMs,
   isChatStreamingProbeResponse,
@@ -166,8 +167,11 @@ export function useStreamRecovery({
         const operationActive = isStreamOperationActive?.() ?? false;
 
         const serverChat = payload.chats.find((chat) => chat.id === chatId);
+        const effectiveCheckpointRevision = serverChat
+          ? getEffectiveAssistantCheckpointRevision(serverChat)
+          : undefined;
         const serverStamp = serverChat
-          ? `${serverChat.isStreaming}:${serverChat.status ?? ""}:${serverChat.assistantCheckpointRevision === undefined ? (serverChat.updatedAt ?? "") : (serverChat.assistantCheckpointRevision ?? "")}:${serverChat.lastAssistantMessageAt ?? ""}`
+          ? `${serverChat.isStreaming}:${serverChat.status ?? ""}:${effectiveCheckpointRevision === undefined ? (serverChat.updatedAt ?? "") : (effectiveCheckpointRevision ?? "")}:${serverChat.lastAssistantMessageAt ?? ""}`
           : "missing";
         const previous =
           lastServerStampRef.current?.chatId === chatId
@@ -254,8 +258,8 @@ export function useStreamRecovery({
 
         // Detect ALL three silent live-stream stalls cleanly without false positives:
         // 1. Run handoff mismatch (`serverChat.activeStreamId !== clientActiveWorkflowRunId`)
-        // 2. Server-ahead-of-stream: Postgres `updatedAt` keeps advancing with new
-        //    reasoning/tool checkpoints while parsed UI chunks (`lastUiChunkAt`)
+        // 2. Server-ahead-of-stream: durable checkpoint revision keeps advancing
+        //    (legacy pinned runs use Postgres updatedAt) while parsed UI chunks (`lastUiChunkAt`)
         //    stay frozen (even if 10s `: keepalive\n\n` bytes keep arriving!).
         // 3. Dead TCP socket: even 10s SSE keepalives stop arriving (>25s foreground,
         //    >5s after tab visibility return).
@@ -265,8 +269,7 @@ export function useStreamRecovery({
         const divergence = divergenceTrackerRef.current.evaluate({
           now: nowAfterProbe,
           serverUpdatedAt: serverChat.updatedAt,
-          serverAssistantCheckpointRevision:
-            serverChat.assistantCheckpointRevision,
+          serverAssistantCheckpointRevision: effectiveCheckpointRevision,
           serverActiveStreamId: serverChat.activeStreamId,
           clientActiveWorkflowRunId,
           clientLastUiChunkAt,

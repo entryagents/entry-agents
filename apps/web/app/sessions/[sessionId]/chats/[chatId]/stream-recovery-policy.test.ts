@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { WebAgentUIMessage } from "@/app/types";
+import { StreamDivergenceTracker } from "@/lib/chat/stream-divergence-tracker";
 import {
   CONTINUE_AFTER_ERROR_PROMPT,
   STREAM_RECOVERY_MIN_INTERVAL_MS,
   STREAM_RECOVERY_STALL_MS,
   getDeadTurnRetryAction,
+  getEffectiveAssistantCheckpointRevision,
   getStreamRecoveryDecision,
   getStreamRecoveryDelayMs,
   isChatStreamingProbeResponse,
@@ -606,5 +608,105 @@ describe("automatic dead-turn recovery", () => {
     expect(getDeadTurnRetryAction([], "hard", true)).toBe("none");
     expect(getDeadTurnRetryAction([], "soft", true)).toBe("none");
     expect(getDeadTurnRetryAction([], "hard", false)).toBe("regenerate");
+  });
+});
+
+describe("mixed deployment checkpoint progress", () => {
+  const active = {
+    id: "chat",
+    isStreaming: true,
+    activeStreamId: "current",
+    assistantCheckpointRevision: 0,
+  };
+  const identity = {
+    workflowRunId: "current",
+    assistantMessageId: "assistant",
+  };
+  test("pinned writer without marker or with prior-run marker uses legacy progress", () => {
+    expect(getEffectiveAssistantCheckpointRevision(active)).toBeUndefined();
+    expect(
+      getEffectiveAssistantCheckpointRevision({
+        ...active,
+        activeAssistantIdentity: null,
+      }),
+    ).toBeUndefined();
+    expect(
+      getEffectiveAssistantCheckpointRevision({
+        ...active,
+        activeAssistantIdentity: { ...identity, workflowRunId: "prior" },
+      }),
+    ).toBeUndefined();
+  });
+  test("matching current-run marker and inactive states retain revision semantics", () => {
+    expect(
+      getEffectiveAssistantCheckpointRevision({
+        ...active,
+        activeAssistantIdentity: identity,
+      }),
+    ).toBe(0);
+    expect(
+      getEffectiveAssistantCheckpointRevision({
+        ...active,
+        activeAssistantIdentity: identity,
+        assistantCheckpointRevision: null,
+      }),
+    ).toBeNull();
+    expect(
+      getEffectiveAssistantCheckpointRevision({
+        ...active,
+        isStreaming: false,
+        activeStreamId: null,
+      }),
+    ).toBe(0);
+    expect(
+      getEffectiveAssistantCheckpointRevision({
+        ...active,
+        activeStreamId: null,
+      }),
+    ).toBe(0);
+  });
+  test("old live writer with frozen revision reconnects from two real legacy advances", () => {
+    const tracker = new StreamDivergenceTracker();
+    const probe = (now: number) =>
+      tracker.evaluate({
+        now,
+        serverUpdatedAt: new Date(now).toISOString(),
+        serverAssistantCheckpointRevision:
+          getEffectiveAssistantCheckpointRevision(active),
+        serverActiveStreamId: "current",
+        clientActiveWorkflowRunId: "current",
+        clientLastUiChunkAt: 99000,
+        clientLastTransportByteAt: now,
+        inFlightStartedAt: 90000,
+        isVisibilityRecovery: false,
+      });
+    expect(probe(100000)).toEqual({ kind: "none" });
+    expect(probe(102500)).toEqual({ kind: "none" });
+    expect(probe(105000)).toEqual({
+      kind: "reconnect",
+      reason: "server-ahead-of-stream",
+    });
+  });
+  test("new live writer with same revision ignores timestamp-only heartbeats", () => {
+    const tracker = new StreamDivergenceTracker();
+    for (let now = 100000; now < 125000; now += 2500) {
+      expect(
+        tracker.evaluate({
+          now,
+          serverUpdatedAt: new Date(now).toISOString(),
+          serverAssistantCheckpointRevision:
+            getEffectiveAssistantCheckpointRevision({
+              ...active,
+              activeAssistantIdentity: identity,
+            }),
+          serverActiveStreamId: "current",
+          clientActiveWorkflowRunId: "current",
+          clientLastUiChunkAt: 99000,
+          clientLastTransportByteAt: now,
+          inFlightStartedAt: 90000,
+          isVisibilityRecovery: false,
+        }),
+      ).toEqual({ kind: "none" });
+    }
   });
 });
