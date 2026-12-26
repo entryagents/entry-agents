@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { createSecretRedactor } from "../lib/secret-redactor";
 import {
   executeWebSearch,
+  MAX_SEARCH_RESPONSE_BYTES,
   planWebSearch,
   readWebSearchConfig,
 } from "./web-search-provider";
@@ -372,6 +374,201 @@ describe("mocked provider contracts", () => {
       fetcher,
     );
     expect(first).not.toEqual(second);
+    expect(calls).toHaveLength(2);
+  });
+});
+
+describe("public search credential preflight and bounded response", () => {
+  const secretSamples = [
+    "Authorization: Bearer " + "a1".repeat(20),
+    "API_KEY=" + "a2".repeat(16),
+    "https://name:fake-password@example.com",
+    "https://example.com?api_key=" + "a3".repeat(16),
+    "-----BEGIN RSA PRIVATE KEY-----",
+    "ghp_" + "a4".repeat(18),
+    "github_pat_" + "a5".repeat(18),
+    "sk-proj-" + "a6".repeat(18),
+    "sk_live_" + "a7".repeat(12),
+    "AIza" + "A".repeat(35),
+    "AKIA" + "A".repeat(16),
+    "eyJabcdefghij.abcdefghij.abcdefghij",
+    "{{SECRET:GITHUB_TOKEN}}",
+    keys.PARALLEL_API_KEY,
+    keys.EXA_API_KEY,
+    "https://opaque-token@example.com",
+  ];
+
+  test("credential-shaped strings in either query or objective never leave the server (64 cases)", async () => {
+    let checked = 0;
+    for (const candidate of secretSamples) {
+      for (const cfg of [readWebSearchConfig(keys), config()]) {
+        for (const field of ["query", "objective"]) {
+          const input = {
+            queries: [field === "query" ? candidate : "API documentation"],
+            objective: field === "objective" ? candidate : undefined,
+          };
+          const { calls, fetcher } = mockFetcher([]);
+          const result = await executeWebSearch(input, cfg, undefined, fetcher);
+          expect(result.success).toBe(false);
+          expect(JSON.stringify(result)).not.toContain(candidate);
+          expect(calls).toHaveLength(0);
+          checked++;
+        }
+      }
+    }
+    expect(checked).toBe(64);
+  });
+
+  test("ordinary credential documentation queries are allowed", async () => {
+    const { fetcher, calls } = mockFetcher([
+      json({ results: [parallelResult] }),
+    ]);
+    expect(
+      (
+        await executeWebSearch(
+          {
+            queries: [
+              "how to set API key",
+              "Bearer token authentication docs",
+              "private key format",
+            ],
+            objective:
+              "Explain password security and GitHub token documentation",
+          },
+          readWebSearchConfig(keys),
+          undefined,
+          fetcher,
+        )
+      ).success,
+    ).toBe(true);
+    expect(calls).toHaveLength(1);
+  });
+
+  test("known runtime credential variants are rejected even without provider-specific shapes", async () => {
+    const secret = "synthetic-customer-specific-value";
+    const redactor = createSecretRedactor([
+      { name: "CUSTOM_KEY", value: secret },
+    ]);
+    for (const candidate of [secret, Buffer.from(secret).toString("base64")]) {
+      const { calls, fetcher } = mockFetcher([]);
+      const result = await executeWebSearch(
+        { queries: [candidate] },
+        config(),
+        undefined,
+        fetcher,
+        redactor,
+      );
+      expect(result.success).toBe(false);
+      expect(JSON.stringify(result)).not.toContain(candidate);
+      expect(calls).toHaveLength(0);
+    }
+  });
+
+  test("credential preflight precedes clipping and rejects oversize raw input", async () => {
+    const { calls, fetcher } = mockFetcher([]);
+    expect(
+      (
+        await executeWebSearch(
+          { queries: ["x".repeat(1_022) + " " + secretSamples[0]] },
+          config(),
+          undefined,
+          fetcher,
+        )
+      ).success,
+    ).toBe(false);
+    expect(
+      (
+        await executeWebSearch(
+          { queries: ["x".repeat(64_001)] },
+          config(),
+          undefined,
+          fetcher,
+        )
+      ).success,
+    ).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
+  test("provider output cannot echo its configured key or a credential-shaped value", async () => {
+    const secret = secretSamples[0] ?? "";
+    const { fetcher } = mockFetcher([
+      json({
+        results: [
+          {
+            ...parallelResult,
+            url: "https://example.com?api_key=" + "z".repeat(20),
+          },
+          {
+            ...parallelResult,
+            title: keys.PARALLEL_API_KEY,
+            excerpts: [secret, "public excerpt"],
+          },
+        ],
+      }),
+    ]);
+    const result = await executeWebSearch(
+      { queries: ["plain public terms"] },
+      readWebSearchConfig(keys),
+      undefined,
+      fetcher,
+    );
+    expect(result).toEqual({
+      success: true,
+      results: [
+        {
+          ...parallelResult,
+          title: "[REDACTED]",
+          excerpts: ["[REDACTED]", "public excerpt"],
+        },
+      ],
+    });
+    expect(JSON.stringify(result)).not.toContain(secret);
+    expect(JSON.stringify(result)).not.toContain(keys.PARALLEL_API_KEY);
+  });
+
+  test("oversize decoded response cancels stream without parsing truncated JSON", async () => {
+    let cancelled = false;
+    const hugeResponse = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new Uint8Array(MAX_SEARCH_RESPONSE_BYTES + 1));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      }),
+    );
+    const { fetcher, calls } = mockFetcher([hugeResponse]);
+    expect(
+      await executeWebSearch(
+        { queries: ["public query"] },
+        readWebSearchConfig(keys),
+        undefined,
+        fetcher,
+      ),
+    ).toEqual({
+      success: false,
+      error: "Search response exceeded its size limit.",
+    });
+    expect(cancelled).toBe(true);
+    expect(calls).toHaveLength(1);
+  });
+
+  test("oversize response fallback obeys existing two-attempt cap", async () => {
+    const { fetcher, calls } = mockFetcher([
+      new Response("x".repeat(MAX_SEARCH_RESPONSE_BYTES + 1)),
+      json({ results: [exaResult] }),
+    ]);
+    expect(
+      (
+        await executeWebSearch(
+          { queries: ["public query"] },
+          config(),
+          undefined,
+          fetcher,
+        )
+      ).success,
+    ).toBe(true);
     expect(calls).toHaveLength(2);
   });
 });

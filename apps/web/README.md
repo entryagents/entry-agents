@@ -37,7 +37,11 @@ empty results, sharing a single 15-second deadline. Search is never fanned out.
 No cross-user query/result cache is maintained. This cap is an estimate per
 tool call, not a monthly budget, billing guarantee, or verified grant balance;
 configure provider-side credit/spend limits before activation. Never send
-secrets or private repository content in public search queries.
+secrets or private repository content in public search queries. Known runtime
+secrets and high-confidence literal credential forms are blocked before sending
+requests, and credential-shaped provider result fields are omitted/redacted.
+This is a safety net, not comprehensive detection of private data. Provider
+responses are streamed with a 256,000-byte decoded body limit before JSON parsing.
 
 References: [Parallel search modes](https://docs.parallel.ai/search/modes),
 [Exa search API](https://exa.ai/docs/reference/search),
