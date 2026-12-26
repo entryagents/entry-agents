@@ -434,6 +434,15 @@ export async function connectBoxd(
     );
   }
 
+  // A new admitted allocation must come from its actual create receipt.
+  // A name-only lookup (including an orphan from a prior ambiguous create)
+  // cannot confer ownership. Refuse before any wake, resize or setup.
+  // Existing machine-ID reconnects have their own non-allocation path.
+  if (machine && options?.boxdAllocationEvidence)
+    throw new Error(
+      "Admitted Boxd allocation found an existing machine; verified recovery required",
+    );
+
   const isLightweight = Boolean(options?.lightweight);
   // Passive status inspection must not wake, boot, or wait for a VM.
   if (options?.resume === false && machine?.status !== "running") {

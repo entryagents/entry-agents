@@ -323,6 +323,11 @@ describe("Entry actual queue storage API (SQL adapter)", () => {
   });
   test("atomic publication requires matching provider identity and releases once", async () => {
     const reservation = await request("a1");
+    await beginSandboxAllocationDispatch(reservation, dispatchScope);
+    await recordSandboxAllocationCandidate(reservation, {
+      ...candidate,
+      machineId: "vm",
+    });
     const data = {
       lifecycleVersion: 1,
       sandboxState: {
@@ -345,6 +350,11 @@ describe("Entry actual queue storage API (SQL adapter)", () => {
   });
   test("publication refuses lifecycle version change and retains reservation", async () => {
     const reservation = await request("a1");
+    await beginSandboxAllocationDispatch(reservation, dispatchScope);
+    await recordSandboxAllocationCandidate(reservation, {
+      ...candidate,
+      machineId: "stale-vm",
+    });
     rows.sessions[0].lifecycleVersion = 1;
     await expect(assertSandboxAdmissionOwner(reservation)).rejects.toThrow(
       "workspace changed",
@@ -387,6 +397,11 @@ describe("Entry actual queue storage API (SQL adapter)", () => {
   });
   test("publication refuses conflicting physical handle already bound to another chat", async () => {
     const reservation = await request("a1");
+    await beginSandboxAllocationDispatch(reservation, dispatchScope);
+    await recordSandboxAllocationCandidate(reservation, {
+      ...candidate,
+      machineId: "shared-vm",
+    });
     rows.sessions[1].sandboxState = {
       type: "boxd",
       machineId: "shared-vm",
@@ -407,6 +422,11 @@ describe("Entry actual queue storage API (SQL adapter)", () => {
   });
   test("publication refuses branch change even without version increment", async () => {
     const reservation = await request("a1");
+    await beginSandboxAllocationDispatch(reservation, dispatchScope);
+    await recordSandboxAllocationCandidate(reservation, {
+      ...candidate,
+      machineId: "stale-vm",
+    });
     rows.sessions[0].branch = "changed";
     expect(
       await publishSandboxAdmission(reservation, {
@@ -602,6 +622,11 @@ describe("Entry actual queue storage API (SQL adapter)", () => {
   });
   test("stale reserved lease is retained as uncertain and original owner can complete verified result", async () => {
     const reservation = await request("a1");
+    await beginSandboxAllocationDispatch(reservation, dispatchScope);
+    await recordSandboxAllocationCandidate(reservation, {
+      ...candidate,
+      machineId: "late-vm",
+    });
     rows.sandbox_admissions[0].updatedAt = new Date(Date.now() - 11 * 60_000);
     await expect(request("a1")).rejects.toBeInstanceOf(
       SandboxAdmissionRecoveryRequiredError,
@@ -824,4 +849,21 @@ test("mismatched direct create name is preserved as evidence but setup stops", a
       },
     }),
   ).toBeUndefined();
+});
+
+test("new allocation publication cannot adopt reserved or legacy receipt without actual candidate", async () => {
+  const r = await request("a1");
+  const data = {
+    lifecycleVersion: 1,
+    sandboxState: {
+      type: "boxd" as const,
+      machineId: "preexisting",
+      machineName: r.machineName,
+    },
+  };
+  expect(await publishSandboxAdmission(r, data)).toBeUndefined();
+  rows.sandbox_admissions[0]!.dispatchEvidence = null;
+  expect(await publishSandboxAdmission(r, data)).toBeUndefined();
+  expect(rows.sessions[0]?.sandboxState).toBeNull();
+  expect(rows.sandbox_admissions).toHaveLength(1);
 });

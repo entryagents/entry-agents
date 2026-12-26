@@ -166,3 +166,13 @@ failures (although not on timeout), and an unavailable response must not
 create another uncertain dispatch. Ordinary non-allocation connections keep
 their existing retry policy. This bounds retries at the client boundary;
 it does not establish server-side operation settlement.
+
+A fresh durable admission never adopts an existing machine discovered by
+name: it fails before provider start, wake, resize, or initialization. Every
+new allocation publication requires the actual candidate-returned receipt
+and exact machine ID/name. Reserved, legacy, and dispatch-only receipts
+remain quarantined. Existing sessions with a persisted machine ID use
+the separate reconnect path; do not retrofit a candidate receipt from a
+name match. During rollout, account for older in-flight worker versions
+which predate dispatch receipts; a new version cannot manufacture their
+missing proof.

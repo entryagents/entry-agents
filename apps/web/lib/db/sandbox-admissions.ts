@@ -745,16 +745,20 @@ export async function publishSandboxAdmission(
         and(
           eq(sandboxAdmissions.id, reservation.id),
           eq(sandboxAdmissions.ownerToken, reservation.token),
+          eq(sandboxAdmissions.userId, reservation.userId),
+          eq(sandboxAdmissions.sessionId, reservation.sessionId),
+          eq(sandboxAdmissions.machineName, reservation.machineName),
           inArray(sandboxAdmissions.status, ["reserved", "uncertain"]),
         ),
       )
       .for("update");
-    if (!owned || owned.dispatchEvidence?.phase === "dispatching")
-      return undefined;
+    // Every newly admitted publication must have a successful direct create
+    // receipt. Reserved/legacy/dispatch-only rows are ambiguous and cannot
+    // adopt an object merely because its stable name matches.
     if (
-      owned.dispatchEvidence?.phase === "candidate-returned" &&
-      (owned.dispatchEvidence.candidate?.machineId !== state.machineId ||
-        owned.dispatchEvidence.candidate?.machineName !== state.machineName)
+      owned?.dispatchEvidence?.phase !== "candidate-returned" ||
+      owned.dispatchEvidence.candidate?.machineId !== state.machineId ||
+      owned.dispatchEvidence.candidate?.machineName !== state.machineName
     )
       return undefined;
     const providerHandle = getSandboxRuntimeHandle(state);
@@ -790,6 +794,9 @@ export async function publishSandboxAdmission(
         and(
           eq(sandboxAdmissions.id, reservation.id),
           eq(sandboxAdmissions.ownerToken, reservation.token),
+          eq(sandboxAdmissions.userId, reservation.userId),
+          eq(sandboxAdmissions.sessionId, reservation.sessionId),
+          eq(sandboxAdmissions.machineName, reservation.machineName),
           inArray(sandboxAdmissions.status, ["reserved", "uncertain"]),
         ),
       )

@@ -467,3 +467,85 @@ test("admitted regular create timeout dispatches once without fallback", async (
     else process.env.BOXD_API_KEY = oldKey;
   }
 });
+
+test("durable admitted name-only lookup never starts or adopts preexisting VM", async () => {
+  calls.length = 0;
+  const oldKey = process.env.BOXD_API_KEY;
+  process.env.BOXD_API_KEY = "fixture-preexisting-dispatch";
+  machineStatus = "stopped";
+  try {
+    await expect(
+      connectBoxd(
+        { machineName: "entry-test" },
+        {
+          createIfMissing: true,
+          boxdAllocationEvidence: {
+            beforeCreate: async () => {
+              calls.push({ method: "receipt.dispatch", args: [] });
+            },
+            afterCreate: async () => {
+              calls.push({ method: "receipt.candidate", args: [] });
+            },
+          },
+        },
+      ),
+    ).rejects.toThrow("verified recovery");
+    expect(calls.map((c) => c.method)).toEqual(["machines.get"]);
+  } finally {
+    machineStatus = "running";
+    if (oldKey === undefined) delete process.env.BOXD_API_KEY;
+    else process.env.BOXD_API_KEY = oldKey;
+  }
+});
+
+test("new actual candidate receipt succeeds; separate persisted-ID reconnect remains legitimate", async () => {
+  calls.length = 0;
+  const get = fakeClient.machines.get;
+  const oldKey = process.env.BOXD_API_KEY;
+  process.env.BOXD_API_KEY = "fixture-new-candidate";
+  machineStatus = "running";
+  fakeClient.machines.get = async () => {
+    throw { grpcCode: 5 };
+  };
+  try {
+    const created = await connectBoxd(
+      { machineName: "entry-test" },
+      {
+        createIfMissing: true,
+        boxdAllocationEvidence: {
+          beforeCreate: async () => {
+            calls.push({ method: "receipt.dispatch", args: [] });
+          },
+          afterCreate: async (c) => {
+            calls.push({ method: "receipt.candidate", args: [c.machineId] });
+          },
+        },
+      },
+    );
+    expect(created.getState?.()).toMatchObject({
+      machineId: "vm_2",
+      machineName: "entry-test",
+    });
+    expect(calls.slice(0, 3).map((c) => c.method)).toEqual([
+      "receipt.dispatch",
+      "machines.create",
+      "receipt.candidate",
+    ]);
+    expect(calls.slice(3).some((c) => c.method === "machines.exec")).toBe(true);
+    fakeClient.machines.get = get;
+    calls.length = 0;
+    machineStatus = "stopped";
+    const reconnected = await connectBoxd(
+      { machineId: "vm_1", machineName: "entry-test" },
+      { lightweight: true },
+    );
+    expect(reconnected.getState?.()).toMatchObject({ machineId: "vm_1" });
+    expect(calls.map((c) => c.method)).toContain("machines.start");
+    expect(calls.map((c) => c.method)).not.toContain("machines.create");
+  } finally {
+    fakeClient.machines.get = get;
+    machineStatus = "running";
+    if (oldKey === undefined) delete process.env.BOXD_API_KEY;
+    else process.env.BOXD_API_KEY = oldKey;
+  }
+});
