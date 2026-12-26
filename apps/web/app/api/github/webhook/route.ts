@@ -573,7 +573,7 @@ async function handlePullRequestWebhook(
         headBranch: payload.pull_request.head?.ref ?? null,
         baseBranch: payload.pull_request.base?.ref ?? null,
         triggerType: action === "synchronize" ? "pr_synchronize" : "pr_opened",
-      }).catch(() => ({ triggered: false }));
+      });
       if (res.triggered) reviewsTriggered += 1;
     }
 
@@ -610,7 +610,7 @@ async function handlePullRequestWebhook(
           baseBranch: payload.pull_request.base?.ref ?? null,
           triggerType:
             action === "synchronize" ? "pr_synchronize" : "pr_opened",
-        }).catch(() => ({ triggered: false }));
+        });
         if (res.triggered) reviewsTriggered += 1;
       }
     }

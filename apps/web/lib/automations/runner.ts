@@ -50,6 +50,7 @@ import {
   finishAutomaticReviewRequest,
   createClaimedPrReviewRun,
   discardUnstartedAutomaticReview,
+  touchAutomaticReviewRequest,
 } from "@/lib/db/automatic-review-requests";
 import type { AutomaticReviewScope } from "@/lib/review/automatic-request";
 import { canTriggerReview } from "@/lib/github/review-permission";
@@ -352,26 +353,62 @@ async function recoverAutomaticReviewStart(
   // A timed-out start is ambiguous. Lookup only; never issue another paid
   // start after the durable starting marker. The stable retained Workflow
   // start Hook can recover a confirmed owner even after it finishes.
-  const hook = await getHookByToken(receipt.hookToken).catch(() => null);
-  if (!hook) return false;
-  const meta = (await hook.metadata.catch(() => null)) as {
-    requestId?: string;
-    reviewRunId?: string;
-  } | null;
+  const review = await getPrReviewRunById(receipt.reviewRunId);
   if (
-    meta?.requestId !== receipt.id ||
-    meta?.reviewRunId !== receipt.reviewRunId
+    !review?.chatId ||
+    review.userId !== receipt.userId ||
+    review.headSha !== receipt.payload.headSha
   )
     return false;
-  const review = await getPrReviewRunById(receipt.reviewRunId);
-  if (!review?.chatId) return false;
-  const active = await updatePrReviewRun(
-    review.id,
-    { workflowRunId: hook.runId, status: "running" },
-    true,
-  );
-  if (active)
-    await claimChatActiveStreamId(review.chatId, hook.runId).catch(() => {});
+  const hook = await getHookByToken(receipt.hookToken).catch(() => null);
+  const meta = hook
+    ? ((await hook.metadata.catch(() => null)) as {
+        requestId?: string;
+        reviewRunId?: string;
+      } | null)
+    : null;
+  const ownerRunId =
+    meta?.requestId === receipt.id && meta.reviewRunId === receipt.reviewRunId
+      ? hook?.runId
+      : review.workflowRunId;
+  const status = ownerRunId
+    ? await getRun(ownerRunId).status.catch(() => null)
+    : null;
+  if (!ownerRunId || !status) {
+    const reason =
+      "Automatic review launch is unconfirmed. New automatic heads are blocked until the prior workflow is verified. Manual recovery is required if the start hook is unavailable.";
+    await touchAutomaticReviewRequest(receipt.id, reason);
+    await updatePrReviewRun(review.id, { errorMessage: reason }, true).catch(
+      () => {},
+    );
+    return false;
+  }
+  if (status === "pending" || status === "running") {
+    // Workflow registers its own active stream. Never restore a pointer
+    // from a stale lookup after that workflow has already cleared it.
+    const stillActive = await updatePrReviewRun(
+      review.id,
+      { workflowRunId: ownerRunId, status: "running" },
+      true,
+    );
+    if (!stillActive) {
+      // A user may have cancelled the review record while its engine was
+      // still stopping. Do not release the scope until the engine settles.
+      return false;
+    }
+  } else if (
+    status === "completed" ||
+    status === "failed" ||
+    status === "cancelled"
+  ) {
+    await finalizePrReviewRunRecord({
+      runId: review.id,
+      onlyIfActive: true,
+      status: "failed",
+      errorMessage:
+        "Workflow terminated without a confirmed review result; no automatic retry.",
+    });
+  } else return false;
   await finishAutomaticReviewRequest(
     receipt.id,
     "consumed",
@@ -386,10 +423,12 @@ async function reconcileAutomaticReviewReceipt(
 ): Promise<PrReviewRunResult> {
   const request = receipt.payload;
   if (receipt.state === "starting") {
-    await recoverAutomaticReviewStart(receipt);
+    const recovered = await recoverAutomaticReviewStart(receipt);
     return {
       triggered: false,
-      reason: "Existing launch confirmation reconciled.",
+      reason: recovered
+        ? "Existing launch confirmation reconciled."
+        : "Unconfirmed automatic launch remains blocked; no duplicate start.",
     };
   }
   if (receipt.state === "claimed" && receipt.claimToken) {
@@ -571,6 +610,7 @@ export async function reconcileDeferredAutomaticReviews(
     const result = await reconcileAutomaticReviewReceipt(row).catch(() => ({
       triggered: false,
     }));
+    await touchAutomaticReviewRequest(row.id).catch(() => {});
     if (result.triggered) started++;
     if (scope && started > 0) break;
   }
@@ -741,6 +781,42 @@ async function triggerPrReviewRunInternal(
   if (automaticClaim) {
     // Workspace setup can take time; pin the still-open exact head again
     // before crossing the paid-start boundary.
+    const original = automaticClaim.payload;
+    const currentConfig = await getRepoReviewConfig(
+      params.userId,
+      params.repoOwner,
+      params.repoName,
+    );
+    const allConfigs = await listRepoReviewConfigsByRepo(
+      params.repoOwner,
+      params.repoName,
+    );
+    let configStillValid = original.configId
+      ? Boolean(
+          currentConfig?.enabled &&
+          currentConfig.id === original.configId &&
+          currentConfig.updatedAt?.getTime() ===
+            params.config?.updatedAt?.getTime(),
+        )
+      : allConfigs.length === 0;
+    if (configStillValid && !original.configId) {
+      const installations = await getInstallationsByInstallationId(
+        original.installationId,
+      );
+      const owners = installations.length
+        ? installations.map((i) => i.userId)
+        : await resolveEntryUsersForRepoInstallation(original);
+      configStillValid = owners.includes(params.userId);
+    }
+    const actorStillAllowed = await canTriggerReview({
+      ...original,
+      githubLogin: original.actorLogin,
+      authorAssociation: null,
+    }).catch(() => false);
+    const creditStillAvailable = await checkUserCanAffordRun(
+      params.userId,
+      true,
+    );
     const freshAccess = await verifyReviewRepoAccess(params);
     const freshHead =
       freshAccess &&
@@ -748,6 +824,9 @@ async function triggerPrReviewRunInternal(
         ? await resolveReviewFixPullRequest(params, freshAccess)
         : null;
     if (
+      !configStillValid ||
+      !actorStillAllowed ||
+      !creditStillAvailable.ok ||
       !freshHead ||
       freshHead.sha.toLowerCase() !== params.headSha.toLowerCase() ||
       typeof freshHead.draft !== "boolean" ||
@@ -867,7 +946,8 @@ async function triggerPrReviewRunInternal(
     };
   }
 
-  await claimChatActiveStreamId(chatRecord.id, wfRun.runId).catch(() => {});
+  if (!automaticClaim)
+    await claimChatActiveStreamId(chatRecord.id, wfRun.runId).catch(() => {});
   await updatePrReviewRun(
     runRecord.id,
     {

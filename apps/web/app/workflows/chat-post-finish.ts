@@ -1712,6 +1712,7 @@ export async function continueAgentWorkflowSegmentStep(params: {
   automationId?: string;
   automationRunId?: string;
   prReviewRunId?: string;
+  workflowRunId?: string;
   isMentionCustomTask?: boolean;
   maxTurnSpendCents?: number;
   telemetrySnapshot?: import("./workflow-telemetry-tracker").WorkflowTelemetrySnapshot;
@@ -2016,6 +2017,16 @@ export async function finalizeAutomationOrPrReviewRunStep(params: {
       await import("@/lib/automations/finalize");
     await finalizeAutomationOrPrReviewRun(params);
     if (params.prReviewRunId) {
+      if (params.workflowRunId) {
+        const { consumeAutomaticReviewTerminal } =
+          await import("@/lib/db/automatic-review-requests");
+        await consumeAutomaticReviewTerminal({
+          reviewRunId: params.prReviewRunId,
+          workflowRunId: params.workflowRunId,
+          chatId: params.chatId,
+          userId: params.userId,
+        });
+      }
       const { getPrReviewRunById } = await import("@/lib/db/automations");
       const review = await getPrReviewRunById(params.prReviewRunId);
       if (

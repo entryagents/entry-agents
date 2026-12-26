@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, lt } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, isNull, or } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { db } from "./client";
 import {
@@ -6,6 +6,8 @@ import {
   type AutomaticPrReviewRequestRow,
   type NewPrReviewRunRow,
   prReviewRuns,
+  chats,
+  sessions,
 } from "./schema";
 import {
   automaticRequestId,
@@ -182,8 +184,8 @@ export async function discardUnstartedAutomaticReview(
         ),
       )
       .returning();
-    if (row?.reviewRunId)
-      await tx
+    if (row?.reviewRunId) {
+      const [review] = await tx
         .update(prReviewRuns)
         .set({
           status: "failed",
@@ -195,7 +197,93 @@ export async function discardUnstartedAutomaticReview(
             eq(prReviewRuns.id, row.reviewRunId),
             eq(prReviewRuns.status, "queued"),
           ),
-        );
+        )
+        .returning();
+      if (review?.chatId && review.sessionId) {
+        const [settled] = await tx
+          .update(chats)
+          .set({ status: "failed", runStatusUpdatedAt: new Date() })
+          .where(
+            and(
+              eq(chats.id, review.chatId),
+              eq(chats.sessionId, review.sessionId),
+              isNull(chats.activeStreamId),
+              inArray(chats.status, ["idle", "queued"]),
+            ),
+          )
+          .returning({ id: chats.id });
+        if (settled)
+          await tx
+            .update(sessions)
+            .set({ status: "failed" })
+            .where(
+              and(
+                eq(sessions.id, review.sessionId),
+                eq(sessions.userId, review.userId),
+                eq(sessions.kind, "pr_review"),
+                eq(sessions.status, "running"),
+              ),
+            );
+      }
+    }
     return row;
+  });
+}
+
+/** Rotate unresolved rows to the back of the daily reconciliation batch.
+ * Do not touch a claimed row's last-state time (used for stale prestart CAS). */
+export async function touchAutomaticReviewRequest(id: string, reason?: string) {
+  await db
+    .update(requests)
+    .set({ updatedAt: new Date(), ...(reason ? { reason } : {}) })
+    .where(
+      and(
+        eq(requests.id, id),
+        inArray(requests.state, ["pending", "starting"]),
+      ),
+    );
+}
+
+/** A real workflow's terminal callback is stronger than a missing hook.
+ * The callback's run id comes from Workflow metadata, never a webhook or
+ * browser. It must match the linked review/chat/user. */
+export async function consumeAutomaticReviewTerminal(params: {
+  reviewRunId: string;
+  workflowRunId: string;
+  chatId: string;
+  userId: string;
+}) {
+  return db.transaction(async (tx) => {
+    const [review] = await tx
+      .update(prReviewRuns)
+      .set({ workflowRunId: params.workflowRunId })
+      .where(
+        and(
+          eq(prReviewRuns.id, params.reviewRunId),
+          eq(prReviewRuns.userId, params.userId),
+          eq(prReviewRuns.chatId, params.chatId),
+          inArray(prReviewRuns.status, ["completed", "failed", "cancelled"]),
+          or(
+            isNull(prReviewRuns.workflowRunId),
+            eq(prReviewRuns.workflowRunId, params.workflowRunId),
+          ),
+        ),
+      )
+      .returning();
+    if (!review) return;
+    await tx
+      .update(requests)
+      .set({
+        state: "consumed",
+        reason: "Authoritative workflow terminal callback.",
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(requests.reviewRunId, review.id),
+          eq(requests.userId, params.userId),
+          eq(requests.state, "starting"),
+        ),
+      );
   });
 }

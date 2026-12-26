@@ -38,6 +38,10 @@ let emailCalls: number;
 let deferred: Row | undefined;
 let admissionHeld: boolean;
 let startCount: number;
+let failEnqueue: boolean;
+let permissionChecks: number;
+let denyAfter: number;
+const touched = new Set<string>();
 const intents = new Map<string, Row>();
 let onCancel: (() => Promise<void>) | undefined;
 let killedCommands: string[] = [];
@@ -100,7 +104,7 @@ mock.module("@/lib/github/installation-users", () => ({
   resolveEntryUsersForRepoInstallation: async () => [],
 }));
 mock.module("@/lib/github/review-permission", () => ({
-  canTriggerReview: async () => permitted,
+  canTriggerReview: async () => permitted && ++permissionChecks <= denyAfter,
 }));
 mock.module("@/lib/github/access", () => ({
   verifyRepoAccess: async () => ({
@@ -138,6 +142,7 @@ mock.module("@/lib/db/sessions", () => ({
 }));
 mock.module("@/lib/db/automatic-review-requests", () => ({
   enqueueAutomaticReview: async (payload: Row) => {
+    if (failEnqueue) throw new Error("fixture DB unavailable");
     const id = String(payload.headSha);
     const prior = intents.get(id);
     if (prior) return prior;
@@ -203,7 +208,17 @@ mock.module("@/lib/db/automatic-review-requests", () => ({
     Object.assign(row, { state, reason });
     return row;
   },
-  discardUnstartedAutomaticReview: async () => undefined,
+  discardUnstartedAutomaticReview: async (id: string, _claim: string) => {
+    const row = intents.get(id);
+    if (row?.state === "claimed") {
+      row.state = "discarded";
+      if (run?.id === row.reviewRunId) run = { ...run, status: "failed" };
+    }
+    return row;
+  },
+  touchAutomaticReviewRequest: async (id: string) => {
+    touched.add(id);
+  },
 }));
 mock.module("@/lib/db/automations", () => ({
   createAutomationRun: async () => null,
@@ -276,6 +291,10 @@ beforeEach(() => {
   deferred = undefined;
   admissionHeld = false;
   startCount = 0;
+  failEnqueue = false;
+  permissionChecks = 0;
+  denyAfter = Infinity;
+  touched.clear();
   intents.clear();
   session = undefined;
   chat = undefined;
@@ -814,10 +833,23 @@ test("newest deferred head alone launches after prior terminal, rechecks permiss
   permitted = false;
   expect(await reconcileDeferredAutomaticReviews()).toBe(0);
   expect(startCount).toBe(1);
+  expect(touched.size).toBe(2);
   permitted = true;
   expect(await reconcileDeferredAutomaticReviews()).toBe(1);
   expect(run).toMatchObject({ headSha: currentHead, status: "running" });
   expect(startCount).toBe(2);
   expect(await reconcileDeferredAutomaticReviews()).toBe(0);
   expect(startCount).toBe(2);
+});
+
+test("enqueue failure cannot acknowledge a signed webhook as successfully persisted", async () => {
+  failEnqueue = true;
+  await expect(event()).rejects.toThrow("fixture DB unavailable");
+  expect(startCount).toBe(0);
+});
+test("permission revoked during session setup never reaches paid start", async () => {
+  denyAfter = 2;
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(startCount).toBe(0);
+  expect(run?.status).toBe("failed");
 });

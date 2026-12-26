@@ -5266,6 +5266,7 @@ export async function runAgentWorkflow(options: Options) {
               ...(options.isMentionCustomTask
                 ? { isMentionCustomTask: true }
                 : {}),
+              workflowRunId,
               chatId: options.chatId,
               userId: options.userId,
               workflowStatus: finalStatus,
