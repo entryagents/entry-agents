@@ -167,7 +167,7 @@ export function useStreamRecovery({
 
         const serverChat = payload.chats.find((chat) => chat.id === chatId);
         const serverStamp = serverChat
-          ? `${serverChat.isStreaming}:${serverChat.status ?? ""}:${serverChat.updatedAt ?? ""}:${serverChat.lastAssistantMessageAt ?? ""}`
+          ? `${serverChat.isStreaming}:${serverChat.status ?? ""}:${serverChat.assistantCheckpointRevision === undefined ? (serverChat.updatedAt ?? "") : (serverChat.assistantCheckpointRevision ?? "")}:${serverChat.lastAssistantMessageAt ?? ""}`
           : "missing";
         const previous =
           lastServerStampRef.current?.chatId === chatId
@@ -265,6 +265,8 @@ export function useStreamRecovery({
         const divergence = divergenceTrackerRef.current.evaluate({
           now: nowAfterProbe,
           serverUpdatedAt: serverChat.updatedAt,
+          serverAssistantCheckpointRevision:
+            serverChat.assistantCheckpointRevision,
           serverActiveStreamId: serverChat.activeStreamId,
           clientActiveWorkflowRunId,
           clientLastUiChunkAt,

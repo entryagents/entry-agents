@@ -40,6 +40,66 @@ describe("StreamDivergenceTracker", () => {
     }
   });
 
+  test("heartbeat or title timestamp changes do not imply transcript progress", () => {
+    const tracker = new StreamDivergenceTracker();
+    for (let i = 0; i < 25; i += 1) {
+      const now = 100_000 + i * 2500;
+      expect(
+        tracker.evaluate({
+          now,
+          serverUpdatedAt: new Date(now).toISOString(),
+          serverAssistantCheckpointRevision: 7,
+          serverActiveStreamId: "run-1",
+          clientActiveWorkflowRunId: "run-1",
+          clientLastUiChunkAt: 99_000,
+          clientLastTransportByteAt: now,
+          inFlightStartedAt: 90_000,
+          isVisibilityRecovery: i === 5,
+        }),
+      ).toEqual({ kind: "none" });
+    }
+  });
+  test("real checkpoint updates are detected even if last general timestamp is unchanged", () => {
+    const tracker = new StreamDivergenceTracker();
+    const probe = (now: number, revision: number | null) =>
+      tracker.evaluate({
+        now,
+        serverUpdatedAt: "2026-12-26T10:00:00.000Z",
+        serverAssistantCheckpointRevision: revision,
+        serverActiveStreamId: "run-1",
+        clientActiveWorkflowRunId: "run-1",
+        clientLastUiChunkAt: 99_000,
+        clientLastTransportByteAt: now,
+        inFlightStartedAt: 90_000,
+        isVisibilityRecovery: false,
+      });
+    expect(probe(100_000, 7)).toEqual({ kind: "none" });
+    expect(probe(102_500, 8)).toEqual({ kind: "none" });
+    expect(probe(105_000, 7)).toEqual({ kind: "none" });
+    expect(probe(105_001, 9)).toEqual({
+      kind: "reconnect",
+      reason: "server-ahead-of-stream",
+    });
+  });
+  test("explicit null revision cannot trigger legacy timestamp false positives", () => {
+    const tracker = new StreamDivergenceTracker();
+    for (let i = 0; i < 6; i += 1) {
+      const now = 100_000 + i * 2500;
+      expect(
+        tracker.evaluate({
+          now,
+          serverUpdatedAt: new Date(now).toISOString(),
+          serverAssistantCheckpointRevision: null,
+          serverActiveStreamId: "run-1",
+          clientActiveWorkflowRunId: "run-1",
+          clientLastUiChunkAt: 99_000,
+          clientLastTransportByteAt: now,
+          inFlightStartedAt: 90_000,
+          isVisibilityRecovery: false,
+        }),
+      ).toEqual({ kind: "none" });
+    }
+  });
   test("detects server-ahead-of-stream even when SSE keepalives keep transport bytes fresh", () => {
     const tracker = new StreamDivergenceTracker();
     const frozenUiChunkAt = 100_000;

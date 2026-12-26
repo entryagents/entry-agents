@@ -13,6 +13,7 @@ export type ChatStreamingProbeResponse = {
     status?: string;
     updatedAt?: string;
     lastAssistantMessageAt?: string | null;
+    assistantCheckpointRevision?: number | null;
   }[];
 };
 

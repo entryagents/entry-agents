@@ -10,6 +10,7 @@ export type StreamDivergenceAction =
 export type StreamDivergenceCheckInput = {
   now: number;
   serverUpdatedAt: string | null | undefined;
+  serverAssistantCheckpointRevision?: number | null;
   serverActiveStreamId: string | null | undefined;
   clientActiveWorkflowRunId: string | null | undefined;
   clientLastUiChunkAt: number;
@@ -38,12 +39,12 @@ const DEAD_SOCKET_COOLDOWN_MS = 8_000;
  * Distinguishes three states with zero false positives:
  * 1. Healthy long reasoning / long `bash` command:
  *    - Server keeps emitting 5s SSE keepalives (`clientLastTransportByteAt` stays fresh).
- *    - Server is NOT writing new DB checkpoints (`serverUpdatedAt` stays constant).
+ *    - Server is NOT writing new DB checkpoints (revision stays constant).
  *    -> Returns `{ kind: "none" }`. Never interrupts healthy silent work.
  * 2. Live stream desynced from active server work (upstream `getReadable()` stall,
  *    dropped framing, stale `startIndex`, backgrounded tab freeze, or segment handoff):
  *    - Either `serverActiveStreamId !== clientActiveWorkflowRunId` (run handoff), OR
- *    - `serverUpdatedAt` advances in Postgres while `clientLastUiChunkAt` (real parsed
+ *    - The assistant checkpoint revision advances in Postgres while `clientLastUiChunkAt` (real parsed
  *      `UIMessageChunk`s, NOT `: keepalive\n\n` bytes) remains frozen.
  *    - On tab visibility return (`isVisibilityRecovery: true`), a single unseen server
  *      advance immediately triggers recovery so returning users never stare at a frozen UI.
@@ -58,6 +59,8 @@ const DEAD_SOCKET_COOLDOWN_MS = 8_000;
  */
 export class StreamDivergenceTracker {
   private lastSeenServerUpdatedAt: string | null = null;
+  private lastSeenServerRevision: number | null = null;
+  private progressMode: "revision" | "legacy" | null = null;
   private lastSeenClientUiChunkAt = 0;
   private unseenServerAdvanceCount = 0;
   private firstUnseenAdvanceLocalAt: number | null = null;
@@ -65,6 +68,8 @@ export class StreamDivergenceTracker {
 
   reset(): void {
     this.lastSeenServerUpdatedAt = null;
+    this.lastSeenServerRevision = null;
+    this.progressMode = null;
     this.lastSeenClientUiChunkAt = 0;
     this.unseenServerAdvanceCount = 0;
     this.firstUnseenAdvanceLocalAt = null;
@@ -75,6 +80,7 @@ export class StreamDivergenceTracker {
     const {
       now,
       serverUpdatedAt,
+      serverAssistantCheckpointRevision,
       serverActiveStreamId,
       clientActiveWorkflowRunId,
       clientLastUiChunkAt,
@@ -104,35 +110,51 @@ export class StreamDivergenceTracker {
       return { kind: "none" };
     }
 
-    // 2. Server-ahead-of-stream check (strictly immune to client/server clock skew).
-    //    Whenever real UI chunks arrive, clear any accumulated divergence signal.
-    const normalizedServerUpdatedAt =
-      typeof serverUpdatedAt === "string" && serverUpdatedAt.length > 0
-        ? serverUpdatedAt
-        : null;
+    // 2. Prefer the monotonic transcript checkpoint revision. Chat updatedAt
+    // also moves for heartbeat/title/status writes, not just assistant progress.
+    // Only legacy responses lacking the field use the old timestamp signal.
+    const mode =
+      serverAssistantCheckpointRevision === undefined ? "legacy" : "revision";
+    if (this.progressMode !== mode) {
+      this.progressMode = mode;
+      this.lastSeenServerUpdatedAt = null;
+      this.lastSeenServerRevision = null;
+      this.unseenServerAdvanceCount = 0;
+      this.firstUnseenAdvanceLocalAt = null;
+    }
+    let serverAdvanced = false;
+    if (mode === "revision") {
+      const revision = serverAssistantCheckpointRevision;
+      if (
+        typeof revision === "number" &&
+        Number.isSafeInteger(revision) &&
+        revision >= 0
+      ) {
+        if (this.lastSeenServerRevision === null)
+          this.lastSeenServerRevision = revision;
+        else if (revision > this.lastSeenServerRevision) {
+          serverAdvanced = true;
+          this.lastSeenServerRevision = revision;
+        }
+        // Stale/out-of-order smaller values never rewind our baseline.
+      }
+    } else if (
+      typeof serverUpdatedAt === "string" &&
+      serverUpdatedAt.length > 0 &&
+      serverUpdatedAt !== this.lastSeenServerUpdatedAt
+    ) {
+      serverAdvanced = this.lastSeenServerUpdatedAt !== null;
+      this.lastSeenServerUpdatedAt = serverUpdatedAt;
+    }
 
     if (clientLastUiChunkAt > this.lastSeenClientUiChunkAt) {
       this.lastSeenClientUiChunkAt = clientLastUiChunkAt;
       this.unseenServerAdvanceCount = 0;
       this.firstUnseenAdvanceLocalAt = null;
-      if (normalizedServerUpdatedAt !== null) {
-        this.lastSeenServerUpdatedAt = normalizedServerUpdatedAt;
-      }
-    } else if (
-      normalizedServerUpdatedAt !== null &&
-      normalizedServerUpdatedAt !== this.lastSeenServerUpdatedAt
-    ) {
-      // Require a baseline: a missing baseline on a fresh mount/first probe
-      // must NOT be treated as an unseen advance, or a healthy streaming chat
-      // would reconnect immediately. The mount probe records the baseline
-      // before any visibility-return recovery can run.
-      if (this.lastSeenServerUpdatedAt !== null) {
-        this.unseenServerAdvanceCount += 1;
-        if (this.firstUnseenAdvanceLocalAt === null) {
-          this.firstUnseenAdvanceLocalAt = now;
-        }
-      }
-      this.lastSeenServerUpdatedAt = normalizedServerUpdatedAt;
+    } else if (serverAdvanced) {
+      this.unseenServerAdvanceCount += 1;
+      if (this.firstUnseenAdvanceLocalAt === null)
+        this.firstUnseenAdvanceLocalAt = now;
     }
 
     const advanceThreshold = isVisibilityRecovery
