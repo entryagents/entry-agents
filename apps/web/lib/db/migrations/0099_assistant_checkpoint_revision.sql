@@ -1,0 +1,1 @@
+ALTER TABLE "chats" ADD COLUMN "assistant_checkpoint_revision" integer DEFAULT 0 NOT NULL;

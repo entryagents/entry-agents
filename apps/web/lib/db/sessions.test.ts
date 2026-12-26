@@ -68,6 +68,7 @@ const fakeDb = {
         from: (_table: unknown) => ({
           where: (_condition: unknown) => ({
             orderBy: async (..._columns: unknown[]) => fakeOrderedMessages,
+            for: async () => [{ activeStreamId: null }],
           }),
         }),
       }),

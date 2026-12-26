@@ -694,6 +694,13 @@
       "when": 1798288022026,
       "tag": "0098_chat_settled_stream",
       "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1798288332876,
+      "tag": "0099_assistant_checkpoint_revision",
+      "breakpoints": true
     }
   ]
 }

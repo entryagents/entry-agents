@@ -884,6 +884,8 @@ export async function getChatSummariesBySessionId(
       modelId: chats.modelId,
       reasoningEffort: chats.reasoningEffort,
       activeStreamId: chats.activeStreamId,
+      lastSettledStreamId: chats.lastSettledStreamId,
+      assistantCheckpointRevision: chats.assistantCheckpointRevision,
       status: chats.status,
       runStatusUpdatedAt: chats.runStatusUpdatedAt,
       queuedPrompts: chats.queuedPrompts,
@@ -1473,13 +1475,16 @@ export async function upsertChatMessageScoped(
   return db.transaction(async (tx) => {
     // A delayed checkpoint from a stopped/superseded workflow must never
     // overwrite the newer segment's same assistant message.
-    if (opts?.workflowRunId) {
+    if (data.role === "assistant" || opts?.workflowRunId) {
       const [owner] = await tx
         .select({ activeStreamId: chats.activeStreamId })
         .from(chats)
         .where(eq(chats.id, data.chatId))
         .for("update");
-      if (owner?.activeStreamId !== opts.workflowRunId)
+      if (
+        !owner ||
+        (opts?.workflowRunId && owner.activeStreamId !== opts.workflowRunId)
+      )
         return { status: "conflict" };
     }
     const [inserted] = await tx
@@ -1489,6 +1494,14 @@ export async function upsertChatMessageScoped(
       .returning();
 
     if (inserted) {
+      if (data.role === "assistant")
+        await tx
+          .update(chats)
+          .set({
+            assistantCheckpointRevision: sql`${chats.assistantCheckpointRevision} + 1`,
+          })
+          .where(eq(chats.id, data.chatId))
+          .returning({ id: chats.id });
       return { status: "inserted", message: inserted };
     }
 
@@ -1514,6 +1527,14 @@ export async function upsertChatMessageScoped(
           )
         : { parts: data.parts, metadata: data.metadata };
 
+    if (
+      data.role === "assistant" &&
+      isDeepStrictEqual(existing.parts, merged.parts) &&
+      isDeepStrictEqual(existing.metadata ?? null, merged.metadata ?? null)
+    ) {
+      return { status: "updated", message: existing };
+    }
+
     const [updated] = await tx
       .update(chatMessages)
       .set({ parts: merged.parts, metadata: merged.metadata })
@@ -1527,6 +1548,14 @@ export async function upsertChatMessageScoped(
       .returning();
 
     if (updated) {
+      if (data.role === "assistant")
+        await tx
+          .update(chats)
+          .set({
+            assistantCheckpointRevision: sql`${chats.assistantCheckpointRevision} + 1`,
+          })
+          .where(eq(chats.id, data.chatId))
+          .returning({ id: chats.id });
       return { status: "updated", message: updated };
     }
 
@@ -1615,6 +1644,7 @@ export async function upsertChatMessageAndClearActiveStream(
 
     let status: UpsertChatMessageScopedResult["status"] = "inserted";
     let message: typeof chatMessages.$inferSelect | undefined = inserted;
+    let assistantChanged = data.role === "assistant" && Boolean(inserted);
 
     if (!inserted) {
       const existing = await tx.query.chatMessages.findFirst({
@@ -1638,23 +1668,33 @@ export async function upsertChatMessageAndClearActiveStream(
               )
             : { parts: data.parts, metadata: data.metadata };
 
-        const [updated] = await tx
-          .update(chatMessages)
-          .set({ parts: merged.parts, metadata: merged.metadata })
-          .where(
-            and(
-              eq(chatMessages.id, data.id),
-              eq(chatMessages.chatId, data.chatId),
-              eq(chatMessages.role, data.role),
-            ),
-          )
-          .returning();
-
-        if (updated) {
+        if (
+          data.role === "assistant" &&
+          isDeepStrictEqual(existing.parts, merged.parts) &&
+          isDeepStrictEqual(existing.metadata ?? null, merged.metadata ?? null)
+        ) {
           status = "updated";
-          message = updated;
+          message = existing;
         } else {
-          status = "conflict";
+          const [updated] = await tx
+            .update(chatMessages)
+            .set({ parts: merged.parts, metadata: merged.metadata })
+            .where(
+              and(
+                eq(chatMessages.id, data.id),
+                eq(chatMessages.chatId, data.chatId),
+                eq(chatMessages.role, data.role),
+              ),
+            )
+            .returning();
+
+          if (updated) {
+            status = "updated";
+            message = updated;
+            assistantChanged = data.role === "assistant";
+          } else {
+            status = "conflict";
+          }
         }
       }
     }
@@ -1670,6 +1710,11 @@ export async function upsertChatMessageAndClearActiveStream(
         .set({
           activeStreamId: null,
           lastSettledStreamId: workflowRunId,
+          ...(assistantChanged
+            ? {
+                assistantCheckpointRevision: sql`${chats.assistantCheckpointRevision} + 1`,
+              }
+            : {}),
           ...(finalize
             ? { status: finalize, runStatusUpdatedAt: new Date() }
             : {}),

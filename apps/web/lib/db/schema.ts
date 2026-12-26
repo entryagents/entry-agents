@@ -459,6 +459,11 @@ export const chats = pgTable(
     // Retain the authorized just-settled stream when ownership clears. The
     // workflow analytics record may arrive after the client reconnects.
     lastSettledStreamId: text("last_settled_stream_id"),
+    // Monotonic transcript checkpoint, not activity/heartbeat time. Updated
+    // in the same transaction as genuinely changed assistant content.
+    assistantCheckpointRevision: integer("assistant_checkpoint_revision")
+      .notNull()
+      .default(0),
     // Durable run lifecycle, written ONLY by the workflow (plus the API
     // route that enqueues it) -- never by the client. This, not
     // active_stream_id, is what a viewer trusts: the client is a viewer,

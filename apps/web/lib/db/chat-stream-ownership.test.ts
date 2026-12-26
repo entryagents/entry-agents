@@ -133,6 +133,9 @@ test("matching owner commits terminal stream pointer with message and replay can
     lastSettledStreamId: "new-run",
     status: "completed",
   });
+  expect(
+    dialect.sqlToQuery(chatPatch?.assistantCheckpointRevision as SQL).sql,
+  ).toContain('"chats"."assistant_checkpoint_revision" + 1');
   owner.status = "completed";
   owner.lastSettledStreamId = "new-run";
   actions.length = 0;
@@ -159,4 +162,45 @@ test("atomic fallback clear writes status under same ownership SQL fence", async
   );
   expect(dialect.sqlToQuery(chatWhere!).params).toEqual(["chat", "new-run"]);
   expect(actions).toEqual(["update:chats"]);
+});
+
+test("checkpoint revision advances for changed assistant payload, not identical retry", async () => {
+  const current = {
+    ...stale,
+    parts: [{ type: "text", text: "Newer durable text" }],
+  };
+  expect(
+    await upsertChatMessageScoped(current, { workflowRunId: "new-run" }),
+  ).toMatchObject({ status: "updated" });
+  expect(actions).toEqual(["lock:chats:update", "insert"]);
+  expect(chatPatch).toBeUndefined();
+  actions.length = 0;
+  expect(
+    await upsertChatMessageScoped(
+      { ...current, parts: [{ type: "text", text: "Changed checkpoint" }] },
+      { workflowRunId: "new-run" },
+    ),
+  ).toMatchObject({ status: "updated" });
+  expect(actions).toEqual([
+    "lock:chats:update",
+    "insert",
+    "update:chat_messages",
+    "update:chats",
+  ]);
+  expect(
+    dialect.sqlToQuery(chatPatch?.assistantCheckpointRevision as SQL).sql,
+  ).toContain('"chats"."assistant_checkpoint_revision" + 1');
+});
+test("unchanged final clears owned stream but does not advance checkpoint revision", async () => {
+  const current = {
+    ...stale,
+    parts: [{ type: "text", text: "Newer durable text" }],
+  };
+  expect(
+    await upsertChatMessageAndClearActiveStream(current, "new-run", {
+      finalizeStatus: "completed",
+    }),
+  ).toMatchObject({ chatFinalized: true });
+  expect(actions).toEqual(["lock:chats:update", "insert", "update:chats"]);
+  expect(chatPatch?.assistantCheckpointRevision).toBeUndefined();
 });
