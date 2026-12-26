@@ -6,6 +6,8 @@ import {
 import {
   requestSandboxAdmission,
   assertSandboxAdmissionOwner,
+  beginSandboxAllocationDispatch,
+  recordSandboxAllocationCandidate,
   releaseUndispatchedSandboxAdmission,
   markSandboxAdmissionUncertain,
   publishSandboxAdmission,
@@ -514,6 +516,19 @@ export async function provisionSessionSandbox(params: {
           drives: getSandboxDriveConfig(session.id),
         }),
         createIfMissing,
+        ...(state.type === "boxd" && createIfMissing && admissionReservation
+          ? {
+              boxdAllocationEvidence: {
+                beforeCreate: (scope) =>
+                  beginSandboxAllocationDispatch(admissionReservation!, scope),
+                afterCreate: (candidate) =>
+                  recordSandboxAllocationCandidate(
+                    admissionReservation!,
+                    candidate,
+                  ),
+              },
+            }
+          : {}),
         // Attaching to an existing persistent workspace cannot safely run
         // the full Boxd bootstrap/resize/recovery sequence on a live VM.
         ...(provider.id === "boxd" && preserveExistingWorkspace
