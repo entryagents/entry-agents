@@ -36,6 +36,8 @@ export interface ChatRefreshResponse {
     modelId: string | null;
     reasoningEffort: string | null;
     activeStreamId: string | null;
+    assistantCheckpointRevision: number;
+    lastSettledStreamId: string | null;
   };
   // Durable run lifecycle -- the source of truth for "what is this chat
   // doing?" (see chats.status). A returning viewer reads this instead of
@@ -173,6 +175,8 @@ export async function GET(req: Request, context: RouteContext) {
           )
         : null,
       activeStreamId,
+      assistantCheckpointRevision: chatContext.chat.assistantCheckpointRevision,
+      lastSettledStreamId: chatContext.chat.lastSettledStreamId,
     },
     status: chatStatus,
     isStreaming,
