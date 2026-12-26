@@ -11,6 +11,7 @@ export function SandboxAdmissionNotice({
   cancelError,
   onCancel,
   onRetry,
+  retrying = false,
 }: {
   admission: WorkspaceAdmission;
   workerStartFailed: boolean;
@@ -18,7 +19,8 @@ export function SandboxAdmissionNotice({
   cancelling: boolean;
   cancelError: string | null;
   onCancel: () => void;
-  onRetry?: () => void;
+  onRetry?: (queueId: string) => void;
+  retrying?: boolean;
 }) {
   const waiting = admission.status === "waiting";
   const uncertain = admission.status === "uncertain";
@@ -67,19 +69,20 @@ export function SandboxAdmissionNotice({
         </div>
         {waiting && (
           <div className="flex shrink-0 items-center gap-2">
-            {workerStartFailed && onRetry && (
+            {onRetry && (
               <button
                 type="button"
-                className="rounded-md border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-muted"
-                onClick={onRetry}
+                className="rounded-md border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50"
+                disabled={retrying || cancelling}
+                onClick={() => onRetry(admission.queueId)}
               >
-                Retry request
+                {retrying ? "Retrying…" : "Retry request"}
               </button>
             )}
             <button
               type="button"
               className="rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
-              disabled={cancelling}
+              disabled={cancelling || retrying}
               onClick={onCancel}
             >
               {cancelling ? "Cancelling…" : "Cancel"}

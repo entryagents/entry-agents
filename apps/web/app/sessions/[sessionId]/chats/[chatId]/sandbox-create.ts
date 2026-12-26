@@ -118,7 +118,7 @@ export async function createSandbox(
       branch: cloneUrl ? (branch ?? "main") : undefined,
       isNewBranch: cloneUrl ? isNewBranch : false,
       sessionId,
-      sandboxType: sandboxType ?? "vercel",
+      ...(sandboxType ? { sandboxType } : {}),
       ...(queueId ? { queueId } : {}),
     }),
   });
@@ -144,15 +144,46 @@ export async function createSandbox(
     });
   }
 
-  const data = payload as unknown as {
-    mode: string;
-  } & SandboxInfo;
+  const data = payload as unknown as Record<string, unknown> | null;
+  const state = data?.sandboxState;
+  const identity =
+    state && typeof state === "object"
+      ? (state as Record<string, unknown>)
+      : null;
+  const providerType = identity?.type;
+  const runtimeReady =
+    (providerType === "boxd" &&
+      Boolean(getOptionalString(identity?.machineId))) ||
+    (providerType === "local" && Boolean(getOptionalString(identity?.rootDir)));
 
   if (
+    response.status !== 200 ||
     !data ||
-    typeof data.mode !== "string" ||
-    typeof data.createdAt !== "number"
+    Boolean(getOptionalString(data.error)) ||
+    !getOptionalString(data.mode) ||
+    typeof data.createdAt !== "number" ||
+    !Number.isFinite(data.createdAt) ||
+    data.createdAt <= 0 ||
+    !(
+      data.timeout === null ||
+      (typeof data.timeout === "number" &&
+        Number.isFinite(data.timeout) &&
+        data.timeout > 0)
+    ) ||
+    !runtimeReady ||
+    (providerType !== "boxd" && providerType !== "local")
   )
     throw new Error("Workspace returned no ready state");
-  return { kind: "ready", sandbox: { ...data, type: data.mode } };
+
+  return {
+    kind: "ready",
+    sandbox: {
+      type: providerType,
+      createdAt: data.createdAt,
+      timeout: data.timeout,
+      ...(typeof data.currentBranch === "string"
+        ? { currentBranch: data.currentBranch }
+        : {}),
+    },
+  };
 }

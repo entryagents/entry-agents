@@ -4233,14 +4233,14 @@ export function SessionChatContent({
                       cancelling={sandboxAdmission.cancelling}
                       cancelError={sandboxAdmission.cancelError}
                       onCancel={() => void sandboxAdmission.cancel()}
-                      onRetry={() => {
+                      retrying={isCreatingSandbox}
+                      onRetry={(queueId) => {
                         if (
                           !isCreatingSandbox &&
-                          sandboxAdmission.admission?.status === "waiting"
+                          sandboxAdmission.admission?.status === "waiting" &&
+                          sandboxAdmission.admission.queueId === queueId
                         ) {
-                          void _handleCreateNewSandbox(
-                            sandboxAdmission.admission.queueId,
-                          );
+                          void _handleCreateNewSandbox(queueId);
                         }
                       }}
                     />

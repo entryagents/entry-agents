@@ -5,7 +5,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
-import { parseQueuedWorkspaceStart } from "./sandbox-admission-client";
+import {
+  createSandbox,
+  getSandboxCreateErrorDetails,
+} from "@/app/sessions/[sessionId]/chats/[chatId]/sandbox-create";
 import { useSandboxAdmission } from "./use-sandbox-admission";
 import { SandboxAdmissionNotice } from "./sandbox-admission-notice";
 import { dispatchOpenUpgradeModal } from "@/app/sessions/[sessionId]/chats/[chatId]/hooks/use-upgrade-limit-modal";
@@ -44,61 +47,39 @@ export function StartVmButton({
       setShowUsagePlan(false);
 
       try {
-        const response = await fetch("/api/sandbox", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            sessionId,
-            ...(queueId ? { queueId } : {}),
-            ...(repoUrl ? { repoUrl } : {}),
-            ...(branch ? { branch } : {}),
-          }),
-        });
-        const data = (await response.json().catch(() => ({}))) as {
-          error?: string;
-          code?: string;
-          sandboxState?: unknown;
-        };
-
-        const queued = parseQueuedWorkspaceStart(response.status, data);
-        if (queued) {
-          admissionState.recordQueuedStart(queued);
+        const result = await createSandbox(
+          repoUrl ?? undefined,
+          branch ?? undefined,
+          false,
+          sessionId,
+          undefined,
+          queueId,
+        );
+        if (result.kind === "queued") {
+          admissionState.recordQueuedStart(result.queued);
           return;
         }
-        if (!response.ok || data.error) {
-          const msg =
-            data.error || `Failed to start VM (HTTP ${response.status})`;
-          setErrorMessage(msg);
-          toast.error(msg);
-          const accountLimit =
-            response.status === 402 &&
-            (data.code === "SANDBOX_CAP_REACHED" ||
-              data.code === "PLAN_BALANCE_EXHAUSTED");
-          setShowUsagePlan(accountLimit);
-          if (
-            accountLimit &&
-            (data.code === "SANDBOX_CAP_REACHED" ||
-              data.code === "PLAN_BALANCE_EXHAUSTED")
-          ) {
-            dispatchOpenUpgradeModal({
-              automatic: true,
-              errorCode: data.code,
-              detailMessage: msg,
-            });
-          }
-          return;
-        }
-
         toast.success("VM started and ready");
         onStarted?.();
         router.refresh();
       } catch (err) {
-        const msg =
-          err instanceof Error
-            ? err.message
-            : "Network error while starting VM";
-        setErrorMessage(msg);
-        toast.error(msg);
+        const details = getSandboxCreateErrorDetails(err);
+        setErrorMessage(details.message);
+        toast.error(details.message);
+        const accountLimit =
+          details.code === "SANDBOX_CAP_REACHED" ||
+          details.code === "PLAN_BALANCE_EXHAUSTED";
+        setShowUsagePlan(accountLimit);
+        if (
+          details.code === "SANDBOX_CAP_REACHED" ||
+          details.code === "PLAN_BALANCE_EXHAUSTED"
+        ) {
+          dispatchOpenUpgradeModal({
+            automatic: true,
+            errorCode: details.code,
+            detailMessage: details.message,
+          });
+        }
       } finally {
         setStarting(false);
       }
@@ -115,7 +96,14 @@ export function StartVmButton({
         cancelling={admissionState.cancelling}
         cancelError={admissionState.cancelError}
         onCancel={() => void admissionState.cancel()}
-        onRetry={() => void handleStartVm(admissionState.admission?.queueId)}
+        retrying={starting}
+        onRetry={(queueId) => {
+          if (
+            admissionState.admission?.queueId === queueId &&
+            admissionState.admission.status === "waiting"
+          )
+            void handleStartVm(queueId);
+        }}
       />
     );
   }
