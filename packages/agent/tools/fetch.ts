@@ -1,4 +1,3 @@
-import { lookup } from "node:dns/promises";
 import { tool } from "ai";
 import { z } from "zod";
 import { getSandbox, shellEscape } from "./utils";
@@ -7,6 +6,18 @@ import {
   buildWebFetchBodyFileName,
 } from "./web-fetch-body";
 import { getToolTimeoutMs } from "./tool-timeouts";
+import {
+  discardWebBody,
+  isAllowedWebUrl,
+  isPrivateHost,
+  MAX_HOST_FETCH_BYTES,
+  MAX_WEB_REDIRECTS,
+  parseIpv4Address,
+  parseIpv6Address,
+  readBoundedWebBody,
+  REDIRECT_STATUS_CODES,
+  validatePublicWebUrl,
+} from "./web-fetch-safety";
 import {
   createSecretRedactor,
   isUrlAllowedForSecret,
@@ -17,6 +28,8 @@ import {
 } from "../lib/secret-redactor";
 
 import { isScaleDownConfigured, scaleDownCompress } from "../lib/scaledown";
+
+export { isAllowedWebUrl, isPrivateHost } from "./web-fetch-safety";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 export const MAX_BODY_LENGTH = 10_000;
@@ -40,267 +53,6 @@ async function maybeCompressFetchedBody(
     return { body, compressed: false };
   }
   return { body: result.compressedText, compressed: true };
-}
-
-type Ipv4Address = [number, number, number, number];
-type Ipv6Address = [
-  number,
-  number,
-  number,
-  number,
-  number,
-  number,
-  number,
-  number,
-];
-
-function normalizeHostname(hostname: string): string {
-  const lowerHostname = hostname.toLowerCase();
-
-  if (lowerHostname.startsWith("[") && lowerHostname.endsWith("]")) {
-    return lowerHostname.slice(1, -1);
-  }
-
-  return lowerHostname;
-}
-
-function parseIpv4Address(hostname: string): Ipv4Address | null {
-  const octets = hostname.split(".");
-
-  if (octets.length !== 4) {
-    return null;
-  }
-
-  const parsed: number[] = [];
-
-  for (const octet of octets) {
-    if (!/^\d+$/.test(octet)) {
-      return null;
-    }
-
-    const value = Number(octet);
-    if (value < 0 || value > 255) {
-      return null;
-    }
-
-    parsed.push(value);
-  }
-
-  return [parsed[0] ?? 0, parsed[1] ?? 0, parsed[2] ?? 0, parsed[3] ?? 0];
-}
-
-/**
- * Rewrites a trailing embedded IPv4 dotted-quad (RFC 4291's standard
- * textual form for IPv4-mapped/compatible addresses, e.g.
- * "::ffff:192.168.1.1") into two plain hex groups ("::ffff:c0a8:101")
- * so the rest of this parser -- which only understands hex groups --
- * can handle it. Returns the input unchanged if there's no embedded
- * IPv4 tail to rewrite.
- *
- * SECURITY FIX (2026-08-27, pentest finding): without this, an
- * address like "::ffff:192.168.1.1" -- the form dns.lookup() and
- * `getent ahosts` actually hand back for IPv4-mapped IPv6 answers --
- * failed to parse as an IPv6 address at all (the dotted tail doesn't
- * match the hex-group regex below), so isPrivateIpv6Address silently
- * returned false instead of correctly resolving it to the (very
- * possibly private) mapped IPv4 address. A DNS answer in this form
- * sailed straight through every consumer of isPrivateHost/isAllowedWebUrl
- * (web_fetch tool, and the MCP self-serve server URL SSRF guard) as
- * "public" even when it mapped to 127.0.0.1, 192.168.x.x, etc.
- */
-function rewriteEmbeddedIpv4Tail(hostname: string): string {
-  const lastColon = hostname.lastIndexOf(":");
-  if (lastColon === -1) {
-    return hostname;
-  }
-
-  const tail = hostname.slice(lastColon + 1);
-  if (!tail.includes(".")) {
-    return hostname;
-  }
-
-  const octets = parseIpv4Address(tail);
-  if (!octets) {
-    return hostname;
-  }
-
-  const highGroup = ((octets[0] << 8) | octets[1]).toString(16);
-  const lowGroup = ((octets[2] << 8) | octets[3]).toString(16);
-
-  return `${hostname.slice(0, lastColon)}:${highGroup}:${lowGroup}`;
-}
-
-function parseIpv6Address(rawHostname: string): Ipv6Address | null {
-  const hostname = rewriteEmbeddedIpv4Tail(rawHostname);
-  const [head = "", tail = "", ...extra] = hostname.split("::");
-
-  if (extra.length > 0) {
-    return null;
-  }
-
-  const headParts = head ? head.split(":") : [];
-  const tailParts = tail ? tail.split(":") : [];
-  const missingParts = hostname.includes("::")
-    ? 8 - headParts.length - tailParts.length
-    : 0;
-
-  if (missingParts < 0) {
-    return null;
-  }
-
-  const parts = [
-    ...headParts,
-    ...Array.from({ length: missingParts }, () => "0"),
-    ...tailParts,
-  ];
-
-  if (parts.length !== 8) {
-    return null;
-  }
-
-  const parsed: number[] = [];
-
-  for (const part of parts) {
-    if (!/^[\da-f]{1,4}$/i.test(part)) {
-      return null;
-    }
-
-    parsed.push(Number.parseInt(part, 16));
-  }
-
-  return [
-    parsed[0] ?? 0,
-    parsed[1] ?? 0,
-    parsed[2] ?? 0,
-    parsed[3] ?? 0,
-    parsed[4] ?? 0,
-    parsed[5] ?? 0,
-    parsed[6] ?? 0,
-    parsed[7] ?? 0,
-  ];
-}
-
-function isPrivateIpv4Address(hostname: string): boolean {
-  const octets = parseIpv4Address(hostname);
-
-  if (!octets) {
-    return false;
-  }
-
-  const [first, second, third] = octets;
-
-  return (
-    first === 0 || // 0.0.0.0/8 ("this host on this network")
-    first === 10 || // 10.0.0.0/8 (RFC 1918)
-    (first === 100 && second >= 64 && second <= 127) || // 100.64.0.0/10 (CGNAT, RFC 6598)
-    first === 127 || // 127.0.0.0/8 (loopback)
-    (first === 169 && second === 254) || // 169.254.0.0/16 (link-local / cloud metadata)
-    (first === 172 && second >= 16 && second <= 31) || // 172.16.0.0/12 (RFC 1918)
-    (first === 192 && second === 0 && third === 0) || // 192.0.0.0/24 (IETF protocol assignments)
-    (first === 192 && second === 0 && third === 2) || // 192.0.2.0/24 (TEST-NET-1)
-    (first === 192 && second === 88 && third === 99) || // 192.88.99.0/24 (deprecated 6to4 relay)
-    (first === 192 && second === 168) || // 192.168.0.0/16 (RFC 1918)
-    (first === 198 && (second === 18 || second === 19)) || // 198.18.0.0/15 (benchmarking)
-    (first === 198 && second === 51 && third === 100) || // 198.51.100.0/24 (TEST-NET-2)
-    (first === 203 && second === 0 && third === 113) || // 203.0.113.0/24 (TEST-NET-3)
-    first >= 224 // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved + 255.255.255.255 broadcast
-  );
-}
-
-function getIpv4MappedIpv6Address(groups: Ipv6Address): string | null {
-  const isMappedIpv4 =
-    groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff;
-
-  if (!isMappedIpv4) {
-    return null;
-  }
-
-  return [
-    groups[6] >> 8,
-    groups[6] & 0xff,
-    groups[7] >> 8,
-    groups[7] & 0xff,
-  ].join(".");
-}
-
-function getIpv4CompatibleIpv6Address(groups: Ipv6Address): string | null {
-  const isCompatibleIpv4 = groups.slice(0, 6).every((group) => group === 0);
-  if (!isCompatibleIpv4) {
-    return null;
-  }
-  if (groups[6] === 0 && groups[7] <= 1) {
-    return null;
-  }
-  return [
-    groups[6] >> 8,
-    groups[6] & 0xff,
-    groups[7] >> 8,
-    groups[7] & 0xff,
-  ].join(".");
-}
-
-function isPrivateIpv6Address(hostname: string): boolean {
-  const groups = parseIpv6Address(hostname);
-
-  if (!groups) {
-    return false;
-  }
-
-  const ipv4MappedAddress = getIpv4MappedIpv6Address(groups);
-
-  if (ipv4MappedAddress) {
-    return isPrivateIpv4Address(ipv4MappedAddress);
-  }
-
-  const ipv4CompatibleAddress = getIpv4CompatibleIpv6Address(groups);
-  if (ipv4CompatibleAddress && isPrivateIpv4Address(ipv4CompatibleAddress)) {
-    return true;
-  }
-
-  const isUnspecified = groups.every((group) => group === 0);
-  const isLoopback =
-    groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1;
-  const isUniqueLocal = (groups[0] & 0xfe00) === 0xfc00;
-  const isLinkLocal = (groups[0] & 0xffc0) === 0xfe80;
-  const isMulticast = (groups[0] & 0xff00) === 0xff00;
-  const isDocumentation = groups[0] === 0x2001 && groups[1] === 0x0db8;
-  const isDiscardOnly =
-    groups[0] === 0x0100 && groups.slice(1, 4).every((group) => group === 0);
-
-  return (
-    isUnspecified ||
-    isLoopback ||
-    isUniqueLocal ||
-    isLinkLocal ||
-    isMulticast ||
-    isDocumentation ||
-    isDiscardOnly
-  );
-}
-
-export function isPrivateHost(hostname: string): boolean {
-  const normalizedHostname = normalizeHostname(hostname);
-
-  return (
-    normalizedHostname === "localhost" ||
-    isPrivateIpv4Address(normalizedHostname) ||
-    isPrivateIpv6Address(normalizedHostname)
-  );
-}
-
-export function isAllowedWebUrl(value: string): boolean {
-  let parsed: URL;
-  try {
-    parsed = new URL(value);
-  } catch {
-    return false;
-  }
-
-  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-    return false;
-  }
-
-  return !isPrivateHost(parsed.hostname);
 }
 
 async function resolveAndValidateHostAddresses(params: {
@@ -377,8 +129,6 @@ const fetchOutputSchema = z.union([
   }),
 ]);
 
-const MAX_REDIRECTS = 5;
-const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 const REDIRECT_MARKER_PREFIX = "__WEB_FETCH_REDIR__:";
 
 function stripCrossOriginAuthHeaders(
@@ -553,43 +303,9 @@ EXAMPLES:
 
       for (
         let redirectCount = 0;
-        redirectCount <= MAX_REDIRECTS;
+        redirectCount <= MAX_WEB_REDIRECTS;
         redirectCount++
       ) {
-        if (!isAllowedWebUrl(serverUrl)) {
-          return {
-            success: false,
-            error: "Fetch failed: URL must use http(s) and a public host",
-          };
-        }
-
-        const parsedServerUrl = new URL(serverUrl);
-        if (
-          !parseIpv4Address(parsedServerUrl.hostname) &&
-          !parseIpv6Address(parsedServerUrl.hostname)
-        ) {
-          try {
-            const dnsRecords = await lookup(parsedServerUrl.hostname, {
-              all: true,
-            });
-            if (
-              dnsRecords.length === 0 ||
-              dnsRecords.some((rec) => isPrivateHost(rec.address))
-            ) {
-              return {
-                success: false,
-                error:
-                  "Fetch failed: URL resolves to a private or internal host",
-              };
-            }
-          } catch {
-            return {
-              success: false,
-              error: redact(`Fetch failed: Unable to resolve host`),
-            };
-          }
-        }
-
         const timeoutController = new AbortController();
         const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
         const combinedSignal = abortSignal
@@ -597,6 +313,10 @@ EXAMPLES:
           : timeoutController.signal;
 
         try {
+          const parsedServerUrl = await validatePublicWebUrl(
+            serverUrl,
+            combinedSignal,
+          );
           const response = await fetch(serverUrl, {
             method: serverMethod,
             headers: serverHeaders,
@@ -611,6 +331,7 @@ EXAMPLES:
           });
 
           if (REDIRECT_STATUS_CODES.has(response.status)) {
+            discardWebBody(response);
             const location = response.headers.get("location");
             if (!location) {
               return {
@@ -618,7 +339,7 @@ EXAMPLES:
                 error: "Fetch failed: Redirect missing Location header",
               };
             }
-            if (redirectCount >= MAX_REDIRECTS) {
+            if (redirectCount >= MAX_WEB_REDIRECTS) {
               return {
                 success: false,
                 error: "Fetch failed: Too many redirects",
@@ -689,7 +410,7 @@ EXAMPLES:
             mimeType.startsWith("application/vnd.");
 
           if (isBinaryContent) {
-            await response.body?.cancel().catch(() => {});
+            discardWebBody(response);
             const contentLength = response.headers.get("content-length");
             const sizeNote = contentLength ? `, ${contentLength} bytes` : "";
             const isArchive =
@@ -707,39 +428,11 @@ EXAMPLES:
             };
           }
 
-          const MAX_HOST_FETCH_BYTES = 512 * 1024;
-          let rawText = "";
-          let hitByteCap = false;
-          if (response.body) {
-            const reader = response.body.getReader();
-            const decoder = new TextDecoder();
-            let totalBytes = 0;
-            try {
-              while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                if (value) {
-                  totalBytes += value.byteLength;
-                  if (totalBytes > MAX_HOST_FETCH_BYTES) {
-                    const excess = totalBytes - MAX_HOST_FETCH_BYTES;
-                    const keep = value.subarray(0, value.byteLength - excess);
-                    rawText += decoder.decode(keep, { stream: false });
-                    hitByteCap = true;
-                    await reader.cancel().catch(() => {});
-                    break;
-                  }
-                  rawText += decoder.decode(value, { stream: true });
-                }
-              }
-              if (!hitByteCap) {
-                rawText += decoder.decode();
-              }
-            } finally {
-              reader.releaseLock();
-            }
-          } else {
-            rawText = await response.text();
-          }
+          const { rawText, hitByteCap } = await readBoundedWebBody(
+            response,
+            MAX_HOST_FETCH_BYTES,
+            combinedSignal,
+          );
 
           const safeText = redact(rawText);
           const truncated = hitByteCap || safeText.length > MAX_BODY_LENGTH;
@@ -765,7 +458,7 @@ EXAMPLES:
             : safeText;
           const compressedResult = await maybeCompressFetchedBody(
             boundedBody,
-            currentUrl,
+            serverUrl,
           );
 
           return {
@@ -831,7 +524,7 @@ EXAMPLES:
 
     for (
       let redirectCount = 0;
-      redirectCount <= MAX_REDIRECTS;
+      redirectCount <= MAX_WEB_REDIRECTS;
       redirectCount++
     ) {
       if (!isAllowedWebUrl(currentUrl)) {
@@ -972,7 +665,7 @@ EXAMPLES:
           REDIRECT_STATUS_CODES.has(status) &&
           redirectTarget.length > 0
         ) {
-          if (redirectCount >= MAX_REDIRECTS) {
+          if (redirectCount >= MAX_WEB_REDIRECTS) {
             return {
               success: false,
               error: "Fetch failed: Too many redirects",
