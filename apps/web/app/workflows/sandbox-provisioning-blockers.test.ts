@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { RETAINED_LEGACY_WORKSPACE_NOTICE } from "@/lib/sandbox/provisioning-blockers";
 
 const githubError = "Connect GitHub to access repositories";
 const boxdError =
@@ -276,6 +277,24 @@ describe("sandbox provisioning terminal workflow behavior", () => {
     expect(state.row.sandboxProvisioningRunId).toBe("new-owner");
     expect(state.row.lifecycleState).toBe("provisioning");
     expect(state.row.lifecycleError).toBeNull();
+  });
+
+  test("retained legacy handle blocks automatic retries until explicit repair changes its state", async () => {
+    state.error = RETAINED_LEGACY_WORKSPACE_NOTICE;
+    state.row.sandboxState = { type: "modal", sandboxId: "retained" };
+    expect(await sandboxProvisioningWorkflow("session-1")).toMatchObject({
+      blocker: "retained-legacy-workspace",
+    });
+    expect(await kickSandboxProvisioningWorkflow("session-1")).toEqual({
+      status: "skipped",
+    });
+    expect(state.attempts).toBe(1);
+    update({ sandboxState: { type: "boxd", machineName: "repaired-name" } });
+    state.error = "";
+    expect(await kickSandboxProvisioningWorkflow("session-1")).toEqual({
+      status: "active",
+    });
+    expect(state.attempts).toBe(2);
   });
 
   test("unrelated transient error remains eligible for normal workflow retry", async () => {

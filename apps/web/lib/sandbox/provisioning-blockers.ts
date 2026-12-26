@@ -1,8 +1,25 @@
-/** Only the two verified, deterministic setup messages qualify. In particular,
+/** Only verified, deterministic setup messages qualify. In particular,
  * generic HTTP, timeout, quota and transient provider failures remain retryable. */
 export type ProvisioningBlocker =
   | "missing-github-token"
-  | "invalid-boxd-identity";
+  | "invalid-boxd-identity"
+  | "retained-legacy-workspace";
+
+export const RETAINED_LEGACY_WORKSPACE_NOTICE =
+  "Retained legacy workspace requires verified recovery. Contact support to recover an existing verified workspace backup; no replacement VM was created and the original workspace reference was retained.";
+
+/** The retired provider may hold a runtime handle or a persistent Modal disk. */
+export function hasRetainedLegacyWorkspace(state: unknown): boolean {
+  if (!state || typeof state !== "object") return false;
+  const record = state as Record<string, unknown>;
+  return (
+    (record.type === "modal" || record.type === "novita") &&
+    ((typeof record.sandboxId === "string" && record.sandboxId.length > 0) ||
+      (record.type === "modal" &&
+        typeof record.volumeName === "string" &&
+        record.volumeName.length > 0))
+  );
+}
 
 export function classifyProvisioningBlocker(
   message: string | null | undefined,
@@ -14,6 +31,8 @@ export function classifyProvisioningBlocker(
     "boxd workspace is missing a stable machine name; reprovision the session"
   )
     return "invalid-boxd-identity";
+  if (message === RETAINED_LEGACY_WORKSPACE_NOTICE)
+    return "retained-legacy-workspace";
   return null;
 }
 
@@ -43,6 +62,9 @@ export async function getUnchangedProvisioningBlocker(
     )
       return null;
     return (await hasGitHubToken()) ? null : blocker;
+  }
+  if (blocker === "retained-legacy-workspace") {
+    return hasRetainedLegacyWorkspace(session.sandboxState) ? blocker : null;
   }
   if (blocker === "invalid-boxd-identity") {
     const state = session.sandboxState;

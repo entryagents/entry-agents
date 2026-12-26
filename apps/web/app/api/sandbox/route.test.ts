@@ -446,6 +446,31 @@ describe("/api/sandbox lifecycle kicks", () => {
     expect(stopCalls).toHaveLength(0);
   });
 
+  test("retained retired provider handles cannot silently migrate to fresh Boxd", async () => {
+    const { provisionSessionSandbox } =
+      await import("@/lib/sandbox/provisioning");
+    for (const type of ["modal", "novita"] as const) {
+      const retained = { type, sandboxId: `retained-${type}` };
+      expect(
+        await realSandbox
+          .requireSandboxProvider(type)
+          .buildProvisionState({
+            existing: retained,
+            sessionId: sessionRecord.id,
+          }),
+      ).toMatchObject({ type: "boxd" });
+      sessionRecord.sandboxState = retained;
+      await expect(
+        provisionSessionSandbox({ sessionId: sessionRecord.id }),
+      ).rejects.toThrow("Retained legacy workspace requires verified recovery");
+      expect(sessionRecord.sandboxState).toEqual(retained);
+    }
+    expect(connectConfigs).toHaveLength(0);
+    expect(updateCalls).toHaveLength(0);
+    expect(stopCalls).toHaveLength(0);
+    expect(restoreCalls).toHaveLength(0);
+  });
+
   test("reconnecting a known Boxd handle does not request creation on failure", async () => {
     const { provisionSessionSandbox } =
       await import("@/lib/sandbox/provisioning");
@@ -543,7 +568,7 @@ describe("/api/sandbox lifecycle kicks", () => {
         repoName: "old",
         status: "active",
         sandboxState: {
-          type: "boxd",
+          type: "boxd" as const,
           machineId: "idle-not-canary",
           machineName: "entry-idle",
         },
@@ -592,7 +617,7 @@ describe("/api/sandbox lifecycle kicks", () => {
       repoName: `repo-${n}`,
       status: "running",
       sandboxState: {
-        type: "boxd",
+        type: "boxd" as const,
         machineName: `machine-${n}`,
         machineId: `physical-${n}`,
       },

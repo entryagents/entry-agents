@@ -1,5 +1,9 @@
 import { mustRetainBoxdWorkspace } from "./workspace-identity-policy";
 import { SandboxCapacityUnavailableError } from "./capacity-error";
+import {
+  hasRetainedLegacyWorkspace,
+  RETAINED_LEGACY_WORKSPACE_NOTICE,
+} from "./provisioning-blockers";
 import "server-only";
 
 import {
@@ -306,6 +310,11 @@ export async function provisionSessionSandbox(params: {
 
   if (session.lifecycleState === "hibernating")
     throw new Error("Workspace backup in progress; retry shortly");
+
+  // Retired adapters build a fresh Boxd identity, not a reconnect. A legacy
+  // handle/disk cannot be silently replaced by an unverified empty VM.
+  if (hasRetainedLegacyWorkspace(session.sandboxState))
+    throw new Error(RETAINED_LEGACY_WORKSPACE_NOTICE);
 
   const didSetupWorkspace = !isSandboxActive(session.sandboxState);
   const [user, isAdmin, userSessions] = await Promise.all([
@@ -668,7 +677,7 @@ export async function provisionSessionSandbox(params: {
       );
       sandbox = await connectWithOptions(
         undefined,
-        !(provider.id === "boxd" && reusedExistingWorkspace),
+        !reusedExistingWorkspace,
         reusedExistingWorkspace && sharesWorkspace,
       );
     }
