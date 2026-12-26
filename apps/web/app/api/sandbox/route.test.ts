@@ -586,7 +586,7 @@ describe("/api/sandbox lifecycle kicks", () => {
       repoName: "new",
       branch: "main",
     };
-    const active = [1, 2, 3].map((n) => ({
+    const active = [1, 2, 3].map<TestSessionRecord>((n) => ({
       ...sessionRecord,
       id: `live-chat-${n}`,
       repoName: `repo-${n}`,
