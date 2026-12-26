@@ -993,7 +993,7 @@ export async function compareAndSetChatActiveStreamId(
   chatId: string,
   expectedStreamId: string | null,
   nextStreamId: string | null,
-  guards?: { onlyIfNotCancelled?: boolean },
+  guards?: { onlyIfNotCancelled?: boolean; failIfActive?: boolean },
 ) {
   const activeStreamMatch =
     expectedStreamId === null
@@ -1002,7 +1002,18 @@ export async function compareAndSetChatActiveStreamId(
 
   const [updated] = await db
     .update(chats)
-    .set({ activeStreamId: nextStreamId })
+    .set({
+      activeStreamId: nextStreamId,
+      ...(nextStreamId === null && expectedStreamId !== null
+        ? { lastSettledStreamId: expectedStreamId }
+        : {}),
+      ...(guards?.failIfActive && nextStreamId === null
+        ? {
+            status: sql<ChatRunStatus>`case when ${chats.status} in ('queued','running','sleeping','resuming') then 'failed' else ${chats.status} end`,
+            runStatusUpdatedAt: sql`case when ${chats.status} in ('queued','running','sleeping','resuming') then now() else ${chats.runStatusUpdatedAt} end`,
+          }
+        : {}),
+    })
     .where(
       and(
         eq(chats.id, chatId),
@@ -1457,8 +1468,20 @@ function mergeAssistantPayloadPreservingText(
 
 export async function upsertChatMessageScoped(
   data: NewChatMessage,
+  opts?: { workflowRunId?: string },
 ): Promise<UpsertChatMessageScopedResult> {
   return db.transaction(async (tx) => {
+    // A delayed checkpoint from a stopped/superseded workflow must never
+    // overwrite the newer segment's same assistant message.
+    if (opts?.workflowRunId) {
+      const [owner] = await tx
+        .select({ activeStreamId: chats.activeStreamId })
+        .from(chats)
+        .where(eq(chats.id, data.chatId))
+        .for("update");
+      if (owner?.activeStreamId !== opts.workflowRunId)
+        return { status: "conflict" };
+    }
     const [inserted] = await tx
       .insert(chatMessages)
       .values(data)
@@ -1547,6 +1570,43 @@ export async function upsertChatMessageAndClearActiveStream(
   opts?: { finalizeStatus?: ChatRunStatus },
 ): Promise<UpsertChatMessageAndClearActiveStreamResult> {
   return db.transaction(async (tx) => {
+    // Acquire ownership BEFORE mutating the message, not just before
+    // clearing the pointer. Same assistant IDs span continuation segments.
+    const [owner] = await tx
+      .select({
+        activeStreamId: chats.activeStreamId,
+        lastSettledStreamId: chats.lastSettledStreamId,
+        status: chats.status,
+      })
+      .from(chats)
+      .where(eq(chats.id, data.chatId))
+      .for("update");
+    if (
+      !owner ||
+      owner.activeStreamId !== workflowRunId ||
+      (opts?.finalizeStatus &&
+        opts.finalizeStatus !== "cancelled" &&
+        owner.status === "cancelled")
+    ) {
+      // An acknowledged transaction may be replayed after commit. Return
+      // the already durable row without applying its older payload again.
+      if (
+        owner?.activeStreamId === null &&
+        owner.lastSettledStreamId === workflowRunId &&
+        owner.status === (opts?.finalizeStatus ?? "completed")
+      ) {
+        const existing = await tx.query.chatMessages.findFirst({
+          where: and(
+            eq(chatMessages.id, data.id),
+            eq(chatMessages.chatId, data.chatId),
+            eq(chatMessages.role, data.role),
+          ),
+        });
+        if (existing)
+          return { status: "updated", message: existing, chatFinalized: true };
+      }
+      return { status: "conflict" };
+    }
     const [inserted] = await tx
       .insert(chatMessages)
       .values(data)
@@ -1609,6 +1669,7 @@ export async function upsertChatMessageAndClearActiveStream(
         .update(chats)
         .set({
           activeStreamId: null,
+          lastSettledStreamId: workflowRunId,
           ...(finalize
             ? { status: finalize, runStatusUpdatedAt: new Date() }
             : {}),

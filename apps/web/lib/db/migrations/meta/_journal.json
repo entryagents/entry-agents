@@ -687,6 +687,13 @@
       "when": 1798286541494,
       "tag": "0097_complete_earthquake",
       "breakpoints": true
+    },
+    {
+      "idx": 98,
+      "version": "7",
+      "when": 1798288022026,
+      "tag": "0098_chat_settled_stream",
+      "breakpoints": true
     }
   ]
 }

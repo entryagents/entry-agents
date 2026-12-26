@@ -93,7 +93,7 @@ const spies = {
   ),
   persistFinalAssistantMessage: mock(
     (_chatId?: unknown, _message?: unknown, _workflowRunId?: unknown) =>
-      Promise.resolve(),
+      Promise.resolve(true),
   ),
   reconcileSessionStatusStep: mock((_sessionId?: unknown, _reason?: unknown) =>
     Promise.resolve({ reconciled: true, telemetryPersisted: true }),
@@ -1162,6 +1162,7 @@ describe("runAgentWorkflow", () => {
           },
         ]),
       }),
+      "wrun_test-123",
     );
     const recorded = spies.recordWorkflowUsage.mock.calls as unknown[][];
     expect(recorded.at(-1)?.[5]).toMatchObject({
@@ -1203,6 +1204,7 @@ describe("runAgentWorkflow", () => {
           }),
         ]),
       }),
+      "wrun_test-123",
     );
   });
 
@@ -1266,6 +1268,7 @@ describe("runAgentWorkflow", () => {
           },
         ],
       }),
+      "wrun_test-123",
     );
   });
 
@@ -2047,6 +2050,7 @@ describe("runAgentWorkflow", () => {
           turnError: expect.stringContaining("operation did not start"),
         }),
       }),
+      "wrun_test-123",
     );
     expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
   });
@@ -2497,10 +2501,27 @@ describe("runAgentWorkflow", () => {
     expect(spies.runAutoCreatePrStep).not.toHaveBeenCalled();
   });
 
+  test("losing final ownership skips publication and queued successor side effects", async () => {
+    spies.persistFinalAssistantMessage.mockImplementationOnce(
+      async () => false,
+    );
+    await runAgentWorkflow(
+      makeOptions({
+        prReviewRunId: "review-stale",
+        unattended: true,
+        maxSteps: 2,
+      }),
+    );
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalledTimes(1);
+    expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+    expect(spies.reconcileSessionStatusStep).not.toHaveBeenCalled();
+    expect(spies.finalizeAutomationOrPrReviewRunStep).not.toHaveBeenCalled();
+  });
   test("chains next queued prompt into a fresh durable workflow after turn finalization", async () => {
     const callOrder: string[] = [];
     spies.persistFinalAssistantMessage.mockImplementationOnce(async () => {
       callOrder.push("persistFinalAssistantMessage");
+      return true;
     });
     spies.releaseUserBillingTurnStep.mockImplementationOnce(async () => {
       callOrder.push("releaseUserBillingTurnStep");

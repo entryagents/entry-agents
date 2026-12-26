@@ -235,6 +235,7 @@ export async function persistAssistantMessageWithToolResults(
 export async function persistAssistantMessageInternal(
   chatId: string,
   message: WebAgentUIMessage,
+  workflowRunId?: string,
 ): Promise<void> {
   "use step";
 
@@ -246,15 +247,18 @@ export async function persistAssistantMessageInternal(
     } = await import("@/lib/db/sessions");
     const dedupedMessage = dedupeMessageParts(message);
     const sanitized = sanitizeMessageForDatabase(dedupedMessage);
-    const result = await upsertChatMessageScoped({
-      id: dedupedMessage.id,
-      chatId,
-      role: "assistant",
-      parts: sanitized,
-      metadata: sanitized.metadata
-        ? sanitizePostgresJsonValue(withoutUndefined(sanitized.metadata))
-        : undefined,
-    });
+    const result = await upsertChatMessageScoped(
+      {
+        id: dedupedMessage.id,
+        chatId,
+        role: "assistant",
+        parts: sanitized,
+        metadata: sanitized.metadata
+          ? sanitizePostgresJsonValue(withoutUndefined(sanitized.metadata))
+          : undefined,
+      },
+      { workflowRunId },
+    );
 
     if (result.status === "conflict") {
       console.warn(
@@ -264,7 +268,7 @@ export async function persistAssistantMessageInternal(
       if (result.status === "inserted") {
         await updateChatAssistantActivity(chatId, new Date());
       }
-      await touchChatRunHeartbeat?.(chatId);
+      await touchChatRunHeartbeat?.(chatId, workflowRunId);
     }
   } catch (error) {
     console.error("[workflow] Failed to persist assistant message:", error);
@@ -274,10 +278,11 @@ export async function persistAssistantMessageInternal(
 export async function persistAssistantMessage(
   chatId: string,
   message: WebAgentUIMessage,
+  workflowRunId?: string,
 ): Promise<void> {
   "use step";
 
-  await persistAssistantMessageInternal(chatId, message);
+  await persistAssistantMessageInternal(chatId, message, workflowRunId);
 }
 
 /**
@@ -293,7 +298,7 @@ export async function persistFinalAssistantMessage(
   chatId: string,
   message: WebAgentUIMessage,
   workflowRunId: string,
-): Promise<void> {
+): Promise<boolean> {
   "use step";
 
   const dedupedMessage = dedupeMessageParts(message);
@@ -332,8 +337,9 @@ export async function persistFinalAssistantMessage(
 
     if (result.status === "conflict") {
       console.warn(
-        `[workflow] Skipped assistant upsert due to ID scope conflict: ${message.id}`,
+        `[workflow] Final assistant persist lost ownership or ID scope: ${message.id}`,
       );
+      return false;
     } else if (result.status === "inserted" || result.status === "updated") {
       await updateChatAssistantActivity(chatId, new Date());
     }
@@ -342,11 +348,12 @@ export async function persistFinalAssistantMessage(
     // between this run's steps: the guarded terminal write inside the
     // transaction was skipped, leaving the newer run's status untouched.
     // Nothing else to do here -- the newer run owns the chat from now on.
-    if (result.status !== "conflict" && !result.chatFinalized) {
+    if (!result.chatFinalized) {
       console.warn(
         `[workflow] Final persist skipped terminal status for chat ${chatId}: stream pointer moved to a newer run`,
       );
     }
+    return result.chatFinalized;
   } catch (error) {
     const pgInfo = extractPostgresErrorInfo(error);
     console.error(
@@ -387,8 +394,9 @@ export async function persistFinalAssistantMessage(
       }
       if (fallbackResult.status === "conflict") {
         console.warn(
-          `[workflow] Fallback skipped assistant upsert due to ID scope conflict: ${message.id}`,
+          `[workflow] Fallback skipped assistant persist due to ownership or ID scope: ${message.id}`,
         );
+        return false;
       } else if (
         fallbackResult.status === "inserted" ||
         fallbackResult.status === "updated"
@@ -402,15 +410,12 @@ export async function persistFinalAssistantMessage(
           );
         }
       }
-      if (
-        fallbackResult.status !== "conflict" &&
-        !fallbackResult.chatFinalized
-      ) {
+      if (!fallbackResult.chatFinalized) {
         console.warn(
           `[workflow] Fallback final persist skipped terminal status for chat ${chatId}: stream pointer moved to a newer run`,
         );
       }
-      return;
+      return fallbackResult.chatFinalized;
     }
 
     throw error;
@@ -499,27 +504,13 @@ export async function clearActiveStream(
     attempt++
   ) {
     try {
-      const { compareAndSetChatActiveStreamId, failActiveChatRun } =
+      const { compareAndSetChatActiveStreamId } =
         await import("@/lib/db/sessions");
-      // Only clear if this workflow's run ID is still the active one.
-      // Prevents a late-finishing workflow from clearing a newer workflow's ID.
-      const owned = await compareAndSetChatActiveStreamId(
-        chatId,
-        workflowRunId,
-        null,
-      );
-
-      // Terminal fallback, gated on ownership: compareAndSetChatActiveStreamId
-      // returns false instead of throwing when a newer run already owns the
-      // slot, so a stale finishing run must not flip that newer run's status
-      // to "failed". "completed" is written by persistFinalAssistantMessage
-      // and "cancelled" by the stop route; anything still marked active here
-      // means the turn ended abnormally (crash, thrown step, exhausted
-      // retries). failActiveChatRun also guards on status so it cannot stomp
-      // a success that already landed.
-      if (owned) {
-        await failActiveChatRun(chatId).catch(() => {});
-      }
+      // Clear and terminal fallback commit in one owner-guarded update.
+      // A newer run cannot claim between the clear and failed-status write.
+      await compareAndSetChatActiveStreamId(chatId, workflowRunId, null, {
+        failIfActive: true,
+      });
       return;
     } catch (error) {
       if (attempt === ACTIVE_STREAM_CLEAR_MAX_ATTEMPTS) {
@@ -1735,6 +1726,7 @@ export async function continueAgentWorkflowSegmentStep(params: {
   await persistAssistantMessageInternal(
     params.chatId,
     params.pendingAssistantResponse,
+    params.currentWorkflowRunId,
   );
 
   // 2. Verify chat was not cancelled and still belongs to this workflow run.

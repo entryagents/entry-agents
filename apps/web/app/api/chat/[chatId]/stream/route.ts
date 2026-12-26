@@ -38,8 +38,8 @@ function parseStartIndex(request: Request): ParseStartIndexResult {
     return { ok: true, startIndex: undefined };
   }
 
-  const startIndex = Number.parseInt(startIndexParam, 10);
-  if (Number.isNaN(startIndex)) {
+  const startIndex = Number(startIndexParam);
+  if (!/^-?\d+$/.test(startIndexParam) || !Number.isSafeInteger(startIndex)) {
     return {
       ok: false,
       response: new Response("Invalid startIndex", { status: 400 }),
@@ -52,6 +52,7 @@ function parseStartIndex(request: Request): ParseStartIndexResult {
 async function openReadableStreamResponse(
   runId: string,
   startIndex: number | undefined,
+  settled = false,
 ): Promise<Response | null> {
   try {
     const readable = getRun(runId).getReadable<WebAgentUIMessageChunk>({
@@ -68,6 +69,7 @@ async function openReadableStreamResponse(
         stream,
         headers: {
           "x-workflow-run-id": runId,
+          ...(settled ? { "x-entry-settled-stream-id": runId } : {}),
           ...(tailIndex !== undefined
             ? { "x-workflow-stream-tail-index": String(tailIndex) }
             : {}),
@@ -124,30 +126,65 @@ export async function GET(request: Request, context: RouteContext) {
       });
     }
 
-    // When a client was already reading a live stream (startIndex > 0 or active mid-turn)
-    // and lost connectivity while the workflow finished and cleared activeStreamId,
-    // replay the remaining chunks from the completed run so the client receives the
-    // complete output and real finish event without losing its turn.
-    if (isMidStreamReconnect) {
-      const completedRunId = await getLatestCompletedWorkflowRunIdForChat(
-        chatId,
-      ).catch(() => null);
-      if (completedRunId) {
-        const tailStartIndex =
-          expectedRunId && expectedRunId !== completedRunId ? 0 : startIndex;
+    // The atomic terminal persist owns this reconnect even before workflow
+    // telemetry is written. A historical completed run is not proof that
+    // it is the turn the browser was reading.
+    if (isMidStreamReconnect && chat.status !== "cancelled") {
+      const settledRunId = chat.lastSettledStreamId;
+      const legacyExactRunId =
+        !settledRunId && expectedRunId
+          ? await getLatestCompletedWorkflowRunIdForChat(chatId).catch(
+              () => null,
+            )
+          : null;
+      const replayRunId =
+        settledRunId &&
+        (expectedRunId
+          ? settledRunId === expectedRunId
+          : chat.status === "completed")
+          ? settledRunId
+          : legacyExactRunId && legacyExactRunId === expectedRunId
+            ? legacyExactRunId
+            : null;
+      if (replayRunId) {
         const tailResponse = await openReadableStreamResponse(
-          completedRunId,
-          tailStartIndex,
+          replayRunId,
+          startIndex,
+          true,
         );
-        if (tailResponse) {
-          return tailResponse;
-        }
+        if (tailResponse) return tailResponse;
+        return new Response(null, {
+          status: 204,
+          headers: { "x-entry-settled-stream-id": replayRunId },
+        });
       }
     }
     return new Response(null, { status: 204 });
   }
 
   const runId = chat.activeStreamId;
+  // A queued successor may already own a new pointer while the preceding
+  // stream is still closing. Finish the exact previously settled turn first
+  // rather than feeding the next user's response into its assistant message.
+  if (
+    isMidStreamReconnect &&
+    expectedRunId &&
+    expectedRunId === chat.lastSettledStreamId &&
+    expectedRunId !== runId
+  ) {
+    const settledResponse = await openReadableStreamResponse(
+      expectedRunId,
+      startIndex,
+      true,
+    );
+    if (settledResponse) return settledResponse;
+    // Its stream is unavailable; allow the browser's snapshot reconciliation
+    // to recover the committed result, never replay another turn's chunks.
+    return new Response(null, {
+      status: 204,
+      headers: { "x-entry-settled-stream-id": expectedRunId },
+    });
+  }
   // If the client was reading an earlier workflow run (e.g. Segment 1 at
   // startIndex=1420) and the server handed off to a new run (Segment 2 starting
   // at index 0), passing startIndex=1420 to Segment 2 would hang forever waiting
@@ -161,20 +198,34 @@ export async function GET(request: Request, context: RouteContext) {
   // the workflow is done — clear the stale activeStreamId using CAS so we
   // never clobber a newly claimed runId.
   if (outcome === "gone") {
-    await compareAndSetChatActiveStreamId(chatId, runId, null).catch((err) => {
+    const cleared = await compareAndSetChatActiveStreamId(chatId, runId, null, {
+      failIfActive: true,
+    }).catch((err) => {
       console.error(
         `[chat-stream] Failed to clear stale activeStreamId ${runId} for chat ${chatId}:`,
         err,
       );
+      return false;
     });
+    if (!cleared) {
+      return new Response("Stream ownership changed", {
+        status: 503,
+        headers: { "Retry-After": "1" },
+      });
+    }
     if (isMidStreamReconnect) {
       const tailResponse = await openReadableStreamResponse(
         runId,
         effectiveStartIndex,
+        true,
       );
       if (tailResponse) {
         return tailResponse;
       }
+      return new Response(null, {
+        status: 204,
+        headers: { "x-entry-settled-stream-id": runId },
+      });
     }
     return new Response(null, { status: 204 });
   }

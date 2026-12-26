@@ -456,6 +456,9 @@ export const chats = pgTable(
     // the per-model capability catalog and validation.
     reasoningEffort: text("reasoning_effort"),
     activeStreamId: text("active_stream_id"),
+    // Retain the authorized just-settled stream when ownership clears. The
+    // workflow analytics record may arrive after the client reconnects.
+    lastSettledStreamId: text("last_settled_stream_id"),
     // Durable run lifecycle, written ONLY by the workflow (plus the API
     // route that enqueues it) -- never by the client. This, not
     // active_stream_id, is what a viewer trusts: the client is a viewer,

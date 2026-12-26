@@ -3128,6 +3128,7 @@ export async function runAgentWorkflow(options: Options) {
   let exhaustedMaxSteps = false;
   let managedTerminalStepAttempted = false;
   let continuedToNextSegment = false;
+  let lostStreamOwnership = false;
   let totalUsage: LanguageModelUsage | undefined;
   let finalFinishReason: FinishReason | undefined;
   let completionOutcome: TurnCompletionOutcome = "incomplete";
@@ -3202,11 +3203,16 @@ export async function runAgentWorkflow(options: Options) {
         blockedCode,
         hasPriorParts,
       );
-      await persistFinalAssistantMessage(
+      const committed = await persistFinalAssistantMessage(
         options.chatId,
         pendingAssistantResponse,
         workflowRunId,
       );
+      if (committed === false) {
+        lostStreamOwnership = true;
+        workflowStatus = "aborted";
+        return;
+      }
       didPersistFinalCompletion = true;
       return;
     }
@@ -4059,7 +4065,11 @@ export async function runAgentWorkflow(options: Options) {
           "SANDBOX_CAPACITY_UNAVAILABLE",
           hasPriorParts,
         );
-        await persistAssistantMessage(options.chatId, pendingAssistantResponse);
+        await persistAssistantMessage(
+          options.chatId,
+          pendingAssistantResponse,
+          workflowRunId,
+        );
         break;
       }
 
@@ -4125,6 +4135,7 @@ export async function runAgentWorkflow(options: Options) {
           await persistAssistantMessage(
             options.chatId,
             pendingAssistantResponse,
+            workflowRunId,
           );
         }
         const errorCategory = classifyChatError(result.recoverableStepError);
@@ -4254,7 +4265,11 @@ export async function runAgentWorkflow(options: Options) {
         pendingAssistantResponse &&
         !("checkpointPersisted" in result && result.checkpointPersisted)
       ) {
-        await persistAssistantMessage(options.chatId, pendingAssistantResponse);
+        await persistAssistantMessage(
+          options.chatId,
+          pendingAssistantResponse,
+          workflowRunId,
+        );
       }
 
       // Keep the prompt prefix strictly append-only between real compactions.
@@ -4659,7 +4674,11 @@ export async function runAgentWorkflow(options: Options) {
 
     if (wasAborted) {
       if (pendingAssistantResponse.parts.length > 0) {
-        await persistAssistantMessage(options.chatId, pendingAssistantResponse);
+        await persistAssistantMessage(
+          options.chatId,
+          pendingAssistantResponse,
+          workflowRunId,
+        );
       }
 
       await Promise.all([
@@ -4882,18 +4901,29 @@ export async function runAgentWorkflow(options: Options) {
     }
 
     if (didUpdateGitData) {
-      await persistAssistantMessage(options.chatId, pendingAssistantResponse);
+      await persistAssistantMessage(
+        options.chatId,
+        pendingAssistantResponse,
+        workflowRunId,
+      );
     }
 
     // Final atomic persist: saves the final assistant message (including
     // usage metadata and any commit/PR data parts), clears activeStreamId,
     // and finalizes the chat status to "completed" in one atomic transaction.
     // Retried by the Workflow engine on transient database outage.
-    await persistFinalAssistantMessage(
+    const committed = await persistFinalAssistantMessage(
       options.chatId,
       pendingAssistantResponse,
       workflowRunId,
     );
+    if (committed === false) {
+      // The final write did not own this chat. Do not finish the new run,
+      // drain its queue, publish its review, or reconcile its session status.
+      lostStreamOwnership = true;
+      workflowStatus = "aborted";
+      return;
+    }
     didPersistFinalCompletion = true;
 
     await Promise.all([
@@ -5095,7 +5125,11 @@ export async function runAgentWorkflow(options: Options) {
       }
 
       if (pendingAssistantResponse.parts.length > 0) {
-        await persistAssistantMessage(options.chatId, pendingAssistantResponse);
+        await persistAssistantMessage(
+          options.chatId,
+          pendingAssistantResponse,
+          workflowRunId,
+        );
       }
 
       if (!wasAborted && !options.automationRunId && !options.prReviewRunId) {
@@ -5125,7 +5159,7 @@ export async function runAgentWorkflow(options: Options) {
             .catch(() => {}),
         ]);
       }
-      if (!continuedToNextSegment) {
+      if (!continuedToNextSegment && !lostStreamOwnership) {
         const terminalState =
           workflowStatus === "failed" || caughtError ? "failed" : "completed";
         if (
@@ -5288,7 +5322,7 @@ export async function runAgentWorkflow(options: Options) {
               : undefined,
           },
         ),
-        ...(continuedToNextSegment
+        ...(continuedToNextSegment || lostStreamOwnership
           ? []
           : [
               runPostTurnPluginsStep({
@@ -7185,7 +7219,7 @@ const runAgentStep = async (
         midStepCheckpointWriter = createMidStepCheckpointWriter({
           snapshot: buildLiveAssistantSnapshot,
           persist: (snapshot) =>
-            persistAssistantMessageInternal(chatId, snapshot),
+            persistAssistantMessageInternal(chatId, snapshot, workflowRunId),
         });
         const maybeScheduleMidStepCheckpoint = midStepCheckpointWriter.schedule;
 
@@ -8195,7 +8229,11 @@ const runAgentStep = async (
       await Promise.all([
         Promise.allSettled(pendingDebits),
         shouldPersistErrorCheckpoint
-          ? persistAssistantMessageInternal(chatId, responseMessage)
+          ? persistAssistantMessageInternal(
+              chatId,
+              responseMessage,
+              workflowRunId,
+            )
           : Promise.resolve(),
       ]);
       const recoverableErrorText =
@@ -8239,7 +8277,7 @@ const runAgentStep = async (
         ? Promise.resolve(true)
         : checkChatCancelledInternal(chatId, workflowRunId),
       Promise.allSettled(pendingDebits),
-      persistAssistantMessageInternal(chatId, responseMessage),
+      persistAssistantMessageInternal(chatId, responseMessage, workflowRunId),
     ]);
 
     creditExhausted ||= stopMonitor.reason === "credit";
@@ -8319,7 +8357,11 @@ const runAgentStep = async (
       await Promise.all([
         Promise.allSettled(pendingDebits),
         abortedResponseMessage && abortedResponseMessage.parts.length > 0
-          ? persistAssistantMessageInternal(chatId, abortedResponseMessage)
+          ? persistAssistantMessageInternal(
+              chatId,
+              abortedResponseMessage,
+              workflowRunId,
+            )
           : Promise.resolve(),
       ]);
       return withoutUndefined({
@@ -8422,7 +8464,11 @@ const runAgentStep = async (
         if (stepSecretRedactor?.hasSecrets()) {
           partialMessage = stepSecretRedactor.redactUnknown(partialMessage);
         }
-        await persistAssistantMessageInternal(chatId, partialMessage);
+        await persistAssistantMessageInternal(
+          chatId,
+          partialMessage,
+          workflowRunId,
+        );
       }
     } catch {
       // Best-effort checkpoint; never mask the original step error.

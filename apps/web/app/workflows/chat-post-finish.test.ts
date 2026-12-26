@@ -410,9 +410,10 @@ describe("clearActiveStream", () => {
       "chat-1",
       "wrun_abc",
       null,
+      { failIfActive: true },
     );
-    // Owned the slot, so the terminal fallback fires.
-    expect(spies.failActiveChatRun).toHaveBeenCalledTimes(1);
+    // Failure status is now part of the same ownership CAS.
+    expect(spies.failActiveChatRun).not.toHaveBeenCalled();
   });
 
   test("does not fail a newer run after losing the CAS", async () => {
@@ -426,6 +427,7 @@ describe("clearActiveStream", () => {
       "chat-1",
       "wrun_stale",
       null,
+      { failIfActive: true },
     );
     // A newer run owns the slot -- its status must stay untouched.
     expect(spies.failActiveChatRun).not.toHaveBeenCalled();
@@ -454,9 +456,9 @@ describe("clearActiveStream", () => {
     const compareAndSetCalls = spies.compareAndSetChatActiveStreamId.mock
       .calls as unknown[][];
     expect(compareAndSetCalls).toEqual([
-      ["chat-1", "wrun_abc", null],
-      ["chat-1", "wrun_abc", null],
-      ["chat-1", "wrun_abc", null],
+      ["chat-1", "wrun_abc", null, { failIfActive: true }],
+      ["chat-1", "wrun_abc", null, { failIfActive: true }],
+      ["chat-1", "wrun_abc", null, { failIfActive: true }],
     ]);
   });
 
