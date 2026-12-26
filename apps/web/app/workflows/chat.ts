@@ -6449,7 +6449,11 @@ const runAgentStep = async (
           ]);
         const { resolvedServers: enabledServers, failures: prepFailures } =
           await prepareMcpServersForExecution(
-            rawEnabledServers,
+            agentOptions.sandboxFreeOnly
+              ? rawEnabledServers.filter(
+                  (server) => server.transport !== "stdio",
+                )
+              : rawEnabledServers,
             runtimeSecrets.secrets,
             trackSecretUsed,
           );
@@ -6465,6 +6469,9 @@ const runAgentStep = async (
                 recordMcpServerConnectionResult(
                   failure.id as string,
                   failure.error,
+                  undefined,
+                  rawEnabledServers.find((server) => server.id === failure.id)
+                    ?.configUpdatedAt,
                 ).catch(() => {}),
               ),
           );
@@ -6553,12 +6560,16 @@ const runAgentStep = async (
                   await recordMcpServerConnectionResult(
                     server.id,
                     failure.error,
+                    undefined,
+                    server.configUpdatedAt,
                   ).catch(() => {});
                 }
               }),
             );
           }
-          if (stepNumber === 1 && mcpToolSet?.toolsByServer) {
+          if (mcpToolSet?.toolsByServer) {
+            const { shouldRecordMcpConnectionSuccess } =
+              await import("@/lib/mcp/connection-cooldown");
             await Promise.all(
               Object.entries(mcpToolSet.toolsByServer).map(
                 async ([serverName, discovered]: [
@@ -6568,7 +6579,13 @@ const runAgentStep = async (
                   const match = rawEnabledServers.find(
                     (s) => s.name === serverName,
                   );
-                  if (match) {
+                  if (
+                    match &&
+                    shouldRecordMcpConnectionSuccess(
+                      stepNumber,
+                      match.lastConnectionError,
+                    )
+                  ) {
                     await recordMcpServerConnectionResult(
                       match.id,
                       null,
@@ -6578,6 +6595,7 @@ const runAgentStep = async (
                           ? { description: t.description }
                           : {}),
                       })),
+                      match.configUpdatedAt,
                     ).catch(() => {});
                   }
                 },
