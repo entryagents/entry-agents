@@ -1,8 +1,13 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
-import { getTableName } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
+import { getTableName, type SQL } from "drizzle-orm";
+import { PgDialect, type PgTable } from "drizzle-orm/pg-core";
+
+const dialect = new PgDialect();
+const workflowPredicates: ReturnType<PgDialect["sqlToQuery"]>[] = [];
+const chatPredicates: ReturnType<PgDialect["sqlToQuery"]>[] = [];
 
 let signedIn = true;
+let isAdmin = false;
 let rateCapped = false;
 let existing = 0;
 let transactionTail: Promise<unknown> = Promise.resolve();
@@ -36,7 +41,7 @@ mock.module("@/lib/db/sessions", () => ({
     sessions.find((session) => session.id === id),
   getChatById: async (id: string) => chats.find((chat) => chat.id === id),
 }));
-mock.module("@/lib/db/users", () => ({ isUserAdmin: async () => false }));
+mock.module("@/lib/db/users", () => ({ isUserAdmin: async () => isAdmin }));
 mock.module("@/lib/rate-limit", () => ({
   rateLimitKey: (parts: string[]) => parts.join(":"),
   checkRateLimit: async () =>
@@ -47,9 +52,12 @@ mock.module("@/lib/rate-limit", () => ({
 const adapter = {
   select: () => ({
     from: (table: PgTable) => ({
-      where: () => {
+      where: (clause: SQL) => {
         dbReads++;
         const name = getTableName(table);
+        const query = dialect.sqlToQuery(clause);
+        if (name === "workflow_runs") workflowPredicates.push(query);
+        if (name === "chats") chatPredicates.push(query);
         const result =
           name === "chat_diagnostic_events"
             ? [{ total: existing + inserts.length }]
@@ -118,6 +126,9 @@ function context(sessionId = "session-owned", chatId = "chat-owned") {
 }
 beforeEach(() => {
   signedIn = true;
+  isAdmin = false;
+  workflowPredicates.length = 0;
+  chatPredicates.length = 0;
   rateCapped = false;
   existing = 0;
   lockCount = 0;
@@ -280,4 +291,26 @@ test("existing diagnostic event families accept only bounded typed action metada
     ).status,
   ).toBe(400);
   expect(inserts).toHaveLength(4);
+});
+
+test("workflow-run lookup is fenced by actual chat, session and owner SQL predicates", async () => {
+  await POST(request(), context());
+  expect(chatPredicates[0]?.params).toEqual(["chat-owned", "session-owned"]);
+  expect(chatPredicates[0]?.sql).toContain('"chats"."session_id"');
+  expect(workflowPredicates[0]?.params).toEqual([
+    "wrun_previous",
+    "chat-owned",
+    "session-owned",
+    "user-owner",
+  ]);
+  for (const column of ["chat_id", "session_id", "user_id"]) {
+    expect(workflowPredicates[0]?.sql).toContain(`"workflow_runs"."${column}"`);
+  }
+});
+test("admin read permission does not authorize submitting another owner's client diagnostic", async () => {
+  isAdmin = true;
+  expect(
+    (await POST(request(), context("session-other", "chat-other"))).status,
+  ).toBe(403);
+  expect(inserts).toHaveLength(0);
 });
