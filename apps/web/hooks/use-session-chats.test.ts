@@ -19,6 +19,8 @@ function createChat(
     modelId: "anthropic/claude-haiku-4.5",
     reasoningEffort: null,
     activeStreamId: null,
+    lastSettledStreamId: null,
+    assistantCheckpointRevision: 0,
     status: "idle",
     runStatusUpdatedAt: null,
     queuedPrompts: null,
