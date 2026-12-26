@@ -3826,6 +3826,7 @@ export async function runAgentWorkflow(options: Options) {
           remainingBalanceCents,
           modelRuntime.enforceCreditBlock,
           remainingWindowBudgetCents,
+          consecutiveStepRecoveries,
         );
       } catch (error) {
         pendingContinuationCandidate = undefined;
@@ -3914,7 +3915,80 @@ export async function runAgentWorkflow(options: Options) {
         );
       }
 
+      wasAborted = wasAborted || result.stepWasAborted;
+      finalFinishReason = result.finishReason;
+      remainingBalanceCents = result.remainingBalanceCents;
+      remainingWindowBudgetCents = result.remainingWindowBudgetCents;
+      creditExhausted = creditExhausted || result.creditExhausted;
+      windowExhausted = windowExhausted || result.windowExhausted;
+      turnSpendCapped = turnSpendCapped || result.turnSpendCapped;
+
+      if (result.stepUsage) {
+        totalUsage = totalUsage
+          ? addLanguageModelUsage(totalUsage, result.stepUsage)
+          : result.stepUsage;
+        if (
+          typeof result.stepUsage.inputTokens === "number" &&
+          result.stepUsage.inputTokens > 0
+        ) {
+          lastKnownInputTokens = result.stepUsage.inputTokens;
+        }
+      }
+
       if ("recoverableStepError" in result && result.recoverableStepError) {
+        const previousMetadata = pendingAssistantResponse.metadata;
+        const attemptMetadata = result.responseMessage?.metadata;
+        // Preserve only reported usage/cost, not a reasoning-only failed
+        // response's contents or a fictitious provider charge. The next
+        // attempt must see the real cumulative cap and remaining plan budget.
+        const accumulatedCost =
+          attemptMetadata?.totalMessageCost ??
+          (result.stepCost !== undefined
+            ? (previousMetadata?.totalMessageCost ?? 0) + result.stepCost
+            : previousMetadata?.totalMessageCost);
+        const accumulatedUsage =
+          attemptMetadata?.totalMessageUsage ??
+          (result.stepUsage
+            ? previousMetadata?.totalMessageUsage
+              ? addLanguageModelUsage(
+                  previousMetadata.totalMessageUsage,
+                  result.stepUsage,
+                )
+              : result.stepUsage
+            : previousMetadata?.totalMessageUsage);
+        pendingAssistantResponse = {
+          ...pendingAssistantResponse,
+          metadata: {
+            ...previousMetadata,
+            ...(accumulatedCost !== undefined
+              ? { totalMessageCost: accumulatedCost }
+              : {}),
+            ...(accumulatedUsage
+              ? { totalMessageUsage: accumulatedUsage }
+              : {}),
+            ...(creditExhausted ? { creditExhausted: true } : {}),
+            ...(windowExhausted ? { windowExhausted: true } : {}),
+            ...(turnSpendCapped ? { turnSpendCapped: true } : {}),
+          },
+        };
+        const previousOriginal = originalMessagesForStep.at(-1);
+        originalMessagesForStep =
+          previousOriginal?.role === "assistant" &&
+          previousOriginal.id === pendingAssistantResponse.id
+            ? [
+                ...originalMessagesForStep.slice(0, -1),
+                pendingAssistantResponse,
+              ]
+            : [...originalMessagesForStep, pendingAssistantResponse];
+        if (
+          creditExhausted ||
+          windowExhausted ||
+          turnSpendCapped ||
+          wasAborted
+        ) {
+          finalFinishReason = "stop";
+          break;
+        }
         if (
           pendingAssistantResponse &&
           pendingAssistantResponse.parts.length > 0 &&
@@ -4075,26 +4149,6 @@ export async function runAgentWorkflow(options: Options) {
       // AI_MissingToolResultsError poisoning every subsequent step of
       // this same turn.
       stripDanglingToolCalls(modelMessages);
-      wasAborted = wasAborted || result.stepWasAborted;
-      finalFinishReason = result.finishReason;
-      remainingBalanceCents = result.remainingBalanceCents;
-      remainingWindowBudgetCents = result.remainingWindowBudgetCents;
-      creditExhausted = creditExhausted || result.creditExhausted;
-      windowExhausted = windowExhausted || result.windowExhausted;
-      turnSpendCapped = turnSpendCapped || result.turnSpendCapped;
-
-      if (result.stepUsage) {
-        totalUsage = totalUsage
-          ? addLanguageModelUsage(totalUsage, result.stepUsage)
-          : result.stepUsage;
-        if (
-          typeof result.stepUsage.inputTokens === "number" &&
-          result.stepUsage.inputTokens > 0
-        ) {
-          lastKnownInputTokens = result.stepUsage.inputTokens;
-        }
-      }
-
       if (creditExhausted || windowExhausted || turnSpendCapped) {
         // Real-time billing (see runAgentStep) already aborted the
         // in-flight model call -- the running balance hit zero, an
@@ -5175,9 +5229,16 @@ const runAgentStep = async (
   startingBalanceCents: number,
   enforceCreditBlock: boolean,
   windowBudgetCents: number | null,
+  stepAttempt = 0,
 ) => {
   "use step";
 
+  // This logical step may safely retry before any visible output/tool.
+  // Keep its first historical reference stable, but distinguish separately
+  // metered provider attempts from a replay of the same attempt.
+  const mainStepBillingReference = `${workflowRunId}:main-step:${stepNumber}${
+    stepAttempt > 0 ? `:retry:${stepAttempt}` : ""
+  }`;
   const stepStartedAt = new Date();
   const { webAgent } = await import("@/app/config");
 
@@ -7140,7 +7201,7 @@ const runAgentStep = async (
                   lastStepCost = liveStepCostUsd;
                   totalMessageCost = (totalMessageCost ?? 0) + liveStepCostUsd;
                   recordDebit(liveStepCostUsd, {
-                    billingReference: `${workflowRunId}:main-step:${stepNumber}:midstream`,
+                    billingReference: `${mainStepBillingReference}:midstream`,
                     modelId,
                     description: `Usage: ${modelId}`,
                   });
@@ -7286,8 +7347,8 @@ const runAgentStep = async (
                   );
                   recordDebit(residualCostUsd, {
                     billingReference: midStreamDebited
-                      ? `${workflowRunId}:main-step:${stepNumber}:final`
-                      : `${workflowRunId}:main-step:${stepNumber}`,
+                      ? `${mainStepBillingReference}:final`
+                      : mainStepBillingReference,
                     modelId,
                     description: `Usage: ${modelId}`,
                   });
@@ -8045,7 +8106,7 @@ const runAgentStep = async (
         ...(injectedSteeringMessage ? { injectedSteeringMessage } : {}),
         finishReason: "error" as FinishReason,
         rawFinishReason,
-        stepUsage,
+        stepUsage: rawStepUsageIncludesExisting ? lastStepUsage : stepUsage,
         stepCost: stepsCost,
         stepWasAborted: false,
         checkpointPersisted: shouldPersistErrorCheckpoint,
@@ -8088,7 +8149,7 @@ const runAgentStep = async (
       ...(injectedSteeringMessage ? { injectedSteeringMessage } : {}),
       finishReason,
       rawFinishReason,
-      stepUsage,
+      stepUsage: rawStepUsageIncludesExisting ? lastStepUsage : stepUsage,
       stepCost: stepsCost,
       stepWasAborted: abortController.signal.aborted || postStepCancelled,
       checkpointPersisted: true,
@@ -8310,7 +8371,7 @@ const runAgentStep = async (
         ...(injectedSteeringMessage ? { injectedSteeringMessage } : {}),
         finishReason: recoveredFinishReason,
         rawFinishReason: stepFinishReasons.at(-1)?.rawFinishReason,
-        stepUsage: lastStepUsage ?? totalMessageUsage,
+        stepUsage: lastStepUsage,
         stepCost: lastStepCost,
         stepWasAborted: abortController.signal.aborted || postStepCancelled,
         checkpointPersisted: true,
@@ -8374,7 +8435,7 @@ const runAgentStep = async (
         ...(injectedSteeringMessage ? { injectedSteeringMessage } : {}),
         finishReason: "error" as FinishReason,
         rawFinishReason: undefined,
-        stepUsage: lastStepUsage ?? totalMessageUsage,
+        stepUsage: lastStepUsage,
         stepCost: lastStepCost,
         stepWasAborted: abortController.signal.aborted,
         checkpointPersisted: Boolean(partialMessage),
