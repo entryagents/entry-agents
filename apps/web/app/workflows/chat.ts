@@ -2559,7 +2559,8 @@ async function performAgentVercelCli(params: {
   if (!token) {
     return {
       success: false,
-      error: "No Vercel account is connected for this user.",
+      error:
+        "No usable Vercel access token. Connect or reconnect Vercel in Settings → Accounts. Repeated retries will not repair credentials; continue the rest of the task without Vercel.",
     };
   }
 
@@ -2621,6 +2622,16 @@ async function performAgentVercelCli(params: {
         result = await withTemporaryVercelAuth(sandbox, refreshed, () =>
           sandbox.exec(command, params.workingDirectory, 120000),
         );
+      }
+      if (
+        !result.success &&
+        isVercelAuthFailure({ text: `${result.stdout}\n${result.stderr}` })
+      ) {
+        return {
+          success: false,
+          error:
+            "Vercel rejected the credentials after the bounded refresh attempt. Reconnect Vercel in Settings → Accounts before retrying.",
+        };
       }
     }
 
@@ -2877,7 +2888,8 @@ async function performAgentVercelApiRequest(params: {
   if (!token) {
     return {
       success: false,
-      error: "No Vercel account is connected for this user.",
+      error:
+        "No usable Vercel access token. Connect or reconnect Vercel in Settings → Accounts. Repeated retries will not repair credentials; continue the rest of the task without Vercel.",
     };
   }
 
@@ -2918,6 +2930,14 @@ async function performAgentVercelApiRequest(params: {
       if (refreshed && refreshed !== token) {
         response = await send(refreshed);
         text = await response.text();
+      }
+      if (isVercelAuthFailure({ status: response.status, text })) {
+        return {
+          success: false,
+          status: response.status,
+          error:
+            "Vercel rejected the credentials after the bounded refresh attempt. Reconnect Vercel in Settings → Accounts before retrying.",
+        };
       }
     }
 
@@ -5936,7 +5956,8 @@ const runAgentStep = async (
               if (!vercelContext.connected) {
                 return {
                   success: false,
-                  error: "No Vercel account is connected for this user.",
+                  error:
+                    "No usable Vercel access token. Connect or reconnect Vercel in Settings → Accounts. Repeated retries will not repair credentials; continue the rest of the task without Vercel.",
                 };
               }
               const sandbox = await resolveCurrentSandboxContext(
@@ -5956,7 +5977,8 @@ const runAgentStep = async (
               if (!vercelContext.connected) {
                 return {
                   success: false,
-                  error: "No Vercel account is connected for this user.",
+                  error:
+                    "No usable Vercel access token. Connect or reconnect Vercel in Settings → Accounts. Repeated retries will not repair credentials; continue the rest of the task without Vercel.",
                 };
               }
               return performAgentVercelApiRequest({
