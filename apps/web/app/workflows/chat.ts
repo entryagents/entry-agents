@@ -3507,6 +3507,7 @@ export async function runAgentWorkflow(options: Options) {
     const MAX_CONSECUTIVE_ZERO_PROGRESS_TOOL_STEPS = 2;
     const loopGuard = new TurnLoopGuard();
     let consecutiveStepRecoveries = 0;
+    let noOutputRetriesUsed = 0;
     let chatMarkedSleeping = false;
     // Cumulative retry deliveries across this workflow run; guards against
     // several separated recovery storms collectively exhausting the queue
@@ -3832,97 +3833,10 @@ export async function runAgentWorkflow(options: Options) {
         if (isStepTimingError(error)) {
           stepTimings.push(error.stepTiming);
         }
-        const errorCategory = classifyChatError(error);
-        const upcomingRecoveryCost =
-          errorCategory === "context_overflow"
-            ? WORKFLOW_COMPACTION_RETRY_DELIVERIES
-            : WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY;
-        if (
-          isWorkflowStepAutoRecoverable(error) &&
-          canScheduleRetryRecovery({
-            consecutiveRecoveries: consecutiveStepRecoveries,
-            retryDeliveriesUsed,
-            upcomingRecoveryDeliveries: upcomingRecoveryCost,
-          })
-        ) {
-          if (await checkChatCancelledStep(options.chatId, workflowRunId)) {
-            wasAborted = true;
-            break;
-          }
-          if (errorCategory === "context_overflow") {
-            const latestUiId = effectiveMessages.at(-1)?.id;
-            const compacted = await compactAndCheckpointStep(
-              withoutUndefined({
-                messages: withoutUndefined(modelMessages),
-                modelId,
-                ...(modelMeta?.contextWindow !== undefined
-                  ? { contextWindowOverride: modelMeta.contextWindow }
-                  : {}),
-                compactionThresholdOverride: 0.35,
-                chatId: options.chatId,
-                sessionId: options.sessionId,
-                userId: options.userId,
-                totalUiMessageCount: effectiveMessages.length,
-                ...(latestUiId ? { lastUiMessageId: latestUiId } : {}),
-              }),
-            ).catch(() => null);
-            if (compacted?.changed && compacted.messages.length > 0) {
-              modelMessages.splice(
-                0,
-                modelMessages.length,
-                ...compacted.messages,
-              );
-              lastKnownInputTokens = undefined;
-            } else if (modelMessages.length > 4) {
-              const splitIdx = Math.max(1, modelMessages.length - 4);
-              const recovered = buildEmergencyCompactionHistory(
-                modelMessages,
-                splitIdx,
-              );
-              modelMessages.splice(0, modelMessages.length, ...recovered);
-              stripDanglingToolCalls(modelMessages);
-              lastKnownInputTokens = undefined;
-            }
-          } else {
-            stripDanglingToolCalls(modelMessages);
-          }
-          const backoffSeconds =
-            WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS[
-              Math.min(
-                consecutiveStepRecoveries,
-                WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS.length - 1,
-              )
-            ] ?? 5;
-          consecutiveStepRecoveries++;
-          retryDeliveriesUsed += upcomingRecoveryCost;
-          telemetry.recordRetryRecovery();
-          console.warn(
-            `[chat-workflow] Recoverable step error (${errorCategory}) on step ${step + 1} for chat ${options.chatId}; sleeping ${backoffSeconds}s before retry (${consecutiveStepRecoveries}/${MAX_CONSECUTIVE_STEP_RECOVERIES})`,
-          );
-          if (!chatMarkedSleeping) {
-            chatMarkedSleeping = true;
-            await setChatRunStatusStep(
-              options.chatId,
-              "sleeping",
-              workflowRunId,
-            ).catch(() => {});
-          }
-          await sleep(`${backoffSeconds}s`);
-          if (await checkChatCancelledStep(options.chatId, workflowRunId)) {
-            wasAborted = true;
-            break;
-          }
-          if (chatMarkedSleeping) {
-            chatMarkedSleeping = false;
-            await setChatRunStatusStep(
-              options.chatId,
-              "running",
-              workflowRunId,
-            ).catch(() => {});
-          }
-          step--;
-          continue;
-        }
+        // A thrown durable model/tool step may have been interrupted after
+        // an external tool ran, or after its result was committed. Only
+        // runAgentStep's explicit recoverable result proves replay safety;
+        // never automatically rerun a failed or lost durable invocation.
         throw error;
       }
 
@@ -4011,6 +3925,7 @@ export async function runAgentWorkflow(options: Options) {
             pendingAssistantResponse,
           );
         }
+        const errorCategory = classifyChatError(result.recoverableStepError);
         const upcomingRecoveryCost =
           "recoveryAction" in result && result.recoveryAction === "compact"
             ? WORKFLOW_COMPACTION_RETRY_DELIVERIES
@@ -4020,6 +3935,8 @@ export async function runAgentWorkflow(options: Options) {
             consecutiveRecoveries: consecutiveStepRecoveries,
             retryDeliveriesUsed,
             upcomingRecoveryDeliveries: upcomingRecoveryCost,
+            errorCategory,
+            noOutputRetriesUsed,
           })
         ) {
           if (await checkChatCancelledStep(options.chatId, workflowRunId)) {
@@ -4029,9 +3946,8 @@ export async function runAgentWorkflow(options: Options) {
           const recoveryAction =
             "recoveryAction" in result ? result.recoveryAction : undefined;
           if (
-            recoveryAction === undefined &&
-            consecutiveStepRecoveries === 0 &&
-            /no output|nooutputgenerated/i.test(result.recoverableStepError) &&
+            errorCategory === "no_output" &&
+            noOutputRetriesUsed === 0 &&
             (turnBootstrap.checkpoint ||
               shouldMeasureHistory(modelMessages, effectiveContextWindow))
           ) {
@@ -4090,6 +4006,7 @@ export async function runAgentWorkflow(options: Options) {
               )
             ] ?? 5;
           consecutiveStepRecoveries++;
+          if (errorCategory === "no_output") noOutputRetriesUsed++;
           retryDeliveriesUsed += upcomingRecoveryCost;
           telemetry.recordRetryRecovery();
           console.warn(
@@ -4952,12 +4869,28 @@ export async function runAgentWorkflow(options: Options) {
           };
         }
       }
-      if (pendingAssistantResponse.parts.length === 0 && !streamClosed) {
+      const hasVisibleFailureContext = Boolean(
+        extractPlainText(pendingAssistantResponse.parts).trim(),
+      );
+      if (!hasVisibleFailureContext && errorCategory !== "aborted") {
+        // Keep already persisted reasoning/tool evidence, but a user with
+        // no actual answer still needs a visible, durable error message.
         pendingAssistantResponse = {
           ...pendingAssistantResponse,
-          parts: [{ type: "text", text: errorText }],
+          parts: [
+            ...pendingAssistantResponse.parts,
+            { type: "text", text: errorText },
+          ],
+          metadata: {
+            ...pendingAssistantResponse.metadata,
+            turnError: errorText,
+          },
         };
-        await sendTextMessage(writable, "setup-error", errorText);
+        if (!streamClosed) {
+          await sendTextMessage(writable, "setup-error", errorText).catch(
+            () => {},
+          );
+        }
       } else if (
         pendingAssistantResponse.parts.length > 0 &&
         errorCategory !== "aborted"
@@ -6923,6 +6856,9 @@ const runAgentStep = async (
               throw streamErr;
             }
 
+            // Empty results belong to the workflow's single bounded
+            // recovery budget. Do not multiply it by this transport loop.
+            if (classifyChatError(streamErr) === "no_output") throw streamErr;
             const errSignal = String(
               (streamErr as Error)?.message || streamErr || "",
             ).toLowerCase();
@@ -8071,7 +8007,13 @@ const runAgentStep = async (
       toolStarted:
         freshUiEvidence.toolStarted ||
         liveStepToolParts.size > 0 ||
-        safeResponseMessages.some((message) => message.role === "tool"),
+        safeResponseMessages.some(
+          (message) =>
+            message.role === "tool" ||
+            (message.role === "assistant" &&
+              Array.isArray(message.content) &&
+              message.content.some((part) => part.type === "tool-call")),
+        ),
     });
     const emptyModelStop = finishReason === "stop" && safeToRetryEmptyStep;
 
@@ -8436,7 +8378,10 @@ const runAgentStep = async (
         stepCost: lastStepCost,
         stepWasAborted: abortController.signal.aborted,
         checkpointPersisted: Boolean(partialMessage),
-        recoverableStepError: errorWithStepTiming.message,
+        recoverableStepError:
+          errorCategory === "no_output"
+            ? "No output generated by provider"
+            : errorWithStepTiming.message,
         ...(recoveryAction ? { recoveryAction } : {}),
         failedDebits: failedDebits.length > 0 ? failedDebits : undefined,
         remainingBalanceCents,
@@ -8511,7 +8456,12 @@ const runAgentStep = async (
     stopMonitor.stop();
     await Promise.allSettled([
       Promise.allSettled(pendingDebits),
-      mcpToolSet?.close(),
+      mcpToolSet
+        ? import("@/lib/chat/bounded-step-cleanup").then(
+            ({ settleBestEffortWithin }) =>
+              settleBestEffortWithin(() => mcpToolSet!.close(), 5_000),
+          )
+        : Promise.resolve(),
       stopMonitor.done,
       usedSecretNames.size > 0
         ? import("@/lib/db/secrets")
@@ -8528,6 +8478,11 @@ const runAgentStep = async (
     ]);
   }
 };
+
+// The model step includes external tool execution. Workflows must not
+// automatically replay a lost result or arbitrary thrown exception; safe
+// provider retries are explicit, bounded recoverable results above.
+runAgentStep.maxRetries = 0;
 
 // Terminal failure telemetry must run in a durable Node step, not in the
 // workflow VM (which cannot load Postgres or other Node-only modules).

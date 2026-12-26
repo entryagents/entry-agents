@@ -90,6 +90,15 @@ describe("repeat-failure recovery hints", () => {
 });
 
 describe("classifyChatError", () => {
+  test("classifies SDK no-output error from its name even with a generic message", () => {
+    expect(
+      classifyChatError(
+        Object.assign(new Error("provider ended"), {
+          name: "AI_NoOutputGeneratedError",
+        }),
+      ),
+    ).toBe("no_output");
+  });
   test("classifies AI_InvalidToolInputError as tool_failure even when message mentions type validation failed", () => {
     const err = new Error(
       'AI_InvalidToolInputError: Invalid input for tool sandbox: Type validation failed: Value: {"action":"ports"}.',

@@ -271,6 +271,22 @@ describe("workflow retry queue delivery budget", () => {
     );
   });
 
+  it("caps provider no-output retries even when the queue budget still has room", async () => {
+    const { canScheduleRetryRecovery, MAX_NO_OUTPUT_RETRIES_PER_SEGMENT } =
+      await import("./recoverable-step-error");
+    expect(MAX_NO_OUTPUT_RETRIES_PER_SEGMENT).toBe(2);
+    const base = {
+      consecutiveRecoveries: 0,
+      retryDeliveriesUsed: 0,
+      errorCategory: "no_output" as const,
+    };
+    expect(canScheduleRetryRecovery({ ...base, noOutputRetriesUsed: 1 })).toBe(
+      true,
+    );
+    expect(canScheduleRetryRecovery({ ...base, noOutputRetriesUsed: 2 })).toBe(
+      false,
+    );
+  });
   it("terminal reconcile/telemetry decisions retry any failed part", async () => {
     const { decideTerminalReconcileNeeded, decideTerminalTelemetryNeeded } =
       await import("./recoverable-step-error");
@@ -313,7 +329,7 @@ describe("workflow retry queue delivery budget", () => {
     ).toBe(true);
   });
 
-  it("charges the path-specific recovery cost in both chat.ts retry branches", async () => {
+  it("charges path-specific recovery cost and disables implicit model step retries", async () => {
     const src = await Bun.file(
       new URL("../../app/workflows/chat.ts", import.meta.url),
     ).text();
@@ -321,6 +337,8 @@ describe("workflow retry queue delivery budget", () => {
       "retryDeliveriesUsed += WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY;",
     );
     expect(src).toContain("retryDeliveriesUsed += upcomingRecoveryCost;");
+    expect(src).toContain("runAgentStep.maxRetries = 0;");
+    expect(src).toContain("noOutputRetriesUsed");
   });
 
   it("fatal path persists error finishReason and records telemetry at most once", async () => {

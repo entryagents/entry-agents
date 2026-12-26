@@ -252,6 +252,8 @@ export function classifyChatError(error: unknown): ChatErrorCategory {
   if (
     matchesAny(signal, [
       "no output generated",
+      "ai_nooutputgeneratederror",
+      "nooutputgeneratederror",
       "no output",
       "agent stream finished without a response message",
       "no response message",

@@ -781,6 +781,18 @@ export async function recordWorkflowUsage(
       }
     }
 
+    const baselineSubagentUsageEvents = previousResponseMessage
+      ? collectTaskToolUsageEvents(previousResponseMessage)
+      : [];
+    const subagentUsageEvents = filterNewTaskUsageEvents(
+      collectTaskToolUsageEvents(responseMessage),
+      baselineSubagentUsageEvents,
+    );
+    // An empty provider failure has no billable events to price. The run
+    // record above is still persisted, without another gateway request
+    // while the same gateway/model may be unavailable.
+    if ((!totalUsage || !modelId) && subagentUsageEvents.length === 0) return;
+
     // Load the live model/pricing catalog once -- still needed below to
     // price SUBAGENT usage (debitForModelUsage). Main-turn usage is now
     // billed in real time, per model step, inside runAgentStep (see that
@@ -826,14 +838,6 @@ export async function recordWorkflowUsage(
 
     // Record subagent usage (aggregated by model for analytics; billing
     // already happened in real time per subagent step in runAgentStep).
-    const baselineSubagentUsageEvents = previousResponseMessage
-      ? collectTaskToolUsageEvents(previousResponseMessage)
-      : [];
-    const subagentUsageEvents = filterNewTaskUsageEvents(
-      collectTaskToolUsageEvents(responseMessage),
-      baselineSubagentUsageEvents,
-    );
-
     if (subagentUsageEvents.length > 0) {
       const subagentUsageByModel = new Map<string, UsageByModel>();
 

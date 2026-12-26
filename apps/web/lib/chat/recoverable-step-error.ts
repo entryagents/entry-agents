@@ -172,6 +172,11 @@ export const WORKFLOW_STEP_RECOVERY_BACKOFF_SECONDS = [
  */
 export const MAX_CONSECUTIVE_STEP_RECOVERIES = 8;
 
+/** A valid provider request that produces no output is cheap to diagnose.
+ * Allow two explicit retries on the chosen model, not nested transport
+ * retries or repeated durable-step replay of the same empty response. */
+export const MAX_NO_OUTPUT_RETRIES_PER_SEGMENT = 2;
+
 export const MAX_WORKFLOW_QUEUE_DELIVERIES = 48;
 
 /**
@@ -215,6 +220,8 @@ export function canScheduleRetryRecovery(params: {
   maxConsecutive?: number;
   maxWorkflowDeliveries?: number;
   baselineDeliveries?: number;
+  errorCategory?: ReturnType<typeof classifyChatError>;
+  noOutputRetriesUsed?: number;
 }): boolean {
   const maxConsecutive =
     params.maxConsecutive ?? MAX_CONSECUTIVE_STEP_RECOVERIES;
@@ -222,6 +229,11 @@ export function canScheduleRetryRecovery(params: {
     params.maxWorkflowDeliveries ?? MAX_WORKFLOW_QUEUE_DELIVERIES;
   const baseline = params.baselineDeliveries ?? WORKFLOW_DELIVERY_BASELINE;
   if (params.consecutiveRecoveries >= maxConsecutive) return false;
+  if (
+    params.errorCategory === "no_output" &&
+    (params.noOutputRetriesUsed ?? 0) >= MAX_NO_OUTPUT_RETRIES_PER_SEGMENT
+  )
+    return false;
   const upcoming = Math.max(
     1,
     params.upcomingRecoveryDeliveries ?? WORKFLOW_RETRY_DELIVERIES_PER_RECOVERY,
