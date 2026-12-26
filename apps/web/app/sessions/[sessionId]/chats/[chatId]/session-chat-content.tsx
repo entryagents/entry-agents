@@ -49,6 +49,10 @@ import { mergePreservingLocalWork } from "@/lib/chat/merge-preserving-local-work
 import { consumePendingInitialPrompt } from "@/lib/chat/pending-initial-prompt";
 import { SubagentThreadView } from "@/components/team/subagent-thread-view";
 import { ChatMessageFeed } from "@/components/chat/chat-message-feed";
+import {
+  projectManagedChatMessages,
+  type ManagedChatPresentation,
+} from "@/lib/chat/managed-chat-presentation";
 import { ChatNavigator } from "@/components/chat/chat-navigator";
 import type { FindMarks } from "@/components/chat/conversation-find";
 import { ConversationFindBar } from "@/components/chat/conversation-find-bar";
@@ -608,6 +612,7 @@ export function SessionChatContent({
   messageStartedAtMap,
   lastUserMessageSentAt,
   codeEditorDisabledReason,
+  managedChatPresentation,
 }: {
   initialIsOnlyChatInSession: boolean;
   /** Pre-computed generation duration (ms) per assistant message ID */
@@ -617,6 +622,7 @@ export function SessionChatContent({
   /** Fallback: last user message's createdAt, for refresh-during-stream */
   lastUserMessageSentAt: string | null;
   codeEditorDisabledReason: string | null;
+  managedChatPresentation?: ManagedChatPresentation;
 }) {
   const router = useRouter();
   const [isCreatingSandbox, setIsCreatingSandbox] = useState(false);
@@ -935,7 +941,6 @@ export function SessionChatContent({
   const upgradeLimitModal = useUpgradeLimitModal({
     planId: userPlan?.id,
     creditGateReason: creditGate?.reason ?? null,
-    chatErrorMessage: chat.error?.message ?? null,
   });
   const {
     sandboxInfo,
@@ -1166,6 +1171,15 @@ export function SessionChatContent({
   // fetch abort doesn't cleanly settle the hook status).
   const [userStopped, setUserStopped] = useState(false);
   const isChatInFlight = isChatInFlightStatus(status) && !userStopped;
+  const presentationMessages = useMemo(
+    () =>
+      projectManagedChatMessages(
+        renderMessages,
+        managedChatPresentation,
+        isChatInFlight,
+      ),
+    [renderMessages, managedChatPresentation, isChatInFlight],
+  );
 
   const {
     until: untilState,
@@ -4038,7 +4052,10 @@ export function SessionChatContent({
                       <div className="space-y-6">
                         <ChatMessageFeed
                           cwd={sandboxCwd}
-                          messages={renderMessages}
+                          messages={presentationMessages}
+                          managedTaskMessageId={
+                            managedChatPresentation?.taskMessageId
+                          }
                           isStreaming={effectiveStatus === "streaming"}
                           onOpenFile={openFileTab}
                           onApproveTool={handleApproveTool}
@@ -4116,12 +4133,12 @@ export function SessionChatContent({
                 </div>
                 <ConversationFindBar
                   chatId={chatInfo.id}
-                  messages={renderMessages}
+                  messages={presentationMessages}
                   scrollerRef={containerRef}
                   onFindMarksChange={setFindMarks}
                 />
                 <ChatNavigator
-                  messages={renderMessages}
+                  messages={presentationMessages}
                   scrollerRef={containerRef}
                   isAtBottom={isAtBottom}
                   findMarks={findMarks}
@@ -4194,7 +4211,7 @@ export function SessionChatContent({
                     isFreePlan={userPlan?.id === "free"}
                     turnCountSignal={sentPrompts.length}
                     onOpenUpgrade={() =>
-                      upgradeLimitModal.openModal("free_daily_limit")
+                      upgradeLimitModal.openModal(null, "free_daily_limit")
                     }
                   />
                   {isArchivedReview ? (

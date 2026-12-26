@@ -3,6 +3,7 @@ import type { WebAgentUIMessage } from "@/app/types";
 import { isLeadIn, leadTitle } from "./lead-in";
 import {
   buildAssistantTurnFlow,
+  resolveTurnStopNotice,
   formatExploreRunLabel,
   summarizeTurnWork,
 } from "./sable-turn-grouping";
@@ -262,5 +263,75 @@ describe("Sable 1:1 tool-call grouping & checkpoint flow", () => {
       true,
     );
     expect(writingProse.live.quiet).toBe(true);
+  });
+});
+
+describe("shared stop-notice presentation", () => {
+  test("error-only server text renders only in metadata stop card, preserving original message", () => {
+    const text = "Could not create the workspace.";
+    const message = {
+      ...makeMessage([{ type: "text", text }]),
+      metadata: { turnError: text },
+    };
+    const result = buildAssistantTurnFlow(message, false);
+    expect(result.flow.filter((chunk) => chunk.kind === "text")).toHaveLength(
+      0,
+    );
+    expect(resolveTurnStopNotice(message.metadata, false)).toEqual({
+      text,
+      isHardError: true,
+    });
+    expect(message.parts).toEqual([{ type: "text", text }]);
+  });
+  test("partial answer, tool output and original index survive a duplicate notice", () => {
+    const error = "Workspace failed.";
+    const message = {
+      ...makeMessage([
+        { type: "text", text: "Here is the completed change." },
+        { type: "text", text: error },
+        toolPart(
+          "tool-read",
+          "read-1",
+          "output-available",
+          { filePath: "app.ts" },
+          { ok: true },
+        ),
+      ]),
+      metadata: { turnError: error },
+    };
+    const result = buildAssistantTurnFlow(message, false);
+    const prose = result.flow.filter((chunk) => chunk.kind === "text");
+    expect(prose).toHaveLength(1);
+    expect(prose[0]).toMatchObject({
+      partIndex: 0,
+      part: { text: "Here is the completed change." },
+    });
+    expect(result.totalSteps).toBe(1);
+    expect(message.parts).toHaveLength(3);
+  });
+  test("streaming errors and ordinary text do not disappear; different notice takes priority", () => {
+    const text = "Workspace failed.";
+    const message = makeMessage([{ type: "text", text }]);
+    expect(
+      buildAssistantTurnFlow(message, false).flow.filter(
+        (chunk) => chunk.kind === "text",
+      ),
+    ).toHaveLength(1);
+    expect(
+      buildAssistantTurnFlow(
+        { ...message, metadata: { turnError: text } },
+        true,
+      ).flow.filter((chunk) => chunk.kind === "text"),
+    ).toHaveLength(1);
+    expect(resolveTurnStopNotice({ turnError: text }, true)).toBeNull();
+    expect(
+      resolveTurnStopNotice({ windowExhausted: true, turnError: text }, false),
+    ).toEqual({ text: "You've hit your usage limit", isHardError: false });
+    expect(
+      buildAssistantTurnFlow(
+        { ...message, metadata: { windowExhausted: true, turnError: text } },
+        false,
+      ).flow.filter((chunk) => chunk.kind === "text"),
+    ).toHaveLength(1);
   });
 });

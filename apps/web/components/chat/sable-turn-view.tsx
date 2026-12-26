@@ -20,6 +20,7 @@ import { foldKey, useFold } from "./sable-fold-store";
 import { SableTiles } from "./sable-tiles";
 import {
   buildAssistantTurnFlow,
+  resolveTurnStopNotice,
   type GroupedWorkRow,
   type ShowFlowChunk,
   type StepsFlowChunk,
@@ -640,18 +641,7 @@ export const SableTurnView = memo(function SableTurnView({
     [turnFlow.live, isAwaitingInput],
   );
 
-  // Stop notices (billing safeguard, spend cap, timeout, turnError)
-  const stopNotice = message.metadata?.windowExhausted
-    ? "You've hit your usage limit"
-    : message.metadata?.creditExhausted
-      ? "You're out of credit"
-      : message.metadata?.turnSpendCapped
-        ? "Turn spend cap reached"
-        : message.metadata?.turnTimedOut
-          ? "Turn duration limit reached"
-          : !isStreaming && message.metadata?.turnError
-            ? message.metadata.turnError
-            : null;
+  const stopNotice = resolveTurnStopNotice(message.metadata, isStreaming);
 
   const flow = turnFlow.flow;
   const shown = isStreaming || open;
@@ -787,35 +777,26 @@ export const SableTurnView = memo(function SableTurnView({
     );
   }
 
-  const isHardError = Boolean(
-    !message.metadata?.windowExhausted &&
-    !message.metadata?.creditExhausted &&
-    !message.metadata?.turnSpendCapped &&
-    !message.metadata?.turnTimedOut &&
-    !isStreaming &&
-    message.metadata?.turnError,
-  );
-
   return (
     <section className="sable-tg" data-state={isStreaming ? "running" : "done"}>
       {pieces}
 
       {stopNotice && (
         <div
-          role={isHardError ? "alert" : "status"}
+          role={stopNotice.isHardError ? "alert" : "status"}
           className={`mt-3 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium ${
-            isHardError
+            stopNotice.isHardError
               ? "border-destructive/25 bg-destructive/[0.06] text-destructive"
               : "border-amber-500/25 bg-amber-500/[0.06] text-amber-700 dark:border-amber-400/20 dark:bg-amber-400/[0.08] dark:text-amber-300"
           }`}
         >
           <span
             className={`size-1.5 shrink-0 rounded-full ${
-              isHardError ? "bg-destructive" : "bg-amber-500"
+              stopNotice.isHardError ? "bg-destructive" : "bg-amber-500"
             }`}
             aria-hidden="true"
           />
-          <span>{stopNotice}</span>
+          <span>{stopNotice.text}</span>
         </div>
       )}
 

@@ -130,6 +130,7 @@ function getToolPartName(part: WebAgentUIMessagePart): string | undefined {
 
 export interface ChatMessageFeedProps {
   messages: WebAgentUIMessage[];
+  managedTaskMessageId?: string;
   isStreaming?: boolean;
   onOpenFile?: (filePath: string) => void;
   activeApprovalId?: string | null;
@@ -765,6 +766,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
  */
 export const ChatMessageFeed = memo(function ChatMessageFeed({
   messages,
+  managedTaskMessageId,
   isStreaming = false,
   onOpenFile,
   activeApprovalId = null,
@@ -1072,7 +1074,7 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
                         : null)
                     }
                     cwd={cwd}
-                    readOnly={readOnly}
+                    readOnly={readOnly || m.id === managedTaskMessageId}
                     isActionsActive={activeMessageActionsId === m.id}
                     onToggleActions={handleToggleActions}
                     workspaceStatusMessage={

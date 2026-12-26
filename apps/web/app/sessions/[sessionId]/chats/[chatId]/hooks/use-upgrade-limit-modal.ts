@@ -1,13 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type {
   StructuredLimitErrorCode,
   UpgradeLimitReason,
 } from "@/components/billing/upgrade-limit-modal";
 
-const LIMIT_ERROR_PATTERN =
-  /\b(FREE_DAILY_LIMIT_REACHED|PLAN_WINDOW_LIMIT_REACHED|PLAN_BALANCE_EXHAUSTED|SANDBOX_CAP_REACHED|SANDBOX_CONCURRENCY_LIMIT_REACHED|SCALE_REQUIRED_FOR_HEAVY_VM|daily\s+prompt|5-hour|7-day|usage\s+limit|credit|out\s+of\s+credit|concurrent|sandbox\s+hour|vm\s+limit|extra\s+credits|heavy\s+vm)\b/i;
+const BILLING_LIMIT_PREFIX =
+  /^(?:FREE_DAILY_LIMIT_REACHED|PLAN_WINDOW_LIMIT_REACHED|PLAN_BALANCE_EXHAUSTED|SANDBOX_CAP_REACHED|SANDBOX_CONCURRENCY_LIMIT_REACHED|SCALE_REQUIRED_FOR_HEAVY_VM)(?::|$)/i;
 
 export const OPEN_UPGRADE_MODAL_EVENT = "entry:open-upgrade-limit-modal";
 
@@ -65,7 +65,7 @@ export function resolveUpgradeModalFromError(input: {
     code === "PLAN_BALANCE_EXHAUSTED" ||
     code === "SANDBOX_CAP_REACHED" ||
     code === "SANDBOX_CONCURRENCY_LIMIT_REACHED" ||
-    LIMIT_ERROR_PATTERN.test(msg)
+    BILLING_LIMIT_PREFIX.test(msg)
   ) {
     return resolveUpgradeReasonForPlan(input.planId);
   }
@@ -84,52 +84,23 @@ export function dispatchOpenUpgradeModal(detail: OpenUpgradeModalEventDetail) {
 interface UseUpgradeLimitModalParams {
   planId: string | null | undefined;
   creditGateReason?: string | null;
-  chatErrorMessage?: string | null;
 }
 
 export function useUpgradeLimitModal({
   planId,
   creditGateReason,
-  chatErrorMessage,
 }: UseUpgradeLimitModalParams) {
   const [open, setOpen] = useState(false);
   const [reasonOverride, setReasonOverride] =
     useState<UpgradeLimitReason | null>(null);
   const [detailMessage, setDetailMessage] = useState<string | null>(null);
-  const lastTriggeredKeyRef = useRef<string | null>(null);
 
   const defaultReason = resolveUpgradeReasonForPlan(planId);
   const reason = reasonOverride ?? defaultReason;
 
-  useEffect(() => {
-    const candidate =
-      creditGateReason?.trim() ||
-      (chatErrorMessage && LIMIT_ERROR_PATTERN.test(chatErrorMessage)
-        ? chatErrorMessage.trim()
-        : null);
-
-    if (!candidate) {
-      return;
-    }
-
-    if (lastTriggeredKeyRef.current === candidate) {
-      return;
-    }
-
-    lastTriggeredKeyRef.current = candidate;
-    const mapped = resolveUpgradeModalFromError({
-      planId,
-      errorMessage: candidate,
-    });
-    setReasonOverride(mapped);
-    setDetailMessage(
-      candidate.replace(
-        /^(?:FREE_DAILY_LIMIT_REACHED|PLAN_WINDOW_LIMIT_REACHED|PLAN_BALANCE_EXHAUSTED|SANDBOX_CAP_REACHED|SCALE_REQUIRED_FOR_HEAVY_VM):\s*/i,
-        "",
-      ),
-    );
-    setOpen(true);
-  }, [planId, creditGateReason, chatErrorMessage]);
+  // Limits already render persistently in the shared composer or turn.
+  // Never show an upgrade modal automatically from a chat/provider error.
+  // The user can explicitly open the plan UI using its existing controls.
 
   useEffect(() => {
     const handleCustomOpen = (event: Event) => {
@@ -160,12 +131,12 @@ export function useUpgradeLimitModal({
       } else {
         setReasonOverride(null);
       }
-      if (customDetail !== undefined) {
-        setDetailMessage(customDetail);
-      }
+      setDetailMessage(
+        customDetail !== undefined ? customDetail : (creditGateReason ?? null),
+      );
       setOpen(true);
     },
-    [],
+    [creditGateReason],
   );
 
   const closeModal = useCallback(() => {

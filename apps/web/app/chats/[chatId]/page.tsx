@@ -10,6 +10,11 @@ import {
   getChatsBySessionId,
   getChatSummariesBySessionId,
 } from "@/lib/db/sessions";
+import {
+  getAutomationRunByChatId,
+  getPrReviewRunByChatId,
+} from "@/lib/db/automations";
+import { buildManagedChatPresentation } from "@/lib/chat/managed-chat-presentation";
 import { getSessionByIdCached } from "@/lib/db/sessions-cache";
 import { getUserPreferences } from "@/lib/db/user-preferences";
 import { isUserAdmin } from "@/lib/db/users";
@@ -220,6 +225,45 @@ async function ChatPageContent({ params }: ChatPageProps) {
   }
 
   const initialMessages = dbMessages.map((m) => normalizeStoredMessage(m));
+  let managedChatPresentation: ReturnType<typeof buildManagedChatPresentation>;
+  // Only a real managed run with the same owned chat and session can enable
+  // presentation mapping. Ordinary chats need no additional database lookup.
+  if (
+    sessionRecord.kind === "automation" ||
+    sessionRecord.kind === "pr_review"
+  ) {
+    const run =
+      sessionRecord.kind === "automation"
+        ? await getAutomationRunByChatId(chat.id).catch(() => undefined)
+        : await getPrReviewRunByChatId(chat.id).catch(() => undefined);
+    if (
+      run?.sessionId === sessionRecord.id &&
+      run.chatId === chat.id &&
+      run.userId === sessionRecord.userId
+    ) {
+      managedChatPresentation =
+        "executionMode" in run
+          ? buildManagedChatPresentation(
+              {
+                kind: "automation",
+                executionMode: run.executionMode,
+                triggerType: run.triggerType,
+              },
+              initialMessages,
+            )
+          : buildManagedChatPresentation(
+              {
+                kind: "pr_review",
+                repoOwner: run.repoOwner,
+                repoName: run.repoName,
+                prNumber: run.prNumber,
+                headSha: run.headSha,
+                triggerType: run.triggerType,
+              },
+              initialMessages,
+            );
+    }
+  }
 
   const messageDurationMap: Record<string, number> = {};
   const messageStartedAtMap: Record<string, string> = {};
@@ -295,6 +339,7 @@ async function ChatPageContent({ params }: ChatPageProps) {
             messageStartedAtMap={messageStartedAtMap}
             lastUserMessageSentAt={lastUserMessageSentAt}
             codeEditorDisabledReason={codeEditorDisabledReason}
+            managedChatPresentation={managedChatPresentation}
           />
         </SessionChatProvider>
       </DiffsProvider>
