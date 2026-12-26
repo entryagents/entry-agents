@@ -77,7 +77,7 @@ import {
 import { getRun } from "workflow/api";
 import { generateImageAsset } from "@/lib/media/generate-image";
 import { assistantFileLinkPrompt } from "@/lib/assistant-file-links";
-import { addLanguageModelUsage } from "./usage-utils";
+import { addLanguageModelUsage, sumReportedCacheWrites } from "./usage-utils";
 import { enrichUsageWithProviderCache } from "@/lib/chat/usage-extract";
 import { estimateStepCost } from "./gateway-metadata";
 import {
@@ -7918,19 +7918,26 @@ const runAgentStep = async (
             0),
         0,
       );
-      const aggregatedCacheWrite = steps.reduce(
-        (sum, s) => sum + (s.usage?.inputTokenDetails?.cacheWriteTokens ?? 0),
-        0,
+      const aggregatedCacheWrite = sumReportedCacheWrites(
+        steps.map((s) => s.usage?.inputTokenDetails?.cacheWriteTokens),
       );
       const existingCacheRead =
         stepUsage.inputTokenDetails?.cacheReadTokens ??
         stepUsage.cachedInputTokens ??
         0;
-      const existingCacheWrite =
-        stepUsage.inputTokenDetails?.cacheWriteTokens ?? 0;
+      const existingCacheWrite = stepUsage.inputTokenDetails?.cacheWriteTokens;
+      // Alternate aggregate/per-step receipts describe the same tokens.
+      // Keep the larger reported total, never fabricate zero from a read-only
+      // enrichment or add duplicate totals across representations.
+      const cacheWrite =
+        existingCacheWrite === undefined
+          ? aggregatedCacheWrite
+          : aggregatedCacheWrite === undefined
+            ? existingCacheWrite
+            : Math.max(existingCacheWrite, aggregatedCacheWrite);
       if (
         aggregatedCacheRead > existingCacheRead ||
-        aggregatedCacheWrite > existingCacheWrite
+        cacheWrite !== existingCacheWrite
       ) {
         stepUsage = {
           ...stepUsage,
@@ -7941,10 +7948,7 @@ const runAgentStep = async (
           inputTokenDetails: {
             ...stepUsage.inputTokenDetails,
             cacheReadTokens: Math.max(existingCacheRead, aggregatedCacheRead),
-            cacheWriteTokens: Math.max(
-              existingCacheWrite,
-              aggregatedCacheWrite,
-            ),
+            cacheWriteTokens: cacheWrite,
           },
         };
       }
