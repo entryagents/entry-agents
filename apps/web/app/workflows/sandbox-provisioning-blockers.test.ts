@@ -112,6 +112,12 @@ mock.module("@/lib/db/sessions", () => ({
   },
 }));
 mock.module("@/lib/db/sandbox-admissions", () => ({
+  beginSandboxAllocationDispatch: async () => {
+    throw new Error("unexpected actual dispatch in workflow fixture");
+  },
+  recordSandboxAllocationCandidate: async () => {
+    throw new Error("unexpected actual candidate in workflow fixture");
+  },
   getSandboxAdmissionBySessionId: async () =>
     state.queueExists
       ? {
