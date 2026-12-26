@@ -13,6 +13,10 @@ import {
   finalizeAutomationRunRecord,
   finalizePrReviewRunRecord,
   findExistingPrReviewRunForSha,
+  claimAutomaticPrReviewAdmission,
+  findActivePrReviewRunForPr,
+  findDeferredPrReviewRunForSha,
+  DEFERRED_PR_REVIEW_REASON,
   getAutomationRunByChatId,
   getPrReviewRunByChatId,
   updateAutomationRun,
@@ -236,7 +240,7 @@ export async function triggerAutomationRun(params: {
   };
 }
 
-export async function triggerPrReviewRun(request: {
+type PrReviewRunRequest = {
   userId: string;
   config?: RepoReviewConfigRow | null;
   repoOwner: string;
@@ -250,13 +254,46 @@ export async function triggerPrReviewRun(request: {
   triggerType: "pr_opened" | "pr_synchronize" | "pr_mention" | "manual";
   customInstruction?: string | null;
   isIssueOnly?: boolean;
-}): Promise<{
+};
+type PrReviewRunResult = {
   triggered: boolean;
   runId?: string;
   chatId?: string;
   sessionId?: string;
   reason?: string;
-}> {
+};
+function isAutomaticReview(request: PrReviewRunRequest): boolean {
+  return (
+    request.triggerType === "pr_opened" ||
+    request.triggerType === "pr_synchronize"
+  );
+}
+
+export async function triggerPrReviewRun(
+  request: PrReviewRunRequest,
+): Promise<PrReviewRunResult> {
+  if (!isAutomaticReview(request)) return triggerPrReviewRunInternal(request);
+  // Never race two automatic deliveries for the same payer and PR. If the
+  // lease store is unavailable, don't risk spending duplicate credits.
+  const release = await claimAutomaticPrReviewAdmission(request).catch(
+    () => null,
+  );
+  if (!release)
+    return {
+      triggered: false,
+      reason:
+        "Another automatic review request is being admitted or admission is unavailable. Retry after the current request settles.",
+    };
+  try {
+    return await triggerPrReviewRunInternal(request);
+  } finally {
+    await release().catch(() => {});
+  }
+}
+
+async function triggerPrReviewRunInternal(
+  request: PrReviewRunRequest,
+): Promise<PrReviewRunResult> {
   let params = request;
   // Prove that the billed Entry user has repository write access and the
   // app installation covers this repository before spending any credits.
@@ -288,10 +325,7 @@ export async function triggerPrReviewRun(request: {
   }
 
   // Deduplicate identical headSha reviews for automatic webhooks (mentions & manual always run)
-  if (
-    params.triggerType === "pr_opened" ||
-    params.triggerType === "pr_synchronize"
-  ) {
+  if (isAutomaticReview(params)) {
     const existing = await findExistingPrReviewRunForSha({
       userId: params.userId,
       repoOwner: params.repoOwner,
@@ -305,6 +339,39 @@ export async function triggerPrReviewRun(request: {
         runId: existing.id,
         chatId: existing.chatId ?? undefined,
         reason: "Already reviewed this commit SHA.",
+      };
+    }
+
+    // A newer HEAD does not authorize cancelling an earlier run. Its engine
+    // and sandbox may still be active, and its accounting must finish safely.
+    // Keep a visible receipt of the deferred latest head; do not allocate a
+    // chat, workspace or workflow. A later delivery/manual request can retry.
+    const active = await findActivePrReviewRunForPr(params);
+    if (active) {
+      const previous = await findDeferredPrReviewRunForSha(params);
+      const deferred =
+        previous ??
+        (await createPrReviewRun({
+          configId: params.config?.id ?? null,
+          userId: params.userId,
+          repoOwner: params.repoOwner,
+          repoName: params.repoName,
+          prNumber: params.prNumber,
+          prTitle: params.prTitle ?? null,
+          prUrl: params.prUrl ?? null,
+          headSha: params.headSha,
+          headBranch: params.headBranch ?? null,
+          baseBranch: params.baseBranch ?? null,
+          triggerType: params.triggerType,
+          status: "cancelled",
+          errorMessage: DEFERRED_PR_REVIEW_REASON,
+          startedAt: new Date(),
+          completedAt: new Date(),
+        }));
+      return {
+        triggered: false,
+        runId: deferred.id,
+        reason: DEFERRED_PR_REVIEW_REASON,
       };
     }
   }

@@ -19,6 +19,11 @@ let providerAttempts: number;
 let currentHead: string;
 let permitted: boolean;
 let emailCalls: number;
+let deferred: Row | undefined;
+let admissionHeld: boolean;
+let startCount: number;
+const deferReason =
+  "Automatic review deferred because another review for this PR is still running. No new model or sandbox run started. Review the latest commit after the existing run finishes.";
 const config = {
   id: "cfg",
   userId: "user_fixture",
@@ -34,6 +39,7 @@ const config = {
 mock.module("server-only", () => ({}));
 mock.module("workflow/api", () => ({
   start: async (_workflow: unknown, args: Row[]) => {
+    startCount++;
     job = args[0];
     return { runId: "wrun_fixture" };
   },
@@ -111,9 +117,31 @@ mock.module("@/lib/db/automations", () => ({
   getPrReviewRunById: async () => run,
   getRepoReviewConfig: async () => config,
   listRepoReviewConfigsByRepo: async () => [config],
-  findExistingPrReviewRunForSha: async () => run,
+  DEFERRED_PR_REVIEW_REASON: deferReason,
+  claimAutomaticPrReviewAdmission: async () => {
+    if (admissionHeld) return null;
+    admissionHeld = true;
+    return async () => {
+      admissionHeld = false;
+    };
+  },
+  findExistingPrReviewRunForSha: async (params: Row) =>
+    run &&
+    run.headSha === params.headSha &&
+    run.status !== "cancelled" &&
+    run.status !== "failed"
+      ? run
+      : undefined,
+  findActivePrReviewRunForPr: async () =>
+    run && (run.status === "queued" || run.status === "running")
+      ? run
+      : undefined,
+  findDeferredPrReviewRunForSha: async (params: Row) =>
+    deferred?.headSha === params.headSha ? deferred : undefined,
   createPrReviewRun: async (data: Row) =>
-    (run = { ...data, id: "review_fixture" }),
+    data.status === "cancelled"
+      ? (deferred = { ...data, id: "deferred_fixture" })
+      : (run = { ...data, id: "review_fixture" }),
   updatePrReviewRun: async (_id: string, data: Row) =>
     (run = { ...run, ...data }),
   finalizePrReviewRunRecord: async (data: Row) => (run = { ...run, ...data }),
@@ -132,6 +160,9 @@ const originalSecret = process.env.GITHUB_WEBHOOK_SECRET;
 const originalDb = process.env.POSTGRES_URL;
 beforeEach(() => {
   run = undefined;
+  deferred = undefined;
+  admissionHeld = false;
+  startCount = 0;
   session = undefined;
   chat = undefined;
   job = undefined;
@@ -405,4 +436,51 @@ test("draft, unsigned, unauthorized and stale webhook deliveries never schedule 
   expect(job).toBeUndefined();
   expect(providerAttempts).toBe(0);
   expect(reviewPosts()).toHaveLength(0);
+});
+
+test("new verified head is recorded as deferred while old one's workflow runs, without any cancellation or spend", async () => {
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
+  const firstJob = job;
+  const firstSession = session;
+  const firstChat = chat;
+  currentHead = "b".repeat(40);
+  expect(await (await event({ head: currentHead })).json()).toMatchObject({
+    reviewsTriggered: 0,
+  });
+  expect(deferred).toMatchObject({
+    headSha: currentHead,
+    status: "cancelled",
+    errorMessage: deferReason,
+  });
+  expect(run).toMatchObject({ headSha: sha, status: "running" });
+  expect(job).toBe(firstJob);
+  expect(session).toBe(firstSession);
+  expect(chat).toBe(firstChat);
+  expect(startCount).toBe(1);
+  const receipt = deferred;
+  await event({ head: currentHead });
+  expect(deferred).toBe(receipt);
+  expect(startCount).toBe(1);
+  run = { ...run, status: "completed" };
+  expect(await (await event({ head: currentHead })).json()).toMatchObject({
+    reviewsTriggered: 1,
+  });
+  expect(run).toMatchObject({ headSha: currentHead, status: "running" });
+  expect(startCount).toBe(2);
+});
+test("active manual review is never implicitly stopped, and busy admission lease does not start a duplicate", async () => {
+  admissionHeld = true;
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(startCount).toBe(0);
+  admissionHeld = false;
+  run = {
+    id: "manual",
+    status: "running",
+    headSha: "b".repeat(40),
+    triggerType: "manual",
+  };
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(run).toMatchObject({ id: "manual", status: "running" });
+  expect(startCount).toBe(0);
+  expect(deferred).toMatchObject({ headSha: sha, status: "cancelled" });
 });

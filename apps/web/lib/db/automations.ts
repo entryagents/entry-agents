@@ -7,6 +7,7 @@ import {
   automations,
   prReviewRuns,
   repoReviewConfigs,
+  reviewPostLeases,
   chats,
   sessions,
   type AutomationMemoryRow,
@@ -433,6 +434,82 @@ export async function getPrReviewRunByChatId(
   });
 }
 
+type PrReviewScope = {
+  userId: string;
+  repoOwner: string;
+  repoName: string;
+  prNumber: number;
+};
+
+function prReviewScopeWhere(params: PrReviewScope) {
+  return and(
+    eq(prReviewRuns.userId, params.userId),
+    sql`lower(${prReviewRuns.repoOwner}) = ${params.repoOwner.toLowerCase()}`,
+    sql`lower(${prReviewRuns.repoName}) = ${params.repoName.toLowerCase()}`,
+    eq(prReviewRuns.prNumber, params.prNumber),
+  );
+}
+
+/** Serialize automatic review admission (not publication) for a payer + PR.
+ * No new schema: dedicated key namespace in the existing row lease table. */
+export async function claimAutomaticPrReviewAdmission(
+  params: PrReviewScope,
+): Promise<(() => Promise<void>) | null> {
+  const key = `pr-review-admission:${params.userId}:${params.repoOwner.toLowerCase()}/${params.repoName.toLowerCase()}#${params.prNumber}`;
+  const owner = crypto.randomUUID();
+  const [claimed] = await db
+    .insert(reviewPostLeases)
+    .values({
+      key,
+      owner,
+      expiresAt: sql`now() + interval '180 seconds'`,
+    })
+    .onConflictDoUpdate({
+      target: reviewPostLeases.key,
+      set: { owner, expiresAt: sql`now() + interval '180 seconds'` },
+      setWhere: sql`${reviewPostLeases.expiresAt} < now()`,
+    })
+    .returning({ owner: reviewPostLeases.owner });
+  if (!claimed) return null;
+  return async () => {
+    await db
+      .delete(reviewPostLeases)
+      .where(
+        and(eq(reviewPostLeases.key, key), eq(reviewPostLeases.owner, owner)),
+      );
+  };
+}
+
+export async function findActivePrReviewRunForPr(
+  params: PrReviewScope,
+): Promise<PrReviewRunRow | undefined> {
+  return db.query.prReviewRuns.findFirst({
+    where: and(
+      prReviewScopeWhere(params),
+      inArray(prReviewRuns.status, ["queued", "running"]),
+      ne(prReviewRuns.headSha, "issue"),
+    ),
+    orderBy: [desc(prReviewRuns.createdAt)],
+  });
+}
+
+export const DEFERRED_PR_REVIEW_REASON =
+  "Automatic review deferred because another review for this PR is still running. No new model or sandbox run started. Review the latest commit after the existing run finishes.";
+
+export async function findDeferredPrReviewRunForSha(
+  params: PrReviewScope & { headSha: string },
+): Promise<PrReviewRunRow | undefined> {
+  return db.query.prReviewRuns.findFirst({
+    where: and(
+      prReviewScopeWhere(params),
+      eq(prReviewRuns.headSha, params.headSha),
+      eq(prReviewRuns.status, "cancelled"),
+      eq(prReviewRuns.errorMessage, DEFERRED_PR_REVIEW_REASON),
+    ),
+    orderBy: [desc(prReviewRuns.createdAt)],
+  });
+}
+
 export async function findExistingPrReviewRunForSha(params: {
   userId: string;
   repoOwner: string;
@@ -442,10 +519,7 @@ export async function findExistingPrReviewRunForSha(params: {
 }): Promise<PrReviewRunRow | undefined> {
   return db.query.prReviewRuns.findFirst({
     where: and(
-      eq(prReviewRuns.userId, params.userId),
-      eq(prReviewRuns.repoOwner, params.repoOwner),
-      eq(prReviewRuns.repoName, params.repoName),
-      eq(prReviewRuns.prNumber, params.prNumber),
+      prReviewScopeWhere(params),
       eq(prReviewRuns.headSha, params.headSha),
       ne(prReviewRuns.status, "failed"),
       ne(prReviewRuns.status, "cancelled"),
