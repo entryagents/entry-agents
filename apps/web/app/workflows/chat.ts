@@ -3381,6 +3381,19 @@ export async function runAgentWorkflow(options: Options) {
       ...(guidedFrontendWorkflow ? { guidedFrontendWorkflow: true } : {}),
       ...(planMode ? { planMode: true } : {}),
       ...(options.unattended ? { unattended: true } : {}),
+      ...(options.prReviewRunId
+        ? {
+            unattendedPromptMode: options.isMentionCustomTask
+              ? ("github_mention" as const)
+              : ("pr_review" as const),
+          }
+        : options.automationId
+          ? {
+              unattendedPromptMode: options.sandboxFreeOnly
+                ? ("automation_sandbox_free" as const)
+                : ("automation_sandbox" as const),
+            }
+          : {}),
       ...(options.sandboxFreeOnly ? { sandboxFreeOnly: true } : {}),
       ...(options.automationId ? { automationId: options.automationId } : {}),
       ...(options.maxTurnSpendCents !== undefined
@@ -3391,7 +3404,7 @@ export async function runAgentWorkflow(options: Options) {
       // with no linked repository -- the tool then gates per action
       // instead of blacking out the whole toolset, so github_api still
       // works account-wide (the whole point of decoupling it).
-      ...(githubConnected
+      ...(githubConnected || options.prReviewRunId
         ? {
             github: {
               hasRepo,
@@ -3400,7 +3413,9 @@ export async function runAgentWorkflow(options: Options) {
               // argument and would fail the run.
               ...(runtime?.repoOwner ? { repoOwner: runtime.repoOwner } : {}),
               ...(runtime?.repoName ? { repoName: runtime.repoName } : {}),
-              ...(options.readOnlyGithub ? { readOnly: true } : {}),
+              ...(options.readOnlyGithub || options.prReviewRunId
+                ? { readOnly: true }
+                : {}),
             },
           }
         : {}),
@@ -4626,6 +4641,8 @@ export async function runAgentWorkflow(options: Options) {
       null;
 
     const canAutoCommit =
+      !options.prReviewRunId &&
+      !options.automationRunId &&
       finishedNaturally &&
       !options.readOnlyGithub &&
       !options.sandboxFreeOnly &&
@@ -5059,26 +5076,25 @@ export async function runAgentWorkflow(options: Options) {
           await kickSandboxLifecycleStep(options.sessionId);
         }
         if (options.automationRunId || options.prReviewRunId) {
-          const assistantText = options.prReviewRunId
-            ? pendingAssistantResponse.metadata?.creditExhausted ||
-              pendingAssistantResponse.metadata?.windowExhausted ||
-              pendingAssistantResponse.metadata?.turnSpendCapped ||
-              (pendingAssistantResponse.metadata?.lastStepFinishReason &&
-                pendingAssistantResponse.metadata.lastStepFinishReason !==
-                  "stop")
+          // Both unattended job types report only the terminal tool-free
+          // result, never earlier progress or an unfinished tool step.
+          const assistantText =
+            pendingAssistantResponse.metadata?.creditExhausted ||
+            pendingAssistantResponse.metadata?.windowExhausted ||
+            pendingAssistantResponse.metadata?.turnSpendCapped ||
+            (pendingAssistantResponse.metadata?.lastStepFinishReason &&
+              pendingAssistantResponse.metadata.lastStepFinishReason !== "stop")
               ? ""
-              : extractReviewFinalText(pendingAssistantResponse.parts)
-            : pendingAssistantResponse.parts
-                .filter(
-                  (p): p is { type: "text"; text: string } =>
-                    p.type === "text" && typeof p.text === "string",
-                )
-                .map((p) => p.text)
-                .join("\n\n");
+              : extractReviewFinalText(pendingAssistantResponse.parts);
+          const missingAutomationResult = Boolean(
+            options.automationRunId && !assistantText.trim(),
+          );
           const finalStatus: "completed" | "failed" | "aborted" =
             workflowStatus === "aborted"
               ? "aborted"
-              : workflowStatus === "failed" || caughtError
+              : workflowStatus === "failed" ||
+                  caughtError ||
+                  missingAutomationResult
                 ? "failed"
                 : "completed";
           await finalizeAutomationOrPrReviewRunStep(
@@ -5101,7 +5117,12 @@ export async function runAgentWorkflow(options: Options) {
               assistantText,
               ...(caughtError
                 ? { errorMessage: serializeErrorForDiagnostics(caughtError) }
-                : {}),
+                : missingAutomationResult
+                  ? {
+                      errorMessage:
+                        "The automation ended without a verified terminal result. Open the run chat for details.",
+                    }
+                  : {}),
               costUsd: pendingAssistantResponse.metadata?.totalMessageCost ?? 0,
               inputTokens: totalUsage?.inputTokens ?? 0,
               outputTokens: totalUsage?.outputTokens ?? 0,
@@ -5800,22 +5821,39 @@ const runAgentStep = async (
               );
             },
             getReadToken: async (): Promise<string | null> => {
-              const { getUserGitHubToken } = await import("@/lib/github/token");
-              const oauthToken = await getUserGitHubToken(userId).catch(
-                () => null,
-              );
-              if (oauthToken) return oauthToken;
+              // Unattended review must not inherit the user's account-wide
+              // OAuth token; resolve a repository-scoped installation token.
+              if (!stepReadOnlyGithub) {
+                const { getUserGitHubToken } =
+                  await import("@/lib/github/token");
+                const oauthToken = await getUserGitHubToken(userId).catch(
+                  () => null,
+                );
+                if (oauthToken) return oauthToken;
+              }
               if (githubContext.repoOwner && githubContext.repoName) {
                 const { verifyRepoAccess } =
                   await import("@/lib/github/access");
                 const { mintInstallationToken } =
                   await import("@/lib/github/app");
-                const access = await verifyRepoAccess({
-                  userId,
-                  owner: githubContext.repoOwner,
-                  repo: githubContext.repoName,
-                }).catch(() => ({ ok: false as const }));
-                if (access.ok) {
+                const access = stepReadOnlyGithub
+                  ? await import("@/lib/github/review-repo-access")
+                      .then(({ verifyReviewRepoAccess }) =>
+                        verifyReviewRepoAccess({
+                          userId,
+                          repoOwner: githubContext.repoOwner!,
+                          repoName: githubContext.repoName!,
+                        }),
+                      )
+                      .catch(() => null)
+                  : await verifyRepoAccess({
+                      userId,
+                      owner: githubContext.repoOwner,
+                      repo: githubContext.repoName,
+                    })
+                      .then((result) => (result.ok ? result : null))
+                      .catch(() => null);
+                if (access) {
                   const scoped = await mintInstallationToken({
                     installationId: access.installationId,
                     repositoryIds: [access.repositoryId],
@@ -5985,6 +6023,11 @@ const runAgentStep = async (
       // sandbox. See SandboxLifecycleHooksContext + lib/sandbox/migration.ts.
       sandboxLifecycleHooks: {
         beforeCommand: async () => {
+          if (agentOptions.sandboxFreeOnly) {
+            throw new Error(
+              "Sandbox-free run: workspace commands and provisioning are disabled.",
+            );
+          }
           const { getSessionById, updateSession } =
             await import("@/lib/db/sessions");
           const { hasResumableSandboxState } =
@@ -6251,13 +6294,19 @@ const runAgentStep = async (
     // Kick off independent DB fetches in parallel at the start of runAgentStep
     // so secrets, integration access, and enabled plugins overlap instead of
     // paying 3 sequential DB round-trips on every single tool call.
-    const integrationAccessPromise =
-      import("@/lib/billing/integration-access-server")
-        .then((m) => m.getUserExternalIntegrationAccess(userId))
-        .catch(() => ({ allowed: true }));
-    const enabledPluginsPromise = import("@/lib/db/plugins")
-      .then((m) => m.getEnabledPluginsForExecution(userId))
-      .catch(() => []);
+    const reviewPrompt =
+      agentOptions.unattendedPromptMode === "pr_review" ||
+      agentOptions.unattendedPromptMode === "github_mention";
+    const integrationAccessPromise = reviewPrompt
+      ? Promise.resolve({ allowed: false })
+      : import("@/lib/billing/integration-access-server")
+          .then((m) => m.getUserExternalIntegrationAccess(userId))
+          .catch(() => ({ allowed: true }));
+    const enabledPluginsPromise = reviewPrompt
+      ? Promise.resolve([])
+      : import("@/lib/db/plugins")
+          .then((m) => m.getEnabledPluginsForExecution(userId))
+          .catch(() => []);
 
     let runtimeSecrets: {
       secretCatalog: NonNullable<OpenAgentCallOptions["secretCatalog"]>;
@@ -6271,8 +6320,10 @@ const runAgentStep = async (
         import("@entry-agents/agent"),
         import("@/lib/db/secrets"),
       ]);
-      runtimeSecrets =
-        await secretsDb.getDecryptedUserSecretsForExecution(userId);
+      if (!reviewPrompt) {
+        runtimeSecrets =
+          await secretsDb.getDecryptedUserSecretsForExecution(userId);
+      }
       if (typeof agentPkg.createSecretRedactor === "function") {
         stepSecretRedactor = agentPkg.createSecretRedactor(
           runtimeSecrets.secrets,
@@ -6567,7 +6618,7 @@ const runAgentStep = async (
 
     const turnDirectives: string[] = [];
 
-    if (teamOrSpecialistMatch?.[1]) {
+    if (!agentOptions.unattendedPromptMode && teamOrSpecialistMatch?.[1]) {
       const target = teamOrSpecialistMatch[1].toLowerCase();
       const args = teamOrSpecialistMatch[2]?.trim();
       const builtInDirective =
@@ -6591,7 +6642,10 @@ const runAgentStep = async (
               .join("\n");
 
       turnDirectives.push(builtInDirective);
-    } else if (inlineSpecialistTags.length > 0) {
+    } else if (
+      !agentOptions.unattendedPromptMode &&
+      inlineSpecialistTags.length > 0
+    ) {
       const tagDirective = inlineSpecialistTags.includes("team")
         ? '## Tagged Multi-Agent Team (@team)\nThe user tagged `@team` in their message. Coordinate specialist teammates (`architect`, `explorer`, `executor`, `design`, `reviewer`) across dependency waves: define Wave 0 `plan_tasks` (with non-overlapping `files` claims and `"parked"` deferral for skipped scope) and `contract` entries, run write-capable roles in `team/<role>-<shortId>` isolated worktrees via `task`, exchange `@authorRole -> @targetRole` `debate`/`challenge`/`handoff` notes, and close with a `reviewer` `verification` pass on `team_board`.'
         : `## Tagged Specialist Subagents (${inlineSpecialistTags.map((r) => `@${r}`).join(", ")})\nThe user explicitly tagged ${inlineSpecialistTags.map((r) => `\`@${r}\``).join(", ")}. Dispatch ${inlineSpecialistTags.length === 1 ? "that specialist subagent" : "those specialist subagents"} via \`task\` and coordinate their findings/handoffs on \`team_board\`.`;
@@ -6610,7 +6664,11 @@ const runAgentStep = async (
         const slashMatch = latestUserText.match(
           /^\/([a-z0-9][a-z0-9_-]*)(?:\s+([\s\S]*))?$/i,
         );
-        if (slashMatch?.[1] && !teamOrSpecialistMatch) {
+        if (
+          !agentOptions.unattendedPromptMode &&
+          slashMatch?.[1] &&
+          !teamOrSpecialistMatch
+        ) {
           const cmdName = slashMatch[1].toLowerCase();
           const cmdArgs = slashMatch[2]?.trim();
           for (const plugin of enabledPlugins) {

@@ -57,6 +57,11 @@ import type {
   VercelToolContext,
 } from "./types";
 import { buildSystemPrompt, buildSystemPromptParts } from "./system-prompt";
+import {
+  filterReviewTools,
+  filterSandboxFreeTools,
+  isReviewPromptMode,
+} from "./unattended-prompt";
 import { filterToolsForPlanMode } from "./tools/plan-mode";
 import { browserTool } from "./tools/browser";
 import { renderPdfTool } from "./tools/render-pdf";
@@ -239,6 +244,14 @@ const callOptionsSchema = z.object({
   lastKnownInputTokens: z.number().int().nonnegative().optional(),
   skipCompaction: z.boolean().optional(),
   unattended: z.boolean().optional(),
+  unattendedPromptMode: z
+    .enum([
+      "pr_review",
+      "github_mention",
+      "automation_sandbox",
+      "automation_sandbox_free",
+    ])
+    .optional(),
   sandboxFreeOnly: z.boolean().optional(),
   automationMemory: z.custom<AutomationMemoryContext>().optional(),
 });
@@ -605,10 +618,14 @@ export const openAgent = new ToolLoopAgent({
       modelId: mainSelection.id,
       guidedFrontendWorkflow: options.guidedFrontendWorkflow,
       planMode: options.planMode,
+      unattendedPromptMode: options.unattendedPromptMode,
     });
 
     const resolvedTools = (() => {
       let current: Record<string, unknown> = { ...baseMergedTools };
+      if (isReviewPromptMode(options.unattendedPromptMode)) {
+        current = filterReviewTools(current, Boolean(options.sandboxFreeOnly));
+      }
       if (options.planMode) {
         current = filterToolsForPlanMode(current);
       }
@@ -620,28 +637,7 @@ export const openAgent = new ToolLoopAgent({
         delete current.automation_memory;
       }
       if (options.sandboxFreeOnly) {
-        for (const sandboxTool of [
-          "bash",
-          "read",
-          "write",
-          "edit",
-          "grep",
-          "glob",
-          "git_clone",
-          "git_status",
-          "sandbox",
-          "process_status",
-          "kill_process",
-          "browser",
-          "render_pdf",
-          "sightline_map",
-          "sightline_list",
-          "sightline_file",
-          "sightline_find",
-          "sightline_callers",
-        ]) {
-          delete current[sandboxTool];
-        }
+        current = filterSandboxFreeTools(current);
       }
       if (options.toolset) {
         const picked: Record<string, unknown> = {};

@@ -47,11 +47,6 @@ export const githubReadTool = tool({
   inputSchema: githubReadInputSchema,
   execute: async (input, { experimental_context }) => {
     const ctx = experimental_context as AgentContext | undefined;
-    const token =
-      (await ctx?.github?.getReadToken?.().catch(() => null)) ??
-      (await ctx?.github?.getGitToken?.().catch(() => null)) ??
-      null;
-
     const resolvedOwner = input.owner?.trim() || ctx?.github?.repoOwner?.trim();
     const resolvedRepo = input.repo?.trim() || ctx?.github?.repoName?.trim();
     if (!resolvedOwner || !resolvedRepo) {
@@ -59,6 +54,28 @@ export const githubReadTool = tool({
         ok: false,
         error:
           "Both owner and repo are required when no connected GitHub repository context is present.",
+      };
+    }
+    if (
+      ctx?.github?.readOnly &&
+      (resolvedOwner.toLowerCase() !== ctx.github.repoOwner?.toLowerCase() ||
+        resolvedRepo.toLowerCase() !== ctx.github.repoName?.toLowerCase())
+    ) {
+      return {
+        ok: false,
+        error: "Review reads are scoped to the linked repository.",
+      };
+    }
+    const token =
+      (await ctx?.github?.getReadToken?.().catch(() => null)) ??
+      (!ctx?.github?.readOnly
+        ? await ctx?.github?.getGitToken?.().catch(() => null)
+        : null) ??
+      null;
+    if (ctx?.github?.readOnly && !token) {
+      return {
+        ok: false,
+        error: "No authorized repository-scoped review read token.",
       };
     }
     const clampedLimit = Math.min(
@@ -179,6 +196,9 @@ export const githubReadTool = tool({
       if (input.action === "list_pr_files" && Array.isArray(json)) {
         return {
           ok: true,
+          truncated:
+            /rel="next"/.test(res.headers.get("Link") ?? "") ||
+            json.length >= clampedLimit,
           files: json.map((f: Record<string, unknown>) => ({
             filename: f.filename,
             status: f.status,
@@ -186,6 +206,8 @@ export const githubReadTool = tool({
             deletions: f.deletions,
             patch:
               typeof f.patch === "string" ? f.patch.slice(0, 1600) : undefined,
+            patchTruncated:
+              typeof f.patch === "string" && f.patch.length > 1600,
           })),
         };
       }
