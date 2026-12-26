@@ -3130,6 +3130,7 @@ export async function runAgentWorkflow(options: Options) {
   let wasAborted = false;
   let wasTimedOut = false;
   let exhaustedMaxSteps = false;
+  let managedTerminalStepAttempted = false;
   let continuedToNextSegment = false;
   let totalUsage: LanguageModelUsage | undefined;
   let finalFinishReason: FinishReason | undefined;
@@ -3771,8 +3772,20 @@ export async function runAgentWorkflow(options: Options) {
       // Pre-step cancellation, live permission mode, and unread steering inbox
       // injection run inside `runAgentStep` itself so every LLM iteration
       // consumes only 1 Workflow step (3 events) instead of 4 steps (12 events).
+      // The last global step (not merely this segment's last step) is
+      // reserved for an unattended run's required terminal publication.
+      // This does not bypass any credit, cancellation or provider limits.
+      const isManagedTerminalBudgetStep = Boolean(
+        (options.prReviewRunId || options.automationRunId) &&
+        effectiveMaxSteps !== undefined &&
+        stepOffset + step + 1 >= effectiveMaxSteps,
+      );
+      managedTerminalStepAttempted ||= isManagedTerminalBudgetStep;
       const stepAgentOptions: WorkflowAgentOptions = withoutUndefined({
         ...agentOptions,
+        ...(isManagedTerminalBudgetStep
+          ? { managedFinalStep: true, toolset: [] }
+          : {}),
         ...(Object.keys(stepSubagentHistory).length > 0
           ? { subagentMessageHistory: stepSubagentHistory }
           : {}),
@@ -5196,7 +5209,9 @@ export async function runAgentWorkflow(options: Options) {
                 : missingManagedRunResult
                   ? {
                       errorMessage:
-                        "The run ended without a verified terminal result. Open the run chat for details.",
+                        exhaustedMaxSteps || managedTerminalStepAttempted
+                          ? "The run reached its execution step budget without a valid terminal result. Open the run chat for details."
+                          : "The run ended without a verified terminal result. Open the run chat for details.",
                     }
                   : {}),
               costUsd: pendingAssistantResponse.metadata?.totalMessageCost ?? 0,

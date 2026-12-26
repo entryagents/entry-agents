@@ -140,6 +140,9 @@ const spies = {
     }
   }),
   recordWorkflowUsage: mock(() => Promise.resolve()),
+  finalizeAutomationOrPrReviewRunStep: mock((_params: unknown) =>
+    Promise.resolve(),
+  ),
   backupSessionWorkspaceStep: mock(
     (_sessionId?: unknown, _sandboxState?: unknown) => Promise.resolve(true),
   ),
@@ -243,6 +246,7 @@ let agentResponseHeaders: Record<string, string> | undefined;
 let agentResponseBody: unknown;
 let agentProviderMetadata: Record<string, unknown> | undefined;
 let agentInputMessages: unknown;
+const agentStreamOptions: Record<string, unknown>[] = [];
 
 function buildAgentSteps() {
   return [
@@ -322,7 +326,14 @@ mock.module("@/app/config", () => ({
   ...realAppConfig,
   webAgent: {
     tools: {},
-    stream: async ({ messages }: { messages: unknown }) => {
+    stream: async ({
+      messages,
+      options,
+    }: {
+      messages: unknown;
+      options: Record<string, unknown>;
+    }) => {
+      agentStreamOptions.push(options);
       agentStreamAttempts++;
       if (agentStreamSetupError) throw agentStreamSetupError;
       agentInputMessages = structuredClone(messages);
@@ -735,6 +746,7 @@ beforeEach(() => {
   agentResponseBody = undefined;
   agentProviderMetadata = undefined;
   agentInputMessages = undefined;
+  agentStreamOptions.length = 0;
   streamOnFinishCallback = undefined;
   testSessionRecord = {
     id: "session-1",
@@ -1422,6 +1434,77 @@ describe("runAgentWorkflow", () => {
       selectedModelId: "anthropic/claude-opus-4.6",
       modelId: "anthropic/claude-opus-4.6",
     });
+  });
+
+  test("managed final budget step is tool-free across a global segment offset", async () => {
+    await runAgentWorkflow(
+      makeOptions({
+        automationRunId: "run-test",
+        automationId: "auto-test",
+        unattended: true,
+        maxSteps: 51,
+        stepOffset: 50,
+      }),
+    );
+    expect(agentStreamOptions).toHaveLength(1);
+    expect(agentStreamOptions[0]).toMatchObject({
+      managedFinalStep: true,
+      toolset: [],
+    });
+  });
+
+  test("managed review at a spent budget cannot publish text from a tool step", async () => {
+    agentFinishReason = "tool-calls";
+    agentRawFinishReason = "provider_tool_use";
+    agentAssistantParts = [
+      { type: "text", text: "Private progress, not a terminal review." },
+      {
+        type: "tool-github_read",
+        state: "output-available",
+        toolCallId: "read-1",
+        input: {},
+        output: {},
+      },
+    ];
+    await runAgentWorkflow(
+      makeOptions({
+        prReviewRunId: "review-test",
+        unattended: true,
+        maxSteps: 51,
+        stepOffset: 50,
+      }),
+    );
+    expect(agentStreamOptions[0]).toMatchObject({
+      managedFinalStep: true,
+      toolset: [],
+    });
+    expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workflowStatus: "failed",
+        assistantText: "",
+        errorMessage: expect.stringContaining("execution step budget"),
+      }),
+    );
+  });
+
+  test("managed run before the global final step still receives normal tool scope", async () => {
+    await runAgentWorkflow(
+      makeOptions({
+        automationRunId: "run-test",
+        automationId: "auto-test",
+        unattended: true,
+        maxSteps: 52,
+        stepOffset: 50,
+      }),
+    );
+    expect(agentStreamOptions[0]?.managedFinalStep).toBeUndefined();
+    expect(agentStreamOptions[0]?.toolset).not.toEqual([]);
+  });
+
+  test("ordinary chat retains tools on its final step", async () => {
+    await runAgentWorkflow(makeOptions({ maxSteps: 1 }));
+    expect(agentStreamOptions[0]?.managedFinalStep).toBeUndefined();
+    expect(agentStreamOptions[0]?.toolset).not.toEqual([]);
   });
 
   test("marks workflow run as failed when maxSteps is exhausted", async () => {
