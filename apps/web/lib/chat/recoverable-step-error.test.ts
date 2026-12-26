@@ -9,6 +9,26 @@ import {
 } from "./recoverable-step-error";
 
 describe("isRecoverableStepError", () => {
+  it("never replays a lost durable step, including a deserialized generic error", () => {
+    const raw =
+      'Step "runAgentStep" exceeded max retries (0 retries): attempt 1 started and never recorded a result. The invocation could have hit its timeout or was stopped. Connection closed.';
+    for (const error of [
+      raw,
+      new Error(raw),
+      new Error("outer", { cause: new Error(raw) }),
+    ]) {
+      expect(isRecoverableStepError(error)).toBe(false);
+      expect(isWorkflowStepAutoRecoverable(error)).toBe(false);
+    }
+    const sanitized =
+      "The run was interrupted before its last step could be confirmed. Review saved progress before continuing.";
+    expect(isRecoverableStepError(sanitized)).toBe(false);
+    expect(isWorkflowStepAutoRecoverable(new Error(sanitized))).toBe(false);
+    expect(isRecoverableStepError({ message: sanitized })).toBe(false);
+    expect(
+      isWorkflowStepAutoRecoverable({ cause: { message: sanitized } }),
+    ).toBe(false);
+  });
   it("returns true for transient network and gateway errors", () => {
     expect(isRecoverableStepError(new Error("fetch failed"))).toBe(true);
     expect(isRecoverableStepError(new Error("502 Bad Gateway"))).toBe(true);
@@ -180,6 +200,17 @@ describe("isWorkflowStepAutoRecoverable", () => {
 });
 
 describe("workflow retry queue delivery budget", () => {
+  it("does not schedule a lost outcome even with an unused retry budget", async () => {
+    const { canScheduleRetryRecovery } =
+      await import("./recoverable-step-error");
+    expect(
+      canScheduleRetryRecovery({
+        errorCategory: "durable_step_lost",
+        consecutiveRecoveries: 0,
+        retryDeliveriesUsed: 0,
+      }),
+    ).toBe(false);
+  });
   it("max consecutive recoveries and backoff stay within worker limits", async () => {
     const {
       MAX_CONSECUTIVE_STEP_RECOVERIES,
