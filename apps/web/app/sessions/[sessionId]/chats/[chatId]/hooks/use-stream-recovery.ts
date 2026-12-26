@@ -6,6 +6,7 @@ import {
   isChatStoppedByUser,
   markChatStoppedByUser,
 } from "@/lib/chat/stop-latch";
+import { MAX_DIAGNOSTIC_AGE_MS } from "@/lib/chat/chat-diagnostic-schema";
 import { reportChatDiagnostic } from "@/lib/chat/report-chat-diagnostic";
 import { StreamDivergenceTracker } from "@/lib/chat/stream-divergence-tracker";
 import {
@@ -292,11 +293,17 @@ export function useStreamRecovery({
               serverRunId: serverChat.activeStreamId ?? null,
               lastChunkAgeMs:
                 clientLastTransportByteAt > 0
-                  ? Math.max(0, nowAfterProbe - clientLastTransportByteAt)
+                  ? Math.min(
+                      MAX_DIAGNOSTIC_AGE_MS,
+                      Math.max(0, nowAfterProbe - clientLastTransportByteAt),
+                    )
                   : null,
               lastUiChunkAgeMs:
                 clientLastUiChunkAt > 0
-                  ? Math.max(0, nowAfterProbe - clientLastUiChunkAt)
+                  ? Math.min(
+                      MAX_DIAGNOSTIC_AGE_MS,
+                      Math.max(0, nowAfterProbe - clientLastUiChunkAt),
+                    )
                   : null,
               isVisibilityRecovery: Boolean(opts?.isVisibilityRecovery),
             },

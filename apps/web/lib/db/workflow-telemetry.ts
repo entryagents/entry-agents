@@ -1,3 +1,4 @@
+import { sanitizeDiagnosticDetails } from "@/lib/chat/chat-diagnostic-schema";
 import { and, asc, count, desc, eq, gte, ilike, or, sql } from "drizzle-orm";
 import { db } from "./client";
 import {
@@ -283,6 +284,8 @@ export async function getWorkflowRunLifecycle(
   }
 
   const chatId = t?.chatId ?? r?.chatId ?? null;
+  const diagnosticSessionId = t?.sessionId ?? r?.sessionId ?? null;
+  const diagnosticUserId = t?.userId ?? r?.userId ?? null;
 
   const [compactionRows, recentMessages, diagnosticRows, siblingRunRows] =
     chatId
@@ -320,9 +323,10 @@ export async function getWorkflowRunLifecycle(
             })
             .from(chatDiagnosticEvents)
             .where(
-              or(
-                eq(chatDiagnosticEvents.workflowRunId, workflowRunId),
+              and(
                 eq(chatDiagnosticEvents.chatId, chatId),
+                eq(chatDiagnosticEvents.sessionId, diagnosticSessionId ?? ""),
+                eq(chatDiagnosticEvents.userId, diagnosticUserId ?? ""),
               ),
             )
             .orderBy(desc(chatDiagnosticEvents.createdAt))
@@ -433,7 +437,7 @@ export async function getWorkflowRunLifecycle(
     diagnosticEvents: diagnosticRows.map((d) => ({
       id: d.id,
       eventType: d.eventType,
-      details: d.detailsJson ?? {},
+      details: sanitizeDiagnosticDetails(d.eventType, d.detailsJson),
       createdAt: d.createdAt.toISOString(),
     })),
     siblingRuns: siblingRunRows.map((sr) => ({
