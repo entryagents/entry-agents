@@ -101,7 +101,9 @@ describe("passive snapshots during real AI SDK resume", () => {
       if (chat.status === "streaming") {
         try {
           writer.close();
-        } catch {}
+        } catch {
+          // The SDK may already have closed the test stream.
+        }
         await pending.catch(() => {});
       }
     }
