@@ -67,7 +67,9 @@ describe("gateway catalog deadline", () => {
               data: [{ id: "test-model", modelType: "language" }],
             });
           if (stage === "headers") return stall(init?.signal);
-          return { ok: true, json: () => stall(init?.signal) } as Response;
+          const response = new Response();
+          response.json = () => stall(init?.signal);
+          return response;
         },
       ) as unknown as typeof fetch;
       await expect(fetchModelCostCatalog()).rejects.toMatchObject({
