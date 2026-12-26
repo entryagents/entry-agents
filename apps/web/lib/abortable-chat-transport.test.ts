@@ -234,6 +234,128 @@ describe("AbortableChatTransport durability", () => {
     }
   });
 
+  test("retained reader finishes its exact settled turn even while a queued successor runs", async () => {
+    let snapshots = 0;
+    let reconnects = 0;
+    const expectedIds: (string | null)[] = [];
+    let settledMessages: UIMessage[] | undefined;
+    const previous: UIMessage = {
+      id: "old-assistant",
+      role: "assistant",
+      parts: [{ type: "text", text: "committed old turn" }],
+    };
+    const successor: UIMessage = {
+      id: "new-user",
+      role: "user",
+      parts: [{ type: "text", text: "queued successor" }],
+    };
+    const mockFetch = asFetch(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/stream")) {
+        reconnects++;
+        expectedIds.push(
+          new Headers(init?.headers).get("x-entry-expected-run-id"),
+        );
+        if (reconnects === 1)
+          return new Response(null, {
+            status: 204,
+            headers: { "x-entry-settled-stream-id": "wrun_old" },
+          });
+        return makeSseResponse([
+          { type: "start", messageId: "successor-assistant" },
+          { type: "finish" },
+        ]);
+      }
+      if (url === "/api/sessions/sess_1/chats/chat_settled") {
+        snapshots++;
+        return Response.json({
+          status: "running",
+          isStreaming: true,
+          chat: {
+            activeStreamId: "wrun_next",
+            lastSettledStreamId: "wrun_old",
+          },
+          messages: [previous, successor],
+        });
+      }
+      throw new Error("Unexpected fetch: " + url);
+    });
+    const transport = new AbortableChatTransport<UIMessage>({
+      api: "/api/chat",
+      fetch: mockFetch,
+      body: { sessionId: "sess_1", chatId: "chat_settled" },
+      initialStartIndex: 10,
+      onCompletedSnapshotNeeded: (messages?: UIMessage[]) => {
+        settledMessages = messages;
+      },
+    });
+    transport.setActiveWorkflowRunId("wrun_old");
+    const stream = await transport.reconnectToStream({
+      chatId: "chat_settled",
+    });
+    const chunks = await readAllChunks(stream!);
+    expect(expectedIds).toEqual(["wrun_old"]);
+    expect(chunks.map((c) => c.type)).toEqual(["finish"]);
+    expect(snapshots).toBe(1);
+    expect(settledMessages).toEqual([previous, successor]);
+    expect(transport.getActiveWorkflowRunId()).toBeNull();
+  });
+  test("mismatched settled IDs and fresh zero-cursor readers never synthesize a settled finish", async () => {
+    await Promise.all(
+      [10, 0].map(async (startIndex) => {
+        let attempts = 0;
+        let settled = false;
+        const requested: (string | null)[] = [];
+        const transport = new AbortableChatTransport<UIMessage>({
+          api: "/api/chat",
+          body: { sessionId: "sess_1", chatId: "fresh" },
+          initialStartIndex: startIndex,
+          onCompletedSnapshotNeeded: () => {
+            settled = true;
+          },
+          fetch: asFetch(async (input, init) => {
+            if (String(input).includes("/stream")) {
+              attempts++;
+              requested.push(
+                new Headers(init?.headers).get("x-entry-expected-run-id"),
+              );
+              if (attempts === 1)
+                return new Response(null, {
+                  status: 204,
+                  headers: {
+                    "x-entry-settled-stream-id":
+                      startIndex === 0 ? "wrun_old" : "wrun_other",
+                  },
+                });
+              return makeSseResponse(
+                [
+                  { type: "start", messageId: "new-assistant" },
+                  { type: "finish" },
+                ],
+                "wrun_next",
+              );
+            }
+            return Response.json({
+              status: "running",
+              isStreaming: true,
+              messages: [],
+            });
+          }),
+        });
+        transport.setActiveWorkflowRunId("wrun_old");
+        const stream = await transport.reconnectToStream({ chatId: "fresh" });
+        expect((await readAllChunks(stream!)).map((c) => c.type)).toEqual([
+          "start",
+          "finish",
+        ]);
+        expect(requested).toEqual(
+          startIndex === 0 ? [null, null] : ["wrun_old", "wrun_old"],
+        );
+        expect(settled).toBe(false);
+        expect(transport.getActiveWorkflowRunId()).toBe("wrun_next");
+      }),
+    );
+  });
   test("reconnectToStream sends x-entry-mid-turn header and waits on 204 while snapshot reports queued", async () => {
     let streamAttempts = 0;
     let sawMidTurnHeader = false;

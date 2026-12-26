@@ -13,7 +13,7 @@ type AbortableWorkflowChatTransportOptions<UI_MESSAGE extends UIMessage> =
   WorkflowChatTransportOptions<UI_MESSAGE> & {
     body?: RequestBody | RequestBodyFactory;
     onReconnectNeeded?: () => void;
-    onCompletedSnapshotNeeded?: () => void;
+    onCompletedSnapshotNeeded?: (settledMessages?: UI_MESSAGE[]) => void;
   };
 
 /**
@@ -576,7 +576,30 @@ export class AbortableChatTransport<
                     const snapshot = (await snapshotRes.json()) as {
                       status?: string;
                       isStreaming?: boolean;
+                      messages?: UI_MESSAGE[];
                     };
+                    // The server explicitly identifies this retained reader's
+                    // settled run, even if a queued successor is already active.
+                    // Only honor an exact expected-run request, never a fresh
+                    // start-at-zero attachment or a conflicting run identity.
+                    const expectedRunId = headers.get(
+                      "x-entry-expected-run-id",
+                    );
+                    const settledRunId = response.headers.get(
+                      "x-entry-settled-stream-id",
+                    );
+                    if (
+                      expectedRunId &&
+                      settledRunId === expectedRunId &&
+                      state.activeWorkflowRunId === expectedRunId &&
+                      !combinedSignal.aborted &&
+                      Array.isArray(snapshot.messages)
+                    ) {
+                      state.lastChunkAt = Date.now();
+                      state.activeWorkflowRunId = null;
+                      options.onCompletedSnapshotNeeded?.(snapshot.messages);
+                      return createSyntheticFinishSseResponse();
+                    }
                     const isTerminal =
                       !snapshot.isStreaming &&
                       (snapshot.status === "completed" ||
