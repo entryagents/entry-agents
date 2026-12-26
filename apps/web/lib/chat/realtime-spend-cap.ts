@@ -24,10 +24,10 @@ import type { SubagentBudgetGuard } from "@entry-agents/agent";
  *     typically a few cents.
  *
  * Deliberately conservative where estimation is uncertain: input is
- * priced with the LAST step's real cache-read ratio (accurate for the
- * next step, whose context is a superset) and grown 20% for the tool
- * results appended since. Estimation error can only overshoot by the
- * input margin -- never by unbounded output again.
+ * priced using the LAST step's measured cache reads (no assumed cache
+ * for new context). Input uses a 20% growth margin or the measured net
+ * payload expansion, whichever is larger. These are token estimates,
+ * not exact provider billing or a guarantee of cache reuse.
  *
  * Pure policy -- bun-testable, no server-only imports.
  */
@@ -78,17 +78,73 @@ export function estimateNextStepInputTokens(
    * getter is never invoked and this whole function stays O(1).
    */
   getSerializedMessagesCharCount: () => number,
+  serializedGrowthBytes = 0,
 ): number {
   if (lastStepUsage?.inputTokens) {
     // The next step's prompt is the last one plus the tool results and
     // (occasionally) a new user message appended since -- 20% growth
     // covers typical multi-tool steps.
-    return Math.ceil(lastStepUsage.inputTokens * 1.2);
+    const growthTokens = Number.isFinite(serializedGrowthBytes)
+      ? Math.ceil(Math.max(0, serializedGrowthBytes) / 4)
+      : 0;
+    return Math.max(
+      Math.ceil(lastStepUsage.inputTokens * 1.2),
+      lastStepUsage.inputTokens + growthTokens,
+    );
   }
   // First step of a turn: no measured baseline. Rough heuristic -- 4
   // chars/token for the conversation plus a flat 8k for the system
   // prompt + tool schemas.
   return Math.ceil(getSerializedMessagesCharCount() / 4) + 8_000;
+}
+
+/** Net growth of an already measured serialized prompt. This is an estimate,
+ * not tokenization: only compare consecutive textual payloads with the same
+ * measured provider usage. Negative deltas (trimming) do not refund tokens. */
+export function estimateSerializedPromptGrowth(input: {
+  previous?: { bytes: number; modelId: string; inputTokens: number };
+  currentBytes: number;
+  modelId: string;
+  measuredInputTokens?: number;
+  contextChanged: boolean;
+  containsMedia: boolean;
+}): number {
+  const { previous } = input;
+  if (
+    !previous ||
+    input.contextChanged ||
+    input.containsMedia ||
+    previous.modelId !== input.modelId ||
+    previous.inputTokens !== input.measuredInputTokens
+  )
+    return 0;
+  return Math.max(0, input.currentBytes - previous.bytes);
+}
+
+/** Never charge newly appended tokens at the previous cache-read rate. The
+ * prior cache is a ceiling, not a promise: a route/cache can still miss. */
+export function estimateCachedInputTokens(
+  estimatedInputTokens: number,
+  usage: LanguageModelUsage | undefined,
+): number {
+  const priorInput = usage?.inputTokens ?? 0;
+  const priorCached = Math.max(
+    0,
+    Math.min(
+      usage?.inputTokenDetails?.cacheReadTokens ??
+        usage?.cachedInputTokens ??
+        0,
+      priorInput,
+    ),
+  );
+  return priorInput > 0
+    ? Math.floor(
+        Math.min(
+          priorCached,
+          (Math.max(0, estimatedInputTokens) * priorCached) / priorInput,
+        ),
+      )
+    : 0;
 }
 
 /** Resolve output pricing at the actual context tier, not the zero-input
@@ -269,23 +325,9 @@ export function computeRealtimeSpendCap(input: {
     return { blockReason: requireKnownPricing ? "unpriced" : null };
   }
 
-  // Price the estimated input with the last step's real cache ratio --
-  // the next prompt is a superset of the last one, so its cache-read
-  // fraction should be similar.
-  const lastInputTokens = lastStepUsage?.inputTokens ?? 0;
-  // Cache-read lives in inputTokenDetails.cacheReadTokens on current
-  // adapters (the flat cachedInputTokens field is deprecated and
-  // usually 0) -- same fallback order as estimateStepCost.
-  const lastCached = Math.min(
-    lastStepUsage?.inputTokenDetails?.cacheReadTokens ??
-      lastStepUsage?.cachedInputTokens ??
-      0,
-    lastInputTokens,
-  );
-  const cachedRatio =
-    lastInputTokens > 0 ? Math.min(1, lastCached / lastInputTokens) : 0;
-  const estimatedCachedTokens = Math.floor(
-    Math.max(0, estimatedInputTokens) * cachedRatio,
+  const estimatedCachedTokens = estimateCachedInputTokens(
+    estimatedInputTokens,
+    lastStepUsage,
   );
 
   const inputCostUsd = estimateModelUsageCost(

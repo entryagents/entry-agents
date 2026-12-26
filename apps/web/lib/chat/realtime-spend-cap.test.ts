@@ -6,6 +6,8 @@ import {
   computeAffordableOutputTokens,
   computeRealtimeSpendCap,
   estimateNextStepInputTokens,
+  estimateSerializedPromptGrowth,
+  estimateCachedInputTokens,
   estimateMillionOutputCostForContext,
 } from "./realtime-spend-cap";
 import type { AvailableModelCost } from "@/lib/models";
@@ -48,6 +50,66 @@ describe("estimateNextStepInputTokens", () => {
     });
     expect(result).toBe(12_000);
     expect(calls).toBe(0);
+  });
+});
+
+describe("measured textual prompt growth", () => {
+  const previous = { bytes: 40_000, modelId: "model-a", inputTokens: 10_000 };
+  const current = {
+    previous,
+    currentBytes: 240_000,
+    modelId: "model-a",
+    measuredInputTokens: 10_000,
+    contextChanged: false,
+    containsMedia: false,
+  };
+  test("large append exceeds the old margin without invoking a full stringify", () => {
+    const grow = estimateSerializedPromptGrowth(current);
+    expect(grow).toBe(200_000);
+    expect(
+      estimateNextStepInputTokens(
+        usage(10_000),
+        () => {
+          throw new Error("should not serialize");
+        },
+        grow,
+      ),
+    ).toBe(60_000);
+    expect(estimateNextStepInputTokens(usage(10_000), () => 0, 500)).toBe(
+      12_000,
+    );
+    expect(
+      estimateSerializedPromptGrowth({ ...current, currentBytes: 38_000 }),
+    ).toBe(0);
+  });
+  test("model swap, unmatched usage, media, compaction, and missing prior baseline invalidate byte growth", () => {
+    for (const patch of [
+      { modelId: "model-b" },
+      { measuredInputTokens: 9_000 },
+      { containsMedia: true },
+      { contextChanged: true },
+      { previous: undefined },
+    ]) {
+      expect(estimateSerializedPromptGrowth({ ...current, ...patch })).toBe(0);
+    }
+  });
+  test("a newly injected steering message can independently exceed the margin", () => {
+    expect(estimateNextStepInputTokens(usage(10_000), () => 0, 100_000)).toBe(
+      35_000,
+    );
+  });
+  test("newly appended tokens cannot all inherit the previous cache ratio", () => {
+    expect(estimateCachedInputTokens(60_000, usage(10_000, 9_000))).toBe(9_000);
+    expect(estimateCachedInputTokens(5_000, usage(10_000, 9_000))).toBe(4_500);
+    const cap = computeRealtimeSpendCap({
+      remainingWindowBudgetCents: 10,
+      remainingBalanceCents: 1000,
+      enforceCreditBlock: true,
+      estimatedInputTokens: 60_000,
+      lastStepUsage: usage(10_000, 9_000),
+      cost: COST,
+    });
+    expect(cap.blockReason).toBe("window"); // real 51k uncached input alone is > 10 cents
   });
 });
 

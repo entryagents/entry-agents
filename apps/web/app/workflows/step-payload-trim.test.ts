@@ -3,6 +3,7 @@ import type { ModelMessage } from "ai";
 import {
   boundStepModelMessagesForSerialization,
   measureUtf8JsonBytes,
+  hasMediaPayload,
   DEFAULT_SEGMENT_MAX_STEPS,
   MAX_SEGMENT_SERIALIZED_BYTES,
   RECENT_UNTOUCHED_MESSAGES,
@@ -455,5 +456,51 @@ describe("boundStepModelMessagesForSerialization", () => {
     expect((out.messages[0] as { content: string }).content).toBe(
       "A".repeat(9_000),
     );
+  });
+});
+
+describe("media detection for spend estimates", () => {
+  test("text and tool JSON are not media", () => {
+    expect(
+      hasMediaPayload([
+        { role: "user", content: "hello" },
+        {
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: "1",
+              toolName: "x",
+              output: {
+                type: "json",
+                value: { type: "file", name: "document" },
+              },
+            },
+          ],
+        },
+      ] as ModelMessage[]),
+    ).toBe(false);
+  });
+  test("native and legacy media parts are excluded from text estimate", () => {
+    for (const part of [
+      { type: "image", image: "data:image/png;base64,abc" },
+      { type: "file", data: "abc", mediaType: "application/pdf" },
+      {
+        type: "tool-result",
+        toolCallId: "1",
+        toolName: "read",
+        output: {
+          type: "content",
+          value: [{ type: "file-data", data: "abc", mediaType: "image/png" }],
+        },
+      },
+      { type: "tool-result", content: [{ type: "image-data", data: "abc" }] },
+    ]) {
+      expect(
+        hasMediaPayload([
+          { role: "tool", content: [part] },
+        ] as unknown as ModelMessage[]),
+      ).toBe(true);
+    }
   });
 });

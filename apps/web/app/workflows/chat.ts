@@ -88,6 +88,7 @@ import {
   DEFAULT_SEGMENT_MAX_STEPS,
   MAX_SEGMENT_SERIALIZED_BYTES,
   measureUtf8JsonBytes,
+  hasMediaPayload,
   STEP_PAYLOAD_STRICT_THRESHOLD_BYTES,
 } from "./step-payload-trim";
 import {
@@ -107,6 +108,8 @@ import {
   buildSubagentBudgetGuard,
   computeRealtimeSpendCap,
   estimateNextStepInputTokens,
+  estimateSerializedPromptGrowth,
+  estimateCachedInputTokens,
   estimateMillionOutputCostForContext,
 } from "@/lib/chat/realtime-spend-cap";
 import { createCoalescingStreamWriter } from "@/lib/chat/coalescing-stream-writer";
@@ -378,6 +381,7 @@ type WorkflowAgentOptions = Omit<
   sandboxControl?: SerializableSandboxControlContext;
   automationId?: string;
   maxTurnSpendCents?: number;
+  spendInputGrowthBytes?: number;
   /** Explicit caller override; when omitted, runAgentStep resolves live permissionMode from DB. */
   permissionModeOverride?: PermissionMode;
   continuationCandidate?: {
@@ -3493,6 +3497,9 @@ export async function runAgentWorkflow(options: Options) {
     const resolvedContextWindow =
       modelMeta?.contextWindow ?? catalogModelMeta?.context_window;
     let lastKnownInputTokens: number | undefined;
+    let previousSpendPayload:
+      | { bytes: number; modelId: string; inputTokens: number }
+      | undefined;
     let lastPreparedContextFingerprint: string | undefined;
     let checkedUnmeasuredCompaction = false;
     const turnStartedAt = options.turnStartedAt ?? Date.now();
@@ -3756,6 +3763,23 @@ export async function runAgentWorkflow(options: Options) {
       const boundedStepPayload =
         boundStepModelMessagesForSerialization(modelMessages);
       const stepModelMessages: ModelMessage[] = boundedStepPayload.messages;
+      // The serialization pass already measured this payload. Compare only
+      // consecutive text prompts measured against the same provider usage;
+      // no extra full-history stringify or opaque continuation accounting.
+      const spendPayloadHasMedia = hasMediaPayload(stepModelMessages);
+      const spendGrowthBytes = estimateSerializedPromptGrowth({
+        previous: previousSpendPayload,
+        currentBytes: boundedStepPayload.serializedBytes,
+        modelId,
+        measuredInputTokens: lastKnownInputTokens,
+        contextChanged:
+          justCompactedBeforeStep || Boolean(pendingContinuationCandidate),
+        containsMedia: spendPayloadHasMedia,
+      });
+      if (spendGrowthBytes > 0) {
+        stepAgentOptions.spendInputGrowthBytes = spendGrowthBytes;
+      }
+
       // Both fallback and candidate cross the Workflow step boundary.
       // Never turn an optional cache optimization into an oversized payload.
       const candidateBytes = pendingContinuationCandidate
@@ -3932,6 +3956,30 @@ export async function runAgentWorkflow(options: Options) {
       creditExhausted = creditExhausted || result.creditExhausted;
       windowExhausted = windowExhausted || result.windowExhausted;
       turnSpendCapped = turnSpendCapped || result.turnSpendCapped;
+
+      // Store the input size belonging to the successful measured request,
+      // not its newly appended response. Steering was read inside the step.
+      const measuredInput = result.stepUsage?.inputTokens;
+      previousSpendPayload =
+        typeof measuredInput === "number" &&
+        measuredInput > 0 &&
+        !spendPayloadHasMedia &&
+        !(
+          "usedContinuationCandidate" in result &&
+          result.usedContinuationCandidate
+        ) &&
+        !("recoverableStepError" in result && result.recoverableStepError)
+          ? {
+              bytes:
+                boundedStepPayload.serializedBytes +
+                ("injectedSteeringMessage" in result &&
+                result.injectedSteeringMessage
+                  ? measureUtf8JsonBytes(result.injectedSteeringMessage) + 1
+                  : 0),
+              modelId,
+              inputTokens: measuredInput,
+            }
+          : undefined;
 
       if (result.stepUsage) {
         totalUsage = totalUsage
@@ -5527,6 +5575,7 @@ const runAgentStep = async (
       permissionModeOverride,
       automationId: _stepAutoId,
       maxTurnSpendCents: _stepMaxTurnSpend,
+      spendInputGrowthBytes = 0,
       continuationCandidate,
       ...restAgentOptions
     } = agentOptions;
@@ -5619,12 +5668,22 @@ const runAgentStep = async (
     //     OUTPUT fits what's left. Residual overshoot shrinks from one
     //     whole step to input-estimate error (cents).
     const lastStepBreakdown = existingStepBreakdown.at(-1);
+    // Previous provider usage is only an eligible baseline for a same-model,
+    // non-compacted prompt. A resumed or replaced context uses the old
+    // first-step heuristic instead of stale token/cache measurements.
+    const previousSpendUsage =
+      lastStepBreakdown?.modelId === modelId &&
+      !agentOptions.skipCompaction &&
+      agentOptions.lastKnownInputTokens === lastStepBreakdown.usage?.inputTokens
+        ? lastStepBreakdown.usage
+        : undefined;
     const estimatedInputTokens = estimateNextStepInputTokens(
-      lastStepBreakdown?.usage,
-      // LAZY (perf): the stringify only runs on the FIRST step of a
-      // turn (no measured baseline); every later step is O(1) off the
-      // last step's real token count.
+      previousSpendUsage,
       () => JSON.stringify(stepMessagesWithSteering).length,
+      spendInputGrowthBytes +
+        (injectedSteeringMessage
+          ? measureUtf8JsonBytes(injectedSteeringMessage) + 1
+          : 0),
     );
     const activeModel = modelCostCatalog.find((m) => m.id === modelId);
     const spendCap = computeRealtimeSpendCap({
@@ -5638,7 +5697,7 @@ const runAgentStep = async (
       remainingBalanceCents,
       enforceCreditBlock,
       estimatedInputTokens,
-      lastStepUsage: lastStepBreakdown?.usage,
+      lastStepUsage: previousSpendUsage,
       cost: activeModel?.cost,
     });
     if (spendCap.blockReason === "unpriced") {
@@ -6845,23 +6904,12 @@ const runAgentStep = async (
         const stepModelCost = modelCostCatalog.find(
           (m) => m.id === modelId,
         )?.cost;
-        const lastInputTokensForEst =
-          lastStepBreakdown?.usage?.inputTokens ?? 0;
-        const lastCachedForEst = Math.min(
-          lastStepBreakdown?.usage?.inputTokenDetails?.cacheReadTokens ??
-            lastStepBreakdown?.usage?.cachedInputTokens ??
-            0,
-          lastInputTokensForEst,
-        );
-        const cachedRatioForEst =
-          lastInputTokensForEst > 0
-            ? Math.min(1, lastCachedForEst / lastInputTokensForEst)
-            : estimatedInputTokens > 8_000
-              ? 0.75
-              : 0;
-        const estCachedTokens = Math.floor(
-          Math.max(0, estimatedInputTokens) * cachedRatioForEst,
-        );
+        const estCachedTokens = previousSpendUsage?.inputTokens
+          ? estimateCachedInputTokens(estimatedInputTokens, previousSpendUsage)
+          : Math.floor(
+              Math.max(0, estimatedInputTokens) *
+                (estimatedInputTokens > 8_000 ? 0.75 : 0),
+            );
         const estInputCostUsd = stepModelCost
           ? (estimateModelUsageCost(
               {

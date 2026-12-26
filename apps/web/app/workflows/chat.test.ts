@@ -952,6 +952,63 @@ describe("runAgentWorkflow", () => {
     expect(meteredDebits).not.toHaveBeenCalled();
   });
 
+  test.each([400, 180_000])(
+    "turn spend preflight checks %p chars of next-step tool context before calling model",
+    async (size) => {
+      mockModelCostCatalog = [
+        {
+          id: "gpt-4",
+          name: "Priced model",
+          modelType: "language",
+          cost: { input: 2, output: 6 },
+        },
+      ];
+      agentTotalUsage = {
+        inputTokens: 10_000,
+        outputTokens: 100,
+        totalTokens: 10_100,
+      };
+      agentFinishReason = "tool-calls";
+      agentStreamParts = [
+        {
+          type: "finish-step",
+          finishReason: "tool-calls",
+          usage: agentTotalUsage,
+        },
+      ];
+      agentResponseMessages = [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool-call",
+              toolCallId: "read-1",
+              toolName: "read",
+              input: { path: "src" },
+            },
+          ],
+        },
+        {
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: "read-1",
+              toolName: "read",
+              output: { type: "text", value: "x".repeat(size) },
+            },
+          ],
+        },
+      ];
+      agentResponse = { messages: agentResponseMessages };
+      await runAgentWorkflow(
+        makeOptions({ maxSteps: 2, maxTurnSpendCents: 10 }),
+      );
+      expect(agentStreamAttempts).toBe(size < 1000 ? 2 : 1);
+      if (size >= 1000) expect(meteredDebits.mock.calls).toHaveLength(1);
+    },
+  );
+
   function paidRouteUnavailableError() {
     return Object.assign(
       new Error(
