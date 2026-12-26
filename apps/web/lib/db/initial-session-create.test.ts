@@ -67,7 +67,15 @@ mock.module("./client", () => ({
                   (s) => s.id === chat?.sessionId && s.userId === userId,
                 );
                 return message && chat && session
-                  ? [{ message, chat, session, parts: message.parts }]
+                  ? [
+                      {
+                        message,
+                        chat,
+                        session,
+                        parts: message.parts,
+                        metadata: message.metadata,
+                      },
+                    ]
                   : [];
               },
             }),
@@ -144,4 +152,88 @@ describe("initial session creation idempotency", () => {
     ).rejects.toThrow("Initial message ID already exists");
     expect(committedSessions).toHaveLength(1);
   });
+});
+
+test("same ID cannot silently redirect a changed target, model, sandbox or authorization", async () => {
+  const original = input("original");
+  await createSessionWithInitialChat(original);
+  const testInputs = [
+    {
+      ...input("retry"),
+      session: { ...original.session, id: "retry", branch: "different" },
+    },
+    {
+      ...input("retry"),
+      session: {
+        ...original.session,
+        id: "retry",
+        cloneUrl: "https://github.com/a/b",
+      },
+    },
+    {
+      ...input("retry"),
+      session: {
+        ...original.session,
+        id: "retry",
+        sandboxState: { type: "boxd" } as const,
+      },
+    },
+    {
+      ...input("retry"),
+      session: {
+        ...original.session,
+        id: "retry",
+        permissionModeOverride: "fullAccess" as const,
+      },
+    },
+    {
+      ...input("retry"),
+      initialChat: {
+        ...original.initialChat,
+        id: "retry-chat",
+        modelId: "another",
+      },
+    },
+  ];
+  for (const changed of testInputs)
+    await expect(createSessionWithInitialChat(changed)).rejects.toThrow(
+      "Initial message ID already exists",
+    );
+  expect(committedSessions).toHaveLength(1);
+});
+test("immutable accepted target survives subsequent branch and model changes", async () => {
+  const initial = input("original");
+  initial.session = {
+    ...initial.session,
+    branch: "main",
+  } as typeof initial.session;
+  await createSessionWithInitialChat(initial);
+  committedSessions[0]!.branch = "later-branch";
+  committedChats[0]!.modelId = "later-model";
+  const replay = {
+    ...input("retry"),
+    session: { ...initial.session, id: "retry", branch: "main" },
+  };
+  expect((await createSessionWithInitialChat(replay)).created).toBe(false);
+  expect(committedSessions).toHaveLength(1);
+});
+test("server-generated branch name does not change the same request's identity", async () => {
+  const first = input("new-first");
+  await createSessionWithInitialChat({
+    ...first,
+    session: { ...first.session, isNewBranch: true, branch: "generated/first" },
+  });
+  const second = input("new-second");
+  expect(
+    (
+      await createSessionWithInitialChat({
+        ...second,
+        session: {
+          ...second.session,
+          isNewBranch: true,
+          branch: "generated/second",
+        },
+      })
+    ).created,
+  ).toBe(false);
 });

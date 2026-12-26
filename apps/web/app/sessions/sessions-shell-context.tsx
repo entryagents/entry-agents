@@ -12,6 +12,7 @@ type SessionsShellContextValue = {
     chat: { id: string };
     workflowRunId?: string | null;
     initialWorkflowScheduled?: boolean;
+    initialMessageAccepted?: boolean;
   }>;
 };
 

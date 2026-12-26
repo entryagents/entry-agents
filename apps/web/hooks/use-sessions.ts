@@ -59,6 +59,7 @@ interface CreateSessionResponse {
   chat: Chat;
   workflowRunId?: string | null;
   initialWorkflowScheduled?: boolean;
+  initialMessageAccepted?: boolean;
 }
 
 function cloneSessionsResponse(
@@ -158,6 +159,7 @@ export function useSessions(options?: {
         chat?: Chat;
         workflowRunId?: string | null;
         initialWorkflowScheduled?: boolean;
+        initialMessageAccepted?: boolean;
         error?: string;
       };
 
@@ -176,8 +178,15 @@ export function useSessions(options?: {
       const initialWorkflowScheduled = Boolean(
         responseData.initialWorkflowScheduled,
       );
+      const initialMessageAccepted = Boolean(
+        responseData.initialMessageAccepted,
+      );
       const startedStreaming = Boolean(
-        workflowRunId || initialWorkflowScheduled,
+        workflowRunId ||
+        initialWorkflowScheduled ||
+        ["queued", "running", "sleeping", "resuming"].includes(
+          createdChat.status,
+        ),
       );
 
       void globalMutate(
@@ -221,6 +230,7 @@ export function useSessions(options?: {
         chat: createdChat,
         ...(workflowRunId ? { workflowRunId } : {}),
         ...(initialWorkflowScheduled ? { initialWorkflowScheduled: true } : {}),
+        ...(initialMessageAccepted ? { initialMessageAccepted: true } : {}),
       } satisfies CreateSessionResponse;
     },
     [data, globalMutate, mutate],

@@ -641,7 +641,15 @@ export async function POST(req: Request) {
       return Response.json({
         session: result.session,
         chat: result.chat,
-        initialWorkflowScheduled: true,
+        initialMessageAccepted: true,
+        // The stored input is acknowledged even if the prior scheduling
+        // attempt failed or its outcome is unknown. Do not auto-run it again.
+        ...(result.chat.activeStreamId
+          ? {
+              workflowRunId: result.chat.activeStreamId,
+              initialWorkflowScheduled: true,
+            }
+          : {}),
       });
     }
 
@@ -779,7 +787,9 @@ export async function POST(req: Request) {
         ...result.chat,
         ...(initialUserMessage ? { status: "queued" as const } : {}),
       },
-      ...(initialUserMessage ? { initialWorkflowScheduled: true } : {}),
+      ...(initialUserMessage
+        ? { initialMessageAccepted: true, initialWorkflowScheduled: true }
+        : {}),
     });
   } catch (error) {
     if (isVercelInvalidTokenError(error)) {

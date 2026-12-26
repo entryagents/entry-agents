@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { createHash } from "node:crypto";
 import { isKnownSandboxType, type SandboxState } from "@entry-agents/sandbox";
 import {
   and,
@@ -108,9 +109,40 @@ interface CreateSessionWithInitialChatInput {
   initialMessage?: Omit<NewChatMessage, "chatId">;
 }
 
+/** Persist the accepted target rather than comparing mutable current session
+ * state on retry. An auto-generated branch name is not part of the request;
+ * all explicitly selected branch/model/provider/permission settings are. */
+function initialSessionTargetHash(
+  input: Pick<CreateSessionWithInitialChatInput, "session" | "initialChat">,
+): string {
+  const { session, initialChat } = input;
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        projectId: session.projectId ?? null,
+        repoOwner: session.repoOwner ?? null,
+        repoName: session.repoName ?? null,
+        isNewBranch: session.isNewBranch ?? false,
+        branch: session.isNewBranch ? null : (session.branch ?? null),
+        cloneUrl: session.cloneUrl ?? null,
+        sandboxType: session.sandboxState?.type ?? null,
+        vercelProjectId: session.vercelProjectId ?? null,
+        vercelTeamId: session.vercelTeamId ?? null,
+        autoCommitPushOverride: session.autoCommitPushOverride ?? null,
+        autoCreatePrOverride: session.autoCreatePrOverride ?? null,
+        permissionModeOverride: session.permissionModeOverride ?? null,
+        globalSkillRefs: session.globalSkillRefs ?? [],
+        modelId: initialChat.modelId ?? null,
+        reasoningEffort: initialChat.reasoningEffort ?? null,
+      }),
+    )
+    .digest("hex");
+}
+
 export async function createSessionWithInitialChat(
   input: CreateSessionWithInitialChatInput,
 ) {
+  const targetHash = initialSessionTargetHash(input);
   try {
     return await db.transaction(async (tx) => {
       const [session] = await tx
@@ -148,6 +180,8 @@ export async function createSessionWithInitialChat(
           .insert(chatMessages)
           .values({
             ...input.initialMessage,
+            // Server-owned receipt; survives later changes to branch/model.
+            metadata: { initialSessionTargetHash: targetHash },
             chatId: chat.id,
           })
           .onConflictDoNothing({ target: chatMessages.id })
@@ -168,7 +202,12 @@ export async function createSessionWithInitialChat(
     // when the submitted message and target match; never expose another
     // user's collision, or schedule a second paid workflow.
     const [existing] = await db
-      .select({ session: sessions, chat: chats, parts: chatMessages.parts })
+      .select({
+        session: sessions,
+        chat: chats,
+        parts: chatMessages.parts,
+        metadata: chatMessages.metadata,
+      })
       .from(chatMessages)
       .innerJoin(chats, eq(chats.id, chatMessages.chatId))
       .innerJoin(sessions, eq(sessions.id, chats.sessionId))
@@ -184,11 +223,12 @@ export async function createSessionWithInitialChat(
     if (
       existing &&
       isDeepStrictEqual(existing.parts, input.initialMessage.parts) &&
-      (existing.session.projectId ?? null) ===
-        (input.session.projectId ?? null) &&
-      (existing.session.repoOwner ?? null) ===
-        (input.session.repoOwner ?? null) &&
-      (existing.session.repoName ?? null) === (input.session.repoName ?? null)
+      // Only reuse a previously accepted target. Legacy rows lack an
+      // immutable receipt; fail closed rather than misidentify a replay.
+      existing.metadata !== null &&
+      typeof existing.metadata === "object" &&
+      "initialSessionTargetHash" in existing.metadata &&
+      existing.metadata.initialSessionTargetHash === targetHash
     ) {
       return {
         session: normalizeSessionRecord(existing.session),

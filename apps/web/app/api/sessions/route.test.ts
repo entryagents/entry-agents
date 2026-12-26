@@ -42,6 +42,7 @@ let currentSession: {
   },
 };
 let existingSessionCount = 0;
+let replayedCreationStatus: "failed" | "running" | null = null;
 const historyListCalls: Array<{
   userId: string;
   options: Record<string, unknown>;
@@ -142,6 +143,18 @@ mock.module("@/lib/db/sessions", () => ({
     initialChat: Record<string, unknown>;
     initialMessage?: Record<string, unknown>;
   }) => {
+    if (replayedCreationStatus)
+      return {
+        session: { ...input.session, id: "accepted-session" },
+        chat: {
+          ...input.initialChat,
+          id: "accepted-chat",
+          status: replayedCreationStatus,
+          activeStreamId:
+            replayedCreationStatus === "running" ? "wrun-accepted" : null,
+        },
+        created: false,
+      };
     createCalls.push(input.session);
     createChatCalls.push(input.initialChat);
     if (input.initialMessage) {
@@ -279,6 +292,7 @@ describe("/api/sessions POST vercel project linking", () => {
     releaseWorkflowStart = null;
     notifyWorkflowStartEntered = null;
     backgroundTasks.length = 0;
+    replayedCreationStatus = null;
     createCalls.length = 0;
     createChatCalls.length = 0;
     upsertCalls.length = 0;
@@ -754,5 +768,35 @@ describe("/api/sessions POST vercel project linking", () => {
     expect(createChatCalls[0]?.id).not.toBe("review-chat");
     expect(JSON.stringify(persistedMessages[0])).toContain(reviewSha);
     expect(markedFixRuns).toEqual(["review-1"]);
+  });
+
+  test("replay of persisted initial input reflects scheduling state without launching again", async () => {
+    const { POST } = await routeModulePromise;
+    const data = {
+      initialMessage: {
+        id: "existing-input",
+        role: "user",
+        parts: [{ type: "text", text: "Existing request" }],
+      },
+    };
+    replayedCreationStatus = "failed";
+    const failed = await POST(createJsonRequest(data));
+    expect(failed.status).toBe(200);
+    const failedBody = await failed.json();
+    expect(failedBody).toMatchObject({
+      initialMessageAccepted: true,
+      chat: { id: "accepted-chat", status: "failed" },
+    });
+    expect(failedBody.initialWorkflowScheduled).toBeUndefined();
+    expect(backgroundTasks).toHaveLength(0);
+    replayedCreationStatus = "running";
+    const active = await POST(createJsonRequest(data));
+    expect(await active.json()).toMatchObject({
+      initialMessageAccepted: true,
+      initialWorkflowScheduled: true,
+      workflowRunId: "wrun-accepted",
+    });
+    expect(backgroundTasks).toHaveLength(0);
+    replayedCreationStatus = null;
   });
 });

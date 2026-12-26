@@ -411,6 +411,7 @@ export function SessionsIndexShell() {
           chat,
           workflowRunId,
           initialWorkflowScheduled,
+          initialMessageAccepted,
         } = await createSession({
           ...(initialTitle ? { title: initialTitle } : {}),
           ...repoPayload,
@@ -435,7 +436,9 @@ export function SessionsIndexShell() {
           workflowRunId || initialWorkflowScheduled,
         );
 
-        if (!serverStartedWorkflow) {
+        const startFallbackWorkflow =
+          !serverStartedWorkflow && !initialMessageAccepted;
+        if (startFallbackWorkflow) {
           await startInitialChatOnServer({
             sessionId: createdSession.id,
             chatId: chat.id,
@@ -445,43 +448,44 @@ export function SessionsIndexShell() {
 
         router.push(`/chats/${chat.id}`, { scroll: false });
 
-        void globalMutate<{
-          sessions: SessionWithUnread[];
-          archivedCount?: number;
-        }>(
-          "/api/sessions",
-          (current) => {
-            if (!current) return current;
-            return {
-              ...current,
-              sessions: current.sessions.map((s) =>
-                s.id === createdSession.id
-                  ? { ...s, hasStreaming: true, latestChatId: chat.id }
-                  : s,
-              ),
-            };
-          },
-          { revalidate: false },
-        );
+        if (!initialMessageAccepted || serverStartedWorkflow) {
+          void globalMutate<{
+            sessions: SessionWithUnread[];
+            archivedCount?: number;
+          }>(
+            "/api/sessions",
+            (current) => {
+              if (!current) return current;
+              return {
+                ...current,
+                sessions: current.sessions.map((s) =>
+                  s.id === createdSession.id
+                    ? { ...s, hasStreaming: true, latestChatId: chat.id }
+                    : s,
+                ),
+              };
+            },
+            { revalidate: false },
+          );
 
-        void globalMutate<{
-          chats?: Array<Record<string, unknown>>;
-          defaultModelId?: string | null;
-        }>(
-          `/api/sessions/${createdSession.id}/chats`,
-          (current) => {
-            if (!current?.chats) return current;
-            return {
-              ...current,
-              chats: current.chats.map((c) =>
-                c.id === chat.id ? { ...c, isStreaming: true } : c,
-              ),
-            };
-          },
-          { revalidate: false },
-        );
-
-        if (!serverStartedWorkflow) {
+          void globalMutate<{
+            chats?: Array<Record<string, unknown>>;
+            defaultModelId?: string | null;
+          }>(
+            `/api/sessions/${createdSession.id}/chats`,
+            (current) => {
+              if (!current?.chats) return current;
+              return {
+                ...current,
+                chats: current.chats.map((c) =>
+                  c.id === chat.id ? { ...c, isStreaming: true } : c,
+                ),
+              };
+            },
+            { revalidate: false },
+          );
+        }
+        if (startFallbackWorkflow) {
           void generateAndApplyInitialTitle({
             sessionId: createdSession.id,
             chatId: chat.id,
