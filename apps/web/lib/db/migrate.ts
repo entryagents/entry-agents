@@ -2,7 +2,7 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import postgres from "postgres";
-import { shouldApplyBuildMigrations } from "./migration-environment-policy";
+import { shouldApplyBuildMigrations } from "./migration-environment-policy.ts";
 
 const MIGRATIONS_FOLDER = "./lib/db/migrations";
 const MIGRATIONS_SCHEMA = "drizzle";
