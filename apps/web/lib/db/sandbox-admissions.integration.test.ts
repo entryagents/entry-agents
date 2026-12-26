@@ -335,6 +335,39 @@ describe("Entry actual queue storage API (SQL adapter)", () => {
       await getSandboxAdmissionBySessionId({ userId: "a", sessionId: "a2" }),
     ).toMatchObject({ queueId: second.queueId, position: 1 });
   });
+  test("own exact name-only recovery does not double count prospective identity", async () => {
+    rows.sessions[0].sandboxState = {
+      type: "boxd",
+      machineName: "machine-a1",
+    };
+    expect((await request("a1")).sessionId).toBe("a1");
+    expect(rows.sandbox_admissions[0].status).toBe("reserved");
+  });
+  test("foreign name-only runtime consumes capacity even without machine ID", async () => {
+    rows.sessions.push(
+      session("old", "a", {
+        type: "boxd",
+        machineName: "old-machine",
+      }),
+    );
+    expect(await waiting("a1")).toBeInstanceOf(SandboxCapacityQueuedError);
+  });
+  test("persisted allocated vCPU weight overrides lower project size", async () => {
+    rows.users[0].plan = "scale_monthly";
+    rows.sessions.push(
+      session("heavy-one", "a", {
+        type: "boxd",
+        machineId: "heavy-vm-a",
+        allocatedVcpus: 4,
+      }),
+      session("heavy-two", "a", {
+        type: "boxd",
+        machineId: "heavy-vm-b",
+        allocatedVcpus: 4,
+      }),
+    );
+    expect(await waiting("a1")).toBeInstanceOf(SandboxCapacityQueuedError);
+  });
   test("plan change is checked anew and impossible waiting row removed", async () => {
     rows.users[0].plan = "scale_monthly";
     const plan = { requestedVcpus: 4 };
