@@ -6,7 +6,7 @@ import {
   getSandboxPlanPolicy,
   isSnapshotRestorable,
   resolveFreeTierSandboxReuse,
-  selectIdleSandboxesToEvict,
+  planSandboxAdmission,
   type SessionSandboxCandidate,
 } from "./sandbox-limits";
 import {
@@ -216,7 +216,7 @@ describe("100-scenario sandbox snapshot, eviction, reuse & concurrency matrix", 
         }
       }
 
-      const evictions = selectIdleSandboxesToEvict({
+      const decision = planSandboxAdmission({
         currentSessionId: `new_sess_${scenarioId}`,
         requestedProviderType: "boxd",
         maxConcurrentActiveVms: maxVms,
@@ -225,10 +225,12 @@ describe("100-scenario sandbox snapshot, eviction, reuse & concurrency matrix", 
       });
 
       const idleCount = totalVms - busyCount;
-      const expectedEvictions =
-        totalVms < maxVms ? 0 : Math.min(idleCount, totalVms - maxVms + 1);
-
-      expect(evictions).toHaveLength(expectedEvictions);
+      const needed = Math.max(0, totalVms - maxVms + 1);
+      const expectedAllowed = idleCount >= needed;
+      const evictions = decision.evictions;
+      expect(decision.allowed).toBe(expectedAllowed);
+      // Never lose idle workspaces when they cannot actually make room.
+      expect(evictions).toHaveLength(expectedAllowed ? needed : 0);
       // Never evict any busy session
       for (const ev of evictions) {
         for (const sid of ev.sessionIds) {
@@ -284,8 +286,17 @@ describe("100-scenario sandbox snapshot, eviction, reuse & concurrency matrix", 
 
       const policy = getSandboxPlanPolicy(plan, isAdmin);
       if (policy.sharedVm) {
-        // Free & Plus always reuse single shared VM
-        expect(["keep-existing", "attach-existing"]).toContain(res.mode);
+        // Single-VM plans share compatible workspaces only. An unrelated
+        // project needs admission for a new VM; no checkout of existing disk.
+        expect(res.mode).toBe(
+          sameProject
+            ? hasExistingVm
+              ? "keep-existing"
+              : "attach-existing"
+            : hasExistingVm
+              ? "detach-and-provision-fresh"
+              : "provision-first",
+        );
       } else if (hasExistingVm && !sameProject) {
         // Upgraded from Free/Plus shared VM across different projects -> detach
         expect(res.mode).toBe("detach-and-provision-fresh");

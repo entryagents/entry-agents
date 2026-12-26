@@ -2,6 +2,7 @@ import type { SandboxState } from "@entry-agents/sandbox";
 import {
   FREE_USER_SANDBOX_INACTIVITY_TIMEOUT_MS,
   getSandboxRuntimeHandle,
+  getSessionSandboxGroupKey,
 } from "@/lib/billing/sandbox-limits";
 
 export interface UpgradeReconcileSessionInput {
@@ -9,6 +10,12 @@ export interface UpgradeReconcileSessionInput {
   status: string;
   sandboxState: SandboxState | null;
   lifecycleState?: string | null;
+  projectId?: string | null;
+  repoOwner?: string | null;
+  repoName?: string | null;
+  branch?: string | null;
+  activeSandboxCommand?: unknown;
+  sandboxProvisioningRunId?: string | null;
   lastActivityAt?: Date | null;
   updatedAt?: Date | null;
   hibernateAfter?: Date | null;
@@ -41,6 +48,7 @@ function getSessionRecencyMs(s: UpgradeReconcileSessionInput): number {
 export function planUpgradeSandboxReconciliation(
   sessions: UpgradeReconcileSessionInput[],
   nowMs: number = Date.now(),
+  busySessionIds: ReadonlySet<string> = new Set(),
 ): UpgradeReconcilePlan {
   const byHandle = new Map<string, UpgradeReconcileSessionInput[]>();
 
@@ -65,6 +73,24 @@ export function planUpgradeSandboxReconciliation(
       continue;
     }
 
+    // Compatibility within a paid project is intentional. If any alias
+    // has a live run, command, or provisioning/cleanup claim, defer the
+    // entire reconciliation so a newer chat cannot detach its writer.
+    if (
+      group.some(
+        (s) =>
+          busySessionIds.has(s.id) ||
+          s.activeSandboxCommand ||
+          s.sandboxProvisioningRunId ||
+          ["provisioning", "migrating", "restoring", "hibernating"].includes(
+            s.lifecycleState ?? "",
+          ),
+      )
+    ) {
+      keptSessions.push(...group);
+      continue;
+    }
+
     const sorted = group.toSorted((a, b) => {
       const aActive = a.status !== "archived" ? 1 : 0;
       const bActive = b.status !== "archived" ? 1 : 0;
@@ -75,7 +101,13 @@ export function planUpgradeSandboxReconciliation(
     const winner = sorted[0];
     if (winner) keptSessions.push(winner);
     for (const loser of sorted.slice(1)) {
-      detachSet.add(loser.id);
+      const compatible =
+        winner &&
+        getSessionSandboxGroupKey(winner) ===
+          getSessionSandboxGroupKey(loser) &&
+        (!winner.branch || !loser.branch || winner.branch === loser.branch);
+      if (compatible) keptSessions.push(loser);
+      else detachSet.add(loser.id);
     }
   }
 

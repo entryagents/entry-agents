@@ -65,4 +65,62 @@ describe("planUpgradeSandboxReconciliation", () => {
     expect(plan.detachSessionIds).toEqual([]);
     expect(plan.refreshTimeoutSessionIds).toEqual([]);
   });
+  test("same project and branch aliases remain attached after paid resume", () => {
+    const state = makeState("shared");
+    const plan = planUpgradeSandboxReconciliation([
+      {
+        id: "old",
+        status: "active",
+        sandboxState: state,
+        repoOwner: "owner",
+        repoName: "repo",
+        branch: "main",
+      },
+      {
+        id: "new",
+        status: "active",
+        sandboxState: state,
+        repoOwner: "owner",
+        repoName: "repo",
+        branch: "main",
+      },
+    ]);
+    expect(plan.detachSessionIds).toEqual([]);
+  });
+
+  test("a busy older workspace can never be detached in favor of the new chat", () => {
+    const state = makeState("shared");
+    const sessions = [
+      {
+        id: "old",
+        status: "active",
+        sandboxState: state,
+        lastActivityAt: new Date(0),
+        projectId: "A",
+      },
+      {
+        id: "new",
+        status: "active",
+        sandboxState: state,
+        lastActivityAt: new Date(1000),
+        projectId: "B",
+      },
+    ];
+    expect(
+      planUpgradeSandboxReconciliation(sessions, 2000, new Set(["old"]))
+        .detachSessionIds,
+    ).toEqual([]);
+    expect(
+      planUpgradeSandboxReconciliation(
+        [
+          { ...sessions[0]!, activeSandboxCommand: { id: "writer" } },
+          sessions[1]!,
+        ],
+        2000,
+      ).detachSessionIds,
+    ).toEqual([]);
+    expect(
+      planUpgradeSandboxReconciliation(sessions, 2000).detachSessionIds,
+    ).toEqual(["old"]);
+  });
 });
