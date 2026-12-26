@@ -89,6 +89,41 @@ export async function PATCH(
     return Response.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return Response.json({ error: "Invalid session update" }, { status: 400 });
+  }
+  // Session kind and read-only policy are server-owned. TypeScript alone
+  // does not remove extra fields from the JSON object passed to updateSession.
+  const allowedFields = new Set([
+    "title",
+    "projectId",
+    "status",
+    "linesAdded",
+    "linesRemoved",
+    "prNumber",
+    "prStatus",
+    "permissionModeOverride",
+    "autoCommitPushOverride",
+    "autoCreatePrOverride",
+  ]);
+  if (Object.keys(body).some((key) => !allowedFields.has(key))) {
+    return Response.json(
+      { error: "Unsupported session update field" },
+      { status: 400 },
+    );
+  }
+  if (
+    (existingSession.kind === "pr_review" || existingSession.readOnlyGithub) &&
+    existingSession.status === "archived" &&
+    body.status &&
+    body.status !== "archived"
+  ) {
+    return Response.json(
+      { error: "Completed review is read-only. Start a separate fix chat." },
+      { status: 409 },
+    );
+  }
+
   const shouldStopSandboxAfterArchive =
     body.status === "archived" && existingSession.status !== "archived";
 

@@ -1395,16 +1395,35 @@ export async function startNextQueuedWorkflowInternal(
       claimChatActiveStreamId,
       getChatById,
       getChatMessages,
+      getSessionById,
       setChatRunStatus,
     } = await import("@/lib/db/sessions");
     const chat = await getChatById(params.chatId);
     if (
       !chat ||
+      chat.sessionId !== params.sessionId ||
       (!params.allowFromCancelled && chat.status === "cancelled") ||
       chat.activeStreamId !== null
     ) {
       return { started: false };
     }
+
+    const session = await getSessionById(params.sessionId);
+    if (
+      !session ||
+      session.userId !== params.userId ||
+      session.status === "archived" ||
+      session.kind === "pr_review" ||
+      session.readOnlyGithub
+    ) {
+      return { started: false };
+    }
+    const { resolveFollowUpConstraints } =
+      await import("@/lib/chat/follow-up-constraints");
+    const followUpConstraints = await resolveFollowUpConstraints(
+      session,
+      params.chatId,
+    );
 
     const dequeued = await dequeueNextQueuedUserMessageInternal(params.chatId);
     if (!dequeued) {
@@ -1439,6 +1458,7 @@ export async function startNextQueuedWorkflowInternal(
             authSession: params.authSession,
             assistantId: generateId(),
             inputMessagesPersisted: true,
+            ...followUpConstraints,
             ...(params.maxSteps !== undefined
               ? { maxSteps: params.maxSteps }
               : {}),

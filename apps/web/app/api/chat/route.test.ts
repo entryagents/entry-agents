@@ -19,6 +19,8 @@ interface TestSessionRecord {
   repoOwner: string;
   repoName: string;
   status: "running" | "archived";
+  kind?: "interactive" | "automation" | "pr_review";
+  readOnlyGithub?: boolean;
   prNumber?: number | null;
   autoCommitPushOverride?: boolean | null;
   autoCreatePrOverride?: boolean | null;
@@ -35,6 +37,14 @@ interface TestChatRecord {
   lastAssistantMessageAt?: Date | null;
 }
 
+let originalAutomationRun: {
+  sessionId: string;
+  userId: string;
+  executionMode: string;
+} | null = null;
+mock.module("@/lib/db/automations", () => ({
+  getAutomationRunByChatId: async () => originalAutomationRun,
+}));
 let sessionRecord: TestSessionRecord | null;
 let chatRecord: TestChatRecord | null;
 let currentAuthSession: {
@@ -302,6 +312,7 @@ describe("/api/chat route", () => {
     compareAndSetDefaultResult = true;
     compareAndSetResults = [];
     startCalls = [];
+    originalAutomationRun = null;
     routeEvents = [];
     cachedSkillsState = null;
     discoverSkillDirsCalls = [];
@@ -414,6 +425,40 @@ describe("/api/chat route", () => {
       (startCalls[0]?.[1] as Array<{ maxSteps?: number }> | undefined)?.[0]
         ?.maxSteps,
     ).toBeUndefined();
+  });
+
+  test("review follow-up preserves server-owned read-only and sandbox-free flags without reposting the original review", async () => {
+    if (!sessionRecord) throw new Error("missing fixture");
+    sessionRecord.kind = "pr_review";
+    const { POST } = await routeModulePromise;
+    expect((await POST(createValidRequest())).ok).toBe(true);
+    const options = (
+      startCalls[0]?.[1] as Array<Record<string, unknown>> | undefined
+    )?.[0];
+    expect(options).toMatchObject({
+      readOnlyGithub: true,
+      sandboxFreeOnly: true,
+    });
+    expect(options?.prReviewRunId).toBeUndefined();
+    expect(options?.unattended).toBeUndefined();
+  });
+
+  test("sandbox-free automation follow-up retains sandbox-free runtime flags", async () => {
+    if (!sessionRecord) throw new Error("missing fixture");
+    sessionRecord.kind = "automation";
+    originalAutomationRun = {
+      userId: sessionRecord.userId,
+      sessionId: sessionRecord.id,
+      executionMode: "sandbox_free",
+    };
+    const { POST } = await routeModulePromise;
+    expect((await POST(createValidRequest())).ok).toBe(true);
+    const options = (
+      startCalls[0]?.[1] as Array<Record<string, unknown>> | undefined
+    )?.[0];
+    expect(options).toMatchObject({ sandboxFreeOnly: true });
+    expect(options?.automationRunId).toBeUndefined();
+    expect(options?.automationId).toBeUndefined();
   });
 
   test("defers selected model resolution to the workflow", async () => {

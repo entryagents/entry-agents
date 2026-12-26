@@ -2,6 +2,7 @@ import {
   requireAuthenticatedUser,
   requireOwnedSessionChat,
 } from "@/app/api/sessions/_lib/session-context";
+import { isIsolatedRunSession } from "@/lib/chat/follow-up-constraints";
 import { forkChatThroughMessage, getChatById } from "@/lib/db/sessions";
 
 type RouteContext = {
@@ -32,6 +33,13 @@ export async function POST(req: Request, context: RouteContext) {
   });
   if (!chatContext.ok) {
     return chatContext.response;
+  }
+
+  if (isIsolatedRunSession(chatContext.sessionRecord)) {
+    return Response.json(
+      { error: "Start a separate chat to preserve the original run history." },
+      { status: 409 },
+    );
   }
 
   let body: ForkChatRequest;

@@ -20,6 +20,7 @@ import {
 import { createCancelableReadableStream } from "@/lib/chat/create-cancelable-readable-stream";
 import { withSseHeartbeat } from "@/lib/chat/sse-heartbeat";
 import { verifyRunState } from "@/lib/workflow-run-recovery";
+import { resolveFollowUpConstraints } from "@/lib/chat/follow-up-constraints";
 import { sanitizeMessageForDatabase } from "@/lib/chat/sanitize-db-message";
 import {
   requireAuthenticatedUser,
@@ -144,6 +145,11 @@ export async function POST(req: Request) {
     }
   }
 
+  const followUpConstraints = await resolveFollowUpConstraints(
+    sessionRecord,
+    chatId,
+  );
+
   // Mark the chat queued BEFORE persisting messages: it is one lightweight
   // UPDATE, and running it first keeps concurrent stream probes from
   // observing an idle window (activeStreamId null, status not queued) while
@@ -202,6 +208,7 @@ export async function POST(req: Request) {
           // ingress DB writes actually succeeded; on transient failure the
           // durable workflow step retries persistence automatically.
           inputMessagesPersisted,
+          ...followUpConstraints,
           ...(sanitizedTeamRoleModels
             ? { teamRoleModels: sanitizedTeamRoleModels }
             : {}),

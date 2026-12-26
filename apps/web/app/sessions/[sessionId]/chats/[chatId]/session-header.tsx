@@ -156,12 +156,13 @@ export function SessionHeader() {
   ]);
 
   const handleGitPanelToggle = useCallback(() => {
+    if (session.archivedReview) return;
     if (gitPanelOpen) {
       setGitPanelOpen(false);
       return;
     }
     openGitPanel();
-  }, [gitPanelOpen, openGitPanel, setGitPanelOpen]);
+  }, [gitPanelOpen, openGitPanel, session.archivedReview, setGitPanelOpen]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -252,28 +253,32 @@ export function SessionHeader() {
           </DropdownMenuContent>
         </DropdownMenu>
 
-        <span
-          className="topbar-panel"
-          data-away={gitPanelOpen || undefined}
-          inert={gitPanelOpen && !isMobile ? true : undefined}
-        >
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                className="topbar-icon-btn opacity-70 hover:opacity-100"
-                data-active={gitPanelOpen ? "true" : undefined}
-                onClick={handleGitPanelToggle}
-                aria-label={gitPanelOpen ? "Hide workspace" : "Show workspace"}
-              >
-                <PanelRight size={15} strokeWidth={1.6} aria-hidden="true" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              {gitPanelOpen ? "Hide workspace" : "Show workspace"}
-            </TooltipContent>
-          </Tooltip>
-        </span>
+        {!session.archivedReview && (
+          <span
+            className="topbar-panel"
+            data-away={gitPanelOpen || undefined}
+            inert={gitPanelOpen && !isMobile ? true : undefined}
+          >
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  className="topbar-icon-btn opacity-70 hover:opacity-100"
+                  data-active={gitPanelOpen ? "true" : undefined}
+                  onClick={handleGitPanelToggle}
+                  aria-label={
+                    gitPanelOpen ? "Hide workspace" : "Show workspace"
+                  }
+                >
+                  <PanelRight size={15} strokeWidth={1.6} aria-hidden="true" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                {gitPanelOpen ? "Hide workspace" : "Show workspace"}
+              </TooltipContent>
+            </Tooltip>
+          </span>
+        )}
       </div>
     </header>
   );

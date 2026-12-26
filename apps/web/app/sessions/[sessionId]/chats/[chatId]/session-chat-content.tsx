@@ -3012,6 +3012,12 @@ export function SessionChatContent({
   const shouldRefreshRestoredWorkspaceRef = useRef(false);
 
   const isArchived = session.status === "archived";
+  const isArchivedReview =
+    isArchived && (session.kind === "pr_review" || session.readOnlyGithub);
+  const reviewHistoryHref =
+    session.repoOwner && session.repoName
+      ? `/github/${encodeURIComponent(session.repoOwner)}/${encodeURIComponent(session.repoName)}?tab=reviews`
+      : "/chats";
 
   // After a snapshot restore, wait for the live workspace hooks to be active
   // again before forcing refreshes. Calling the pre-restore callbacks inside
@@ -3776,83 +3782,84 @@ export function SessionChatContent({
       ? "/home/boxd/workspace"
       : "/vercel/sandbox";
 
-  const workspaceElement = gitPanelOpen ? (
-    <WorkspacePanel
-      session={session}
-      cwd={sandboxCwd}
-      devServer={devServer}
-      messages={messages}
-      hasRepo={hasRepo}
-      hasExistingPr={hasExistingPr}
-      existingPrUrl={existingPrUrl}
-      prDeploymentUrl={prDeploymentUrl}
-      buildingDeploymentUrl={buildingDeploymentUrl}
-      failedDeploymentUrl={failedDeploymentUrl}
-      isDeploymentStale={isDeploymentStale}
-      isDeploymentFailed={isDeploymentFailed}
-      hasUncommittedGitChanges={hasUncommittedGitChanges}
-      supportsRepoCreation={supportsRepoCreation}
-      hasDiff={Boolean(diff || session.cachedDiff)}
-      canCloseAndArchive={canCloseAndArchive}
-      diffFiles={diff?.files ?? null}
-      diffSummary={diff?.summary ?? null}
-      diffRefreshing={diffRefreshing}
-      onCreateRepoClick={() => setRepoDialogOpen(true)}
-      autoCommitEnabled={autoCommitToggleValue}
-      autoCreatePrEnabled={autoCreatePrToggleValue}
-      onAutoCommitToggle={handleAutoCommitToggle}
-      onAutoCreatePrToggle={handleAutoCreatePrToggle}
-      isTogglingAutoCommit={isTogglingAutoCommit}
-      isTogglingAutoCreatePr={isTogglingAutoCreatePr}
-      refreshDiff={refreshDiff}
-      onMerged={handleMerged}
-      onCloseAndArchiveClick={() => setCloseDialogOpen(true)}
-      onFixChecks={handleFixChecks}
-      onFixConflicts={(baseBranchRef: string) =>
-        handleFixConflicts(baseBranchRef)
-      }
-      hasSandbox={sandboxInfo !== null}
-      gitStatus={gitStatus}
-      gitStatusLoading={gitStatusLoading}
-      refreshGitStatus={refreshGitStatus}
-      onCommitted={handleCommitted}
-      isAgentWorking={hasPendingResponse || isChatInFlight}
-      onPrDetected={(pr: {
-        prNumber: number;
-        prStatus: "open" | "merged" | "closed";
-      }) => {
-        updateSessionPullRequest(pr);
-        void refreshGitStatus().catch(() => {});
-      }}
-      onGitMessage={upsertSyntheticAssistantGitMessage}
-      files={files}
-      filesLoading={filesLoading}
-      refreshFiles={refreshFiles}
-      isWorkspaceExpanded={isWorkspaceExpanded}
-      onToggleWorkspaceExpand={() => setIsWorkspaceExpanded((prev) => !prev)}
-      modelId={chatInfo.modelId}
-      modelOptions={modelOptions}
-      contextLimit={contextLimit}
-      isParentStreaming={effectiveStatus === "streaming"}
-      teamRoleModels={teamRoleModels}
-      onUpdateRoleModel={updateTeamRoleModel}
-      isFreeTierLocked={userPlan?.modelAccess === "starter-only"}
-      freePlanModelId={freePlanModelId}
-      freeTierAllowedModelIds={freeTierAllowedModelIds}
-      onSelectSubagent={(subagentId, title, subagentType) =>
-        openSubagentTab(subagentId, title, subagentType)
-      }
-      onStopRun={handleStopStream}
-      onCompactConversation={() => void handleCompactConversation()}
-      isCompacting={isCompacting}
-      onMentionInChat={(mentionText) => {
-        composerRef.current?.appendMention(mentionText);
-        if (typeof window !== "undefined" && window.innerWidth < 1024) {
-          setGitPanelOpen(false);
+  const workspaceElement =
+    gitPanelOpen && !isArchivedReview ? (
+      <WorkspacePanel
+        session={session}
+        cwd={sandboxCwd}
+        devServer={devServer}
+        messages={messages}
+        hasRepo={hasRepo}
+        hasExistingPr={hasExistingPr}
+        existingPrUrl={existingPrUrl}
+        prDeploymentUrl={prDeploymentUrl}
+        buildingDeploymentUrl={buildingDeploymentUrl}
+        failedDeploymentUrl={failedDeploymentUrl}
+        isDeploymentStale={isDeploymentStale}
+        isDeploymentFailed={isDeploymentFailed}
+        hasUncommittedGitChanges={hasUncommittedGitChanges}
+        supportsRepoCreation={supportsRepoCreation}
+        hasDiff={Boolean(diff || session.cachedDiff)}
+        canCloseAndArchive={canCloseAndArchive}
+        diffFiles={diff?.files ?? null}
+        diffSummary={diff?.summary ?? null}
+        diffRefreshing={diffRefreshing}
+        onCreateRepoClick={() => setRepoDialogOpen(true)}
+        autoCommitEnabled={autoCommitToggleValue}
+        autoCreatePrEnabled={autoCreatePrToggleValue}
+        onAutoCommitToggle={handleAutoCommitToggle}
+        onAutoCreatePrToggle={handleAutoCreatePrToggle}
+        isTogglingAutoCommit={isTogglingAutoCommit}
+        isTogglingAutoCreatePr={isTogglingAutoCreatePr}
+        refreshDiff={refreshDiff}
+        onMerged={handleMerged}
+        onCloseAndArchiveClick={() => setCloseDialogOpen(true)}
+        onFixChecks={handleFixChecks}
+        onFixConflicts={(baseBranchRef: string) =>
+          handleFixConflicts(baseBranchRef)
         }
-      }}
-    />
-  ) : null;
+        hasSandbox={sandboxInfo !== null}
+        gitStatus={gitStatus}
+        gitStatusLoading={gitStatusLoading}
+        refreshGitStatus={refreshGitStatus}
+        onCommitted={handleCommitted}
+        isAgentWorking={hasPendingResponse || isChatInFlight}
+        onPrDetected={(pr: {
+          prNumber: number;
+          prStatus: "open" | "merged" | "closed";
+        }) => {
+          updateSessionPullRequest(pr);
+          void refreshGitStatus().catch(() => {});
+        }}
+        onGitMessage={upsertSyntheticAssistantGitMessage}
+        files={files}
+        filesLoading={filesLoading}
+        refreshFiles={refreshFiles}
+        isWorkspaceExpanded={isWorkspaceExpanded}
+        onToggleWorkspaceExpand={() => setIsWorkspaceExpanded((prev) => !prev)}
+        modelId={chatInfo.modelId}
+        modelOptions={modelOptions}
+        contextLimit={contextLimit}
+        isParentStreaming={effectiveStatus === "streaming"}
+        teamRoleModels={teamRoleModels}
+        onUpdateRoleModel={updateTeamRoleModel}
+        isFreeTierLocked={userPlan?.modelAccess === "starter-only"}
+        freePlanModelId={freePlanModelId}
+        freeTierAllowedModelIds={freeTierAllowedModelIds}
+        onSelectSubagent={(subagentId, title, subagentType) =>
+          openSubagentTab(subagentId, title, subagentType)
+        }
+        onStopRun={handleStopStream}
+        onCompactConversation={() => void handleCompactConversation()}
+        isCompacting={isCompacting}
+        onMentionInChat={(mentionText) => {
+          composerRef.current?.appendMention(mentionText);
+          if (typeof window !== "undefined" && window.innerWidth < 1024) {
+            setGitPanelOpen(false);
+          }
+        }}
+      />
+    ) : null;
 
   return (
     <>
@@ -3860,6 +3867,7 @@ export function SessionChatContent({
       {headerActionsNode &&
         createPortal(
           <ContextUsageHeaderButton
+            variant={isArchivedReview ? "popover" : "panel"}
             messages={renderMessages}
             modelId={chatInfo.modelId ?? ""}
             modelOptions={modelOptions}
@@ -4054,7 +4062,7 @@ export function SessionChatContent({
                           messageStartedAtMap={messageStartedAtMap}
                           lastSendTimestamp={lastSendTimestampRef.current}
                           lastUserMessageSentAt={lastUserMessageSentAt}
-                          readOnly={false}
+                          readOnly={isArchivedReview}
                           agentName="Entry"
                           emptyStateMessage="Send a message to get started"
                           showThinkingIndicator={showThinkingIndicator}
@@ -4189,133 +4197,153 @@ export function SessionChatContent({
                       upgradeLimitModal.openModal("free_daily_limit")
                     }
                   />
-                  <ChatComposer
-                    ref={composerRef}
-                    chatId={chatInfo.id}
-                    sentPrompts={sentPrompts}
-                    onRunShellCommand={handleRunShellCommand}
-                    contextInfo={composerContextInfo}
-                    contextUsageSlot={
-                      <span className="inline-flex md:hidden">
-                        <ContextUsageHeaderButton
-                          variant="popover"
-                          messages={renderMessages}
-                          modelId={chatInfo.modelId ?? ""}
-                          modelOptions={modelOptions}
-                          contextLimit={contextLimit}
-                          onCompactConversation={() =>
-                            void handleCompactConversation()
+                  {isArchivedReview ? (
+                    <div className="rounded-xl border border-border bg-muted/20 px-4 py-3 text-sm">
+                      <p className="font-medium">
+                        Completed review · read-only history
+                      </p>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        Review the original findings and start a separate fix
+                        chat from PR Reviews. No workspace is started here.
+                      </p>
+                      <Link
+                        className="mt-3 inline-flex text-sm font-medium underline underline-offset-4"
+                        href={reviewHistoryHref}
+                      >
+                        Open PR Reviews to start a fix
+                      </Link>
+                    </div>
+                  ) : (
+                    <ChatComposer
+                      ref={composerRef}
+                      chatId={chatInfo.id}
+                      sentPrompts={sentPrompts}
+                      onRunShellCommand={handleRunShellCommand}
+                      contextInfo={composerContextInfo}
+                      contextUsageSlot={
+                        <span className="inline-flex md:hidden">
+                          <ContextUsageHeaderButton
+                            variant="popover"
+                            messages={renderMessages}
+                            modelId={chatInfo.modelId ?? ""}
+                            modelOptions={modelOptions}
+                            contextLimit={contextLimit}
+                            onCompactConversation={() =>
+                              void handleCompactConversation()
+                            }
+                            isCompacting={isCompacting}
+                            isBusy={isChatInFlight}
+                          />
+                        </span>
+                      }
+                      isArchived={isArchived}
+                      isChatInFlight={isChatInFlight}
+                      hasPendingResponse={hasPendingResponse}
+                      composerGate={composerGate}
+                      modelId={chatInfo.modelId}
+                      reasoningEffort={chatInfo.reasoningEffort}
+                      modelOptions={modelOptions}
+                      modelOptionsLoading={modelOptionsLoading}
+                      isFreeTierLocked={
+                        userPlan?.modelAccess === "starter-only"
+                      }
+                      freePlanModelId={freePlanModelId}
+                      freeTierAllowedModelIds={freeTierAllowedModelIds}
+                      onModelChange={handleModelChange}
+                      onReasoningEffortChange={handleReasoningEffortChange}
+                      onUpgradeRequired={handleUpgradeRequired}
+                      permissionMode={permissionMode}
+                      isTogglingPermissionMode={isTogglingPermissionMode}
+                      onPermissionModeChange={handlePermissionModeChange}
+                      files={files}
+                      filesLoading={filesLoading}
+                      skills={skills}
+                      skillsLoading={skillsLoading}
+                      pendingQuestions={pendingQuestions}
+                      hasPendingQuestion={hasPendingQuestion}
+                      onSubmitQuestionAnswers={handleQuestionSubmit}
+                      onCancelQuestion={handleQuestionCancel}
+                      hasPendingCredentials={hasPendingCredentials}
+                      pendingCredentialsInput={
+                        pendingCredentialsPart
+                          ? (pendingCredentialsPart.input as RequestCredentialsInputData)
+                          : null
+                      }
+                      onSubmitCredentials={handleCredentialsSubmit}
+                      onCancelCredentials={handleCredentialsCancel}
+                      queuedCount={queuedMessages.length}
+                      inboxUnreadCount={inboxUnreadCount}
+                      isSendingInbox={isSendingInbox}
+                      onSubmitMessage={submitBuiltMessage}
+                      onEnqueueMessage={enqueueComposerMessage}
+                      onSendInboxMessage={sendInboxMessage}
+                      onStopStream={handleStopStream}
+                      overlaySlot={
+                        <SandboxInputOverlay
+                          isArchived={isArchived}
+                          snapshotPending={isArchiveSnapshotPending}
+                          onUnarchive={unarchiveSession}
+                          router={router}
+                          freeTierBlocked={Boolean(composerGate)}
+                          freeTierBlockedReason={composerGate?.reason ?? null}
+                          onSwitchToFreeModel={
+                            !freeTierGate &&
+                            !creditGate &&
+                            isPaidModelBlockedForFreeUser &&
+                            unlockedFreeModelId
+                              ? () => {
+                                  void handleModelChange(unlockedFreeModelId);
+                                }
+                              : undefined
                           }
-                          isCompacting={isCompacting}
-                          isBusy={isChatInFlight}
                         />
-                      </span>
-                    }
-                    isArchived={isArchived}
-                    isChatInFlight={isChatInFlight}
-                    hasPendingResponse={hasPendingResponse}
-                    composerGate={composerGate}
-                    modelId={chatInfo.modelId}
-                    reasoningEffort={chatInfo.reasoningEffort}
-                    modelOptions={modelOptions}
-                    modelOptionsLoading={modelOptionsLoading}
-                    isFreeTierLocked={userPlan?.modelAccess === "starter-only"}
-                    freePlanModelId={freePlanModelId}
-                    freeTierAllowedModelIds={freeTierAllowedModelIds}
-                    onModelChange={handleModelChange}
-                    onReasoningEffortChange={handleReasoningEffortChange}
-                    onUpgradeRequired={handleUpgradeRequired}
-                    permissionMode={permissionMode}
-                    isTogglingPermissionMode={isTogglingPermissionMode}
-                    onPermissionModeChange={handlePermissionModeChange}
-                    files={files}
-                    filesLoading={filesLoading}
-                    skills={skills}
-                    skillsLoading={skillsLoading}
-                    pendingQuestions={pendingQuestions}
-                    hasPendingQuestion={hasPendingQuestion}
-                    onSubmitQuestionAnswers={handleQuestionSubmit}
-                    onCancelQuestion={handleQuestionCancel}
-                    hasPendingCredentials={hasPendingCredentials}
-                    pendingCredentialsInput={
-                      pendingCredentialsPart
-                        ? (pendingCredentialsPart.input as RequestCredentialsInputData)
-                        : null
-                    }
-                    onSubmitCredentials={handleCredentialsSubmit}
-                    onCancelCredentials={handleCredentialsCancel}
-                    queuedCount={queuedMessages.length}
-                    inboxUnreadCount={inboxUnreadCount}
-                    isSendingInbox={isSendingInbox}
-                    onSubmitMessage={submitBuiltMessage}
-                    onEnqueueMessage={enqueueComposerMessage}
-                    onSendInboxMessage={sendInboxMessage}
-                    onStopStream={handleStopStream}
-                    overlaySlot={
-                      <SandboxInputOverlay
-                        isArchived={isArchived}
-                        snapshotPending={isArchiveSnapshotPending}
-                        onUnarchive={unarchiveSession}
-                        router={router}
-                        freeTierBlocked={Boolean(composerGate)}
-                        freeTierBlockedReason={composerGate?.reason ?? null}
-                        onSwitchToFreeModel={
-                          !freeTierGate &&
-                          !creditGate &&
-                          isPaidModelBlockedForFreeUser &&
-                          unlockedFreeModelId
-                            ? () => {
-                                void handleModelChange(unlockedFreeModelId);
-                              }
-                            : undefined
-                        }
-                      />
-                    }
-                    topPanelsSlot={
-                      <>
-                        <UntilStrip
-                          until={untilState}
-                          ended={untilEnded}
-                          onCheckNow={checkUntilNow}
-                          onStop={stopUntil}
-                        />
-                        <ReviewBar
-                          onSendReview={async (formatted) => {
-                            return submitBuiltMessage({
-                              payload: { text: formatted },
-                              displayText: formatted,
-                            });
-                          }}
-                          disabled={Boolean(composerGate) || isArchived}
-                        />
-                        <QueuedPromptsPanel
-                          prompts={queuedMessages}
-                          isBusy={isChatInFlight || hasPendingResponse}
-                          onRemove={removeQueuedMessage}
-                          onEdit={updateQueuedMessageText}
-                          onReorder={reorderQueuedMessages}
-                          onSteerNow={(prompt) => {
-                            const text = prompt.displayText.trim();
-                            if (!text) return;
-                            void mutateQueue({
-                              op: "steer",
-                              id: prompt.id,
-                              expectedText: prompt.displayText,
-                            });
-                          }}
-                        />
-                        <LiveBrowserDock
-                          sessionId={session.id}
-                          messages={messages}
-                          isStreaming={isChatInFlight || hasPendingResponse}
-                        />
-                        <PinnedTodoPanel
-                          todos={latestTodos}
-                          isRunning={isChatInFlight || hasPendingResponse}
-                        />
-                      </>
-                    }
-                  />
+                      }
+                      topPanelsSlot={
+                        <>
+                          <UntilStrip
+                            until={untilState}
+                            ended={untilEnded}
+                            onCheckNow={checkUntilNow}
+                            onStop={stopUntil}
+                          />
+                          <ReviewBar
+                            onSendReview={async (formatted) => {
+                              return submitBuiltMessage({
+                                payload: { text: formatted },
+                                displayText: formatted,
+                              });
+                            }}
+                            disabled={Boolean(composerGate) || isArchived}
+                          />
+                          <QueuedPromptsPanel
+                            prompts={queuedMessages}
+                            isBusy={isChatInFlight || hasPendingResponse}
+                            onRemove={removeQueuedMessage}
+                            onEdit={updateQueuedMessageText}
+                            onReorder={reorderQueuedMessages}
+                            onSteerNow={(prompt) => {
+                              const text = prompt.displayText.trim();
+                              if (!text) return;
+                              void mutateQueue({
+                                op: "steer",
+                                id: prompt.id,
+                                expectedText: prompt.displayText,
+                              });
+                            }}
+                          />
+                          <LiveBrowserDock
+                            sessionId={session.id}
+                            messages={messages}
+                            isStreaming={isChatInFlight || hasPendingResponse}
+                          />
+                          <PinnedTodoPanel
+                            todos={latestTodos}
+                            isRunning={isChatInFlight || hasPendingResponse}
+                          />
+                        </>
+                      }
+                    />
+                  )}
                 </div>
               </div>
             </div>

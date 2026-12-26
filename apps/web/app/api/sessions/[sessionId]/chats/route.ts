@@ -1,5 +1,6 @@
 import { after } from "next/server";
 import type { WebAgentUIMessage } from "@/app/types";
+import { isIsolatedRunSession } from "@/lib/chat/follow-up-constraints";
 import { sanitizeMessageForDatabase } from "@/lib/chat/sanitize-db-message";
 import { sanitizePromptToTitle } from "@/lib/random-city";
 import { reasoningEffortSchema } from "@/lib/model-reasoning";
@@ -80,6 +81,16 @@ export async function POST(req: Request, context: RouteContext) {
     ]);
   if (!sessionContext.ok) {
     return sessionContext.response;
+  }
+
+  if (isIsolatedRunSession(sessionContext.sessionRecord)) {
+    return Response.json(
+      {
+        error:
+          "Start a separate chat rather than adding a child to an isolated run.",
+      },
+      { status: 409 },
+    );
   }
 
   let requestedChatId: string | null = null;

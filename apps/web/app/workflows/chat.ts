@@ -4847,6 +4847,8 @@ export async function runAgentWorkflow(options: Options) {
     didRecordWorkflowTelemetry = happyPathResult.telemetryPersisted;
 
     const canChainNextQueuedTurn =
+      !options.automationRunId &&
+      !options.prReviewRunId &&
       !wasAborted &&
       !exhaustedMaxSteps &&
       !wasTimedOut &&
@@ -5694,7 +5696,7 @@ const runAgentStep = async (
             repoName: githubContext.repoName,
             readOnly: stepReadOnlyGithub,
             commitAndPush: async (input) => {
-              if (stepReadOnlyGithub) {
+              if (stepReadOnlyGithub || agentOptions.sandboxFreeOnly) {
                 return {
                   committed: false,
                   pushed: false,
@@ -5734,6 +5736,13 @@ const runAgentStep = async (
               });
             },
             createPullRequest: async (input) => {
+              if (stepReadOnlyGithub || agentOptions.sandboxFreeOnly) {
+                return {
+                  success: false,
+                  error:
+                    "This run cannot create a pull request. Start a separate fix chat.",
+                };
+              }
               if (
                 !githubContext.hasRepo ||
                 !githubContext.repoOwner ||
@@ -5766,6 +5775,13 @@ const runAgentStep = async (
               });
             },
             request: async (input) => {
+              if (stepReadOnlyGithub && input.method !== "GET") {
+                return {
+                  success: false,
+                  error:
+                    "Read-only PR review mode: GitHub writes are not allowed.",
+                };
+              }
               // Absolute API paths need no repository at all -- that is
               // what makes github_api usable account-wide. Repo-relative
               // paths still expand against the connected repo, and fall
@@ -5801,6 +5817,13 @@ const runAgentStep = async (
               });
             },
             cli: async (input): Promise<GithubRawCliResult> => {
+              if (stepReadOnlyGithub || agentOptions.sandboxFreeOnly) {
+                return {
+                  success: false,
+                  error:
+                    "This run cannot use the GitHub CLI. Use read-only GitHub tools.",
+                };
+              }
               const sandbox = await resolveCurrentSandboxContext(
                 agentOptions,
                 sessionId,

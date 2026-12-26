@@ -20,7 +20,10 @@ type AuthResult =
 type OwnedSessionResult =
   | {
       ok: true;
-      sessionRecord: { id: string };
+      sessionRecord: {
+        id: string;
+        kind?: "interactive" | "automation" | "pr_review";
+      };
     }
   | {
       ok: false;
@@ -170,6 +173,20 @@ describe("/api/sessions/[sessionId]/chats", () => {
     afterTasks.length = 0;
     initialChatCreated = true;
     initialWriteFails = false;
+  });
+
+  test("cannot create a child in an isolated run session", async () => {
+    ownedSessionResult = {
+      ok: true,
+      sessionRecord: { id: "session-1", kind: "automation" },
+    };
+    const { POST } = await routeModulePromise;
+    expect(
+      (await POST(createJsonRequest({ title: "Child" }), createContext()))
+        .status,
+    ).toBe(409);
+    expect(createChatCalls).toHaveLength(0);
+    expect(initialChatCalls).toHaveLength(0);
   });
 
   test("GET returns auth error from session guard", async () => {

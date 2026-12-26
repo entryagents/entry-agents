@@ -11,9 +11,25 @@ type QueuedItem = {
 let queuedPrompts: QueuedItem[] | null = null;
 let chatRow: {
   id: string;
+  sessionId: string;
   status: string;
   activeStreamId: string | null;
 } | null = null;
+let sessionRecord = {
+  id: "session-1",
+  userId: "user-1",
+  status: "running",
+  kind: "interactive",
+  readOnlyGithub: false,
+};
+let automationRun: {
+  sessionId: string;
+  userId: string;
+  executionMode: string;
+} | null = null;
+mock.module("@/lib/db/automations", () => ({
+  getAutomationRunByChatId: async () => automationRun,
+}));
 let claimResult = true;
 let startShouldThrow: Error | null = null;
 let insertShouldThrow: Error | null = null;
@@ -27,7 +43,7 @@ const spies = {
     (_chatId?: unknown, _status?: unknown, _opts?: unknown) =>
       Promise.resolve(),
   ),
-  startWorkflow: mock(async () => {
+  startWorkflow: mock(async (_fn?: unknown, _args?: unknown) => {
     if (startShouldThrow) {
       throw startShouldThrow;
     }
@@ -102,6 +118,7 @@ mock.module("@/lib/db/client", () => ({
 mock.module("@/lib/db/sessions", () => ({
   ...realDbSessions,
   getChatById: async () => chatRow,
+  getSessionById: async () => sessionRecord,
   getChatMessages: async () => [],
   createChatMessageIfNotExists: async () => ({ id: "q-1" }),
   isFirstChatMessage: async () => false,
@@ -146,7 +163,20 @@ const baseParams = {
 
 beforeEach(() => {
   queuedPrompts = [makeQueuedItem("q-1"), makeQueuedItem("q-2")];
-  chatRow = { id: "chat-1", status: "completed", activeStreamId: null };
+  chatRow = {
+    id: "chat-1",
+    sessionId: "session-1",
+    status: "completed",
+    activeStreamId: null,
+  };
+  sessionRecord = {
+    id: "session-1",
+    userId: "user-1",
+    status: "running",
+    kind: "interactive",
+    readOnlyGithub: false,
+  };
+  automationRun = null;
   claimResult = true;
   startShouldThrow = null;
   insertShouldThrow = null;
@@ -157,6 +187,34 @@ beforeEach(() => {
 });
 
 describe("startNextQueuedWorkflowInternal / startNextQueuedWorkflowStep", () => {
+  test("queued automation follow-up keeps sandbox-free mode and never reposts the scheduled run", async () => {
+    sessionRecord.kind = "automation";
+    automationRun = {
+      userId: "user-1",
+      sessionId: "session-1",
+      executionMode: "sandbox_free",
+    };
+    expect(await startNextQueuedWorkflowInternal(baseParams)).toEqual({
+      started: true,
+      runId: "wrun_next_1",
+    });
+    const args = spies.startWorkflow.mock.calls[0]?.[1] as Array<
+      Record<string, unknown>
+    >;
+    expect(args[0]).toMatchObject({ sandboxFreeOnly: true });
+    expect(args[0]?.automationRunId).toBeUndefined();
+  });
+
+  test("review history never consumes or launches an old queued prompt", async () => {
+    sessionRecord.kind = "pr_review";
+    expect(await startNextQueuedWorkflowInternal(baseParams)).toEqual({
+      started: false,
+    });
+    expect(queuedPrompts).toHaveLength(2);
+    expect(insertedMessages).toEqual([]);
+    expect(spies.startWorkflow).not.toHaveBeenCalled();
+  });
+
   test("a failed queued message insert preserves the queue and never starts inference", async () => {
     insertShouldThrow = new Error("DB down");
     await expect(startNextQueuedWorkflowStep(baseParams)).rejects.toThrow(
@@ -220,7 +278,12 @@ describe("startNextQueuedWorkflowInternal / startNextQueuedWorkflowStep", () => 
   });
 
   test("skips cancelled chats by default, but allows starting when allowFromCancelled is true", async () => {
-    chatRow = { id: "chat-1", status: "cancelled", activeStreamId: null };
+    chatRow = {
+      id: "chat-1",
+      sessionId: "session-1",
+      status: "cancelled",
+      activeStreamId: null,
+    };
 
     const skipped = await startNextQueuedWorkflowInternal(baseParams);
     expect(skipped).toEqual({ started: false });

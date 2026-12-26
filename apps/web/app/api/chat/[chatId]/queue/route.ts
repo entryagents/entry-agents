@@ -142,6 +142,23 @@ export async function POST(req: Request, context: RouteContext) {
   const auth = await authorize(context);
   if (!auth.ok) return auth.response;
 
+  if (
+    auth.sessionRecord.kind === "pr_review" ||
+    auth.sessionRecord.readOnlyGithub ||
+    (auth.sessionRecord.kind === "automation" &&
+      (auth.chat.activeStreamId ||
+        auth.chat.status === "queued" ||
+        auth.chat.status === "running"))
+  ) {
+    return Response.json(
+      {
+        error:
+          "Original automated run history is isolated. Wait for completion or start a separate chat.",
+      },
+      { status: 409 },
+    );
+  }
+
   const body = (await req.json().catch(() => ({}))) as {
     text?: unknown;
     payload?: unknown;
@@ -339,6 +356,20 @@ export async function PATCH(req: Request, context: RouteContext) {
   );
   if (!parsed.success)
     return Response.json({ error: "Invalid queue operation" }, { status: 400 });
+  if (
+    parsed.data.op === "steer" &&
+    (auth.sessionRecord.kind === "pr_review" ||
+      auth.sessionRecord.kind === "automation" ||
+      auth.sessionRecord.readOnlyGithub)
+  ) {
+    return Response.json(
+      {
+        error:
+          "Original automated run history is isolated. Start a separate chat to steer an agent.",
+      },
+      { status: 409 },
+    );
+  }
   const result = await withQueuedPrompts(
     auth.chatId,
     async (queue, tx, canSteer) => {
