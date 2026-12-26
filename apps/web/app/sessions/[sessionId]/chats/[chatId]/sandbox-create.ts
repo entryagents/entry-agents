@@ -1,8 +1,12 @@
+import {
+  parseQueuedWorkspaceStart,
+  type QueuedWorkspaceStart,
+} from "@/components/sandbox/sandbox-admission-client";
 import type { SandboxInfo } from "./session-chat-context";
 
-type CreateSandboxResponse = SandboxInfo & {
-  type: string;
-};
+type CreateSandboxResponse =
+  | { kind: "ready"; sandbox: SandboxInfo & { type: string } }
+  | { kind: "queued"; queued: QueuedWorkspaceStart };
 
 type CreateSandboxErrorResponse = {
   error?: string;
@@ -104,6 +108,7 @@ export async function createSandbox(
   isNewBranch: boolean,
   sessionId: string,
   sandboxType?: string,
+  queueId?: string,
 ): Promise<CreateSandboxResponse> {
   const response = await fetch("/api/sandbox", {
     method: "POST",
@@ -114,12 +119,16 @@ export async function createSandbox(
       isNewBranch: cloneUrl ? isNewBranch : false,
       sessionId,
       sandboxType: sandboxType ?? "vercel",
+      ...(queueId ? { queueId } : {}),
     }),
   });
 
+  const rawBody = await response.text().catch(() => "");
+  const payload = parseCreateSandboxErrorResponse(rawBody);
+  const queued = parseQueuedWorkspaceStart(response.status, payload);
+  if (queued) return { kind: "queued", queued };
+
   if (!response.ok) {
-    const rawBody = await response.text().catch(() => "");
-    const payload = parseCreateSandboxErrorResponse(rawBody);
     const message =
       getOptionalString(payload?.error) ??
       getFallbackSandboxCreateErrorMessage(response.status);
@@ -135,9 +144,15 @@ export async function createSandbox(
     });
   }
 
-  const data = (await response.json()) as {
+  const data = payload as unknown as {
     mode: string;
   } & SandboxInfo;
 
-  return { ...data, type: data.mode };
+  if (
+    !data ||
+    typeof data.mode !== "string" ||
+    typeof data.createdAt !== "number"
+  )
+    throw new Error("Workspace returned no ready state");
+  return { kind: "ready", sandbox: { ...data, type: data.mode } };
 }

@@ -152,6 +152,8 @@ import {
   type SandboxCreateErrorDetails,
 } from "./sandbox-create";
 import { SandboxCreateErrorBanner } from "./sandbox-create-error-banner";
+import { useSandboxAdmission } from "@/components/sandbox/use-sandbox-admission";
+import { SandboxAdmissionNotice } from "@/components/sandbox/sandbox-admission-notice";
 import { WorkspaceFileViewer } from "./workspace-file-viewer";
 
 const DiffViewer = dynamic(
@@ -1917,6 +1919,16 @@ export function SessionChatContent({
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [sandboxCreateError, setSandboxCreateError] =
     useState<SandboxCreateErrorDetails | null>(null);
+  const syncSettledAdmission = useCallback(() => {
+    void requestStatusSync("force");
+  }, [requestStatusSync]);
+  const sandboxAdmission = useSandboxAdmission(
+    session.id,
+    session.status !== "archived",
+    syncSettledAdmission,
+    isChatInFlight,
+  );
+  const { recordQueuedStart } = sandboxAdmission;
   const [deleteMessageError, setDeleteMessageError] = useState<string | null>(
     null,
   );
@@ -2894,50 +2906,61 @@ export function SessionChatContent({
     waitForSandboxReady,
   ]);
 
-  const _handleCreateNewSandbox = useCallback(async () => {
-    setIsCreatingSandbox(true);
-    setSandboxCreateError(null);
-
-    try {
-      const branchExistsOnOrigin = session.prNumber != null;
-      const shouldCreateNewBranch =
-        session.isNewBranch && !branchExistsOnOrigin;
-      const newSandbox = await createSandbox(
-        session.cloneUrl ?? undefined,
-        session.branch ?? undefined,
-        shouldCreateNewBranch,
-        session.id,
-        preferredSandboxType,
-      );
-      setSandboxInfo(newSandbox);
-      setSandboxTypeFromUnknown(newSandbox.type);
+  const _handleCreateNewSandbox = useCallback(
+    async (queueId?: string) => {
+      setIsCreatingSandbox(true);
       setSandboxCreateError(null);
-      void requestStatusSync("force");
-    } catch (err) {
-      const details = getSandboxCreateErrorDetails(err);
-      setSandboxCreateError(details);
-      if (
-        details.code === "SANDBOX_CAP_REACHED" ||
-        details.code === "PLAN_BALANCE_EXHAUSTED"
-      ) {
-        openAfterBlockedAttempt(details.code, details.message);
+
+      try {
+        const branchExistsOnOrigin = session.prNumber != null;
+        const shouldCreateNewBranch =
+          session.isNewBranch && !branchExistsOnOrigin;
+        const newSandbox = await createSandbox(
+          session.cloneUrl ?? undefined,
+          session.branch ?? undefined,
+          shouldCreateNewBranch,
+          session.id,
+          preferredSandboxType,
+          queueId,
+        );
+        if (newSandbox.kind === "queued") {
+          recordQueuedStart(newSandbox.queued);
+          return false;
+        }
+        setSandboxInfo(newSandbox.sandbox);
+        setSandboxTypeFromUnknown(newSandbox.sandbox.type);
+        setSandboxCreateError(null);
+        void requestStatusSync("force");
+        return true;
+      } catch (err) {
+        const details = getSandboxCreateErrorDetails(err);
+        setSandboxCreateError(details);
+        if (
+          details.code === "SANDBOX_CAP_REACHED" ||
+          details.code === "PLAN_BALANCE_EXHAUSTED"
+        ) {
+          openAfterBlockedAttempt(details.code, details.message);
+        }
+        console.error("Failed to create sandbox:", err);
+        return false;
+      } finally {
+        setIsCreatingSandbox(false);
       }
-      console.error("Failed to create sandbox:", err);
-    } finally {
-      setIsCreatingSandbox(false);
-    }
-  }, [
-    session.prNumber,
-    session.isNewBranch,
-    session.cloneUrl,
-    session.branch,
-    session.id,
-    preferredSandboxType,
-    setSandboxInfo,
-    setSandboxTypeFromUnknown,
-    requestStatusSync,
-    openAfterBlockedAttempt,
-  ]);
+    },
+    [
+      session.prNumber,
+      session.isNewBranch,
+      session.cloneUrl,
+      session.branch,
+      session.id,
+      preferredSandboxType,
+      setSandboxInfo,
+      setSandboxTypeFromUnknown,
+      requestStatusSync,
+      openAfterBlockedAttempt,
+      recordQueuedStart,
+    ],
+  );
 
   useEffect(() => {
     scrollIfAtBottom();
@@ -3478,7 +3501,7 @@ export function SessionChatContent({
         return true;
       }
 
-      if (isArchived) {
+      if (isArchived || sandboxAdmission.admission) {
         return false;
       }
 
@@ -3504,7 +3527,7 @@ export function SessionChatContent({
         if (hasSnapshot || hasRuntimeSandboxState || isHibernatingUi) {
           await _handleRestoreSnapshot();
         } else {
-          await _handleCreateNewSandbox();
+          if (!(await _handleCreateNewSandbox())) return false;
         }
 
         return waitForSandboxReady(12);
@@ -3529,6 +3552,7 @@ export function SessionChatContent({
       isRestoringSnapshot,
       isSandboxActive,
       waitForSandboxReady,
+      sandboxAdmission.admission,
     ]);
   const devServer = useDevServer({
     sessionId: session.id,
@@ -4200,6 +4224,26 @@ export function SessionChatContent({
                       <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                       <span>Reconnecting to live stream</span>
                     </div>
+                  )}
+                  {sandboxAdmission.admission && (
+                    <SandboxAdmissionNotice
+                      admission={sandboxAdmission.admission}
+                      workerStartFailed={sandboxAdmission.workerStartFailed}
+                      statusError={sandboxAdmission.statusError}
+                      cancelling={sandboxAdmission.cancelling}
+                      cancelError={sandboxAdmission.cancelError}
+                      onCancel={() => void sandboxAdmission.cancel()}
+                      onRetry={() => {
+                        if (
+                          !isCreatingSandbox &&
+                          sandboxAdmission.admission?.status === "waiting"
+                        ) {
+                          void _handleCreateNewSandbox(
+                            sandboxAdmission.admission.queueId,
+                          );
+                        }
+                      }}
+                    />
                   )}
                   {sandboxCreateError && (
                     <SandboxCreateErrorBanner
