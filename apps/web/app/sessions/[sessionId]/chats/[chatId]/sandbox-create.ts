@@ -7,16 +7,19 @@ type CreateSandboxResponse = SandboxInfo & {
 type CreateSandboxErrorResponse = {
   error?: string;
   reason?: string;
+  code?: string;
   actionUrl?: string;
 };
 
 export type SandboxCreateErrorDetails = {
   message: string;
+  code?: string;
   actionUrl?: string;
 };
 
 class SandboxCreateRequestError extends Error {
   readonly reason?: string;
+  readonly code?: string;
   readonly actionUrl?: string;
   readonly status: number;
   readonly responseBody?: string;
@@ -26,6 +29,7 @@ class SandboxCreateRequestError extends Error {
     options: {
       status: number;
       reason?: string;
+      code?: string;
       actionUrl?: string;
       responseBody?: string;
     },
@@ -33,6 +37,7 @@ class SandboxCreateRequestError extends Error {
     super(message);
     this.name = "SandboxCreateRequestError";
     this.reason = options.reason;
+    this.code = options.code;
     this.actionUrl = options.actionUrl;
     this.status = options.status;
     this.responseBody = options.responseBody;
@@ -74,6 +79,7 @@ export function getSandboxCreateErrorDetails(
     return {
       message: error.message,
       actionUrl: error.actionUrl,
+      ...(error.code ? { code: error.code } : {}),
     };
   }
 
@@ -121,6 +127,9 @@ export async function createSandbox(
     throw new SandboxCreateRequestError(message, {
       status: response.status,
       reason: getOptionalString(payload?.reason),
+      // The server uses 402 for account entitlements, not provider/network failures.
+      code:
+        response.status === 402 ? getOptionalString(payload?.code) : undefined,
       actionUrl: getOptionalString(payload?.actionUrl),
       responseBody: rawBody || undefined,
     });

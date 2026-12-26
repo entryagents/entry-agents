@@ -90,13 +90,13 @@ export function FreePromptNudgeChip({
           strokeWidth={1.75}
           aria-hidden="true"
         />
-        <span className="truncate tabular-nums">
+        <span className="flex flex-wrap items-center gap-x-1.5 tabular-nums">
           <span className="font-medium text-foreground">
             1 free prompt left today
           </span>
-          <span className="mx-1.5 text-border">·</span>
+
           <span className="font-medium text-foreground underline decoration-border underline-offset-4">
-            Try Sprint for $1.50/wk
+            See Sprint passes
           </span>
         </span>
         <ArrowRight

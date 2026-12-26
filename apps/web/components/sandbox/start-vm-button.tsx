@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useState } from "react";
 import { toast } from "sonner";
+import { dispatchOpenUpgradeModal } from "@/app/sessions/[sessionId]/chats/[chatId]/hooks/use-upgrade-limit-modal";
 import {
   Tooltip,
   TooltipContent,
@@ -56,10 +57,22 @@ export function StartVmButton({
           data.error || `Failed to start VM (HTTP ${response.status})`;
         setErrorMessage(msg);
         toast.error(msg);
-        setShowUsagePlan(
-          data.code === "SANDBOX_CAP_REACHED" ||
-            data.code === "PLAN_BALANCE_EXHAUSTED",
-        );
+        const accountLimit =
+          response.status === 402 &&
+          (data.code === "SANDBOX_CAP_REACHED" ||
+            data.code === "PLAN_BALANCE_EXHAUSTED");
+        setShowUsagePlan(accountLimit);
+        if (
+          accountLimit &&
+          (data.code === "SANDBOX_CAP_REACHED" ||
+            data.code === "PLAN_BALANCE_EXHAUSTED")
+        ) {
+          dispatchOpenUpgradeModal({
+            automatic: true,
+            errorCode: data.code,
+            detailMessage: msg,
+          });
+        }
         return;
       }
 

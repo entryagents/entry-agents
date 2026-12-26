@@ -82,7 +82,11 @@ import { parseRaceCommand, pickRaceModels } from "@/lib/race/parse";
 import { collectAutoApprovableIds } from "@/lib/chat/permission-approval";
 import { extractTriagePromptsFromMessages } from "@/lib/triage/deck";
 import { useUntilLoop } from "./hooks/use-until-loop";
-import { useUpgradeLimitModal } from "./hooks/use-upgrade-limit-modal";
+import {
+  getStructuredLimitCode,
+  resolveUpgradeModalFromError,
+  useUpgradeLimitModal,
+} from "./hooks/use-upgrade-limit-modal";
 import { FreePromptNudgeChip } from "@/components/billing/free-prompt-nudge-chip";
 import { UpgradeLimitModal } from "@/components/billing/upgrade-limit-modal";
 import { OpenFileProvider } from "@/components/tool-call/open-file-context";
@@ -300,7 +304,7 @@ function SandboxInputOverlay({
   freeTierBlocked,
   freeTierBlockedReason,
   onSwitchToFreeModel,
-  router,
+  onViewOptions,
 }: {
   isArchived: boolean;
   snapshotPending: boolean;
@@ -313,34 +317,43 @@ function SandboxInputOverlay({
   freeTierBlocked: boolean;
   freeTierBlockedReason: string | null;
   onSwitchToFreeModel?: () => void;
-  /** Used to send the user to the plan picker when they click the lock pill. */
-  router: ReturnType<typeof useRouter>;
+  onViewOptions?: () => void;
 }) {
   const [unarchiving, setUnarchiving] = useState(false);
 
   if (freeTierBlocked) {
     return (
-      <div className="absolute inset-0 z-20 flex flex-wrap items-center justify-center gap-2 rounded-[inherit] bg-background/85 px-4 backdrop-blur-md">
-        <button
-          type="button"
-          onClick={() => router.push("/pricing")}
-          className="flex cursor-pointer items-center gap-2 rounded-full bg-background px-4 py-2 text-sm font-medium text-foreground shadow-sm ring-1 ring-border transition-colors hover:bg-muted"
-        >
-          <Lock className="h-4 w-4 shrink-0" strokeWidth={1.6} />
+      <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 rounded-[inherit] bg-background/95 px-3 text-center">
+        <p className="flex max-w-full items-center gap-2 text-sm font-medium text-foreground">
+          <Lock
+            aria-hidden="true"
+            className="size-4 shrink-0"
+            strokeWidth={1.6}
+          />
           <span>
-            {freeTierBlockedReason ||
-              "Free tier ended — upgrade your account to use Entry"}
+            {freeTierBlockedReason || "Chat is unavailable right now."}
           </span>
-        </button>
-        {onSwitchToFreeModel && (
-          <button
-            type="button"
-            onClick={onSwitchToFreeModel}
-            className="cursor-pointer rounded-full border border-border bg-muted/60 px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-muted"
-          >
-            Use free model
-          </button>
-        )}
+        </p>
+        <div className="flex flex-wrap justify-center gap-2">
+          {onViewOptions && (
+            <button
+              type="button"
+              onClick={onViewOptions}
+              className="rounded-lg bg-foreground px-3 py-2 text-xs font-medium text-background hover:opacity-85"
+            >
+              View options
+            </button>
+          )}
+          {onSwitchToFreeModel && (
+            <button
+              type="button"
+              onClick={onSwitchToFreeModel}
+              className="rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium hover:bg-muted"
+            >
+              Use free model
+            </button>
+          )}
+        </div>
       </div>
     );
   }
@@ -942,6 +955,7 @@ export function SessionChatContent({
     planId: userPlan?.id,
     creditGateReason: creditGate?.reason ?? null,
   });
+  const { openAfterBlockedAttempt } = upgradeLimitModal;
   const {
     sandboxInfo,
     diff,
@@ -2086,6 +2100,9 @@ export function SessionChatContent({
     built: BuiltComposerMessage,
   ): Promise<boolean> {
     if (composerGate) {
+      if (!freeTierGate && creditGate?.blocked) {
+        openAfterBlockedAttempt("PLAN_BALANCE_EXHAUSTED", creditGate.reason);
+      }
       return false;
     }
     const { payload: messagePayload, displayText: messageText } = built;
@@ -2899,6 +2916,12 @@ export function SessionChatContent({
     } catch (err) {
       const details = getSandboxCreateErrorDetails(err);
       setSandboxCreateError(details);
+      if (
+        details.code === "SANDBOX_CAP_REACHED" ||
+        details.code === "PLAN_BALANCE_EXHAUSTED"
+      ) {
+        openAfterBlockedAttempt(details.code, details.message);
+      }
       console.error("Failed to create sandbox:", err);
     } finally {
       setIsCreatingSandbox(false);
@@ -2913,6 +2936,7 @@ export function SessionChatContent({
     setSandboxInfo,
     setSandboxTypeFromUnknown,
     requestStatusSync,
+    openAfterBlockedAttempt,
   ]);
 
   useEffect(() => {
@@ -4181,6 +4205,25 @@ export function SessionChatContent({
                     <SandboxCreateErrorBanner
                       error={sandboxCreateError}
                       onDismiss={() => setSandboxCreateError(null)}
+                      onViewOptions={
+                        getStructuredLimitCode(sandboxCreateError.code)
+                          ? () => {
+                              const code = getStructuredLimitCode(
+                                sandboxCreateError.code,
+                              );
+                              const mapped = resolveUpgradeModalFromError({
+                                planId: userPlan?.id,
+                                errorCode: code,
+                              });
+                              if (mapped && code)
+                                upgradeLimitModal.openModal(
+                                  sandboxCreateError.message,
+                                  mapped,
+                                  code,
+                                );
+                            }
+                          : undefined
+                      }
                     />
                   )}
                   {restoreError && (
@@ -4208,7 +4251,9 @@ export function SessionChatContent({
                     </div>
                   )}
                   <FreePromptNudgeChip
-                    isFreePlan={userPlan?.id === "free"}
+                    isFreePlan={
+                      userPlan?.id === "free" && !composerGate && !isArchived
+                    }
                     turnCountSignal={sentPrompts.length}
                     onOpenUpgrade={() =>
                       upgradeLimitModal.openModal(null, "free_daily_limit")
@@ -4300,7 +4345,19 @@ export function SessionChatContent({
                           isArchived={isArchived}
                           snapshotPending={isArchiveSnapshotPending}
                           onUnarchive={unarchiveSession}
-                          router={router}
+                          onViewOptions={
+                            !freeTierGate &&
+                            (creditGate?.blocked || paidModelGate)
+                              ? () =>
+                                  upgradeLimitModal.openModal(
+                                    composerGate?.reason,
+                                    undefined,
+                                    creditGate?.blocked
+                                      ? "PLAN_BALANCE_EXHAUSTED"
+                                      : null,
+                                  )
+                              : undefined
+                          }
                           freeTierBlocked={Boolean(composerGate)}
                           freeTierBlockedReason={composerGate?.reason ?? null}
                           onSwitchToFreeModel={
@@ -4467,6 +4524,7 @@ export function SessionChatContent({
         open={upgradeLimitModal.open}
         reason={upgradeLimitModal.reason}
         detailMessage={upgradeLimitModal.detailMessage}
+        errorCode={upgradeLimitModal.errorCode}
         onClose={() => upgradeLimitModal.closeModal()}
         onSelectPlan={(planId) => {
           upgradeLimitModal.closeModal();
