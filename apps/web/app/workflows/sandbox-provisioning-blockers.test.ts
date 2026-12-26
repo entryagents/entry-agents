@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import {
+  SandboxAdmissionCancelledError,
+  SandboxAdmissionRecoveryRequiredError,
+  SandboxCapacityQueuedError,
+} from "@/lib/sandbox/admission-errors";
 import { RETAINED_LEGACY_WORKSPACE_NOTICE } from "@/lib/sandbox/provisioning-blockers";
 
 const githubError = "Connect GitHub to access repositories";
@@ -24,6 +29,14 @@ const state = {
   starts: 0,
   replaceOwner: false,
   archiveBeforeFailure: false,
+  queueMode: false,
+  queueExists: false,
+  otherActiveWorkspaces: 3,
+  providerCreates: 0,
+  waitCalls: [] as string[],
+  expectedQueueIds: [] as Array<string | undefined>,
+  onSleep: null as (() => void) | null,
+  recoveryRequired: false,
 };
 function update(patch: Partial<FixtureRow>) {
   state.row = {
@@ -35,6 +48,10 @@ function update(patch: Partial<FixtureRow>) {
 mock.module("server-only", () => ({}));
 mock.module("workflow", () => ({
   getWorkflowMetadata: () => ({ workflowRunId: "run-1" }),
+  sleep: async (duration: string) => {
+    state.waitCalls.push(duration);
+    state.onSleep?.();
+  },
 }));
 mock.module("@entry-agents/sandbox", () => ({
   toErrorMessage: (e: Error) => e.message,
@@ -94,10 +111,42 @@ mock.module("@/lib/db/sessions", () => ({
     update(patch);
   },
 }));
+mock.module("@/lib/db/sandbox-admissions", () => ({
+  getSandboxAdmissionBySessionId: async () =>
+    state.queueExists
+      ? {
+          queueId: "queue-4",
+          status: "waiting",
+          position: 1,
+          expiresAt: new Date(100000),
+        }
+      : null,
+  cancelSandboxAdmission: async () => {
+    const existed = state.queueExists;
+    state.queueExists = false;
+    return existed;
+  },
+}));
 mock.module("@/lib/sandbox/provisioning", () => ({
   SessionArchivedDuringProvisioningError: class extends Error {},
-  provisionSessionSandbox: async () => {
+  provisionSessionSandbox: async (input: { expectedQueueId?: string }) => {
     state.attempts++;
+    if (state.queueMode) {
+      state.expectedQueueIds.push(input.expectedQueueId);
+      if (state.recoveryRequired)
+        throw new SandboxAdmissionRecoveryRequiredError();
+      if (
+        input.expectedQueueId &&
+        (!state.queueExists || input.expectedQueueId !== "queue-4")
+      )
+        throw new SandboxAdmissionCancelledError();
+      if (state.otherActiveWorkspaces >= 3) {
+        state.queueExists = true;
+        throw new SandboxCapacityQueuedError("queue-4", 1);
+      }
+      state.queueExists = false;
+      state.providerCreates++;
+    }
     if (state.replaceOwner)
       update({
         sandboxProvisioningRunId: "new-owner",
@@ -119,10 +168,10 @@ mock.module("@/lib/sandbox/provisioning", () => ({
 }));
 const { sandboxProvisioningWorkflow } = await import("./sandbox-provisioning");
 mock.module("workflow/api", () => ({
-  start: async () => {
+  start: async (_workflow: unknown, args: [string, string | null]) => {
     state.starts++;
     // Fast workflow finishes before the caller receives start() result.
-    await sandboxProvisioningWorkflow("session-1");
+    await sandboxProvisioningWorkflow(args[0], args[1]);
     return { runId: "run-1" };
   },
   getRun: () => ({ exists: true, status: "completed", cancel: () => {} }),
@@ -148,6 +197,14 @@ beforeEach(() => {
   state.starts = 0;
   state.replaceOwner = false;
   state.archiveBeforeFailure = false;
+  state.queueMode = false;
+  state.queueExists = false;
+  state.otherActiveWorkspaces = 3;
+  state.providerCreates = 0;
+  state.waitCalls = [];
+  state.expectedQueueIds = [];
+  state.onSleep = null;
+  state.recoveryRequired = false;
 });
 
 describe("sandbox provisioning terminal workflow behavior", () => {
@@ -303,5 +360,111 @@ describe("sandbox provisioning terminal workflow behavior", () => {
       "HTTP 502",
     );
     expect(state.row.lifecycleState).toBe("failed");
+  });
+});
+
+describe("durable capacity wait", () => {
+  beforeEach(() => {
+    state.queueMode = true;
+    state.error = "";
+  });
+  test("a fourth workspace waits without allocating, then resumes the same queued request when one slot frees", async () => {
+    state.onSleep = () => {
+      expect(state.providerCreates).toBe(0);
+      expect(state.otherActiveWorkspaces).toBe(3);
+      expect(state.row.sandboxProvisioningRunId).toBe("run-1");
+      expect(state.row.lifecycleState).toBe("provisioning");
+      // Existing workspaces are not preempted; a separate actor releases one.
+      state.otherActiveWorkspaces--;
+    };
+    expect(await sandboxProvisioningWorkflow("session-1")).toMatchObject({
+      skipped: false,
+    });
+    expect(state.expectedQueueIds).toEqual([undefined, "queue-4"]);
+    expect(state.waitCalls).toEqual(["15s"]);
+    expect(state.providerCreates).toBe(1);
+    expect(state.row.sandboxProvisioningRunId).toBeNull();
+    expect(state.row.lifecycleState).toBe("active");
+  });
+  test("explicit POST worker starts with exact existing queue ID and never creates a second request", async () => {
+    state.queueExists = true;
+    state.onSleep = () => {
+      state.otherActiveWorkspaces = 2;
+    };
+    expect(
+      await kickSandboxProvisioningWorkflow("session-1", "queue-4"),
+    ).toEqual({ status: "active" });
+    expect(state.expectedQueueIds).toEqual(["queue-4", "queue-4"]);
+    expect(state.providerCreates).toBe(1);
+  });
+  test("cancel while sleeping settles without a fresh request or provider allocation", async () => {
+    state.onSleep = () => {
+      state.queueExists = false;
+      state.otherActiveWorkspaces = 2;
+    };
+    expect(await sandboxProvisioningWorkflow("session-1")).toEqual({
+      skipped: true,
+      reason: "capacity-cancelled",
+    });
+    expect(state.expectedQueueIds).toEqual([undefined, "queue-4"]);
+    expect(state.providerCreates).toBe(0);
+    expect(state.row.sandboxProvisioningRunId).toBeNull();
+  });
+  test("a replacement run claim blocks the sleeping worker from making another provider call", async () => {
+    state.onSleep = () => {
+      update({ sandboxProvisioningRunId: "replacement" });
+      state.otherActiveWorkspaces = 2;
+    };
+    expect(await sandboxProvisioningWorkflow("session-1")).toEqual({
+      skipped: true,
+      reason: "run-replaced",
+    });
+    expect(state.attempts).toBe(1);
+    expect(state.providerCreates).toBe(0);
+    expect(state.row.sandboxProvisioningRunId).toBe("replacement");
+    expect(state.queueExists).toBe(true);
+  });
+  test("archiving a sleeping queued workspace releases its own waiting row only", async () => {
+    state.onSleep = () => {
+      update({ status: "archived", lifecycleState: "archived" });
+    };
+    expect(await sandboxProvisioningWorkflow("session-1")).toEqual({
+      skipped: true,
+      reason: "session-archived",
+    });
+    expect(state.queueExists).toBe(false);
+    expect(state.providerCreates).toBe(0);
+    expect(state.row.lifecycleState).toBe("archived");
+    expect(state.row.sandboxProvisioningRunId).toBeNull();
+  });
+  test("already canceled initial queue cannot acquire a claim or call provision", async () => {
+    expect(await sandboxProvisioningWorkflow("session-1", "queue-4")).toEqual({
+      skipped: true,
+      reason: "capacity-cancelled",
+    });
+    expect(state.attempts).toBe(0);
+    expect(state.row.sandboxProvisioningRunId).toBeNull();
+  });
+  test("capacity wait has a hard timeout without a model retry or provider action", async () => {
+    expect(await sandboxProvisioningWorkflow("session-1")).toEqual({
+      skipped: true,
+      reason: "capacity-cancelled",
+    });
+    expect(state.waitCalls).toHaveLength(120);
+    expect(state.expectedQueueIds).toHaveLength(121);
+    expect(state.queueExists).toBe(false);
+    expect(state.providerCreates).toBe(0);
+    expect(state.row.sandboxProvisioningRunId).toBeNull();
+    expect(state.otherActiveWorkspaces).toBe(3);
+  });
+  test("uncertain reservation is terminal and never silently retried", async () => {
+    state.recoveryRequired = true;
+    expect(await sandboxProvisioningWorkflow("session-1")).toEqual({
+      skipped: true,
+      reason: "admission-recovery-required",
+    });
+    expect(state.attempts).toBe(1);
+    expect(state.waitCalls).toHaveLength(0);
+    expect(state.providerCreates).toBe(0);
   });
 });

@@ -35,6 +35,7 @@ async function isRunStillLive(runId: string): Promise<boolean> {
 
 export async function kickSandboxProvisioningWorkflow(
   sessionId: string,
+  initialQueueId?: string,
 ): Promise<KickSandboxProvisioningResult> {
   let session = await getSessionById(sessionId);
   if (!session) {
@@ -86,7 +87,10 @@ export async function kickSandboxProvisioningWorkflow(
   });
   if (blocked) return { status: "skipped" };
 
-  const run = await start(sandboxProvisioningWorkflow, [sessionId]);
+  const run = await start(sandboxProvisioningWorkflow, [
+    sessionId,
+    initialQueueId ?? null,
+  ]);
   const claimed = await claimSessionSandboxProvisioningRunId(
     sessionId,
     run.runId,
