@@ -6,6 +6,7 @@
   "main": "./index.ts",
   "exports": {
     ".": "./index.ts",
+    "./github-pr-patch": "./tools/github-pr-patch.ts",
     "./gateway-protocol": "./gateway-protocol.ts",
     "./plugins/schema": "./plugins/types.ts",
     "./tool-message-pairing": "./context-management/tool-message-pairing.ts",

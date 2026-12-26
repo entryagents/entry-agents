@@ -25,6 +25,7 @@ function part(
 }
 const head = part("get_pr", {
   headSha: sha,
+  baseSha: "b".repeat(40),
   changedFiles: 1,
   state: "open",
   number: 1,
@@ -39,26 +40,33 @@ const diff = part("get_pr_diff", {
 });
 const file = part(
   "get_file",
-  { truncated: false, content: "file contents", path: "a.ts" },
+  {
+    truncated: false,
+    content: "file contents",
+    path: "a.ts",
+    size: 13,
+    encoding: "utf8",
+  },
   { ref: sha, path: "a.ts" },
 );
 const verify = (...parts: unknown[]) =>
   hasVerifiedReviewCoverage(collectReviewCoverageEvidence(parts), target);
-test("approval evidence requires exact-head bracketing of complete GitHub reads", () => {
-  expect(verify(head, list, diff, file, head)).toBe(true);
-  expect(verify(head, list, diff, file)).toBe(false);
-  expect(verify(head, list, diff, head)).toBe(false);
+test("approval evidence requires exact head/base bracketing and complete modern GitHub reads", () => {
+  const changedFile = changed("a.ts");
+  const receipt = patchPage(1, false, changedFile);
+  expect(verify(head, receipt, file, head)).toBe(true);
+  expect(verify(head, receipt, file)).toBe(false);
+  expect(verify(head, receipt, head)).toBe(false);
   expect(
-    verify(head, list, diff, file, {
+    verify(head, receipt, file, {
       ...head,
-      output: { ...head.output, headSha: "b".repeat(40) },
+      output: { ...head.output, headSha: "c".repeat(40) },
     }),
   ).toBe(false);
   expect(
     verify(
       head,
-      { ...list, output: { ...list.output, truncated: true } },
-      diff,
+      { ...receipt, output: { ...receipt.output, truncated: true } },
       file,
       head,
     ),
@@ -66,17 +74,7 @@ test("approval evidence requires exact-head bracketing of complete GitHub reads"
   expect(
     verify(
       head,
-      list,
-      { ...diff, output: { ...diff.output, truncated: true } },
-      file,
-      head,
-    ),
-  ).toBe(false);
-  expect(
-    verify(
-      head,
-      list,
-      diff,
+      receipt,
       { ...file, input: { ...file.input, ref: "main" } },
       head,
     ),
@@ -84,38 +82,40 @@ test("approval evidence requires exact-head bracketing of complete GitHub reads"
   expect(
     verify(
       head,
-      list,
-      diff,
+      receipt,
       { ...file, input: { ...file.input, repo: "other" } },
       head,
     ),
   ).toBe(false);
+  expect(verify(head, receipt, { ...file, state: "output-error" }, head)).toBe(
+    false,
+  );
   expect(
-    verify(head, list, diff, { ...file, state: "output-error" }, head),
+    verify({ type: "text", text: JSON.stringify([head, receipt, file, head]) }),
   ).toBe(false);
-  expect(
-    verify({
-      type: "text",
-      text: JSON.stringify([head, list, diff, file, head]),
-    }),
-  ).toBe(false);
+  expect(verify(head, list, diff, file, head)).toBe(false);
 });
-test("deleted files need complete diff but no impossible head file read", () => {
-  expect(
-    verify(
-      head,
-      {
-        ...list,
-        output: {
-          ok: true,
-          truncated: false,
-          files: [{ filename: "a.ts", status: "removed" }],
+test("deleted files require validated per-file patch, no impossible head file read", () => {
+  const deleted = { ...changed("a.ts", "removed"), additions: 0, deletions: 1 };
+  const receipt = patchPage(1, false, deleted);
+  const removedPatch = {
+    ...receipt,
+    output: {
+      ...receipt.output,
+      files: [
+        {
+          ...deleted,
+          patch: "@@ -1 +0,0 @@\n-old",
+          patchComplete: true,
+          patchTruncated: false,
         },
-      },
-      diff,
-      head,
-    ),
-  ).toBe(true);
+      ],
+    },
+  };
+  expect(verify(head, removedPatch, head)).toBe(true);
+  expect(verify(head, manifestPage(1, 1, false, [deleted]), diff, head)).toBe(
+    false,
+  );
 });
 test("coverage evidence is compact and never copies raw code or tool logs", () => {
   const evidence = JSON.stringify(
@@ -126,20 +126,19 @@ test("coverage evidence is compact and never copies raw code or tool logs", () =
 });
 
 test("tool results that hit the model-output ceiling or omit nonempty file bytes cannot prove coverage", () => {
+  const receipt = patchPage(1, false, changed("a.ts"));
   expect(
     verify(
       head,
-      list,
-      { ...diff, output: { ...diff.output, diff: "x".repeat(14000) } },
-      file,
+      receipt,
+      { ...file, output: { ...file.output, content: "x".repeat(14000) } },
       head,
     ),
   ).toBe(false);
   expect(
     verify(
       head,
-      list,
-      diff,
+      receipt,
       { ...file, output: { ...file.output, content: "", size: 12 } },
       head,
     ),
@@ -198,7 +197,7 @@ const patchPage = (
 const readPath = (path: string) =>
   part(
     "get_file",
-    { truncated: false, content: "contents", path },
+    { truncated: false, content: "contents", path, size: 8, encoding: "utf8" },
     { ref: sha, path },
   );
 const withCount = (changedFiles: number) => ({
@@ -277,4 +276,92 @@ test("manifest proof fails closed on skipped pages, duplicate paths, inconsisten
     verify(h, p1, p2, patches[0], patchPage(2, false, b, false), ...reads, h),
   ).toBe(false);
   expect(verify(h, p1, p2, ...patches, ...reads.slice(0, 1), h)).toBe(false);
+});
+
+test("raw nonempty text is not a complete changed-file patch, even with a correct pinned whole-file receipt", () => {
+  const a = changed("a.ts");
+  const h = withCount(1);
+  expect(
+    verify(h, manifestPage(1, 1, false, [a]), diff, readPath("a.ts"), h),
+  ).toBe(false);
+});
+test("missing or unsupported file encoding and byte count cannot establish whole-file coverage", () => {
+  const a = changed("a.ts");
+  const h = withCount(1);
+  const pages = [manifestPage(1, 1, false, [a]), patchPage(1, false, a)];
+  const invalid = part(
+    "get_file",
+    { path: "a.ts", content: "", truncated: false },
+    { path: "a.ts", ref: sha },
+  );
+  expect(verify(h, ...pages, invalid, h)).toBe(false);
+});
+test("same head and changed file count do not prove coverage if base SHA moves", () => {
+  const a = changed("a.ts");
+  const h = {
+    ...withCount(1),
+    output: { ...withCount(1).output, baseSha: "b".repeat(40) },
+  };
+  expect(
+    verify(
+      h,
+      manifestPage(1, 1, false, [a]),
+      patchPage(1, false, a),
+      readPath("a.ts"),
+      { ...h, output: { ...h.output, baseSha: "c".repeat(40) } },
+    ),
+  ).toBe(false);
+});
+
+test("actual patch counts are independently checked and empty file needs explicit encoding and size", () => {
+  const a = changed("a.ts");
+  const receipt = patchPage(1, false, a);
+  const wrong = {
+    ...receipt,
+    output: {
+      ...receipt.output,
+      files: [
+        {
+          ...a,
+          patch: "@@ -1 +1 @@\n-old\n+new\n+extra",
+          patchComplete: true,
+          patchTruncated: false,
+        },
+      ],
+    },
+  };
+  expect(verify(head, wrong, readPath("a.ts"), head)).toBe(false);
+  const empty = part(
+    "get_file",
+    { path: "a.ts", content: "", truncated: false, size: 0, encoding: "utf8" },
+    { path: "a.ts", ref: sha },
+  );
+  expect(verify(head, receipt, empty, head)).toBe(true);
+});
+test("missing base SHA and unsupported encoding fail closed", () => {
+  const receipt = patchPage(1, false, changed("a.ts"));
+  const withoutBase = {
+    ...head,
+    output: { ...head.output, baseSha: undefined },
+  };
+  expect(verify(withoutBase, receipt, file, withoutBase)).toBe(false);
+  expect(
+    verify(
+      head,
+      receipt,
+      { ...file, output: { ...file.output, encoding: "none" } },
+      head,
+    ),
+  ).toBe(false);
+});
+
+test("older serialized coverage evidence without base SHA cannot bypass collector", () => {
+  const receipt = patchPage(1, false, changed("a.ts"));
+  const evidence = collectReviewCoverageEvidence([
+    head,
+    receipt,
+    file,
+    head,
+  ]).map((entry) => ({ ...entry, baseSha: undefined }));
+  expect(hasVerifiedReviewCoverage(evidence, target)).toBe(false);
 });

@@ -190,20 +190,45 @@ export const githubReadTool = tool({
 
       if (input.action === "get_file" && json && typeof json === "object") {
         const fileObj = json as {
-          name?: string;
+          type?: string;
           path?: string;
           size?: number;
           encoding?: string;
           content?: string;
         };
-        const decoded =
-          fileObj.encoding === "base64" && fileObj.content
-            ? Buffer.from(fileObj.content, "base64").toString("utf8")
-            : "";
+        if (
+          fileObj.type !== "file" ||
+          typeof fileObj.path !== "string" ||
+          fileObj.encoding !== "base64" ||
+          typeof fileObj.content !== "string" ||
+          typeof fileObj.size !== "number" ||
+          !Number.isSafeInteger(fileObj.size) ||
+          fileObj.size < 0
+        ) {
+          return {
+            ok: false,
+            error: "GitHub did not return a supported whole-file body.",
+          };
+        }
+        const encoded = fileObj.content.replaceAll(/\s/g, "");
+        const bytes = Buffer.from(encoded, "base64");
+        const decoded = bytes.toString("utf8");
+        if (
+          bytes.toString("base64") !== encoded ||
+          bytes.length !== fileObj.size ||
+          !Buffer.from(decoded, "utf8").equals(bytes)
+        ) {
+          return {
+            ok: false,
+            error:
+              "GitHub file body was incomplete or is not valid UTF-8 text.",
+          };
+        }
         return {
           ok: true,
           path: fileObj.path,
           size: fileObj.size,
+          encoding: "utf8" as const,
           truncated: decoded.length > 12_000,
           content: decoded.slice(0, 12_000),
         };
@@ -266,6 +291,7 @@ export const githubReadTool = tool({
           head: (pr.head as Record<string, unknown> | undefined)?.ref,
           headSha: (pr.head as Record<string, unknown> | undefined)?.sha,
           base: (pr.base as Record<string, unknown> | undefined)?.ref,
+          baseSha: (pr.base as Record<string, unknown> | undefined)?.sha,
         };
       }
 

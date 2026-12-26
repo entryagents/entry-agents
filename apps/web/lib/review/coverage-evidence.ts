@@ -1,3 +1,5 @@
+import { isCompleteGithubFilePatch } from "@entry-agents/agent/github-pr-patch";
+
 type ManifestFile = {
   filename: string;
   status: string;
@@ -12,6 +14,7 @@ type Evidence = {
   repo: string;
   number?: number;
   sha?: string;
+  baseSha?: string;
   fileCount?: number;
   paths?: string[];
   path?: string;
@@ -57,6 +60,9 @@ export function collectReviewCoverageEvidence(
       case "get_pr":
         if (
           typeof output.headSha === "string" &&
+          /^[a-f0-9]{40}$/i.test(output.headSha) &&
+          typeof output.baseSha === "string" &&
+          /^[a-f0-9]{40}$/i.test(output.baseSha) &&
           Number.isInteger(output.changedFiles) &&
           typeof output.changedFiles === "number" &&
           output.changedFiles >= 0 &&
@@ -68,6 +74,7 @@ export function collectReviewCoverageEvidence(
             action: "head",
             number,
             sha: output.headSha,
+            baseSha: output.baseSha,
             fileCount: output.changedFiles,
           });
         break;
@@ -96,7 +103,7 @@ export function collectReviewCoverageEvidence(
         // Old result format: only an explicitly complete single list can
         // contribute to the legacy full-diff proof.
         if (output.page === undefined && output.hasNextPage === undefined) {
-          if (output.truncated === false) evidence.push(list);
+          // No legacy single-page receipt can establish approval coverage.
           break;
         }
         const expectedLimit = Math.min(
@@ -157,7 +164,7 @@ export function collectReviewCoverageEvidence(
             f.patchComplete === true &&
             f.patchTruncated === false &&
             typeof f.patch === "string" &&
-            f.patch.length > 0
+            isCompleteGithubFilePatch(f.patch, f.additions, f.deletions)
           )
             patches.push(item);
         }
@@ -186,8 +193,11 @@ export function collectReviewCoverageEvidence(
           typeof input.path === "string" &&
           input.path === output.path &&
           typeof output.content === "string" &&
-          (typeof output.size !== "number" ||
-            new TextEncoder().encode(output.content).length === output.size) &&
+          output.encoding === "utf8" &&
+          typeof output.size === "number" &&
+          Number.isSafeInteger(output.size) &&
+          output.size >= 0 &&
+          new TextEncoder().encode(output.content).length === output.size &&
           typeof input.ref === "string"
         )
           evidence.push({
@@ -267,10 +277,12 @@ function completeManifest(
   return candidate;
 }
 
-/** Conservative approval prerequisite: exact-head bracketing, complete
- * file manifest, complete full diff or complete per-file patches, and
- * whole-file reads for all non-deleted changed paths. This proves evidence
- * was retrieved, not that a model reasoned correctly. */
+/** Conservative approval prerequisite: observe the same exact head and base
+ * before and after complete paginated manifest, validated per-file patches,
+ * and whole UTF-8 file reads for non-deleted paths. Raw PR diff text cannot
+ * establish per-file completeness. Head/base observations are not a pinned
+ * snapshot and cannot detect an intervening change and reversal. This proves
+ * evidence was retrieved, not that a model reasoned correctly. */
 export function hasVerifiedReviewCoverage(
   evidence: readonly Evidence[],
   target: {
@@ -295,15 +307,17 @@ export function hasVerifiedReviewCoverage(
     !first ||
     !last ||
     first.index === last.index ||
+    typeof first.entry.baseSha !== "string" ||
+    !/^[a-f0-9]{40}$/i.test(first.entry.baseSha) ||
     heads.some(
       ({ entry }) =>
         entry.sha !== target.headSha ||
+        entry.baseSha !== first.entry.baseSha ||
         entry.fileCount !== first.entry.fileCount,
     )
   )
     return false;
   const bracketed = scoped.slice(first.index + 1, last.index);
-  const hasFullDiff = bracketed.some((entry) => entry.action === "diff");
   const files = new Set(
     bracketed
       .filter(
@@ -312,38 +326,16 @@ export function hasVerifiedReviewCoverage(
       .map((entry) => entry.path),
   );
   const manifest = completeManifest(bracketed, first.entry.fileCount ?? -1);
-  if (manifest) {
-    const availablePatches = new Set(
-      bracketed
-        .flatMap((entry) => entry.patches ?? [])
-        .map((file) => JSON.stringify(file)),
-    );
-    const hasCompletePatches =
-      manifest.length > 0 &&
-      manifest.every((file) => availablePatches.has(JSON.stringify(file)));
-    return (
-      (hasFullDiff || hasCompletePatches) &&
-      manifest
-        .filter((file) => file.status !== "removed")
-        .every((file) => files.has(file.filename))
-    );
-  }
-  // A legacy single-page receipt cannot override contradicting modern pages.
-  if (
-    bracketed.some(
-      (entry) => entry.action === "files" && entry.page !== undefined,
-    )
-  )
-    return false;
-  const legacyList = bracketed.find(
-    (entry) =>
-      entry.action === "files" &&
-      entry.page === undefined &&
-      entry.fileCount === first.entry.fileCount,
+  if (!manifest || manifest.length === 0) return false;
+  const availablePatches = new Set(
+    bracketed
+      .flatMap((entry) => entry.patches ?? [])
+      .map((file) => JSON.stringify(file)),
   );
-  return Boolean(
-    hasFullDiff &&
-    legacyList?.paths &&
-    legacyList.paths.every((path) => files.has(path)),
+  return (
+    manifest.every((file) => availablePatches.has(JSON.stringify(file))) &&
+    manifest
+      .filter((file) => file.status !== "removed")
+      .every((file) => files.has(file.filename))
   );
 }
