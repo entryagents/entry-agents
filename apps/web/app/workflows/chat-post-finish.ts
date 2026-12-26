@@ -2000,6 +2000,7 @@ export async function finalizeAutomationOrPrReviewRunStep(params: {
   automationId?: string;
   prReviewRunId?: string;
   isMentionCustomTask?: boolean;
+  workflowRunId: string;
   chatId: string;
   userId: string;
   workflowStatus: "completed" | "failed" | "aborted";

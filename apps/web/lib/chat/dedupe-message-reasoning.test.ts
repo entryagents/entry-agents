@@ -243,7 +243,12 @@ describe("dedupeMessageParts", () => {
       input: {
         command: "sed -n '1500,1620p' apps/web/app/workflows/chat.ts",
       },
-      output: { stdout: "line 1500...", stderr: "", exitCode: 0 },
+      output: {
+        success: true,
+        stdout: "line 1500...",
+        stderr: "",
+        exitCode: 0,
+      },
     };
     const inlineSetupError = {
       type: "text" as const,

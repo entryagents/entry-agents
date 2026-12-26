@@ -241,6 +241,8 @@ describe("/api/sessions/[sessionId]/chats/[chatId]", () => {
         modelId: string;
         reasoningEffort: string | null;
         activeStreamId: string | null;
+        assistantCheckpointRevision: number;
+        lastSettledStreamId: string | null;
       };
       isStreaming: boolean;
       messages: ChatMessageRecord["parts"][];
