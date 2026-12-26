@@ -670,7 +670,9 @@ export const openAgent = new ToolLoopAgent({
     }
 
     const resolvedTools = (() => {
-      if (options.managedFinalStep) return {};
+      // Same typed SDK tool-map boundary as our other dynamic allowlists.
+      // No plugin wrapping or mutation can reintroduce a terminal-step tool.
+      if (options.managedFinalStep) return {} as typeof baseMergedTools;
       let current: Record<string, unknown> = { ...baseMergedTools };
       if (isReviewPromptMode(options.unattendedPromptMode)) {
         current = filterReviewTools(current, Boolean(options.sandboxFreeOnly));
