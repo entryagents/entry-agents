@@ -124,3 +124,24 @@ test("coverage evidence is compact and never copies raw code or tool logs", () =
   expect(evidence).not.toContain("actual diff secret content");
   expect(evidence).not.toContain("file contents");
 });
+
+test("tool results that hit the model-output ceiling or omit nonempty file bytes cannot prove coverage", () => {
+  expect(
+    verify(
+      head,
+      list,
+      { ...diff, output: { ...diff.output, diff: "x".repeat(14000) } },
+      file,
+      head,
+    ),
+  ).toBe(false);
+  expect(
+    verify(
+      head,
+      list,
+      diff,
+      { ...file, output: { ...file.output, content: "", size: 12 } },
+      head,
+    ),
+  ).toBe(false);
+});

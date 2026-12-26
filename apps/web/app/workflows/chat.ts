@@ -6508,12 +6508,13 @@ const runAgentStep = async (
       agentOptions.unattendedPromptMode === "github_mention" ||
       agentOptions.unattendedPromptMode === "review_followup" ||
       stepReadOnlyGithub;
-    const integrationAccessPromise = reviewPrompt
+    const skipExternalToolSetup = reviewPrompt || agentOptions.managedFinalStep;
+    const integrationAccessPromise = skipExternalToolSetup
       ? Promise.resolve({ allowed: false })
       : import("@/lib/billing/integration-access-server")
           .then((m) => m.getUserExternalIntegrationAccess(userId))
           .catch(() => ({ allowed: true }));
-    const enabledPluginsPromise = reviewPrompt
+    const enabledPluginsPromise = skipExternalToolSetup
       ? Promise.resolve([])
       : import("@/lib/db/plugins")
           .then((m) => m.getEnabledPluginsForExecution(userId))

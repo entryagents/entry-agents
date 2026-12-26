@@ -32,7 +32,11 @@ export function collectReviewCoverageEvidence(
       !output ||
       output.ok !== true ||
       typeof input.owner !== "string" ||
-      typeof input.repo !== "string"
+      typeof input.repo !== "string" ||
+      // github_read's toModelOutput slices serialized JSON at 14k chars.
+      // If that would truncate any tool output, the model did not receive
+      // the complete evidence even when the underlying UI result is intact.
+      JSON.stringify(output).length > 14_000
     )
       continue;
     const scope = { owner: input.owner.trim(), repo: input.repo.trim() };
@@ -80,7 +84,11 @@ export function collectReviewCoverageEvidence(
         break;
       }
       case "get_pr_diff":
-        if (output.truncated === false && typeof output.diff === "string")
+        if (
+          output.truncated === false &&
+          typeof output.diff === "string" &&
+          output.diff.trim().length > 0
+        )
           evidence.push({ ...scope, action: "diff", number });
         break;
       case "get_file":
@@ -89,6 +97,8 @@ export function collectReviewCoverageEvidence(
           typeof input.path === "string" &&
           input.path === output.path &&
           typeof output.content === "string" &&
+          (typeof output.size !== "number" ||
+            new TextEncoder().encode(output.content).length === output.size) &&
           typeof input.ref === "string"
         )
           evidence.push({
