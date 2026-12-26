@@ -72,6 +72,12 @@ async function runProvisioning(sessionId: string, runId: string) {
         runId,
         message,
       );
+      // An archive can win while this run still owns the provisioning ID.
+      // Release that ID without changing archived lifecycle; a successor's
+      // claim is protected by the same compare-and-set.
+      if (!persisted) {
+        await clearSessionSandboxProvisioningRunIdIfOwned(sessionId, runId);
+      }
       // Returning a terminal step result prevents Workflow SDK retries for
       // deterministic setup errors; consumers read the failed lifecycle.
       return persisted

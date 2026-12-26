@@ -110,6 +110,13 @@ export async function kickSandboxProvisioningWorkflow(
     // Best-effort cleanup for a duplicate run.
   }
 
+  if (
+    latest &&
+    latest.status !== "archived" &&
+    isSandboxActive(latest.sandboxState)
+  ) {
+    return { status: "active" };
+  }
   return { status: "skipped" };
 }
 

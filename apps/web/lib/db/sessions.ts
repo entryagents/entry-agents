@@ -711,7 +711,12 @@ export async function clearSessionSandboxProvisioningRunIdIfOwned(
 ) {
   const [updated] = await db
     .update(sessions)
-    .set({ sandboxProvisioningRunId: null, updatedAt: new Date() })
+    .set({
+      sandboxProvisioningRunId: null,
+      // Clearing is another ownership transition: do not rewind a CAS
+      // timestamp when Node and Postgres clocks differ or completion is fast.
+      updatedAt: sql`GREATEST(clock_timestamp()::timestamp, ${sessions.updatedAt} + interval '1 millisecond')`,
+    })
     .where(
       and(
         eq(sessions.id, sessionId),

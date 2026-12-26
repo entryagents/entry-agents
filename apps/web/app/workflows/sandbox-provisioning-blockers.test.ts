@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { readFileSync } from "node:fs";
 
 const githubError = "Connect GitHub to access repositories";
 const boxdError =
@@ -21,6 +22,7 @@ const state = {
   attempts: 0,
   starts: 0,
   replaceOwner: false,
+  archiveBeforeFailure: false,
 };
 function update(patch: Partial<FixtureRow>) {
   state.row = {
@@ -36,7 +38,10 @@ mock.module("workflow", () => ({
 mock.module("@entry-agents/sandbox", () => ({
   toErrorMessage: (e: Error) => e.message,
 }));
-mock.module("@/lib/sandbox/utils", () => ({ isSandboxActive: () => false }));
+mock.module("@/lib/sandbox/utils", () => ({
+  isSandboxActive: (sandboxState: Record<string, unknown> | null) =>
+    sandboxState?.machineName === "verified-name",
+}));
 mock.module("@/lib/github/token", () => ({
   getUserGitHubToken: async () => (state.token ? "fixture-token" : null),
 }));
@@ -72,7 +77,11 @@ mock.module("@/lib/db/sessions", () => ({
     run: string,
     message: string,
   ) => {
-    if (state.row.sandboxProvisioningRunId !== run) return false;
+    if (
+      state.row.sandboxProvisioningRunId !== run ||
+      state.row.status === "archived"
+    )
+      return false;
     update({
       sandboxProvisioningRunId: null,
       lifecycleState: "failed",
@@ -94,8 +103,17 @@ mock.module("@/lib/sandbox/provisioning", () => ({
         lifecycleState: "provisioning",
         lifecycleError: null,
       });
+    if (state.archiveBeforeFailure) {
+      update({
+        status: "archived",
+        lifecycleState: "archived",
+        lifecycleError: null,
+      });
+    }
     if (state.error) throw new Error(state.error);
-    return { sandboxState: { type: "boxd", machineName: "verified-name" } };
+    const sandboxState = { type: "boxd", machineName: "verified-name" };
+    update({ sandboxState, lifecycleState: "active" });
+    return { sandboxState };
   },
 }));
 const { sandboxProvisioningWorkflow } = await import("./sandbox-provisioning");
@@ -128,6 +146,7 @@ beforeEach(() => {
   state.attempts = 0;
   state.starts = 0;
   state.replaceOwner = false;
+  state.archiveBeforeFailure = false;
 });
 
 describe("sandbox provisioning terminal workflow behavior", () => {
@@ -168,7 +187,7 @@ describe("sandbox provisioning terminal workflow behavior", () => {
       status: "skipped",
     });
     expect(state.starts).toBe(0);
-    update({ sandboxState: { type: "boxd", machineName: "verified-name" } });
+    update({ sandboxState: { type: "boxd", machineName: "repaired-name" } });
     state.error = "";
     await kickSandboxProvisioningWorkflow("session-1");
     expect(state.starts).toBe(1);
@@ -182,6 +201,41 @@ describe("sandbox provisioning terminal workflow behavior", () => {
     expect(state.row.sandboxProvisioningRunId).toBe("new-owner");
     expect(state.row.lifecycleState).toBe("provisioning");
     expect(state.row.lifecycleError).toBeNull();
+  });
+  test("archive during blocked provisioning releases only its own claim", async () => {
+    state.archiveBeforeFailure = true;
+    expect(await sandboxProvisioningWorkflow("session-1")).toEqual({
+      skipped: true,
+      reason: "run-replaced",
+    });
+    expect(state.row.lifecycleState).toBe("archived");
+    expect(state.row.lifecycleError).toBeNull();
+    expect(state.row.sandboxProvisioningRunId).toBeNull();
+  });
+  test("successful fast workflow reports active and cannot reacquire a cleared claim", async () => {
+    state.error = "";
+    expect(await kickSandboxProvisioningWorkflow("session-1")).toEqual({
+      status: "active",
+    });
+    expect(state.row.sandboxProvisioningRunId).toBeNull();
+    expect(state.row.lifecycleState).toBe("active");
+    expect(state.attempts).toBe(1);
+  });
+  test("compare-and-set claim clearing keeps a monotonic database timestamp", () => {
+    // SQL is verified at the source boundary, not by the mock DB clock above.
+    const dbSource = readFileSync(
+      new URL("../../lib/db/sessions.ts", import.meta.url),
+      "utf8",
+    );
+    const clear = dbSource.slice(
+      dbSource.indexOf(
+        "export async function clearSessionSandboxProvisioningRunIdIfOwned(",
+      ),
+      dbSource.indexOf("export async function deleteSession("),
+    );
+    expect(clear).toContain("GREATEST(clock_timestamp()::timestamp");
+    expect(clear).toContain("interval '1 millisecond'");
+    expect(clear).not.toContain("updatedAt: new Date()");
   });
   test("unrelated transient error remains eligible for normal workflow retry", async () => {
     state.error = "HTTP 502";
