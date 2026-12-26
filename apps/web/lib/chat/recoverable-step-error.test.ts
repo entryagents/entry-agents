@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { resolveTerminalTelemetryRetryStopCause } from "../../app/workflows/workflow-telemetry-tracker";
 import {
   findProviderApiError,
   isRecoverableStepError,
@@ -380,7 +381,22 @@ describe("workflow retry queue delivery budget", () => {
       new URL("../../app/workflows/chat.ts", import.meta.url),
     ).text();
     expect(src).toContain('terminalState === "failed"');
-    expect(src).toContain('? "error"');
+    expect(src).toContain("resolveTerminalTelemetryRetryStopCause({");
+    expect(src).toContain("unexpectedFailure: Boolean(caughtError)");
+    expect(
+      resolveTerminalTelemetryRetryStopCause({
+        resolvedCause: "stop",
+        terminalFailed: true,
+        unexpectedFailure: true,
+      }),
+    ).toBe("error");
+    expect(
+      resolveTerminalTelemetryRetryStopCause({
+        resolvedCause: "spend_capped",
+        terminalFailed: true,
+        unexpectedFailure: false,
+      }),
+    ).toBe("spend_capped");
     expect(src).toContain("didRecordWorkflowTelemetry");
     expect(src).toContain("runAgentWorkflow");
   });
