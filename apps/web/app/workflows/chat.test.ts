@@ -39,14 +39,14 @@ const sleepCalls: unknown[] = [];
 let onDurableSleep: (() => void) | undefined;
 
 type TestResolvedChatSandboxRuntime = {
-  sandboxState: {
+  sandboxState?: {
     type: "vercel";
     sandboxName: string;
     expiresAt: number;
   };
-  workingDirectory: string;
-  currentBranch: string;
-  environmentDetails: string;
+  workingDirectory?: string;
+  currentBranch?: string;
+  environmentDetails?: string;
   skills: never[];
   didSetupWorkspace: boolean;
   sessionTitle: string;
@@ -1874,6 +1874,18 @@ describe("runAgentWorkflow", () => {
 
     expect(spies.refreshLifecycleActivity).toHaveBeenCalledTimes(1);
     expect(callOrder).toEqual(["refresh-lifecycle", "clear-stream"]);
+  });
+
+  test("plain chat without a live workspace never persists/connects a sandbox", async () => {
+    spies.resolveChatSandboxRuntime.mockImplementationOnce(async () => ({
+      didSetupWorkspace: false,
+      sessionTitle: "Plain chat",
+      skills: [],
+    }));
+    await runAgentWorkflow(makeOptions());
+    expect(spies.persistSandboxState).not.toHaveBeenCalled();
+    expect(spies.hasAutoCommitChangesStep).not.toHaveBeenCalled();
+    expect(spies.refreshLifecycleActivity).not.toHaveBeenCalled();
   });
 
   test("persists sandbox state when sandbox is present", async () => {

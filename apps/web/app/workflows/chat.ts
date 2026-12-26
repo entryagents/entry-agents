@@ -3220,11 +3220,10 @@ export async function runAgentWorkflow(options: Options) {
     // provisioning failure, timeout, or migration wait killed the turn
     // outright and the user got no reply at all.
     //
-    // resolveChatSandboxRuntime still kicks provisioning and reaps its
-    // result, so when it rejects we simply carry on with no sandbox: the
-    // workspace tools then self-heal on their own via
-    // sandboxLifecycleHooks.beforeCommand()'s live-state read the moment
-    // provisioning finishes, and the user keeps getting answers meanwhile.
+    // resolveChatSandboxRuntime never provisions. A workspace tool or
+    // explicit workspace action starts the machine only when needed via
+    // sandboxLifecycleHooks.beforeCommand()'s live-state gate. A missing
+    // workspace therefore cannot prevent a normal answer.
     const runtimePromise = resolveChatSandboxRuntime({
       userId: options.userId,
       sessionId: options.sessionId,
@@ -3504,7 +3503,7 @@ export async function runAgentWorkflow(options: Options) {
     if (Object.keys(mergedTeamRoleModels).length === 0) {
       delete agentOptions.teamRoleModels;
     }
-    sandboxState = runtime?.sandboxState;
+    sandboxState = runtime?.workingDirectory ? runtime.sandboxState : undefined;
 
     const modelMeta =
       typeof agentOptions.model === "object" && agentOptions.model !== null
@@ -3933,6 +3932,12 @@ export async function runAgentWorkflow(options: Options) {
           shouldRefreshDiffCacheForParts(pendingAssistantResponse.parts);
         originalMessagesForStep = [pendingAssistantResponse];
         modelMessages.push(...result.responseMessages);
+        if (
+          "resolvedToolSandboxState" in result &&
+          result.resolvedToolSandboxState
+        ) {
+          sandboxState = result.resolvedToolSandboxState;
+        }
 
         const completedMutationCount = pendingAssistantResponse.parts.filter(
           (part) =>
@@ -5559,6 +5564,8 @@ const runAgentStep = async (
   let inStreamErrorText: string | undefined;
   let rawTopLevelStreamError: unknown;
   let responseMessage: WebAgentUIMessage | undefined;
+  // Updated only by the live gate after an actual workspace tool request.
+  let resolvedToolSandboxState: SandboxState | undefined;
   const streamedTextById = new Map<string, string>();
   const streamedTextOrder: string[] = [];
   const streamedReasoningById = new Map<string, string>();
@@ -6305,6 +6312,7 @@ const runAgentStep = async (
                 });
                 const readyState = provisioned.session.sandboxState;
                 if (readyState && hasResumableSandboxState(readyState)) {
+                  resolvedToolSandboxState = readyState;
                   return {
                     sandboxState: readyState,
                     ...(waitedForMigration ? { waitedForMigration: true } : {}),
@@ -6335,6 +6343,7 @@ const runAgentStep = async (
             }
             if (gateState.type === "boxd")
               await updateSession(sessionId, { lastActivityAt: new Date() });
+            resolvedToolSandboxState = gateState;
             return {
               sandboxState: gateState,
               ...(waitedForMigration ? { waitedForMigration: true } : {}),
@@ -8285,6 +8294,7 @@ const runAgentStep = async (
     return withoutUndefined({
       responseMessage,
       responseMessages: safeResponseMessages,
+      ...(resolvedToolSandboxState ? { resolvedToolSandboxState } : {}),
       ...(preparedContextFingerprint ? { preparedContextFingerprint } : {}),
       ...(usedContinuationCandidate ? { usedContinuationCandidate: true } : {}),
       ...(injectedSteeringMessage ? { injectedSteeringMessage } : {}),
@@ -8518,6 +8528,7 @@ const runAgentStep = async (
       return withoutUndefined({
         responseMessage: partialMessage,
         responseMessages: safeReconstructedMessages,
+        ...(resolvedToolSandboxState ? { resolvedToolSandboxState } : {}),
         ...(injectedSteeringMessage ? { injectedSteeringMessage } : {}),
         finishReason: recoveredFinishReason,
         rawFinishReason: stepFinishReasons.at(-1)?.rawFinishReason,
