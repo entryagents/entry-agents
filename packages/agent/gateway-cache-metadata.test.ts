@@ -182,3 +182,120 @@ test("gateway metadata retains explicit zero through missing streaming receipts"
   stream.processChunk(missing);
   expect(stream.buildMetadata()).toEqual({ gateway: { cacheWriteTokens: 0 } });
 });
+
+test("actual gateway SDK transport retains validated lifetime splits for per-step billing", async () => {
+  const { extractCacheWriteDetails } = await import("./cache-write-lifetimes");
+  const details = { "5m": 1000, "1h": 1244 };
+  const receipt = {
+    ...wireUsage,
+    prompt_tokens_details: {
+      ...wireUsage.prompt_tokens_details,
+      cache_creation: {
+        ephemeral_5m_input_tokens: 1000,
+        ephemeral_1h_input_tokens: 1244,
+      },
+    },
+  };
+  globalThis.fetch = (async (url: Parameters<typeof fetch>[0]) => {
+    expect(String(url)).toBe("https://fixture.invalid/v1/chat/completions");
+    return Response.json({
+      id: "fixture",
+      object: "chat.completion",
+      created: 1,
+      model: "claude-haiku-5-5",
+      choices: [
+        {
+          index: 0,
+          message: { role: "assistant", content: "ok" },
+          finish_reason: "stop",
+        },
+      ],
+      usage: receipt,
+    });
+  }) as unknown as typeof fetch;
+  const result = await generateText({
+    model: fixtureModel(),
+    prompt: "synthetic",
+    maxRetries: 0,
+  });
+  expect(result.providerMetadata?.gateway).toEqual({
+    cacheWriteTokens: 2244,
+    cacheWriteDetails: details,
+  });
+  const enriched = enrichUsageWithProviderCache(
+    result.usage,
+    result.providerMetadata,
+  );
+  expect(extractCacheWriteDetails(enriched, undefined)).toEqual(details);
+  // Provider raw usage remains the provider's own receipt, not rewritten.
+  expect(enriched?.raw).toEqual(result.usage.raw);
+});
+
+test("stream lifetime receipts survive omitted fields, but conflicting or superseded counts cannot invent a split", async () => {
+  const { gatewayCacheUsageMetadataExtractor: extractor } =
+    await import("./gateway-cache-metadata");
+  const receipt = (write: number, ttl?: object) => ({
+    usage: {
+      prompt_tokens: 10_000,
+      prompt_tokens_details: {
+        cache_write_tokens: write,
+        ...(ttl ? { cache_write_tokens_details: ttl } : {}),
+      },
+    },
+  });
+  const stream = extractor.createStreamExtractor();
+  stream.processChunk(
+    receipt(2000, { ttl_30m_tokens: 500, ttl_12h_tokens: 1500 }),
+  );
+  stream.processChunk(receipt(2000));
+  expect(stream.buildMetadata()).toEqual({
+    gateway: {
+      cacheWriteTokens: 2000,
+      cacheWriteDetails: { "30m": 500, "12h": 1500 },
+    },
+  });
+  stream.processChunk(
+    receipt(2000, { ttl_30m_tokens: 1500, ttl_12h_tokens: 500 }),
+  );
+  expect(stream.buildMetadata()).toEqual({
+    gateway: { cacheWriteTokens: 2000 },
+  });
+  stream.processChunk(
+    receipt(3000, { ttl_30m_tokens: 1000, ttl_12h_tokens: 2000 }),
+  );
+  expect(stream.buildMetadata()).toEqual({
+    gateway: {
+      cacheWriteTokens: 3000,
+      cacheWriteDetails: { "30m": 1000, "12h": 2000 },
+    },
+  });
+  stream.processChunk(receipt(4000));
+  expect(stream.buildMetadata()).toEqual({
+    gateway: { cacheWriteTokens: 4000 },
+  });
+  stream.processChunk(receipt(4000, { ttl_30m_tokens: 2000 }));
+  stream.processChunk(
+    receipt(4000, { ttl_30m_tokens: 2000, ttl_12h_tokens: 2000 }),
+  );
+  expect(stream.buildMetadata()).toEqual({
+    gateway: { cacheWriteTokens: 4000 },
+  });
+});
+
+test("malformed lifetime receipt without aggregate cannot leave a prior split billable", async () => {
+  const { gatewayCacheUsageMetadataExtractor: extractor } =
+    await import("./gateway-cache-metadata");
+  const stream = extractor.createStreamExtractor();
+  stream.processChunk({
+    usage: {
+      cache_write_tokens: 2000,
+      cache_write_tokens_details: { ttl_30m_tokens: 500, ttl_12h_tokens: 1500 },
+    },
+  });
+  stream.processChunk({
+    usage: { cache_write_tokens_details: { ttl_30m_tokens: 900 } },
+  });
+  expect(stream.buildMetadata()).toEqual({
+    gateway: { cacheWriteTokens: 2000 },
+  });
+});

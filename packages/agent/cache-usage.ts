@@ -1,4 +1,8 @@
 import type { LanguageModelUsage } from "ai";
+import {
+  extractCacheWriteDetails,
+  type CacheWriteDetails,
+} from "./cache-write-lifetimes";
 
 type UsageRecord = Record<string, unknown>;
 
@@ -239,16 +243,37 @@ export function enrichUsageWithProviderCache(
   const { read, write } = extractCounts(usage, providerMetadata);
   const currentRead = usage.inputTokenDetails?.cacheReadTokens;
   const currentWrite = usage.inputTokenDetails?.cacheWriteTokens;
+  const details = extractCacheWriteDetails(
+    {
+      ...usage,
+      inputTokenDetails: {
+        ...usage.inputTokenDetails,
+        cacheReadTokens: read,
+        cacheWriteTokens: write,
+      },
+    },
+    providerMetadata,
+    write ?? 0,
+  );
+  // Keep validated lifetime details separate from the immutable provider
+  // raw receipt. This survives a one-step subagent/synthesis handoff but
+  // is deliberately not inferred or carried across aggregated steps.
+  const { entryCacheWriteDetails: priorDetails, ...baseUsage } =
+    usage as LanguageModelUsage & {
+      entryCacheWriteDetails?: CacheWriteDetails;
+    };
   if (
     (read === 0 || currentRead === read) &&
     currentWrite === write &&
+    JSON.stringify(priorDetails) === JSON.stringify(details) &&
     (usage.cachedInputTokens === read || read === 0)
   )
     return usage;
 
   const total = tokenCount(usage.inputTokens);
-  return {
-    ...usage,
+  const enriched = {
+    ...baseUsage,
+    ...(details ? { entryCacheWriteDetails: details } : {}),
     cachedInputTokens: read,
     inputTokenDetails: {
       ...usage.inputTokenDetails,
@@ -261,6 +286,7 @@ export function enrichUsageWithProviderCache(
         : {}),
     },
   };
+  return enriched;
 }
 
 /** Sum known normalized counts. No positive counts and any unknown

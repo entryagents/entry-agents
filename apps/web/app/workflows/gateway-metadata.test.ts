@@ -136,3 +136,47 @@ test("real main-step estimator uses native lifetime details only when matched to
     ),
   ).toBeCloseTo(0.249, 8);
 });
+
+test("main-step cost can price validated gateway metadata after SDK raw details disappear", () => {
+  const receipt = {
+    inputTokens: 100_000,
+    outputTokens: 1000,
+    inputTokenDetails: { cacheReadTokens: 30_000, cacheWriteTokens: 20_000 },
+  };
+  const priced = [
+    {
+      id: "test-model",
+      cost: {
+        ...catalog[0]!.cost,
+        cache_write_30m: 3.75,
+        cache_write_12h: 7.5,
+      },
+    },
+  ];
+  expect(
+    estimateStepCost(
+      {
+        gateway: {
+          cacheWriteTokens: 20_000,
+          cacheWriteDetails: { "30m": 5000, "12h": 15000 },
+        },
+      },
+      "test-model",
+      receipt,
+      priced,
+    ),
+  ).toBeCloseTo(0.30525, 8);
+  expect(
+    estimateStepCost(
+      {
+        gateway: {
+          cacheWriteTokens: 20_000,
+          cacheWriteDetails: { "30m": 5000, "12h": 14000 },
+        },
+      },
+      "test-model",
+      receipt,
+      priced,
+    ),
+  ).toBeCloseTo(0.249, 8);
+});

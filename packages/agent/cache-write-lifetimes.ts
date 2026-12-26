@@ -81,6 +81,54 @@ const AGGREGATE_FIELDS = [
   "cacheWriteTokens",
 ] as const;
 
+function lifetimeCandidates(
+  usage: { raw?: unknown } | undefined,
+  providerMetadata: unknown,
+): UsageRecord[] {
+  const roots: UsageRecord[] = [];
+  const embedded = record(usage)?.entryCacheWriteDetails;
+  if (embedded !== undefined) roots.push({ entryCacheWriteDetails: embedded });
+  const metadata = record(providerMetadata);
+  for (const value of [
+    usage?.raw,
+    metadata,
+    ...NAMESPACES.map((key) => metadata?.[key]),
+  ]) {
+    const r = record(value);
+    if (!r) continue;
+    roots.push(r);
+    for (const nested of [
+      r.usage,
+      r.usageMetadata,
+      record(r.response)?.usage,
+      record(r.message)?.usage,
+    ]) {
+      const n = record(nested);
+      if (n) roots.push(n);
+    }
+  }
+  return roots.flatMap((root) => [
+    root,
+    ...DETAIL_FIELDS.flatMap((key) => {
+      const details = record(root[key]);
+      return details ? [details] : [];
+    }),
+  ]);
+}
+
+/** Distinguishes an omitted streaming detail from a malformed/conflicting
+ * explicit report; omission may retain a previous matching receipt. */
+export function hasCacheWriteLifetimeReport(raw: unknown): boolean {
+  return lifetimeCandidates({ raw }, undefined).some((candidate) =>
+    [
+      "entryCacheWriteDetails",
+      "cacheWriteDetails",
+      "cache_write_tokens_details",
+      "cache_creation",
+    ].some((key) => key in candidate),
+  );
+}
+
 /** Inspect only known provider usage envelopes. Any conflicting complete
  * breakdown, explicit aggregate or malformed lifetime report fails closed
  * to the existing flat cache-write rate; no inference from missing tokens. */
@@ -107,33 +155,7 @@ export function extractCacheWriteDetails(
     ) ?? 0;
   if (total !== undefined && read + aggregate > total) return undefined;
 
-  const roots: UsageRecord[] = [];
-  const metadata = record(providerMetadata);
-  for (const value of [
-    usage?.raw,
-    metadata,
-    ...NAMESPACES.map((key) => metadata?.[key]),
-  ]) {
-    const r = record(value);
-    if (!r) continue;
-    roots.push(r);
-    for (const nested of [
-      r.usage,
-      r.usageMetadata,
-      record(r.response)?.usage,
-      record(r.message)?.usage,
-    ]) {
-      const n = record(nested);
-      if (n) roots.push(n);
-    }
-  }
-  const candidates = roots.flatMap((root) => [
-    root,
-    ...DETAIL_FIELDS.flatMap((key) => {
-      const details = record(root[key]);
-      return details ? [details] : [];
-    }),
-  ]);
+  const candidates = lifetimeCandidates(usage, providerMetadata);
   let selected: CacheWriteDetails | undefined;
   for (const candidate of candidates) {
     const explicit = AGGREGATE_FIELDS.map((key) => candidate[key]).filter(
