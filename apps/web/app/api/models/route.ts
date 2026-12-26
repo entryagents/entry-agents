@@ -27,7 +27,8 @@ export interface CreditGateStatus {
   reason: string | null;
   /** "free" once the one-time trial credit is spent; "paid" once a
    * paid plan's balance hits zero mid-cycle. Lets the client show a
-   * different CTA (upgrade vs. top up) without re-deriving it. */
+   * different CTA (upgrade vs. top up) without re-deriving it. Null with
+   * blocked=true means billing temporarily unavailable, not an entitlement. */
   kind: "free" | "paid" | null;
 }
 
@@ -56,21 +57,30 @@ export async function GET(req: Request) {
       const billingState = await getUserBillingState(session.user.id).catch(
         () => null,
       );
-      const plan = getPlanDefinition(billingState?.plan);
-      const balanceCents = billingState?.creditBalanceCents ?? 0;
-      const effectiveModelAccess = freeModelConfig.allowAll
-        ? "all"
-        : plan.modelAccess;
-      userPlan = { id: plan.id, modelAccess: effectiveModelAccess };
-      if (balanceCents <= 0) {
+      if (!billingState || !Number.isFinite(billingState.creditBalanceCents)) {
+        // A missing billing row or failed lookup is not evidence of a Free
+        // plan or exhausted balance. The composer presents a retry, never an offer.
         creditGate = {
           blocked: true,
-          reason:
-            plan.modelAccess === "starter-only"
-              ? "Free tier ended — upgrade your account to use Entry"
-              : "You're out of credit — top up to keep chatting",
-          kind: plan.modelAccess === "starter-only" ? "free" : "paid",
+          reason: "Account usage is temporarily unavailable. Retry shortly.",
+          kind: null,
         };
+      } else {
+        const plan = getPlanDefinition(billingState.plan);
+        const effectiveModelAccess = freeModelConfig.allowAll
+          ? "all"
+          : plan.modelAccess;
+        userPlan = { id: plan.id, modelAccess: effectiveModelAccess };
+        if (billingState.creditBalanceCents <= 0) {
+          creditGate = {
+            blocked: true,
+            reason:
+              plan.modelAccess === "starter-only"
+                ? "Free tier ended — upgrade your account to use Entry"
+                : "You're out of credit — top up to keep chatting",
+            kind: plan.modelAccess === "starter-only" ? "free" : "paid",
+          };
+        }
       }
     }
 
@@ -89,7 +99,11 @@ export async function GET(req: Request) {
 
     const isPaidUser = Boolean(userPlan?.id && userPlan.id !== "free");
     const effectiveFreeTierGate =
-      !isAdminUser && !isPaidUser && freeTierGate && !freeTierGate.enabled
+      !isAdminUser &&
+      userPlan &&
+      !isPaidUser &&
+      freeTierGate &&
+      !freeTierGate.enabled
         ? { enabled: false, reason: freeTierGate.reason }
         : null;
 

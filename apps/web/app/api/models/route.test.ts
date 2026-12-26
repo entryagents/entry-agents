@@ -19,6 +19,8 @@ let currentSession: {
   user: { id: string; email?: string; username?: string; avatar?: string };
 } | null = null;
 let billingState: UserBillingState;
+let billingMissing = false;
+let billingLookupError = false;
 
 function defaultBillingState(): UserBillingState {
   return {
@@ -62,7 +64,10 @@ mock.module("@/lib/db/platform-settings", () => ({
   getAutoModeEnabled: async () => true,
 }));
 mock.module("@/lib/billing/credit-ledger", () => ({
-  getUserBillingState: async () => billingState,
+  getUserBillingState: async () => {
+    if (billingLookupError) throw new Error("billing database unavailable");
+    return billingMissing ? null : billingState;
+  },
 }));
 // Keep actual availability logic; the current admin policy is explicit
 // allowlisting, not an empty denylist.
@@ -86,6 +91,8 @@ beforeEach(async () => {
   configuredFreeModels = null;
   freeTierGate = { enabled: true, reason: null };
   billingState = defaultBillingState();
+  billingLookupError = false;
+  billingMissing = false;
   process.env.GATEWAY_BASE_URL = GATEWAY_BASE_URL;
   process.env.GATEWAY_API_KEY = "test-gateway-key";
   globalThis.fetch = mock((input: RequestInfo | URL) => {
@@ -120,6 +127,21 @@ async function getModelsResponse() {
 }
 
 describe("/api/models authoritative gateway catalog", () => {
+  test("billing lookup outage or missing row cannot fabricate Free or zero credits", async () => {
+    currentSession = { user: { id: "billing-unknown" } };
+    for (const outage of [true, false]) {
+      billingLookupError = outage;
+      billingMissing = true;
+      const response = await getModelsResponse();
+      expect(response.ok).toBe(true);
+      const body = await response.json();
+      expect(body.userPlan).toBeNull();
+      expect(body.creditGate).toMatchObject({ blocked: true, kind: null });
+      expect(body.creditGate.reason).toContain("temporarily unavailable");
+      expect(body.freeTierGate).toBeNull();
+    }
+  });
+
   test("uses only gateway context windows and excludes non-language models", async () => {
     gatewayModels.push(
       {

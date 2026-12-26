@@ -25,6 +25,7 @@ export type UpgradeLimitReason =
   | "scale_heavy_vm";
 
 export type StructuredLimitErrorCode =
+  | "MODEL_PLAN_REQUIRED"
   | "FREE_DAILY_LIMIT_REACHED"
   | "PLAN_WINDOW_LIMIT_REACHED"
   | "PLAN_BALANCE_EXHAUSTED"
@@ -120,7 +121,7 @@ export function UpgradeLimitModal({
         : windowLimit
           ? "More room for your next run"
           : "Make room for bigger work";
-  const showTopup = reason !== "free_daily_limit" && !heavy && !windowLimit;
+  const showTopup = reason !== "free_daily_limit" && !heavy;
   const showPlan = offer.hasHigherTier && !paidBalance;
 
   return (
@@ -189,7 +190,9 @@ export function UpgradeLimitModal({
                 `${plan.snapshotRetentionDays}-day workspace snapshot retention`,
                 "Access to all available models",
                 ...(plan.tier === "scale"
-                  ? ["1, 2 or 4 vCPU workspace sizes"]
+                  ? [
+                      `1, 2 or 4 vCPU workspace sizes · up to ${plan.maxConcurrentVcpus} active vCPUs total`,
+                    ]
                   : []),
               ].map((item) => (
                 <div key={item} className="flex items-start gap-2.5">
@@ -217,6 +220,12 @@ export function UpgradeLimitModal({
 
         {showTopup && (
           <div className="mx-5 mt-3 sm:mx-7">
+            {windowLimit && (
+              <p className="mb-2 text-xs leading-relaxed text-muted-foreground">
+                Wait for your usage window to reset, or use purchased Extra
+                Credits to bypass plan pacing limits.
+              </p>
+            )}
             <Action
               href="/settings/billing?topup=500"
               onClick={

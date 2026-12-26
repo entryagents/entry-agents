@@ -22,6 +22,7 @@ export interface FreeTierGateStatus {
 export interface CreditGateStatus {
   blocked: boolean;
   reason: string | null;
+  /** Null with blocked=true is a transient unknown billing status. */
   kind: "free" | "paid" | null;
 }
 
@@ -72,9 +73,15 @@ export function useModelOptions(config: UseModelOptionsConfig = {}) {
   return {
     modelOptions,
     models,
-    freeTierGate: modelsData?.freeTierGate ?? null,
-    creditGate: modelsData?.creditGate ?? null,
-    userPlan: modelsData?.userPlan ?? null,
+    freeTierGate: modelsError ? null : (modelsData?.freeTierGate ?? null),
+    creditGate: modelsError
+      ? {
+          blocked: true,
+          reason: "Account usage is temporarily unavailable. Retry shortly.",
+          kind: null,
+        }
+      : (modelsData?.creditGate ?? null),
+    userPlan: modelsError ? null : (modelsData?.userPlan ?? null),
     freePlanModelId: modelsData?.freePlanModelId ?? null,
     freeTierAllowedModelIds:
       modelsData?.freeTierAllowedModelIds ?? EMPTY_FREE_ALLOWED_MODELS,

@@ -7,6 +7,7 @@ import type {
 } from "@/components/billing/upgrade-limit-modal";
 
 const LIMIT_CODES = [
+  "MODEL_PLAN_REQUIRED",
   "FREE_DAILY_LIMIT_REACHED",
   "PLAN_WINDOW_LIMIT_REACHED",
   "PLAN_BALANCE_EXHAUSTED",
@@ -74,7 +75,8 @@ export function resolveUpgradeModalFromError(input: {
   const code = getStructuredLimitCode(input.errorCode);
 
   if (code === "SCALE_REQUIRED_FOR_HEAVY_VM") return "scale_heavy_vm";
-  if (code === "FREE_DAILY_LIMIT_REACHED") return "free_daily_limit";
+  if (code === "FREE_DAILY_LIMIT_REACHED" || code === "MODEL_PLAN_REQUIRED")
+    return "free_daily_limit";
   if (code) return resolveUpgradeReasonForPlan(input.planId);
   return null;
 }

@@ -30,6 +30,11 @@ import { createPortal } from "react-dom";
 import useSWR, { useSWRConfig } from "swr";
 import { sendUntilAcknowledged } from "@/lib/chat/message-acknowledgment";
 import { buildUserMessageFromComposerPayload } from "@/lib/chat/build-user-message";
+import {
+  consumeInitialUpgradeAttempt,
+  findCurrentAttemptEntitlement,
+  type CurrentUpgradeAttempt,
+} from "@/lib/chat/current-upgrade-attempt";
 import { createWorkspaceRefreshScheduler } from "@/lib/chat/workspace-refresh-scheduler";
 import { reconcilePassiveSnapshot } from "@/lib/chat/passive-snapshot-reconciliation";
 import type { ChatRefreshResponse } from "@/app/api/sessions/[sessionId]/chats/[chatId]/route";
@@ -83,6 +88,7 @@ import { collectAutoApprovableIds } from "@/lib/chat/permission-approval";
 import { extractTriagePromptsFromMessages } from "@/lib/triage/deck";
 import { useUntilLoop } from "./hooks/use-until-loop";
 import {
+  getAutomaticUpgradeCode,
   getStructuredLimitCode,
   resolveUpgradeModalFromError,
   useUpgradeLimitModal,
@@ -307,6 +313,7 @@ function SandboxInputOverlay({
   freeTierBlockedReason,
   onSwitchToFreeModel,
   onViewOptions,
+  onRetryGate,
 }: {
   isArchived: boolean;
   snapshotPending: boolean;
@@ -320,6 +327,7 @@ function SandboxInputOverlay({
   freeTierBlockedReason: string | null;
   onSwitchToFreeModel?: () => void;
   onViewOptions?: () => void;
+  onRetryGate?: () => void;
 }) {
   const [unarchiving, setUnarchiving] = useState(false);
 
@@ -337,6 +345,15 @@ function SandboxInputOverlay({
           </span>
         </p>
         <div className="flex flex-wrap justify-center gap-2">
+          {onRetryGate && (
+            <button
+              type="button"
+              onClick={onRetryGate}
+              className="rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium hover:bg-muted"
+            >
+              Retry status
+            </button>
+          )}
           {onViewOptions && (
             <button
               type="button"
@@ -1187,6 +1204,22 @@ export function SessionChatContent({
   // fetch abort doesn't cleanly settle the hook status).
   const [userStopped, setUserStopped] = useState(false);
   const isChatInFlight = isChatInFlightStatus(status) && !userStopped;
+  const currentUpgradeAttemptRef = useRef<CurrentUpgradeAttempt | null>(null);
+  useEffect(() => {
+    const pending = consumeInitialUpgradeAttempt(chatInfo.id);
+    if (pending) currentUpgradeAttemptRef.current = pending;
+  }, [chatInfo.id]);
+  useEffect(() => {
+    const attempt = findCurrentAttemptEntitlement(
+      currentUpgradeAttemptRef.current,
+      chatInfo.id,
+      renderMessages,
+    );
+    if (!attempt || !userPlan?.id) return;
+    currentUpgradeAttemptRef.current = null;
+    if (getAutomaticUpgradeCode(attempt.code))
+      openAfterBlockedAttempt(attempt.code, attempt.detail);
+  }, [chatInfo.id, renderMessages, userPlan?.id, openAfterBlockedAttempt]);
   const presentationMessages = useMemo(
     () =>
       projectManagedChatMessages(
@@ -2112,7 +2145,7 @@ export function SessionChatContent({
     built: BuiltComposerMessage,
   ): Promise<boolean> {
     if (composerGate) {
-      if (!freeTierGate && creditGate?.blocked) {
+      if (!freeTierGate && creditGate?.blocked && creditGate.kind) {
         openAfterBlockedAttempt("PLAN_BALANCE_EXHAUSTED", creditGate.reason);
       }
       return false;
@@ -2248,6 +2281,15 @@ export function SessionChatContent({
         messagePayload,
         built.clientMessageId,
       );
+      currentUpgradeAttemptRef.current = {
+        chatId: chatInfo.id,
+        userMessageId: userMessage.id,
+        existingAssistantIds: new Set(
+          messages
+            .filter((message) => message.role === "assistant")
+            .map((message) => message.id),
+        ),
+      };
       const accepted = await sendUntilAcknowledged(
         userMessage.id,
         () => sendMessageWithPendingState(userMessage),
@@ -4391,15 +4433,24 @@ export function SessionChatContent({
                           onUnarchive={unarchiveSession}
                           onViewOptions={
                             !freeTierGate &&
-                            (creditGate?.blocked || paidModelGate)
+                            ((creditGate?.blocked && creditGate.kind) ||
+                              paidModelGate)
                               ? () =>
                                   upgradeLimitModal.openModal(
                                     composerGate?.reason,
                                     undefined,
-                                    creditGate?.blocked
+                                    creditGate?.blocked && creditGate.kind
                                       ? "PLAN_BALANCE_EXHAUSTED"
-                                      : null,
+                                      : "MODEL_PLAN_REQUIRED",
                                   )
+                              : undefined
+                          }
+                          onRetryGate={
+                            freeTierGate ||
+                            (creditGate?.blocked && !creditGate.kind)
+                              ? () => {
+                                  void mutateWorkspaceCache("/api/models");
+                                }
                               : undefined
                           }
                           freeTierBlocked={Boolean(composerGate)}
