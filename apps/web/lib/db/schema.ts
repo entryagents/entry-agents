@@ -4,6 +4,7 @@ import type { EmailPreferences } from "@/lib/email/preferences";
 import type { GlobalSkillRef } from "@/lib/skills/global-skill-refs";
 import {
   boolean,
+  bigserial,
   index,
   integer,
   numeric,
@@ -404,6 +405,38 @@ export const sessions = pgTable(
   (table) => [
     index("sessions_user_id_idx").on(table.userId),
     index("sessions_user_kind_idx").on(table.userId, table.kind),
+  ],
+);
+
+/** Physical allocation admission. Waiting rows consume no VM or vCPU. A
+ * reserved/uncertain row is retained until a fenced provider result is proven. */
+export const sandboxAdmissions = pgTable(
+  "sandbox_admissions",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => sessions.id, { onDelete: "restrict" }),
+    sequence: bigserial("sequence", { mode: "number" }).notNull(),
+    status: text("status", {
+      enum: ["waiting", "reserved", "uncertain"],
+    }).notNull(),
+    requestedVcpus: integer("requested_vcpus").notNull(),
+    ownerToken: text("owner_token"),
+    machineName: text("machine_name"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+    expiresAt: timestamp("expires_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("sandbox_admissions_session_idx").on(table.sessionId),
+    index("sandbox_admissions_user_sequence_idx").on(
+      table.userId,
+      table.sequence,
+    ),
   ],
 );
 
