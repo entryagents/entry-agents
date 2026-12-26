@@ -15,6 +15,7 @@ let upsertChatMessageScopedResult: { status: string } = {
 let upsertChatMessageAndClearActiveStreamResult: {
   status: string;
   chatFinalized: boolean;
+  message?: { id: string; role: string; parts: unknown; metadata?: unknown };
 } = { status: "inserted", chatFinalized: true };
 
 const sandboxExec = mock(() =>
@@ -127,6 +128,7 @@ const {
   persistAssistantMessage,
   persistAssistantMessageWithToolResults,
   persistFinalAssistantMessage,
+  persistUnconfirmedAssistantFailureStep,
   refreshLifecycleActivity,
   persistSandboxState,
   clearActiveStream,
@@ -475,6 +477,82 @@ describe("clearActiveStream", () => {
     expect(spies.compareAndSetChatActiveStreamId).toHaveBeenCalledTimes(3);
     // Every attempt threw, so ownership was never established.
     expect(spies.failActiveChatRun).not.toHaveBeenCalled();
+  });
+});
+
+describe("persistUnconfirmedAssistantFailureStep", () => {
+  const errorText = "Safe unknown-outcome notice";
+  test.each(["legacy", "wrapped"])(
+    "returns the actual fenced %s checkpoint instead of the fallback",
+    async (shape) => {
+      const wrapped = shape === "wrapped";
+      const parts = [{ type: "text", text: "Newer durable progress" }];
+      const metadata = { totalMessageCost: 0.03, turnError: errorText };
+      upsertChatMessageAndClearActiveStreamResult = {
+        status: "updated",
+        chatFinalized: true,
+        message: {
+          id: "msg-2",
+          role: "assistant",
+          parts: wrapped
+            ? { id: "msg-2", role: "assistant", parts, metadata }
+            : parts,
+          metadata,
+        },
+      };
+      const result = await persistUnconfirmedAssistantFailureStep(
+        "chat-1",
+        makeAssistantMessage(),
+        "wrun_abc",
+        errorText,
+      );
+      expect(result).toMatchObject({
+        kind: "settled",
+        message: { id: "msg-2", role: "assistant", parts, metadata },
+      });
+      const calls = spies.upsertChatMessageAndClearActiveStream.mock
+        .calls as unknown[][];
+      expect(calls[0]?.[1]).toBe("wrun_abc");
+      expect(calls[0]?.[2]).toEqual({
+        finalizeStatus: "failed",
+        unconfirmedFailureNotice: errorText,
+      });
+    },
+  );
+
+  test("does not return or write a newer owner's message after a conflict", async () => {
+    upsertChatMessageAndClearActiveStreamResult = {
+      status: "conflict",
+      chatFinalized: false,
+    };
+    expect(
+      await persistUnconfirmedAssistantFailureStep(
+        "chat-1",
+        makeAssistantMessage(),
+        "wrun_stale",
+        errorText,
+      ),
+    ).toEqual({ kind: "conflict" });
+    expect(spies.updateChatAssistantActivity).not.toHaveBeenCalled();
+    expect(spies.upsertChatMessageAndClearActiveStream).toHaveBeenCalledTimes(
+      1,
+    );
+  });
+
+  test("DB failure propagates for durable idempotent retries", async () => {
+    const error = new Error("DB temporarily unavailable");
+    spies.upsertChatMessageAndClearActiveStream.mockImplementationOnce(() =>
+      Promise.reject(error),
+    );
+    await expect(
+      persistUnconfirmedAssistantFailureStep(
+        "chat-1",
+        makeAssistantMessage(),
+        "wrun_abc",
+        errorText,
+      ),
+    ).rejects.toBe(error);
+    expect(spies.updateChatAssistantActivity).not.toHaveBeenCalled();
   });
 });
 

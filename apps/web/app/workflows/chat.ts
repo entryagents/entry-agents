@@ -118,6 +118,15 @@ import {
 } from "@/lib/chat/realtime-spend-cap";
 import { createCoalescingStreamWriter } from "@/lib/chat/coalescing-stream-writer";
 import { createMidStepCheckpointWriter } from "@/lib/chat/mid-step-checkpoint-writer";
+import {
+  delayUntilAbort as delay,
+  waitWithinDeadline,
+} from "@/lib/chat/monitor-deadline";
+import { startStepPhaseDiagnostics } from "@/lib/chat/step-phase-diagnostics";
+import {
+  settleStreamMetadata,
+  StreamMetadataUnconfirmedError,
+} from "@/lib/chat/stream-metadata-deadline";
 import type {
   WebAgentCommitData,
   WebAgentCommitDataPart,
@@ -139,6 +148,8 @@ import {
   hasAutoCommitChangesStep,
   kickSandboxLifecycleStep,
   persistFinalAssistantMessage,
+  persistUnconfirmedAssistantFailureStep,
+  normalizeStoredChatMessage,
   persistAssistantMessage,
   persistAssistantMessageInternal,
   persistAssistantMessageWithToolResults,
@@ -5077,7 +5088,10 @@ export async function runAgentWorkflow(options: Options) {
       }
 
       const errorText = getSetupErrorMessage(error, isRepeatFailure);
-      if (pendingAssistantResponse.parts.length === 0) {
+      if (
+        errorCategory !== "durable_step_lost" &&
+        pendingAssistantResponse.parts.length === 0
+      ) {
         const recovered = await getPersistedAssistantMessageStep(
           options.chatId,
           assistantId,
@@ -5109,7 +5123,7 @@ export async function runAgentWorkflow(options: Options) {
             turnError: errorText,
           },
         };
-        if (!streamClosed) {
+        if (!streamClosed && errorCategory !== "durable_step_lost") {
           await sendTextMessage(writable, "setup-error", errorText).catch(
             () => {},
           );
@@ -5127,7 +5141,37 @@ export async function runAgentWorkflow(options: Options) {
         };
       }
 
-      if (pendingAssistantResponse.parts.length > 0) {
+      if (errorCategory === "durable_step_lost") {
+        const settled = await persistUnconfirmedAssistantFailureStep(
+          options.chatId,
+          pendingAssistantResponse,
+          workflowRunId,
+          errorText,
+        ).catch(() => ({ kind: "error" as const }));
+        if (settled.kind === "conflict") {
+          // Exact assistant/run ownership moved or the user cancelled.
+          // Match normal final-persist conflict: only our own fenced cleanup
+          // and accounting may continue, not the newer chat's finalization.
+          lostStreamOwnership = true;
+          workflowStatus = "aborted";
+          return;
+        }
+        if (settled.kind === "settled") {
+          pendingAssistantResponse = settled.message;
+          // Do not replace run-only totalUsage with cumulative checkpoint
+          // usage; continuation segments already accounted prior receipts.
+          if (
+            !streamClosed &&
+            !hasVisibleFailureContext &&
+            extractPlainText(settled.message.parts).trim() === errorText
+          ) {
+            await sendTextMessage(writable, "setup-error", errorText).catch(
+              () => {},
+            );
+          }
+        }
+        // A conflicting/missing owner cannot authorize a generic stale upsert.
+      } else if (pendingAssistantResponse.parts.length > 0) {
         await persistAssistantMessage(
           options.chatId,
           pendingAssistantResponse,
@@ -5653,6 +5697,7 @@ const runAgentStep = async (
   let streamWriteFailed = false;
   let didWriteOutputToWritable = false;
   let stepFinishedThisInvocation = false;
+  let stepMetadataUnconfirmed = false;
   let inStreamErrorText: string | undefined;
   let rawTopLevelStreamError: unknown;
   let responseMessage: WebAgentUIMessage | undefined;
@@ -5687,6 +5732,11 @@ const runAgentStep = async (
   let injectedSteeringMessage: ModelMessage | undefined;
   let preparedContextFingerprint: string | undefined;
   let usedContinuationCandidate = false;
+  const stepDiagnostics = startStepPhaseDiagnostics({
+    workflowRunId,
+    stepNumber,
+    stepAttempt,
+  });
 
   try {
     const {
@@ -5745,6 +5795,7 @@ const runAgentStep = async (
       });
     }
 
+    stepDiagnostics.mark("prepare_agent");
     injectedSteeringMessage =
       formatSteeringInboxMessage(preflight.unreadInboxMessages) ?? undefined;
     const stepMessagesWithSteering = injectedSteeringMessage
@@ -6134,7 +6185,9 @@ const runAgentStep = async (
                 }),
               );
             },
-            getReadToken: async (): Promise<string | null> => {
+            getReadToken: async (
+              signal?: AbortSignal,
+            ): Promise<string | null> => {
               // Unattended review must not inherit the user's account-wide
               // OAuth token; resolve a repository-scoped installation token.
               if (!stepReadOnlyGithub) {
@@ -6145,6 +6198,7 @@ const runAgentStep = async (
                 );
                 if (oauthToken) return oauthToken;
               }
+              if (signal?.aborted) return null;
               if (githubContext.repoOwner && githubContext.repoName) {
                 const { verifyRepoAccess } =
                   await import("@/lib/github/access");
@@ -6153,11 +6207,14 @@ const runAgentStep = async (
                 const access = stepReadOnlyGithub
                   ? await import("@/lib/github/review-repo-access")
                       .then(({ verifyReviewRepoAccess }) =>
-                        verifyReviewRepoAccess({
-                          userId,
-                          repoOwner: githubContext.repoOwner!,
-                          repoName: githubContext.repoName!,
-                        }),
+                        verifyReviewRepoAccess(
+                          {
+                            userId,
+                            repoOwner: githubContext.repoOwner!,
+                            repoName: githubContext.repoName!,
+                          },
+                          signal,
+                        ),
                       )
                       .catch(() => null)
                   : await verifyRepoAccess({
@@ -6167,17 +6224,28 @@ const runAgentStep = async (
                     })
                       .then((result) => (result.ok ? result : null))
                       .catch(() => null);
-                if (access) {
+                if (access && !signal?.aborted) {
                   const scoped = await mintInstallationToken({
                     installationId: access.installationId,
                     repositoryIds: [access.repositoryId],
+                    ...(signal ? { signal } : {}),
                     permissions: {
                       contents: "read",
                       pull_requests: "read",
                       issues: "read",
                     },
                   }).catch(() => null);
-                  if (scoped?.token) return scoped.token;
+                  if (scoped?.token && !signal?.aborted) return scoped.token;
+                  if (scoped?.token) {
+                    // A minted token returned after deadline is not usable.
+                    // Revocation gets its own bounded signal for cleanup.
+                    const { revokeInstallationToken } =
+                      await import("@/lib/github/app");
+                    await revokeInstallationToken(
+                      scoped.token,
+                      AbortSignal.timeout(10_000),
+                    ).catch(() => {});
+                  }
                 }
               }
               return null;
@@ -6993,6 +7061,7 @@ const runAgentStep = async (
 
         while (true) {
           try {
+            stepDiagnostics.mark("model_open");
             speedTracker.markModelCallStart();
             stream = await webAgent.stream({
               messages: currentMessages,
@@ -7227,6 +7296,7 @@ const runAgentStep = async (
         });
         const maybeScheduleMidStepCheckpoint = midStepCheckpointWriter.schedule;
 
+        stepDiagnostics.mark("stream_and_tools");
         for await (const part of stream.toUIMessageStream<WebAgentUIMessage>({
           originalMessages,
           generateMessageId: () => messageId,
@@ -7750,10 +7820,13 @@ const runAgentStep = async (
             }
           }
         }
+        stepDiagnostics.mark("checkpoint_drain");
         await midStepCheckpointWriter.close();
+        stepDiagnostics.mark("stream_flush");
         if (!streamWriteFailed) {
           try {
-            await Promise.race([coalescingWriter.flush(), delay(20_000)]);
+            const activeWriter = coalescingWriter;
+            await waitWithinDeadline(() => activeWriter.flush(), 20_000);
           } catch (writeError) {
             streamWriteFailed = true;
             const errorName = (writeError as { name?: unknown })?.name;
@@ -7850,6 +7923,7 @@ const runAgentStep = async (
       },
     );
 
+    stepDiagnostics.mark("model_result");
     if (rawTopLevelStreamError !== undefined) {
       // Observe metadata rejections without replacing the original provider
       // error with AI_NoOutputGeneratedError when no assistant was produced.
@@ -7887,19 +7961,29 @@ const runAgentStep = async (
 
     let rawStepUsageIncludesExisting = false;
     try {
-      const resolved = await Promise.all([
-        result.totalUsage,
-        result.finishReason,
-        result.rawFinishReason,
-        result.response,
-        result.steps,
-      ]);
+      const resolved = await settleStreamMetadata(
+        () =>
+          [
+            result.totalUsage,
+            result.finishReason,
+            result.rawFinishReason,
+            result.response,
+            result.steps,
+          ] as const,
+      );
       rawStepUsage = resolved[0];
       finishReason = resolved[1];
       rawFinishReason = resolved[2];
       response = resolved[3] as { messages: ModelMessage[] };
       rawSteps = resolved[4];
     } catch (metadataError) {
+      if (metadataError instanceof StreamMetadataUnconfirmedError) {
+        // No bound expired while active model/tools ran; the UI stream already
+        // closed. Preserve saved output and metered receipts, but an absent
+        // final result cannot certify usage, finish or safe replay.
+        stepMetadataUnconfirmed = true;
+        throw metadataError;
+      }
       if (!stepFinishedThisInvocation && !didWriteOutputToWritable) {
         throw metadataError;
       }
@@ -8197,6 +8281,7 @@ const runAgentStep = async (
         finishReason === "error" ||
         emptyModelStop)
     ) {
+      stepDiagnostics.mark("persist_result");
       const shouldPersistErrorCheckpoint = responseMessage.parts.length > 0;
       await Promise.all([
         Promise.allSettled(pendingDebits),
@@ -8244,6 +8329,7 @@ const runAgentStep = async (
     // Fold durable mid-turn assistant checkpointing and post-step cancellation
     // check into the end of `runAgentStep` in parallel with debit flushes,
     // eliminating 2 separate `"use step"` calls (6 Workflow Events) per LLM step.
+    stepDiagnostics.mark("persist_result");
     const [postStepCancelled] = await Promise.all([
       abortController.signal.aborted
         ? Promise.resolve(true)
@@ -8284,6 +8370,7 @@ const runAgentStep = async (
       ),
     });
   } catch (error) {
+    stepDiagnostics.mark("recover_error");
     // No stale timer or asynchronous DB save may outlive the step's
     // recovery/abort snapshot. This also flushes the last pending live tail.
     await midStepCheckpointWriter?.close();
@@ -8459,10 +8546,12 @@ const runAgentStep = async (
       [...streamedTextById.values()].some((text) => text.trim().length > 0);
     const mayHaveExecutedTool =
       freshPartialEvidence.toolStarted || liveStepToolParts.size > 0;
-    const maySafelyRetry = canRetryInterruptedStep({
-      visibleText: hasVisiblePartialText,
-      toolStarted: mayHaveExecutedTool,
-    });
+    const maySafelyRetry =
+      !stepMetadataUnconfirmed &&
+      canRetryInterruptedStep({
+        visibleText: hasVisiblePartialText,
+        toolStarted: mayHaveExecutedTool,
+      });
     const reconstructedPartial = reconstructStepModelMessages({
       streamedTextOrder,
       streamedTextById,
@@ -8496,6 +8585,7 @@ const runAgentStep = async (
       });
     }
     if (
+      !stepMetadataUnconfirmed &&
       stepFinishedThisInvocation &&
       partialMessage &&
       !inStreamErrorText &&
@@ -8660,52 +8750,62 @@ const runAgentStep = async (
 
     throw errorWithStepTiming;
   } finally {
-    await midStepCheckpointWriter?.close();
     try {
-      if (coalescingWriter) {
-        if (
-          hasEmittedStepStartInInvocation &&
-          !hasEmittedFinishStepInInvocation &&
-          !streamWriteFailed
-        ) {
-          coalescingWriter.write({ type: "finish-step" });
-          await Promise.race([coalescingWriter.flush(), delay(5_000)]);
-        } else {
-          await Promise.race([coalescingWriter.waitForIdle(), delay(5_000)]);
+      stepDiagnostics.mark("cleanup_checkpoint");
+      await midStepCheckpointWriter?.close();
+      stepDiagnostics.mark("cleanup_stream");
+      try {
+        const activeWriter = coalescingWriter;
+        if (activeWriter) {
+          if (
+            hasEmittedStepStartInInvocation &&
+            !hasEmittedFinishStepInInvocation &&
+            !streamWriteFailed
+          ) {
+            activeWriter.write({ type: "finish-step" });
+            await waitWithinDeadline(() => activeWriter.flush(), 5_000);
+          } else {
+            await waitWithinDeadline(() => activeWriter.waitForIdle(), 5_000);
+          }
         }
+      } catch {
+        // Ignore drain errors during cleanup
       }
-    } catch {
-      // Ignore drain errors during cleanup
-    }
-    try {
-      streamWriter?.releaseLock();
-    } catch {
-      // Ignore lock release errors
-    }
-    clearInterval(billingHeartbeat);
-    stopMonitor.stop();
-    await Promise.allSettled([
-      Promise.allSettled(pendingDebits),
-      mcpToolSet
-        ? import("@/lib/chat/bounded-step-cleanup").then(
-            ({ settleBestEffortWithin }) =>
-              settleBestEffortWithin(() => mcpToolSet!.close(), 5_000),
-          )
-        : Promise.resolve(),
-      stopMonitor.done,
-      usedSecretNames.size > 0
-        ? import("@/lib/db/secrets")
-            .then((m) => m.recordUserSecretsUsed(userId, [...usedSecretNames]))
-            .catch(() => {})
-        : Promise.resolve(),
-      triggeredPluginSlugs.size > 0
-        ? import("@/lib/db/plugins")
-            .then((m) =>
-              m.recordUserPluginsTriggered(userId, [...triggeredPluginSlugs]),
+      try {
+        streamWriter?.releaseLock();
+      } catch {
+        // Ignore lock release errors
+      }
+      clearInterval(billingHeartbeat);
+      stopMonitor.stop();
+      stepDiagnostics.mark("cleanup_dependencies");
+      await Promise.allSettled([
+        Promise.allSettled(pendingDebits),
+        mcpToolSet
+          ? import("@/lib/chat/bounded-step-cleanup").then(
+              ({ settleBestEffortWithin }) =>
+                settleBestEffortWithin(() => mcpToolSet!.close(), 5_000),
             )
-            .catch(() => {})
-        : Promise.resolve(),
-    ]);
+          : Promise.resolve(),
+        stopMonitor.done,
+        usedSecretNames.size > 0
+          ? import("@/lib/db/secrets")
+              .then((m) =>
+                m.recordUserSecretsUsed(userId, [...usedSecretNames]),
+              )
+              .catch(() => {})
+          : Promise.resolve(),
+        triggeredPluginSlugs.size > 0
+          ? import("@/lib/db/plugins")
+              .then((m) =>
+                m.recordUserPluginsTriggered(userId, [...triggeredPluginSlugs]),
+              )
+              .catch(() => {})
+          : Promise.resolve(),
+      ]);
+    } finally {
+      stepDiagnostics.stop();
+    }
   }
 };
 
@@ -8739,22 +8839,16 @@ async function getPersistedAssistantMessageStep(
   "use step";
 
   try {
-    const { getChatMessages } = await import("@/lib/db/sessions");
-    const rows = await getChatMessages(chatId);
-    const match = rows.find(
-      (m) => m.id === messageId && m.role === "assistant",
-    );
-    if (!match) return null;
-    const rawParts = Array.isArray(match.parts) ? match.parts : [];
-    if (rawParts.length === 0) return null;
-    return {
+    const { getChatMessageByIdForChat } = await import("@/lib/db/sessions");
+    const match = await getChatMessageByIdForChat(messageId, chatId);
+    if (!match || match.role !== "assistant") return null;
+    const normalized = normalizeStoredChatMessage(match);
+    if (normalized.parts.length === 0) return null;
+    return withoutUndefined({
+      ...normalized,
       id: match.id,
-      role: "assistant",
-      parts: rawParts as WebAgentUIMessage["parts"],
-      ...(match.metadata
-        ? { metadata: match.metadata as WebAgentUIMessage["metadata"] }
-        : {}),
-    };
+      role: "assistant" as const,
+    });
   } catch {
     return null;
   }
@@ -8806,12 +8900,9 @@ function startStopMonitor(
     const { getChatById } = await import("@/lib/db/sessions");
 
     const withMonitorTimeout = <T>(
-      promise: Promise<T>,
+      operation: () => Promise<T>,
     ): Promise<T | undefined> =>
-      Promise.race([
-        promise,
-        delay(4_000, monitorStopController.signal).then(() => undefined),
-      ]);
+      waitWithinDeadline(operation, 4_000, monitorStopController.signal);
 
     while (!shouldStop && !abortController.signal.aborted) {
       // 1. Cooperative DB Check: Check if user stopped this chat via Stop button
@@ -8819,7 +8910,8 @@ function startStopMonitor(
       // merely because activeStreamId is null/undefined (e.g. when
       // claimActiveStream degraded gracefully on a transient DB blip).
       try {
-        const chat = await withMonitorTimeout(getChatById(chatId));
+        const chat = await withMonitorTimeout(() => getChatById(chatId));
+        if (shouldStop || abortController.signal.aborted) return;
         if (
           chat &&
           (chat.status === "cancelled" ||
@@ -8833,9 +8925,12 @@ function startStopMonitor(
           abortController.abort();
           const { releaseUserBillingTurn } =
             await import("@/lib/billing/credit-ledger");
-          await withMonitorTimeout(releaseUserBillingTurn(userId, runId)).catch(
-            () => {},
-          );
+          // Verified cancellation: dispatch the exact-run fenced release
+          // even if normal agent cleanup has already stopped polling.
+          await waitWithinDeadline(
+            () => releaseUserBillingTurn(userId, runId),
+            4_000,
+          ).catch(() => {});
           return;
         }
       } catch {
@@ -8852,11 +8947,12 @@ function startStopMonitor(
         | undefined;
 
       try {
-        runStatus = await withMonitorTimeout(run.status);
+        runStatus = await withMonitorTimeout(() => run.status);
       } catch {
         // Continue loop even if run.status read fails
       }
 
+      if (shouldStop || abortController.signal.aborted) return;
       if (runStatus === "cancelled") {
         reason = "cancelled";
         abortController.abort();
@@ -8868,9 +8964,12 @@ function startStopMonitor(
         // is exactly what the owner hit on 2026-09-26.
         const { releaseUserBillingTurn } =
           await import("@/lib/billing/credit-ledger");
-        await withMonitorTimeout(releaseUserBillingTurn(userId, runId)).catch(
-          () => {},
-        );
+        // Verified cancellation: dispatch the exact-run fenced release
+        // even if normal agent cleanup has already stopped polling.
+        await waitWithinDeadline(
+          () => releaseUserBillingTurn(userId, runId),
+          4_000,
+        ).catch(() => {});
         return;
       }
 
@@ -8883,7 +8982,7 @@ function startStopMonitor(
           } = await import("@/lib/billing/credit-ledger");
           const { getPlanDefinition, findExceededUsageWindow } =
             await import("@/lib/billing/plans");
-          const liveBilling = await withMonitorTimeout(
+          const liveBilling = await withMonitorTimeout(() =>
             getUserBillingState(userId),
           );
           // A timed out lookup does not prove the user is free or out of credit.
@@ -8893,7 +8992,7 @@ function startStopMonitor(
               const { getFreeTierGateStatus } =
                 await import("@/lib/db/platform-settings");
               freeGateEnabled = (
-                await withMonitorTimeout(getFreeTierGateStatus())
+                await withMonitorTimeout(() => getFreeTierGateStatus())
               )?.enabled;
             }
             let exceededWindow: boolean | undefined;
@@ -8903,8 +9002,8 @@ function startStopMonitor(
             ).usageWindows;
             if (liveWindows) {
               const [totals, breakdown] = await Promise.all([
-                withMonitorTimeout(getUsageWindowTotals(userId)),
-                withMonitorTimeout(getUserCreditBreakdown(userId)),
+                withMonitorTimeout(() => getUsageWindowTotals(userId)),
+                withMonitorTimeout(() => getUserCreditBreakdown(userId)),
               ]);
               if (totals && breakdown) {
                 exceededWindow =
@@ -8944,27 +9043,6 @@ function startStopMonitor(
     },
     done,
   };
-}
-
-function delay(ms: number, signal?: AbortSignal) {
-  if (signal?.aborted) {
-    return Promise.resolve();
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, ms);
-  });
-  if (!signal) {
-    return timeoutPromise;
-  }
-  const abortPromise = new Promise<void>((resolve) => {
-    signal.addEventListener("abort", () => resolve(), { once: true });
-  });
-  return Promise.race([timeoutPromise, abortPromise]).finally(() => {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-  });
 }
 
 function createAbortError(): Error {

@@ -13,13 +13,16 @@ type ReviewAccess = { installationId: number; repositoryId: number };
  * once the connected user has proven repository write access. */
 export async function verifyReviewRepoAccess(
   params: ReviewRepo,
+  signal?: AbortSignal,
 ): Promise<ReviewAccess | null> {
   const access = await verifyRepoAccess({
     userId: params.userId,
     owner: params.repoOwner,
     repo: params.repoName,
     requiredUserPermission: "write",
+    ...(signal ? { signal } : {}),
   }).catch(() => null);
+  if (signal?.aborted) return null;
   if (!access) return null;
   if (access.ok)
     return {
@@ -27,7 +30,7 @@ export async function verifyReviewRepoAccess(
       repositoryId: access.repositoryId,
     };
   if (access.reason !== "no_installation") return null;
-  return discoverRepoInstallation(params).catch(() => null);
+  return discoverRepoInstallation(params, signal).catch(() => null);
 }
 
 type ReviewPullRequest = {
@@ -129,12 +132,12 @@ export async function resolveReviewHead(
  * id through a metadata-only installation token. Works with no DB rows — the
  * GitHub App API is the source of truth for installations.
  */
-async function discoverRepoInstallation(params: {
-  repoOwner: string;
-  repoName: string;
-}): Promise<{ installationId: number; repositoryId: number } | null> {
+async function discoverRepoInstallation(
+  params: { repoOwner: string; repoName: string },
+  signal?: AbortSignal,
+): Promise<{ installationId: number; repositoryId: number } | null> {
   const appJwt = await getAppJwt().catch(() => null);
-  if (!appJwt) return null;
+  if (!appJwt || signal?.aborted) return null;
 
   const owner = encodeURIComponent(params.repoOwner);
   const repo = encodeURIComponent(params.repoName);
@@ -146,18 +149,24 @@ async function discoverRepoInstallation(params: {
         Accept: "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
       },
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.any([
+        AbortSignal.timeout(10_000),
+        ...(signal ? [signal] : []),
+      ]),
     },
   );
   if (!res.ok) return null;
   const installation = (await res.json()) as { id?: number };
   if (typeof installation.id !== "number") return null;
 
-  const readToken = await mintReadOnlyInstallationToken(installation.id).catch(
-    () => null,
-  );
+  if (signal?.aborted) return null;
+  const readToken = await mintReadOnlyInstallationToken(
+    installation.id,
+    signal,
+  ).catch(() => null);
   if (!readToken) return null;
   try {
+    signal?.throwIfAborted();
     const repoRes = await fetch(
       `https://api.github.com/repos/${owner}/${repo}`,
       {
@@ -166,7 +175,10 @@ async function discoverRepoInstallation(params: {
           Accept: "application/vnd.github+json",
           "X-GitHub-Api-Version": "2022-11-28",
         },
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.any([
+          AbortSignal.timeout(10_000),
+          ...(signal ? [signal] : []),
+        ]),
       },
     );
     if (!repoRes.ok) return null;
@@ -177,6 +189,9 @@ async function discoverRepoInstallation(params: {
       repositoryId: repoData.id,
     };
   } finally {
-    await revokeInstallationToken(readToken).catch(() => {});
+    await revokeInstallationToken(
+      readToken,
+      signal ? AbortSignal.timeout(10_000) : undefined,
+    ).catch(() => {});
   }
 }

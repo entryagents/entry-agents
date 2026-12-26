@@ -57,11 +57,40 @@ export const githubReadInputSchema = z.object({
 
 export type GithubReadInput = z.infer<typeof githubReadInputSchema>;
 
+const REVIEW_READ_AUTH_TIMEOUT_MS = 30_000;
+
+/**
+ * Auth can include DB/OAuth resolution before GitHub sees a request. Bound
+ * the tool's wait even if a dependency cannot honour AbortSignal. A timed
+ * out resolver is not proof of a denied grant; never fall back to OAuth or
+ * an anonymous read. Observe late rejection and discard any late result.
+ */
+async function resolveScopedReviewReadToken(
+  resolve: ((signal?: AbortSignal) => Promise<string | null>) | undefined,
+  signal: AbortSignal,
+): Promise<string | null> {
+  if (!resolve || signal.aborted) return null;
+  let onAbort: () => void = () => {};
+  try {
+    const aborted = new Promise<null>((resolve) => {
+      onAbort = () => resolve(null);
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+    const token = Promise.resolve().then(() => {
+      if (signal.aborted) return null;
+      return resolve(signal);
+    });
+    return await Promise.race([token.catch(() => null), aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 export const githubReadTool = tool({
   description:
     "Sandbox-free read-only GitHub REST API inspector for PR metadata, changed files, diffs, repository files, issues, commits, comments, and releases. Strictly bounded output.",
   inputSchema: githubReadInputSchema,
-  execute: async (input, { experimental_context }) => {
+  execute: async (input, { experimental_context, abortSignal }) => {
     const ctx = experimental_context as AgentContext | undefined;
     const resolvedOwner = input.owner?.trim() || ctx?.github?.repoOwner?.trim();
     const resolvedRepo = input.repo?.trim() || ctx?.github?.repoName?.trim();
@@ -82,12 +111,26 @@ export const githubReadTool = tool({
         error: "Review reads are scoped to the linked repository.",
       };
     }
-    const token =
-      (await ctx?.github?.getReadToken?.().catch(() => null)) ??
-      (!ctx?.github?.readOnly
-        ? await ctx?.github?.getGitToken?.().catch(() => null)
-        : null) ??
-      null;
+    const reviewAuthSignal = ctx?.github?.readOnly
+      ? AbortSignal.any([
+          AbortSignal.timeout(REVIEW_READ_AUTH_TIMEOUT_MS),
+          ...(abortSignal ? [abortSignal] : []),
+        ])
+      : undefined;
+    const token = reviewAuthSignal
+      ? await resolveScopedReviewReadToken(
+          ctx?.github?.getReadToken?.bind(ctx.github),
+          reviewAuthSignal,
+        )
+      : ((await ctx?.github?.getReadToken?.().catch(() => null)) ??
+        (await ctx?.github?.getGitToken?.().catch(() => null)) ??
+        null);
+    if (reviewAuthSignal?.aborted || abortSignal?.aborted) {
+      return {
+        ok: false,
+        error: "GitHub read authorization was interrupted or timed out.",
+      };
+    }
     if (ctx?.github?.readOnly && !token) {
       return {
         ok: false,
@@ -169,7 +212,10 @@ export const githubReadTool = tool({
     try {
       const res = await fetch(`https://api.github.com${endpoint}`, {
         headers,
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.any([
+          AbortSignal.timeout(15_000),
+          ...(abortSignal ? [abortSignal] : []),
+        ]),
       });
       if (!res.ok) {
         const errText = (await res.text()).slice(0, 400);

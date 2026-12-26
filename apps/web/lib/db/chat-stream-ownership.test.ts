@@ -452,3 +452,150 @@ test("receipt-only browser snapshot never inserts a phantom assistant", async ()
   expect(insertValues).toBeUndefined();
   expect(actions).toEqual(["lock:chats:update"]);
 });
+
+const unconfirmedFailureNotice =
+  "The run was interrupted before its last step could be confirmed. Review saved progress before continuing.";
+
+test("unknown outcome atomically keeps the newer wrapped checkpoint and fences late writes", async () => {
+  const durableParts = [
+    { type: "text", text: "First step" },
+    { type: "step-start" },
+    { type: "text", text: "New second-step progress" },
+    {
+      type: "tool-github_read",
+      toolCallId: "read-2",
+      state: "output-available",
+      output: { ok: true },
+    },
+  ];
+  const durableUsage = { inputTokens: 500, outputTokens: 60 };
+  message.parts = {
+    id: "assistant",
+    role: "assistant",
+    parts: durableParts,
+    metadata: { totalMessageUsage: durableUsage },
+  };
+  message.metadata = {
+    totalMessageUsage: durableUsage,
+    totalMessageCost: 0.03,
+  };
+  const fallback = {
+    ...stale,
+    metadata: {
+      totalMessageUsage: { inputTokens: 100, outputTokens: 20 },
+      totalMessageCost: 0.01,
+    },
+  };
+  const options = {
+    finalizeStatus: "failed" as const,
+    unconfirmedFailureNotice,
+  };
+  const result = await upsertChatMessageAndClearActiveStream(
+    fallback,
+    "new-run",
+    options,
+  );
+  expect(result).toMatchObject({ status: "updated", chatFinalized: true });
+  expect(message.parts).toEqual({
+    id: "assistant",
+    role: "assistant",
+    parts: durableParts,
+    metadata: {
+      totalMessageUsage: durableUsage,
+      totalMessageCost: 0.03,
+      turnError: unconfirmedFailureNotice,
+    },
+  });
+  expect(message.metadata).toMatchObject({
+    totalMessageUsage: durableUsage,
+    totalMessageCost: 0.03,
+    turnError: unconfirmedFailureNotice,
+  });
+  expect(chatPatch).toMatchObject({
+    activeStreamId: null,
+    status: "failed",
+    lastSettledStreamId: "new-run",
+  });
+  expect(actions).toEqual([
+    "lock:chats:update",
+    "insert",
+    "update:chat_messages",
+    "update:chats",
+  ]);
+  // A later checkpoint by the same former owner cannot overwrite saved progress.
+  expect(
+    await upsertChatMessageScoped(fallback, { workflowRunId: "new-run" }),
+  ).toEqual({ status: "conflict" });
+  // Replay acknowledged transaction returns the durable row, not stale fallback.
+  owner.lastSettledStreamId = "new-run";
+  owner.status = "failed";
+  const prior = structuredClone(message);
+  expect(
+    await upsertChatMessageAndClearActiveStream(fallback, "new-run", options),
+  ).toMatchObject({ status: "updated", message: prior, chatFinalized: true });
+  expect(message).toEqual(prior);
+});
+
+test("unknown outcome preserves legacy tool-only parts and adds one visible failure notice", async () => {
+  const completedTool = {
+    type: "tool-github_read",
+    toolCallId: "read",
+    state: "output-available",
+    output: "done",
+  };
+  message.parts = [completedTool];
+  message.metadata = { totalMessageCost: 0.02 };
+  const result = await upsertChatMessageAndClearActiveStream(stale, "new-run", {
+    finalizeStatus: "failed",
+    unconfirmedFailureNotice,
+  });
+  expect(result).toMatchObject({ status: "updated", chatFinalized: true });
+  expect(message.parts).toEqual([
+    completedTool,
+    { type: "text", text: unconfirmedFailureNotice },
+  ]);
+  expect(message.metadata).toEqual({
+    totalMessageCost: 0.02,
+    turnError: unconfirmedFailureNotice,
+  });
+});
+
+test("unknown outcome only falls back to supplied progress with no existing assistant row", async () => {
+  simulateFreshInsert = true;
+  const result = await upsertChatMessageAndClearActiveStream(
+    { ...stale, parts: [], metadata: { totalMessageCost: 0.01 } },
+    "new-run",
+    { finalizeStatus: "failed", unconfirmedFailureNotice },
+  );
+  expect(result).toMatchObject({ status: "inserted", chatFinalized: true });
+  expect(insertValues).toMatchObject({
+    parts: [{ type: "text", text: unconfirmedFailureNotice }],
+    metadata: { totalMessageCost: 0.01, turnError: unconfirmedFailureNotice },
+  });
+});
+
+test("unknown outcome refuses stale stream or wrong assistant identity before writing", async () => {
+  const options = {
+    finalizeStatus: "failed" as const,
+    unconfirmedFailureNotice,
+  };
+  expect(
+    await upsertChatMessageAndClearActiveStream(stale, "old-run", options),
+  ).toEqual({ status: "conflict" });
+  expect(
+    await upsertChatMessageAndClearActiveStream(
+      { ...stale, id: "historical" },
+      "new-run",
+      options,
+    ),
+  ).toEqual({ status: "conflict" });
+  owner.activeAssistantIdentity = null;
+  expect(
+    await upsertChatMessageAndClearActiveStream(stale, "new-run", options),
+  ).toEqual({ status: "conflict" });
+  expect(actions).toEqual([
+    "lock:chats:update",
+    "lock:chats:update",
+    "lock:chats:update",
+  ]);
+});

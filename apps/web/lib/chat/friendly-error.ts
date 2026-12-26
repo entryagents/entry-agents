@@ -42,6 +42,9 @@ export function toSafeChatError(message: string): Error {
   return new Error(`${SAFE_CHAT_ERROR_PREFIX}${message}`);
 }
 
+export const STREAM_METADATA_UNCONFIRMED =
+  "Agent step metadata was not confirmed after the UI stream ended.";
+
 /**
  * Stable classification bucket for an error. Extracted out of
  * toFriendlyChatErrorText (2026-08-20) so the same classification can
@@ -53,6 +56,7 @@ export function toSafeChatError(message: string): Error {
  */
 export type ChatErrorCategory =
   | "aborted"
+  | "durable_step_lost"
   | "rate_limit"
   | "usage_window"
   | "credit_exhausted"
@@ -75,6 +79,8 @@ export type ChatErrorCategory =
 
 const CATEGORY_MESSAGES: Record<ChatErrorCategory, string> = {
   aborted: "Stopped.",
+  durable_step_lost:
+    "The run was interrupted before its last step could be confirmed. Review saved progress before continuing.",
   rate_limit: "Too many requests. Try again in a moment.",
   usage_window: "You've reached your usage limit.",
   credit_exhausted: "You're out of credits. Add credits in Settings > Billing.",
@@ -174,6 +180,13 @@ export function classifyChatError(error: unknown): ChatErrorCategory {
       signal.includes("provider http 403")
     )
       return "auth";
+  }
+
+  // Workflow spec9 includes "was stopped" and "timeout" as possible
+  // explanations for a missing outcome, not as evidence of cancellation.
+  // Match this exact diagnostic shape before generic abort/timeout text.
+  if (hasLostDurableStepOutcome(error)) {
+    return "durable_step_lost";
   }
 
   if (
@@ -597,6 +610,42 @@ function extractErrorSignal(error: unknown): string {
   } catch {
     return "";
   }
+}
+
+function hasLostDurableStepOutcome(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  const pending = [error];
+  while (pending.length > 0 && seen.size < 8) {
+    const current = pending.shift();
+    if (current == null || seen.has(current)) continue;
+    seen.add(current);
+    const message =
+      typeof current === "string"
+        ? current
+        : typeof current === "object"
+          ? (current as { message?: unknown }).message
+          : undefined;
+    if (
+      typeof message === "string" &&
+      (message.trim() === CATEGORY_MESSAGES.durable_step_lost ||
+        message.trim() === STREAM_METADATA_UNCONFIRMED)
+    ) {
+      return true;
+    }
+    const signal = extractErrorSignal(current);
+    if (
+      signal.includes("step") &&
+      signal.includes("exceeded max retries") &&
+      signal.includes("never recorded a result")
+    ) {
+      return true;
+    }
+    if (typeof current === "object") {
+      const wrapped = current as { cause?: unknown; lastError?: unknown };
+      pending.push(wrapped.cause, wrapped.lastError);
+    }
+  }
+  return false;
 }
 
 function readNumericField(value: unknown, keys: string[]): string {
