@@ -10,10 +10,15 @@ import {
   GitPullRequestClosed,
   GitPullRequestDraft,
   MessageSquarePlus,
+  ShieldCheck,
   Search,
   X,
 } from "lucide-react";
 import Link from "next/link";
+import {
+  buildReviewChatHref,
+  buildReviewHistoryHref,
+} from "@/lib/github/review-history";
 import { useMemo, useState } from "react";
 import {
   buildChatLinkForRepo,
@@ -314,13 +319,38 @@ export function GitHubPrList({ owner, repo, pullRequests }: GitHubPrListProps) {
                   </div>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-1.5 pl-6 sm:pl-0">
+                <div className="flex shrink-0 flex-wrap items-center gap-2 pl-6 sm:pl-0">
+                  {pr.latestReview ? (
+                    <Link
+                      href={buildReviewChatHref(pr.latestReview.chatId)}
+                      className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium hover:bg-muted/70"
+                      title={
+                        pr.latestReview.headSha === pr.headSha
+                          ? "Open the linked review chat"
+                          : "Open the linked review chat for an earlier commit"
+                      }
+                    >
+                      <ShieldCheck className="size-3.5" strokeWidth={1.6} />{" "}
+                      Review chat
+                      {pr.latestReview.headSha !== pr.headSha ? (
+                        <span className="text-muted-foreground">· Earlier</span>
+                      ) : null}
+                    </Link>
+                  ) : null}
+                  <Link
+                    href={buildReviewHistoryHref(owner, repo, pr.number)}
+                    className="inline-flex min-h-8 items-center rounded-lg px-2 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+                  >
+                    {pr.latestReview ? "Review history" : "Reviews"}
+                  </Link>
                   <Link
                     href={chatHref}
                     className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border/80 bg-background px-2.5 text-[11.5px] font-medium text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted/70"
                   >
                     <MessageSquarePlus className="size-3" strokeWidth={1.6} />
-                    <span>Open in chat</span>
+                    <span>
+                      {pr.linkedChatUrl ? "Work chat" : "Start work chat"}
+                    </span>
                   </Link>
                   <a
                     href={pr.htmlUrl}

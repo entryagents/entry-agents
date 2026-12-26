@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, lt, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, ne, or, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { db } from "./client";
 import {
@@ -7,6 +7,8 @@ import {
   automations,
   prReviewRuns,
   repoReviewConfigs,
+  chats,
+  sessions,
   type AutomationMemoryRow,
   type AutomationRow,
   type AutomationRunRow,
@@ -18,6 +20,13 @@ import {
   type PrReviewRunRow,
   type RepoReviewConfigRow,
 } from "./schema";
+
+import {
+  encodeReviewHistoryCursor,
+  type LinkedPrReview,
+  type ReviewHistoryCursor,
+  type ReviewHistoryPage,
+} from "@/lib/github/review-history";
 
 export const AUTOMATION_AUTO_PAUSE_FAILURE_THRESHOLD = 3;
 
@@ -459,6 +468,151 @@ export async function listPrReviewRunsForRepo(params: {
     orderBy: [desc(prReviewRuns.createdAt)],
     limit: params.limit ?? 30,
   });
+}
+
+/** Review runs, not mutable sandbox/session PR metadata, own this
+ * association. Archived workspaces are valid history. Match both owner and
+ * exact chat/session relation before returning any chat identifier. */
+export async function listPrReviewHistoryForRepo(params: {
+  userId: string;
+  repoOwner: string;
+  repoName: string;
+  prNumber?: number | null;
+  cursor?: ReviewHistoryCursor | null;
+  limit: number;
+}): Promise<ReviewHistoryPage> {
+  // Postgres timestamps have sub-millisecond precision; JavaScript Date
+  // cursors don't. Sort and compare at the same millisecond precision + id.
+  const cursorTime = sql<Date>`date_trunc('milliseconds', ${prReviewRuns.createdAt})`;
+  const rows = await db
+    .select({
+      run: prReviewRuns,
+      linkedChatId: chats.id,
+      linkedChatTitle: chats.title,
+      linkedChatStatus: chats.status,
+      linkedSessionId: sessions.id,
+      linkedSessionStatus: sessions.status,
+    })
+    .from(prReviewRuns)
+    .leftJoin(
+      chats,
+      and(
+        eq(chats.id, prReviewRuns.chatId),
+        eq(chats.sessionId, prReviewRuns.sessionId),
+      ),
+    )
+    .leftJoin(
+      sessions,
+      and(
+        eq(sessions.id, chats.sessionId),
+        eq(sessions.userId, prReviewRuns.userId),
+      ),
+    )
+    .where(
+      and(
+        eq(prReviewRuns.userId, params.userId),
+        sql`lower(${prReviewRuns.repoOwner}) = ${params.repoOwner.toLowerCase()}`,
+        sql`lower(${prReviewRuns.repoName}) = ${params.repoName.toLowerCase()}`,
+        params.prNumber
+          ? eq(prReviewRuns.prNumber, params.prNumber)
+          : undefined,
+        params.cursor
+          ? or(
+              sql`${cursorTime} < ${params.cursor.createdAt}::timestamp`,
+              and(
+                sql`${cursorTime} = ${params.cursor.createdAt}::timestamp`,
+                lt(prReviewRuns.id, params.cursor.id),
+              ),
+            )
+          : undefined,
+      ),
+    )
+    .orderBy(desc(cursorTime), desc(prReviewRuns.id))
+    .limit(params.limit + 1);
+
+  const selected = rows.slice(0, params.limit);
+  const runs = selected.map((row) => {
+    const run = row.run;
+    return {
+      ...run,
+      chatId: row.linkedSessionId ? row.linkedChatId : null,
+      chatTitle: row.linkedSessionId ? row.linkedChatTitle : null,
+      chatStatus: row.linkedSessionId ? row.linkedChatStatus : null,
+      sessionId: row.linkedSessionId,
+      sessionStatus: row.linkedSessionStatus,
+      createdAt: run.createdAt.toISOString(),
+      startedAt: run.startedAt?.toISOString() ?? null,
+      completedAt: run.completedAt?.toISOString() ?? null,
+      fixTriggeredAt: run.fixTriggeredAt?.toISOString() ?? null,
+    };
+  });
+  const last = runs.at(-1);
+  return {
+    runs,
+    nextCursor:
+      rows.length > params.limit && last
+        ? encodeReviewHistoryCursor({ createdAt: last.createdAt, id: last.id })
+        : null,
+  };
+}
+
+/** One latest linked review per PR, with no reliance on sessions.pr_number
+ * or active/archived status. DISTINCT ON limits rows before transport. */
+export async function listLatestLinkedReviewsForRepo(params: {
+  userId: string;
+  repoOwner: string;
+  repoName: string;
+}): Promise<Map<number, LinkedPrReview>> {
+  const rows = await db
+    .selectDistinctOn([prReviewRuns.prNumber], {
+      prNumber: prReviewRuns.prNumber,
+      runId: prReviewRuns.id,
+      chatId: chats.id,
+      status: prReviewRuns.status,
+      headSha: prReviewRuns.headSha,
+      createdAt: prReviewRuns.createdAt,
+    })
+    .from(prReviewRuns)
+    .innerJoin(
+      chats,
+      and(
+        eq(chats.id, prReviewRuns.chatId),
+        eq(chats.sessionId, prReviewRuns.sessionId),
+      ),
+    )
+    .innerJoin(
+      sessions,
+      and(
+        eq(sessions.id, chats.sessionId),
+        eq(sessions.userId, prReviewRuns.userId),
+      ),
+    )
+    .where(
+      and(
+        eq(prReviewRuns.userId, params.userId),
+        sql`lower(${prReviewRuns.repoOwner}) = ${params.repoOwner.toLowerCase()}`,
+        sql`lower(${prReviewRuns.repoName}) = ${params.repoName.toLowerCase()}`,
+        ne(prReviewRuns.headSha, "issue"),
+      ),
+    )
+    .orderBy(
+      prReviewRuns.prNumber,
+      desc(prReviewRuns.createdAt),
+      desc(prReviewRuns.id),
+    );
+
+  return new Map(
+    rows.map((row) => [
+      row.prNumber,
+      {
+        runId: row.runId,
+        chatId: row.chatId,
+        status: row.status,
+        headSha: row.headSha,
+        createdAt: row.createdAt.toISOString(),
+      },
+    ]),
+  );
 }
 
 export async function updatePrReviewRun(

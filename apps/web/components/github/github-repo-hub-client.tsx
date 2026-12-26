@@ -22,6 +22,7 @@ import { GitHubIssueList } from "./github-issue-list";
 import { GitHubPrList } from "./github-pr-list";
 import { GitHubPrReviewsPanel } from "./github-pr-reviews-panel";
 import { GitHubRepoHeader } from "./github-repo-header";
+import { buildReviewHistoryHref } from "@/lib/github/review-history";
 
 type RepoHubTab = "pulls" | "issues" | "commits" | "branches" | "reviews";
 
@@ -32,6 +33,7 @@ type GitHubRepoHubClientProps = {
   repo: string;
   initialConnectedRepos: ConnectedRepoItem[];
   initialTab?: RepoHubTab;
+  initialReviewPrNumber?: number | null;
 };
 
 export function GitHubRepoHubClient({
@@ -39,9 +41,41 @@ export function GitHubRepoHubClient({
   repo,
   initialConnectedRepos,
   initialTab = "pulls",
+  initialReviewPrNumber = null,
 }: GitHubRepoHubClientProps) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<RepoHubTab>(initialTab);
+  const [reviewPrNumber, setReviewPrNumber] = useState<number | null>(
+    initialReviewPrNumber,
+  );
+  useEffect(() => {
+    setActiveTab(initialTab);
+    setReviewPrNumber(initialReviewPrNumber);
+  }, [initialTab, initialReviewPrNumber]);
+  const navigateReviewPr = useCallback(
+    (prNumber: number | null) => {
+      setReviewPrNumber(prNumber);
+      router.replace(buildReviewHistoryHref(owner, repo, prNumber), {
+        scroll: false,
+      });
+    },
+    [owner, repo, router],
+  );
+  const selectTab = useCallback(
+    (tab: RepoHubTab) => {
+      setActiveTab(tab);
+      const url = `/github/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+      router.replace(
+        tab === "reviews"
+          ? buildReviewHistoryHref(owner, repo, reviewPrNumber)
+          : tab === "pulls"
+            ? url
+            : `${url}?tab=${tab}`,
+        { scroll: false },
+      );
+    },
+    [owner, repo, reviewPrNumber, router],
+  );
   const [selectedBranch, setSelectedBranch] = useState<string | null>(null);
   const [data, setData] = useState<RepoOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -226,7 +260,7 @@ export function GitHubRepoHubClient({
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
+                onClick={() => selectTab(tab.id)}
                 className={`relative inline-flex h-11 shrink-0 items-center gap-2 px-3 text-[13px] font-medium transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer ${
                   isActive
                     ? "text-foreground"
@@ -252,7 +286,17 @@ export function GitHubRepoHubClient({
       {/* Main scrollable content */}
       <main className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-5xl px-4 py-5 sm:px-6">
-          {loading ? (
+          {activeTab === "reviews" ? (
+            <GitHubPrReviewsPanel
+              key={`${owner}/${repo}`}
+              owner={owner}
+              repo={repo}
+              pullRequests={data?.pullRequests ?? []}
+              selectedPrNumber={reviewPrNumber}
+              onSelectPrNumber={navigateReviewPr}
+              liveMetadataAvailable={Boolean(data?.repo && !errorMessage)}
+            />
+          ) : loading ? (
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <Skeleton className="h-8 w-56 rounded-lg" />
@@ -330,13 +374,6 @@ export function GitHubRepoHubClient({
                   repo={repo}
                   branches={data?.branches ?? []}
                   onInspectCommits={handleInspectBranchCommits}
-                />
-              ) : null}
-              {activeTab === "reviews" ? (
-                <GitHubPrReviewsPanel
-                  owner={owner}
-                  repo={repo}
-                  pullRequests={data?.pullRequests ?? []}
                 />
               ) : null}
             </>

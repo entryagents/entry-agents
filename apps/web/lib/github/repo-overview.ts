@@ -1,3 +1,5 @@
+import type { LinkedPrReview } from "./review-history";
+
 export type GitHubPrState = "open" | "draft" | "merged" | "closed";
 export type GitHubIssueState = "open" | "closed";
 export type GitHubCheckRollup = "success" | "failure" | "pending" | "neutral";
@@ -41,6 +43,7 @@ export interface RepoOverviewPullRequest {
   closedAt: string | null;
   checkState: GitHubCheckRollup | null;
   linkedChatUrl?: string | null;
+  latestReview?: LinkedPrReview | null;
 }
 
 export interface RepoOverviewIssue {
