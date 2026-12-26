@@ -3,6 +3,7 @@ import {
   buildAutomationSystemPrompt,
   buildGithubMentionSystemPrompt,
   buildPrReviewSystemPrompt,
+  buildUnattendedSystemPrompt,
   filterReviewTools,
   filterSandboxFreeTools,
   isReviewPromptMode,
@@ -33,6 +34,11 @@ describe("dedicated unattended modes", () => {
     );
     expect(isReviewPromptMode("pr_review")).toBe(true);
     expect(isReviewPromptMode("github_mention")).toBe(true);
+    expect(isReviewPromptMode("review_followup")).toBe(true);
+    const followup = buildUnattendedSystemPrompt("review_followup");
+    expect(followup).toContain("your answer stays in this chat");
+    expect(followup).toContain("normal Markdown");
+    expect(followup).not.toContain("Publication contract");
     expect(isReviewPromptMode("automation_sandbox")).toBe(false);
   });
 

@@ -2,7 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import { githubCliTool } from "./github";
 
 describe("GitHub review tool policy", () => {
-  test("read-only mode denies write and CLI actions without invoking any host side effects", async () => {
+  test("read-only mode denies generic API and CLI actions without invoking any host side effects", async () => {
     const request = mock(async () => ({ success: true }));
     const createPullRequest = mock(async () => ({ success: true }));
     const commitAndPush = mock(async () => ({ committed: true, pushed: true }));
@@ -27,7 +27,7 @@ describe("GitHub review tool policy", () => {
       { action: "commit_and_push" as const },
       { action: "create_pr" as const },
       { action: "cli" as const, args: "pr merge 1" },
-      ...(["POST", "PATCH", "PUT", "DELETE"] as const).map((method) => ({
+      ...(["GET", "POST", "PATCH", "PUT", "DELETE"] as const).map((method) => ({
         action: "api" as const,
         method,
         path: "pulls/1",
@@ -44,7 +44,7 @@ describe("GitHub review tool policy", () => {
     expect(request).not.toHaveBeenCalled();
     expect(
       await execute({ action: "api", path: "pulls/1" }, options),
-    ).toMatchObject({ success: true });
-    expect(request).toHaveBeenCalledTimes(1);
+    ).toMatchObject({ success: false });
+    expect(request).not.toHaveBeenCalled();
   });
 });

@@ -248,6 +248,7 @@ const callOptionsSchema = z.object({
     .enum([
       "pr_review",
       "github_mention",
+      "review_followup",
       "automation_sandbox",
       "automation_sandbox_free",
     ])

@@ -184,10 +184,7 @@ export function githubCliTool() {
 
       const { github } = experimental_context;
 
-      if (
-        github.readOnly &&
-        (input.action !== "api" || (input.method ?? "GET") !== "GET")
-      ) {
+      if (github.readOnly) {
         return {
           success: false,
           action: input.action,

@@ -3388,13 +3388,15 @@ export async function runAgentWorkflow(options: Options) {
               ? ("github_mention" as const)
               : ("pr_review" as const),
           }
-        : options.automationId
-          ? {
-              unattendedPromptMode: options.sandboxFreeOnly
-                ? ("automation_sandbox_free" as const)
-                : ("automation_sandbox" as const),
-            }
-          : {}),
+        : options.readOnlyGithub
+          ? { unattendedPromptMode: "review_followup" as const }
+          : options.automationId
+            ? {
+                unattendedPromptMode: options.sandboxFreeOnly
+                  ? ("automation_sandbox_free" as const)
+                  : ("automation_sandbox" as const),
+              }
+            : {}),
       ...(options.sandboxFreeOnly ? { sandboxFreeOnly: true } : {}),
       ...(options.automationId ? { automationId: options.automationId } : {}),
       ...(options.maxTurnSpendCents !== undefined
@@ -3405,7 +3407,7 @@ export async function runAgentWorkflow(options: Options) {
       // with no linked repository -- the tool then gates per action
       // instead of blacking out the whole toolset, so github_api still
       // works account-wide (the whole point of decoupling it).
-      ...(githubConnected || options.prReviewRunId
+      ...(githubConnected || options.prReviewRunId || options.readOnlyGithub
         ? {
             github: {
               hasRepo,
@@ -5775,11 +5777,11 @@ const runAgentStep = async (
               });
             },
             request: async (input) => {
-              if (stepReadOnlyGithub && input.method !== "GET") {
+              if (stepReadOnlyGithub) {
                 return {
                   success: false,
                   error:
-                    "Read-only PR review mode: GitHub writes are not allowed.",
+                    "Read-only PR review mode: use scoped GitHub read tools.",
                 };
               }
               // Absolute API paths need no repository at all -- that is
@@ -6319,7 +6321,9 @@ const runAgentStep = async (
     // paying 3 sequential DB round-trips on every single tool call.
     const reviewPrompt =
       agentOptions.unattendedPromptMode === "pr_review" ||
-      agentOptions.unattendedPromptMode === "github_mention";
+      agentOptions.unattendedPromptMode === "github_mention" ||
+      agentOptions.unattendedPromptMode === "review_followup" ||
+      stepReadOnlyGithub;
     const integrationAccessPromise = reviewPrompt
       ? Promise.resolve({ allowed: false })
       : import("@/lib/billing/integration-access-server")
@@ -7750,7 +7754,8 @@ const runAgentStep = async (
       // successful stop or automatically replayed.
       if (liveStepToolParts.size > reconstructed.completedToolCount) {
         throw new Error(
-          "Provider stream ended before tool completion could be confirmed", { cause: metadataError },
+          "Provider stream ended before tool completion could be confirmed",
+          { cause: metadataError },
         );
       }
       // Never continue a tool-calls loop without at least one completed

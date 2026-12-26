@@ -42,6 +42,7 @@ import {
   revokeInstallationToken,
 } from "@/lib/github/app";
 import { getGitHubUserProfile } from "@/lib/github/users";
+import { getReviewSandboxSetupToken } from "./review-sandbox-access";
 import {
   DEFAULT_SANDBOX_BASE_SNAPSHOT_ID,
   DEFAULT_SANDBOX_PORTS,
@@ -183,6 +184,14 @@ async function getSetupToken(params: {
   }
   if (!params.session.repoOwner || !params.session.repoName) {
     throw new Error("Session is missing repository metadata");
+  }
+
+  if (params.session.readOnlyGithub || params.session.kind === "pr_review") {
+    return getReviewSandboxSetupToken({
+      userId: params.userId,
+      repoOwner: params.session.repoOwner,
+      repoName: params.session.repoName,
+    });
   }
 
   const access = await verifyRepoAccess({
