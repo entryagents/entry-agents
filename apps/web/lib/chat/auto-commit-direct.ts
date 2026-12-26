@@ -9,8 +9,10 @@ import {
   withTemporaryGitHubAuth,
 } from "@entry-agents/sandbox";
 import { generateText } from "ai";
-import { resolveGatewayModel } from "@/lib/models-with-context";
-import { resolveLatestGatewayModelId } from "@/lib/models-with-context";
+import {
+  resolveGatewayModel,
+  resolveLatestGatewayModelId,
+} from "@/lib/models-with-context";
 import { updateSession } from "@/lib/db/sessions";
 import { generateBranchName, isSafeBranchName } from "@/lib/git/helpers";
 import {

@@ -13,6 +13,10 @@ import {
   createOpenAI,
   type OpenAIResponsesProviderOptions,
 } from "@ai-sdk/openai";
+import {
+  resolveGatewayProtocol,
+  type GatewayProtocol,
+} from "./gateway-protocol";
 
 /**
  * Shared AI provider (owner decision, 2026-08-10): all model calls in this
@@ -177,10 +181,6 @@ export interface GatewayConfig {
   apiKey: string;
 }
 
-import {
-  resolveGatewayProtocol,
-  type GatewayProtocol,
-} from "./gateway-protocol";
 export {
   resolveGatewayProtocol,
   type GatewayProtocol,

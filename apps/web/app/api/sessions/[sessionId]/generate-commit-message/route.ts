@@ -1,7 +1,9 @@
 import { connectSandbox } from "@entry-agents/sandbox";
 import { generateText } from "ai";
-import { resolveGatewayModel } from "@/lib/models-with-context";
-import { resolveLatestGatewayModelId } from "@/lib/models-with-context";
+import {
+  resolveGatewayModel,
+  resolveLatestGatewayModelId,
+} from "@/lib/models-with-context";
 import { checkBotProtection } from "@/lib/botid";
 import { getSessionById } from "@/lib/db/sessions";
 import { checkRateLimit, rateLimitKey } from "@/lib/rate-limit";

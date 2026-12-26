@@ -1,6 +1,8 @@
 import type { Sandbox } from "@entry-agents/sandbox";
-import { resolveGatewayModel } from "@/lib/models-with-context";
-import { resolveLatestGatewayModelId } from "@/lib/models-with-context";
+import {
+  resolveGatewayModel,
+  resolveLatestGatewayModelId,
+} from "@/lib/models-with-context";
 import { generateText, NoObjectGeneratedError, Output } from "ai";
 import { z } from "zod";
 import { getConversationContext } from "@/app/api/generate-pr/_lib/generate-pr-helpers";

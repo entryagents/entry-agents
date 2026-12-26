@@ -1,6 +1,8 @@
 import { generateText } from "ai";
-import { resolveGatewayModel } from "@/lib/models-with-context";
-import { resolveLatestGatewayModelId } from "@/lib/models-with-context";
+import {
+  resolveGatewayModel,
+  resolveLatestGatewayModelId,
+} from "@/lib/models-with-context";
 
 export const SAFE_BRANCH_PATTERN = /^[\w\-/.]+$/;
 
