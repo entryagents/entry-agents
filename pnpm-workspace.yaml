@@ -76,6 +76,11 @@ overrides:
   "hast-util-from-html@<2.1.0": 2.1.0
   "parse5@>=8.0.0 <8.1.1": 8.1.1
   "es-toolkit@>=1.26.0 <1.53.1": 1.53.1
+  # Same-major security floors: GHSA-rfgr-cjwv-66j6, GHSA-mw99-gmf7-9h45,
+  # GHSA-jpvv-r467-5p4w and the 1.x backports through v1.19.20.
+  "semver@>=7.0.0 <7.8.6": 7.8.6
+  "hono@>=4.0.0 <4.13.28": 4.13.28
+  "@hono/node-server@>=1.0.0 <1.19.20": 1.19.20
 
 minimumReleaseAge: 1440
 minimumReleaseAgeIgnoreMissingTime: false
