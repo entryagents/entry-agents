@@ -937,6 +937,7 @@ export async function touchChat(chatId: string, activityAt = new Date()) {
 export async function updateChatAssistantActivity(
   chatId: string,
   activityAt: Date,
+  workflowRunId?: string,
 ) {
   const [chat] = await db
     .update(chats)
@@ -944,7 +945,12 @@ export async function updateChatAssistantActivity(
       lastAssistantMessageAt: activityAt,
       updatedAt: activityAt,
     })
-    .where(eq(chats.id, chatId))
+    .where(
+      and(
+        eq(chats.id, chatId),
+        workflowRunId ? eq(chats.activeStreamId, workflowRunId) : undefined,
+      ),
+    )
     .returning();
   return chat;
 }
@@ -1062,8 +1068,11 @@ export const ACTIVE_CHAT_RUN_STATUSES: ChatRunStatus[] = [
 export async function setChatRunStatus(
   chatId: string,
   status: ChatRunStatus,
-  guards?: { onlyIfActiveStreamId?: string | null },
-): Promise<void> {
+  guards?: {
+    onlyIfActiveStreamId?: string | null;
+    onlyIfActiveStatus?: boolean;
+  },
+): Promise<boolean> {
   // Distinguish "no guard" (undefined) from "guard on an empty slot"
   // (null): the latter only fires while no newer run has claimed the
   // stream pointer, so a terminal write can never cross runs.
@@ -1088,10 +1097,15 @@ export async function setChatRunStatus(
     conditions.push(protectCancelledGuard);
   }
 
-  await db
+  if (guards?.onlyIfActiveStatus)
+    conditions.push(inArray(chats.status, ACTIVE_CHAT_RUN_STATUSES));
+
+  const [updated] = await db
     .update(chats)
     .set({ status, runStatusUpdatedAt: new Date() })
-    .where(and(...conditions));
+    .where(and(...conditions))
+    .returning({ id: chats.id });
+  return Boolean(updated);
 }
 
 /**
@@ -1412,6 +1426,7 @@ function mergeAssistantPayloadPreservingText(
   existingMetadata: unknown,
   incomingPartsCol: unknown,
   incomingMetadata: unknown,
+  preserveCheckpointProgress = false,
 ): { parts: unknown; metadata: unknown } {
   const extractParts = (val: unknown): unknown[] => {
     if (Array.isArray(val)) return val;
@@ -1439,6 +1454,17 @@ function mergeAssistantPayloadPreservingText(
 
   const existingTextChars = countTextChars(existingParts);
   const incomingTextChars = countTextChars(incomingParts);
+
+  if (preserveCheckpointProgress) {
+    const mergedParts = mergeStopCheckpointParts(existingParts, incomingParts);
+    const parts = Array.isArray(existingPartsCol)
+      ? mergedParts
+      : {
+          ...(existingPartsCol as Record<string, unknown>),
+          parts: mergedParts,
+        };
+    return { parts, metadata: existingMetadata };
+  }
 
   const mergedParts =
     incomingParts.length === 0 && existingParts.length > 0
@@ -1468,9 +1494,119 @@ function mergeAssistantPayloadPreservingText(
   return { parts: finalPartsCol, metadata: mergedMeta };
 }
 
+/**
+ * Browser stop snapshots are observations of a streaming prefix, not edits.
+ * Retain the durable spine and accept only compatible progress. A divergent
+ * part means the remaining browser suffix cannot be safely aligned.
+ */
+function mergeStopCheckpointParts(
+  existing: unknown[],
+  incoming: unknown[],
+): unknown[] {
+  const merged = [...existing];
+  const asPart = (value: unknown): Record<string, unknown> | undefined =>
+    value !== null && typeof value === "object"
+      ? (value as Record<string, unknown>)
+      : undefined;
+  const toolProgress: Record<string, number> = {
+    "input-streaming": 0,
+    "input-available": 1,
+    "approval-requested": 2,
+    "approval-responded": 3,
+    "output-available": 4,
+    "output-error": 4,
+    "output-denied": 4,
+  };
+  let compatible = true;
+  for (let i = 0; i < Math.min(existing.length, incoming.length); i++) {
+    const saved = asPart(existing[i]);
+    const next = asPart(incoming[i]);
+    if (!saved || !next || saved.type !== next.type) {
+      compatible = false;
+      break;
+    }
+    if (
+      typeof saved.toolCallId === "string" ||
+      typeof next.toolCallId === "string"
+    ) {
+      if (
+        saved.toolCallId !== next.toolCallId ||
+        saved.toolName !== next.toolName
+      ) {
+        compatible = false;
+        break;
+      }
+      const prevRank =
+        typeof saved.state === "string" ? toolProgress[saved.state] : undefined;
+      const nextRank =
+        typeof next.state === "string" ? toolProgress[next.state] : undefined;
+      if (
+        prevRank !== undefined &&
+        nextRank !== undefined &&
+        nextRank > prevRank
+      ) {
+        // Once input is available it must identify the same invocation.
+        if (
+          prevRank > 0 &&
+          saved.input !== undefined &&
+          next.input !== undefined &&
+          !isDeepStrictEqual(saved.input, next.input)
+        ) {
+          compatible = false;
+          break;
+        }
+        merged[i] = { ...saved, ...next };
+      } else if (
+        prevRank !== undefined &&
+        nextRank !== undefined &&
+        nextRank < prevRank
+      ) {
+        compatible = false;
+      } else if (
+        prevRank === nextRank &&
+        prevRank === 4 &&
+        !isDeepStrictEqual(saved, next)
+      ) {
+        // Conflicting terminal receipts have no trustworthy client ordering.
+        compatible = false;
+      }
+      continue;
+    }
+    if (
+      (saved.type === "text" || saved.type === "reasoning") &&
+      typeof saved.text === "string" &&
+      typeof next.text === "string"
+    ) {
+      if (next.text.startsWith(saved.text)) {
+        if (next.text.length > saved.text.length)
+          merged[i] = { ...saved, text: next.text };
+        // Only advance the streaming state; don't regress a durable completed part.
+        if (saved.state === "streaming" && next.state === "done")
+          merged[i] = {
+            ...(merged[i] as Record<string, unknown>),
+            state: "done",
+          };
+      } else if (saved.text.startsWith(next.text)) {
+        compatible = false;
+      } else {
+        compatible = false;
+        break;
+      }
+      continue;
+    }
+    if (!isDeepStrictEqual(saved, next)) {
+      compatible = false;
+      break;
+    }
+  }
+  if (compatible && incoming.length > existing.length)
+    merged.push(...incoming.slice(existing.length));
+  return merged;
+}
+
 export async function upsertChatMessageScoped(
   data: NewChatMessage,
-  opts?: { workflowRunId?: string },
+  opts?: { workflowRunId?: string; preserveCheckpointProgress?: boolean },
 ): Promise<UpsertChatMessageScopedResult> {
   return db.transaction(async (tx) => {
     // A delayed checkpoint from a stopped/superseded workflow must never
@@ -1524,6 +1660,7 @@ export async function upsertChatMessageScoped(
             existing.metadata,
             data.parts,
             data.metadata,
+            opts?.preserveCheckpointProgress,
           )
         : { parts: data.parts, metadata: data.metadata };
 

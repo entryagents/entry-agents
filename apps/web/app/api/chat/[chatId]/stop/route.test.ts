@@ -46,12 +46,13 @@ const spies = {
       }>,
   ),
   updateChatAssistantActivity: mock(() => Promise.resolve()),
-  setChatRunStatus: mock(() => Promise.resolve()),
+  setChatRunStatus: mock(() => Promise.resolve(true)),
+  markLinkedRunCancelledForChat: mock(() => Promise.resolve()),
   releaseUserBillingTurn: mock(() => Promise.resolve()),
 };
 
 mock.module("@/lib/automations/runner", () => ({
-  markLinkedRunCancelledForChat: async () => {},
+  markLinkedRunCancelledForChat: spies.markLinkedRunCancelledForChat,
 }));
 mock.module("@/lib/billing/credit-ledger", () => ({
   releaseUserBillingTurn: spies.releaseUserBillingTurn,
@@ -166,6 +167,7 @@ describe("POST /api/chat/[chatId]/stop", () => {
     // claims the stream pointer concurrently keeps its own status.
     expect(spies.setChatRunStatus).toHaveBeenCalledWith("chat-1", "cancelled", {
       onlyIfActiveStreamId: null,
+      onlyIfActiveStatus: true,
     });
   });
 
@@ -280,16 +282,19 @@ describe("POST /api/chat/[chatId]/stop", () => {
     await POST(createStopRequest(body), routeContext);
 
     expect(spies.upsertChatMessageScoped).toHaveBeenCalledTimes(1);
-    expect(spies.upsertChatMessageScoped).toHaveBeenCalledWith({
-      id: "assistant-1",
-      chatId: "chat-1",
-      role: "assistant",
-      parts: {
+    expect(spies.upsertChatMessageScoped).toHaveBeenCalledWith(
+      {
         id: "assistant-1",
+        chatId: "chat-1",
         role: "assistant",
-        parts: [{ type: "text", text: "Partial response..." }],
+        parts: {
+          id: "assistant-1",
+          role: "assistant",
+          parts: [{ type: "text", text: "Partial response..." }],
+        },
       },
-    });
+      { workflowRunId: "wrun_active-123", preserveCheckpointProgress: true },
+    );
   });
 
   test("skips snapshot when body has no assistant message", async () => {
@@ -367,4 +372,17 @@ describe("POST /api/chat/[chatId]/stop", () => {
     expect(response.status).toBe(200);
     expect(spies.cancel).toHaveBeenCalledTimes(1);
   });
+});
+
+test("delayed stop loses its owner CAS and never cancels linked successor", async () => {
+  spies.setChatRunStatus.mockImplementationOnce(() => Promise.resolve(false));
+  const { POST } = await routeModulePromise;
+  const response = await POST(
+    createStopRequest({ expectedWorkflowRunId: "wrun_active-123" }),
+    routeContext,
+  );
+  expect(response.status).toBe(409);
+  expect(spies.markLinkedRunCancelledForChat).not.toHaveBeenCalled();
+  expect(spies.cancel).not.toHaveBeenCalled();
+  expect(spies.compareAndSetChatActiveStreamId).not.toHaveBeenCalled();
 });

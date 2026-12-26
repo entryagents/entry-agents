@@ -66,9 +66,15 @@ export async function POST(request: Request, context: RouteContext) {
     }
     // Guarded on an empty slot: if a newer run claims the stream pointer
     // between the chat read above and this write, it keeps its status.
-    await setChatRunStatus(chatId, "cancelled", {
+    const cancelled = await setChatRunStatus(chatId, "cancelled", {
       onlyIfActiveStreamId: null,
-    }).catch(() => {});
+      onlyIfActiveStatus: true,
+    }).catch(() => false);
+    if (!cancelled)
+      return Response.json(
+        { error: "Chat run changed; refresh before stopping" },
+        { status: 409 },
+      );
     await markLinkedRunCancelledForChat(chatId, authResult.userId).catch(
       () => {},
     );
@@ -81,7 +87,11 @@ export async function POST(request: Request, context: RouteContext) {
   // cancelling so mid-step output is not lost on abrupt stop.
   try {
     if (isStopRequestWithMessage(body)) {
-      await persistAssistantSnapshot(chatId, body.assistantMessage);
+      await persistAssistantSnapshot(
+        chatId,
+        activeStreamId,
+        body.assistantMessage,
+      );
     }
   } catch {
     // Best-effort — don't block cancellation if persistence fails.
@@ -92,14 +102,25 @@ export async function POST(request: Request, context: RouteContext) {
   // by startStopMonitor and step loops within ~1000ms. Guarded on the run
   // that owned the stream pointer when the chat row was read: if a newer
   // run has taken over the slot since, this must not cancel it.
-  await setChatRunStatus(chatId, "cancelled", {
+  const cancelled = await setChatRunStatus(chatId, "cancelled", {
     onlyIfActiveStreamId: activeStreamId,
   }).catch((err) => {
     console.error(
       `[workflow] Failed to setChatRunStatus to cancelled for chat ${chatId}:`,
       err,
     );
+    return null;
   });
+  if (cancelled === null)
+    return Response.json(
+      { error: "Failed to mark chat cancelled" },
+      { status: 500 },
+    );
+  if (!cancelled)
+    return Response.json(
+      { error: "Chat run changed; refresh before stopping" },
+      { status: 409 },
+    );
 
   await markLinkedRunCancelledForChat(chatId, authResult.userId).catch(
     () => {},
@@ -186,17 +207,21 @@ export async function POST(request: Request, context: RouteContext) {
 
 async function persistAssistantSnapshot(
   chatId: string,
+  workflowRunId: string,
   message: WebAgentUIMessage,
 ): Promise<void> {
   const sanitized = sanitizeMessageForDatabase(message);
-  const result = await upsertChatMessageScoped({
-    id: message.id,
-    chatId,
-    role: "assistant",
-    parts: sanitized,
-  });
+  const result = await upsertChatMessageScoped(
+    {
+      id: message.id,
+      chatId,
+      role: "assistant",
+      parts: sanitized,
+    },
+    { workflowRunId, preserveCheckpointProgress: true },
+  );
   if (result.status === "inserted" || result.status === "updated") {
-    await updateChatAssistantActivity(chatId, new Date());
+    await updateChatAssistantActivity(chatId, new Date(), workflowRunId);
   }
 }
 

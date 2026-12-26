@@ -204,3 +204,72 @@ test("unchanged final clears owned stream but does not advance checkpoint revisi
   expect(actions).toEqual(["lock:chats:update", "insert", "update:chats"]);
   expect(chatPatch?.assistantCheckpointRevision).toBeUndefined();
 });
+
+test("stop checkpoint preserves durable text prefix and terminal tool result", async () => {
+  const terminal = {
+    type: "tool-bash",
+    toolCallId: "call",
+    state: "output-available",
+    output: "ok",
+  };
+  message.parts = [{ type: "text", text: "Newer durable text" }, terminal];
+  await upsertChatMessageScoped(
+    {
+      ...stale,
+      parts: [
+        { type: "text", text: "Newer" },
+        {
+          type: "tool-bash",
+          toolCallId: "call",
+          state: "input-available",
+          input: { command: "test" },
+        },
+      ],
+    },
+    { workflowRunId: "new-run", preserveCheckpointProgress: true },
+  );
+  expect(message.parts).toEqual([
+    { type: "text", text: "Newer durable text" },
+    terminal,
+  ]);
+  expect(chatPatch).toBeUndefined();
+});
+
+test("stop checkpoint extends aligned text and accepts valid newer tool output without erasing durable tail", async () => {
+  const pending = {
+    type: "tool-bash",
+    toolCallId: "call",
+    state: "input-available",
+    input: { command: "test" },
+  };
+  const finished = { ...pending, state: "output-available", output: "ok" };
+  const tail = { type: "text", text: "Durable tail" };
+  message.parts = [{ type: "text", text: "Start" }, pending, tail];
+  await upsertChatMessageScoped(
+    {
+      ...stale,
+      parts: [{ type: "text", text: "Start and more" }, finished],
+    },
+    { workflowRunId: "new-run", preserveCheckpointProgress: true },
+  );
+  expect(message.parts).toEqual([
+    { type: "text", text: "Start and more" },
+    finished,
+    tail,
+  ]);
+});
+
+test("stop checkpoint cannot splice incompatible text into durable history", async () => {
+  message.parts = [{ type: "text", text: "Saved answer" }];
+  await upsertChatMessageScoped(
+    {
+      ...stale,
+      parts: [
+        { type: "text", text: "Different answer" },
+        { type: "text", text: "Extra" },
+      ],
+    },
+    { workflowRunId: "new-run", preserveCheckpointProgress: true },
+  );
+  expect(message.parts).toEqual([{ type: "text", text: "Saved answer" }]);
+});
