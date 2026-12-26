@@ -118,6 +118,11 @@ import {
 } from "@/lib/chat/realtime-spend-cap";
 import { createCoalescingStreamWriter } from "@/lib/chat/coalescing-stream-writer";
 import { createMidStepCheckpointWriter } from "@/lib/chat/mid-step-checkpoint-writer";
+import {
+  delayUntilAbort as delay,
+  waitWithinDeadline,
+} from "@/lib/chat/monitor-deadline";
+import { startStepPhaseDiagnostics } from "@/lib/chat/step-phase-diagnostics";
 import type {
   WebAgentCommitData,
   WebAgentCommitDataPart,
@@ -5687,6 +5692,11 @@ const runAgentStep = async (
   let injectedSteeringMessage: ModelMessage | undefined;
   let preparedContextFingerprint: string | undefined;
   let usedContinuationCandidate = false;
+  const stepDiagnostics = startStepPhaseDiagnostics({
+    workflowRunId,
+    stepNumber,
+    stepAttempt,
+  });
 
   try {
     const {
@@ -5745,6 +5755,7 @@ const runAgentStep = async (
       });
     }
 
+    stepDiagnostics.mark("prepare_agent");
     injectedSteeringMessage =
       formatSteeringInboxMessage(preflight.unreadInboxMessages) ?? undefined;
     const stepMessagesWithSteering = injectedSteeringMessage
@@ -6993,6 +7004,7 @@ const runAgentStep = async (
 
         while (true) {
           try {
+            stepDiagnostics.mark("model_open");
             speedTracker.markModelCallStart();
             stream = await webAgent.stream({
               messages: currentMessages,
@@ -7227,6 +7239,7 @@ const runAgentStep = async (
         });
         const maybeScheduleMidStepCheckpoint = midStepCheckpointWriter.schedule;
 
+        stepDiagnostics.mark("stream_and_tools");
         for await (const part of stream.toUIMessageStream<WebAgentUIMessage>({
           originalMessages,
           generateMessageId: () => messageId,
@@ -7750,10 +7763,13 @@ const runAgentStep = async (
             }
           }
         }
+        stepDiagnostics.mark("checkpoint_drain");
         await midStepCheckpointWriter.close();
+        stepDiagnostics.mark("stream_flush");
         if (!streamWriteFailed) {
           try {
-            await Promise.race([coalescingWriter.flush(), delay(20_000)]);
+            const activeWriter = coalescingWriter;
+            await waitWithinDeadline(() => activeWriter.flush(), 20_000);
           } catch (writeError) {
             streamWriteFailed = true;
             const errorName = (writeError as { name?: unknown })?.name;
@@ -7850,6 +7866,7 @@ const runAgentStep = async (
       },
     );
 
+    stepDiagnostics.mark("model_result");
     if (rawTopLevelStreamError !== undefined) {
       // Observe metadata rejections without replacing the original provider
       // error with AI_NoOutputGeneratedError when no assistant was produced.
@@ -8197,6 +8214,7 @@ const runAgentStep = async (
         finishReason === "error" ||
         emptyModelStop)
     ) {
+      stepDiagnostics.mark("persist_result");
       const shouldPersistErrorCheckpoint = responseMessage.parts.length > 0;
       await Promise.all([
         Promise.allSettled(pendingDebits),
@@ -8244,6 +8262,7 @@ const runAgentStep = async (
     // Fold durable mid-turn assistant checkpointing and post-step cancellation
     // check into the end of `runAgentStep` in parallel with debit flushes,
     // eliminating 2 separate `"use step"` calls (6 Workflow Events) per LLM step.
+    stepDiagnostics.mark("persist_result");
     const [postStepCancelled] = await Promise.all([
       abortController.signal.aborted
         ? Promise.resolve(true)
@@ -8284,6 +8303,7 @@ const runAgentStep = async (
       ),
     });
   } catch (error) {
+    stepDiagnostics.mark("recover_error");
     // No stale timer or asynchronous DB save may outlive the step's
     // recovery/abort snapshot. This also flushes the last pending live tail.
     await midStepCheckpointWriter?.close();
@@ -8660,52 +8680,62 @@ const runAgentStep = async (
 
     throw errorWithStepTiming;
   } finally {
-    await midStepCheckpointWriter?.close();
     try {
-      if (coalescingWriter) {
-        if (
-          hasEmittedStepStartInInvocation &&
-          !hasEmittedFinishStepInInvocation &&
-          !streamWriteFailed
-        ) {
-          coalescingWriter.write({ type: "finish-step" });
-          await Promise.race([coalescingWriter.flush(), delay(5_000)]);
-        } else {
-          await Promise.race([coalescingWriter.waitForIdle(), delay(5_000)]);
+      stepDiagnostics.mark("cleanup_checkpoint");
+      await midStepCheckpointWriter?.close();
+      stepDiagnostics.mark("cleanup_stream");
+      try {
+        const activeWriter = coalescingWriter;
+        if (activeWriter) {
+          if (
+            hasEmittedStepStartInInvocation &&
+            !hasEmittedFinishStepInInvocation &&
+            !streamWriteFailed
+          ) {
+            activeWriter.write({ type: "finish-step" });
+            await waitWithinDeadline(() => activeWriter.flush(), 5_000);
+          } else {
+            await waitWithinDeadline(() => activeWriter.waitForIdle(), 5_000);
+          }
         }
+      } catch {
+        // Ignore drain errors during cleanup
       }
-    } catch {
-      // Ignore drain errors during cleanup
-    }
-    try {
-      streamWriter?.releaseLock();
-    } catch {
-      // Ignore lock release errors
-    }
-    clearInterval(billingHeartbeat);
-    stopMonitor.stop();
-    await Promise.allSettled([
-      Promise.allSettled(pendingDebits),
-      mcpToolSet
-        ? import("@/lib/chat/bounded-step-cleanup").then(
-            ({ settleBestEffortWithin }) =>
-              settleBestEffortWithin(() => mcpToolSet!.close(), 5_000),
-          )
-        : Promise.resolve(),
-      stopMonitor.done,
-      usedSecretNames.size > 0
-        ? import("@/lib/db/secrets")
-            .then((m) => m.recordUserSecretsUsed(userId, [...usedSecretNames]))
-            .catch(() => {})
-        : Promise.resolve(),
-      triggeredPluginSlugs.size > 0
-        ? import("@/lib/db/plugins")
-            .then((m) =>
-              m.recordUserPluginsTriggered(userId, [...triggeredPluginSlugs]),
+      try {
+        streamWriter?.releaseLock();
+      } catch {
+        // Ignore lock release errors
+      }
+      clearInterval(billingHeartbeat);
+      stopMonitor.stop();
+      stepDiagnostics.mark("cleanup_dependencies");
+      await Promise.allSettled([
+        Promise.allSettled(pendingDebits),
+        mcpToolSet
+          ? import("@/lib/chat/bounded-step-cleanup").then(
+              ({ settleBestEffortWithin }) =>
+                settleBestEffortWithin(() => mcpToolSet!.close(), 5_000),
             )
-            .catch(() => {})
-        : Promise.resolve(),
-    ]);
+          : Promise.resolve(),
+        stopMonitor.done,
+        usedSecretNames.size > 0
+          ? import("@/lib/db/secrets")
+              .then((m) =>
+                m.recordUserSecretsUsed(userId, [...usedSecretNames]),
+              )
+              .catch(() => {})
+          : Promise.resolve(),
+        triggeredPluginSlugs.size > 0
+          ? import("@/lib/db/plugins")
+              .then((m) =>
+                m.recordUserPluginsTriggered(userId, [...triggeredPluginSlugs]),
+              )
+              .catch(() => {})
+          : Promise.resolve(),
+      ]);
+    } finally {
+      stepDiagnostics.stop();
+    }
   }
 };
 
@@ -8806,12 +8836,9 @@ function startStopMonitor(
     const { getChatById } = await import("@/lib/db/sessions");
 
     const withMonitorTimeout = <T>(
-      promise: Promise<T>,
+      operation: () => Promise<T>,
     ): Promise<T | undefined> =>
-      Promise.race([
-        promise,
-        delay(4_000, monitorStopController.signal).then(() => undefined),
-      ]);
+      waitWithinDeadline(operation, 4_000, monitorStopController.signal);
 
     while (!shouldStop && !abortController.signal.aborted) {
       // 1. Cooperative DB Check: Check if user stopped this chat via Stop button
@@ -8819,7 +8846,8 @@ function startStopMonitor(
       // merely because activeStreamId is null/undefined (e.g. when
       // claimActiveStream degraded gracefully on a transient DB blip).
       try {
-        const chat = await withMonitorTimeout(getChatById(chatId));
+        const chat = await withMonitorTimeout(() => getChatById(chatId));
+        if (shouldStop || abortController.signal.aborted) return;
         if (
           chat &&
           (chat.status === "cancelled" ||
@@ -8833,9 +8861,12 @@ function startStopMonitor(
           abortController.abort();
           const { releaseUserBillingTurn } =
             await import("@/lib/billing/credit-ledger");
-          await withMonitorTimeout(releaseUserBillingTurn(userId, runId)).catch(
-            () => {},
-          );
+          // Verified cancellation: dispatch the exact-run fenced release
+          // even if normal agent cleanup has already stopped polling.
+          await waitWithinDeadline(
+            () => releaseUserBillingTurn(userId, runId),
+            4_000,
+          ).catch(() => {});
           return;
         }
       } catch {
@@ -8852,11 +8883,12 @@ function startStopMonitor(
         | undefined;
 
       try {
-        runStatus = await withMonitorTimeout(run.status);
+        runStatus = await withMonitorTimeout(() => run.status);
       } catch {
         // Continue loop even if run.status read fails
       }
 
+      if (shouldStop || abortController.signal.aborted) return;
       if (runStatus === "cancelled") {
         reason = "cancelled";
         abortController.abort();
@@ -8868,9 +8900,12 @@ function startStopMonitor(
         // is exactly what the owner hit on 2026-09-26.
         const { releaseUserBillingTurn } =
           await import("@/lib/billing/credit-ledger");
-        await withMonitorTimeout(releaseUserBillingTurn(userId, runId)).catch(
-          () => {},
-        );
+        // Verified cancellation: dispatch the exact-run fenced release
+        // even if normal agent cleanup has already stopped polling.
+        await waitWithinDeadline(
+          () => releaseUserBillingTurn(userId, runId),
+          4_000,
+        ).catch(() => {});
         return;
       }
 
@@ -8883,7 +8918,7 @@ function startStopMonitor(
           } = await import("@/lib/billing/credit-ledger");
           const { getPlanDefinition, findExceededUsageWindow } =
             await import("@/lib/billing/plans");
-          const liveBilling = await withMonitorTimeout(
+          const liveBilling = await withMonitorTimeout(() =>
             getUserBillingState(userId),
           );
           // A timed out lookup does not prove the user is free or out of credit.
@@ -8893,7 +8928,7 @@ function startStopMonitor(
               const { getFreeTierGateStatus } =
                 await import("@/lib/db/platform-settings");
               freeGateEnabled = (
-                await withMonitorTimeout(getFreeTierGateStatus())
+                await withMonitorTimeout(() => getFreeTierGateStatus())
               )?.enabled;
             }
             let exceededWindow: boolean | undefined;
@@ -8903,8 +8938,8 @@ function startStopMonitor(
             ).usageWindows;
             if (liveWindows) {
               const [totals, breakdown] = await Promise.all([
-                withMonitorTimeout(getUsageWindowTotals(userId)),
-                withMonitorTimeout(getUserCreditBreakdown(userId)),
+                withMonitorTimeout(() => getUsageWindowTotals(userId)),
+                withMonitorTimeout(() => getUserCreditBreakdown(userId)),
               ]);
               if (totals && breakdown) {
                 exceededWindow =
@@ -8944,27 +8979,6 @@ function startStopMonitor(
     },
     done,
   };
-}
-
-function delay(ms: number, signal?: AbortSignal) {
-  if (signal?.aborted) {
-    return Promise.resolve();
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<void>((resolve) => {
-    timer = setTimeout(resolve, ms);
-  });
-  if (!signal) {
-    return timeoutPromise;
-  }
-  const abortPromise = new Promise<void>((resolve) => {
-    signal.addEventListener("abort", () => resolve(), { once: true });
-  });
-  return Promise.race([timeoutPromise, abortPromise]).finally(() => {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-  });
 }
 
 function createAbortError(): Error {

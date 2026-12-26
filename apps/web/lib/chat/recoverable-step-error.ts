@@ -54,6 +54,7 @@ const TRANSIENT_SIGNAL_PATTERNS = [
 
 const TERMINAL_NON_RECOVERABLE_CATEGORIES = new Set([
   "aborted",
+  "durable_step_lost",
   "credit_exhausted",
   "usage_window",
   "blocked",
@@ -114,6 +115,9 @@ export function isRecoverableStepError(error: unknown): boolean {
   }
 
   const category = classifyChatError(error);
+  // A lost durable outcome may follow an external side effect. This holds
+  // even when SDK serialization strips the original FatalError class.
+  if (category === "durable_step_lost") return false;
   if (AUTO_FIXABLE_CATEGORIES.has(category)) {
     return true;
   }
@@ -265,6 +269,8 @@ export function canScheduleRetryRecovery(params: {
   errorCategory?: ReturnType<typeof classifyChatError>;
   noOutputRetriesUsed?: number;
 }): boolean {
+  // A missing outcome is a semantic replay barrier, not a budget limit.
+  if (params.errorCategory === "durable_step_lost") return false;
   const maxConsecutive =
     params.maxConsecutive ?? MAX_CONSECUTIVE_STEP_RECOVERIES;
   const maxDeliveries =
