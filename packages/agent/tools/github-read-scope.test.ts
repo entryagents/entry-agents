@@ -139,3 +139,103 @@ describe("read-only review GitHub scope", () => {
     });
   });
 });
+
+test("exact page size without a next link is complete, manifest contains metadata but no patches", async () => {
+  const request = mock(async (url: string) => {
+    expect(url).toContain("per_page=1&page=2");
+    return Response.json([
+      {
+        filename: "a.ts",
+        status: "modified",
+        additions: 1,
+        deletions: 1,
+        patch: "@@ -1 +1 @@\n-old\n+new",
+      },
+    ]);
+  });
+  globalThis.fetch = request as unknown as typeof fetch;
+  const result = await githubReadTool.execute!(
+    {
+      action: "list_pr_files",
+      prNumber: 1,
+      fileView: "manifest",
+      limit: 1,
+      page: 2,
+    },
+    {
+      toolCallId: "test",
+      messages: [],
+      experimental_context: {
+        github: {
+          readOnly: true,
+          repoOwner: "owner",
+          repoName: "repo",
+          getReadToken: async () => "mock-token",
+        },
+      },
+    },
+  );
+  expect(result).toMatchObject({
+    ok: true,
+    page: 2,
+    perPage: 1,
+    hasNextPage: false,
+    truncated: false,
+    fileView: "manifest",
+    files: [
+      { filename: "a.ts", status: "modified", additions: 1, deletions: 1 },
+    ],
+  });
+  expect(JSON.stringify(result)).not.toContain("patch");
+  expect(request).toHaveBeenCalledTimes(1);
+});
+
+test("patch view admits complete patch and rejects upstream omission with matching local size", async () => {
+  globalThis.fetch = mock(async () =>
+    Response.json([
+      {
+        filename: "valid.ts",
+        status: "modified",
+        additions: 1,
+        deletions: 1,
+        patch: "@@ -1 +1 @@\n-old\n+new",
+      },
+      {
+        filename: "partial.ts",
+        status: "modified",
+        additions: 2,
+        deletions: 1,
+        patch: "@@ -1 +1 @@\n-old\n+new",
+      },
+      { filename: "binary", status: "added", additions: 0, deletions: 0 },
+    ]),
+  ) as unknown as typeof fetch;
+  const result = await githubReadTool.execute!(
+    {
+      action: "list_pr_files",
+      prNumber: 1,
+      fileView: "patches",
+      limit: 3,
+      page: 1,
+    },
+    {
+      toolCallId: "test",
+      messages: [],
+      experimental_context: {
+        github: {
+          readOnly: true,
+          repoOwner: "owner",
+          repoName: "repo",
+          getReadToken: async () => "mock-token",
+        },
+      },
+    },
+  );
+  expect(result).toMatchObject({
+    files: [
+      { filename: "valid.ts", patchComplete: true, patchTruncated: false },
+      { filename: "partial.ts", patchComplete: false, patchTruncated: false },
+      { filename: "binary", patchComplete: false },
+    ],
+  });
+});

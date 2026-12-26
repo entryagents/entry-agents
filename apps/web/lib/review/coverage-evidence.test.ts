@@ -145,3 +145,136 @@ test("tool results that hit the model-output ceiling or omit nonempty file bytes
     ),
   ).toBe(false);
 });
+
+const changed = (filename: string, status = "modified") => ({
+  filename,
+  status,
+  additions: 1,
+  deletions: 1,
+});
+const manifestPage = (
+  page: number,
+  limit: number,
+  hasNextPage: boolean,
+  files: ReturnType<typeof changed>[],
+) =>
+  part(
+    "list_pr_files",
+    {
+      page,
+      perPage: limit,
+      hasNextPage,
+      truncated: hasNextPage,
+      fileView: "manifest",
+      files,
+    },
+    { page, limit, fileView: "manifest" },
+  );
+const patchPage = (
+  page: number,
+  hasNextPage: boolean,
+  file: ReturnType<typeof changed>,
+  complete = true,
+) =>
+  part(
+    "list_pr_files",
+    {
+      page,
+      perPage: 1,
+      hasNextPage,
+      truncated: hasNextPage,
+      fileView: "patches",
+      files: [
+        {
+          ...file,
+          patch: "@@ -1 +1 @@\n-old\n+new",
+          patchComplete: complete,
+          patchTruncated: false,
+        },
+      ],
+    },
+    { page, limit: 1, fileView: "patches" },
+  );
+const readPath = (path: string) =>
+  part(
+    "get_file",
+    { truncated: false, content: "contents", path },
+    { ref: sha, path },
+  );
+const withCount = (changedFiles: number) => ({
+  ...head,
+  output: { ...head.output, changedFiles },
+});
+test("large overall diff can be verified via contiguous paginated manifest, all complete patches, pinned full-file reads", () => {
+  const files = Array.from({ length: 45 }, (_, i) => changed(`src/f${i}.ts`));
+  const h = withCount(files.length);
+  const pages = [
+    manifestPage(1, 40, true, files.slice(0, 40)),
+    manifestPage(2, 40, false, files.slice(40)),
+  ];
+  const patches = files.map((file, i) =>
+    patchPage(i + 1, i < files.length - 1, file),
+  );
+  const reads = files.map((file) => readPath(file.filename));
+  const oversizedDiff = {
+    ...diff,
+    output: { ...diff.output, truncated: true },
+  };
+  expect(verify(h, ...pages, oversizedDiff, ...patches, ...reads, h)).toBe(
+    true,
+  );
+  expect(
+    verify(h, ...pages, oversizedDiff, ...patches.slice(1), ...reads, h),
+  ).toBe(false);
+  expect(
+    verify(h, ...pages, oversizedDiff, ...patches, ...reads.slice(1), h),
+  ).toBe(false);
+  expect(
+    verify(h, ...pages, oversizedDiff, ...patches, ...reads, {
+      ...h,
+      output: { ...h.output, headSha: "b".repeat(40) },
+    }),
+  ).toBe(false);
+});
+test("manifest proof fails closed on skipped pages, duplicate paths, inconsistent repeat, wrong metadata, and incomplete patches", () => {
+  const a = changed("a.ts");
+  const b = changed("b.ts");
+  const h = withCount(2);
+  const p1 = manifestPage(1, 1, true, [a]);
+  const p2 = manifestPage(2, 1, false, [b]);
+  const patches = [patchPage(1, true, a), patchPage(2, false, b)];
+  const reads = [readPath(a.filename), readPath(b.filename)];
+  expect(verify(h, p1, p2, ...patches, ...reads, h)).toBe(true);
+  expect(verify(h, p1, manifestPage(3, 1, false, [b]), ...reads, diff, h)).toBe(
+    false,
+  );
+  expect(verify(h, p1, manifestPage(2, 1, false, [a]), ...reads, diff, h)).toBe(
+    false,
+  );
+  expect(
+    verify(
+      h,
+      p1,
+      p2,
+      manifestPage(2, 1, false, [changed("c.ts")]),
+      ...reads,
+      diff,
+      h,
+    ),
+  ).toBe(false);
+  expect(
+    verify(
+      h,
+      p1,
+      p2,
+      patches[0],
+      patchPage(2, false, { ...b, additions: 2 }),
+      ...reads,
+      h,
+    ),
+  ).toBe(false);
+  expect(
+    verify(h, p1, p2, patches[0], patchPage(2, false, b, false), ...reads, h),
+  ).toBe(false);
+  expect(verify(h, p1, p2, ...patches, ...reads.slice(0, 1), h)).toBe(false);
+});
