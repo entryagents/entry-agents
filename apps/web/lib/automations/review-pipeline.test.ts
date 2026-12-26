@@ -39,6 +39,11 @@ let deferred: Row | undefined;
 let admissionHeld: boolean;
 let startCount: number;
 let failEnqueue: boolean;
+let failAutomaticSetup: boolean;
+let separateSessionCreates: number;
+let separateChatCreates: number;
+let separateMessageCreates: number;
+let atomicSetupCalls: number;
 let balanceCents: number;
 let permissionChecks: number;
 let denyAfter: number;
@@ -128,8 +133,14 @@ mock.module("@/lib/db/client", () => ({
   db: { execute: async () => [{ key: "fixture_lease" }] },
 }));
 mock.module("@/lib/db/sessions", () => ({
-  createSession: async (data: Row) => (session = data),
-  createChat: async (data: Row) => (chat = data),
+  createSession: async (data: Row) => {
+    separateSessionCreates++;
+    return (session = data);
+  },
+  createChat: async (data: Row) => {
+    separateChatCreates++;
+    return (chat = data);
+  },
   updateSession: async () => null,
   clearOwnedActiveSandboxCommand: async (params: unknown) => {
     clearedCommands.push(params);
@@ -137,7 +148,10 @@ mock.module("@/lib/db/sessions", () => ({
   setChatRunStatus: async () => null,
   claimChatActiveStreamId: async () => true,
   compareAndSetChatActiveStreamId: async () => true,
-  createChatMessageIfNotExists: async () => true,
+  createChatMessageIfNotExists: async () => {
+    separateMessageCreates++;
+    return true;
+  },
   getChatById: async () => chat,
   getSessionById: async () => session,
 }));
@@ -180,11 +194,34 @@ mock.module("@/lib/db/automatic-review-requests", () => ({
     });
     return row;
   },
-  createClaimedPrReviewRun: async (id: string, _token: string, data: Row) => {
-    if (intents.get(id)?.state !== "claimed") throw new Error("no claim");
-    run = { ...data, id: "review_fixture" };
-    Object.assign(intents.get(id)!, { reviewRunId: run.id });
-    return run;
+  createClaimedPrReviewSetup: async (
+    id: string,
+    token: string,
+    setup: { session: Row; chat: Row; review: Row; initialMessage: Row },
+  ) => {
+    atomicSetupCalls++;
+    const claim = intents.get(id);
+    if (
+      !claim ||
+      claim.state !== "claimed" ||
+      claim.claimToken !== token ||
+      claim.reviewRunId
+    )
+      throw new Error("no claim");
+    // Simulate a database failure before atomic commit. The real transaction
+    // rollback at each write boundary is verified by the separate SQL fixture.
+    if (failAutomaticSetup) throw new Error("fixture atomic setup failed");
+    session = setup.session;
+    chat = { ...setup.chat, sessionId: session.id, status: "queued" };
+    run = {
+      ...setup.review,
+      id: "review_fixture",
+      sessionId: session.id,
+      chatId: chat.id,
+    };
+    expect(Array.isArray(setup.initialMessage.parts)).toBe(true);
+    claim.reviewRunId = run.id;
+    return { sessionRecord: session, chatRecord: chat, runRecord: run };
   },
   beginAutomaticReviewStart: async (
     id: string,
@@ -213,7 +250,8 @@ mock.module("@/lib/db/automatic-review-requests", () => ({
     const row = intents.get(id);
     if (row?.state === "claimed") {
       row.state = "discarded";
-      if (run?.id === row.reviewRunId) run = { ...run, status: "failed" };
+      if (row.reviewRunId && run?.id === row.reviewRunId)
+        run = { ...run, status: "failed" };
     }
     return row;
   },
@@ -278,8 +316,11 @@ mock.module("@entry-agents/sandbox", () => ({
     },
   }),
 }));
-const { stopChatBackedAutomationOrReview, reconcileDeferredAutomaticReviews } =
-  await import("./runner");
+const {
+  stopChatBackedAutomationOrReview,
+  reconcileDeferredAutomaticReviews,
+  triggerPrReviewRun,
+} = await import("./runner");
 const { POST } = await import("@/app/api/github/webhook/route");
 const { finalizeAutomationOrPrReviewRun } = await import("./finalize");
 const originalFetch = globalThis.fetch;
@@ -294,6 +335,11 @@ beforeEach(() => {
   admissionHeld = false;
   startCount = 0;
   failEnqueue = false;
+  failAutomaticSetup = false;
+  separateSessionCreates = 0;
+  separateChatCreates = 0;
+  separateMessageCreates = 0;
+  atomicSetupCalls = 0;
   balanceCents = 100;
   permissionChecks = 0;
   denyAfter = Infinity;
@@ -874,4 +920,58 @@ test("zero credit leaves a durable pending receipt; same exact head after top-up
   expect(intents.get(sha)?.state).toBe("consumed");
   expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
   expect(startCount).toBe(1);
+});
+
+test("automatic setup failure creates no standalone workspace, prompt or paid run", async () => {
+  failAutomaticSetup = true;
+  await expect(event()).rejects.toThrow("fixture atomic setup failed");
+  expect(atomicSetupCalls).toBe(1);
+  expect([
+    separateSessionCreates,
+    separateChatCreates,
+    separateMessageCreates,
+  ]).toEqual([0, 0, 0]);
+  expect(session).toBeUndefined();
+  expect(chat).toBeUndefined();
+  expect(run).toBeUndefined();
+  expect(startCount).toBe(0);
+  expect(intents.get(sha)).toMatchObject({ state: "discarded" });
+  expect(intents.get(sha)?.reviewRunId).toBeUndefined();
+});
+test("automatic setup uses claimed bundle once and manual review preserves standalone creation", async () => {
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
+  expect([
+    atomicSetupCalls,
+    separateSessionCreates,
+    separateChatCreates,
+    separateMessageCreates,
+  ]).toEqual([1, 0, 0, 0]);
+  expect(session).toMatchObject({
+    kind: "pr_review",
+    readOnlyGithub: true,
+    status: "running",
+    permissionModeOverride: "fullAccess",
+  });
+  expect(chat).toMatchObject({
+    status: "queued",
+    modelId: "fixture-model",
+    sessionId: session?.id,
+  });
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(atomicSetupCalls).toBe(1);
+  const manual = await triggerPrReviewRun({
+    userId: "user_fixture",
+    repoOwner: "owner",
+    repoName: "repo",
+    prNumber: 7,
+    headSha: sha,
+    triggerType: "manual",
+  });
+  expect(manual.triggered).toBe(true);
+  expect([
+    atomicSetupCalls,
+    separateSessionCreates,
+    separateChatCreates,
+    separateMessageCreates,
+  ]).toEqual([1, 1, 1, 1]);
 });

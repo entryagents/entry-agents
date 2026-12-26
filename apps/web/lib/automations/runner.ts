@@ -48,7 +48,7 @@ import {
   claimAutomaticReviewRequest,
   beginAutomaticReviewStart,
   finishAutomaticReviewRequest,
-  createClaimedPrReviewRun,
+  createClaimedPrReviewSetup,
   discardUnstartedAutomaticReview,
   touchAutomaticReviewRequest,
 } from "@/lib/db/automatic-review-requests";
@@ -59,6 +59,7 @@ import { resolveEntryUsersForRepoInstallation } from "@/lib/github/installation-
 import { isUserAdmin } from "@/lib/db/users";
 import type {
   AutomaticPrReviewRequestRow,
+  NewSession,
   AutomationRow,
   RepoReviewConfigRow,
 } from "@/lib/db/schema";
@@ -697,7 +698,7 @@ async function triggerPrReviewRunInternal(
         trimmedCustom,
       ));
 
-  const sessionRecord = await createSession({
+  const sessionData: NewSession = {
     id: crypto.randomUUID(),
     userId: params.userId,
     title:
@@ -717,14 +718,13 @@ async function triggerPrReviewRunInternal(
       ? `https://github.com/${params.repoOwner}/${params.repoName}.git`
       : undefined,
     permissionModeOverride: "fullAccess",
-  });
+  };
 
-  const chatRecord = await createChat({
+  const chatData = {
     id: crypto.randomUUID(),
-    sessionId: sessionRecord.id,
     title: `${isCustomTask ? "@entry-agents" : "Review"} ${params.repoOwner}/${params.repoName} #${params.prNumber}${params.prTitle ? ` · ${params.prTitle.slice(0, 60)}` : ""}`,
     modelId: modelId ?? undefined,
-  });
+  };
 
   const runData = {
     configId: params.config?.id ?? null,
@@ -738,19 +738,9 @@ async function triggerPrReviewRunInternal(
     headBranch: params.headBranch ?? null,
     baseBranch: params.baseBranch ?? null,
     triggerType: params.triggerType,
-    sessionId: sessionRecord.id,
-    chatId: chatRecord.id,
     status: "queued" as const,
     startedAt: new Date(),
   };
-
-  const runRecord = automaticClaim
-    ? await createClaimedPrReviewRun(
-        automaticClaim.id,
-        automaticClaim.claimToken!,
-        runData,
-      )
-    : await createPrReviewRun(runData);
 
   const promptText = buildReviewTaskEnvelope({
     ...params,
@@ -767,16 +757,40 @@ async function triggerPrReviewRunInternal(
     parts: [{ type: "text", text: promptText }],
   };
 
-  await createChatMessageIfNotExists({
-    id: userMessage.id,
-    chatId: chatRecord.id,
-    role: "user",
-    parts: userMessage.parts,
-  });
-
-  await setChatRunStatus(chatRecord.id, "queued", {
-    onlyIfActiveStreamId: null,
-  }).catch(() => {});
+  const { sessionRecord, chatRecord, runRecord } = automaticClaim
+    ? await createClaimedPrReviewSetup(
+        automaticClaim.id,
+        automaticClaim.claimToken!,
+        {
+          session: sessionData,
+          chat: chatData,
+          review: runData,
+          initialMessage: { id: userMessage.id, parts: userMessage.parts },
+        },
+      )
+    : await (async () => {
+        // Manual review/mentions retain their existing setup behavior.
+        const sessionRecord = await createSession(sessionData);
+        const chatRecord = await createChat({
+          ...chatData,
+          sessionId: sessionRecord.id,
+        });
+        const runRecord = await createPrReviewRun({
+          ...runData,
+          sessionId: sessionRecord.id,
+          chatId: chatRecord.id,
+        });
+        await createChatMessageIfNotExists({
+          id: userMessage.id,
+          chatId: chatRecord.id,
+          role: "user",
+          parts: userMessage.parts,
+        });
+        await setChatRunStatus(chatRecord.id, "queued", {
+          onlyIfActiveStreamId: null,
+        }).catch(() => {});
+        return { sessionRecord, chatRecord, runRecord };
+      })();
 
   if (automaticClaim) {
     // Workspace setup can take time; pin the still-open exact head again

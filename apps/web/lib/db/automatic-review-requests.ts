@@ -5,6 +5,10 @@ import {
   automaticPrReviewRequests as requests,
   type AutomaticPrReviewRequestRow,
   type NewPrReviewRunRow,
+  type NewSession,
+  type NewChat,
+  type NewChatMessage,
+  chatMessages,
   prReviewRuns,
   chats,
   sessions,
@@ -126,12 +130,21 @@ export async function finishAutomaticReviewRequest(
   return row;
 }
 
-/** Make the active review row and queue association one transaction; a
- * crash cannot leave an unlinked review blocking subsequent heads. */
-export async function createClaimedPrReviewRun(
+type ClaimedReviewSetup = {
+  session: NewSession;
+  chat: Pick<NewChat, "id" | "title" | "modelId">;
+  review: Omit<NewPrReviewRunRow, "id" | "createdAt" | "sessionId" | "chatId">;
+  initialMessage: Pick<NewChatMessage, "id" | "parts">;
+};
+
+/** All visible automatic-review setup must share the receipt claim lock.
+ * A crash, constraint failure or stale/discarded claim cannot leave an
+ * unattached running session, chat or prompt. A committed retry cannot
+ * allocate another setup for the same claim. */
+export async function createClaimedPrReviewSetup(
   id: string,
   claimToken: string,
-  data: Omit<NewPrReviewRunRow, "id" | "createdAt">,
+  setup: ClaimedReviewSetup,
 ) {
   return db.transaction(async (tx) => {
     const [claim] = await tx
@@ -147,16 +160,78 @@ export async function createClaimedPrReviewRun(
       .for("update");
     if (!claim || claim.reviewRunId)
       throw new Error("Automatic launch claim unavailable");
-    const [run] = await tx
-      .insert(prReviewRuns)
-      .values({ ...data, id: `prev_${nanoid(12)}` })
+
+    // Do not link a different user's workspace, PR or head to the claim.
+    // All mutable session/chat foreign keys are constructed in this transaction.
+    const { session, chat, review, initialMessage } = setup;
+    if (
+      claim.userId !== session.userId ||
+      claim.userId !== review.userId ||
+      claim.scopeKey !== automaticScopeKey(review) ||
+      claim.id !== automaticRequestId(review) ||
+      session.kind !== "pr_review" ||
+      session.readOnlyGithub !== true ||
+      session.status !== "running" ||
+      session.repoOwner?.toLowerCase() !== review.repoOwner.toLowerCase() ||
+      session.repoName?.toLowerCase() !== review.repoName.toLowerCase() ||
+      session.prNumber !== review.prNumber ||
+      review.status !== "queued" ||
+      review.triggerType !== claim.payload.triggerType
+    ) {
+      throw new Error("Automatic review setup does not match its claim");
+    }
+
+    const [sessionRecord] = await tx
+      .insert(sessions)
+      .values(session)
       .returning();
-    if (!run) throw new Error("Could not reserve automatic review run");
+    if (!sessionRecord)
+      throw new Error("Failed to create automatic review session");
+    const [chatRecord] = await tx
+      .insert(chats)
+      .values({
+        ...chat,
+        sessionId: sessionRecord.id,
+        status: "queued",
+        runStatusUpdatedAt: new Date(),
+      })
+      .returning();
+    if (!chatRecord) throw new Error("Failed to create automatic review chat");
+
+    const [runRecord] = await tx
+      .insert(prReviewRuns)
+      .values({
+        ...review,
+        id: `prev_${nanoid(12)}`,
+        sessionId: sessionRecord.id,
+        chatId: chatRecord.id,
+      })
+      .returning();
+    if (!runRecord) throw new Error("Failed to create automatic review run");
+
+    // Strict insert: a message id collision must roll back, not silently
+    // produce a queued workflow whose accepted initial message is missing.
     await tx
+      .insert(chatMessages)
+      .values({ ...initialMessage, chatId: chatRecord.id, role: "user" });
+
+    const [linked] = await tx
       .update(requests)
-      .set({ reviewRunId: run.id, updatedAt: new Date() })
-      .where(eq(requests.id, id));
-    return run;
+      .set({
+        reviewRunId: runRecord.id,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(requests.id, id),
+          eq(requests.state, "claimed"),
+          eq(requests.claimToken, claimToken),
+          isNull(requests.reviewRunId),
+        ),
+      )
+      .returning({ id: requests.id });
+    if (!linked) throw new Error("Automatic launch claim changed during setup");
+    return { sessionRecord, chatRecord, runRecord };
   });
 }
 
