@@ -22,6 +22,9 @@ let emailCalls: number;
 let deferred: Row | undefined;
 let admissionHeld: boolean;
 let startCount: number;
+let onCancel: (() => Promise<void>) | undefined;
+let killedCommands: string[] = [];
+let clearedCommands: unknown[] = [];
 const deferReason =
   "Automatic review deferred because another review for this PR is still running. No new model or sandbox run started. Review the latest commit after the existing run finishes.";
 const config = {
@@ -43,7 +46,11 @@ mock.module("workflow/api", () => ({
     job = args[0];
     return { runId: "wrun_fixture" };
   },
-  getRun: async () => ({}),
+  getRun: () => ({
+    cancel: async () => {
+      await onCancel?.();
+    },
+  }),
 }));
 mock.module("@/app/workflows/chat", () => ({
   runAgentWorkflow: async () => {
@@ -99,6 +106,9 @@ mock.module("@/lib/db/sessions", () => ({
   createSession: async (data: Row) => (session = data),
   createChat: async (data: Row) => (chat = data),
   updateSession: async () => null,
+  clearOwnedActiveSandboxCommand: async (params: unknown) => {
+    clearedCommands.push(params);
+  },
   setChatRunStatus: async () => null,
   claimChatActiveStreamId: async () => true,
   compareAndSetChatActiveStreamId: async () => true,
@@ -153,6 +163,16 @@ mock.module("@/lib/email/client", () => ({
     emailCalls++;
   },
 }));
+const realSandbox = await import("@entry-agents/sandbox");
+mock.module("@entry-agents/sandbox", () => ({
+  ...realSandbox,
+  connectSandbox: async () => ({
+    killCommand: async (id: string) => {
+      killedCommands.push(id);
+    },
+  }),
+}));
+const { stopChatBackedAutomationOrReview } = await import("./runner");
 const { POST } = await import("@/app/api/github/webhook/route");
 const { finalizeAutomationOrPrReviewRun } = await import("./finalize");
 const originalFetch = globalThis.fetch;
@@ -160,6 +180,9 @@ const originalSecret = process.env.GITHUB_WEBHOOK_SECRET;
 const originalDb = process.env.POSTGRES_URL;
 beforeEach(() => {
   run = undefined;
+  onCancel = undefined;
+  killedCommands = [];
+  clearedCommands = [];
   deferred = undefined;
   admissionHeld = false;
   startCount = 0;
@@ -483,4 +506,36 @@ test("active manual review is never implicitly stopped, and busy admission lease
   expect(run).toMatchObject({ id: "manual", status: "running" });
   expect(startCount).toBe(0);
   expect(deferred).toMatchObject({ headSha: sha, status: "cancelled" });
+});
+
+test("managed stop marks cancellation before remote call and cannot kill another workflow's command", async () => {
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
+  chat = { ...chat, activeStreamId: "wrun_fixture" };
+  session = {
+    ...session,
+    sandboxState: {
+      type: "vercel",
+      sandboxName: "test",
+      expiresAt: Date.now() + 60000,
+    },
+    activeSandboxCommand: {
+      workflowRunId: "other-run",
+      cmdId: "other-command",
+    },
+  };
+  onCancel = async () => {
+    expect(run?.status).toBe("cancelled");
+    await runMockModel("valid");
+  };
+  expect(
+    await stopChatBackedAutomationOrReview({
+      userId: "user_fixture",
+      chatId: String(chat?.id),
+    }),
+  ).toEqual({ stopped: true });
+  expect(killedCommands).toEqual([]);
+  expect(clearedCommands).toEqual([]);
+  expect(reviewPosts()).toHaveLength(0);
+  expect(emailCalls).toBe(0);
+  expect(run?.status).toBe("cancelled");
 });

@@ -21,6 +21,7 @@ import {
   shouldMeasureHistory,
 } from "@/lib/compact/continuation";
 import { extractReviewFinalText } from "@/lib/review/publishable-output";
+import { collectReviewCoverageEvidence } from "@/lib/review/coverage-evidence";
 import type {
   FinishReason,
   LanguageModelUsage,
@@ -5204,6 +5205,13 @@ export async function runAgentWorkflow(options: Options) {
               userId: options.userId,
               workflowStatus: finalStatus,
               assistantText,
+              ...(options.prReviewRunId && !options.isMentionCustomTask
+                ? {
+                    reviewCoverageEvidence: collectReviewCoverageEvidence(
+                      pendingAssistantResponse.parts,
+                    ),
+                  }
+                : {}),
               ...(caughtError
                 ? { errorMessage: serializeErrorForDiagnostics(caughtError) }
                 : missingManagedRunResult

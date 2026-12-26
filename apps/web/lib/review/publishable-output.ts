@@ -54,13 +54,9 @@ function safePublicField(text: unknown, max: number): text is string {
 
 /** Single terminal JSON object; never fall back to arbitrary text. */
 function terminalJson(text: string): Record<string, unknown> | null {
-  const lines = text.trimEnd().split(/\r?\n/);
-  if (lines.pop()?.trim() !== "```") return null;
-  let start = lines.length - 1;
-  while (start >= 0 && !lines[start]?.startsWith("```")) start--;
-  if (start < 0 || lines[start]?.trim().toLowerCase() !== "```json")
-    return null;
-  const json = lines.slice(start + 1).join("\n");
+  const fenced = /^\s*```json[ \t]*\r?\n([\s\S]+)\r?\n```\s*$/i.exec(text);
+  if (!fenced) return null;
+  const json = fenced[1] ?? "";
   try {
     const parsed: unknown = JSON.parse(json);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
@@ -71,7 +67,10 @@ function terminalJson(text: string): Record<string, unknown> | null {
   }
 }
 
-export function extractPrReviewPayload(assistantText: string): {
+export function extractPrReviewPayload(
+  assistantText: string,
+  verifiedCoverage = false,
+): {
   verdict: "approve" | "comment" | "request_changes";
   summary: string;
   findings: PrReviewFinding[];
@@ -169,7 +168,7 @@ export function extractPrReviewPayload(assistantText: string): {
       : null;
   // Legacy payloads without coverage remain useful comments, not approvals.
   // The declaration is necessary but not independently sufficient evidence.
-  if (verdict === "approve" && coverage !== "complete") {
+  if (verdict === "approve" && (coverage !== "complete" || !verifiedCoverage)) {
     return {
       verdict: "comment",
       summary:

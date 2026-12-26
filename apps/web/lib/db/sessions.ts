@@ -1713,3 +1713,23 @@ export async function markChatRead(
 
   return chatRead;
 }
+
+/** A late stop must never clear another workflow's active command record. */
+export async function clearOwnedActiveSandboxCommand(params: {
+  sessionId: string;
+  userId: string;
+  workflowRunId: string;
+  cmdId: string;
+}): Promise<void> {
+  await db
+    .update(sessions)
+    .set({ activeSandboxCommand: null })
+    .where(
+      and(
+        eq(sessions.id, params.sessionId),
+        eq(sessions.userId, params.userId),
+        sql`${sessions.activeSandboxCommand}->>'workflowRunId' = ${params.workflowRunId}`,
+        sql`${sessions.activeSandboxCommand}->>'cmdId' = ${params.cmdId}`,
+      ),
+    );
+}

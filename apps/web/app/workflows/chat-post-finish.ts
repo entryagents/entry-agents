@@ -1961,6 +1961,9 @@ export async function notifyChatFailedStep(params: {
 }
 
 export async function finalizeAutomationOrPrReviewRunStep(params: {
+  reviewCoverageEvidence?: ReturnType<
+    typeof import("@/lib/review/coverage-evidence").collectReviewCoverageEvidence
+  >;
   automationRunId?: string;
   automationId?: string;
   prReviewRunId?: string;

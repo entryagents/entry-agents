@@ -83,8 +83,6 @@ const finalizePromise = import("./finalize");
 
 function structuredReview(confidence: unknown): string {
   return [
-    "I reviewed this PR.",
-    "",
     "```json",
     JSON.stringify({
       verdict: "request_changes",
@@ -832,7 +830,7 @@ describe("mocked publication workflow", () => {
     const { finalizeAutomationOrPrReviewRun } = await finalizePromise;
     await finalizeAutomationOrPrReviewRun({
       ...input,
-      assistantText: "private progress\n" + structuredReview(4),
+      assistantText: structuredReview(4),
     });
     expect(publicPosts()).toHaveLength(1);
     const payload = JSON.parse(publicPosts()[0]?.body || "{}");
@@ -907,8 +905,7 @@ describe("mocked publication workflow", () => {
     await finalizeAutomationOrPrReviewRun({
       ...input,
       isMentionCustomTask: true,
-      assistantText:
-        'Thinking aloud...\n```json\n{"reply":"Use a transaction."}\n```',
+      assistantText: '```json\n{"reply":"Use a transaction."}\n```',
     });
     expect(publicPosts()).toHaveLength(1);
     expect(publicPosts()[0]?.url).toContain("/issues/1/comments");

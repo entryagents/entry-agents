@@ -39,7 +39,7 @@ export function classifyAutomationOutcome(
     ?.toLowerCase();
   const body = rest.join("\n").trim();
   const duplicateOutcome = rest.some((line) =>
-    /^(?:#{1,6}\s+)?(?:\*\*)?Outcome:\s*(?:Completed|No changes|Partial|Blocked)\b/i.test(
+    /^(?:#{1,6}\s+)?(?:\*\*)?(?:Outcome:\s*)?(?:Completed|No changes|Partial|Blocked)(?:\*\*)?\s*$/i.test(
       line.trim(),
     ),
   );

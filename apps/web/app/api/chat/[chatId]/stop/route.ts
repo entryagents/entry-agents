@@ -69,7 +69,9 @@ export async function POST(request: Request, context: RouteContext) {
     await setChatRunStatus(chatId, "cancelled", {
       onlyIfActiveStreamId: null,
     }).catch(() => {});
-    await markLinkedRunCancelledForChat(chatId).catch(() => {});
+    await markLinkedRunCancelledForChat(chatId, authResult.userId).catch(
+      () => {},
+    );
     return Response.json({ success: true });
   }
 
@@ -98,6 +100,10 @@ export async function POST(request: Request, context: RouteContext) {
       err,
     );
   });
+
+  await markLinkedRunCancelledForChat(chatId, authResult.userId).catch(
+    () => {},
+  );
 
   // 2. If a sandbox bash command is currently running for this session,
   // terminate the remote process immediately so it doesn't outlive the stop.
@@ -166,7 +172,6 @@ export async function POST(request: Request, context: RouteContext) {
     } catch {
       // Non-fatal
     }
-    await markLinkedRunCancelledForChat(chatId).catch(() => {});
   }
 
   if (cancelError) {

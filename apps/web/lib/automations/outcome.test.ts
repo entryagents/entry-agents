@@ -27,6 +27,7 @@ describe("automation terminal result", () => {
       final("Completed", ""),
       "Working on it\n" + final("Completed"),
       final("Completed", "**Outcome: Blocked**\nMissing access."),
+      final("Completed", "## Blocked\nMissing access."),
       final("Completed", "<think>private reasoning</think>"),
       final("Completed", "Token ghp_abcdefghijklmnopqrst123456789"),
     ]) {

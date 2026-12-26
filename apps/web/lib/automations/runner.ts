@@ -31,7 +31,7 @@ import {
   getChatById,
   getSessionById,
   setChatRunStatus,
-  updateSession,
+  clearOwnedActiveSandboxCommand,
 } from "@/lib/db/sessions";
 import { getUserPreferences } from "@/lib/db/user-preferences";
 import {
@@ -563,28 +563,35 @@ async function triggerPrReviewRunInternal(
 
 export async function markLinkedRunCancelledForChat(
   chatId: string,
+  userId: string,
 ): Promise<void> {
   const [autoRun, prRun] = await Promise.all([
-    getAutomationRunByChatId(chatId).catch(() => undefined),
-    getPrReviewRunByChatId(chatId).catch(() => undefined),
+    getAutomationRunByChatId(chatId),
+    getPrReviewRunByChatId(chatId),
   ]);
 
   if (
     autoRun &&
+    autoRun.userId === userId &&
     (autoRun.status === "queued" || autoRun.status === "running")
   ) {
     await finalizeAutomationRunRecord({
       runId: autoRun.id,
       automationId: autoRun.automationId,
       status: "cancelled",
-    }).catch(() => {});
+    });
   }
 
-  if (prRun && (prRun.status === "queued" || prRun.status === "running")) {
+  if (
+    prRun &&
+    prRun.userId === userId &&
+    (prRun.status === "queued" || prRun.status === "running")
+  ) {
     await finalizePrReviewRunRecord({
       runId: prRun.id,
+      onlyIfActive: true,
       status: "cancelled",
-    }).catch(() => {});
+    });
   }
 }
 
@@ -598,16 +605,18 @@ export async function stopChatBackedAutomationOrReview(params: {
 }): Promise<{ stopped: boolean }> {
   const chat = await getChatById(params.chatId);
   if (!chat) {
-    await markLinkedRunCancelledForChat(params.chatId);
+    await markLinkedRunCancelledForChat(params.chatId, params.userId);
     return { stopped: true };
   }
 
+  const ownedSession = await getSessionById(chat.sessionId);
+  if (ownedSession?.userId !== params.userId) return { stopped: false };
   const activeStreamId = chat.activeStreamId;
   if (!activeStreamId) {
     await setChatRunStatus(params.chatId, "cancelled", {
       onlyIfActiveStreamId: null,
     }).catch(() => {});
-    await markLinkedRunCancelledForChat(params.chatId);
+    await markLinkedRunCancelledForChat(params.chatId, params.userId);
     return { stopped: true };
   }
 
@@ -616,23 +625,31 @@ export async function stopChatBackedAutomationOrReview(params: {
     onlyIfActiveStreamId: activeStreamId,
   }).catch(() => {});
 
-  // 2. Kill active sandbox command if any
+  // Commit linked cancellation before any potentially slow remote stop.
+  await markLinkedRunCancelledForChat(params.chatId, params.userId);
+
+  // 2. Kill only this workflow's active sandbox command.
   try {
     const session = await getSessionById(chat.sessionId);
     const activeCommand = session?.activeSandboxCommand;
     if (
       session &&
+      session.userId === params.userId &&
       activeCommand?.cmdId &&
+      activeCommand.workflowRunId === activeStreamId &&
       canOperateOnSandbox(session.sandboxState)
     ) {
       const { connectSandbox } = await import("@entry-agents/sandbox");
       const sandbox = await connectSandbox(session.sandboxState);
       if (sandbox.killCommand) {
-        await sandbox.killCommand(activeCommand.cmdId).catch(() => {});
+        await sandbox.killCommand(activeCommand.cmdId);
+        await clearOwnedActiveSandboxCommand({
+          sessionId: session.id,
+          userId: params.userId,
+          workflowRunId: activeStreamId,
+          cmdId: activeCommand.cmdId,
+        });
       }
-      await updateSession(session.id, { activeSandboxCommand: null }).catch(
-        () => {},
-      );
     }
   } catch {
     // Best-effort
@@ -668,6 +685,5 @@ export async function stopChatBackedAutomationOrReview(params: {
     }
   }
 
-  await markLinkedRunCancelledForChat(params.chatId);
   return { stopped: true };
 }

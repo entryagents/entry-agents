@@ -1,5 +1,9 @@
 import { classifyAutomationOutcome } from "./outcome";
 import {
+  hasVerifiedReviewCoverage,
+  type collectReviewCoverageEvidence,
+} from "@/lib/review/coverage-evidence";
+import {
   finalizeAutomationRunRecord,
   finalizePrReviewRunRecord,
   getAutomationById,
@@ -1177,6 +1181,7 @@ async function postGithubReviewOrComment(params: {
 }
 
 export async function finalizeAutomationOrPrReviewRun(params: {
+  reviewCoverageEvidence?: ReturnType<typeof collectReviewCoverageEvidence>;
   automationRunId?: string;
   automationId?: string;
   prReviewRunId?: string;
@@ -1287,7 +1292,13 @@ export async function finalizeAutomationOrPrReviewRun(params: {
             confidence: null,
             isStructuredReview: false,
           }
-        : extractPrReviewPayload(params.assistantText);
+        : extractPrReviewPayload(
+            params.assistantText,
+            hasVerifiedReviewCoverage(
+              params.reviewCoverageEvidence ?? [],
+              existingReview,
+            ),
+          );
       if (isCustom ? !mentionReply : !extracted.isStructuredReview) {
         await finalizePrReviewRunRecord({
           runId: existingReview.id,

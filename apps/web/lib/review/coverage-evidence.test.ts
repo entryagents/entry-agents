@@ -1,0 +1,126 @@
+import { expect, test } from "bun:test";
+import {
+  collectReviewCoverageEvidence,
+  hasVerifiedReviewCoverage,
+} from "./coverage-evidence";
+
+const sha = "a".repeat(40);
+const target = {
+  repoOwner: "owner",
+  repoName: "repo",
+  prNumber: 1,
+  headSha: sha,
+};
+function part(
+  action: string,
+  result: Record<string, unknown>,
+  extra: Record<string, unknown> = {},
+) {
+  return {
+    type: "tool-github_read",
+    state: "output-available",
+    input: { action, owner: "owner", repo: "repo", prNumber: 1, ...extra },
+    output: { ok: true, ...result },
+  };
+}
+const head = part("get_pr", {
+  headSha: sha,
+  changedFiles: 1,
+  state: "open",
+  number: 1,
+});
+const list = part("list_pr_files", {
+  truncated: false,
+  files: [{ filename: "a.ts", status: "modified" }],
+});
+const diff = part("get_pr_diff", {
+  truncated: false,
+  diff: "actual diff secret content",
+});
+const file = part(
+  "get_file",
+  { truncated: false, content: "file contents", path: "a.ts" },
+  { ref: sha, path: "a.ts" },
+);
+const verify = (...parts: unknown[]) =>
+  hasVerifiedReviewCoverage(collectReviewCoverageEvidence(parts), target);
+test("approval evidence requires exact-head bracketing of complete GitHub reads", () => {
+  expect(verify(head, list, diff, file, head)).toBe(true);
+  expect(verify(head, list, diff, file)).toBe(false);
+  expect(verify(head, list, diff, head)).toBe(false);
+  expect(
+    verify(head, list, diff, file, {
+      ...head,
+      output: { ...head.output, headSha: "b".repeat(40) },
+    }),
+  ).toBe(false);
+  expect(
+    verify(
+      head,
+      { ...list, output: { ...list.output, truncated: true } },
+      diff,
+      file,
+      head,
+    ),
+  ).toBe(false);
+  expect(
+    verify(
+      head,
+      list,
+      { ...diff, output: { ...diff.output, truncated: true } },
+      file,
+      head,
+    ),
+  ).toBe(false);
+  expect(
+    verify(
+      head,
+      list,
+      diff,
+      { ...file, input: { ...file.input, ref: "main" } },
+      head,
+    ),
+  ).toBe(false);
+  expect(
+    verify(
+      head,
+      list,
+      diff,
+      { ...file, input: { ...file.input, repo: "other" } },
+      head,
+    ),
+  ).toBe(false);
+  expect(
+    verify(head, list, diff, { ...file, state: "output-error" }, head),
+  ).toBe(false);
+  expect(
+    verify({
+      type: "text",
+      text: JSON.stringify([head, list, diff, file, head]),
+    }),
+  ).toBe(false);
+});
+test("deleted files need complete diff but no impossible head file read", () => {
+  expect(
+    verify(
+      head,
+      {
+        ...list,
+        output: {
+          ok: true,
+          truncated: false,
+          files: [{ filename: "a.ts", status: "removed" }],
+        },
+      },
+      diff,
+      head,
+    ),
+  ).toBe(true);
+});
+test("coverage evidence is compact and never copies raw code or tool logs", () => {
+  const evidence = JSON.stringify(
+    collectReviewCoverageEvidence([head, list, diff, file, head]),
+  );
+  expect(evidence).not.toContain("actual diff secret content");
+  expect(evidence).not.toContain("file contents");
+});
