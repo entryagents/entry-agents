@@ -91,6 +91,7 @@ import {
 import {
   resolveWorkflowStopCause,
   type WorkflowStopCause,
+  type WorkflowTelemetrySnapshot,
   WorkflowTelemetryTracker,
 } from "./workflow-telemetry-tracker";
 import {
@@ -5044,9 +5045,8 @@ export async function runAgentWorkflow(options: Options) {
             ? Promise.resolve()
             : (async () => {
                 try {
-                  const { recordWorkflowRunTelemetry } =
-                    await import("@/lib/db/workflow-telemetry");
-                  await recordWorkflowRunTelemetry(snapshot);
+                  didRecordWorkflowTelemetry =
+                    await recordTerminalWorkflowTelemetryStep(snapshot);
                 } catch (err) {
                   didRecordWorkflowTelemetry = false;
                   console.warn(
@@ -8490,6 +8490,24 @@ const runAgentStep = async (
     ]);
   }
 };
+
+// Terminal failure telemetry must run in a durable Node step, not in the
+// workflow VM (which cannot load Postgres or other Node-only modules).
+async function recordTerminalWorkflowTelemetryStep(
+  snapshot: WorkflowTelemetrySnapshot,
+): Promise<boolean> {
+  "use step";
+
+  try {
+    const { recordWorkflowRunTelemetry } =
+      await import("@/lib/db/workflow-telemetry");
+    await recordWorkflowRunTelemetry(snapshot);
+    return true;
+  } catch (error) {
+    console.warn("[workflow] Best-effort terminal telemetry failed:", error);
+    return false;
+  }
+}
 
 async function getPersistedAssistantMessageStep(
   chatId: string,

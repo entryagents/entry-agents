@@ -3,7 +3,7 @@ import { requireAuthenticatedUser } from "@/app/api/chat/_lib/chat-context";
 import {
   cancelAutomationScheduler,
   ensureAutomationSchedulerRunning,
-} from "@/app/workflows/automation-scheduler";
+} from "@/lib/automations/scheduler-control";
 import { computeNextRunAt, validateSchedule } from "@/lib/automations/schedule";
 import {
   deleteInactiveAutomation,

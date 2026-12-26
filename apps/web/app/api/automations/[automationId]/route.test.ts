@@ -7,7 +7,7 @@ let cancelled: number;
 mock.module("@/app/api/chat/_lib/chat-context", () => ({
   requireAuthenticatedUser: async () => ({ ok: true, userId: "user1" }),
 }));
-mock.module("@/app/workflows/automation-scheduler", () => ({
+mock.module("@/lib/automations/scheduler-control", () => ({
   cancelAutomationScheduler: async () => {
     cancelled++;
   },

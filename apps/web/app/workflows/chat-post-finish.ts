@@ -96,6 +96,8 @@ export async function persistUserMessageInternal(
   message: WebAgentUIMessage,
   required = false,
 ): Promise<void> {
+  "use step";
+
   if (message.role !== "user") {
     return;
   }
@@ -164,6 +166,8 @@ export async function persistAssistantMessageWithToolResultsInternal(
   chatId: string,
   message: WebAgentUIMessage,
 ): Promise<void> {
+  "use step";
+
   if (message.role !== "assistant") {
     return;
   }
@@ -219,6 +223,8 @@ export async function persistAssistantMessageInternal(
   chatId: string,
   message: WebAgentUIMessage,
 ): Promise<void> {
+  "use step";
+
   try {
     const {
       touchChatRunHeartbeat,
@@ -1183,6 +1189,8 @@ function normalizeStoredChatMessage(row: {
 export async function dequeueNextQueuedUserMessageInternal(
   chatId: string,
 ): Promise<DequeuedUserPrompt | null> {
+  "use step";
+
   try {
     const { and, eq } = await import("drizzle-orm");
     const { db } = await import("@/lib/db/client");
@@ -1390,6 +1398,8 @@ async function restoreQueuedPromptToFront(
 export async function startNextQueuedWorkflowInternal(
   params: StartNextQueuedWorkflowParams,
 ): Promise<{ started: boolean; runId?: string }> {
+  "use step";
+
   try {
     const {
       claimChatActiveStreamId,
