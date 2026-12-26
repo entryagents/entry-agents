@@ -4,7 +4,10 @@ import {
   type LanguageModelUsage,
   type UIMessage,
 } from "ai";
-import { addReportedCacheWriteTokenCounts } from "./cache-usage";
+import {
+  summarizeCacheWriteReceipts,
+  cacheWriteEvidenceFields,
+} from "./cache-usage";
 
 export type TaskToolUsageEvent = {
   usage: LanguageModelUsage;
@@ -26,7 +29,9 @@ export function addLanguageModelUsage(
   usage1: LanguageModelUsage,
   usage2: LanguageModelUsage,
 ): LanguageModelUsage {
+  const evidence = summarizeCacheWriteReceipts([usage1, usage2]);
   return {
+    ...cacheWriteEvidenceFields(evidence),
     inputTokens: addTokenCounts(usage1.inputTokens, usage2.inputTokens),
     inputTokenDetails: {
       noCacheTokens: addTokenCounts(
@@ -37,10 +42,7 @@ export function addLanguageModelUsage(
         usage1.inputTokenDetails?.cacheReadTokens,
         usage2.inputTokenDetails?.cacheReadTokens,
       ),
-      cacheWriteTokens: addReportedCacheWriteTokenCounts(
-        usage1.inputTokenDetails?.cacheWriteTokens,
-        usage2.inputTokenDetails?.cacheWriteTokens,
-      ),
+      cacheWriteTokens: evidence.tokens,
     },
     outputTokens: addTokenCounts(usage1.outputTokens, usage2.outputTokens),
     outputTokenDetails: {

@@ -6,6 +6,7 @@ import {
   extractReportedCacheWriteTokens,
 } from "@/lib/chat/usage-extract";
 import type { ModelOption } from "@/lib/model-options";
+import { isPartialCacheWriteReceipt } from "@entry-agents/agent/cache-usage";
 import { DEFAULT_CONTEXT_LIMIT, estimateModelUsageCost } from "@/lib/models";
 
 /**
@@ -125,9 +126,10 @@ function partitionUsage(usage: LanguageModelUsage) {
   const cacheRead = Math.min(extractCachedInputTokens(usage), inp);
   const reportedWrite = extractReportedCacheWriteTokens(usage);
   // Inconsistent protocol details cannot establish a reliable write count.
-  const writeKnown =
+  const writeReported =
     reportedWrite !== undefined && reportedWrite <= inp - cacheRead;
-  const cacheWrite = writeKnown ? reportedWrite : 0;
+  const writeKnown = writeReported && !isPartialCacheWriteReceipt(usage);
+  const cacheWrite = writeReported ? reportedWrite : 0;
   const reasoning = Math.min(
     Math.max(
       0,
@@ -135,7 +137,15 @@ function partitionUsage(usage: LanguageModelUsage) {
     ),
     out,
   );
-  return { inp, out, cacheRead, cacheWrite, writeKnown, reasoning };
+  return {
+    inp,
+    out,
+    cacheRead,
+    cacheWrite,
+    writeKnown,
+    writeReported,
+    reasoning,
+  };
 }
 
 export function formatCacheWriteTotal(totals: SessionUsageTotals): string {
@@ -251,11 +261,18 @@ export function deriveContextWindowBreakdown(
       unknownWrites += 1;
     }
     for (const usage of receipts) {
-      const { inp, out, cacheRead, cacheWrite, writeKnown, reasoning } =
-        partitionUsage(usage);
+      const {
+        inp,
+        out,
+        cacheRead,
+        cacheWrite,
+        writeKnown,
+        writeReported,
+        reasoning,
+      } = partitionUsage(usage);
       if (inp > 0) {
-        if (writeKnown) knownWrites += 1;
-        else unknownWrites += 1;
+        if (writeReported) knownWrites += 1;
+        if (!writeKnown) unknownWrites += 1;
       }
       totalNewInput += Math.max(0, inp - cacheRead - cacheWrite);
       totalCacheRead += cacheRead;

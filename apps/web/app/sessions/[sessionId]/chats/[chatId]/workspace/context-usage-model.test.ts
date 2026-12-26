@@ -477,3 +477,27 @@ describe("provider-reported cache writes and context occupancy", () => {
     expect(view.sessionTotals.cacheWriteCoverage).toBe("complete");
   });
 });
+
+test("aggregate-only historical context shows partial write lower bound, not exact total", () => {
+  const total = {
+    inputTokens: 20_000,
+    outputTokens: 200,
+    totalTokens: 20_200,
+    inputTokenDetails: {
+      noCacheTokens: 18_766,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 1234,
+    },
+    outputTokenDetails: { textTokens: 200, reasoningTokens: 0 },
+    entryCacheWritePartial: true as const,
+  };
+  const result = deriveContextWindowBreakdown(
+    [makeAssistantMessage("aggregate", { totalMessageUsage: total })],
+    MODELS[0]!.id,
+    MODELS,
+  );
+  expect(result.sessionTotals.totalInputTokens).toBe(20_000);
+  expect(result.sessionTotals.cacheWriteTokens).toBe(1234);
+  expect(result.sessionTotals.cacheWriteCoverage).toBe("partial");
+  expect(formatCacheWriteTotal(result.sessionTotals)).toBe("≥1,234");
+});

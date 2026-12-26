@@ -314,3 +314,67 @@ export function addReportedCacheWriteTokenCounts(
   const total = (a ?? 0) + (b ?? 0);
   return total > 0 ? tokenCount(total) : a === 0 && b === 0 ? 0 : undefined;
 }
+
+/** A positive aggregate can be a lower bound even when one constituent
+ * receipt was omitted. Preserve that fact across DB/JSON handoffs. */
+export function isPartialCacheWriteReceipt(
+  usage: LanguageModelUsage | undefined,
+): boolean {
+  return (
+    (
+      usage as
+        | (LanguageModelUsage & { entryCacheWritePartial?: true })
+        | undefined
+    )?.entryCacheWritePartial === true
+  );
+}
+
+export type CacheWriteEvidence = {
+  tokens: number | undefined;
+  complete: boolean;
+};
+
+export function summarizeCacheWriteReceipts(
+  usages: readonly (LanguageModelUsage | undefined)[],
+): CacheWriteEvidence {
+  let total = 0;
+  let known = 0;
+  let missing = 0;
+  for (const usage of usages) {
+    const reported = extractReportedCacheWriteTokens(usage);
+    const input = tokenCount(usage?.inputTokens);
+    const read = extractCachedInputTokens(usage);
+    const valid =
+      reported !== undefined &&
+      (input === undefined || read + reported <= input);
+    if (!valid) {
+      // A proven zero-input step cannot contribute writes. An omitted
+      // usage receipt or positive/unknown input still matters for coverage.
+      if (input !== 0) missing++;
+      continue;
+    }
+    known++;
+    total += reported;
+    if (isPartialCacheWriteReceipt(usage)) missing++;
+  }
+  const complete = known > 0 && missing === 0;
+  return {
+    tokens: total > 0 ? tokenCount(total) : complete ? 0 : undefined,
+    complete,
+  };
+}
+
+export function cacheWriteEvidenceFields(evidence: CacheWriteEvidence): {
+  entryReportedCacheWriteZero?: true;
+  entryCacheWritePartial?: true;
+} {
+  if (evidence.tokens === 0 && evidence.complete)
+    return { entryReportedCacheWriteZero: true };
+  if (
+    evidence.tokens !== undefined &&
+    evidence.tokens > 0 &&
+    !evidence.complete
+  )
+    return { entryCacheWritePartial: true };
+  return {};
+}

@@ -313,3 +313,25 @@ test("aggregating normalized cache-write evidence does not turn a mixed unknown/
     addLanguageModelUsage(missing, positive).inputTokenDetails.cacheWriteTokens,
   ).toBe(2000);
 });
+
+test("serializable aggregate retains complete zero and marks positive incomplete receipt as a lower bound", () => {
+  const zero = enrichUsageWithProviderCache(usage(), {
+    gateway: { cacheWriteTokens: 0 },
+  })!;
+  const unknown = enrichUsageWithProviderCache(usage())!;
+  const positive = enrichUsageWithProviderCache(usage(), {
+    gateway: { cacheWriteTokens: 2000 },
+  })!;
+  const serializedZero = JSON.stringify(addLanguageModelUsage(zero, zero));
+  const completeZero = JSON.parse(serializedZero);
+  expect(extractReportedCacheWriteTokens(completeZero)).toBe(0);
+  const serializedPartial = JSON.stringify(
+    addLanguageModelUsage(positive, unknown),
+  );
+  const partial = JSON.parse(serializedPartial);
+  expect(partial.inputTokenDetails.cacheWriteTokens).toBe(2000);
+  expect(partial.entryCacheWritePartial).toBe(true);
+  const stillPartial = addLanguageModelUsage(partial, positive);
+  expect(stillPartial.inputTokenDetails.cacheWriteTokens).toBe(4000);
+  expect(stillPartial).toHaveProperty("entryCacheWritePartial", true);
+});

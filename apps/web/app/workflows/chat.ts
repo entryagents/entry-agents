@@ -77,7 +77,10 @@ import {
 import { getRun } from "workflow/api";
 import { generateImageAsset } from "@/lib/media/generate-image";
 import { assistantFileLinkPrompt } from "@/lib/assistant-file-links";
-import { addLanguageModelUsage, sumReportedCacheWrites } from "./usage-utils";
+import {
+  addLanguageModelUsage,
+  reconcileAggregateCacheUsage,
+} from "./usage-utils";
 import { enrichUsageWithProviderCache } from "@/lib/chat/usage-extract";
 import { estimateStepCost } from "./gateway-metadata";
 import {
@@ -7940,54 +7943,22 @@ const runAgentStep = async (
         step.usage,
     }));
 
-    let stepUsage = enrichUsageWithProviderCache(
-      rawStepUsage,
-      steps.at(-1)?.providerMetadata,
-    );
-    if (stepUsage) {
-      const aggregatedCacheRead = steps.reduce(
-        (sum, s) =>
-          sum +
-          (s.usage?.inputTokenDetails?.cacheReadTokens ??
-            s.usage?.cachedInputTokens ??
-            0),
-        0,
-      );
-      const aggregatedCacheWrite = sumReportedCacheWrites(
-        steps.map((s) => s.usage?.inputTokenDetails?.cacheWriteTokens),
-      );
-      const existingCacheRead =
-        stepUsage.inputTokenDetails?.cacheReadTokens ??
-        stepUsage.cachedInputTokens ??
-        0;
-      const existingCacheWrite = stepUsage.inputTokenDetails?.cacheWriteTokens;
-      // Alternate aggregate/per-step receipts describe the same tokens.
-      // Keep the larger reported total, never fabricate zero from a read-only
-      // enrichment or add duplicate totals across representations.
-      const cacheWrite =
-        existingCacheWrite === undefined
-          ? aggregatedCacheWrite
-          : aggregatedCacheWrite === undefined
-            ? existingCacheWrite
-            : Math.max(existingCacheWrite, aggregatedCacheWrite);
-      if (
-        aggregatedCacheRead > existingCacheRead ||
-        cacheWrite !== existingCacheWrite
-      ) {
-        stepUsage = {
-          ...stepUsage,
-          cachedInputTokens: Math.max(
-            stepUsage.cachedInputTokens ?? 0,
-            aggregatedCacheRead,
-          ),
-          inputTokenDetails: {
-            ...stepUsage.inputTokenDetails,
-            cacheReadTokens: Math.max(existingCacheRead, aggregatedCacheRead),
-            cacheWriteTokens: cacheWrite,
-          },
-        };
-      }
-    }
+    // The raw SDK total spans every model step. Never enrich that sum with
+    // only the last step's metadata (which can fabricate a complete zero
+    // for earlier omitted receipts). Live fallback is already accumulated
+    // from enriched finish-step receipts and retains its coverage marker.
+    const stepUsage =
+      rawStepUsage && steps.length > 0
+        ? reconcileAggregateCacheUsage(
+            rawStepUsage,
+            steps.map((step) => step.usage),
+          )
+        : rawStepUsage &&
+            (rawStepUsageIncludesExisting || rawStepUsage === lastStepUsage)
+          ? rawStepUsage
+          : rawStepUsage
+            ? reconcileAggregateCacheUsage(rawStepUsage, [])
+            : undefined;
 
     if (stepUsage) {
       responseMessage = {
