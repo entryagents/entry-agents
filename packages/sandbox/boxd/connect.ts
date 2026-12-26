@@ -1,4 +1,8 @@
 import { Boxd } from "@boxd-sh/sdk";
+import {
+  observeAllocationScope,
+  captureCreatedCandidate,
+} from "./allocation-evidence.ts";
 import type { ConnectOptions } from "../factory.ts";
 import type { Sandbox } from "../interface.ts";
 import {
@@ -427,9 +431,25 @@ export async function connectBoxd(
     if (state.machineId || isLightweight || options?.createIfMissing !== true) {
       throw new BoxdMachineNotFoundError(state.machineId ?? name);
     }
+    // This receipt covers exactly one actual create dispatch. Snapshot
+    // fallback can dispatch a second create and is not eligible here.
+    if (options?.boxdAllocationEvidence) {
+      if (options.fromSnapshot)
+        throw new Error("Admitted Boxd snapshot create is not supported");
+      const scope = await observeAllocationScope(
+        client,
+        process.env.BOXD_BASE_URL ?? process.env.BOXD_API_URL,
+      );
+      await options.boxdAllocationEvidence.beforeCreate(scope);
+    }
+    let createdDirectly = false;
     try {
       machine = await createBoxdMachine(client, name, options);
+      createdDirectly = true;
     } catch (error) {
+      // A durable receipt cannot prove that a name collision belongs to
+      // this dispatch. Preserve uncertainty rather than attaching to it.
+      if (options?.boxdAllocationEvidence) throw error;
       const message = error instanceof Error ? error.message : String(error);
       if (!message.toLowerCase().includes("already taken")) throw error;
       machine = await getBoxdMachineOrNull(client, name);
@@ -439,6 +459,12 @@ export async function connectBoxd(
       }
       if (!machine) throw error;
     }
+    // A name collision or preexisting machine is NOT a successful creation
+    // receipt. A failed receipt write must stop setup, not trigger fallback.
+    if (createdDirectly && options?.boxdAllocationEvidence)
+      await options.boxdAllocationEvidence.afterCreate(
+        captureCreatedCandidate(machine),
+      );
   } else {
     const ignoreAlreadyRunning = (err: unknown) => {
       const m = err instanceof Error ? err.message.toLowerCase() : "";

@@ -77,3 +77,74 @@ a verified backup followed by confirmed deletion of that exact provider
 object). Only then should a separately implemented, fenced recovery
 transaction publish or release the receipt. Until that exists, support
 diagnosis is not automatic recovery.
+
+### Future allocation evidence (migration 0102)
+
+New reservations retain a versioned dispatch receipt, not credentials or
+presigned URLs. It records an immutable SHA-256 workspace digest (the
+mutable provisioning run pointer is excluded and the originating run is
+stored separately), expected lifecycle/runtime, archive pointer digest,
+exact workspace scope, source-machine digest, SHA-256 and archive size when
+known. A legacy reservation has no such evidence and remains quarantined.
+
+The state machine is one-way:
+
+1. `reserved`: no recorded create dispatch. A verified pre-dispatch release
+   requires the exact current reservation token and this phase.
+2. `dispatching`: a transaction checked current workspace/ownership and
+   committed BEFORE the actual provider create. No second dispatch,
+   time-based release, or publication without a candidate record.
+3. `candidate-returned`: direct SDK create returned a machine ID and the
+   receipt was written BEFORE any readiness, resize, bootstrap or archive
+   restoration. Duplicate identical receipts are idempotent; an inconsistent
+   candidate is refused. A lost lifecycle owner records the receipt but stops
+   initialization. The original owner can publish only that exact candidate
+   after successful setup with the existing fenced publication transaction.
+
+The SDK can return a partial create response (zero resources and null org),
+which is recorded as unknown rather than exact identity. Endpoint identity
+is only recorded for explicit sanitized HTTPS configuration. Account identity
+is digested, zone is observed via the pinned SDK, both bounded best-effort;
+the pre-create default organization remains unverified. No new recovery
+eligibility is inferred from these fields. A timed-out or name-colliding
+create has no candidate receipt and is never reissued or adopted by name.
+
+For a **future** recovery workflow, require definitive terminal origin run
+and settled provider dispatch, exact recorded candidate ID/name, explicit
+endpoint/region/account and verified organization, independently confirmed
+resources and isolation, unchanged workspace digest/lifecycle/runtime, and
+globally exclusive candidate identity/no alias. Acquire a new CAS recovery
+owner under the same user/session/admission locks plus provider-identity
+serialization. Existing candidate only (never create/resize); verify the
+retained immutable archive's original owner/project/session/machine/SHA/size,
+validate archive paths, restore into a separate staging directory so existing
+files are retained, verify restored content, recheck ownership/identity, then
+publish transactionally. Any ambiguity or failure retains the receipt.
+
+For a dispatched request without a candidate ID (including timeout/late
+create), a name-only match, the origin workflow ending, and a single 404 are
+all insufficient. Require an authoritative provider request-settlement and
+identity receipt or operator investigation; do not create another VM,
+release capacity, or delete anything by inference. Migration 0102 does
+not backfill unverifiable evidence; the admin diagnosis remains read-only.
+
+Pinned SDK 0.2.14 exposes create(name, org, config), no idempotency key or
+explicit region in that call; its retry policy expressly excludes timeouts
+because the operation may have applied. See
+https://docs.boxd.sh/reference/typescript-sdk and
+https://docs.boxd.sh/use-cases/oss-integrations/rex for provider guidance on
+timeouts and regional name uniqueness. Region routing is not inferred from
+name uniqueness.
+
+R2 recovery must also distinguish a confirmed immutable generation from
+an ambiguous upload. Use unique generation/write IDs, conditional create-once
+`If-None-Match: *` with immutable generation/SHA/byte-length metadata,
+read back and verify the object, then CAS the database pointer from its
+expected prior generation. Preserve the previous verified generation
+through validation and publication. A negative HEAD/GET only describes the
+object at that instant; it cannot settle a still-in-flight earlier PUT.
+Stage extraction separately and validate every archive path and checksum
+before changing the workspace pointer. This foundation does **not** change
+the existing upload or restore paths. See
+https://developers.cloudflare.com/r2/reference/consistency/ and
+https://developers.cloudflare.com/r2/api/s3/conditional-operations/.

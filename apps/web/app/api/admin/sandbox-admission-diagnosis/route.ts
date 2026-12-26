@@ -18,6 +18,7 @@ async function readReceipt(userId: string, sessionId: string) {
         machineName: sandboxAdmissions.machineName,
         status: sandboxAdmissions.status,
         requestedVcpus: sandboxAdmissions.requestedVcpus,
+        dispatchEvidence: sandboxAdmissions.dispatchEvidence,
         updatedAt: sandboxAdmissions.updatedAt,
       },
       session: {
@@ -78,7 +79,11 @@ export async function GET(req: Request) {
       requestedVcpus: receipt.requestedVcpus,
       provisioningRunPresent: Boolean(session.sandboxProvisioningRunId),
       snapshotPointerPresent: session.snapshotPointerPresent,
+      // A dispatch/candidate receipt is not settlement or restore proof.
       dispatchProofAvailable: false,
+      recordedPhase: receipt.dispatchEvidence?.phase ?? "legacy-unknown",
+      candidateReceiptAvailable: Boolean(receipt.dispatchEvidence?.candidate),
+      originatingRunRecorded: Boolean(receipt.dispatchEvidence?.originRunId),
     };
     if (!receipt.machineName || !receipt.ownerToken)
       return response({ ...base, observation: "receipt-incomplete" });

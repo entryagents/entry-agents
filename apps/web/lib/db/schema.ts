@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm";
+import type { SandboxDispatchEvidence } from "@/lib/sandbox/dispatch-evidence";
 import type { AutomaticReviewRequest } from "@/lib/review/automatic-request";
 import type { PluginManifest } from "@entry-agents/agent";
 import type { SandboxState } from "@entry-agents/sandbox";
@@ -429,6 +430,8 @@ export const sandboxAdmissions = pgTable(
     requestedVcpus: integer("requested_vcpus").notNull(),
     ownerToken: text("owner_token"),
     machineName: text("machine_name"),
+    dispatchEvidence:
+      jsonb("dispatch_evidence").$type<SandboxDispatchEvidence>(),
     createdAt: timestamp("created_at").notNull().defaultNow(),
     updatedAt: timestamp("updated_at").notNull().defaultNow(),
     expiresAt: timestamp("expires_at").notNull(),

@@ -1,4 +1,13 @@
 import "server-only";
+import type {
+  BoxdAllocationScope,
+  BoxdCreatedCandidate,
+} from "@entry-agents/sandbox";
+import {
+  dispatchArchiveEvidence,
+  dispatchDigest,
+  type SandboxDispatchEvidence,
+} from "@/lib/sandbox/dispatch-evidence";
 import { and, eq, gt, lte, inArray } from "drizzle-orm";
 import { db } from "./client";
 import {
@@ -370,6 +379,29 @@ export async function requestSandboxAdmission(input: {
         status: "reserved",
         ownerToken: token,
         machineName: input.machineName,
+        dispatchEvidence: {
+          version: 1,
+          phase: "reserved",
+          workspaceDigest: dispatchDigest(
+            sandboxAdmissionWorkspaceFingerprint({
+              ...session,
+              sandboxProvisioningRunId: null,
+            }),
+          ),
+          originRunId: session.sandboxProvisioningRunId ?? null,
+          expectedLifecycleVersion: session.lifecycleVersion,
+          expectedRuntimeHandle: getSandboxRuntimeHandle(session.sandboxState),
+          archive: dispatchArchiveEvidence({
+            userId: session.userId,
+            sessionId: session.id,
+            projectId: session.projectId,
+            snapshotUrl: session.snapshotUrl,
+            snapshotSizeBytes: session.snapshotSizeBytes,
+          }),
+          provider: null,
+          dispatchedAt: null,
+          candidate: null,
+        } satisfies SandboxDispatchEvidence,
         updatedAt: now,
       })
       .where(
@@ -464,19 +496,192 @@ export async function assertSandboxAdmissionOwner(
     );
 }
 
+/** Commit a one-way dispatch marker while the exact reservation still
+ * owns the current workspace. A replay cannot cross create twice. */
+export async function beginSandboxAllocationDispatch(
+  reservation: SandboxAdmissionReservation,
+  provider: BoxdAllocationScope,
+): Promise<void> {
+  const began = await db.transaction(async (tx) => {
+    await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, reservation.userId))
+      .for("update");
+    const [session] = await tx
+      .select()
+      .from(sessions)
+      .where(
+        and(
+          eq(sessions.id, reservation.sessionId),
+          eq(sessions.userId, reservation.userId),
+        ),
+      )
+      .for("update");
+    if (!session || !matchesReservationWorkspace(session, reservation))
+      return false;
+    const ownerSessions = await tx
+      .select({ id: sessions.id, sandboxState: sessions.sandboxState })
+      .from(sessions)
+      .where(eq(sessions.userId, reservation.userId));
+    if (
+      ownerSessions.some(
+        (other) =>
+          other.id !== reservation.sessionId &&
+          other.sandboxState?.type === "boxd" &&
+          other.sandboxState.machineName === reservation.machineName,
+      )
+    )
+      return false;
+    const where = and(
+      eq(sandboxAdmissions.id, reservation.id),
+      eq(sandboxAdmissions.userId, reservation.userId),
+      eq(sandboxAdmissions.sessionId, reservation.sessionId),
+      eq(sandboxAdmissions.machineName, reservation.machineName),
+      eq(sandboxAdmissions.ownerToken, reservation.token),
+      eq(sandboxAdmissions.status, "reserved"),
+    );
+    const [row] = await tx
+      .select()
+      .from(sandboxAdmissions)
+      .where(where)
+      .for("update");
+    const evidence = row?.dispatchEvidence;
+    if (
+      !evidence ||
+      evidence.phase !== "reserved" ||
+      evidence.workspaceDigest !==
+        dispatchDigest(
+          sandboxAdmissionWorkspaceFingerprint({
+            ...session,
+            sandboxProvisioningRunId: null,
+          }),
+        )
+    )
+      return false;
+    const [saved] = await tx
+      .update(sandboxAdmissions)
+      .set({
+        dispatchEvidence: {
+          ...evidence,
+          phase: "dispatching",
+          provider,
+          dispatchedAt: new Date().toISOString(),
+        },
+        updatedAt: new Date(),
+      })
+      .where(where)
+      .returning({ id: sandboxAdmissions.id });
+    return Boolean(saved);
+  });
+  if (!began)
+    throw new Error(
+      "Sandbox dispatch receipt is unavailable or already dispatched",
+    );
+}
+
+/** Record the actual create response before touching the machine. Even when
+ * a later lifecycle change or timeout made the receipt uncertain, retain
+ * the candidate identity under the original owner token. */
+export async function recordSandboxAllocationCandidate(
+  reservation: SandboxAdmissionReservation,
+  candidate: BoxdCreatedCandidate,
+): Promise<void> {
+  if (
+    !candidate.machineId ||
+    candidate.machineId.length > 256 ||
+    typeof candidate.machineName !== "string" ||
+    candidate.machineName.length > 256
+  )
+    throw new Error("Boxd create response identity does not match reservation");
+  const recorded = await db.transaction(async (tx) => {
+    await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, reservation.userId))
+      .for("update");
+    await tx
+      .select({ id: sessions.id })
+      .from(sessions)
+      .where(
+        and(
+          eq(sessions.id, reservation.sessionId),
+          eq(sessions.userId, reservation.userId),
+        ),
+      )
+      .for("update");
+    const where = and(
+      eq(sandboxAdmissions.id, reservation.id),
+      eq(sandboxAdmissions.userId, reservation.userId),
+      eq(sandboxAdmissions.sessionId, reservation.sessionId),
+      eq(sandboxAdmissions.machineName, reservation.machineName),
+      eq(sandboxAdmissions.ownerToken, reservation.token),
+      inArray(sandboxAdmissions.status, ["reserved", "uncertain"]),
+    );
+    const [row] = await tx
+      .select()
+      .from(sandboxAdmissions)
+      .where(where)
+      .for("update");
+    const evidence = row?.dispatchEvidence;
+    if (!evidence || evidence.version !== 1) return false;
+    if (evidence.phase === "candidate-returned")
+      return Boolean(
+        evidence.candidate &&
+        evidence.candidate.machineId === candidate.machineId &&
+        evidence.candidate.machineName === candidate.machineName &&
+        evidence.candidate.observedVcpus === candidate.observedVcpus &&
+        evidence.candidate.observedMemoryBytes ===
+          candidate.observedMemoryBytes &&
+        evidence.candidate.organizationDigest ===
+          candidate.organizationDigest &&
+        evidence.candidate.organizationScope === candidate.organizationScope,
+      );
+    if (evidence.phase !== "dispatching") return false;
+    const [saved] = await tx
+      .update(sandboxAdmissions)
+      .set({
+        dispatchEvidence: {
+          ...evidence,
+          phase: "candidate-returned",
+          candidate,
+        },
+        updatedAt: new Date(),
+      })
+      .where(where)
+      .returning({ id: sandboxAdmissions.id });
+    return Boolean(saved);
+  });
+  if (!recorded)
+    throw new Error("Boxd candidate receipt could not be recorded");
+  if (candidate.machineName !== reservation.machineName)
+    throw new Error("Boxd create response identity does not match reservation");
+  // Evidence survives a stale lifecycle change, but setup must not continue.
+  await assertSandboxAdmissionOwner(reservation);
+}
+
 /** Pre-dispatch failure is the only safe release without a committed handle. */
 export async function releaseUndispatchedSandboxAdmission(
   reservation: SandboxAdmissionReservation,
 ): Promise<void> {
-  await db
-    .delete(sandboxAdmissions)
-    .where(
-      and(
-        eq(sandboxAdmissions.id, reservation.id),
-        eq(sandboxAdmissions.ownerToken, reservation.token),
-        eq(sandboxAdmissions.status, "reserved"),
-      ),
+  await db.transaction(async (tx) => {
+    const where = and(
+      eq(sandboxAdmissions.id, reservation.id),
+      eq(sandboxAdmissions.ownerToken, reservation.token),
+      eq(sandboxAdmissions.userId, reservation.userId),
+      eq(sandboxAdmissions.sessionId, reservation.sessionId),
+      eq(sandboxAdmissions.status, "reserved"),
     );
+    const [row] = await tx
+      .select()
+      .from(sandboxAdmissions)
+      .where(where)
+      .for("update");
+    // A legacy receipt or a committed dispatch marker cannot be released
+    // solely because a caller believes provider IO did not happen.
+    if (row?.dispatchEvidence?.phase !== "reserved") return;
+    await tx.delete(sandboxAdmissions).where(where);
+  });
 }
 
 export async function markSandboxAdmissionUncertain(
@@ -531,7 +736,10 @@ export async function publishSandboxAdmission(
     if (!session || !matchesReservationWorkspace(session, reservation))
       return undefined;
     const [owned] = await tx
-      .select({ id: sandboxAdmissions.id })
+      .select({
+        id: sandboxAdmissions.id,
+        dispatchEvidence: sandboxAdmissions.dispatchEvidence,
+      })
       .from(sandboxAdmissions)
       .where(
         and(
@@ -541,7 +749,14 @@ export async function publishSandboxAdmission(
         ),
       )
       .for("update");
-    if (!owned) return undefined;
+    if (!owned || owned.dispatchEvidence?.phase === "dispatching")
+      return undefined;
+    if (
+      owned.dispatchEvidence?.phase === "candidate-returned" &&
+      (owned.dispatchEvidence.candidate?.machineId !== state.machineId ||
+        owned.dispatchEvidence.candidate?.machineName !== state.machineName)
+    )
+      return undefined;
     const providerHandle = getSandboxRuntimeHandle(state);
     const otherSessions = await tx
       .select({ id: sessions.id, sandboxState: sessions.sandboxState })
