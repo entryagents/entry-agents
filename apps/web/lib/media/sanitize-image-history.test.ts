@@ -31,6 +31,12 @@ test("legacy static and dynamic failed image tool parts are sanitized only for o
         output: { success: true, url: "data:image/png;base64,abc" },
       },
       {
+        type: "tool-generate_image",
+        toolCallId: "incomplete",
+        state: "output-available",
+        output: { success: true, error: "secret-key-incomplete" },
+      },
+      {
         type: "dynamic-tool",
         toolName: "other",
         toolCallId: "four",
@@ -43,7 +49,11 @@ test("legacy static and dynamic failed image tool parts are sanitized only for o
   expect(JSON.stringify(projected)).not.toContain("secret-key");
   expect(JSON.stringify(input)).toContain("secret-key-a");
   expect(projected.parts[2]).toBe(input.parts[2]);
-  expect(projected.parts[3]).toBe(input.parts[3]);
+  expect(projected.parts[4]).toBe(input.parts[4]);
+  expect(projected.parts[3]).toMatchObject({
+    toolCallId: "incomplete",
+    output: { success: false },
+  });
   expect(projected.parts[0]).toMatchObject({
     toolCallId: "one",
     state: "output-error",

@@ -1,3 +1,4 @@
+import { makeGatewayPng } from "./gateway-image-fixture";
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import type { GatewayImageModel } from "./image-catalog";
 import type { ImageClaim } from "./image-dispatch-store";
@@ -34,10 +35,12 @@ let claimAllowed = true;
 let configured = true;
 let currentModel: GatewayImageModel | null = model;
 const originalFetch = globalThis.fetch;
-const png =
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=";
+const png = makeGatewayPng();
 
+mock.module("server-only", () => ({}));
+const { imageDimensions } = await import("./image-catalog");
 mock.module("./image-catalog", () => ({
+  imageDimensions,
   isGatewayImageGenerationEnabled: () => enabled,
 }));
 mock.module("./image-catalog-server", () => ({

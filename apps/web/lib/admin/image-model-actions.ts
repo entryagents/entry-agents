@@ -43,7 +43,9 @@ export async function setAdminImageModel(
 ): Promise<void> {
   const adminId = await requireAdmin();
   if (modelId !== null) {
-    const eligible = await fetchEligibleImageModels();
+    const eligible = await fetchEligibleImageModels().catch(() => {
+      throw new Error("Image model catalog is unavailable. Try again later.");
+    });
     if (!eligible.some((model) => model.id === modelId)) {
       throw new Error(
         "Select an available image model with a verified per-image price.",

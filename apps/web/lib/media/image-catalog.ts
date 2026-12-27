@@ -1,7 +1,19 @@
 import type { AvailableModel } from "@/lib/models";
 
-export const IMAGE_SIZES = ["1024x1024", "1536x1024", "1024x1536"] as const;
-export type ImageSize = (typeof IMAGE_SIZES)[number];
+export type ImageSize = string;
+
+/** Mirrors the gateway's explicit bounded dimension contract. */
+export function imageDimensions(size: string): [number, number] | null {
+  if (!/^[1-9][0-9]{0,3}x[1-9][0-9]{0,3}$/.test(size)) return null;
+  const [width, height] = size.split("x").map(Number);
+  return width !== undefined &&
+    height !== undefined &&
+    width <= 4096 &&
+    height <= 4096 &&
+    width * height <= 16 * 1024 * 1024
+    ? [width, height]
+    : null;
+}
 export interface GatewayImageModel {
   id: string;
   name: string;
@@ -36,11 +48,10 @@ export function parseGatewayImageCatalog(
       price <= 0 ||
       micros <= 0 ||
       price > 100 ||
-      Math.abs(price * 1_000_000 - micros) > 0.000001 ||
+      micros / 1_000_000 !== price ||
       !sizes?.length ||
-      !sizes.every((size) =>
-        (IMAGE_SIZES as readonly string[]).includes(size),
-      ) ||
+      sizes.length > 12 ||
+      !sizes.every((size) => imageDimensions(size) !== null) ||
       new Set(sizes).size !== sizes.length ||
       !m.image_default_size ||
       !sizes.includes(m.image_default_size) ||

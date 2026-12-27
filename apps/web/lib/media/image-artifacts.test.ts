@@ -13,6 +13,7 @@ let calls: string[] = [];
 let loseAck = false;
 let corrupt = false;
 const previousFetch = globalThis.fetch;
+mock.module("server-only", () => ({}));
 mock.module("@/lib/sandbox/r2-workspace", () => ({
   getR2Config: () => (storageConfigured ? config : null),
   r2PresignUrl: ({ method, key }: { method: string; key: string }) =>

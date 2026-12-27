@@ -67,8 +67,8 @@ export function AdminImageModelSection() {
       <CardHeader className="pb-3">
         <CardTitle>Image generation</CardTitle>
         <CardDescription>
-          Default image model for chats. Each successful image uses the
-          configured per-image tariff.
+          Default gateway image model for chats. Each managed generation uses
+          the configured per-image tariff.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
@@ -91,7 +91,7 @@ export function AdminImageModelSection() {
               <SelectValue placeholder={error ? "Unavailable" : "Loading…"} />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="__disabled__">Disabled</SelectItem>
+              <SelectItem value="__disabled__">No gateway default</SelectItem>
               {settings?.modelId && !selected && (
                 <SelectItem value="__unavailable__" disabled>
                   Current model unavailable

@@ -470,6 +470,8 @@ export interface GenerateImageToolResult {
   base64?: string | null;
   /** Verified per-image retail charge, provided only by host settlement. */
   costUsd?: number;
+  /** Actual pixel dimensions verified by the gateway, when available. */
+  size?: string;
 }
 
 export interface GenerateImageToolContext {

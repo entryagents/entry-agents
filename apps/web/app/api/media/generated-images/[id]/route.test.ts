@@ -62,7 +62,9 @@ test("owner sees image bytes only, no cache or external URL", async () => {
   expect(response.headers.get("cache-control")).toBe("private, no-store");
   expect(response.headers.get("content-type")).toBe("image/png");
   expect(response.headers.get("location")).toBeNull();
-  expect(new Uint8Array(await response.arrayBuffer())).toEqual(artifactBytes!);
+  expect(Array.from(new Uint8Array(await response.arrayBuffer()))).toEqual(
+    Array.from(artifactBytes!),
+  );
   expect(reads).toBe(1);
   artifactBytes = null;
   expect((await GET(req, ctx)).status).toBe(404);

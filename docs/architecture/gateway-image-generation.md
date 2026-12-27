@@ -68,7 +68,11 @@ Before activation:
   settle authority for every paid effect, including live plan/window checks
   under the relevant authority. Retain unknown outcomes without unproved
   refunds/releases or automatic regeneration. Complete explicit receipt
-  recovery/settlement UI and cleanup lifecycle.
+  recovery/settlement UI and cleanup lifecycle. A settled generation whose
+  assistant checkpoint/delivery was lost must be recoverable from its
+  durable owner-scoped asset/receipt before allowing a changed tool-call id
+  to generate again in the same logical turn; a fresh id alone is not
+  renewed user authorization.
 - Verify the exact configured R2 bucket is private (including Workers/domain
   routes), the real storage/provider contracts and bounded runtime behavior.
   Existing workspace R2 credential scope is reused; no new bucket or secret

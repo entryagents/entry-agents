@@ -176,7 +176,7 @@ export async function stageImageArtifact(
         redirect: "error",
         signal: AbortSignal.timeout(30_000),
         headers: { "Content-Type": "image/png", "If-None-Match": "*" },
-        body: bytes,
+        body: new Uint8Array(bytes),
       },
     );
     void res.body?.cancel().catch(() => {});

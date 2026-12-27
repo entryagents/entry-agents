@@ -3,22 +3,35 @@ import type {
   GenerateImageToolResult,
 } from "@entry-agents/agent";
 import { decodePng, readImagePayload } from "./image-png";
-import type { GatewayImageModel, ImageSize } from "./image-catalog";
+import {
+  imageDimensions,
+  type GatewayImageModel,
+  type ImageSize,
+} from "./image-catalog";
 
-const ASPECT_RATIO_TO_SIZE: Record<GenerateImageAspectRatio, string> = {
-  "1:1": "1024x1024",
-  "16:9": "1536x1024",
-  "4:3": "1536x1024",
-  "9:16": "1024x1536",
-  "3:4": "1024x1536",
-};
-
+/** Prefer an exact requested ratio, including new provider dimensions.
+ * For providers with the standard landscape/portrait 3:2 and 2:3 sizes,
+ * preserve the legacy approximation; never replace square with landscape
+ * or portrait. The output records actual pixel dimensions. */
 export function resolveGatewayImageSize(
   model: GatewayImageModel,
   aspectRatio: GenerateImageAspectRatio,
 ): ImageSize | null {
-  const size = ASPECT_RATIO_TO_SIZE[aspectRatio] as ImageSize | undefined;
-  return size && model.sizes.includes(size) ? size : null;
+  const [w, h] = aspectRatio.split(":").map(Number);
+  if (!w || !h) return null;
+  const ordered = [
+    model.defaultSize,
+    ...model.sizes.filter((s) => s !== model.defaultSize),
+  ];
+  const find = (rw: number, rh: number) =>
+    ordered.find((size) => {
+      if (!model.sizes.includes(size)) return false;
+      const dims = imageDimensions(size);
+      return !!dims && dims[0] * rh === dims[1] * rw;
+    });
+  return (
+    find(w, h) ?? (w > h ? find(3, 2) : h > w ? find(2, 3) : undefined) ?? null
+  );
 }
 
 function resolveGatewayImageEndpoint(): {
@@ -56,6 +69,7 @@ export interface VerifiedGatewayImage {
   bytes: Buffer;
   receiptId: string;
   costMicros: number;
+  size: ImageSize;
 }
 
 /** Single dispatch; the caller must establish a durable claim and settle
@@ -122,7 +136,7 @@ export async function requestGatewayImage(params: {
     usage?.images !== 1 ||
     typeof listedCost !== "number" ||
     !Number.isFinite(listedCost) ||
-    Math.abs(listedCost * 1_000_000 - params.model.costMicros) > 0.000001 ||
+    listedCost !== params.model.costMicros / 1_000_000 ||
     !Array.isArray(envelope.data) ||
     envelope.data.length !== 1
   )
@@ -132,8 +146,22 @@ export async function requestGatewayImage(params: {
     throw new Error("image_invalid_payload");
   // No provider URL is fetched, even if it accompanies valid image bytes.
   const bytes = decodePng(first.b64_json);
-  if (!bytes) throw new Error("image_invalid_payload");
-  return { bytes, receiptId, costMicros: params.model.costMicros };
+  const dims = imageDimensions(params.size);
+  // The gateway validates bounded decompression and actual dimensions before
+  // a successful receipt. Recheck dimensions and structure at this boundary.
+  if (
+    !bytes ||
+    !dims ||
+    bytes.readUInt32BE(16) !== dims[0] ||
+    bytes.readUInt32BE(20) !== dims[1]
+  )
+    throw new Error("image_invalid_payload");
+  return {
+    bytes,
+    receiptId,
+    costMicros: params.model.costMicros,
+    size: params.size,
+  };
 }
 
 /** A published URL is the authenticated application route, not provider,
@@ -154,5 +182,6 @@ export function buildGeneratedImageResult(params: {
     model: params.modelId,
     base64: params.verified.bytes.toString("base64"),
     costUsd: params.verified.costMicros / 1_000_000,
+    size: params.verified.size,
   };
 }

@@ -250,7 +250,17 @@ async function fetchGatewayModelsUncached(): Promise<GatewayModel[]> {
     counts.set(model.id, (counts.get(model.id) ?? 0) + 1);
   // A cross-modality/ambiguous id must not accidentally enter either catalog.
   return parsed.data
-    .filter((model) => !imageIds.has(model.id) || counts.get(model.id) === 1)
+    .filter((model) => {
+      if (!imageIds.has(model.id)) return true;
+      // Require an explicit and unambiguous image discriminator; an image
+      // protocol alone is never enough to promote a language model.
+      return (
+        counts.get(model.id) === 1 &&
+        model.modelType === "image" &&
+        model.protocols?.length === 1 &&
+        model.protocols[0] === "openai-images"
+      );
+    })
     .map((model) => {
       const context_window =
         model.context_window ?? model.contextWindow ?? model.limit?.context;
@@ -350,9 +360,7 @@ async function fetchGatewayModelsUncached(): Promise<GatewayModel[]> {
         ...(releasedAt ? { releasedAt } : {}),
         ...(isLatest !== undefined ? { isLatest } : {}),
         ...(isDefault !== undefined ? { isDefault } : {}),
-        modelType: model.protocols?.includes("openai-images")
-          ? "image"
-          : (model.modelType ?? "language"),
+        modelType: model.modelType ?? "language",
         name: model.name ?? model.id,
         // Workspace access is provided by Entry's agent runtime for every
         // language model. Preserve gateway-advertised capabilities and make

@@ -47,6 +47,7 @@ export interface GenerateImageToolOutput {
   model?: string | null;
   filePath?: string | null;
   costUsd?: number;
+  size?: string;
   error?: string;
 }
 
@@ -62,7 +63,7 @@ function sanitizeFilename(raw: string | undefined, prompt: string): string {
 
 export const generateImageTool = tool({
   description:
-    "Generate a high-quality raster image (illustration, hero visual, icon, UI asset, or photo) from a text prompt and display it inline in the chat. No workspace is requested by default. Set saveToWorkspace=true only when the task needs a PNG file under .entry-images/ for use in code. A successful generation consumes image credit. If generation fails, do not retry automatically.",
+    "Generate a high-quality raster image (illustration, hero visual, icon, UI asset, or photo) from a text prompt and display it inline in the chat. No workspace is requested by default. Set saveToWorkspace=true only when the task needs a PNG file under .entry-images/ for use in code. Managed image generation may consume image credit. If generation fails, do not retry automatically.",
   inputSchema: generateImageInputSchema,
   execute: async (
     { prompt, aspectRatio, filename, saveToWorkspace },
@@ -122,6 +123,10 @@ export const generateImageTool = tool({
         aspectRatio,
         model: result.model ?? null,
         filePath,
+        ...(typeof result.size === "string" &&
+        /^[1-9][0-9]{0,3}x[1-9][0-9]{0,3}$/.test(result.size)
+          ? { size: result.size }
+          : {}),
         ...(typeof result.costUsd === "number" &&
         Number.isFinite(result.costUsd) &&
         result.costUsd > 0

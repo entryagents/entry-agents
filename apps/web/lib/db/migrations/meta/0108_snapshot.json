@@ -1,5 +1,5 @@
 {
-  "id": "4dbb1413-f141-45d1-8979-a32150841c46",
+  "id": "32b19882-ee85-4c9c-8262-638b338ac33b",
   "prevId": "732f3847-8bf0-40c3-a7e4-e8abf3da1a39",
   "version": "7",
   "dialect": "postgresql",
@@ -4258,7 +4258,7 @@
         },
         "image_attempts_artifact_shape": {
           "name": "image_attempts_artifact_shape",
-          "value": "(\n      (\"image_generation_attempts\".\"artifact_key\" IS NULL AND \"image_generation_attempts\".\"artifact_sha256\" IS NULL AND \"image_generation_attempts\".\"artifact_bytes\" IS NULL AND \"image_generation_attempts\".\"artifact_verified_at\" IS NULL) OR\n      (\"image_generation_attempts\".\"status\" IN ('verified','settled') AND \"image_generation_attempts\".\"artifact_key\" IS NOT NULL AND \"image_generation_attempts\".\"artifact_sha256\" IS NOT NULL AND \"image_generation_attempts\".\"artifact_bytes\" > 0 AND \"image_generation_attempts\".\"artifact_bytes\" <= 16777216)\n    )"
+          "value": "(\n      (\"image_generation_attempts\".\"artifact_key\" IS NULL AND \"image_generation_attempts\".\"artifact_sha256\" IS NULL AND \"image_generation_attempts\".\"artifact_bytes\" IS NULL AND \"image_generation_attempts\".\"artifact_verified_at\" IS NULL) OR\n      (\"image_generation_attempts\".\"status\" IN ('verified','settled') AND \"image_generation_attempts\".\"artifact_key\" IS NOT NULL AND \"image_generation_attempts\".\"artifact_sha256\" IS NOT NULL AND \"image_generation_attempts\".\"artifact_bytes\" IS NOT NULL AND \"image_generation_attempts\".\"artifact_bytes\" > 0 AND \"image_generation_attempts\".\"artifact_bytes\" <= 16777216)\n    )"
         },
         "image_attempts_state_shape": {
           "name": "image_attempts_state_shape",

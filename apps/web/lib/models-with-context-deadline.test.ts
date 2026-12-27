@@ -111,6 +111,18 @@ test("image catalog is isolated from language picker and cost catalog; malformed
             cost: { input: 1, output: 2 },
           },
           rawImage,
+          { ...rawImage, id: "contradictory", modelType: "language" },
+          { ...rawImage, id: "missing-discriminator", modelType: undefined },
+          {
+            ...rawImage,
+            id: "mixed-protocol",
+            protocols: ["openai-images", "openai-chat"],
+          },
+          {
+            ...rawImage,
+            id: "image-language-protocol",
+            protocols: ["openai-chat"],
+          },
           {
             ...rawImage,
             id: "malformed-image",

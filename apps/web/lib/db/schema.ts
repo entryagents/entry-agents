@@ -2196,7 +2196,7 @@ export const imageGenerationAttempts = pgTable(
       "image_attempts_artifact_shape",
       sql`(
       (${t.artifactKey} IS NULL AND ${t.artifactSha256} IS NULL AND ${t.artifactBytes} IS NULL AND ${t.artifactVerifiedAt} IS NULL) OR
-      (${t.status} IN ('verified','settled') AND ${t.artifactKey} IS NOT NULL AND ${t.artifactSha256} IS NOT NULL AND ${t.artifactBytes} > 0 AND ${t.artifactBytes} <= 16777216)
+      (${t.status} IN ('verified','settled') AND ${t.artifactKey} IS NOT NULL AND ${t.artifactSha256} IS NOT NULL AND ${t.artifactBytes} IS NOT NULL AND ${t.artifactBytes} > 0 AND ${t.artifactBytes} <= 16777216)
     )`,
     ),
     check(

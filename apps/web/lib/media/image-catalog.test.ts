@@ -36,9 +36,12 @@ test("only accepts a uniquely identified image model with bounded exact price an
     { cost: { image: 0 } },
     { cost: { image: 0.00000001 } },
     { cost: { image: 0.0000000000001 } },
+    { cost: { image: 0.0247200000005 } },
     { cost: { image: NaN } },
     { cost: { image: 101 } },
     { image_sizes: ["auto"] },
+    { image_sizes: ["4097x1"], image_default_size: "4097x1" },
+    { image_sizes: ["001x1"], image_default_size: "001x1" },
     { image_default_size: "auto" },
     { image_sizes: [] },
     { image_sizes: ["1024x1024", "1024x1024"] },
@@ -59,4 +62,18 @@ test("environment flag cannot activate before shared account reservations are ve
       delete process.env.ENTRY_GATEWAY_IMAGE_GENERATION_ENABLED;
     else process.env.ENTRY_GATEWAY_IMAGE_GENERATION_ENABLED = original;
   }
+});
+
+test("eligible gateway model may advertise a nonstandard explicit bounded size", () => {
+  expect(
+    parseGatewayImageCatalog([
+      {
+        ...image,
+        image_sizes: ["512x512", "1920x1080"],
+        image_default_size: "512x512",
+      },
+    ]),
+  ).toMatchObject([
+    { sizes: ["512x512", "1920x1080"], defaultSize: "512x512" },
+  ]);
 });

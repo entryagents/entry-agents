@@ -28,7 +28,9 @@ export function sanitizeFailedImageToolHistory(
       if (
         !output ||
         typeof output !== "object" ||
-        (output as { success?: unknown }).success !== true
+        (output as { success?: unknown }).success !== true ||
+        typeof (output as { url?: unknown }).url !== "string" ||
+        !(output as { url: string }).url.trim()
       ) {
         changed = true;
         return { ...raw, output: { success: false, error: FAILURE } };

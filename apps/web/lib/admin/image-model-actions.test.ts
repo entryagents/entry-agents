@@ -91,7 +91,9 @@ test("gateway outage does not block disabling an existing default", async () => 
     catalogAvailable: false,
     models: [],
   });
-  await expect(setAdminImageModel(sample.id)).rejects.toThrow();
+  await expect(setAdminImageModel(sample.id)).rejects.toThrow(
+    "Image model catalog is unavailable.",
+  );
   await setAdminImageModel(null);
   expect(writes).toEqual([{ owner: "admin", modelId: null }]);
 });

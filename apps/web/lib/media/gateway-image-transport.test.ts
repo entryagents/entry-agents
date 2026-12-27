@@ -1,3 +1,4 @@
+import { makeGatewayPng } from "./gateway-image-fixture";
 import { crc32, deflateSync } from "node:zlib";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
@@ -24,8 +25,7 @@ const requests: {
   operation: string | null;
   body: unknown;
 }[] = [];
-const png =
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=";
+const png = makeGatewayPng();
 const fakeSecret = "fixture-signed-url-never-return";
 const model: GatewayImageModel = {
   id: "fixture-image",
@@ -180,6 +180,7 @@ test.each([
   { usage: { images: 2, cost_usd: 0.02472 } },
   { usage: { images: 1, cost_usd: 0.01992 } },
   { usage: { images: 1, cost_usd: 0.1 } },
+  { usage: { images: 1, cost_usd: 0.0247200000005 } },
   { data: [] },
   { data: [{ b64_json: png }, { b64_json: png }] },
 ])(
@@ -364,7 +365,7 @@ test.each(malformedPngCases)(
 
 test("accepts valid PNG with ancillary and split IDAT chunks", async () => {
   setGateway();
-  const compressed = deflateSync(Buffer.alloc(5));
+  const compressed = deflateSync(Buffer.alloc((1 + 1024 * 4) * 1024));
   const bytes = Buffer.concat([
     pngHeader,
     pngChunk("tEXt", Buffer.from("Comment\0synthetic fixture")),
@@ -406,5 +407,25 @@ test("decoded size beyond 16 MiB is rejected even within the base64 length cap",
   await expect(generateImageAsset(request)).rejects.toThrow(
     "image_invalid_payload",
   );
+  expect(requests).toHaveLength(1);
+});
+
+test("other provider dimensions can be eligible without silent orientation mismatch", () => {
+  const alternate = {
+    ...model,
+    sizes: ["512x512", "1920x1080", "768x512"],
+    defaultSize: "512x512",
+  };
+  expect(resolveGatewayImageSize(alternate, "1:1")).toBe("512x512");
+  expect(resolveGatewayImageSize(alternate, "16:9")).toBe("1920x1080");
+  expect(resolveGatewayImageSize(alternate, "4:3")).toBe("768x512");
+  expect(resolveGatewayImageSize(alternate, "9:16")).toBeNull();
+});
+test("CRC-valid PNG with wrong dimensions is rejected rather than misrepresenting size", async () => {
+  setGateway();
+  providerResponse = gatewayResponse({
+    data: [{ b64_json: makeGatewayPng(1, 1) }],
+  });
+  await expect(dispatch()).rejects.toThrow("image_invalid_payload");
   expect(requests).toHaveLength(1);
 });

@@ -143,6 +143,14 @@ test.skipIf(!port)(
       expect(
         await settleImageDispatch(claim, "receipt-foreign-123456", 24720, true),
       ).toBeNull();
+      // Missing candidate byte count is not valid even under SQL NULL truth tables.
+      let invalidShape = "";
+      try {
+        await observer`update image_generation_attempts set artifact_key='bad',artifact_sha256='bad',artifact_bytes=NULL where id=${claim.id}`;
+      } catch (error) {
+        invalidShape = String(error);
+      }
+      expect(invalidShape).toContain("image_attempts_artifact_shape");
       // Verified receipt alone is not delivery or billing permission.
       expect(
         await settleImageDispatch(
@@ -313,6 +321,37 @@ test.skipIf(!port)(
           false,
         ),
       ).toBeNull();
+      // The legacy migration reconciler can commit DDL before acknowledging
+      // it. An exact completed replay preserves rows; partial or drifted
+      // schema is refused, not silently accepted as already applied.
+      const migration = await readFile(
+        join(migrations, "0108_image_generation_attempts.sql"),
+        "utf8",
+      );
+      const [beforeReplay] =
+        await observer`select count(*)::int n from image_generation_attempts`;
+      await Promise.all([observer.unsafe(migration), sql.unsafe(migration)]);
+      const [afterReplay] =
+        await observer`select count(*)::int n from image_generation_attempts`;
+      expect(afterReplay).toEqual(beforeReplay);
+      await observer`drop index image_attempts_owner_status_idx`;
+      let refused = "";
+      try {
+        await observer.unsafe(migration);
+      } catch (error) {
+        refused = String(error);
+      }
+      expect(refused).toContain("does not match completed shape");
+      // A partial table from an old/incorrect migration must not be adopted.
+      await observer`drop table image_generation_attempts`;
+      await observer`create table image_generation_attempts(id text primary key)`;
+      refused = "";
+      try {
+        await observer.unsafe(migration);
+      } catch (error) {
+        refused = String(error);
+      }
+      expect(refused).toContain("does not match completed shape");
     } finally {
       globalThis.fetch = originalFetch;
       await Promise.allSettled(clients.map((c) => c.end({ timeout: 2 })));
