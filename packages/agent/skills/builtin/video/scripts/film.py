@@ -627,6 +627,11 @@ def render(silent, draft=False):
         mixed = mix(d, length, Path(temp) / "mix.wav", silent)
         audio = None
         if mixed:
+            # Draft can be an intentionally silent opening of a sounded
+            # film. Check the entire arranged mix, not just the excerpt,
+            # so an all-silent requested soundtrack is still rejected.
+            if draft:
+                loudness(mixed)
             audio = cache / "mix.wav"
             publish(mixed, audio)
     paths = []
