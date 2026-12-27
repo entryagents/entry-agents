@@ -750,6 +750,13 @@
       "when": 1798379172805,
       "tag": "0106_ingress_attempt_foundation",
       "breakpoints": true
+    },
+    {
+      "idx": 107,
+      "version": "7",
+      "when": 1798380943332,
+      "tag": "0107_compaction_publication_foundation",
+      "breakpoints": true
     }
   ]
 }

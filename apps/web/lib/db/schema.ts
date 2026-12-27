@@ -1587,6 +1587,98 @@ export const compactionCheckpoints = pgTable(
   ],
 );
 
+// Unwired compaction publication foundation. Does not replace legacy reader,
+// run ownership or the separate continuity journal.
+export const chatCompactionPublicationHeads = pgTable(
+  "chat_compaction_publication_heads",
+  {
+    chatId: text("chat_id")
+      .primaryKey()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    generation: bigint("generation", { mode: "bigint" })
+      .notNull()
+      .default(sql`0`),
+  },
+  (table) => [
+    check(
+      "chat_compaction_generation_nonnegative",
+      sql`${table.generation} >= 0`,
+    ),
+  ],
+);
+
+export const chatCompactionAttempts = pgTable(
+  "chat_compaction_attempts",
+  {
+    chatId: text("chat_id").notNull(),
+    attemptId: text("attempt_id").notNull(),
+    attemptEpoch: uuid("attempt_epoch").defaultRandom().notNull(),
+    commandId: text("command_id").notNull(),
+    kind: text("kind", { enum: ["manual", "automatic"] }).notNull(),
+    actorId: text("actor_id").notNull(),
+    tenantId: text("tenant_id").notNull(),
+    sessionId: text("session_id").notNull(),
+    runId: text("run_id"),
+    requestHash: text("request_hash").notNull(),
+    sourceDigest: text("source_digest").notNull(),
+    prefixDigest: text("prefix_digest").notNull(),
+    lifecycleDigest: text("lifecycle_digest").notNull(),
+    sourceCount: integer("source_count").notNull(),
+    boundaryId: text("boundary_id").notNull(),
+    boundaryCount: integer("boundary_count").notNull(),
+    baseGeneration: bigint("base_generation", { mode: "bigint" }).notNull(),
+    predecessorId: text("predecessor_id"),
+    status: text("status", {
+      enum: [
+        "reserved",
+        "dispatched",
+        "unknown",
+        "published",
+        "stale",
+        "failed",
+        "cancelled",
+      ],
+    }).notNull(),
+    resultHash: text("result_hash"),
+    checkpointId: text("checkpoint_id"),
+    noticeId: text("notice_id"),
+    publishedGeneration: bigint("published_generation", { mode: "bigint" }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.chatId, table.attemptId] }),
+    foreignKey({
+      columns: [table.chatId],
+      foreignColumns: [chatCompactionPublicationHeads.chatId],
+      name: "chat_compaction_attempt_head_fk",
+    }).onDelete("cascade"),
+    uniqueIndex("chat_compaction_command_idx").on(
+      table.chatId,
+      table.commandId,
+    ),
+    uniqueIndex("chat_compaction_one_manual_idx")
+      .on(table.chatId)
+      .where(
+        sql`${table.kind} = 'manual' and ${table.status} in ('reserved','dispatched','unknown')`,
+      ),
+    uniqueIndex("chat_compaction_one_auto_idx")
+      .on(table.chatId, table.runId)
+      .where(
+        sql`${table.kind} = 'automatic' and ${table.status} in ('reserved','dispatched','unknown')`,
+      ),
+    uniqueIndex("chat_compaction_generation_idx")
+      .on(table.chatId, table.publishedGeneration)
+      .where(sql`${table.publishedGeneration} is not null`),
+    check(
+      "chat_compaction_attempt_identity",
+      sql`octet_length(${table.attemptId}) between 1 and 256 and octet_length(${table.commandId}) between 1 and 256 and ${table.attemptId} <> ${table.commandId} and octet_length(${table.boundaryId}) between 1 and 256 and ${table.requestHash} ~ '^[0-9a-f]{64}$' and ${table.sourceDigest} ~ '^[0-9a-f]{64}$' and ${table.prefixDigest} ~ '^[0-9a-f]{64}$' and ${table.lifecycleDigest} ~ '^[0-9a-f]{64}$' and ${table.baseGeneration} >= 0 and ${table.sourceCount} between 2 and 1024 and ${table.boundaryCount} between 1 and ${table.sourceCount} and ((${table.kind} = 'manual' and ${table.runId} is null) or (${table.kind} = 'automatic' and ${table.runId} is not null and octet_length(${table.runId}) between 1 and 256))`,
+    ),
+    check(
+      "chat_compaction_attempt_shape",
+      sql`((${table.status} in ('reserved','dispatched','unknown','stale','failed','cancelled') and ${table.resultHash} is null and ${table.checkpointId} is null and ${table.noticeId} is null and ${table.publishedGeneration} is null) or (${table.status} = 'published' and ${table.resultHash} is not null and ${table.resultHash} ~ '^[0-9a-f]{64}$' and ${table.checkpointId} is not null and ${table.noticeId} is not null and ${table.publishedGeneration} is not null and ${table.publishedGeneration} > ${table.baseGeneration}))`,
+    ),
+  ],
+);
+
 export type CompactionCheckpointRow = typeof compactionCheckpoints.$inferSelect;
 export type NewCompactionCheckpointRow =
   typeof compactionCheckpoints.$inferInsert;
