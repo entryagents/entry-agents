@@ -1033,35 +1033,20 @@ async function resolveChatModelRuntime(params: {
   if (planUsageWindows) {
     const { getUsageWindowTotals, getUserCreditBreakdown } =
       await import("@/lib/billing/credit-ledger");
-    const { findExceededUsageWindow } = await import("@/lib/billing/plans");
+    const { evaluateModelCreditPacing } =
+      await import("@/lib/billing/model-credit-pacing");
     const [totals, breakdown] = await Promise.all([
       getUsageWindowTotals(params.userId),
       getUserCreditBreakdown(params.userId).catch(() => null),
     ]);
-    const hasExtraCredits = (breakdown?.purchasedCreditCents ?? 0) > 0;
-    const exceeded = findExceededUsageWindow(totals, planUsageWindows);
-    if (exceeded && !hasExtraCredits) {
-      // Returned, not thrown -- see UsageBlocked above.
-      return {
-        blockedCode: "PLAN_WINDOW_LIMIT_REACHED",
-        blockedNotice:
-          exceeded === "fiveHour"
-            ? "You've hit your 5-hour usage limit. Wait for the window to reset, upgrade your plan, or add $5 Extra Credits to keep going immediately."
-            : exceeded === "weekly"
-              ? "You've hit your 7-day usage limit. Upgrade to Builder/Scale or add $5 Extra Credits to bypass weekly pacing."
-              : "You've hit your cycle usage limit. Upgrade your plan or add Extra Credits to continue.",
-      };
-    }
-
-    // Accuracy (2026-09-15): the turn's window budget is the tightest
-    // REMAINING allowance across all windows. Extra Credits bypass pacing caps.
-    windowBudgetCents = hasExtraCredits
-      ? null
-      : Math.min(
-          planUsageWindows.fiveHourLimitCents - totals.last5HoursCents,
-          planUsageWindows.weeklyLimitCents - totals.last7DaysCents,
-          planUsageWindows.monthlyLimitCents - totals.last30DaysCents,
-        );
+    const pacing = evaluateModelCreditPacing(
+      totals,
+      planUsageWindows,
+      breakdown?.purchasedCreditCents,
+    );
+    // Returned, not thrown -- see UsageBlocked above.
+    if ("blockedCode" in pacing) return pacing;
+    windowBudgetCents = pacing.windowBudgetCents;
   }
   let effectiveRequestedModelId = selectedModelId;
   let autoModeAllowed = true;

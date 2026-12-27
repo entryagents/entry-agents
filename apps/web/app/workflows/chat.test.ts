@@ -601,6 +601,7 @@ mock.module("@/lib/db/users", () => ({
 
 let testFreeGateEnabled = true;
 let testFreeDailyExceeded = false;
+let testFreeDailyMessageCount = 0;
 const realPlatformSettings = await import("@/lib/db/platform-settings");
 mock.module("@/lib/db/platform-settings", () => ({
   ...realPlatformSettings,
@@ -616,6 +617,7 @@ mock.module("@/lib/db/platform-settings", () => ({
 let testBillingPlan: "free" | "pro" | "builder_monthly" = "pro";
 let testBalanceCents = 100_000;
 let testUsageWindowCents = 0;
+let testPurchasedCreditCents = 0;
 const realCreditLedger = await import("@/lib/billing/credit-ledger");
 const meteredDebits = mock(
   async (
@@ -648,11 +650,11 @@ mock.module("@/lib/billing/credit-ledger", () => ({
     Promise.resolve({
       last5HoursCents: testUsageWindowCents,
       last7DaysCents: testUsageWindowCents,
-      cycleCents: testUsageWindowCents,
+      last30DaysCents: testUsageWindowCents,
     }),
   ),
   getUserCreditBreakdown: mock(() =>
-    Promise.resolve({ purchasedCreditCents: 0 }),
+    Promise.resolve({ purchasedCreditCents: testPurchasedCreditCents }),
   ),
   expireStaleTopUps: mock(() => Promise.resolve({ expiredCents: 0 })),
   claimUserBillingTurn: mock(() => Promise.resolve(true)),
@@ -684,10 +686,12 @@ mock.module("@/lib/billing/turn-concurrency", () => ({
   ),
 }));
 
+const realFreeDailyLimit = await import("@/lib/billing/free-daily-limit");
 mock.module("@/lib/billing/free-daily-limit", () => ({
-  FREE_DAILY_MESSAGE_LIMIT: 50,
-  countUserMessagesLast24Hours: mock(() => Promise.resolve(0)),
-  isFreeDailyLimitExceeded: mock(() => testFreeDailyExceeded),
+  ...realFreeDailyLimit,
+  countUserMessagesLast24Hours: mock(() =>
+    Promise.resolve(testFreeDailyExceeded ? 6 : testFreeDailyMessageCount),
+  ),
 }));
 
 // lib/billing/plans.ts is pure (no DB import) -- no mock needed, the
@@ -831,6 +835,9 @@ beforeEach(() => {
   testAdmin = false;
   testFreeGateEnabled = true;
   testFreeDailyExceeded = false;
+  testFreeDailyMessageCount = 0;
+  testPurchasedCreditCents = 0;
+  testBillingPlan = "pro";
   testBalanceCents = 100_000;
   testUsageWindowCents = 0;
   testConcurrencyCode = null;
@@ -912,6 +919,59 @@ beforeEach(() => {
 });
 
 describe("runAgentWorkflow", () => {
+  test("credit policy parity: a purchased-credit balance bypasses paid pacing but not exhausted overall balance", async () => {
+    testBillingPlan = "builder_monthly";
+    testUsageWindowCents = 100_000;
+    testPurchasedCreditCents = 1;
+    await runAgentWorkflow(makeOptions());
+    expect(agentStreamAttempts).toBeGreaterThan(0);
+    expect(spies.resolveChatSandboxRuntime).toHaveBeenCalled();
+  });
+
+  test("credit policy parity: purchased credits do not bypass exhausted total balance", async () => {
+    testBillingPlan = "builder_monthly";
+    testUsageWindowCents = 100_000;
+    testPurchasedCreditCents = 1;
+    testBalanceCents = 0;
+    await runAgentWorkflow(makeOptions());
+    expect(agentStreamAttempts).toBe(0);
+    expect(
+      spies.persistFinalAssistantMessage.mock.calls.at(-1)?.[1],
+    ).toMatchObject({ metadata: { turnErrorCode: "PLAN_BALANCE_EXHAUSTED" } });
+  });
+
+  test("credit policy parity: admin bypasses paid pacing and exhausted balance", async () => {
+    testAdmin = true;
+    testBillingPlan = "builder_monthly";
+    testUsageWindowCents = 100_000;
+    testBalanceCents = 0;
+    await runAgentWorkflow(makeOptions());
+    expect(agentStreamAttempts).toBeGreaterThan(0);
+  });
+
+  test("credit policy parity: effective Free after expiry uses real fifth-message boundary", async () => {
+    // The actual expiry helper returns the effective plan before this gate;
+    // this fixture stubs its returned downgraded state, not the DB mutation.
+    testBillingPlan = "free";
+    testChatRecord.modelId = "deepseek/deepseek-v4.1-flash";
+    testFreeDailyMessageCount = 5;
+    await runAgentWorkflow(makeOptions());
+    expect(agentStreamAttempts).toBeGreaterThan(0);
+  });
+
+  test("credit policy parity: effective Free after expiry blocks sixth real counted message", async () => {
+    testBillingPlan = "free";
+    testChatRecord.modelId = "deepseek/deepseek-v4.1-flash";
+    testFreeDailyMessageCount = 6;
+    await runAgentWorkflow(makeOptions());
+    expect(agentStreamAttempts).toBe(0);
+    expect(
+      spies.persistFinalAssistantMessage.mock.calls.at(-1)?.[1],
+    ).toMatchObject({
+      metadata: { turnErrorCode: "FREE_DAILY_LIMIT_REACHED" },
+    });
+  });
+
   test("admin distinct sandbox capacity is not a model-start failure", async () => {
     testAdmin = true;
     testConcurrencyCode = "SANDBOX_LIMIT_REACHED";
