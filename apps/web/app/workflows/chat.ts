@@ -87,7 +87,10 @@ import {
 } from "@/lib/chat/recoverable-step-error";
 
 import { getRun } from "workflow/api";
-import { generateImageAsset } from "@/lib/media/generate-image";
+import {
+  generateImageAsset,
+  isImageGenerationConfigured,
+} from "@/lib/media/generate-image";
 import { assistantFileLinkPrompt } from "@/lib/assistant-file-links";
 import {
   addLanguageModelUsage,
@@ -2415,7 +2418,8 @@ const VERCEL_CLI_PLACEHOLDER_TOKEN = "sandboxed_cli_do_not_use";
 
 /**
  * Runs an arbitrary Vercel CLI command for the agent's `vercel_cli` tool
- * as a step, same reasoning as the two steps above. Fetches a fresh
+ * within runAgentStep; the credential stays inside that existing durable
+ * step and never crosses a separate step argument/result. Fetches a fresh
  * per-user Vercel OAuth token (better-auth auto-refreshes it) plus the
  * Vercel project already linked to this repo, then brokers the real
  * token at the sandbox's network-egress layer for api.vercel.com only
@@ -2467,16 +2471,14 @@ const ENSURE_VERCEL_CLI_INSTALLED = [
 
 async function performAgentVercelCli(params: {
   userId: string;
-  sandboxState: NonNullable<OpenAgentCallOptions["sandbox"]>["state"];
-  workingDirectory: string;
+  resolveWorkspace: () => Promise<NonNullable<WorkflowAgentOptions["sandbox"]>>;
   repoOwner?: string;
   repoName?: string;
   args: string;
 }): Promise<VercelCliToolResult> {
-  "use step";
+  // This is a normal helper invoked inside runAgentStep ("use step").
+  // Do not make the token, closures, or workspace callback durable inputs.
 
-  const { connectSandbox, withTemporaryVercelAuth } =
-    await import("@entry-agents/sandbox");
   const { getUserVercelToken, refreshUserVercelToken, isVercelAuthFailure } =
     await import("@/lib/vercel/token");
   const { getVercelProjectLinkByRepo } =
@@ -2485,14 +2487,8 @@ async function performAgentVercelCli(params: {
   let token: string | null;
   try {
     token = await getUserVercelToken(params.userId);
-  } catch (error) {
-    return {
-      success: false,
-      error:
-        error instanceof Error
-          ? `Failed to read Vercel credentials: ${error.message}`
-          : "Failed to read Vercel credentials.",
-    };
+  } catch {
+    return { success: false, error: "Failed to read Vercel credentials." };
   }
 
   if (!token) {
@@ -2503,6 +2499,11 @@ async function performAgentVercelCli(params: {
     };
   }
 
+  // The turn's advertised connection can go stale. Only after obtaining
+  // an actual usable credential may this tool demand/provision a workspace.
+  const workspace = await params.resolveWorkspace();
+  const { connectSandbox, withTemporaryVercelAuth } =
+    await import("@entry-agents/sandbox");
   const projectLink =
     params.repoOwner && params.repoName
       ? await getVercelProjectLinkByRepo(
@@ -2512,7 +2513,7 @@ async function performAgentVercelCli(params: {
         )
       : null;
 
-  const sandbox = await connectSandbox(params.sandboxState, {
+  const sandbox = await connectSandbox(workspace.state, {
     createIfMissing: false,
     resume: false,
   });
@@ -2548,7 +2549,7 @@ async function performAgentVercelCli(params: {
 
   try {
     let result = await withTemporaryVercelAuth(sandbox, token, () =>
-      sandbox.exec(command, params.workingDirectory, 120000),
+      sandbox.exec(command, workspace.workingDirectory, 120000),
     );
 
     // One-shot refresh + retry when Vercel rejected the credentials (expired
@@ -2562,7 +2563,7 @@ async function performAgentVercelCli(params: {
       if (refreshed && refreshed !== token) {
         usedTokens.push(refreshed);
         result = await withTemporaryVercelAuth(sandbox, refreshed, () =>
-          sandbox.exec(command, params.workingDirectory, 120000),
+          sandbox.exec(command, workspace.workingDirectory, 120000),
         );
       }
       if (
@@ -2587,7 +2588,9 @@ async function performAgentVercelCli(params: {
     return {
       success: false,
       error:
-        error instanceof Error ? error.message : "Vercel CLI command failed",
+        error instanceof Error
+          ? redact(error.message)
+          : "Vercel CLI command failed",
     };
   }
 }
@@ -6416,14 +6419,13 @@ const runAgentStep = async (
                     "No usable Vercel access token. Connect or reconnect Vercel in Settings → Accounts. Repeated retries will not repair credentials; continue the rest of the task without Vercel.",
                 };
               }
-              const sandbox = await resolveCurrentSandboxContext(
-                agentOptions,
-                beforeWorkspaceCommand,
-              );
               return performAgentVercelCli({
                 userId,
-                sandboxState: sandbox.state,
-                workingDirectory: sandbox.workingDirectory,
+                resolveWorkspace: () =>
+                  resolveCurrentSandboxContext(
+                    agentOptions,
+                    beforeWorkspaceCommand,
+                  ),
                 repoOwner: githubContext?.repoOwner,
                 repoName: githubContext?.repoName,
                 args: input.args,
@@ -6553,9 +6555,9 @@ const runAgentStep = async (
               ),
           }
         : undefined,
-      generateImage: {
-        generate: generateImageAsset,
-      },
+      generateImage: isImageGenerationConfigured()
+        ? { generate: generateImageAsset }
+        : undefined,
       // Rebuilt here for the same reason as commitAndPush above --
       // functions can't cross the workflow-step boundary. Lets the
       // sandbox-lifecycle workflow (a different process, running near

@@ -32,6 +32,7 @@ const realDbUsers = await import("@/lib/db/users");
 const realChatSandboxRuntime = await import("./chat-sandbox-runtime");
 const realDbMcpServers = await import("@/lib/db/mcp-servers");
 const realDbSecrets = await import("@/lib/db/secrets");
+const realGithubClient = await import("@/lib/github/client");
 const realResolveMcpServerConfig =
   await import("@/lib/mcp/resolve-server-config");
 
@@ -264,6 +265,10 @@ let testStoredAssistantRow:
   | { id: string; role: string; parts: unknown; metadata?: unknown }
   | undefined;
 let simulateWorkspaceToolDemand: boolean | "reconnect" = false;
+let simulateVercelCliDemand = false;
+let testVercelToken: string | null = null;
+const vercelToolResults: unknown[] = [];
+const vercelCallOrder: string[] = [];
 let demandKickCalls = 0;
 let agentAssistantParts: Array<Record<string, unknown>> | undefined;
 let agentSkipReviewAttestation = false;
@@ -374,6 +379,7 @@ mock.module("@/app/config", () => ({
       options: Record<string, unknown> & {
         sandboxLifecycleHooks?: { beforeCommand(): Promise<unknown> };
         sandboxControl?: { reconnect(): Promise<unknown> };
+        vercel?: { run(input: { args: string }): Promise<unknown> };
       };
     }) => {
       agentStreamOptions.push(options);
@@ -416,6 +422,14 @@ mock.module("@/app/config", () => ({
               payload: part.input,
             });
           }
+        }
+      }
+      if (simulateVercelCliDemand) {
+        if (!options.vercel) throw new Error("Missing Vercel context");
+        try {
+          vercelToolResults.push(await options.vercel.run({ args: "whoami" }));
+        } catch {
+          vercelToolResults.push({ workspaceRejected: true });
         }
       }
       if (simulateWorkspaceToolDemand) {
@@ -584,6 +598,7 @@ mock.module("@/lib/sandbox/provisioning-kick", () => ({
     queueOnCapacity?: boolean,
   ) => {
     demandKickCalls++;
+    if (simulateVercelCliDemand) vercelCallOrder.push("workspace");
     if (queueOnCapacity !== false)
       throw new Error("Automatic tool demand must not enqueue");
     Object.assign(testSessionRecord, {
@@ -741,9 +756,18 @@ mock.module("@/lib/billing/free-daily-limit", () => ({
 // lib/billing/plans.ts is pure (no DB import) -- no mock needed, the
 // real getPlanDefinition runs as-is.
 
+mock.module("@/lib/github/client", () => ({
+  ...realGithubClient,
+  getUserOctokit: mock(() => Promise.resolve(null)),
+}));
+let testVercelToolAuth = false;
 mock.module("@/lib/vercel/token", () => ({
   hasVercelAccountLinked: mock(() => Promise.resolve(false)),
-  getUserVercelToken: mock(() => Promise.resolve(null)),
+  canAttemptVercelToolAuth: mock(() => Promise.resolve(testVercelToolAuth)),
+  getUserVercelToken: mock(() => {
+    vercelCallOrder.push("auth");
+    return Promise.resolve(testVercelToken);
+  }),
   refreshUserVercelToken: mock(() => Promise.resolve(null)),
   isVercelAuthFailure: mock(() => false),
 }));
@@ -893,6 +917,7 @@ beforeEach(() => {
   testBalanceCents = 100_000;
   testUsageWindowCents = 0;
   testConcurrencyCode = null;
+  testVercelToolAuth = false;
   sleepCalls.length = 0;
   meteredDebits.mockClear();
   onDurableSleep = undefined;
@@ -909,6 +934,10 @@ beforeEach(() => {
   agentPostFinishFaults = 0;
   testStoredAssistantRow = undefined;
   simulateWorkspaceToolDemand = false;
+  simulateVercelCliDemand = false;
+  testVercelToken = null;
+  vercelToolResults.length = 0;
+  vercelCallOrder.length = 0;
   demandKickCalls = 0;
   agentStreamParts = [
     { type: "text-start", id: "test-text" },
@@ -3678,6 +3707,76 @@ describe("runAgentWorkflow", () => {
         repoName: "repo",
       }),
     );
+  });
+
+  test("stale advertised Vercel CLI with unusable auth never demands a workspace", async () => {
+    simulateVercelCliDemand = true;
+    testVercelToolAuth = true;
+    spies.resolveChatSandboxRuntime.mockImplementationOnce(async () => ({
+      didSetupWorkspace: false,
+      sessionTitle: "Capability fixture",
+      skills: [],
+    }));
+    await runAgentWorkflow(makeOptions());
+    expect(vercelCallOrder).toEqual(["auth"]);
+    expect(demandKickCalls).toBe(0);
+    expect(vercelToolResults).toEqual([
+      {
+        success: false,
+        error: expect.stringContaining("No usable Vercel access token"),
+      },
+    ]);
+  });
+
+  test("Vercel CLI acquires auth once before a workspace gate can reject", async () => {
+    simulateVercelCliDemand = true;
+    testVercelToolAuth = true;
+    testVercelToken = "fixture-only-not-real";
+    spies.resolveChatSandboxRuntime.mockImplementationOnce(async () => ({
+      didSetupWorkspace: false,
+      sessionTitle: "Capability fixture",
+      skills: [],
+    }));
+    await runAgentWorkflow(makeOptions());
+    // The synthetic gate refuses capacity; no CLI or provider operation.
+    expect(vercelCallOrder).toEqual(["auth", "workspace"]);
+    expect(demandKickCalls).toBe(1);
+    expect(vercelToolResults).toEqual([{ workspaceRejected: true }]);
+    expect(JSON.stringify(vercelToolResults)).not.toContain(testVercelToken);
+  });
+
+  test("passes only real configured image callbacks and eligible Vercel capability into agent steps", async () => {
+    const keys = [
+      "IMAGE_GEN_API_URL",
+      "IMAGE_GEN_API_KEY",
+      "OPENAI_API_KEY",
+    ] as const;
+    const previous = Object.fromEntries(
+      keys.map((key) => [key, process.env[key]]),
+    );
+    try {
+      for (const key of keys) delete process.env[key];
+      await runAgentWorkflow(makeOptions());
+      expect(agentStreamOptions[0]?.generateImage).toBeUndefined();
+      expect(agentStreamOptions[0]?.vercel).toMatchObject({ connected: false });
+
+      // A second turn after valid configuration (only the capability is
+      // inspected; this stream fixture never executes the callbacks).
+      agentStreamOptions.length = 0;
+      process.env.IMAGE_GEN_API_URL = "https://images.fixture.invalid/v1";
+      process.env.IMAGE_GEN_API_KEY = "fixture-only";
+      testVercelToolAuth = true;
+      await runAgentWorkflow(makeOptions());
+      expect(agentStreamOptions[0]?.generateImage).toMatchObject({
+        generate: expect.any(Function),
+      });
+      expect(agentStreamOptions[0]?.vercel).toMatchObject({ connected: true });
+    } finally {
+      for (const key of keys) {
+        if (previous[key] === undefined) delete process.env[key];
+        else process.env[key] = previous[key];
+      }
+    }
   });
 
   test("forwards sandbox-free mode to runtime and blocks automatic commits even with an existing sandbox", async () => {

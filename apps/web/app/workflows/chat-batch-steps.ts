@@ -173,8 +173,8 @@ export async function prepareTurnBootstrapStep(params: {
     compactionThreshold,
   ] = await Promise.all([
     import("@/lib/vercel/token")
-      .then(({ hasVercelAccountLinked }) =>
-        hasVercelAccountLinked(params.userId),
+      .then(({ canAttemptVercelToolAuth }) =>
+        canAttemptVercelToolAuth(params.userId),
       )
       .catch(() => false),
     import("@/lib/github/client")
