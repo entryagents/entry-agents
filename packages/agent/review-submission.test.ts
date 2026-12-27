@@ -4,16 +4,17 @@ import { MockLanguageModelV3, simulateReadableStream } from "ai/test";
 import {
   REVIEW_SUBMISSION_RECEIPT,
   type ReviewSubmissionAttestation,
+  type ReviewSubmission,
 } from "./review-submission";
 import { createSubmitPrReviewTool } from "./tools/submit-pr-review";
 
-const payload = {
+const payload: ReviewSubmission = {
   verdict: "comment",
   coverage: "partial",
   confidence: 2,
   summary: "Evidence is incomplete; no merge-blocking finding was established.",
   findings: [],
-} as const;
+};
 
 describe("review submission tool", () => {
   test("actual AI SDK tool execution emits one structured receipt without a second inference", async () => {
