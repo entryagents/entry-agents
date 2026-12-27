@@ -13,12 +13,7 @@ import {
   compactUntypedChatNotice,
   expectedChatNoticeCategory,
 } from "./chat-notice-policy";
-import {
-  PROVISIONING_RECOVERY_REQUIRED_NOTICE,
-  PROVISIONING_STATE_UNKNOWN_NOTICE,
-  PROVISIONING_STILL_RUNNING_NOTICE,
-  RETAINED_LEGACY_WORKSPACE_NOTICE,
-} from "@/lib/sandbox/provisioning-blockers";
+import { resolveWorkspaceRecoveryNotice } from "./workspace-recovery-policy";
 import { isLeadIn, leadTitle } from "./lead-in";
 import { plural, thinkingHeadline } from "./timeline-util";
 
@@ -597,7 +592,7 @@ export type TurnStopNotice = {
   text: string;
   isHardError: boolean;
   detail?: string;
-  action?: "usage" | "billing";
+  action?: "usage" | "billing" | "report";
   /** Exact synthetic server text, not an arbitrary matching substring. */
   duplicateText?: string;
 };
@@ -719,28 +714,7 @@ export function resolveTurnStopNotice(
         detail: "Retry when capacity is available.",
       });
     case "WORKSPACE_RECOVERY_REQUIRED":
-      if (source === PROVISIONING_STILL_RUNNING_NOTICE)
-        return expected({
-          text: "Workspace still starting",
-          detail: "Retry once it is ready.",
-        });
-      if (source === PROVISIONING_STATE_UNKNOWN_NOTICE)
-        return expected({
-          text: "Workspace status unverified",
-          detail: "No replacement started. Retry shortly.",
-        });
-      if (
-        source === PROVISIONING_RECOVERY_REQUIRED_NOTICE ||
-        source === RETAINED_LEGACY_WORKSPACE_NOTICE
-      )
-        return expected({
-          text: "Workspace needs recovery",
-          detail: "Original workspace reference retained. Contact support.",
-        });
-      return expected({
-        text: "Workspace needs verification",
-        detail: "Verify the existing workspace before continuing.",
-      });
+      return expected(resolveWorkspaceRecoveryNotice(source));
     case "PER_SANDBOX_CONCURRENCY_REACHED": {
       const count = source?.match(
         /^Up to (\d{1,4}) chats can run at once inside the same sandbox\./,

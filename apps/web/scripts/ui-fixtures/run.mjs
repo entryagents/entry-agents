@@ -930,6 +930,52 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
       ),
       0,
     );
+  } else if (["recovery", "readonly-recovery"].includes(state)) {
+    await bodyContains(page, "Partial answer survives.");
+    await bodyContains(page, "Workspace setup needs recovery");
+    await bodyContains(
+      page,
+      "Previous setup ended; no replacement was started.",
+    );
+    await bodyContains(page, "Previous workspace needs recovery");
+    await bodyContains(
+      page,
+      "Old provider retired. File recovery is unverified.",
+    );
+    assert.ok(
+      !(await text()).includes(
+        "Original workspace reference retained. Contact support.",
+      ),
+    );
+    assert.ok(!(await text()).includes("Retry request"));
+    const reports =
+      "[...document.querySelectorAll('[data-chat-notice] button')].filter(b=>b.innerText.trim()==='Report issue')";
+    equal(
+      await page.evaluate(`${reports}.length`),
+      state === "recovery" ? 2 : 0,
+    );
+    if (state === "recovery") {
+      await activate(page, `${reports}[0]`);
+      await page.wait("Boolean(document.querySelector('[role=dialog]'))");
+      await bodyContains(page, "Send feedback");
+      const dialog = await page.evaluate(
+        `(()=>{const d=document.querySelector('[role=dialog]'),r=d.getBoundingClientRect();return {fits:r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,empty:d.querySelector('textarea').value==='',containsFocus:d.contains(document.activeElement)}})()`,
+      );
+      assert.ok(
+        dialog.fits && dialog.empty && dialog.containsFocus,
+        JSON.stringify(dialog),
+      );
+      await press(page, "Escape");
+      await page.wait("!document.querySelector('[role=dialog]')");
+      await page.wait(`document.activeElement===${reports}[0]`);
+    }
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(x=>x[0]==='fetch'&&(x[1]==='/api/feedback'||x[1].startsWith('/api/sandbox'))).length",
+      ),
+      0,
+      "Opening or dismissing the report must not submit feedback or touch a workspace",
+    );
   } else if (state === "transport") {
     await bodyContains(page, "Retry");
     assert.ok(!(await text()).includes("fixture-internal"));
@@ -2674,6 +2720,8 @@ try {
         "limits",
         "readonly-limits",
         "unowned-limits",
+        "recovery",
+        "readonly-recovery",
         "transport",
         "reconnecting",
         "gate",

@@ -421,8 +421,13 @@ describe("shared stop-notice presentation", () => {
       ],
       [
         "Earlier workspace setup ended. Its reference is retained because recovery could not be verified. No replacement workspace was started. Contact support for recovery.",
-        "Workspace needs recovery",
-        "Original workspace reference retained. Contact support.",
+        "Workspace setup needs recovery",
+        "Previous setup ended; no replacement was started.",
+      ],
+      [
+        "Retained legacy workspace requires verified recovery. Contact support to recover an existing verified workspace backup; no replacement VM was created and the original workspace reference was retained.",
+        "Previous workspace needs recovery",
+        "Old provider retired. File recovery is unverified.",
       ],
     ]) {
       expect(

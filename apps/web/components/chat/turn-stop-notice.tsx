@@ -4,6 +4,7 @@ import { PauseCircle } from "lucide-react";
 import Link from "next/link";
 import { ChatNotice, chatNoticeActionClass } from "./chat-notice";
 import type { TurnStopNotice } from "./sable-turn-grouping";
+import { WorkspaceRecoveryReportAction } from "./workspace-recovery-notice";
 
 export function TurnStopNoticeRow({
   notice,
@@ -20,7 +21,9 @@ export function TurnStopNoticeRow({
       kind={notice.isHardError ? "error" : "status"}
       icon={notice.isHardError ? undefined : PauseCircle}
       action={
-        showAction && notice.action ? (
+        showAction && notice.action === "report" ? (
+          <WorkspaceRecoveryReportAction />
+        ) : showAction && notice.action ? (
           <Link
             href={
               notice.action === "usage"
