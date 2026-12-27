@@ -919,6 +919,9 @@ async function resolveChatModelRuntime(params: {
       };
     }
 
+    const { evaluateFreeTierCapacity, evaluateNonAdminModelCredit } =
+      await import("@/lib/billing/model-credit-eligibility");
+
     // Free tier capacity gate: only applies to users on the free plan!
     // Paid subscribers (Plus, Entry, Pro, Max) must NEVER be locked out
     // when an admin toggles off the Free tier.
@@ -926,27 +929,16 @@ async function resolveChatModelRuntime(params: {
       const { getFreeTierGateStatus } =
         await import("@/lib/db/platform-settings");
       const gate = await getFreeTierGateStatus();
-      if (!gate.enabled) {
-        return {
-          blockedCode: "FREE_TIER_TEMPORARILY_DISABLED",
-          blockedNotice:
-            gate.reason ||
-            "We're at capacity right now -- please check back in a little while.",
-        };
-      }
+      const capacityBlock = evaluateFreeTierCapacity(gate);
+      if (capacityBlock) return capacityBlock;
 
       const {
         countUserMessagesLast24Hours,
-        FREE_DAILY_MESSAGE_LIMIT,
-        isFreeDailyLimitExceeded,
+        evaluatePersistedFreeDailyAllowance,
       } = await import("@/lib/billing/free-daily-limit");
       const dailyCount = await countUserMessagesLast24Hours(params.userId);
-      if (isFreeDailyLimitExceeded(dailyCount)) {
-        return {
-          blockedCode: "FREE_DAILY_LIMIT_REACHED",
-          blockedNotice: `Daily free limit reached (${FREE_DAILY_MESSAGE_LIMIT} messages per day). Upgrade to Plus or Builder to continue chatting.`,
-        };
-      }
+      const dailyBlock = evaluatePersistedFreeDailyAllowance(dailyCount);
+      if (dailyBlock) return dailyBlock;
     }
 
     const { getFreeTierModelId, parseAdminFreeTierModels } =
@@ -954,42 +946,17 @@ async function resolveChatModelRuntime(params: {
     const adminFreeTierModel = await getFreeTierModelId();
     const freeModelConfig = parseAdminFreeTierModels(adminFreeTierModel);
 
-    if (plan.modelAccess === "starter-only" && !freeModelConfig.allowAll) {
-      freeAllowedModelIds = freeModelConfig.allowedModelIds;
-      if (freeModelConfig.allowedModelIds.length === 0) {
-        return {
-          blockedCode: "MODEL_PLAN_REQUIRED",
-          blockedNotice:
-            "This model requires a paid plan. Upgrade your plan to chat with paid models.",
-        };
-      }
-      if (!selectedModelId) {
-        selectedModelId = freeModelConfig.primaryModelId;
-      }
-      const isAllowed =
-        selectedModelId !== null &&
-        freeModelConfig.allowedModelIds.includes(selectedModelId);
-      if (!isAllowed) {
-        return {
-          blockedCode: "MODEL_PLAN_REQUIRED",
-          blockedNotice:
-            "This model requires a paid plan. Upgrade your plan to chat with paid models.",
-        };
-      }
-    }
-
-    if (balanceCents <= 0) {
-      // Returned, not thrown -- see UsageBlocked. Out-of-credit is the
-      // single most common reason a turn used to die as a failed,
-      // thrice-retried run instead of simply telling the user to top up.
-      return {
-        blockedCode: "PLAN_BALANCE_EXHAUSTED",
-        blockedNotice:
-          plan.modelAccess === "starter-only"
-            ? "Your free tier allowance has ended. Please upgrade your plan to continue using Entry."
-            : "Your credit balance is exhausted. Please add credits or upgrade your plan to continue chatting.",
-      };
-    }
+    const modelCredit = evaluateNonAdminModelCredit({
+      modelAccess: plan.modelAccess,
+      selectedModelId,
+      freeModelConfig,
+      balanceCents,
+    });
+    // Returned, not thrown -- see UsageBlocked above. Preserve gating order:
+    // requested-model access before positive balance, then paid pacing.
+    if ("blockedCode" in modelCredit) return modelCredit;
+    selectedModelId = modelCredit.selectedModelId;
+    freeAllowedModelIds = modelCredit.freeAllowedModelIds;
   } else {
     const { enforcePlanExpiry } = await import("@/lib/billing/credit-ledger");
     const { getPlanDefinition } = await import("@/lib/billing/plans");
