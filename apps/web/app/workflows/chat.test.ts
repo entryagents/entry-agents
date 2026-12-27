@@ -250,6 +250,7 @@ let agentStreamSetupError: Error | undefined;
 let agentRawStreamError: Error | undefined;
 let agentStreamAttempts = 0;
 let agentMetadataStalls = false;
+let agentMetadataRejection: Error | undefined;
 let onAgentAttempt: ((attempt: number) => void) | undefined;
 let agentSkipFinishCallback = false;
 let agentPostFinishFault = false;
@@ -486,11 +487,15 @@ mock.module("@/app/config", () => ({
         finishReason: Promise.resolve(agentFinishReason),
         rawFinishReason: Promise.resolve(agentRawFinishReason),
         response: Promise.resolve(agentResponse),
-        steps: agentMetadataStalls
-          ? new Promise((resolve) => {
-              setTimeout(() => resolve(agentSteps), 12_000);
-            })
-          : Promise.resolve(agentSteps),
+        get steps() {
+          if (agentMetadataRejection)
+            return Promise.reject(agentMetadataRejection);
+          return agentMetadataStalls
+            ? new Promise((resolve) => {
+                setTimeout(() => resolve(agentSteps), 12_000);
+              })
+            : Promise.resolve(agentSteps);
+        },
       };
     },
   },
@@ -871,6 +876,7 @@ beforeEach(() => {
   agentRawStreamError = undefined;
   agentStreamAttempts = 0;
   agentMetadataStalls = false;
+  agentMetadataRejection = undefined;
   onAgentAttempt = undefined;
   agentSkipFinishCallback = false;
   agentPostFinishFault = false;
@@ -3262,6 +3268,90 @@ describe("runAgentWorkflow", () => {
       console.warn = originalWarn;
     }
   });
+
+  test.each([undefined, "stop", "other"] as const)(
+    "metadata promise rejection never logs the raw SDK error (%s)",
+    async (finish) => {
+      const marker = "SYNTH_PRIVATE_METADATA_Q17";
+      agentMetadataRejection = Object.assign(new Error(marker), {
+        responseBody: { text: marker, authorization: marker },
+        cause: new Error(marker),
+      });
+      agentFinishReason = finish ?? "stop";
+      agentAssistantParts = [
+        { type: "step-start" },
+        { type: "text", text: "Synthetic progress" },
+      ];
+      agentStreamParts = [
+        { type: "start-step" },
+        { type: "text-start", id: "t" },
+        { type: "text-delta", id: "t", delta: "Synthetic progress" },
+        { type: "text-end", id: "t" },
+        ...(finish === undefined
+          ? []
+          : [
+              {
+                type: "finish-step",
+                finishReason: finish,
+                usage: agentTotalUsage,
+              },
+            ]),
+      ];
+      const originals = { warn: console.warn, error: console.error };
+      const diagnostics: unknown[][] = [];
+      console.warn = (...args: unknown[]) => {
+        diagnostics.push(args);
+      };
+      console.error = (...args: unknown[]) => {
+        diagnostics.push(args);
+      };
+      try {
+        await runAgentWorkflow(makeOptions({ maxSteps: 10 }));
+        expect(agentStreamAttempts).toBe(1);
+        const warning = diagnostics.find(
+          (args) =>
+            typeof args[0] === "string" &&
+            args[0].includes("Stream metadata promises rejected"),
+        );
+        expect(warning).toBeDefined();
+        expect(warning?.map(String).join(" ")).not.toContain(marker);
+        expect(JSON.stringify(warning)).not.toContain(marker);
+        expect(
+          diagnostics.flatMap((args) => args.map(String)).join(" "),
+        ).not.toContain(marker);
+        expect(JSON.stringify(diagnostics)).not.toContain(marker);
+        expect(warning).toEqual([
+          "[workflow] Stream metadata promises rejected",
+          {
+            phase: "stream-metadata-settlement",
+            deadlineExpired: false,
+            invocationFinishObserved: finish !== undefined,
+            otherFinish: finish === "other",
+            stepFinished: finish !== undefined,
+            streamOutputObserved: true,
+            streamWriteFailed: false,
+            liveToolCount: 0,
+            recoveryEligible: true,
+          },
+        ]);
+        expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(
+          "chat-1",
+          expect.objectContaining({
+            parts: expect.arrayContaining([
+              expect.objectContaining({
+                type: "text",
+                text: "Synthetic progress",
+              }),
+            ]),
+          }),
+          "wrun_test-123",
+        );
+      } finally {
+        console.warn = originals.warn;
+        console.error = originals.error;
+      }
+    },
+  );
 
   test("other-finish quota diagnostic never includes the provider's raw text", async () => {
     const marker = "SYNTH_PRIVATE_QUOTA_TEXT_Q17";

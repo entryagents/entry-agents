@@ -8104,25 +8104,34 @@ const runAgentStep = async (
       response = resolved[3] as { messages: ModelMessage[] };
       rawSteps = resolved[4];
     } catch (metadataError) {
-      if (metadataError instanceof StreamMetadataUnconfirmedError) {
+      const deadlineExpired =
+        metadataError instanceof StreamMetadataUnconfirmedError;
+      const recoveryEligible =
+        !deadlineExpired &&
+        (stepFinishedThisInvocation || didWriteOutputToWritable);
+      // SDK rejection objects may contain provider bodies, credentials and
+      // messages. Log only bounded, locally derived evidence; preserve the
+      // original exception for existing classification and recovery decisions.
+      console.warn("[workflow] Stream metadata promises rejected", {
+        phase: "stream-metadata-settlement",
+        deadlineExpired,
+        invocationFinishObserved: currentInvocationFinishReason !== undefined,
+        otherFinish: currentInvocationFinishReason === "other",
+        stepFinished: stepFinishedThisInvocation,
+        streamOutputObserved: didWriteOutputToWritable,
+        streamWriteFailed,
+        liveToolCount: Math.min(liveStepToolParts.size, 1_000_000_000),
+        recoveryEligible,
+      });
+      if (deadlineExpired) {
         // No bound expired while active model/tools ran; the UI stream already
         // closed. Preserve saved output and metered receipts, but an absent
         // final result cannot certify usage, finish or safe replay.
         stepMetadataUnconfirmed = true;
         throw metadataError;
       }
-      if (!stepFinishedThisInvocation && !didWriteOutputToWritable) {
+      if (!recoveryEligible) {
         throw metadataError;
-      }
-      if (currentInvocationFinishReason === "other") {
-        console.warn(
-          "[workflow] Stream metadata promises rejected after 'other' finish; recovering bounded live step evidence.",
-        );
-      } else {
-        console.warn(
-          "[workflow] Stream metadata promises rejected after model output was streamed; recovering from live step state:",
-          metadataError,
-        );
       }
       rawStepUsage = totalMessageUsage ?? lastStepUsage;
       rawStepUsageIncludesExisting = Boolean(totalMessageUsage);
