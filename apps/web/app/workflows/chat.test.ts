@@ -489,7 +489,11 @@ mock.module("@/app/config", () => ({
         response: Promise.resolve(agentResponse),
         get steps() {
           if (agentMetadataRejection)
-            return Promise.reject(agentMetadataRejection);
+            return Promise.reject(
+              new Error(agentMetadataRejection.message, {
+                cause: agentMetadataRejection,
+              }),
+            );
           return agentMetadataStalls
             ? new Promise((resolve) => {
                 setTimeout(() => resolve(agentSteps), 12_000);
