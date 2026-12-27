@@ -34,7 +34,6 @@ import { FileSuggestionsDropdown } from "@/components/file-suggestions-dropdown"
 import { ImageAttachmentsPreview } from "@/components/image-attachments-preview";
 import { useInlineQuestion } from "@/components/inline-question-input";
 import { ModelSelectorCompact } from "@/components/model-selector-compact";
-import type { ModelSelectorContextInfo } from "@/components/model-selector-context-view";
 import {
   nextPermissionMode,
   PermissionModeSelector,
@@ -151,7 +150,6 @@ interface ChatComposerProps {
   onSendInboxMessage: (text: string) => Promise<boolean | undefined>;
   onStopStream: () => void;
   contextUsageSlot?: ReactNode;
-  contextInfo?: ModelSelectorContextInfo | null;
   topPanelsSlot?: ReactNode;
   overlaySlot?: ReactNode;
   initialDraftText?: string | null;
@@ -200,7 +198,6 @@ export const ChatComposer = memo(
       onSendInboxMessage,
       onStopStream,
       contextUsageSlot,
-      contextInfo,
       topPanelsSlot,
       overlaySlot,
       initialDraftText,
@@ -852,11 +849,9 @@ export const ChatComposer = memo(
             ) : (
               <form
                 className={
-                  isArchived || Boolean(composerGate)
-                    ? "pointer-events-none select-none opacity-25 blur-[4px] transition-[opacity,filter] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]"
-                    : undefined
+                  isArchived || Boolean(composerGate) ? "opacity-60" : undefined
                 }
-                aria-hidden={isArchived || Boolean(composerGate) || undefined}
+                inert={isArchived || Boolean(composerGate)}
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (showInlineQuestion) return;
@@ -1199,7 +1194,7 @@ export const ChatComposer = memo(
                         isShellMode
                           ? "font-mono text-[13.5px] [font-variant-ligatures:none]"
                           : "text-base"
-                      } ${composerGate ? "pointer-events-none select-none blur-[2px]" : ""}`}
+                      }`}
                       style={{ minHeight: "24px" }}
                     />
                   </div>
@@ -1214,13 +1209,14 @@ export const ChatComposer = memo(
                     onConfirm={() => void handleVoiceConfirm()}
                   />
                 ) : (
-                  <div className="flex items-center justify-between gap-2 px-3 pb-2">
-                    <div className="flex min-w-0 items-center gap-1.5 sm:gap-2 overflow-hidden">
+                  <div className="composer-controls">
+                    <div className="composer-model-controls">
                       <Button
                         type="button"
                         variant="ghost"
                         size="icon"
                         onClick={openFilePicker}
+                        aria-label="Attach files"
                         disabled={isArchived}
                         className="h-8 w-8 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
                       >
@@ -1257,13 +1253,12 @@ export const ChatComposer = memo(
                           reasoningEffort={sanitizedReasoningEffort}
                           defaultReasoningEffort={defaultReasoningEffort}
                           onReasoningEffortChange={onReasoningEffortChange}
-                          contextUsageSlot={contextUsageSlot}
-                          contextInfo={contextInfo}
                         />
                       )}
+                      {contextUsageSlot}
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-1">
+                    <div className="composer-action-controls">
                       <PermissionModeSelector
                         value={permissionMode}
                         onChange={onPermissionModeChange}
@@ -1307,6 +1302,7 @@ export const ChatComposer = memo(
                           type="button"
                           size="icon"
                           onClick={onStopStream}
+                          aria-label="Stop response"
                           className="h-8 w-8 rounded-full bg-destructive text-destructive-foreground hover:bg-destructive/90"
                           style={{ touchAction: "manipulation" }}
                         >
@@ -1318,6 +1314,13 @@ export const ChatComposer = memo(
                             <span className="relative inline-flex">
                               <Button
                                 type="submit"
+                                aria-label={
+                                  isShellMode
+                                    ? "Run command"
+                                    : isBusy
+                                      ? "Queue message"
+                                      : "Send message"
+                                }
                                 size="icon"
                                 onTouchEnd={() => {
                                   inputRef.current?.blur();
@@ -1330,11 +1333,7 @@ export const ChatComposer = memo(
                                     ? !canRunShell
                                     : !isBusy && !hasComposerContent)
                                 }
-                                className={`h-8 w-8 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-30 ${
-                                  composerGate
-                                    ? "pointer-events-none select-none blur-[1.5px]"
-                                    : ""
-                                }`}
+                                className="h-8 w-8 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-30"
                               >
                                 {isShellMode ? (
                                   <Terminal className="h-4 w-4" />

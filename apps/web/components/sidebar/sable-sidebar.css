@@ -143,3 +143,25 @@ html[data-side-resizing] [data-slot="sidebar-container"],
 html[data-side-resizing] [data-slot="sidebar-gap"] {
   transition: none !important;
 }
+
+/* A fixed trailing action keeps row text, timestamp and unread status stable
+ * when the pointer moves across the sidebar. */
+.side-chat-row {
+  min-height: 36px;
+}
+.side-row-open {
+  min-height: 32px;
+}
+@media (pointer: coarse) {
+  .side-chat-row {
+    min-height: 46px;
+  }
+  .side-row-open,
+  .side-row-action,
+  .sable-child-row {
+    min-height: 44px;
+  }
+  .side-row-action {
+    min-width: 44px;
+  }
+}

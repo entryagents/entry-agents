@@ -1,6 +1,5 @@
 "use client";
 
-import { formatTokens } from "@entry-agents/shared";
 import {
   CheckIcon,
   ChevronDown,
@@ -10,14 +9,8 @@ import {
   Lock,
   Route,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import useSWR from "swr";
-import { formatPercentDisplay } from "@/app/sessions/[sessionId]/chats/[chatId]/workspace/context-usage-model";
-import {
-  ContextRingIcon,
-  ModelSelectorContextView,
-  type ModelSelectorContextInfo,
-} from "@/components/model-selector-context-view";
 import { ModelSelectorUsageView } from "@/components/model-selector-usage-view";
 import { ProviderIcon } from "@/components/provider-icons";
 import { Button } from "@/components/ui/button";
@@ -64,16 +57,13 @@ interface ModelSelectorCompactProps {
   reasoningEffort?: string | null;
   defaultReasoningEffort?: string | null;
   onReasoningEffortChange?: (effort: string) => void;
-  contextUsageSlot?: ReactNode;
-  contextInfo?: ModelSelectorContextInfo | null;
   autoModeEnabled?: boolean;
 }
 
 type SelectorView =
   | { kind: "models" }
   | { kind: "effort"; model: ModelOption }
-  | { kind: "usage" }
-  | { kind: "context" };
+  | { kind: "usage" };
 
 export function ModelSelectorCompact({
   value,
@@ -89,8 +79,6 @@ export function ModelSelectorCompact({
   reasoningEffort,
   defaultReasoningEffort,
   onReasoningEffortChange,
-  contextUsageSlot,
-  contextInfo,
   autoModeEnabled: autoModeEnabledProp,
 }: ModelSelectorCompactProps) {
   const { data: modelsApiMeta } = useSWR<{ autoModeEnabled?: boolean }>(
@@ -254,11 +242,12 @@ export function ModelSelectorCompact({
           />
         )
       )}
-      <span className="max-w-[136px] truncate sm:max-w-[168px]">
-        {displayText}
-      </span>
+      <span className="min-w-0 max-w-[168px] truncate">{displayText}</span>
       {selectedEffortLabel && (
-        <span className="hidden text-[11px] font-normal text-muted-foreground/75 sm:inline">
+        <span
+          data-composer-effort
+          className="hidden shrink-0 text-[11px] font-normal text-muted-foreground/75 sm:inline"
+        >
           {selectedEffortLabel}
         </span>
       )}
@@ -270,17 +259,8 @@ export function ModelSelectorCompact({
   );
 
   const panelBody =
-    view.kind === "context" && contextInfo ? (
-      <ModelSelectorContextView
-        info={contextInfo}
-        onBack={() => setView({ kind: "models" })}
-        onClose={() => handleOpenChange(false)}
-      />
-    ) : view.kind === "usage" ? (
-      <ModelSelectorUsageView
-        onBack={() => setView({ kind: "models" })}
-        contextUsageSlot={contextUsageSlot}
-      />
+    view.kind === "usage" ? (
+      <ModelSelectorUsageView onBack={() => setView({ kind: "models" })} />
     ) : view.kind === "effort" ? (
       <div className="p-3 sm:p-2">
         <button
@@ -449,29 +429,6 @@ export function ModelSelectorCompact({
           </CommandList>
         </Command>
         <div className="border-t border-border/60">
-          {isMobile && contextInfo && contextInfo.maxTokens > 0 ? (
-            <button
-              type="button"
-              onClick={() => setView({ kind: "context" })}
-              className="flex w-full items-center gap-2.5 px-4 py-3 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/50 cursor-pointer sm:px-3 sm:py-2 sm:text-xs"
-            >
-              <ContextRingIcon
-                pct={contextInfo.pct}
-                warn={contextInfo.warn}
-                className="size-4 sm:size-3.5"
-              />
-              <span className="flex-1">Context</span>
-              <span className="font-mono text-xs font-normal text-muted-foreground tabular-nums sm:text-[11px]">
-                {formatTokens(contextInfo.usedTokens)} /{" "}
-                {formatTokens(contextInfo.maxTokens)} ·{" "}
-                {formatPercentDisplay(contextInfo.pct)}%
-              </span>
-              <ChevronRight
-                className="size-4 shrink-0 text-muted-foreground sm:size-3.5"
-                strokeWidth={1.6}
-              />
-            </button>
-          ) : null}
           <button
             type="button"
             onClick={() => setView({ kind: "usage" })}

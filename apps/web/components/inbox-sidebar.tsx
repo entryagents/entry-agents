@@ -3,18 +3,12 @@
 import {
   Archive,
   ChevronDown,
-  Folder,
   FolderGit2,
-  FolderInput,
-  GitBranch,
   GitPullRequest,
   CalendarClock,
-  Loader2,
   LogOut,
   Monitor,
   Moon,
-  MoreHorizontal,
-  Pencil,
   Plus,
   PlusCircle,
   Search,
@@ -27,15 +21,14 @@ import { useTheme } from "@/app/providers";
 import "./sidebar/sable-sidebar.css";
 import { EntryMark } from "@/components/entry-mark";
 import { GitHubImportDialog } from "@/components/github-import-dialog";
+import { SessionRow } from "@/components/sidebar/session-row";
 import { SessionChildChats } from "@/components/sidebar/session-child-chats";
 import { SidebarProjectsSection } from "@/components/sidebar-projects-section";
 import { useBillingMe } from "@/components/sidebar-billing-widget";
 import { usePathname, useRouter } from "next/navigation";
-import type { CSSProperties } from "react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BranchPickerDialog } from "@/components/branch-picker-dialog";
 import { FeedbackDialog } from "@/components/feedback-dialog";
-import { getValidRenameTitle } from "@/components/inbox-sidebar-rename";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import {
@@ -58,20 +51,13 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
 import { useSidebar } from "@/components/ui/sidebar";
-import { useIsMobile } from "@/hooks/use-mobile";
 import { useSession } from "@/hooks/use-session";
 import type { SessionWithUnread } from "@/hooks/use-sessions";
 import { filterInteractiveHistory } from "@/lib/sessions/interactive-history";
 import { signOut } from "@/lib/auth/actions";
 import type { Project } from "@/lib/db/schema";
 import type { Session as AuthSession } from "@/lib/session/types";
-import { formatCompactAge } from "@/lib/sessions/format-compact-age";
 import { groupSessionsByProject } from "@/lib/sessions/group-projects";
 
 type InboxSidebarProps = {
@@ -117,11 +103,6 @@ type ArchivedSessionsResponse = {
 const ARCHIVED_SESSIONS_PAGE_SIZE = 50;
 const DEFAULT_VISIBLE_CHATS = 7;
 
-const sessionRowPerformanceStyle: CSSProperties = {
-  contentVisibility: "auto",
-  containIntrinsicSize: "2.25rem",
-};
-
 function getRepoGroupLabel(session: SessionWithUnread): string {
   const repoName = session.repoName?.trim();
   const repoOwner = session.repoOwner?.trim();
@@ -131,471 +112,6 @@ function getRepoGroupLabel(session: SessionWithUnread): string {
   }
 
   return repoOwner ? `${repoOwner}/${repoName}` : repoName;
-}
-
-type SessionRowProps = {
-  session: SessionWithUnread;
-  isActive: boolean;
-  isPending: boolean;
-  folders?: Project[];
-  onSessionClick: (session: SessionWithUnread) => void;
-  onSessionPrefetch: (session: SessionWithUnread) => void;
-  onRenameSession?: (sessionId: string, title: string) => Promise<void>;
-  onMoveSessionToFolder?: (
-    sessionId: string,
-    projectId: string | null,
-  ) => Promise<void>;
-  onArchiveSession: (session: SessionWithUnread) => void;
-  onUnarchiveSession: (session: SessionWithUnread) => void;
-  onOpenBranchPicker?: (owner: string, repo: string) => void;
-};
-
-const SessionRow = memo(function SessionRow({
-  session,
-  isActive,
-  isPending,
-  folders,
-  onSessionClick,
-  onSessionPrefetch,
-  onRenameSession,
-  onMoveSessionToFolder,
-  onArchiveSession,
-  onUnarchiveSession,
-  onOpenBranchPicker,
-}: SessionRowProps) {
-  const isMobile = useIsMobile();
-  const isArchivedReview =
-    session.kind === "pr_review" && session.status === "archived";
-  const { setOpenMobile } = useSidebar();
-  const [isHovered, setIsHovered] = useState(false);
-  const [moveMenuOpen, setMoveMenuOpen] = useState(false);
-  const [isRenaming, setIsRenaming] = useState(false);
-  const [renameValue, setRenameValue] = useState(session.title);
-  const [renamePending, setRenamePending] = useState(false);
-  const renameInputRef = useRef<HTMLInputElement | null>(null);
-
-  useEffect(() => {
-    if (!isRenaming) {
-      setRenameValue(session.title);
-    }
-  }, [isRenaming, session.title]);
-
-  useEffect(() => {
-    if (!isRenaming || !renameInputRef.current) {
-      return;
-    }
-
-    renameInputRef.current.focus();
-    renameInputRef.current.select();
-  }, [isRenaming]);
-
-  const showActionButtons = isHovered || moveMenuOpen;
-  const ageLabel = formatCompactAge(
-    session.lastActivityAt ?? session.createdAt,
-  );
-
-  const handleMouseEnter = useCallback(() => {
-    setIsHovered(true);
-    onSessionPrefetch(session);
-  }, [onSessionPrefetch, session]);
-
-  const handleMouseLeave = useCallback(() => {
-    setIsHovered(false);
-  }, []);
-
-  const handleCancelRename = useCallback(() => {
-    setRenameValue(session.title);
-    setRenamePending(false);
-    setIsRenaming(false);
-  }, [session.title]);
-
-  const handleFinishRename = useCallback(async () => {
-    if (!onRenameSession) {
-      handleCancelRename();
-      return;
-    }
-
-    const nextTitle = getValidRenameTitle({
-      draftTitle: renameValue,
-      originalTitle: session.title,
-    });
-    if (!nextTitle) {
-      handleCancelRename();
-      return;
-    }
-
-    setRenamePending(true);
-    try {
-      await onRenameSession(session.id, nextTitle);
-    } catch (error) {
-      console.error("Failed to rename session:", error);
-    } finally {
-      setRenamePending(false);
-      setIsRenaming(false);
-    }
-  }, [
-    handleCancelRename,
-    onRenameSession,
-    renameValue,
-    session.id,
-    session.title,
-  ]);
-
-  const repoOwner = session.repoOwner?.trim() ?? "";
-  const repoName = session.repoName?.trim() ?? "";
-  const hasRepo = Boolean(repoOwner && repoName);
-
-  const actionButtons = showActionButtons ? (
-    <>
-      {!isMobile && hasRepo && onOpenBranchPicker ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              className="rounded p-0.5 text-muted-foreground/60 transition-colors hover:text-muted-foreground"
-              aria-label={`Create session from branch for ${repoName}`}
-              onClick={(event) => {
-                event.stopPropagation();
-                onOpenBranchPicker(repoOwner, repoName);
-              }}
-            >
-              <GitBranch className="h-3.5 w-3.5" strokeWidth={1.5} />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="top" sideOffset={4}>
-            Create from branch
-          </TooltipContent>
-        </Tooltip>
-      ) : null}
-      {onRenameSession ? (
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              className="rounded p-0.5 text-muted-foreground/60 transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:text-muted-foreground"
-              aria-label="Rename chat"
-              onClick={(event) => {
-                event.stopPropagation();
-                setRenameValue(session.title);
-                setIsRenaming(true);
-              }}
-            >
-              <Pencil className="h-3.5 w-3.5" strokeWidth={1.5} />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="top" sideOffset={4}>
-            Rename chat
-          </TooltipContent>
-        </Tooltip>
-      ) : null}
-      {folders && folders.length > 0 && onMoveSessionToFolder ? (
-        <DropdownMenu open={moveMenuOpen} onOpenChange={setMoveMenuOpen}>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className="rounded p-0.5 text-muted-foreground/60 transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:text-muted-foreground"
-                  aria-label="Move to folder"
-                  onClick={(event) => event.stopPropagation()}
-                >
-                  <FolderInput className="h-3.5 w-3.5" strokeWidth={1.5} />
-                </button>
-              </DropdownMenuTrigger>
-            </TooltipTrigger>
-            <TooltipContent side="top" sideOffset={4}>
-              Move to folder
-            </TooltipContent>
-          </Tooltip>
-          <DropdownMenuContent align="end" sideOffset={4} className="w-44">
-            {folders.map((folder) => {
-              const isCurrent = session.projectId === folder.id;
-              return (
-                <DropdownMenuItem
-                  key={folder.id}
-                  disabled={isCurrent}
-                  onSelect={() => {
-                    void onMoveSessionToFolder(session.id, folder.id);
-                  }}
-                >
-                  <Folder className="h-3.5 w-3.5" strokeWidth={1.5} />
-                  <span className="truncate">{folder.name}</span>
-                </DropdownMenuItem>
-              );
-            })}
-            {session.projectId ? (
-              <DropdownMenuItem
-                onSelect={() => {
-                  void onMoveSessionToFolder(session.id, null);
-                }}
-              >
-                <X className="h-3.5 w-3.5" strokeWidth={1.5} />
-                <span>Remove from folder</span>
-              </DropdownMenuItem>
-            ) : null}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      ) : null}
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <button
-            type="button"
-            className="rounded p-0.5 text-muted-foreground/60 transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:text-muted-foreground"
-            disabled={isArchivedReview}
-            aria-label={
-              isArchivedReview
-                ? "Review history is read-only"
-                : session.status === "archived"
-                  ? "Unarchive chat"
-                  : "Archive chat"
-            }
-            onClick={(event) => {
-              event.stopPropagation();
-              if (session.status === "archived") {
-                onUnarchiveSession(session);
-                return;
-              }
-              onArchiveSession(session);
-            }}
-          >
-            <Archive className="h-3.5 w-3.5" strokeWidth={1.5} />
-          </button>
-        </TooltipTrigger>
-        <TooltipContent side="top" sideOffset={4}>
-          {isArchivedReview
-            ? "Review history is read-only"
-            : session.status === "archived"
-              ? "Unarchive chat"
-              : "Archive chat"}
-        </TooltipContent>
-      </Tooltip>
-    </>
-  ) : null;
-
-  const mobileActionMenu = isMobile ? (
-    <span className="absolute top-1/2 right-0.5 flex shrink-0 -translate-y-1/2 items-center">
-      <DropdownMenu open={moveMenuOpen} onOpenChange={setMoveMenuOpen}>
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            className="inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground/80 transition-colors active:bg-foreground/[0.08] hover:text-foreground"
-            aria-label={`Actions for ${session.title}`}
-            onClick={(event) => event.stopPropagation()}
-          >
-            <MoreHorizontal className="h-4 w-4" strokeWidth={1.6} />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" sideOffset={4} className="w-48">
-          {onRenameSession ? (
-            <DropdownMenuItem
-              onSelect={() => {
-                setRenameValue(session.title);
-                setIsRenaming(true);
-              }}
-            >
-              <Pencil className="h-3.5 w-3.5" strokeWidth={1.5} />
-              <span>Rename chat</span>
-            </DropdownMenuItem>
-          ) : null}
-          {folders && folders.length > 0 && onMoveSessionToFolder
-            ? folders.map((folder) => {
-                const isCurrent = session.projectId === folder.id;
-                return (
-                  <DropdownMenuItem
-                    key={folder.id}
-                    disabled={isCurrent}
-                    onSelect={() => {
-                      void onMoveSessionToFolder(session.id, folder.id);
-                    }}
-                  >
-                    <Folder className="h-3.5 w-3.5" strokeWidth={1.5} />
-                    <span className="truncate">Move to {folder.name}</span>
-                  </DropdownMenuItem>
-                );
-              })
-            : null}
-          {session.projectId && onMoveSessionToFolder ? (
-            <DropdownMenuItem
-              onSelect={() => {
-                void onMoveSessionToFolder(session.id, null);
-              }}
-            >
-              <X className="h-3.5 w-3.5" strokeWidth={1.5} />
-              <span>Remove from folder</span>
-            </DropdownMenuItem>
-          ) : null}
-          <DropdownMenuItem
-            disabled={isArchivedReview}
-            onSelect={() => {
-              if (session.status === "archived") {
-                onUnarchiveSession(session);
-                return;
-              }
-              onArchiveSession(session);
-            }}
-          >
-            <Archive className="h-3.5 w-3.5" strokeWidth={1.5} />
-            <span>
-              {isArchivedReview
-                ? "Review history is read-only"
-                : session.status === "archived"
-                  ? "Unarchive chat"
-                  : "Archive chat"}
-            </span>
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </span>
-  ) : null;
-
-  const actionButtonsContainer = isMobile ? (
-    mobileActionMenu
-  ) : actionButtons ? (
-    <span
-      className={`absolute top-1/2 right-1 flex shrink-0 -translate-y-1/2 items-center justify-end gap-0.5 rounded-md pl-5 pr-0.5 ${
-        isActive
-          ? "bg-gradient-to-l from-sidebar via-sidebar/95 to-transparent"
-          : "bg-gradient-to-l from-sidebar via-sidebar/95 to-transparent"
-      }`}
-    >
-      {actionButtons}
-    </span>
-  ) : null;
-
-  const sessionButton = (
-    <button
-      type="button"
-      title={[
-        session.title,
-        hasRepo ? `${repoOwner}/${repoName}` : "",
-        session.branch ?? "",
-      ]
-        .filter(Boolean)
-        .join(" · ")}
-      className={`group relative flex h-8 w-full items-center gap-2 rounded-xl border px-2.5 text-left outline-none transition-[background-color,border-color,opacity] duration-120 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer focus-visible:ring-1 focus-visible:ring-ring ${
-        isMobile ? "h-9 pr-9" : ""
-      } ${
-        isActive
-          ? "border-border/80 bg-foreground/[0.06] text-foreground"
-          : "border-transparent hover:bg-foreground/[0.045]"
-      } ${isPending ? "opacity-75" : "opacity-100"}`}
-      onClick={() => {
-        if (isMobile) setOpenMobile(false);
-        onSessionClick(session);
-      }}
-      onFocus={() => onSessionPrefetch(session)}
-      aria-busy={isPending}
-    >
-      {session.hasStreaming ? (
-        <Loader2
-          className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground"
-          strokeWidth={1.5}
-        />
-      ) : null}
-      <span className="min-w-0 flex-1 text-left">
-        <p
-          className={`truncate text-[13px] leading-[18px] transition-colors duration-120 ${
-            isActive
-              ? "font-medium text-foreground"
-              : session.hasUnread
-                ? "font-medium text-foreground"
-                : "font-normal text-foreground/80 group-hover:text-foreground"
-          }`}
-        >
-          {session.title}
-        </p>
-      </span>
-      {!actionButtons ? (
-        session.hasUnread && !isActive ? (
-          <span
-            className="mr-0.5 size-2 shrink-0 rounded-full bg-foreground/70 ring-4 ring-foreground/10"
-            aria-label="Unread activity"
-          />
-        ) : ageLabel ? (
-          <span
-            suppressHydrationWarning
-            className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground/70"
-          >
-            {ageLabel}
-          </span>
-        ) : null
-      ) : null}
-    </button>
-  );
-
-  const rowButton = isRenaming ? (
-    <div
-      className={`group relative flex h-8 w-full items-center gap-2 rounded-xl border border-border bg-background px-2.5 text-left outline-none transition-[background-color,opacity] ${
-        renamePending ? "opacity-80" : "opacity-100"
-      }`}
-      style={sessionRowPerformanceStyle}
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
-    >
-      <span className="min-w-0 flex-1 text-left">
-        <input
-          ref={renameInputRef}
-          value={renameValue}
-          onChange={(event) => setRenameValue(event.target.value)}
-          onBlur={() => {
-            void handleFinishRename();
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              void handleFinishRename();
-            } else if (event.key === "Escape") {
-              event.preventDefault();
-              handleCancelRename();
-            }
-          }}
-          disabled={renamePending}
-          maxLength={120}
-          className="h-5 w-full rounded border-0 bg-transparent p-0 text-[13px] leading-5 text-foreground outline-none"
-        />
-      </span>
-    </div>
-  ) : (
-    <div
-      className="relative"
-      style={sessionRowPerformanceStyle}
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
-    >
-      {sessionButton}
-      {actionButtonsContainer}
-    </div>
-  );
-
-  return rowButton;
-}, areSessionRowsEqual);
-
-function areSessionRowsEqual(
-  prev: SessionRowProps,
-  next: SessionRowProps,
-): boolean {
-  if (prev.isActive !== next.isActive || prev.isPending !== next.isPending) {
-    return false;
-  }
-
-  return (
-    prev.session.id === next.session.id &&
-    prev.session.title === next.session.title &&
-    prev.session.kind === next.session.kind &&
-    prev.session.status === next.session.status &&
-    prev.session.hasStreaming === next.session.hasStreaming &&
-    prev.session.hasUnread === next.session.hasUnread &&
-    prev.session.repoOwner === next.session.repoOwner &&
-    prev.session.repoName === next.session.repoName &&
-    prev.session.projectId === next.session.projectId &&
-    prev.folders === next.folders &&
-    prev.session.branch === next.session.branch &&
-    prev.session.prNumber === next.session.prNumber &&
-    prev.session.prStatus === next.session.prStatus &&
-    prev.session.linesAdded === next.session.linesAdded &&
-    prev.session.linesRemoved === next.session.linesRemoved &&
-    String(prev.session.lastActivityAt) === String(next.session.lastActivityAt)
-  );
 }
 
 export function InboxSidebar({

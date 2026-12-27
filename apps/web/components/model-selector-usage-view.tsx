@@ -39,12 +39,7 @@ function formatResetCountdown(
     : `Fixed ${fallbackWindow} window`;
 }
 
-export function ModelSelectorUsageView({
-  onBack,
-}: {
-  onBack: () => void;
-  contextUsageSlot?: React.ReactNode;
-}) {
+export function ModelSelectorUsageView({ onBack }: { onBack: () => void }) {
   const { data, isLoading } = useBillingMe();
 
   const windows = data?.usageWindows ?? null;

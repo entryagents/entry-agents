@@ -463,6 +463,7 @@ export function SessionLayoutShell({
         cloneUrl: initialSession.cloneUrl,
         branch: initialSession.branch,
         status: initialSession.status,
+        kind: initialSession.kind,
         isolatedRun:
           initialSession.kind !== "interactive" ||
           initialSession.readOnlyGithub,
