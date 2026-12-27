@@ -159,6 +159,7 @@ const TreeRow = memo(function TreeRow({
         if (!node.isDirectory) onPrefetchFile?.(node.path);
       }}
       onKeyDown={(e) => {
+        if (e.defaultPrevented || e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           onActivate(node);
@@ -202,7 +203,7 @@ const TreeRow = memo(function TreeRow({
           <button
             type="button"
             className="rail-btn"
-            tabIndex={-1}
+            tabIndex={isFocused ? 0 : -1}
             aria-label={`Mention ${node.path} in chat`}
             title="Mention in chat"
             onClick={(e) => {
@@ -393,6 +394,12 @@ export function WorkspaceFileTree({
   );
 
   const onTreeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (
+      e.defaultPrevented ||
+      !(e.target instanceof HTMLElement) ||
+      e.target.getAttribute("role") !== "treeitem"
+    )
+      return;
     if (focusIndex < 0) return;
     const row = rows[focusIndex];
     if (!row) return;

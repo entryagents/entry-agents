@@ -988,6 +988,10 @@ export function SessionChatContent({
     sandboxInfo,
     diff,
     diffRefreshing,
+    diffLoading,
+    diffError,
+    diffIsStale,
+    diffCachedAt,
     refreshDiff,
     gitStatus,
     gitStatusLoading,
@@ -3968,6 +3972,10 @@ export function SessionChatContent({
         diffFiles={diff?.files ?? null}
         diffSummary={diff?.summary ?? null}
         diffRefreshing={diffRefreshing}
+        diffLoading={diffLoading}
+        diffError={diffError}
+        diffIsStale={diffIsStale}
+        diffCachedAt={diffCachedAt}
         onCreateRepoClick={() => setRepoDialogOpen(true)}
         autoCommitEnabled={autoCommitToggleValue}
         autoCreatePrEnabled={autoCreatePrToggleValue}

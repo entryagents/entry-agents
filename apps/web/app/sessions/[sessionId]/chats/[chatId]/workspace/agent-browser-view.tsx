@@ -1,5 +1,7 @@
 "use client";
 
+import { isImeComposing } from "@/lib/ime-keyboard";
+
 import { Globe, Loader2, RefreshCw } from "lucide-react";
 import {
   forwardRef,
@@ -439,14 +441,14 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
     };
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (isImeComposing(e.nativeEvent)) return;
       // Let real Tab focus navigation escape the remote viewport.
       // The explicit mobile/text entry below handles composed Unicode/paste.
       if (e.key === "Escape") {
         e.currentTarget.blur();
         return;
       }
-      if (e.metaKey || e.ctrlKey || e.altKey || e.nativeEvent.isComposing)
-        return;
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
       if (e.key.length === 1) {
         e.preventDefault();
         void runAction({ op: "type", text: e.key });
@@ -565,14 +567,20 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
               </div>
               <div className="space-y-1">
                 <p className="text-sm font-medium text-foreground">
-                  {busy ? "Loading page…" : "Browser ready"}
+                  {!canRun
+                    ? "Workspace browser unavailable"
+                    : busy
+                      ? "Loading page…"
+                      : "Browser ready"}
                 </p>
                 <p className="max-w-xs text-xs text-muted-foreground">
-                  {error ??
-                    "Enter any URL in the address bar above to open it."}
+                  {!canRun
+                    ? "A running workspace is required to browse."
+                    : (error ??
+                      "Enter any URL in the address bar above to open it.")}
                 </p>
               </div>
-              {devServerUrl ? (
+              {devServerUrl && canRun ? (
                 <button
                   type="button"
                   onClick={() =>
@@ -608,6 +616,7 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
                 onCompositionStart={() => setComposing(true)}
                 onCompositionEnd={() => setComposing(false)}
                 onKeyDown={(e) => {
+                  if (isImeComposing(e.nativeEvent)) return;
                   if (e.key === "Escape") e.currentTarget.blur();
                 }}
                 disabled={inputPending || !canRun}

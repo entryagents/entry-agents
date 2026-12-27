@@ -594,6 +594,7 @@
 .sable-rail .tk-text {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
   transition: color var(--d-2) var(--ease);
 }
 
@@ -1383,6 +1384,16 @@
 
 /* File preview */
 
+@container rail (max-width: 360px) {
+  .sable-rail .fp-mention {
+    min-width: var(--ctl-h-sm);
+    padding-inline: 6px;
+  }
+  .sable-rail .fp-mention-label {
+    display: none;
+  }
+}
+
 .sable-rail .fp-head {
   padding: 0 10px 0 8px;
 }
@@ -1427,6 +1438,8 @@
 }
 
 .sable-rail .fp-size {
+  flex-shrink: 0;
+  white-space: nowrap;
   font-size: var(--t-micro);
   color: var(--text-3);
 }
@@ -1815,6 +1828,14 @@
 
 /* ───────────── terminal ───────────── */
 
+/* globals.css intentionally preserves preformatted code in the base layer.
+   Terminal output is a wrapped stream, not a horizontally scrolling code block. */
+@layer base {
+  .sable-rail .tm-out {
+    white-space: pre-wrap !important;
+  }
+}
+
 .sable-rail .tm-native {
   background-color: #0b0d11;
   color: #e6edf3;
@@ -1823,6 +1844,10 @@
 .sable-rail .tm-chrome-bar {
   background-color: #10131a;
   border-bottom: 1px solid rgb(255 255 255 / 0.07);
+  color: #c9d1d9;
+}
+
+.sable-rail .tm-chrome-bar .rail-bar-title {
   color: #c9d1d9;
 }
 
@@ -1895,6 +1920,8 @@
   display: inline-flex;
   align-items: baseline;
   flex-shrink: 0;
+  min-width: 0;
+  max-width: 55%;
   user-select: none;
   font-family: var(--font-mono);
   font-size: 12.5px;
@@ -1902,20 +1929,26 @@
 }
 
 .sable-rail .tm-ps1-host {
+  flex-shrink: 0;
   color: #3fb950;
   font-weight: 500;
 }
 
 .sable-rail .tm-ps1-sep {
+  flex-shrink: 0;
   color: #6e7681;
 }
 
 .sable-rail .tm-ps1-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: #58a6ff;
   font-weight: 500;
 }
 
 .sable-rail .tm-ps1-sigil {
+  flex-shrink: 0;
   margin-left: 5px;
   color: #8b949e;
 }
@@ -1923,6 +1956,10 @@
 .sable-rail .tm-cmd-raw {
   flex: 1;
   min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-weight: inherit;
   font-family: var(--font-mono);
   font-size: 12.5px;
   color: #f0f6fc;
@@ -1965,8 +2002,8 @@
 .sable-rail .tm-mini-btn {
   display: inline-grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   border-radius: 4px;
   color: #8b949e;
   cursor: pointer;

@@ -75,6 +75,9 @@ function TaskRow({ todo }: { todo: TodoItem }) {
           <Circle size={10} strokeWidth={1.6} />
         )}
       </span>
+      <span className="sr-only">
+        {isDone ? "Completed: " : active ? "In progress: " : "Pending: "}
+      </span>
       <span className={active ? "tk-text shimmer" : "tk-text"}>
         {todo.content ?? ""}
       </span>
