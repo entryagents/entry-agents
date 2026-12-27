@@ -1,9 +1,11 @@
 import { describe, expect, mock, test } from "bun:test";
+import type { SkillMetadata } from "@entry-agents/agent";
 
 mock.module("server-only", () => ({}));
 
 const state = {
   mockSession: null as Record<string, unknown> | null,
+  cachedSkills: null as SkillMetadata[] | null,
   kickedSessionId: null as string | null,
 };
 
@@ -27,7 +29,7 @@ mock.module("@/lib/sandbox/provisioning-kick", () => ({
 }));
 
 mock.module("@/lib/skills-cache", () => ({
-  getCachedSkills: async () => null,
+  getCachedSkills: async () => state.cachedSkills,
   setCachedSkills: async () => {},
 }));
 
@@ -67,6 +69,33 @@ describe("resolveChatSandboxRuntime instant startup", () => {
     expect(result.skills.length).toBeGreaterThan(0);
     expect(result.skills.map((s) => s.name)).toContain("agent-browser");
     expect(result.skills.map((s) => s.name)).toContain("sandbox");
+    expect(result.skills.map((s) => s.name)).toContain("video");
+  });
+
+  test("adds new built-in video to stale discovery without provisioning or replacing a custom skill", async () => {
+    state.kickedSessionId = null;
+    state.cachedSkills = [
+      {
+        name: "sandbox",
+        description: "Custom sandbox instructions",
+        path: "/workspace/custom/sandbox",
+        filename: "SKILL.md",
+        options: {},
+      },
+    ];
+    try {
+      const result = await resolveChatSandboxRuntime({
+        userId: "user-1",
+        sessionId: "session-1",
+      });
+      expect(result.skills.map((item) => item.name)).toContain("video");
+      expect(result.skills.find((item) => item.name === "sandbox")).toEqual(
+        state.cachedSkills[0],
+      );
+      expect(getKickedSessionId()).toBeNull();
+    } finally {
+      state.cachedSkills = null;
+    }
   });
 
   test("retained retired Modal volume is not offered to the agent as a live workspace", async () => {

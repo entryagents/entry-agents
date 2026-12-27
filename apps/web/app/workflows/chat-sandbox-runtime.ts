@@ -32,11 +32,15 @@ async function cachedSessionSkills(params: {
 }): Promise<DiscoveredSkills> {
   const { getCachedSkills } = await import("@/lib/skills-cache");
   const cached = await getCachedSkills(params.sessionId, params.sandboxState);
-  if (cached !== null && cached.length > 0) {
-    return cached;
-  }
-  const { getBuiltinSkillsMetadata } = await import("@entry-agents/agent");
-  return getBuiltinSkillsMetadata();
+  const { getBuiltinSkillsMetadata } =
+    await import("@entry-agents/agent/builtin-skills");
+  const builtins = getBuiltinSkillsMetadata();
+  const discovered = cached ?? [];
+  const names = new Set(discovered.map((skill) => skill.name.toLowerCase()));
+  return [
+    ...discovered,
+    ...builtins.filter((skill) => !names.has(skill.name.toLowerCase())),
+  ];
 }
 
 type ReadySessionSandbox = {

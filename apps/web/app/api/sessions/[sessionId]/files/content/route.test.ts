@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import * as realLibSessionContext from "@/app/api/sessions/_lib/session-context";
 import * as realDbSessions from "@/lib/db/sessions";
 import * as realSandboxUtils from "@/lib/sandbox/utils";
@@ -62,6 +63,7 @@ let ownedSessionResult: OwnedSessionResult = {
 };
 let connectSandboxError: Error | null = null;
 let statImplementation: (path: string) => Promise<TestStats>;
+let binaryFixture: Buffer | null = null;
 let readFileImplementation: (
   path: string,
   encoding: "utf-8",
@@ -91,6 +93,7 @@ mock.module("@entry-agents/sandbox", () => ({
         return readFileImplementation(path, encoding);
       },
       readFileBuffer: async (path: string) =>
+        binaryFixture ??
         Buffer.from(await readFileImplementation(path, "utf-8"), "utf-8"),
     };
   },
@@ -137,6 +140,7 @@ describe("/api/sessions/[sessionId]/files/content", () => {
     readFileCalls.length = 0;
     updateCalls.length = 0;
     connectSandboxError = null;
+    binaryFixture = null;
     authResult = { ok: true, userId: "user-1" };
     ownedSessionResult = {
       ok: true,
@@ -252,6 +256,60 @@ describe("/api/sessions/[sessionId]/files/content", () => {
     expect(body.kind).toBe("image");
     expect(body.mimeType).toBe("image/png");
     expect(body.contentBase64).toBe(Buffer.from("\0PNG").toString("base64"));
+  });
+
+  test("returns exact private MP4 preview bytes and authenticated download", async () => {
+    // Supply the locally rendered MP4 for the full delivery smoke test. In
+    // ordinary CI the binary transport contract does not require FFmpeg.
+    const fixturePath = process.env.ENTRY_VIDEO_TEST_LOCAL_MP4;
+    const bytes = fixturePath
+      ? readFileSync(fixturePath)
+      : Buffer.from([0, 0, 0, 12, 102, 116, 121, 112, 105, 115, 111, 109]);
+    binaryFixture = bytes;
+    statImplementation = async () => ({
+      isDirectory: () => false,
+      isFile: () => true,
+      size: bytes.length,
+    });
+    const { GET } = await loadRouteModule();
+    const url =
+      "http://localhost/api/sessions/session-1/files/content?path=video/output/preview.mp4";
+    const preview = await GET(new Request(url), createContext());
+    expect(preview.status).toBe(200);
+    expect(preview.headers.get("Cache-Control")).toContain("private");
+    const body = (await preview.json()) as {
+      kind: string;
+      mimeType: string;
+      size: number;
+      contentBase64: string;
+    };
+    expect(body).toMatchObject({
+      kind: "video",
+      mimeType: "video/mp4",
+      size: bytes.length,
+    });
+    expect(Buffer.from(body.contentBase64, "base64").equals(bytes)).toBe(true);
+
+    const download = await GET(
+      new Request(url + "&download=1"),
+      createContext(),
+    );
+    expect(download.status).toBe(200);
+    expect(download.headers.get("Cache-Control")).toBe("no-store");
+    expect(download.headers.get("Content-Type")).toBe("video/mp4");
+    expect(download.headers.get("Content-Disposition")).toBe(
+      'attachment; filename="preview.mp4"',
+    );
+    expect(Buffer.from(await download.arrayBuffer()).equals(bytes)).toBe(true);
+
+    authResult = {
+      ok: false,
+      response: Response.json({ error: "Not authenticated" }, { status: 401 }),
+    };
+    expect(
+      (await GET(new Request(url + "&download=1"), createContext())).status,
+    ).toBe(401);
+    expect(connectCalls).toHaveLength(2);
   });
 
   test("rejects directories instead of trying to read them", async () => {

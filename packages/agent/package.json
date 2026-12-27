@@ -6,6 +6,7 @@
   "main": "./index.ts",
   "exports": {
     ".": "./index.ts",
+    "./builtin-skills": "./skills/builtin/seed.ts",
     "./github-pr-patch": "./tools/github-pr-patch.ts",
     "./review-submission": "./review-submission.ts",
     "./cache-usage": "./cache-usage.ts",

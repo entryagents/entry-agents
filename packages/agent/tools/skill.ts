@@ -4,6 +4,7 @@ import { z } from "zod";
 import { getSandbox } from "./utils";
 import {
   BUILTIN_SKILLS,
+  ensureBuiltinVideoBundle,
   getBuiltinSkillsMetadata,
 } from "../skills/builtin/seed";
 import {
@@ -11,6 +12,7 @@ import {
   substituteArguments,
   injectSkillDirectory,
 } from "../skills/loader";
+import { parseSkillFrontmatter } from "../skills/discovery";
 import type { SkillMetadata } from "../skills/types";
 
 /**
@@ -84,12 +86,50 @@ Important:
     }
 
     // Load skill content via sandbox, falling back to in-memory BUILTIN_SKILLS
-    const skillFilePath = path.join(foundSkill.path, foundSkill.filename);
+    let skillPath = foundSkill.path;
+    const skillFilePath = path.join(skillPath, foundSkill.filename);
     let fileContent: string | undefined;
     try {
       const sandbox = await getSandbox(experimental_context, "skill");
-      fileContent = await sandbox.readFile(skillFilePath, "utf-8");
+      if (normalizedSkillName === "video") {
+        // The static fallback is metadata, not proof of a physical install.
+        // Resolve HOME only for a built-in invocation; a discovered project
+        // override retains its own manifest and directory.
+        const builtin = getBuiltinSkillsMetadata().find(
+          (item) => item.name === "video",
+        );
+        if (builtin && skillPath === builtin.path) {
+          const home = await sandbox.exec(
+            'printf %s "$HOME"',
+            sandbox.workingDirectory,
+            5_000,
+          );
+          const directory = home.success ? home.stdout.trim() : "";
+          if (!path.posix.isAbsolute(directory) || directory.includes("\0")) {
+            throw new Error("Workspace home unavailable");
+          }
+          skillPath = path.posix.join(directory, ".agents", "skills", "video");
+          fileContent = await ensureBuiltinVideoBundle(sandbox, skillPath);
+        } else {
+          fileContent = await sandbox.readFile(skillFilePath, "utf-8");
+          // A discovered exact bundled manifest may have been partially seeded.
+          const manifest = BUILTIN_SKILLS.find((item) => item.name === "video")
+            ?.files["SKILL.md"];
+          if (fileContent === manifest) {
+            fileContent = await ensureBuiltinVideoBundle(sandbox, skillPath);
+          }
+        }
+      } else {
+        fileContent = await sandbox.readFile(skillFilePath, "utf-8");
+      }
     } catch (err) {
+      if (normalizedSkillName === "video") {
+        return {
+          success: false,
+          error:
+            "Video skill needs its complete files in a ready workspace. Retry after the workspace is ready.",
+        };
+      }
       const builtinMatch = BUILTIN_SKILLS.find(
         (b) => b.name.toLowerCase() === normalizedSkillName,
       );
@@ -105,11 +145,26 @@ Important:
       }
     }
 
+    if (normalizedSkillName === "video") {
+      const current = parseSkillFrontmatter(fileContent);
+      if (
+        !current.success ||
+        current.data.name.toLowerCase() !== normalizedSkillName ||
+        current.data["disable-model-invocation"] === true
+      ) {
+        return {
+          success: false,
+          error:
+            "Video skill's current manifest is invalid or disables model invocation.",
+        };
+      }
+    }
+
     // Parse and extract body (skip frontmatter)
     const body = extractSkillBody(fileContent);
 
     // Inject skill directory for script access
-    const bodyWithDir = injectSkillDirectory(body, foundSkill.path);
+    const bodyWithDir = injectSkillDirectory(body, skillPath);
 
     // Substitute arguments
     const content = substituteArguments(bodyWithDir, args);
@@ -117,7 +172,7 @@ Important:
     return {
       success: true,
       skillName: skill,
-      skillPath: foundSkill.path,
+      skillPath,
       content,
     };
   },

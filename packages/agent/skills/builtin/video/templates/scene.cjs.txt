@@ -1,0 +1,456 @@
+// Custom example. A single landscape, drawn continuously across three shots.
+// Replace the module body for a new project. No asset or external font required.
+module.exports = ({ c, W, H, t, elapsed, index, s, film, box, ease, clamp, text }) => {
+  const { sin, cos, PI, exp, pow } = Math;
+  const rand = (n) => {
+    const v = sin(n * 292.03 + 8.21) * 1743.86;
+    return v - Math.floor(v);
+  };
+  const hue = (a, b, f) => "rgb(" + a.map((n, i) => Math.round(n + (b[i] - n) * f)).join(",") + ")";
+  const late = ease(Math.max(0, t - 6.9) / 8);
+  const sky = c.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, hue([21, 36, 68], [7, 12, 39], late));
+  sky.addColorStop(0.36, hue([129, 111, 149], [45, 65, 105], late));
+  sky.addColorStop(0.62, hue([248, 164, 136], [207, 118, 134], late));
+  sky.addColorStop(0.82, hue([255, 215, 146], [255, 159, 113], late));
+  sky.addColorStop(1, "#df8876");
+  box(0, 0, W, H, sky);
+  const k = Math.min(W, H);
+  const path = (points, fill, line, stroke = 1) => {
+    c.beginPath();
+    points.forEach(([x, y], i) => (i === 0 ? c.moveTo(x, y) : c.lineTo(x, y)));
+    if (fill) {
+      c.closePath();
+      c.fillStyle = fill;
+      c.fill();
+    }
+    if (line) {
+      c.lineWidth = stroke;
+      c.strokeStyle = line;
+      c.stroke();
+    }
+  };
+  const disc = (x, y, r, col) => {
+    c.beginPath();
+    c.arc(x, y, r, 0, PI * 2);
+    c.fillStyle = col;
+    c.fill();
+  };
+  const x0 = W * 0.225,
+    x1 = W * 0.813,
+    y0 = H * 0.652,
+    span = x1 - x0;
+  const xs = W * (0.664 - (0.028 * t) / 13.5),
+    ys = H * (0.401 + (0.23 * t) / 13.5);
+  const warm = c.createRadialGradient(xs, ys, 0, xs, ys, k * 0.54);
+  warm.addColorStop(0, "#ffd8a7cc");
+  warm.addColorStop(0.36, "#ff98724f");
+  warm.addColorStop(1, "#ff815700");
+  box(0, 0, W, H, warm);
+  for (let i = 0; i < 95; i++) {
+    c.globalAlpha = (0.18 + 0.56 * late) * (0.64 + 0.36 * sin(t * 2 + 4 * i));
+    disc(W * rand(i), H * rand(71 + i) * 0.47, k * (0.00068 + 0.0012 * rand(i + 45)), "#ffffe8");
+  }
+  c.globalAlpha = 1;
+  disc(xs, ys, k * 0.091, "#ffe2a7");
+  for (let i = 0; i < 33; i++) {
+    let y = H * (0.33 + 0.32 * rand(23 * i)),
+      x = W * (rand(302 + i) - 0.2 + t * (0.001 + 0.002 * rand(i)));
+    const len = W * (0.025 + 0.2 * rand(121 + i)),
+      h = k * (0.001 + 0.005 * rand(i + 2));
+    path(
+      [
+        [x, y],
+        [x + len * 0.38, y - h],
+        [x + len, y],
+        [x + len * 0.36, y + h * 0.62],
+      ],
+      "#ffdfbd5a",
+    );
+  }
+  function ridge(offset, amp, base, j) {
+    const pts = [[-5, H]];
+    for (let i = -2; i <= 110; i++) {
+      const x = i / 104,
+        u = x + 0.0017 * j * t;
+      const y =
+        offset +
+        amp *
+          (0.38 * sin((11 + j * 2) * u + j) +
+            0.42 * sin(26 * u + j * 5) +
+            0.18 * sin(69 * u + j * 3) +
+            0.15 * (rand(i * j + 37) - 0.5));
+      pts.push([x * W, y * H]);
+    }
+    pts.push([W + 50, H]);
+    path(pts, base);
+  }
+  ridge(0.55, 0.067, hue([183, 124, 140], [113, 76, 122], late), 1);
+  ridge(0.61, 0.087, hue([130, 91, 121], [70, 66, 116], late), 2);
+  ridge(0.69, 0.08, hue([85, 71, 113], [55, 48, 90], late), 3);
+  ridge(0.76, 0.058, hue([62, 58, 90], [31, 39, 76], late), 4);
+  // Switchbacks in the water below.
+  const river = c.createLinearGradient(0, H * 0.76, 0, H);
+  river.addColorStop(0, "#fcb297");
+  river.addColorStop(1, "#7e6e9c");
+  path(
+    [
+      [0.58, 0.766],
+      [0.43, 0.811],
+      [0.624, 0.85],
+      [0.36, 0.92],
+      [0.22, 1],
+      [0.48, 1],
+      [0.501, 0.93],
+      [0.722, 0.848],
+      [0.472, 0.806],
+    ].map(([x, y]) => [x * W, y * H]),
+    river,
+  );
+  for (let i = 0; i < 34; i++) {
+    const y = 0.86 + rand(i) * 0.14,
+      x = 0.62 - (y - 0.86) * 1.9 + 0.037 * sin(i * 141 + t);
+    box(x * W, y * H, rand(i + 34) * 0.041 * W, k * 0.0014, "#ffdcac80");
+  }
+  function fir(x, y, h, ink) {
+    box(x - h * 0.014, y - h * 0.76, h * 0.033, h * 0.8, ink);
+    for (let i = 0; i < 4; i++) {
+      const u = i * 0.18;
+      path(
+        [
+          [x - h * (0.084 + u * 0.14), y - h * (0.61 - u)],
+          [x, y - h * (1 - u)],
+          [x + h * (0.086 + u * 0.14), y - h * (0.59 - u)],
+        ],
+        ink,
+      );
+    }
+  }
+  for (let j = 0; j < 2; j++) {
+    const ink = j ? "#17213e" : "#292d51";
+    const edge = [];
+    for (let i = 0; i <= 165; i++) {
+      const x = i / 165;
+      const y = 0.76 + j * 0.07 + 0.153 * sin(PI * x) + 0.017 * sin(x * 21 + 4 * j) - 0.045 * x;
+      edge.push([W * x, H * y]);
+      if (Math.abs(x - 0.48) > 0.105) fir(W * x, H * y, k * (0.02 + 0.051 * rand(i + 32 * j)), ink);
+    }
+    path([...edge, [W, H], [0, H]], ink);
+  }
+  // Sunlit granite above the valley.
+  const face = [
+    [0, 0.425],
+    [0.032, 0.365],
+    [0.055, 0.356],
+    [0.093, 0.435],
+    [0.11, 0.46],
+    [0.154, 0.445],
+    [0.228, 0.352],
+    [0.26, 0.343],
+    [0.31, 0.24],
+  ].map(([x, y]) => [x1 + x * W, y * H]);
+  path([[x1, H], ...face, [W + W * 0.3, H]], "#1a2039");
+  path(
+    [
+      [x1, H],
+      face[0],
+      face[1],
+      face[2],
+      [x1 + 0.031 * W, 0.525 * H],
+      [x1 + 0.067 * W, 0.451 * H],
+      [x1 + 0.053 * W, 0.655 * H],
+      [x1 + 0.079 * W, 0.592 * H],
+      [x1 + 0.036 * W, 0.86 * H],
+    ],
+    "#64405a",
+  );
+  path(
+    [
+      face[0],
+      face[1],
+      face[2],
+      [x1 + 0.018 * W, 0.463 * H],
+      [x1 + 0.006 * W, 0.641 * H],
+      [x1, 0.65 * H],
+    ],
+    "#fa9060",
+  );
+  path(
+    [
+      face[3],
+      face[4],
+      face[5],
+      [x1 + 0.101 * W, 0.584 * H],
+      [x1 + 0.115 * W, 0.49 * H],
+      [x1 + 0.066 * W, 0.632 * H],
+    ],
+    "#3c334f",
+  );
+  for (let i = 0; i < 27; i++) {
+    let x = x1 + 0.01 * W + 0.16 * W * rand(i + 90),
+      y = H * (0.47 + 0.34 * rand(21 + i)),
+      h = H * (0.04 + 0.19 * rand(i));
+    path(
+      [
+        [x, y],
+        [x + k * 0.005, y - h * 0.04],
+        [x - k * 0.018, y + h],
+      ],
+      "#f8a0691e",
+    );
+  }
+  const foreground = "#0c1429";
+  for (let i = 0; i < 14; i++)
+    fir(
+      (0.01 + 0.138 * rand(i + 214)) * W,
+      (0.68 + 0.05 * rand(i)) * H,
+      k * (0.05 + 0.165 * rand(43 + i)),
+      foreground,
+    );
+  path(
+    [
+      [0, H * 0.665],
+      [W * 0.12, H * 0.697],
+      [W * 0.252, H * 0.702],
+      [W * 0.273, H * 0.718],
+      [W * 0.245, H * 0.762],
+      [W * 0.247, H * 0.806],
+      [W * 0.219, H * 0.847],
+      [W * 0.204, H * 0.975],
+      [W * 0.267, H],
+      [0, H],
+    ],
+    foreground,
+  );
+  path(
+    [
+      [W * 0.15, H * 0.699],
+      [W * 0.252, H * 0.702],
+      [W * 0.273, H * 0.718],
+      [W * 0.213, H * 0.709],
+    ],
+    "#c97a61",
+  );
+  path(
+    [
+      [W * 0.273, H * 0.718],
+      [W * 0.245, H * 0.762],
+      [W * 0.247, H * 0.806],
+      [W * 0.215, H * 0.742],
+    ],
+    "#383049",
+  );
+  for (let i = 0; i < 19; i++)
+    fir(
+      W * (0.738 + 0.28 * rand(44 + i)),
+      H * (1.04 - 0.24 * rand(i + 76)),
+      k * (0.052 + 0.16 * rand(i + 76)),
+      foreground,
+    );
+  path(
+    [
+      [0.692 * W, H],
+      [0.822 * W, H * 0.83],
+      [W, H * 0.761],
+      [W, H],
+    ],
+    foreground,
+  );
+  // A hiker on the ledge. The scarf has its own moving silhouette.
+  c.save();
+  c.translate(x0, H * 0.702);
+  c.scale(k / 1080, k / 1080);
+  c.lineCap = "round";
+  path(
+    [
+      [-12, 0],
+      [-5, -25],
+      [7, 0],
+    ],
+    null,
+    "#0a1020",
+    8,
+  );
+  path(
+    [
+      [-4, -50],
+      [-17, -48],
+      [-21, -28],
+      [-10, -22],
+      [3, -29],
+    ],
+    "#38203b",
+  );
+  disc(-3, -55, 9, "#121a2d");
+  path(
+    [
+      [-10, -48],
+      [1, -48],
+      [9, -22],
+      [-12, -20],
+    ],
+    "#ff6535",
+  );
+  const open = clamp(Math.abs(t - 0.95) / 0.24);
+  path(
+    [
+      [-5, -44],
+      [6, -36],
+      [16, -46 + open * 10],
+    ],
+    null,
+    "#ed633a",
+    5,
+  );
+  path(
+    [
+      [-7, -40],
+      [4, -34],
+      [16, -46 - open * 12],
+    ],
+    null,
+    "#ffc36e",
+    5,
+  );
+  path(
+    [
+      [-10, -47],
+      [-25, -43 + sin(t * 6) * 3],
+      [-49, -49 + sin(t * 5.7) * 5],
+      [-39, -40 + sin(t * 5.7) * 6],
+      [-24, -39 + sin(t * 6) * 3],
+      [-8, -43],
+    ],
+    "#ff6a3d",
+  );
+  c.restore();
+  // Physical reflection drawn as the visible parts of a source and virtual source.
+  c.save();
+  c.beginPath();
+  c.rect(x0 + 10, H * 0.315, span - 9, H * 0.52);
+  c.clip();
+  const dist = (span * (t - 0.95)) / 4.05;
+  const bright = "#ffe6a6",
+    cool = "#97fff1";
+  for (let z = 0; z < 2; z++) {
+    const anchor = z ? 2 * x1 - x0 : x0;
+    for (let i = 0; i < 5; i++) {
+      const r = dist - i * 0.022 * k;
+      if (r <= 0) continue;
+      c.globalAlpha = (1 - i * 0.18) * clamp(r / (0.06 * k)) * clamp((9.99 - t) / 0.7);
+      c.strokeStyle = z ? cool : bright;
+      c.lineWidth = k * (i ? 0.0021 : 0.0045);
+      c.beginPath();
+      c.arc(anchor, y0, r, 0, PI * 2);
+      c.stroke();
+    }
+  }
+  c.globalAlpha = 1;
+  c.restore();
+  function flare(x, y, when, hue) {
+    let age = t - when;
+    if (age < 0 || age > 1.25) return;
+    const q = age / 1.25,
+      r = 1 + ease(q) * k * 0.118;
+    c.strokeStyle = hue;
+    c.globalAlpha = pow(1 - q, 2);
+    c.lineWidth = k * 0.005;
+    c.beginPath();
+    c.arc(x, y, r, 0, PI * 2);
+    c.stroke();
+    disc(x, y, k * 0.014, hue);
+    c.globalAlpha = 1;
+  }
+  flare(x0, y0, 0.95, bright);
+  flare(x1, y0, 5, cool);
+  flare(x0, y0, 9.05, cool);
+  if (t > 9.03) {
+    c.save();
+    c.globalAlpha = clamp((t - 9.03) / 0.55);
+    const bar = H * 0.599,
+      x = clamp((t - 9.04) / 0.8);
+    path(
+      [
+        [x0, bar],
+        [x0 + span * x, bar],
+      ],
+      null,
+      bright,
+      k * 0.0026,
+    );
+    path(
+      [
+        [x1, bar + k * 0.035],
+        [x1 - span * x, bar + k * 0.035],
+      ],
+      null,
+      cool,
+      k * 0.0026,
+    );
+    if (x === 1) {
+      for (const [xx, yy, sign, col] of [
+        [x1, bar, 1, bright],
+        [x0, bar + k * 0.035, -1, cool],
+      ]) {
+        path(
+          [
+            [xx, yy],
+            [xx - sign * k * 0.018, yy - k * 0.009],
+            [xx - sign * k * 0.018, yy + k * 0.009],
+          ],
+          col,
+        );
+      }
+    }
+    c.restore();
+  }
+  const tall = H > W;
+  const px = W * 0.072,
+    py = H * (tall ? 0.126 : 0.128);
+  const ink = "#fff6df",
+    mint = "#aaffdf";
+
+  c.save();
+  const title = s.lines || ["An echo"];
+  const z = tall ? 0.091 * k : 0.097 * k;
+  box(px, py - k * 0.021, k * 0.037, k * 0.005, mint);
+  text(
+    "SOUND    /    " + String(index + 1).padStart(2, "0"),
+    px + k * 0.056,
+    py - k * 0.011,
+    k * 0.03,
+    mint,
+    k * 0.48,
+    "left",
+    "Mono",
+  );
+  for (let i = 0; i < title.length; i++) {
+    const q = ease((elapsed - i * 0.085) / 0.45);
+    c.globalAlpha = q;
+    text(
+      title[i],
+      px,
+      py + z * (i + 1.05) + k * 0.039 * (1 - q),
+      z,
+      ink,
+      Math.min(W * 0.84, k * 1.18),
+    );
+  }
+  c.restore();
+  // A small metronome of concentric rings in the upper corner.
+  for (let i = 0; i < 3; i++) {
+    c.globalAlpha = 0.85 - 0.19 * i;
+    c.lineWidth = k * 0.0024;
+    c.strokeStyle = ink;
+    c.beginPath();
+    c.arc(0.91 * W, py - k * 0.018, k * (0.012 + i * 0.009 + sin(t * 3 - i) * 0.003), 0, 2 * PI);
+    c.stroke();
+  }
+  c.globalAlpha = 1;
+  const end = clamp((13.49 - t) / 0.54);
+  if (end < 1) {
+    c.globalAlpha = 1 - end;
+    box(0, 0, W, H, "#101529");
+    c.globalAlpha = 1;
+  }
+};
