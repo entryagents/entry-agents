@@ -62,9 +62,35 @@ describe("composer responsive interaction layout", () => {
     expect(html).toContain('class="composer-model-controls"');
     expect(html).toContain('class="composer-action-controls"');
     expect(html).toContain('aria-label="Attach files"');
-    expect(html).toContain('aria-label="Change model"');
+    expect(html).toContain('data-composer-model=""');
+    expect(html).toContain('data-composer-permission=""');
+    expect(html).toContain('data-composer-permission-label=""');
+    expect(html).toContain('aria-label="Permissions: Ask"');
+    expect(html).toContain(
+      'aria-label="Change model: Long model name for narrow split panels"',
+    );
     expect(html).toContain('aria-label="Context 95% used"');
     expect(html).toContain('aria-label="Send message"');
+  });
+
+  test("busy draft retains separate queue and inbox actions, with the selected model named", () => {
+    const html = renderToStaticMarkup(
+      <ChatComposer
+        {...defaultProps}
+        isChatInFlight
+        hasPendingResponse
+        initialDraftText="Continue with the next task"
+        queuedCount={5}
+        inboxUnreadCount={2}
+        permissionMode="fullAccess"
+      />,
+    );
+    expect(html).toContain('aria-label="Queue message"');
+    expect(html).toContain('aria-label="Send to agent inbox"');
+    expect(html).toContain('aria-label="Permissions: Full access"');
+    expect(html).toContain(
+      'aria-label="Change model: Long model name for narrow split panels"',
+    );
   });
 
   test("busy composer identifies the stop action", () => {

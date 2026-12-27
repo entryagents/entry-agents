@@ -147,7 +147,7 @@ export const SessionRow = memo(function SessionRow({
         <DropdownMenuTrigger asChild>
           <button
             type="button"
-            className="side-row-action inline-flex size-8 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
+            className="side-row-action inline-flex size-7 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
             aria-label={`Actions for ${session.title}`}
             onClick={(event) => event.stopPropagation()}
           >

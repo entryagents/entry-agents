@@ -282,12 +282,9 @@
 }
 
 @media (pointer: coarse) {
-  .sable-topbar {
-    height: 52px;
-  }
   .sable-topbar .topbar-icon-btn,
   .sable-topbar .topbar-home {
-    width: 44px;
-    height: 44px;
+    width: 36px;
+    height: 36px;
   }
 }

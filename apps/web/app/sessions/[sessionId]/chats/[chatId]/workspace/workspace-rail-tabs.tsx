@@ -76,11 +76,11 @@ function useRowLayout(
     const longest = Math.ceil(
       Math.max(...RAIL_TABS.map((t) => textWidth(t.label, font))),
     );
-    const touch = window.matchMedia("(pointer: coarse)");
+    const mobile = window.matchMedia("(pointer: coarse), (max-width: 767px)");
     const decide = (w: number) => {
       const next = calculateRailTabLayout(
         w,
-        touch.matches,
+        mobile.matches,
         [...countKey].map((count) => count === "1"),
         longest,
       );
@@ -96,10 +96,10 @@ function useRowLayout(
       if (entry) decide(entry.contentRect.width);
     });
     ro.observe(el);
-    touch.addEventListener("change", update);
+    mobile.addEventListener("change", update);
     return () => {
       ro.disconnect();
-      touch.removeEventListener("change", update);
+      mobile.removeEventListener("change", update);
     };
   }, [ref, countKey]);
 

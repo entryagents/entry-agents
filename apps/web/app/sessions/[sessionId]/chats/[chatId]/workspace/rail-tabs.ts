@@ -51,11 +51,11 @@ export const RAIL_TAB_GAP = 2;
  * even when the selected overflow tab carries a four-character count. */
 export function calculateRailTabLayout(
   availableWidth: number,
-  touch: boolean,
+  compactMobile: boolean,
   primaryHasCount: readonly boolean[],
   longestLabelWidth: number,
 ): { fit: number; labels: boolean } {
-  const tabSize = touch ? 44 : 28;
+  const tabSize = compactMobile ? 32 : 28;
   const countRoom = 30;
   const caretRoom = 14;
   let used = tabSize + caretRoom + countRoom + RAIL_TAB_GAP;

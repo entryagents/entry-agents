@@ -75,6 +75,7 @@ export function ContextUsageHeaderButton({
     <button
       type="button"
       onClick={variant === "panel" ? onOpenContextPanel : undefined}
+      data-composer-context=""
       data-warn={view.warn ? "" : undefined}
       aria-label={`Context ${pctDisplay}% used${view.warn ? ", near limit" : ""}`}
       className={cn(
@@ -113,7 +114,9 @@ export function ContextUsageHeaderButton({
           transform="rotate(-90 8 8)"
         />
       </svg>
-      <span className="tabular-nums">{pctDisplay}%</span>
+      <span data-composer-context-label="" className="tabular-nums">
+        {pctDisplay}%
+      </span>
     </button>
   );
 

@@ -218,7 +218,8 @@ export function ModelSelectorCompact({
       type="button"
       disabled={disabled}
       onClick={isMobile ? () => setOpen(true) : undefined}
-      aria-label="Change model"
+      data-composer-model=""
+      aria-label={`Change model: ${displayText}${selectedEffortLabel ? `, ${selectedEffortLabel} reasoning` : ""}`}
       aria-keyshortcuts="Meta+Alt+/"
       title={
         isSelectedModelLocked

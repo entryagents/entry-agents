@@ -1216,6 +1216,7 @@ export const ChatComposer = memo(
                         variant="ghost"
                         size="icon"
                         onClick={openFilePicker}
+                        data-composer-icon=""
                         aria-label="Attach files"
                         disabled={isArchived}
                         className="h-8 w-8 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
@@ -1272,6 +1273,7 @@ export const ChatComposer = memo(
                         size="icon"
                         onClick={handleMicClick}
                         disabled={isArchived}
+                        data-composer-icon=""
                         aria-label="Start voice input"
                         className="h-8 w-8 rounded-full text-muted-foreground transition-colors hover:text-foreground"
                       >
@@ -1302,6 +1304,7 @@ export const ChatComposer = memo(
                           type="button"
                           size="icon"
                           onClick={onStopStream}
+                          data-composer-icon=""
                           aria-label="Stop response"
                           className="h-8 w-8 rounded-full bg-destructive text-destructive-foreground hover:bg-destructive/90"
                           style={{ touchAction: "manipulation" }}
@@ -1314,6 +1317,7 @@ export const ChatComposer = memo(
                             <span className="relative inline-flex">
                               <Button
                                 type="submit"
+                                data-composer-icon=""
                                 aria-label={
                                   isShellMode
                                     ? "Run command"
@@ -1392,6 +1396,7 @@ export const ChatComposer = memo(
                                   }
                                 }}
                                 className="h-8 w-8 rounded-full border border-primary/30 bg-primary/10 text-primary hover:bg-primary/20"
+                                data-composer-icon=""
                                 aria-label="Send to agent inbox"
                               >
                                 <Inbox className="h-4 w-4" />

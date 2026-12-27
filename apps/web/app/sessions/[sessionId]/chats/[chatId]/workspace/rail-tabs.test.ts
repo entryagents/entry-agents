@@ -120,7 +120,7 @@ describe("responsive workspace rail", () => {
     for (const width of [150, 200, 250, 280, 320, 360, 390, 460]) {
       for (const touch of [true, false]) {
         const result = calculateRailTabLayout(width, touch, counts, 80);
-        const tab = touch ? 44 : 28;
+        const tab = touch ? 32 : 28;
         const occupied =
           tab +
           14 +
@@ -144,8 +144,8 @@ describe("responsive workspace rail", () => {
 
   it("mobile touch targets reduce visible tab density rather than clipping", () => {
     const counts = [false, false, false, false, false];
-    expect(calculateRailTabLayout(250, true, counts, 70).fit).toBeLessThan(
-      calculateRailTabLayout(250, false, counts, 70).fit,
+    expect(calculateRailTabLayout(230, true, counts, 70).fit).toBeLessThan(
+      calculateRailTabLayout(230, false, counts, 70).fit,
     );
     expect(calculateRailTabLayout(500, true, counts, 70).fit).toBe(5);
   });
