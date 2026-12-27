@@ -21,7 +21,11 @@ pixel decoding or validation of the compressed image stream. Provider
 prompt remains).
 A trusted Vercel public Blob response URL may be used after uploading those
 validated bytes through the configured Blob account; otherwise the tool
-returns a PNG data URL. No fallback provider is called.
+returns a PNG data URL. No fallback provider is called. The tool displays
+images inline by default without demanding a workspace. Only an explicit
+`saveToWorkspace: true` requests an additional workspace file; saving is
+best-effort and does not discard the generated image if the workspace
+is unavailable.
 
 The native Vercel tools are advertised only when stored connection
 metadata indicates a credential may still be usable; this is not an OAuth
