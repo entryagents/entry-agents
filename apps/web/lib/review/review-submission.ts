@@ -3,6 +3,7 @@ import {
   readReviewSubmissionReceipt,
   validateReviewSubmission,
   type ReviewSubmission,
+  type ReviewSubmissionAttestation,
 } from "@entry-agents/agent/review-submission";
 import { extractPrReviewPayload } from "./publishable-output";
 
@@ -143,6 +144,7 @@ export function extractTerminalReviewSubmission(
     !part ||
     part.type !== uiToolType ||
     part.state !== "output-available" ||
+    part.preliminary === true ||
     part.providerExecuted === true ||
     typeof part.toolCallId !== "string" ||
     !part.toolCallId
@@ -160,12 +162,14 @@ export function evaluatePrReviewSubmission(params: {
   previousParts: readonly unknown[];
   responseMessages: readonly unknown[];
   attestations: unknown;
+  attestationUnsafe?: boolean;
   finishReason: string | null | undefined;
 }): Evaluation {
   // Durable workflow results cross a serialization boundary. A present malformed
   // attestation must never fall back to text publication or be treated as absent.
   if (!Array.isArray(params.attestations))
     return invalid("attestation_container");
+  if (params.attestationUnsafe === true) return invalid("attestation_count");
   const current = terminalParts(params.parts);
   const modelCalls: Part[] = [];
   const results: Part[] = [];
@@ -241,4 +245,75 @@ export function evaluatePrReviewSubmission(params: {
   if (parseReceipt(call.input, output.value) !== receipt.text)
     return invalid("sdk_receipt_mismatch");
   return { status: "accepted", ...receipt };
+}
+
+type ReviewSubmissionBoundaryProjection = {
+  reviewSubmissionPreflight?: ReviewSubmissionDiagnosticCode;
+  reviewSubmissionMetadataReconstructed?: boolean;
+  reviewSubmissionAttestationUnsafe?: true;
+  reviewSubmissionAttestations?: ReviewSubmissionAttestation[];
+};
+
+/** Transport execution receipts through either complete step return path.
+ * Reconstructed messages are only corroborating evidence, never a source of
+ * attestation. A redacted or ambiguous execution cannot be promoted. */
+export function projectReviewSubmissionBoundary(params: {
+  enabled: boolean;
+  parts: readonly unknown[];
+  previousParts: readonly unknown[];
+  responseMessages: readonly unknown[];
+  attestations: readonly ReviewSubmissionAttestation[];
+  attestationUnsafe: boolean;
+  providerExecutedToolCallIds?: ReadonlySet<string>;
+  redact?: (value: unknown) => unknown;
+  finishReason: string | null | undefined;
+  metadataReconstructed: boolean;
+  /** The recovered loop may normalize a finish to stop; typed review cannot. */
+  recoveredOriginalFinishReason?: string;
+}): ReviewSubmissionBoundaryProjection {
+  if (!params.enabled) return {};
+  // If any receipt was redacted, do not forward *any* receipt: reducing a
+  // duplicate submission to one apparently valid attestation is unsafe.
+  let unsafe =
+    params.attestationUnsafe ||
+    (params.attestations.length > 0 &&
+      params.recoveredOriginalFinishReason !== undefined &&
+      params.recoveredOriginalFinishReason !== "stop" &&
+      params.recoveredOriginalFinishReason !== "tool-calls");
+  try {
+    unsafe ||= params.attestations.some((receipt) =>
+      params.providerExecutedToolCallIds?.has(receipt.toolCallId),
+    );
+    unsafe ||= params.attestations.some(
+      (receipt) =>
+        params.redact &&
+        JSON.stringify(params.redact(receipt)) !== JSON.stringify(receipt),
+    );
+  } catch {
+    unsafe = true;
+  }
+  const attestations = unsafe ? [] : [...params.attestations];
+  let preflight: ReviewSubmissionDiagnosticCode = "unavailable";
+  try {
+    preflight = reviewSubmissionDiagnosticCode(
+      evaluatePrReviewSubmission({
+        parts: params.parts,
+        previousParts: params.previousParts,
+        responseMessages: params.responseMessages,
+        attestations,
+        attestationUnsafe: unsafe,
+        finishReason: params.finishReason,
+      }),
+    );
+  } catch {
+    // Diagnostics cannot interrupt the step result.
+  }
+  return {
+    reviewSubmissionPreflight: preflight,
+    reviewSubmissionMetadataReconstructed: params.metadataReconstructed,
+    ...(unsafe ? { reviewSubmissionAttestationUnsafe: true as const } : {}),
+    ...(attestations.length > 0
+      ? { reviewSubmissionAttestations: attestations }
+      : {}),
+  };
 }
