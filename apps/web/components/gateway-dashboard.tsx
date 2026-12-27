@@ -201,10 +201,13 @@ export function GatewayDashboard() {
       setStatusText("Connected");
       setErrorMessage(null);
 
-      if (failedEndpoints.length > 0) {
+      if (
+        failedEndpoints.length > 0 ||
+        metricsData?.metricsSource === "database-snapshot"
+      ) {
         setStatus("stale");
         setStatusText("Partial update");
-        setStaleMessage(failedMessage);
+        setStaleMessage(failedMessage || null);
       } else {
         setStaleMessage(null);
       }
@@ -252,6 +255,10 @@ export function GatewayDashboard() {
     return () => clearInterval(checkStale);
   }, []);
 
+  const databaseSnapshot = metrics?.metricsSource === "database-snapshot";
+  const hasBreakerData = Boolean(
+    health?.circuitBreakers || (!databaseSnapshot && metrics?.circuitBreakers),
+  );
   const g = metrics?.global;
   const requests = g?.requests || 0;
   const upstreamErrors = g?.upstreamErrors || 0;
@@ -271,8 +278,8 @@ export function GatewayDashboard() {
       : undefined) ??
     health?.activeStreams ??
     metrics?.activeStreams;
-  const latency = g?.latency;
-  const ttft = g?.ttft;
+  const latency = g?.latency?.count ? g.latency : undefined;
+  const ttft = g?.ttft?.count ? g.ttft : undefined;
   const statusBreakdown = g?.statusBreakdown || {};
   const errorRate = requests > 0 ? (upstreamErrors / requests) * 100 : 0;
 
@@ -302,11 +309,21 @@ export function GatewayDashboard() {
     }
     if (health?.circuitBreakers) {
       for (const [k, v] of Object.entries(health.circuitBreakers)) {
-        if (!states[k]) states[k] = { state: v };
+        if (
+          !states[k] ||
+          (!failedEndpoints.includes("health") &&
+            (failedEndpoints.includes("metrics") || databaseSnapshot))
+        )
+          states[k] = { ...states[k], state: v };
       }
     }
     return states;
-  }, [metrics?.circuitBreakers, health?.circuitBreakers]);
+  }, [
+    metrics?.circuitBreakers,
+    health?.circuitBreakers,
+    failedEndpoints,
+    databaseSnapshot,
+  ]);
 
   const cacheRows = useMemo<CacheModelRow[]>(() => {
     const byModelCache = metrics?.byModel || {};
@@ -523,6 +540,12 @@ export function GatewayDashboard() {
       </div>
 
       {/* Banners */}
+      {databaseSnapshot && (
+        <p role="status" className="text-xs text-muted-foreground">
+          Database aggregate: historical totals only. Live gateway metrics
+          unavailable.
+        </p>
+      )}
       {staleMessage && (
         <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-xs text-amber-700 dark:text-amber-400">
           <Clock className="size-4 shrink-0" strokeWidth={1.5} />
@@ -782,9 +805,18 @@ export function GatewayDashboard() {
                           k.startsWith(`${name}:`),
                       );
 
-                      const worst = worstBreakerState(
-                        matchingKeys.map((k) => cbStates[k]?.state || "closed"),
-                      );
+                      const worst =
+                        matchingKeys.length ||
+                        (hasBreakerData &&
+                          !failedEndpoints.includes("health") &&
+                          !failedEndpoints.includes("metrics") &&
+                          !databaseSnapshot)
+                          ? worstBreakerState(
+                              matchingKeys.map(
+                                (k) => cbStates[k]?.state || "closed",
+                              ),
+                            )
+                          : "unknown";
                       const isStaleOpen =
                         worst === "open" &&
                         matchingKeys.some((k) => {
@@ -894,13 +926,13 @@ export function GatewayDashboard() {
                 </h3>
               </div>
               <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                {health || metrics ? formatNumber(breakerEntries.length) : "—"}{" "}
+                {hasBreakerData ? formatNumber(breakerEntries.length) : "—"}{" "}
                 breakers
               </span>
             </div>
 
             <div className="p-4">
-              {!health && !metrics ? (
+              {!hasBreakerData ? (
                 <p className="text-xs text-muted-foreground">
                   Circuit breaker status {unavailable.toLowerCase()}
                 </p>
@@ -908,7 +940,8 @@ export function GatewayDashboard() {
                 <div className="flex items-center gap-2 text-xs text-emerald-600 dark:text-emerald-400">
                   <CheckCircle2 className="size-4" strokeWidth={1.5} />
                   <span>
-                    {failedEndpoints.includes("health") ||
+                    {databaseSnapshot ||
+                    failedEndpoints.includes("health") ||
                     failedEndpoints.includes("metrics")
                       ? "No open circuits in available data"
                       : "All circuits closed and healthy"}

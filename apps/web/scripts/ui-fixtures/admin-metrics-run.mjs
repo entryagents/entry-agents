@@ -79,6 +79,8 @@ try {
       { v, screen: "gateway", state: "gateway-partial" },
       { v, screen: "gateway", state: "gateway-stale" },
       { v, screen: "gateway", state: "gateway-invalid" },
+      { v, screen: "gateway", state: "gateway-db" },
+      { v, screen: "gateway", state: "gateway-zero" },
       { v, screen: "sandboxes", state: "policy-partial" },
     ]),
     ...[
@@ -104,22 +106,26 @@ try {
             x.state === "ready" ||
             ["quick-jump", "nav-context", "legacy-tab"].includes(x.state),
         )
-      : process.argv.includes("--telemetry-only")
-        ? scenarios.filter(
-            (x) =>
-              [
-                "policy-partial",
-                "policy-unset",
-                "gateway-partial",
-                "gateway-stale",
-                "gateway-invalid",
-              ].includes(x.state) ||
-              (x.state === "error" &&
-                ["gateway", "models", "overview", "sandboxes"].includes(
-                  x.screen,
-                )),
+      : process.argv.includes("--gateway-source-only")
+        ? scenarios.filter((x) =>
+            ["gateway-db", "gateway-zero"].includes(x.state),
           )
-        : scenarios) {
+        : process.argv.includes("--telemetry-only")
+          ? scenarios.filter(
+              (x) =>
+                [
+                  "policy-partial",
+                  "policy-unset",
+                  "gateway-partial",
+                  "gateway-stale",
+                  "gateway-invalid",
+                ].includes(x.state) ||
+                (x.state === "error" &&
+                  ["gateway", "models", "overview", "sandboxes"].includes(
+                    x.screen,
+                  )),
+            )
+          : scenarios) {
     const page = await createPage(browser, origin, v);
     try {
       const query = new URLSearchParams({
@@ -149,6 +155,53 @@ try {
         await page.evaluate("window.fixtureGatewayPartial()");
         await pressButton("Refresh");
         await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      if (
+        screen === "gateway" &&
+        ["gateway-db", "gateway-zero"].includes(state) &&
+        !baseline
+      ) {
+        const content = await page.evaluate(
+          'document.querySelector("main").innerText',
+        );
+        if (state === "gateway-db") {
+          assert.ok(
+            content.includes("Database aggregate: historical totals only"),
+          );
+          assert.ok(
+            content.includes("Partial update") &&
+              content.includes("health: unavailable") &&
+              content.includes("routes: unavailable") &&
+              content.includes("models: unavailable"),
+          );
+          assert.ok(
+            /Upstream attempts\s+123/.test(content) &&
+              content.includes("— in-flight · — streams"),
+          );
+          await page.evaluate(
+            '[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("Providers & breakers")).focus()',
+          );
+          await page.key("Enter");
+          await page.wait(
+            'document.querySelector("main").innerText.includes("Circuit breaker status unavailable")',
+          );
+          assert.ok(
+            !(await page.evaluate(
+              'document.querySelector("main").innerText.includes("All circuits closed and healthy")',
+            )),
+          );
+        } else {
+          assert.ok(
+            content.includes("Connected") &&
+              /Upstream attempts\s+0/.test(content) &&
+              /Est. spend\s+\$0.00/.test(content) &&
+              content.includes("No attempts yet"),
+          );
+          assert.ok(
+            content.includes("0 in-flight · 0 streams") &&
+              !content.includes("Database aggregate"),
+          );
+        }
       }
       if (
         screen === "models" &&

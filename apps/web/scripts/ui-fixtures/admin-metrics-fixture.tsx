@@ -377,6 +377,49 @@ window.fetch = Object.assign(
       });
     if (url.pathname === "/api/settings/gateway-metrics") {
       const path = url.searchParams.get("path");
+      if (current === "gateway-db") {
+        if (path !== "/metrics")
+          return Response.json({ error: "Unavailable" }, { status: 502 });
+        return Response.json({
+          metricsSource: "database-snapshot",
+          global: bucket,
+          byProvider: { fixture: bucket },
+          byModel: { "fixture/model": bucket },
+          providers: ["fixture"],
+          daily: [],
+        });
+      }
+      if (current === "gateway-zero" && path === "/metrics") {
+        const zeroBucket = {
+          ...bucket,
+          requests: 0,
+          requests2xx: 0,
+          requests4xx: 0,
+          requests5xx: 0,
+          upstreamErrors: 0,
+          estimatedSpend: 0,
+          tokens: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            total: 0,
+          },
+          latency: { p50: 0, p95: 0, p99: 0, min: 0, max: 0, count: 0 },
+          ttft: { p50: 0, p95: 0, p99: 0, min: 0, max: 0, count: 0 },
+          statusBreakdown: {},
+        };
+        return Response.json({
+          activeRequests: 0,
+          activeStreams: 0,
+          global: zeroBucket,
+          byProvider: {},
+          byModel: {},
+          circuitBreakers: {},
+          providers: [],
+          daily: [],
+        });
+      }
       if (
         current === "gateway-partial" &&
         ["/metrics", "/v1/debug/routes"].includes(path ?? "")

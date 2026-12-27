@@ -73,13 +73,15 @@ export interface DailyMetricsRow {
 }
 
 export interface MetricsResponse {
-  uptime: number;
-  activeRequests: number;
-  activeStreams: number;
+  /** Historical database aggregate has no live process counters. */
+  metricsSource?: "database-snapshot";
+  uptime?: number;
+  activeRequests?: number;
+  activeStreams?: number;
   global: MetricsBucket;
   byProvider: Record<string, MetricsBucket>;
   byModel: Record<string, MetricsBucket>;
-  circuitBreakers: Record<string, CircuitBreakerDetail>;
+  circuitBreakers?: Record<string, CircuitBreakerDetail>;
   providers: string[];
   modelCount: number;
   providerCount: number;
