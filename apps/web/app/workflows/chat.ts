@@ -75,7 +75,7 @@ import {
   canScheduleRetryRecovery,
   decideTerminalReconcileNeeded,
   decideTerminalTelemetryNeeded,
-  exhaustedGatewaySdkRetries,
+  exhaustedGatewaySdkRequestIds,
   findProviderApiError,
   isRecoverableStepError,
   isTerminalProviderApiError,
@@ -244,7 +244,7 @@ type Options = {
   teamRoleModels?: Record<string, string>;
   agentOptions?: Omit<
     OpenAgentCallOptions,
-    "sandbox" | "skills" | "preparedContextGuard"
+    "sandbox" | "skills" | "preparedContextGuard" | "onModelStreamError"
   >;
   assistantId?: string;
   inputMessagesPersisted?: boolean;
@@ -292,7 +292,7 @@ type ChatModelRuntime = {
   modelId: string;
   agentOptions: Omit<
     OpenAgentCallOptions,
-    "sandbox" | "skills" | "preparedContextGuard"
+    "sandbox" | "skills" | "preparedContextGuard" | "onModelStreamError"
   >;
   autoCommitEnabled: boolean;
   autoCreatePrEnabled: boolean;
@@ -406,6 +406,7 @@ type WorkflowAgentOptions = Omit<
   | "automationMemory"
   | "preparedContextGuard"
   | "onReviewSubmission"
+  | "onModelStreamError"
 > & {
   github?: SerializableGithubContext;
   vercel?: SerializableVercelContext;
@@ -7206,6 +7207,14 @@ const runAgentStep = async (
         };
         currentStreamOptions = {
           ...currentStreamOptions,
+          // The SDK normally prints its entire APICallError/RetryError,
+          // including private provider bodies and request payloads. Keep
+          // the existing behavior for unrelated errors, but suppress the
+          // verified exhausted Gateway envelope: the terminal path records
+          // only bounded gateway request IDs and static status metadata.
+          onModelStreamError: (error: unknown) => {
+            if (!exhaustedGatewaySdkRequestIds(error)) console.error(error);
+          },
           ...(agentOptions.unattendedPromptMode === "pr_review"
             ? {
                 onReviewSubmission: (
@@ -8915,9 +8924,12 @@ const runAgentStep = async (
     const errorCategory = classifyChatError(errorWithStepTiming);
     // Preserve the SDK retry exhaustion envelope before the underlying
     // provider error is unwrapped for status/timing and safe UI reporting.
+    const exhaustedRequestIds =
+      abortDisposition !== "provider_interruption"
+        ? exhaustedGatewaySdkRequestIds(stepError)
+        : null;
     const terminalProviderError =
-      (abortDisposition !== "provider_interruption" &&
-        exhaustedGatewaySdkRetries(stepError)) ||
+      exhaustedRequestIds !== null ||
       isTerminalProviderApiError(errorWithStepTiming);
     const recoveryAction = terminalProviderError
       ? undefined
@@ -8968,6 +8980,23 @@ const runAgentStep = async (
 
     // Use `FatalError` only for genuinely unrecoverable terminal errors.
     if (terminalProviderError || didWriteOutputToWritable || !maySafelyRetry) {
+      if (exhaustedRequestIds) {
+        // Never attach the raw SDK/provider error as a durable cause. It
+        // contains the request body, response body and private headers.
+        console.warn("[workflow] Gateway compatible routes exhausted", {
+          statusCode: 502,
+          gatewayRequestIds: exhaustedRequestIds,
+        });
+        const fatalError = new FatalError(
+          "Provider HTTP 502: All compatible upstream routes failed.",
+        );
+        Object.assign(fatalError, {
+          stepTiming: (errorWithStepTiming as { stepTiming?: unknown })
+            .stepTiming,
+          statusCode: 502,
+        });
+        throw fatalError;
+      }
       const hasStructuredInvalidRequest =
         isApiCallErrorLike(errorWithStepTiming) &&
         errorWithStepTiming.statusCode === 400 &&

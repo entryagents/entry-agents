@@ -146,7 +146,9 @@ function gatewayExhaustedRequestId(error: unknown): string | undefined {
  * another whole durable recovery storm. Single/mixed errors, raw 502,
  * ordinary 503/429 and context/transport recovery remain unchanged.
  */
-export function exhaustedGatewaySdkRetries(error: unknown): boolean {
+export function exhaustedGatewaySdkRequestIds(
+  error: unknown,
+): readonly string[] | null {
   const seen = new Set<unknown>();
   const queue = [error];
   while (queue.length && seen.size < 8) {
@@ -160,13 +162,21 @@ export function exhaustedGatewaySdkRetries(error: unknown): boolean {
       Array.isArray(candidate.errors) &&
       candidate.errors.length === 3
     ) {
-      const ids = candidate.errors.map(gatewayExhaustedRequestId);
-      if (ids.every((id) => id !== undefined) && new Set(ids).size === 3)
-        return true;
+      // Array.from visits sparse slots; a hole must not attest an attempt.
+      const ids = Array.from(candidate.errors, gatewayExhaustedRequestId);
+      if (
+        ids.every((id): id is string => id !== undefined) &&
+        new Set(ids).size === 3
+      )
+        return ids;
     }
     queue.push(candidate.cause, candidate.lastError);
   }
-  return false;
+  return null;
+}
+
+export function exhaustedGatewaySdkRetries(error: unknown): boolean {
+  return exhaustedGatewaySdkRequestIds(error) !== null;
 }
 
 /** A known rejected model/credential/schema cannot be repaired by repeatedly

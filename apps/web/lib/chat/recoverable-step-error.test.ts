@@ -173,6 +173,15 @@ describe("verified Gateway exhausted SDK retry envelope", () => {
     ["single raw 502", apiError(1)],
     ["only two SDK attempts", envelope([apiError(1), apiError(2)])],
     [
+      "sparse three-attempt array",
+      (() => {
+        const sparse: ReturnType<typeof apiError>[] = [];
+        sparse[0] = apiError(1);
+        sparse[2] = apiError(3);
+        return envelope(sparse);
+      })(),
+    ],
+    [
       "duplicate request IDs",
       envelope([apiError(1), apiError(1), apiError(3)]),
     ],

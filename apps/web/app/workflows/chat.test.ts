@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { inspect } from "node:util";
 import type { LanguageModelUsage, UIMessageChunk } from "ai";
 import type { AvailableModelCost } from "@/lib/models";
 import type { WebAgentUIMessage } from "@/app/types";
@@ -23,7 +24,8 @@ const realWorkflowApiModule = await import("workflow/api");
 const realChatPostFinish = await import("./chat-post-finish");
 const realDbWorkflowRuns = await import("@/lib/db/workflow-runs");
 const realAppConfig = await import("@/app/config");
-const realWebAgent = realAppConfig.webAgent;
+const realWebAgent = (await import("../../../../packages/agent/open-agent"))
+  .openAgent;
 const realDbSessions = await import("@/lib/db/sessions");
 const realDbUserPreferences = await import("@/lib/db/user-preferences");
 const realDbUsers = await import("@/lib/db/users");
@@ -249,6 +251,7 @@ let testPreferences: {
 let agentStreamParts: Array<Record<string, unknown>> = [];
 let agentStreamSetupError: Error | undefined;
 let simulateGatewayExhaustion = false;
+let gatewayFixturePrompt = "Synthetic gateway retry proof";
 let gatewayFixtureRequests = 0;
 let agentRawStreamError: Error | undefined;
 let agentStreamAttempts = 0;
@@ -378,7 +381,7 @@ mock.module("@/app/config", () => ({
       onAgentAttempt?.(agentStreamAttempts);
       if (simulateGatewayExhaustion) {
         return realWebAgent.stream({
-          prompt: "Synthetic gateway retry proof",
+          prompt: gatewayFixturePrompt,
           options: {
             model: {
               id: "gpt-6.3-astra",
@@ -389,6 +392,13 @@ mock.module("@/app/config", () => ({
               },
             },
             toolset: [],
+            ...(typeof options.onModelStreamError === "function"
+              ? {
+                  onModelStreamError: options.onModelStreamError as (
+                    error: unknown,
+                  ) => void,
+                }
+              : {}),
           },
         });
       }
@@ -888,6 +898,7 @@ beforeEach(() => {
   onDurableSleep = undefined;
   agentStreamSetupError = undefined;
   simulateGatewayExhaustion = false;
+  gatewayFixturePrompt = "Synthetic gateway retry proof";
   gatewayFixtureRequests = 0;
   agentRawStreamError = undefined;
   agentStreamAttempts = 0;
@@ -1695,6 +1706,96 @@ describe("runAgentWorkflow", () => {
       }
     },
   );
+
+  test("verified exhaustion exposes only bounded gateway IDs and no SDK or durable provider payload", async () => {
+    const originalFetch = globalThis.fetch;
+    const originalError = console.error;
+    const originalWarn = console.warn;
+    const logs: unknown[][] = [];
+    const requestMarker = "SYNTH_PRIVATE_GATEWAY_REQUEST_MARKER";
+    const responseMarker = "SYNTH_PRIVATE_GATEWAY_RESPONSE_MARKER";
+    const headerMarker = "SYNTH_PRIVATE_GATEWAY_HEADER_MARKER";
+    let sawPrivateRequest = false;
+    let caught: unknown;
+    simulateGatewayExhaustion = true;
+    gatewayFixturePrompt = requestMarker;
+    console.error = (...args: unknown[]) => {
+      logs.push(args);
+    };
+    console.warn = (...args: unknown[]) => {
+      logs.push(args);
+    };
+    globalThis.fetch = Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input) !== "https://retry.fixture.invalid/v1/responses")
+          throw new Error("Unexpected fixture target");
+        if (String(init?.body).includes(requestMarker))
+          sawPrivateRequest = true;
+        gatewayFixtureRequests++;
+        const requestId = `gw_1798384211787_${gatewayFixtureRequests.toString(36).padStart(6, "0")}`;
+        return Response.json(
+          {
+            error: {
+              type: "UpstreamError",
+              message: "All compatible upstream routes failed.",
+              requestId,
+              failures: [`fixture: Upstream 503: ${responseMarker}`],
+            },
+          },
+          {
+            status: 502,
+            headers: {
+              "x-gateway-request-id": requestId,
+              "retry-after-ms": "1",
+              "x-private-fixture": headerMarker,
+            },
+          },
+        );
+      },
+      { preconnect: () => {} },
+    );
+    try {
+      try {
+        await runAgentWorkflow(makeOptions());
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(Error);
+      expect(sawPrivateRequest).toBe(true);
+      expect(gatewayFixtureRequests).toBe(3);
+      expect(agentStreamAttempts).toBe(1);
+      expect(sleepCalls).toHaveLength(0);
+      expect(meteredDebits).not.toHaveBeenCalled();
+      const serialized = inspect(
+        { logs, caught },
+        { depth: 16, showHidden: true, maxStringLength: 65536 },
+      );
+      for (const marker of [requestMarker, responseMarker, headerMarker])
+        expect(serialized.includes(marker)).toBe(false);
+      const diagnostics = logs.filter(
+        (args) => args[0] === "[workflow] Gateway compatible routes exhausted",
+      );
+      expect(diagnostics).toEqual([
+        [
+          "[workflow] Gateway compatible routes exhausted",
+          {
+            statusCode: 502,
+            gatewayRequestIds: [
+              "gw_1798384211787_000001",
+              "gw_1798384211787_000002",
+              "gw_1798384211787_000003",
+            ],
+          },
+        ],
+      ]);
+      expect((caught as Error).cause).toMatchObject({ statusCode: 502 });
+      expect((caught as Error).cause).not.toHaveProperty("cause");
+    } finally {
+      globalThis.fetch = originalFetch;
+      console.error = originalError;
+      console.warn = originalWarn;
+    }
+  });
 
   test("verified exhausted gateway after a completed tool step retains saved progress and prior metered usage", async () => {
     const originalFetch = globalThis.fetch;
