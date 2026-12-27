@@ -259,6 +259,10 @@ let testStoredAssistantRow:
   | { id: string; role: string; parts: unknown; metadata?: unknown }
   | undefined;
 let simulateWorkspaceToolDemand: boolean | "reconnect" = false;
+let simulateVercelCliDemand = false;
+let testVercelToken: string | null = null;
+const vercelToolResults: unknown[] = [];
+const vercelCallOrder: string[] = [];
 let demandKickCalls = 0;
 let agentAssistantParts: Array<Record<string, unknown>> | undefined;
 let agentSkipReviewAttestation = false;
@@ -369,6 +373,7 @@ mock.module("@/app/config", () => ({
       options: Record<string, unknown> & {
         sandboxLifecycleHooks?: { beforeCommand(): Promise<unknown> };
         sandboxControl?: { reconnect(): Promise<unknown> };
+        vercel?: { run(input: { args: string }): Promise<unknown> };
       };
     }) => {
       agentStreamOptions.push(options);
@@ -388,6 +393,14 @@ mock.module("@/app/config", () => ({
               payload: part.input,
             });
           }
+        }
+      }
+      if (simulateVercelCliDemand) {
+        if (!options.vercel) throw new Error("Missing Vercel context");
+        try {
+          vercelToolResults.push(await options.vercel.run({ args: "whoami" }));
+        } catch {
+          vercelToolResults.push({ workspaceRejected: true });
         }
       }
       if (simulateWorkspaceToolDemand) {
@@ -556,6 +569,7 @@ mock.module("@/lib/sandbox/provisioning-kick", () => ({
     queueOnCapacity?: boolean,
   ) => {
     demandKickCalls++;
+    if (simulateVercelCliDemand) vercelCallOrder.push("workspace");
     if (queueOnCapacity !== false)
       throw new Error("Automatic tool demand must not enqueue");
     Object.assign(testSessionRecord, {
@@ -721,7 +735,10 @@ let testVercelToolAuth = false;
 mock.module("@/lib/vercel/token", () => ({
   hasVercelAccountLinked: mock(() => Promise.resolve(false)),
   canAttemptVercelToolAuth: mock(() => Promise.resolve(testVercelToolAuth)),
-  getUserVercelToken: mock(() => Promise.resolve(null)),
+  getUserVercelToken: mock(() => {
+    vercelCallOrder.push("auth");
+    return Promise.resolve(testVercelToken);
+  }),
   refreshUserVercelToken: mock(() => Promise.resolve(null)),
   isVercelAuthFailure: mock(() => false),
 }));
@@ -885,6 +902,10 @@ beforeEach(() => {
   agentPostFinishFaults = 0;
   testStoredAssistantRow = undefined;
   simulateWorkspaceToolDemand = false;
+  simulateVercelCliDemand = false;
+  testVercelToken = null;
+  vercelToolResults.length = 0;
+  vercelCallOrder.length = 0;
   demandKickCalls = 0;
   agentStreamParts = [
     { type: "text-start", id: "test-text" },
@@ -3362,6 +3383,42 @@ describe("runAgentWorkflow", () => {
         repoName: "repo",
       }),
     );
+  });
+
+  test("stale advertised Vercel CLI with unusable auth never demands a workspace", async () => {
+    simulateVercelCliDemand = true;
+    testVercelToolAuth = true;
+    spies.resolveChatSandboxRuntime.mockImplementationOnce(async () => ({
+      didSetupWorkspace: false,
+      sessionTitle: "Capability fixture",
+      skills: [],
+    }));
+    await runAgentWorkflow(makeOptions());
+    expect(vercelCallOrder).toEqual(["auth"]);
+    expect(demandKickCalls).toBe(0);
+    expect(vercelToolResults).toEqual([
+      {
+        success: false,
+        error: expect.stringContaining("No usable Vercel access token"),
+      },
+    ]);
+  });
+
+  test("Vercel CLI acquires auth once before a workspace gate can reject", async () => {
+    simulateVercelCliDemand = true;
+    testVercelToolAuth = true;
+    testVercelToken = "fixture-only-not-real";
+    spies.resolveChatSandboxRuntime.mockImplementationOnce(async () => ({
+      didSetupWorkspace: false,
+      sessionTitle: "Capability fixture",
+      skills: [],
+    }));
+    await runAgentWorkflow(makeOptions());
+    // The synthetic gate refuses capacity; no CLI or provider operation.
+    expect(vercelCallOrder).toEqual(["auth", "workspace"]);
+    expect(demandKickCalls).toBe(1);
+    expect(vercelToolResults).toEqual([{ workspaceRejected: true }]);
+    expect(JSON.stringify(vercelToolResults)).not.toContain(testVercelToken);
   });
 
   test("passes only real configured image callbacks and eligible Vercel capability into agent steps", async () => {

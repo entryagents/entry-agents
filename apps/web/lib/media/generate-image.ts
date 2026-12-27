@@ -64,6 +64,93 @@ export function isImageGenerationConfigured(): boolean {
   return resolveImageProvider() !== null;
 }
 
+const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
+const MAX_IMAGE_BASE64_CHARS = Math.ceil(MAX_IMAGE_BYTES / 3) * 4;
+const MAX_IMAGE_RESPONSE_BYTES = MAX_IMAGE_BASE64_CHARS + 64 * 1024;
+const PNG_SIGNATURE = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+]);
+
+/** Read only a bounded provider response; never expose parse/transport details. */
+async function readImagePayload(response: Response): Promise<unknown> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("Image provider returned an invalid response.");
+  let finished = false;
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    if (
+      Number(response.headers.get("content-length")) > MAX_IMAGE_RESPONSE_BYTES
+    )
+      throw new Error("Image provider response exceeds the size limit.");
+    while (true) {
+      let part: ReadableStreamReadResult<Uint8Array>;
+      try {
+        part = await reader.read();
+      } catch {
+        throw new Error("Image provider response was interrupted.");
+      }
+      if (part.done) {
+        finished = true;
+        break;
+      }
+      total += part.value.byteLength;
+      if (total > MAX_IMAGE_RESPONSE_BYTES)
+        throw new Error("Image provider response exceeds the size limit.");
+      chunks.push(part.value);
+    }
+    try {
+      return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } catch {
+      throw new Error("Image provider returned an invalid JSON response.");
+    }
+  } finally {
+    if (!finished) void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+function decodePng(value: unknown): Buffer | null {
+  if (
+    typeof value !== "string" ||
+    !value ||
+    value.length > MAX_IMAGE_BASE64_CHARS ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(value) ||
+    value.length % 4 !== 0
+  )
+    return null;
+  const bytes = Buffer.from(value, "base64");
+  if (
+    bytes.length > MAX_IMAGE_BYTES ||
+    bytes.length < 33 ||
+    !bytes.subarray(0, 8).equals(PNG_SIGNATURE) ||
+    bytes.readUInt32BE(8) !== 13 ||
+    bytes.toString("ascii", 12, 16) !== "IHDR"
+  )
+    return null;
+  return bytes;
+}
+
+function trustedPublicBlobUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value);
+    if (
+      url.protocol !== "https:" ||
+      url.username ||
+      url.password ||
+      url.port ||
+      url.search ||
+      url.hash ||
+      !url.hostname.endsWith(".public.blob.vercel-storage.com")
+    )
+      return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
 function sanitizeBlobFilename(raw: string | undefined, prompt: string): string {
   const base = (raw?.trim() || prompt.slice(0, 40))
     .toLowerCase()
@@ -88,6 +175,7 @@ async function uploadToVercelBlob(
       `https://blob.vercel-storage.com/generated-images/${encodeURIComponent(filename)}`,
       {
         method: "PUT",
+        redirect: "error",
         headers: {
           Authorization: `Bearer ${token}`,
           "x-add-random-suffix": "1",
@@ -101,9 +189,7 @@ async function uploadToVercelBlob(
       return null;
     }
     const data = (await res.json()) as { url?: string };
-    return typeof data.url === "string" && data.url.length > 0
-      ? data.url
-      : null;
+    return trustedPublicBlobUrl(data.url);
   } catch {
     return null;
   }
@@ -122,19 +208,29 @@ export async function generateImageAsset(params: {
   }
 
   const size = ASPECT_RATIO_TO_SIZE[params.aspectRatio] ?? "1024x1024";
-  const response = await fetch(provider.endpoint, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${provider.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: provider.model,
-      prompt: params.prompt,
-      size,
-      n: 1,
-    }),
-  });
+  let response: Response;
+  try {
+    response = await fetch(provider.endpoint, {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${provider.apiKey}`,
+      },
+      body: JSON.stringify({
+        model: provider.model,
+        prompt: params.prompt,
+        size,
+        n: 1,
+      }),
+    });
+  } catch {
+    // Some fetch errors include the request URL, credential query parameters
+    // or raw transport details. Report only the failure category.
+    throw new Error(
+      "Image generation failed: unable to reach the configured image provider. No fallback provider was called.",
+    );
+  }
 
   if (!response.ok) {
     // Raw upstream messages may include credentials or private request
@@ -153,55 +249,43 @@ export async function generateImageAsset(params: {
     );
   }
 
-  const payload = (await response.json()) as {
-    data?: Array<{
-      b64_json?: string;
-      url?: string;
-      revised_prompt?: string;
-    }>;
-  };
+  const payload = await readImagePayload(response);
+  const first =
+    typeof payload === "object" &&
+    payload !== null &&
+    "data" in payload &&
+    Array.isArray(payload.data)
+      ? payload.data[0]
+      : null;
+  if (!first || typeof first !== "object")
+    throw new Error("Image provider returned an empty or invalid response.");
 
-  const first = payload.data?.[0];
-  if (!first || (!first.b64_json && !first.url)) {
-    throw new Error("Image provider returned an empty response.");
-  }
-
-  let base64 = first.b64_json ?? null;
-  let publicUrl = first.url ?? null;
-
-  if (!base64 && publicUrl) {
-    try {
-      const imgRes = await fetch(publicUrl);
-      if (imgRes.ok) {
-        const arrBuf = await imgRes.arrayBuffer();
-        base64 = Buffer.from(arrBuf).toString("base64");
-      }
-    } catch {
-      // Keep provider URL if fetching bytes fails.
-    }
-  }
-
-  if (base64) {
-    const safeName = sanitizeBlobFilename(params.filename, params.prompt);
-    const blobUrl = await uploadToVercelBlob(
-      Buffer.from(base64, "base64"),
-      safeName,
+  // A provider-controlled URL is not authorization to fetch that resource.
+  // The existing host-side web safety helper is not DNS-pinned. Until a
+  // pinned, bounded image transport is available, require direct PNG bytes;
+  // never fetch or render URL-only results (including private/redirecting
+  // URLs). Ignore even public-looking provider URLs accompanying a PNG.
+  if (!first.b64_json && first.url)
+    throw new Error(
+      "Image provider returned only a URL. Configure it to return base64 PNG bytes; remote image fetching is disabled for safety.",
     );
-    if (blobUrl) {
-      publicUrl = blobUrl;
-    } else if (!publicUrl) {
-      publicUrl = `data:image/png;base64,${base64}`;
-    }
-  }
 
-  if (!publicUrl) {
-    throw new Error("Unable to resolve generated image URL.");
-  }
+  const bytes = decodePng(first.b64_json);
+  if (!bytes)
+    throw new Error("Image provider returned invalid or oversized PNG data.");
+  const base64 = bytes.toString("base64");
+  const safeName = sanitizeBlobFilename(params.filename, params.prompt);
+  const publicUrl =
+    (await uploadToVercelBlob(bytes, safeName)) ??
+    `data:image/png;base64,${base64}`;
 
   return {
     url: publicUrl,
     mimeType: "image/png",
-    revisedPrompt: first.revised_prompt ?? null,
+    revisedPrompt:
+      typeof first.revised_prompt === "string"
+        ? first.revised_prompt.slice(0, 2000)
+        : null,
     model: provider.model,
     base64,
   };
