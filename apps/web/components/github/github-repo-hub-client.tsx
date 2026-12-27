@@ -45,6 +45,16 @@ export function GitHubRepoHubClient({
 }: GitHubRepoHubClientProps) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<RepoHubTab>(initialTab);
+  const tabListRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const row = tabListRef.current;
+    const tab = row?.querySelector<HTMLButtonElement>('[aria-pressed="true"]');
+    if (!row || !tab) return;
+    const bounds = row.getBoundingClientRect();
+    const item = tab.getBoundingClientRect();
+    if (item.right > bounds.right) row.scrollLeft += item.right - bounds.right;
+    else if (item.left < bounds.left) row.scrollLeft -= bounds.left - item.left;
+  }, [activeTab]);
   const [reviewPrNumber, setReviewPrNumber] = useState<number | null>(
     initialReviewPrNumber,
   );
@@ -252,7 +262,12 @@ export function GitHubRepoHubClient({
 
       {/* GitHub-style tab navigation bar */}
       <div className="border-b border-border/70 bg-background">
-        <div className="mx-auto flex w-full max-w-5xl items-center gap-1 overflow-x-auto px-4 sm:px-6">
+        <div
+          ref={tabListRef}
+          role="group"
+          aria-label="Repository sections"
+          className="mx-auto flex w-full max-w-5xl items-center gap-1 overflow-x-auto px-4 sm:px-6"
+        >
           {tabs.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;
@@ -261,7 +276,8 @@ export function GitHubRepoHubClient({
                 key={tab.id}
                 type="button"
                 onClick={() => selectTab(tab.id)}
-                className={`relative inline-flex h-11 shrink-0 items-center gap-2 px-3 text-[13px] font-medium transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer ${
+                aria-pressed={isActive}
+                className={`relative inline-flex h-11 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring shrink-0 items-center gap-2 px-3 text-[13px] font-medium transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer ${
                   isActive
                     ? "text-foreground"
                     : "text-muted-foreground hover:text-foreground"

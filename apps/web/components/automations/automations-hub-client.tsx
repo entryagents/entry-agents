@@ -6,6 +6,8 @@ import {
   ArrowUpRight,
   CalendarClock,
   Clock,
+  ChevronDown,
+  MoreHorizontal,
   Cpu,
   Mail,
   Pause,
@@ -17,7 +19,7 @@ import {
   Trash2,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useMemo, useState, useEffect } from "react";
+import { useCallback, useMemo, useState, useEffect, useRef } from "react";
 import { useModelOptions } from "@/hooks/use-model-options";
 import {
   estimateScheduledModelBudget,
@@ -25,10 +27,23 @@ import {
 } from "@/lib/automations/budget-preview";
 import { Button } from "@/components/ui/button";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  ManagedHubNotice,
+  ManagedRunStatus,
+} from "@/components/managed/managed-hub-ui";
+import {
+  automationRowActions,
+  formatManagedDuration,
+} from "@/components/managed/managed-hub-model";
+import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
@@ -189,73 +204,6 @@ function formatRelative(iso: string | null): string {
   return d.toLocaleDateString();
 }
 
-// Quiet status readout: a 6px dot + label. One accent (amber) for
-// in-flight work; red is reserved for failures. No tinted pill chrome.
-function statusDotClass(status: string | null = "idle"): string {
-  const s = status;
-  if (s === "succeeded" || s === "completed" || s === "active")
-    return "bg-emerald-500 ring-1 ring-emerald-500/30";
-  if (s === "running" || s === "queued") return "bg-amber-500";
-  if (
-    s === "failed" ||
-    s === "auto_paused" ||
-    s === "skipped_insufficient_credits"
-  )
-    return "bg-red-500";
-  return "bg-muted-foreground/40";
-}
-
-function statusLabel(status: string | null = "idle"): string {
-  const s: string = status ?? "idle";
-  if (s === "auto_paused") return "Auto-paused";
-  if (s === "skipped_insufficient_credits") return "Skipped · no credits";
-  return s.charAt(0).toUpperCase() + s.slice(1).replaceAll("_", " ");
-}
-
-function isFailureStatus(status: string | null = "idle"): boolean {
-  return (
-    status === "failed" ||
-    status === "auto_paused" ||
-    status === "skipped_insufficient_credits"
-  );
-}
-
-function StatusReadout({ status }: { status: string | null }) {
-  return (
-    <span
-      className={`inline-flex items-center gap-1.5 text-xs font-medium ${
-        isFailureStatus(status)
-          ? "text-red-600 dark:text-red-400"
-          : "text-foreground"
-      }`}
-    >
-      <span
-        className={`size-1.5 shrink-0 rounded-full ${statusDotClass(status)}`}
-        aria-hidden
-      />
-      {statusLabel(status)}
-    </span>
-  );
-}
-
-function fmtDuration(ms: number | null): string | null {
-  if (ms == null || ms < 0) return null;
-  if (ms < 1000) return `${ms}ms`;
-  // Round before choosing the unit so 59_950ms becomes "1m" (not "60.0s")
-  // and 3_599_999ms becomes "1h" (not "60m").
-  const totalSec = Math.round(ms / 1000);
-  if (totalSec < 60) return `${totalSec}s`;
-  if (totalSec < 3600) {
-    const m = Math.floor(totalSec / 60);
-    const s = totalSec % 60;
-    return s === 0 ? `${m}m` : `${m}m ${s}s`;
-  }
-  const totalMin = Math.round(ms / 60_000);
-  const h = Math.floor(totalMin / 60);
-  const m = totalMin % 60;
-  return m === 0 ? `${h}h` : `${h}h ${m}m`;
-}
-
 interface FormState {
   name: string;
   description: string;
@@ -302,7 +250,7 @@ function defaultFormState(): FormState {
 
 // Field chrome shared by every input: one height, one border, one focus ring.
 const fieldClass =
-  "h-8 w-full rounded-lg border border-border bg-background px-2.5 text-xs text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] placeholder:text-muted-foreground/60 focus:border-foreground/30 focus:outline-none focus-visible:ring-1 focus-visible:ring-foreground/40";
+  "min-h-10 w-full rounded-lg border border-border bg-background px-3 text-sm text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] placeholder:text-muted-foreground/60 focus:border-foreground/30 focus:outline-none focus-visible:ring-1 focus-visible:ring-foreground/40";
 
 export function AutomationsHubClient({
   initialAutomations,
@@ -320,6 +268,7 @@ export function AutomationsHubClient({
   const [refreshing, setRefreshing] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<SerializedAutomation | null>(
     null,
   );
@@ -328,6 +277,23 @@ export function AutomationsHubClient({
   const { modelOptions } = useModelOptions();
 
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const dialogReturnFocus = useRef<HTMLElement | null>(null);
+  const newAutomationTrigger = useRef<HTMLButtonElement>(null);
+  const rowActionRefs = useRef(new Map<string, HTMLButtonElement>());
+  const schedulesTab = useRef<HTMLButtonElement>(null);
+  const returnDialogFocus = (event: Event) => {
+    event.preventDefault();
+    const target = dialogReturnFocus.current;
+    if (target?.isConnected) target.focus();
+    else if (
+      newAutomationTrigger.current &&
+      !newAutomationTrigger.current.disabled
+    )
+      newAutomationTrigger.current.focus();
+    else schedulesTab.current?.focus();
+  };
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(defaultFormState);
   const [debouncedCron, setDebouncedCron] = useState(form.cronExpression);
@@ -386,7 +352,6 @@ export function AutomationsHubClient({
 
   const reload = useCallback(async () => {
     setRefreshing(true);
-    setErrorBanner(null);
     try {
       const res = await fetch("/api/automations", { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -398,10 +363,9 @@ export function AutomationsHubClient({
       if (json.access) setAccess(json.access);
       setAutomations(json.automations ?? []);
       setRuns(json.recentRuns ?? []);
-    } catch (err) {
-      setErrorBanner(
-        err instanceof Error ? err.message : "Failed to load automations",
-      );
+      setRefreshError(false);
+    } catch {
+      setRefreshError(true);
     } finally {
       setRefreshing(false);
     }
@@ -426,7 +390,13 @@ export function AutomationsHubClient({
   }, [hasActiveRuns, dialogOpen, deleteTarget, reload]);
 
   const openCreateDialog = useCallback(() => {
+    if (!access.allowed) return;
+    dialogReturnFocus.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : newAutomationTrigger.current;
     setDialogError(null);
+    setTemplatesOpen(false);
     setEditingId(null);
     const next = defaultFormState();
     setForm(next);
@@ -435,9 +405,10 @@ export function AutomationsHubClient({
     setDebouncedCron(next.cronExpression);
     setNowTick(Date.now());
     setDialogOpen(true);
-  }, []);
+  }, [access.allowed]);
 
   const openEditDialog = useCallback((a: SerializedAutomation) => {
+    dialogReturnFocus.current = rowActionRefs.current.get(a.id) ?? null;
     setDialogError(null);
     setEditingId(a.id);
     const next = {
@@ -466,7 +437,17 @@ export function AutomationsHubClient({
     setDialogOpen(true);
   }, []);
 
+  const editedAutomation = editingId
+    ? automations.find((a) => a.id === editingId)
+    : null;
+  const saveAllowed = editingId
+    ? Boolean(
+        editedAutomation &&
+        (access.allowed || editedAutomation.status !== "active"),
+      )
+    : access.allowed;
   const handleSave = useCallback(async () => {
+    if (!saveAllowed || saving) return;
     setSaving(true);
     setErrorBanner(null);
     setDialogError(null);
@@ -533,7 +514,7 @@ export function AutomationsHubClient({
     } finally {
       setSaving(false);
     }
-  }, [editingId, form, reload]);
+  }, [editingId, form, reload, saveAllowed, saving]);
 
   const handleTogglePause = useCallback(
     async (a: SerializedAutomation) => {
@@ -586,6 +567,20 @@ export function AutomationsHubClient({
 
   const handleDelete = useCallback(
     async (a: SerializedAutomation) => {
+      if (
+        deleteName !== a.name ||
+        !automationRowActions({
+          allowed: access.allowed,
+          status: a.status,
+          busy: busyId === a.id,
+          hasActiveRun: runs.some(
+            (r) =>
+              r.automationId === a.id &&
+              (r.status === "queued" || r.status === "running"),
+          ),
+        }).delete
+      )
+        return;
       setBusyId(a.id);
       setErrorBanner(null);
       setDialogError(null);
@@ -610,7 +605,7 @@ export function AutomationsHubClient({
         setBusyId(null);
       }
     },
-    [reload],
+    [reload, deleteName, access.allowed, busyId, runs],
   );
 
   const handleStopRun = useCallback(
@@ -636,13 +631,13 @@ export function AutomationsHubClient({
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-x-hidden bg-background">
       {/* Header */}
-      <header className="border-b border-border px-4 py-4 sm:px-6">
-        <div className="mx-auto flex w-full max-w-4xl flex-wrap items-end justify-between gap-4">
+      <header className="border-b border-border py-4">
+        <div className="mx-auto flex w-full max-w-5xl flex-wrap items-end justify-between gap-3 px-4 sm:px-6">
           <div className="space-y-1">
-            <h1 className="text-base font-medium text-foreground">
+            <h1 className="text-xl font-semibold tracking-tight text-foreground">
               Automations
             </h1>
-            <p className="text-xs text-muted-foreground">
+            <p className="text-sm text-muted-foreground">
               Recurring tasks that run on a schedule, each in its own chat.
             </p>
           </div>
@@ -655,7 +650,8 @@ export function AutomationsHubClient({
               disabled={refreshing}
               aria-label="Refresh automations"
               title="Refresh"
-              className="h-8 w-8 p-0 text-muted-foreground hover:text-foreground"
+              data-icon-button
+              className="managed-hub-action size-9 p-0 text-muted-foreground hover:text-foreground"
             >
               <RefreshCw
                 className={`size-3.5 ${refreshing ? "animate-spin" : ""}`}
@@ -665,9 +661,10 @@ export function AutomationsHubClient({
             <Button
               type="button"
               size="sm"
+              ref={newAutomationTrigger}
               onClick={openCreateDialog}
               disabled={!access.allowed}
-              className="h-8 gap-1.5 rounded-lg px-3 text-xs"
+              className="managed-hub-action gap-1.5 rounded-lg px-3"
             >
               <Plus className="size-3.5" strokeWidth={1.5} />
               <span>New automation</span>
@@ -676,22 +673,9 @@ export function AutomationsHubClient({
         </div>
       </header>
 
-      {!access.allowed ? (
-        <div
-          role="status"
-          className="mx-auto w-full max-w-4xl px-4 py-3 text-xs text-muted-foreground"
-        >
-          {access.reason}{" "}
-          {access.code === "PLAN_UPGRADE_REQUIRED" ? (
-            <Link href="/pricing" className="font-medium underline">
-              View plans
-            </Link>
-          ) : null}
-        </div>
-      ) : null}
       {/* Tabs */}
       <div className="border-b border-border">
-        <div className="mx-auto flex w-full max-w-4xl items-center gap-5 px-4 sm:px-6">
+        <div className="mx-auto flex w-full max-w-5xl items-center gap-5 px-4 sm:px-6">
           {(
             [
               {
@@ -708,7 +692,9 @@ export function AutomationsHubClient({
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`relative inline-flex h-10 cursor-pointer items-center gap-1.5 text-xs font-medium transition-colors duration-150 ${EASE} ${
+                aria-pressed={isActive}
+                ref={tab.id === "automations" ? schedulesTab : undefined}
+                className={`relative inline-flex h-11 cursor-pointer items-center gap-1.5 text-xs font-medium transition-colors duration-150 ${EASE} ${
                   isActive
                     ? "text-foreground"
                     : "text-muted-foreground hover:text-foreground"
@@ -729,94 +715,150 @@ export function AutomationsHubClient({
 
       {/* Body */}
       <main className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-4xl px-4 py-5 sm:px-6">
-          {errorBanner ? (
-            <div
-              role="alert"
-              className="mb-4 flex items-start gap-2 rounded-lg border border-red-500/25 bg-muted/40 px-3 py-2 text-xs text-red-600 dark:text-red-400"
+        <div className="mx-auto w-full max-w-5xl space-y-4 px-4 py-5 sm:px-6">
+          {!access.allowed ? (
+            <ManagedHubNotice
+              title={
+                access.code === "PLAN_UPGRADE_REQUIRED"
+                  ? "Automations require an active paid plan"
+                  : "Automation access is unavailable"
+              }
+              action={
+                access.code === "PLAN_UPGRADE_REQUIRED" ? (
+                  <Button
+                    asChild
+                    variant="outline"
+                    className="managed-hub-action"
+                  >
+                    <Link href="/pricing">View plans</Link>
+                  </Button>
+                ) : (
+                  <Button
+                    variant="outline"
+                    className="managed-hub-action"
+                    onClick={() => void reload()}
+                    disabled={refreshing}
+                  >
+                    Retry
+                  </Button>
+                )
+              }
             >
-              <span
-                className="mt-1.5 size-1.5 shrink-0 rounded-full bg-red-500"
-                aria-hidden
-              />
-              <span>{errorBanner}</span>
-            </div>
+              {access.reason}
+            </ManagedHubNotice>
+          ) : null}
+          {refreshError ? (
+            <ManagedHubNotice
+              error
+              title="Automations could not refresh"
+              action={
+                <Button
+                  variant="outline"
+                  className="managed-hub-action"
+                  disabled={refreshing}
+                  onClick={() => void reload()}
+                >
+                  Retry
+                </Button>
+              }
+            >
+              {automations.length || runs.length
+                ? "Showing the last loaded schedules and run history."
+                : "No current results are available until the request succeeds."}
+            </ManagedHubNotice>
+          ) : null}
+          {errorBanner ? (
+            <ManagedHubNotice
+              error
+              title="Automation action could not complete"
+            >
+              {errorBanner}
+            </ManagedHubNotice>
           ) : null}
 
           {activeTab === "automations" ? (
             automations.length === 0 ? (
-              <div className="rounded-xl border border-border bg-card px-6 py-12 text-center">
-                <CalendarClock
-                  className="mx-auto size-5 text-muted-foreground"
-                  strokeWidth={1.5}
-                />
-                <p className="mt-3 text-sm font-medium text-foreground">
-                  No automations yet
-                </p>
-                <p className="mx-auto mt-1 max-w-sm text-xs leading-relaxed text-muted-foreground">
-                  Schedule recurring research, reports, or repository audits.
-                  Each run gets its own chat.
-                </p>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={openCreateDialog}
-                  disabled={!access.allowed}
-                  className="mt-4 h-8 gap-1.5 rounded-lg px-3 text-xs"
-                >
-                  <Plus className="size-3.5" strokeWidth={1.5} />
-                  <span>Create automation</span>
-                </Button>
-              </div>
+              refreshError ? null : (
+                <div className="rounded-xl border border-border bg-card px-6 py-12 text-center">
+                  <CalendarClock
+                    className="mx-auto size-5 text-muted-foreground"
+                    strokeWidth={1.5}
+                  />
+                  <p className="mt-3 text-sm font-medium text-foreground">
+                    No automations yet
+                  </p>
+                  <p className="mx-auto mt-1 max-w-sm text-xs leading-relaxed text-muted-foreground">
+                    Schedule recurring research, reports, or repository audits.
+                    Each run gets its own chat.
+                  </p>
+                  {access.allowed ? (
+                    <Button
+                      type="button"
+                      className="managed-hub-action mt-4 gap-1.5"
+                      onClick={openCreateDialog}
+                    >
+                      <Plus className="size-4" strokeWidth={1.5} />
+                      Create automation
+                    </Button>
+                  ) : null}
+                </div>
+              )
             ) : (
               <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
                 {automations.map((a) => {
-                  const isBusy = busyId === a.id;
+                  const activeRun = runs.find(
+                    (run) =>
+                      run.automationId === a.id &&
+                      (run.status === "queued" || run.status === "running"),
+                  );
+                  const actions = automationRowActions({
+                    allowed: access.allowed,
+                    status: a.status,
+                    busy: busyId === a.id,
+                    hasActiveRun: Boolean(activeRun),
+                  });
                   return (
                     <div
                       key={a.id}
-                      className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+                      className="flex min-w-0 flex-col items-stretch gap-3 px-3 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-4"
                     >
-                      <div className="min-w-0 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="truncate text-sm font-medium text-foreground">
+                      <div className="w-full min-w-0 flex-1 space-y-1.5 sm:w-auto">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <h2 className="max-w-full min-w-0 break-words text-sm font-medium text-foreground">
                             {a.name}
-                          </span>
-                          <StatusReadout status={a.status} />
+                          </h2>
+                          <ManagedRunStatus status={a.status} />
                         </div>
                         {a.description ? (
-                          <p className="line-clamp-1 text-xs text-muted-foreground">
+                          <p className="line-clamp-2 break-words text-xs text-muted-foreground">
                             {a.description}
                           </p>
                         ) : null}
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                           <span className="inline-flex items-center gap-1">
-                            <Clock className="size-3" strokeWidth={1.5} />
+                            <Clock
+                              className="size-3.5 shrink-0"
+                              strokeWidth={1.5}
+                            />
+                            {formatScheduleLabel(a)}
+                          </span>
+                          {a.status === "active" && a.nextRunAt ? (
                             <span className="tabular-nums">
-                              {formatScheduleLabel(a)}
-                            </span>
-                          </span>
-                          <span className="tabular-nums">
-                            Next {formatRelative(a.nextRunAt)}
-                          </span>
-                          <span className="tabular-nums">
-                            Last {formatRelative(a.lastRunAt)}
-                          </span>
-                          <span className="inline-flex items-center gap-1">
-                            <Mail className="size-3" strokeWidth={1.5} />
-                            {a.notifyEmailOn === "always"
-                              ? "Email on"
-                              : a.notifyEmailOn === "failures_only"
-                                ? "Email on failure"
-                                : "No email"}
-                          </span>
-                          {a.repoOwner && a.repoName ? (
-                            <span className="font-mono">
-                              {a.repoOwner}/{a.repoName}
+                              Next {formatRelative(a.nextRunAt)}
                             </span>
                           ) : null}
+                          {a.lastRunAt ? (
+                            <span className="tabular-nums">
+                              Last {formatRelative(a.lastRunAt)}
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                           <span className="inline-flex items-center gap-1">
-                            <Cpu className="size-3" strokeWidth={1.5} />
+                            <Cpu
+                              className="size-3.5 shrink-0"
+                              strokeWidth={1.5}
+                            />
                             {a.executionMode === "sandbox_free"
                               ? "No VM · AI credits"
                               : "VM + AI credits"}
@@ -826,99 +868,118 @@ export function AutomationsHubClient({
                               ? `Model cap $${(a.maxSpendCentsPerRun / 100).toFixed(2)}/run`
                               : "No separate model cap"}
                           </span>
+                          <span className="inline-flex items-center gap-1">
+                            <Mail
+                              className="size-3.5 shrink-0"
+                              strokeWidth={1.5}
+                            />
+                            {a.notifyEmailOn === "always"
+                              ? "Email on"
+                              : a.notifyEmailOn === "failures_only"
+                                ? "Email on failure"
+                                : "No email"}
+                          </span>
+                          {a.repoOwner && a.repoName ? (
+                            <span
+                              className="w-full min-w-0 truncate font-mono"
+                              title={`${a.repoOwner}/${a.repoName}`}
+                            >
+                              {a.repoOwner}/{a.repoName}
+                            </span>
+                          ) : null}
                         </div>
                       </div>
-
-                      <div className="flex shrink-0 flex-wrap items-center gap-1">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={
-                            !access.allowed ||
-                            isBusy ||
-                            runs.some(
-                              (run) =>
-                                run.automationId === a.id &&
-                                (run.status === "queued" ||
-                                  run.status === "running"),
-                            )
-                          }
-                          onClick={() => void handleRunNow(a)}
-                          className="h-7 gap-1 rounded-lg px-2.5 text-xs"
-                        >
-                          <Play className="size-3" strokeWidth={1.5} />
-                          <span>Run now</span>
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={
-                            isBusy || (!access.allowed && a.status !== "active")
-                          }
-                          onClick={() => void handleTogglePause(a)}
-                          className="h-7 gap-1 rounded-lg px-2.5 text-xs"
-                        >
-                          {a.status === "active" ? (
-                            <>
-                              <Pause className="size-3" strokeWidth={1.5} />
-                              <span>Pause</span>
-                            </>
-                          ) : (
-                            <>
-                              <Play className="size-3" strokeWidth={1.5} />
-                              <span>Resume</span>
-                            </>
-                          )}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={
-                            isBusy || (!access.allowed && a.status === "active")
-                          }
-                          onClick={() => openEditDialog(a)}
-                          className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
-                          title="Edit automation"
-                          aria-label="Edit automation"
-                        >
-                          <Pencil className="size-3.5" strokeWidth={1.5} />
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          disabled={
-                            isBusy ||
-                            a.status === "active" ||
-                            runs.some(
-                              (run) =>
-                                run.automationId === a.id &&
-                                (run.status === "queued" ||
-                                  run.status === "running"),
-                            )
-                          }
-                          onClick={() => {
-                            setDeleteTarget(a);
-                            setDeleteName("");
-                            setDialogError(null);
-                          }}
-                          className="h-7 w-7 p-0 text-muted-foreground hover:text-red-500"
-                          title={
-                            a.status === "active"
-                              ? "Pause before deleting"
-                              : "Delete automation"
-                          }
-                          aria-label={
-                            a.status === "active"
-                              ? "Pause before deleting automation"
-                              : "Delete automation"
-                          }
-                        >
-                          <Trash2 className="size-3.5" strokeWidth={1.5} />
-                        </Button>
+                      <div className="flex w-full shrink-0 items-center justify-between gap-2 sm:w-auto">
+                        {activeRun?.chatId ? (
+                          <Button
+                            asChild
+                            variant="outline"
+                            className="managed-hub-action"
+                          >
+                            <Link href={`/chats/${activeRun.chatId}`}>
+                              Open chat{" "}
+                              <ArrowUpRight
+                                className="size-4"
+                                strokeWidth={1.5}
+                              />
+                            </Link>
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            disabled={!actions.run}
+                            className="managed-hub-action"
+                            onClick={() => void handleRunNow(a)}
+                          >
+                            <Play className="size-4" strokeWidth={1.5} />
+                            {activeRun
+                              ? activeRun.status === "queued"
+                                ? "Run queued"
+                                : "Running"
+                              : "Run now"}
+                          </Button>
+                        )}
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              data-icon-button
+                              className="managed-hub-action size-9"
+                              aria-label={`Actions for ${a.name}`}
+                              ref={(node) => {
+                                if (node) rowActionRefs.current.set(a.id, node);
+                                else rowActionRefs.current.delete(a.id);
+                              }}
+                            >
+                              <MoreHorizontal
+                                className="size-4"
+                                strokeWidth={1.6}
+                              />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent
+                            align="end"
+                            className="managed-hub-menu w-52"
+                          >
+                            <DropdownMenuItem
+                              disabled={!actions.toggle}
+                              onSelect={() => void handleTogglePause(a)}
+                            >
+                              {a.status === "active" ? (
+                                <Pause className="size-4" />
+                              ) : (
+                                <Play className="size-4" />
+                              )}
+                              {a.status === "active" ? "Pause" : "Resume"}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              disabled={!actions.edit}
+                              onSelect={() =>
+                                setTimeout(() => openEditDialog(a), 0)
+                              }
+                            >
+                              <Pencil className="size-4" /> Edit automation
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              disabled={!actions.delete}
+                              onSelect={() =>
+                                setTimeout(() => {
+                                  dialogReturnFocus.current =
+                                    rowActionRefs.current.get(a.id) ?? null;
+                                  setDeleteTarget(a);
+                                  setDeleteName("");
+                                  setDialogError(null);
+                                }, 0)
+                              }
+                              className="text-destructive"
+                            >
+                              <Trash2 className="size-4" /> Delete automation
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
                       </div>
                     </div>
                   );
@@ -926,16 +987,19 @@ export function AutomationsHubClient({
               </div>
             )
           ) : runs.length === 0 ? (
-            <div className="rounded-xl border border-border bg-card px-6 py-12 text-center text-xs text-muted-foreground">
-              No runs yet. Trigger an automation to see its chat here.
-            </div>
+            refreshError ? null : (
+              <div className="rounded-xl border border-border bg-card px-6 py-12 text-center text-xs text-muted-foreground">
+                No runs yet. A completed or active automation run will appear
+                here with its chat.
+              </div>
+            )
           ) : (
             <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
               {runs.map((run) => {
                 const isActive =
                   run.status === "running" || run.status === "queued";
                 const isBusy = busyId === run.id;
-                const duration = fmtDuration(run.durationMs);
+                const duration = formatManagedDuration(run.durationMs);
                 return (
                   <div
                     key={run.id}
@@ -943,11 +1007,11 @@ export function AutomationsHubClient({
                   >
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate text-xs font-medium text-foreground">
+                        <span className="max-w-full min-w-0 break-words text-sm font-medium text-foreground">
                           {automationNameById.get(run.automationId) ??
                             "Automation"}
                         </span>
-                        <StatusReadout status={run.status} />
+                        <ManagedRunStatus status={run.status} />
                         <span className="text-[11px] text-muted-foreground">
                           {run.triggerType === "manual"
                             ? "Manual"
@@ -989,7 +1053,7 @@ export function AutomationsHubClient({
                           size="sm"
                           disabled={isBusy}
                           onClick={() => void handleStopRun(run)}
-                          className="h-7 gap-1 rounded-lg px-2.5 text-xs text-red-600 hover:text-red-700 dark:text-red-400"
+                          className="managed-hub-action gap-1.5 rounded-lg px-2.5 text-xs text-destructive"
                         >
                           <Square className="size-3 fill-current" />
                           <span>Stop</span>
@@ -998,7 +1062,7 @@ export function AutomationsHubClient({
                       {run.chatId ? (
                         <Link
                           href={`/chats/${run.chatId}`}
-                          className="inline-flex h-7 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-muted/60"
+                          className="managed-hub-action inline-flex items-center gap-1.5 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors duration-150 hover:bg-muted/60"
                         >
                           <span>Open chat</span>
                           <ArrowUpRight
@@ -1023,31 +1087,45 @@ export function AutomationsHubClient({
             if (!open && busyId !== deleteTarget.id) setDeleteTarget(null);
           }}
         >
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>Delete {deleteTarget.name}?</DialogTitle>
+          <DialogContent
+            onCloseAutoFocus={returnDialogFocus}
+            className="managed-dialog flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden rounded-xl p-0 sm:max-w-md"
+          >
+            <DialogHeader className="shrink-0 border-b border-border px-5 py-4 pr-12 text-left">
+              <DialogTitle>Delete automation?</DialogTitle>
               <DialogDescription>
-                This permanently deletes the schedule, its stored automation
-                memory and run history. Pause instead if you may need it later.
+                This permanently deletes the schedule, stored automation memory,
+                and run history. Pause instead if you may need it later.
               </DialogDescription>
             </DialogHeader>
-            <label className="space-y-1 text-sm">
-              <span>Type the automation name to confirm</span>
-              <input
-                className={fieldClass}
-                value={deleteName}
-                onChange={(e) => setDeleteName(e.target.value)}
-              />
-            </label>
-            {dialogError ? (
-              <p role="alert" className="text-sm text-destructive">
-                {dialogError}
+            <div className="managed-dialog-body space-y-4 px-5 py-4">
+              <p className="break-words rounded-lg border border-border bg-muted/25 p-3 text-sm font-medium">
+                {deleteTarget.name}
               </p>
-            ) : null}
-            <DialogFooter>
+              <label className="block space-y-1 text-sm">
+                <span>Type the automation name to confirm</span>
+                <input
+                  className={fieldClass}
+                  value={deleteName}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(e) => setDeleteName(e.target.value)}
+                />
+              </label>
+            </div>
+            <div className="managed-dialog-footer flex flex-wrap justify-end gap-2">
+              {dialogError ? (
+                <p
+                  role="alert"
+                  className="w-full break-words text-xs text-destructive"
+                >
+                  {dialogError}
+                </p>
+              ) : null}
               <Button
                 type="button"
                 variant="outline"
+                className="managed-hub-action"
                 disabled={busyId === deleteTarget.id}
                 onClick={() => setDeleteTarget(null)}
               >
@@ -1056,6 +1134,7 @@ export function AutomationsHubClient({
               <Button
                 type="button"
                 variant="destructive"
+                className="managed-hub-action"
                 disabled={
                   busyId === deleteTarget.id || deleteName !== deleteTarget.name
                 }
@@ -1063,15 +1142,18 @@ export function AutomationsHubClient({
               >
                 Delete permanently
               </Button>
-            </DialogFooter>
+            </div>
           </DialogContent>
         </Dialog>
       ) : null}
       {/* Create / Edit Dialog */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-h-[90vh] max-w-xl overflow-y-auto rounded-xl">
-          <DialogHeader>
-            <DialogTitle className="text-base font-medium">
+        <DialogContent
+          onCloseAutoFocus={returnDialogFocus}
+          className="managed-dialog flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden rounded-xl p-0 sm:max-w-xl"
+        >
+          <DialogHeader className="shrink-0 border-b border-border px-5 py-4 pr-12 text-left">
+            <DialogTitle className="text-lg font-semibold">
               {editingId ? "Edit automation" : "Create automation"}
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
@@ -1080,529 +1162,577 @@ export function AutomationsHubClient({
             </DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-4 py-2 text-xs">
-            {!editingId ? (
-              <div className="space-y-1.5">
-                <span className="text-[11px] font-medium text-muted-foreground">
-                  Templates
-                </span>
-                <div className="grid gap-2 sm:grid-cols-3">
-                  {TEMPLATES.map((tpl) => (
-                    <button
-                      key={tpl.name}
-                      type="button"
-                      onClick={() =>
-                        setForm((prev) => ({
-                          ...prev,
-                          name: tpl.name,
-                          description: tpl.description,
-                          prompt: tpl.prompt,
-                          scheduleType: tpl.scheduleType,
-                          hour: tpl.scheduleConfig.hour ?? prev.hour,
-                          minute: tpl.scheduleConfig.minute ?? prev.minute,
-                          daysOfWeek:
-                            "daysOfWeek" in tpl.scheduleConfig &&
-                            tpl.scheduleConfig.daysOfWeek
-                              ? tpl.scheduleConfig.daysOfWeek
-                              : prev.daysOfWeek,
-                          executionMode: tpl.executionMode,
-                        }))
-                      }
-                      className="cursor-pointer rounded-lg border border-border bg-card p-3 text-left transition-colors duration-150 hover:bg-muted/50"
-                    >
-                      <div className="text-xs font-medium text-foreground">
-                        {tpl.name}
-                      </div>
-                      <div className="mt-1 line-clamp-2 text-[11px] leading-4 text-muted-foreground">
-                        {tpl.description}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="space-y-1">
-                <span className="font-medium text-foreground">Name</span>
-                <input
-                  type="text"
-                  value={form.name}
-                  onChange={(e) =>
-                    setForm((prev) => ({ ...prev, name: e.target.value }))
-                  }
-                  placeholder="Daily AI & markets digest"
-                  className={fieldClass}
-                />
-              </label>
-
-              <label className="space-y-1">
-                <span className="font-medium text-foreground">
-                  Execution mode
-                </span>
-                <select
-                  value={form.executionMode}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      executionMode: e.target.value as
-                        | "sandbox_free"
-                        | "sandbox",
-                    }))
-                  }
-                  className={fieldClass}
-                >
-                  <option value="sandbox_free">No VM (model credits)</option>
-                  <option value="sandbox">VM (model credits + compute)</option>
-                </select>
-              </label>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="space-y-1">
-                <span className="font-medium">Model</span>
-                <select
-                  className={fieldClass}
-                  value={form.modelId}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      modelId: e.target.value,
-                      reasoningEffort: "",
-                    }))
+          <form
+            className="flex min-h-0 flex-1 flex-col"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleSave();
+            }}
+          >
+            <div className="managed-dialog-body space-y-4 px-5 py-4 text-sm">
+              {!saveAllowed ? (
+                <ManagedHubNotice title="Automation access is unavailable">
+                  {!access.allowed
+                    ? access.reason
+                    : "Refresh to verify the schedule before saving."}
+                </ManagedHubNotice>
+              ) : null}
+              {!editingId ? (
+                <details
+                  className="rounded-lg border border-border"
+                  open={templatesOpen}
+                  onToggle={(event) =>
+                    setTemplatesOpen(event.currentTarget.open)
                   }
                 >
-                  <option value="">Use account default</option>
-                  {form.modelId &&
-                  !modelOptions.some((m) => m.id === form.modelId) ? (
-                    <option value={form.modelId}>{form.modelId} (saved)</option>
-                  ) : null}
-                  {modelOptions.map((m) => (
-                    <option value={m.id} key={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="space-y-1">
-                <span className="font-medium">Reasoning effort</span>
-                <select
-                  className={fieldClass}
-                  value={form.reasoningEffort}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      reasoningEffort: e.target.value,
-                    }))
-                  }
-                >
-                  <option value="">Model default</option>
-                  {form.reasoningEffort &&
-                  !selectedModel?.reasoningEffortLevels?.some(
-                    (level) => level.value === form.reasoningEffort,
-                  ) ? (
-                    <option value={form.reasoningEffort}>
-                      {form.reasoningEffort} (saved)
-                    </option>
-                  ) : null}
-                  {selectedModel?.reasoningEffortLevels?.map((level) => (
-                    <option key={level.value} value={level.value}>
-                      {level.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <label className="block space-y-1">
-              <span className="font-medium text-foreground">Prompt</span>
-              <textarea
-                rows={4}
-                value={form.prompt}
-                onChange={(e) =>
-                  setForm((prev) => ({ ...prev, prompt: e.target.value }))
-                }
-                placeholder="What should Entry do on every run?"
-                className="w-full rounded-lg border border-border bg-background p-2.5 text-xs leading-relaxed text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] placeholder:text-muted-foreground/60 focus:border-foreground/30 focus:outline-none focus-visible:ring-1 focus-visible:ring-foreground/40"
-              />
-            </label>
+                  <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-3 text-sm font-medium">
+                    Start from a template{" "}
+                    <ChevronDown className="size-4 text-muted-foreground" />
+                  </summary>
+                  <div className="grid gap-2 p-2 sm:grid-cols-3">
+                    {TEMPLATES.map((tpl) => (
+                      <button
+                        key={tpl.name}
+                        type="button"
+                        onClick={() => {
+                          setTemplatesOpen(false);
+                          setForm((prev) => ({
+                            ...prev,
+                            name: tpl.name,
+                            description: tpl.description,
+                            prompt: tpl.prompt,
+                            scheduleType: tpl.scheduleType,
+                            hour: tpl.scheduleConfig.hour ?? prev.hour,
+                            minute: tpl.scheduleConfig.minute ?? prev.minute,
+                            daysOfWeek:
+                              "daysOfWeek" in tpl.scheduleConfig &&
+                              tpl.scheduleConfig.daysOfWeek
+                                ? tpl.scheduleConfig.daysOfWeek
+                                : prev.daysOfWeek,
+                            executionMode: tpl.executionMode,
+                          }));
+                          requestAnimationFrame(() =>
+                            nameInputRef.current?.focus(),
+                          );
+                        }}
+                        aria-pressed={
+                          form.name === tpl.name && form.prompt === tpl.prompt
+                        }
+                        className="cursor-pointer rounded-lg border border-border bg-background p-3 text-left transition-colors duration-150 hover:bg-muted/50"
+                      >
+                        <div className="text-xs font-medium text-foreground">
+                          {tpl.name}
+                        </div>
+                        <div className="mt-1 line-clamp-2 text-[11px] leading-4 text-muted-foreground">
+                          {tpl.description}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </details>
+              ) : null}
 
-            <div className="grid gap-3 sm:grid-cols-3">
-              <label className="space-y-1">
-                <span className="font-medium text-foreground">Schedule</span>
-                <select
-                  value={form.scheduleType}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      scheduleType: e.target.value as FormState["scheduleType"],
-                    }))
-                  }
-                  className={fieldClass}
-                >
-                  <option value="daily">Daily</option>
-                  <option value="weekly">Weekly</option>
-                  <option value="interval">Interval</option>
-                  <option value="cron">Custom (Cron)</option>
-                </select>
-              </label>
-
-              {form.scheduleType === "interval" ? (
+              <div className="grid gap-3 sm:grid-cols-2">
                 <label className="space-y-1">
-                  <span className="font-medium text-foreground">
-                    Every (min 15)
-                  </span>
+                  <span className="font-medium text-foreground">Name</span>
                   <input
-                    type="number"
-                    min={15}
-                    max={43200}
-                    value={form.intervalMinutes}
+                    type="text"
+                    ref={nameInputRef}
+                    value={form.name}
                     onChange={(e) =>
-                      setForm((prev) => ({
-                        ...prev,
-                        intervalMinutes: Number(e.target.value) || 60,
-                      }))
+                      setForm((prev) => ({ ...prev, name: e.target.value }))
                     }
+                    placeholder="Daily AI & markets digest"
                     className={fieldClass}
                   />
                 </label>
-              ) : form.scheduleType === "cron" ? (
+
                 <label className="space-y-1">
-                  <span className="font-medium text-foreground">Cron</span>
-                  <input
-                    type="text"
-                    value={form.cronExpression}
+                  <span className="font-medium text-foreground">
+                    Execution mode
+                  </span>
+                  <select
+                    value={form.executionMode}
                     onChange={(e) =>
                       setForm((prev) => ({
                         ...prev,
-                        cronExpression: e.target.value,
+                        executionMode: e.target.value as
+                          | "sandbox_free"
+                          | "sandbox",
                       }))
                     }
-                    placeholder="0 9 * * 1-5"
-                    className={`${fieldClass} font-mono`}
-                  />
+                    className={fieldClass}
+                  >
+                    <option value="sandbox_free">No VM (model credits)</option>
+                    <option value="sandbox">
+                      VM (model credits + compute)
+                    </option>
+                  </select>
                 </label>
-              ) : (
-                <div className="grid grid-cols-2 gap-2">
-                  <label className="space-y-1">
-                    <span className="font-medium text-foreground">Hour</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={23}
-                      value={form.hour}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          hour: Math.min(
-                            23,
-                            Math.max(0, Number(e.target.value) || 0),
-                          ),
-                        }))
-                      }
-                      className={`${fieldClass} tabular-nums`}
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="font-medium text-foreground">Min</span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={59}
-                      value={form.minute}
-                      onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          minute: Math.min(
-                            59,
-                            Math.max(0, Number(e.target.value) || 0),
-                          ),
-                        }))
-                      }
-                      className={`${fieldClass} tabular-nums`}
-                    />
-                  </label>
-                </div>
-              )}
+              </div>
 
-              <label className="space-y-1">
-                <span className="font-medium text-foreground">Timezone</span>
-                <input
-                  type="text"
-                  value={form.timezone}
+              <label className="block space-y-1">
+                <span className="font-medium text-foreground">Prompt</span>
+                <textarea
+                  rows={4}
+                  value={form.prompt}
                   onChange={(e) =>
-                    setForm((prev) => ({ ...prev, timezone: e.target.value }))
+                    setForm((prev) => ({ ...prev, prompt: e.target.value }))
                   }
-                  placeholder="UTC"
-                  className={fieldClass}
+                  placeholder="What should Entry do on every run?"
+                  className="w-full rounded-lg border border-border bg-background p-2.5 text-xs leading-relaxed text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] placeholder:text-muted-foreground/60 focus:border-foreground/30 focus:outline-none focus-visible:ring-1 focus-visible:ring-foreground/40"
                 />
               </label>
-            </div>
 
-            {form.scheduleType === "cron" && cronPreview ? (
-              <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-3">
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-muted-foreground">
-                      Plain-English summary
+              <div className="grid gap-3 sm:grid-cols-3">
+                <label className="space-y-1">
+                  <span className="font-medium text-foreground">Schedule</span>
+                  <select
+                    value={form.scheduleType}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        scheduleType: e.target
+                          .value as FormState["scheduleType"],
+                      }))
+                    }
+                    className={fieldClass}
+                  >
+                    <option value="daily">Daily</option>
+                    <option value="weekly">Weekly</option>
+                    <option value="interval">Interval</option>
+                    <option value="cron">Custom (Cron)</option>
+                  </select>
+                </label>
+
+                {form.scheduleType === "interval" ? (
+                  <label className="space-y-1">
+                    <span className="font-medium text-foreground">
+                      Every (min 15)
                     </span>
-                    <span className="font-mono text-[10px] text-muted-foreground">
-                      min · hour · day · month · weekday
-                    </span>
+                    <input
+                      type="number"
+                      min={15}
+                      max={43200}
+                      value={form.intervalMinutes}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          intervalMinutes: Number(e.target.value) || 60,
+                        }))
+                      }
+                      className={fieldClass}
+                    />
+                  </label>
+                ) : form.scheduleType === "cron" ? (
+                  <label className="space-y-1">
+                    <span className="font-medium text-foreground">Cron</span>
+                    <input
+                      type="text"
+                      value={form.cronExpression}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          cronExpression: e.target.value,
+                        }))
+                      }
+                      placeholder="0 9 * * 1-5"
+                      className={`${fieldClass} font-mono`}
+                    />
+                  </label>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-1">
+                      <span className="font-medium text-foreground">Hour</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={23}
+                        value={form.hour}
+                        onChange={(e) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            hour: Math.min(
+                              23,
+                              Math.max(0, Number(e.target.value) || 0),
+                            ),
+                          }))
+                        }
+                        className={`${fieldClass} tabular-nums`}
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-medium text-foreground">Min</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={59}
+                        value={form.minute}
+                        onChange={(e) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            minute: Math.min(
+                              59,
+                              Math.max(0, Number(e.target.value) || 0),
+                            ),
+                          }))
+                        }
+                        className={`${fieldClass} tabular-nums`}
+                      />
+                    </label>
                   </div>
-                  {cronPreview.ok ? (
-                    <p className="text-xs font-medium text-foreground">
-                      {cronPreview.summary}
-                    </p>
-                  ) : (
-                    <p className="text-xs font-medium text-destructive">
-                      {cronPreview.error}
-                    </p>
-                  )}
-                </div>
+                )}
 
-                <div className="space-y-1.5">
-                  <span className="text-[11px] font-medium text-muted-foreground">
-                    Quick presets
+                <label className="space-y-1">
+                  <span className="font-medium text-foreground">Timezone</span>
+                  <input
+                    type="text"
+                    value={form.timezone}
+                    onChange={(e) =>
+                      setForm((prev) => ({ ...prev, timezone: e.target.value }))
+                    }
+                    placeholder="UTC"
+                    className={fieldClass}
+                  />
+                </label>
+              </div>
+
+              {form.scheduleType === "cron" && cronPreview ? (
+                <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-muted-foreground">
+                        Plain-English summary
+                      </span>
+                      <span className="font-mono text-[10px] text-muted-foreground">
+                        min · hour · day · month · weekday
+                      </span>
+                    </div>
+                    {cronPreview.ok ? (
+                      <p className="text-xs font-medium text-foreground">
+                        {cronPreview.summary}
+                      </p>
+                    ) : (
+                      <p className="text-xs font-medium text-destructive">
+                        {cronPreview.error}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      Quick presets
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {CRON_PRESETS.map((preset) => {
+                        const active =
+                          form.cronExpression.trim() === preset.expression;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() =>
+                              setForm((prev) => ({
+                                ...prev,
+                                cronExpression: preset.expression,
+                              }))
+                            }
+                            title={`${preset.label} (${preset.expression})`}
+                            aria-pressed={active}
+                            className={`managed-hub-action cursor-pointer rounded-md border px-2 text-xs font-medium transition-colors duration-150 ${
+                              active
+                                ? "border-foreground bg-foreground text-background"
+                                : "border-border bg-background text-muted-foreground hover:text-foreground"
+                            }`}
+                          >
+                            {preset.shortLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {cronPreview.fields.map((field) => (
+                      <div
+                        key={field.key}
+                        className={`rounded-md border px-2 py-1.5 ${
+                          field.valid
+                            ? "border-border/80 bg-background"
+                            : "border-destructive/50 bg-destructive/5"
+                        }`}
+                      >
+                        <div className="text-[10px] font-medium text-muted-foreground">
+                          {field.label}
+                        </div>
+                        <div className="font-mono text-xs font-semibold text-foreground">
+                          {field.token}
+                        </div>
+                        <div
+                          className="truncate text-[10px] text-muted-foreground"
+                          title={`${field.meaning} (${field.rangeHint})`}
+                        >
+                          {field.meaning}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {cronPreview.ok && cronPreview.nextRuns.length > 0 ? (
+                    <div className="space-y-1 border-t border-border/60 pt-2">
+                      <span className="text-[11px] font-medium text-muted-foreground">
+                        Next {cronPreview.nextRuns.length} runs ({form.timezone}
+                        )
+                      </span>
+                      <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums text-foreground/85">
+                        {cronPreview.nextRuns.map((runDate) => (
+                          <span key={runDate.toISOString()}>
+                            {new Intl.DateTimeFormat("en-US", {
+                              weekday: "short",
+                              month: "short",
+                              day: "numeric",
+                              hour: "numeric",
+                              minute: "2-digit",
+                              timeZone: isValidTimezone(form.timezone)
+                                ? form.timezone
+                                : "UTC",
+                            }).format(runDate)}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {form.scheduleType === "weekly" ? (
+                <div className="space-y-1">
+                  <span className="font-medium text-foreground">
+                    Days of week
                   </span>
                   <div className="flex flex-wrap gap-1.5">
-                    {CRON_PRESETS.map((preset) => {
-                      const active =
-                        form.cronExpression.trim() === preset.expression;
+                    {WEEKDAYS.map((d) => {
+                      const active = form.daysOfWeek.includes(d.id);
                       return (
                         <button
-                          key={preset.id}
+                          key={d.id}
                           type="button"
                           onClick={() =>
                             setForm((prev) => ({
                               ...prev,
-                              cronExpression: preset.expression,
+                              daysOfWeek: active
+                                ? prev.daysOfWeek.filter((x) => x !== d.id)
+                                : [...prev.daysOfWeek, d.id].sort(),
                             }))
                           }
-                          title={`${preset.label} (${preset.expression})`}
-                          className={`h-6 cursor-pointer rounded-md border px-2 text-[11px] font-medium transition-colors duration-150 ${
+                          aria-pressed={active}
+                          className={`managed-hub-action cursor-pointer rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150 ${
                             active
                               ? "border-foreground bg-foreground text-background"
                               : "border-border bg-background text-muted-foreground hover:text-foreground"
                           }`}
                         >
-                          {preset.shortLabel}
+                          {d.label}
                         </button>
                       );
                     })}
                   </div>
                 </div>
+              ) : null}
 
-                <div className="grid grid-cols-5 gap-1.5">
-                  {cronPreview.fields.map((field) => (
-                    <div
-                      key={field.key}
-                      className={`rounded-md border px-2 py-1.5 ${
-                        field.valid
-                          ? "border-border/80 bg-background"
-                          : "border-destructive/50 bg-destructive/5"
-                      }`}
-                    >
-                      <div className="text-[10px] font-medium text-muted-foreground">
-                        {field.label}
-                      </div>
-                      <div className="font-mono text-xs font-semibold text-foreground">
-                        {field.token}
-                      </div>
-                      <div
-                        className="truncate text-[10px] text-muted-foreground"
-                        title={`${field.meaning} (${field.rangeHint})`}
-                      >
-                        {field.meaning}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {cronPreview.ok && cronPreview.nextRuns.length > 0 ? (
-                  <div className="space-y-1 border-t border-border/60 pt-2">
-                    <span className="text-[11px] font-medium text-muted-foreground">
-                      Next {cronPreview.nextRuns.length} runs ({form.timezone})
-                    </span>
-                    <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums text-foreground/85">
-                      {cronPreview.nextRuns.map((runDate) => (
-                        <span key={runDate.toISOString()}>
-                          {new Intl.DateTimeFormat("en-US", {
-                            weekday: "short",
-                            month: "short",
-                            day: "numeric",
-                            hour: "numeric",
-                            minute: "2-digit",
-                            timeZone: isValidTimezone(form.timezone)
-                              ? form.timezone
-                              : "UTC",
-                          }).format(runDate)}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-
-            {form.scheduleType === "weekly" ? (
-              <div className="space-y-1">
-                <span className="font-medium text-foreground">
-                  Days of week
-                </span>
-                <div className="flex flex-wrap gap-1.5">
-                  {WEEKDAYS.map((d) => {
-                    const active = form.daysOfWeek.includes(d.id);
-                    return (
-                      <button
-                        key={d.id}
-                        type="button"
-                        onClick={() =>
+              <details className="rounded-lg border border-border">
+                <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 px-3 text-sm font-medium">
+                  Model and reasoning settings{" "}
+                  <ChevronDown className="size-4 text-muted-foreground" />
+                </summary>
+                <div className="p-3 pt-1">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="space-y-1">
+                      <span className="font-medium">Model</span>
+                      <select
+                        className={fieldClass}
+                        value={form.modelId}
+                        onChange={(e) =>
                           setForm((prev) => ({
                             ...prev,
-                            daysOfWeek: active
-                              ? prev.daysOfWeek.filter((x) => x !== d.id)
-                              : [...prev.daysOfWeek, d.id].sort(),
+                            modelId: e.target.value,
+                            reasoningEffort: "",
                           }))
                         }
-                        className={`h-7 cursor-pointer rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150 ${
-                          active
-                            ? "border-foreground bg-foreground text-background"
-                            : "border-border bg-background text-muted-foreground hover:text-foreground"
-                        }`}
                       >
-                        {d.label}
-                      </button>
-                    );
-                  })}
+                        <option value="">Use account default</option>
+                        {form.modelId &&
+                        !modelOptions.some((m) => m.id === form.modelId) ? (
+                          <option value={form.modelId}>
+                            {form.modelId} (saved)
+                          </option>
+                        ) : null}
+                        {modelOptions.map((m) => (
+                          <option value={m.id} key={m.id}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-medium">Reasoning effort</span>
+                      <select
+                        className={fieldClass}
+                        value={form.reasoningEffort}
+                        onChange={(e) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            reasoningEffort: e.target.value,
+                          }))
+                        }
+                      >
+                        <option value="">Model default</option>
+                        {form.reasoningEffort &&
+                        !selectedModel?.reasoningEffortLevels?.some(
+                          (level) => level.value === form.reasoningEffort,
+                        ) ? (
+                          <option value={form.reasoningEffort}>
+                            {form.reasoningEffort} (saved)
+                          </option>
+                        ) : null}
+                        {selectedModel?.reasoningEffortLevels?.map((level) => (
+                          <option key={level.value} value={level.value}>
+                            {level.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
                 </div>
+              </details>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <label className="space-y-1">
+                  <span className="font-medium text-foreground">Email</span>
+                  <select
+                    value={form.notifyEmailOn}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        notifyEmailOn: e.target
+                          .value as FormState["notifyEmailOn"],
+                      }))
+                    }
+                    className={fieldClass}
+                  >
+                    <option value="always">On every run</option>
+                    <option value="failures_only">On failure</option>
+                    <option value="never">Never</option>
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="font-medium text-foreground">Repo</span>
+                  <select
+                    value={form.repoFullName}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        repoFullName: e.target.value,
+                      }))
+                    }
+                    className={fieldClass}
+                  >
+                    <option value="">None</option>
+                    {connectedRepos.map((r) => (
+                      <option key={r.fullName} value={r.fullName}>
+                        {r.fullName}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="space-y-1">
+                  <span className="font-medium text-foreground">
+                    Model spend target (USD cents / run)
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={5000}
+                    value={form.maxSpendCentsPerRun}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        maxSpendCentsPerRun: e.target.value,
+                      }))
+                    }
+                    placeholder="No separate cap"
+                    className={fieldClass}
+                  />
+                  <p className="text-muted-foreground">
+                    {runBudget === undefined
+                      ? "Enter 1–5000 whole cents."
+                      : runBudget === null
+                        ? "No separate model cap; plan limits still apply."
+                        : `$${(runBudget / 100).toFixed(2)} model spend target per run.`}
+                  </p>
+                </label>
               </div>
-            ) : null}
-
-            <div className="grid gap-3 sm:grid-cols-3">
-              <label className="space-y-1">
-                <span className="font-medium text-foreground">Email</span>
-                <select
-                  value={form.notifyEmailOn}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      notifyEmailOn: e.target
-                        .value as FormState["notifyEmailOn"],
-                    }))
-                  }
-                  className={fieldClass}
-                >
-                  <option value="always">On every run</option>
-                  <option value="failures_only">On failure</option>
-                  <option value="never">Never</option>
-                </select>
-              </label>
-
-              <label className="space-y-1">
-                <span className="font-medium text-foreground">Repo</span>
-                <select
-                  value={form.repoFullName}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      repoFullName: e.target.value,
-                    }))
-                  }
-                  className={fieldClass}
-                >
-                  <option value="">None</option>
-                  {connectedRepos.map((r) => (
-                    <option key={r.fullName} value={r.fullName}>
-                      {r.fullName}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="space-y-1">
-                <span className="font-medium text-foreground">
-                  Model spend target (USD cents / run)
-                </span>
-                <input
-                  type="number"
-                  min={1}
-                  max={5000}
-                  value={form.maxSpendCentsPerRun}
-                  onChange={(e) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      maxSpendCentsPerRun: e.target.value,
-                    }))
-                  }
-                  placeholder="No separate cap"
-                  className={fieldClass}
-                />
-                <p className="text-muted-foreground">
-                  {runBudget === undefined
-                    ? "Enter 1–5000 whole cents."
-                    : runBudget === null
-                      ? "No separate model cap; plan limits still apply."
-                      : `$${(runBudget / 100).toFixed(2)} model spend target per run.`}
+              <div className="rounded-lg border p-3 text-sm">
+                {budgetPreview ? (
+                  <p>
+                    At the target, up to roughly {budgetPreview.runs} scheduled
+                    runs in 30 days:{" "}
+                    <strong>${(budgetPreview.cents / 100).toFixed(2)}</strong>{" "}
+                    in model credits.
+                  </p>
+                ) : (
+                  <p>
+                    {runBudget && form.scheduleType === "cron"
+                      ? "Cron frequency varies; use the next-run preview to estimate your monthly model budget."
+                      : "A monthly cost estimate needs a valid per-run model target."}
+                  </p>
+                )}
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Manual runs and VM usage are separate. Actual model spend
+                  depends on task and provider; this estimate is not an invoice
+                  or all-in spending guarantee.
                 </p>
-              </label>
+              </div>
             </div>
-            <div className="rounded-lg border p-3 text-sm">
-              {budgetPreview ? (
-                <p>
-                  At the target, up to roughly {budgetPreview.runs} scheduled
-                  runs in 30 days:{" "}
-                  <strong>${(budgetPreview.cents / 100).toFixed(2)}</strong> in
-                  model credits.
-                </p>
-              ) : (
-                <p>
-                  {runBudget && form.scheduleType === "cron"
-                    ? "Cron frequency varies; use the next-run preview to estimate your monthly model budget."
-                    : "A monthly cost estimate needs a valid per-run model target."}
-                </p>
-              )}
-              <p className="mt-1 text-xs text-muted-foreground">
-                Manual runs and VM usage are separate. Actual model spend
-                depends on task and provider; this estimate is not an invoice or
-                all-in spending guarantee.
-              </p>
-            </div>
-            {dialogError ? (
-              <p role="alert" className="text-sm text-destructive">
-                {dialogError}
-              </p>
-            ) : null}
-          </div>
 
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => setDialogOpen(false)}
-              className="h-8 rounded-lg text-xs"
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              disabled={
-                saving ||
-                !form.name.trim() ||
-                !form.prompt.trim() ||
-                runBudget === undefined
-              }
-              onClick={() => void handleSave()}
-              className="h-8 rounded-lg text-xs"
-            >
-              {saving
-                ? "Saving..."
-                : editingId
-                  ? "Save changes"
-                  : "Create automation"}
-            </Button>
-          </DialogFooter>
+            <div className="managed-dialog-footer flex flex-wrap justify-end gap-2">
+              {dialogError ? (
+                <p
+                  role="alert"
+                  className="w-full break-words text-xs text-destructive"
+                >
+                  {dialogError}
+                </p>
+              ) : null}
+              <Button
+                type="button"
+                variant="outline"
+                className="managed-hub-action"
+                onClick={() => setDialogOpen(false)}
+                disabled={saving}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                className="managed-hub-action"
+                disabled={
+                  !saveAllowed ||
+                  saving ||
+                  !form.name.trim() ||
+                  !form.prompt.trim() ||
+                  runBudget === undefined
+                }
+              >
+                {saving
+                  ? "Saving…"
+                  : editingId
+                    ? "Save changes"
+                    : "Create automation"}
+              </Button>
+            </div>
+          </form>
         </DialogContent>
       </Dialog>
     </div>
