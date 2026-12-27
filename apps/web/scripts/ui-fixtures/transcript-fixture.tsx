@@ -116,7 +116,7 @@ const session: SessionWithUnread = {
   projectId: null,
   title:
     "A very long repository session name for testing compact history layout and focus",
-  status: "active",
+  status: "running",
   repoOwner: "example",
   repoName: "repository",
   branch: "main",
