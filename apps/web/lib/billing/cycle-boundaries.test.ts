@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { addOneCalendarMonth } from "./plans";
 import {
   addAnchoredUtcMonths,
   buildSubscriptionCycleIdempotencyKey,
@@ -117,5 +118,18 @@ describe("continuous 7-day weekly pacing inside a 31-day calendar month", () => 
     expect(isSubscriptionStatusEligibleForGrant("past_due")).toBe(false);
     expect(isSubscriptionStatusEligibleForGrant("unpaid")).toBe(false);
     expect(isSubscriptionStatusEligibleForGrant("canceled")).toBe(false);
+  });
+});
+
+describe("one-time monthly pass calendar duration", () => {
+  test.each([
+    ["2026-01-31T14:30:00.000Z", "2026-02-28T14:30:00.000Z", 28],
+    ["2028-01-31T14:30:00.000Z", "2028-02-29T14:30:00.000Z", 29],
+    ["2026-04-01T14:30:00.000Z", "2026-05-01T14:30:00.000Z", 30],
+    ["2026-03-01T14:30:00.000Z", "2026-04-01T14:30:00.000Z", 31],
+  ] as const)("from %s expires %s (%i days)", (start, end, days) => {
+    const expiration = addOneCalendarMonth(start);
+    expect(expiration.toISOString()).toBe(end);
+    expect((expiration.getTime() - Date.parse(start)) / 86_400_000).toBe(days);
   });
 });

@@ -115,7 +115,7 @@ const HIGHLIGHTS = [
   },
   {
     title: "Pay once, including in Naira",
-    body: "No surprise monthly auto-renewal and no failed dollar cards. Grab a 7-day or 30-day pass with USD card or Naira bank transfer, local card, or USSD.",
+    body: "No surprise monthly auto-renewal and no failed dollar cards. Grab a 7-day or monthly pass (one UTC calendar month from activation) with USD card or Naira bank transfer, local card, or USSD.",
   },
   {
     title: "Real Linux VMs included",
@@ -312,7 +312,7 @@ export default function ComparePage() {
               Try it on your own repository
             </h2>
             <p className="mt-1 text-sm text-(--l-fg-2)">
-              Start free, or grab a one-time 7-day or 30-day pass anytime.
+              Start free, or grab a one-time 7-day or monthly pass anytime.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">

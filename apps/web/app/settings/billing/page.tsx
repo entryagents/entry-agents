@@ -194,9 +194,16 @@ export default function SettingsBillingPage() {
 
             <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-muted-foreground">
               {isPaidPlan
-                ? `Includes ${formatUsdCents(grantCents)} in model credit for this ${passCycleLabel}. One-time payment — renew anytime.`
+                ? `Includes ${formatUsdCents(grantCents)} in model credit for this ${passCycleLabel}. One-time payment, no automatic renewal.`
                 : `Includes ${formatUsdCents(grantCents || 50)} in starter credit. Upgrade for full model access and cloud VM hours.`}
             </p>
+            {isPaidPlan ? (
+              <p className="mt-2 max-w-xl text-xs leading-relaxed text-muted-foreground">
+                A new pass starts when payment is confirmed and replaces your
+                current period and unused pass credit. Purchased Extra Credits
+                are kept.
+              </p>
+            ) : null}
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-2.5">
@@ -209,7 +216,7 @@ export default function SettingsBillingPage() {
 
             <Button asChild size="sm" className="rounded-lg">
               <Link href="/pricing">
-                {isPaidPlan ? "Renew pass" : "Upgrade"}
+                {isPaidPlan ? "Start new pass" : "Upgrade"}
               </Link>
             </Button>
           </div>
@@ -616,7 +623,7 @@ export default function SettingsBillingPage() {
             {isPaidPlan ? (
               <div className="flex items-center justify-between rounded-lg px-3 py-2">
                 <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                  {isWeeklyPass ? "7-day pass credit" : "30-day pass credit"}
+                  {isWeeklyPass ? "7-day pass credit" : "Monthly pass credit"}
                   <Info
                     className="size-3.5 text-muted-foreground/70"
                     strokeWidth={1.5}
@@ -708,9 +715,9 @@ export default function SettingsBillingPage() {
                       : `${formatUsdCents(planCreditCents)} / ${formatUsdCents(grantCents)}`}
                   </td>
                   <td className="py-3 md:py-2 text-right font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
-                    {hasFutureRenewal && billing.expiresAt
+                    {billing.expiresAt
                       ? formatExpirationDate(billing.expiresAt)
-                      : "No expiration"}
+                      : "Unavailable"}
                   </td>
                 </tr>
               ) : null}

@@ -174,7 +174,7 @@ export function UpgradeLimitModal({
                       onClick={() => setCadence(value)}
                       className={`min-h-10 rounded-md px-2.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring ${cadence === value ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground"}`}
                     >
-                      {value === "weekly" ? "7 days" : "30 days"}
+                      {value === "weekly" ? "7 days" : "1 month"}
                     </button>
                   ))}
                 </div>
@@ -186,6 +186,12 @@ export function UpgradeLimitModal({
                 <p className="mt-2 text-xs text-muted-foreground">
                   {formatUsdCents(plan.creditGrantCents)} USD model credit
                   included
+                </p>
+                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+                  {cadence === "weekly" ? "7 days" : "One UTC calendar month"}{" "}
+                  from confirmed payment. A new pass replaces your previous
+                  period and unused pass credit; purchased Extra Credits are
+                  kept.
                 </p>
               </div>
               <div className="space-y-2 px-4 py-3 text-sm">
@@ -229,7 +235,7 @@ export function UpgradeLimitModal({
             >
               <span>
                 Choose {plan.name} ·{" "}
-                {cadence === "weekly" ? "7 days" : "30 days"}
+                {cadence === "weekly" ? "7 days" : "1 month"}
               </span>
               <span className="flex shrink-0 items-center gap-2 font-semibold tabular-nums">
                 {formatUpgradePrice(plan.id, currency)}

@@ -15,7 +15,7 @@ const faqs: readonly { question: string; answer: string }[] = [
   {
     question: "How do one-time passes, Naira bank transfers, and credits work",
     answer:
-      "Every paid pass is a one-time 7-day or 30-day purchase with no automatic renewal. You can pay by card in USD or via Naira bank transfer, local card, or USSD in Nigeria. Model usage draws from your balance at the published rates on /model, included VM hours come with every pass, and Extra Credits never expire.",
+      "Every paid pass is a one-time 7-day or one-calendar-month purchase with no automatic renewal. The pass starts when payment is confirmed; any existing pass period and unused pass credit are replaced, while purchased Extra Credits are kept. You can pay by card in USD or via Naira bank transfer, local card, or USSD in Nigeria. Model usage draws from your balance at the published rates on /model, included VM hours come with every pass, and Extra Credits never expire.",
   },
   {
     question: "Which models are available right now",

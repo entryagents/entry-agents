@@ -45,7 +45,7 @@ function resolveCheckoutBillingCurrency(
 
 /**
  * Starts a one-time Bachs hosted checkout for either a plan pass (7-day or
- * 30-day) or a never-expiring wallet top-up.
+ * monthly) or a never-expiring wallet top-up.
  *
  * All Entry checkouts are one-time payments so customers in Nigeria (and
  * other supported local markets) can pay seamlessly with Naira bank transfer,

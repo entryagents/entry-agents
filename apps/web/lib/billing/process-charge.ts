@@ -326,7 +326,7 @@ export async function processChargeSuccess(
           });
       }
 
-      const cadenceLabel = plan.cadence === "weekly" ? "7-day" : "30-day";
+      const cadenceLabel = plan.cadence === "weekly" ? "7-day" : "monthly";
       await tx.insert(creditTransactions).values({
         id: nanoid(),
         userId,
