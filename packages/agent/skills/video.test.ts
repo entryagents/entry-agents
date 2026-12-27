@@ -615,7 +615,47 @@ test.skipIf(!nativeModules)(
       runFilm("init");
       symlinkSync(resolve(nativeModules), join(fixture, "node_modules"), "dir");
       runFilm("proof");
+      runFilm("draft", "--silent");
+      const draftPath = join(fixture, "draft", "preview.mp4");
+      const draftReport = JSON.parse(
+        readFileSync(join(fixture, "draft", "report.json"), "utf8"),
+      );
+      expect(draftReport).toMatchObject({
+        profile: "draft-360p30",
+        master: false,
+        excerpt: false,
+        source_seconds: 13.5,
+        preview: { frames: 405, dimensions: [640, 360], seconds: 13.5 },
+      });
+      expect(readFileSync(draftPath).length).toBeLessThan(3_100_000);
+      const draftBytes = readFileSync(draftPath);
       runFilm("render", "--silent");
+      expect(readFileSync(draftPath)).toEqual(draftBytes);
+      const masterPath = join(fixture, "output", "master.mp4");
+      const masterBytes = readFileSync(masterPath);
+      expect(runFilm("draft", "--silent")).toContain("reusing");
+      expect(readFileSync(masterPath)).toEqual(masterBytes);
+      expect(readFileSync(draftPath)).toEqual(draftBytes);
+      // A copied template from an older workspace may ignore the draft
+      // command. Reject it before encoding and preserve both outputs.
+      const drawPath = join(fixture, "draw.cjs");
+      const currentDrawing = readFileSync(drawPath, "utf8");
+      writeFileSync(
+        drawPath,
+        currentDrawing.replace("entry-video-draft-v1", "old-template"),
+      );
+      const staleDraft = spawnSync(
+        pythonPath,
+        [runner, "draft", fixture, "--silent"],
+        { encoding: "utf8" },
+      );
+      expect(staleDraft.status).not.toBe(0);
+      expect(staleDraft.stderr).toContain(
+        "Draft needs the current drawing template",
+      );
+      expect(readFileSync(masterPath)).toEqual(masterBytes);
+      expect(readFileSync(draftPath)).toEqual(draftBytes);
+      writeFileSync(drawPath, currentDrawing);
       for (const [name, width, height] of [
         ["master.mp4", 1920, 1080],
         ["preview.mp4", 960, 540],
@@ -646,4 +686,78 @@ test.skipIf(!nativeModules)(
     }
   },
   300_000,
+);
+
+test.skipIf(!nativeModules || !mediaTools)(
+  "draft rejects silent requested audio but permits a silent opening with later sound",
+  () => {
+    if (!nativeModules) throw new Error("Missing native Canvas modules");
+    const fixture = mkdtempSync(join(tmpdir(), "entry-draft-audio-"));
+    try {
+      const job = join(fixture, "job");
+      expect(spawnSync(pythonPath, [runner, "init", job]).status).toBe(0);
+      symlinkSync(resolve(nativeModules), join(job, "node_modules"), "dir");
+      const source = (name: string, filter: string) =>
+        spawnSync("ffmpeg", [
+          "-hide_banner",
+          "-loglevel",
+          "error",
+          "-f",
+          "lavfi",
+          "-i",
+          filter,
+          "-t",
+          "1",
+          "-ac",
+          "2",
+          join(job, "assets", name),
+        ]);
+      expect(source("silence.wav", "anullsrc=r=48000").status).toBe(0);
+      expect(source("calibration.wav", "anoisesrc=r=48000:a=0.1").status).toBe(
+        0,
+      );
+      const planPath = join(job, "film.json");
+      const initial = JSON.parse(readFileSync(planPath, "utf8"));
+      const plan = {
+        ...initial,
+        scenes: [{ kind: "hero", seconds: 31, lines: ["Synthetic"] }],
+        music: null,
+        voice: [],
+        captions: [],
+        fx: [{ path: "assets/silence.wav", at: 30, db: -9 }],
+      };
+      writeFileSync(planPath, JSON.stringify(plan));
+      const draft = () =>
+        spawnSync(pythonPath, [runner, "draft", job], {
+          encoding: "utf8",
+          timeout: 180_000,
+        });
+      const silent = draft();
+      expect(silent.status).not.toBe(0);
+      expect(silent.stderr).toContain(
+        "Audio is silent or could not be measured",
+      );
+      plan.fx[0]!.path = "assets/calibration.wav";
+      writeFileSync(planPath, JSON.stringify(plan));
+      const laterSound = draft();
+      if (laterSound.status !== 0) throw new Error(laterSound.stderr);
+      const report = JSON.parse(
+        readFileSync(join(job, "draft", "report.json"), "utf8"),
+      );
+      expect(report).toMatchObject({
+        master: false,
+        excerpt: true,
+        source_seconds: 31,
+        preview: {
+          seconds: 30,
+          frames: 900,
+          audio: "aac",
+          dimensions: [640, 360],
+        },
+      });
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  },
+  240_000,
 );

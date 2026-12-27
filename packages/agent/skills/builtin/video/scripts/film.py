@@ -381,7 +381,7 @@ def cut_matches(path, frames, w, h):
     )
 
 
-def part(path, start, end, w, h, threads):
+def part(path, start, end, w, h, threads, draft=False):
     path = generated_file(path)
     generated_file(path.with_suffix(".tmp.mp4"))
     if path.is_file():
@@ -393,11 +393,11 @@ def part(path, start, end, w, h, threads):
             print("Regenerating invalid segment", path, flush=True)
     with tempfile.TemporaryDirectory(dir=path.parent) as temp:
         tmp = Path(temp) / "segment.mp4"
-        encode_part(tmp, start, end, w, h, threads)
+        encode_part(tmp, start, end, w, h, threads, draft)
         publish(tmp, path)
 
 
-def encode_part(tmp, start, end, w, h, threads):
+def encode_part(tmp, start, end, w, h, threads, draft=False):
     cmd = [
         *FF,
         "-protocol_whitelist",
@@ -421,9 +421,12 @@ def encode_part(tmp, start, end, w, h, threads):
         "-threads",
         str(threads),
         "-preset",
-        "veryfast",
+        "ultrafast" if draft else "veryfast",
         "-crf",
-        "17",
+        "23" if draft else "17",
+        *(
+            ["-maxrate", "550k", "-bufsize", "550k"] if draft else []
+        ),
         "-colorspace",
         "bt709",
         "-color_trc",
@@ -436,7 +439,7 @@ def encode_part(tmp, start, end, w, h, threads):
         tmp,
     ]
     with sp.Popen(
-        ["node", "draw.cjs", "render", str(start), str(end)], stdout=sp.PIPE
+        ["node", "draw.cjs", "draft" if draft else "render", str(start), str(end)], stdout=sp.PIPE
     ) as source:
         try:
             sp.run(cmd, stdin=source.stdout, check=True)
@@ -577,13 +580,30 @@ def mix(d, length, out, silent):
     return out
 
 
-def render(silent):
+def render(silent, draft=False):
     doctor()
     d, n = plan()
     length = n / FPS
     w, h = RATIOS[d["ratio"]]
     threads = min(6, max(1, os.cpu_count() or 2))
     key = hashlib.sha256(Path(__file__).read_bytes())
+    total_frames = n
+    if draft:
+        # A separate, fixed 360p profile. Preserve design coordinates in the
+        # Canvas template, but never rasterize frames at master resolution.
+        # Older/custom templates may ignore an extra argument; verify the
+        # explicit capability before starting any expensive work.
+        try:
+            supports = run("node", "draw.cjs", "draft-capability", capture=True)
+        except sp.CalledProcessError as err:
+            raise ValueError("Draft needs the current drawing template; keep your job and review its draw.cjs before upgrading") from err
+        check(supports == b"entry-video-draft-v1\n",
+              "Draft needs the current drawing template; keep your job and review its draw.cjs before upgrading")
+        w, h = w // 3, h // 3
+        n = min(n, FPS * 30)
+        key.update(b"draft-360p30-v1")
+        threads = min(threads, len(os.sched_getaffinity(0))) if hasattr(os, "sched_getaffinity") else threads
+        threads = max(1, min(2, threads))
     for lock in [Path("pnpm-lock.yaml"), Path("package.json")]:
         if lock.exists():
             key.update(sha(lock).encode())
@@ -594,18 +614,24 @@ def render(silent):
             if str(p).startswith("assets/"):
                 asset(str(p))
             key.update((str(p) + ":" + sha(p)).encode())
-    cache = generated_dir(Path(".cuts") / key.hexdigest()[:20])
+    cache = generated_dir(Path(".draft-cuts" if draft else ".cuts") / key.hexdigest()[:20])
     # Reject historical predictable temporary paths as well as final paths.
     for name in ("mix.wav", "list.txt", "master.mp4"):
         generated_file(cache / name)
-    out = generated_dir("output")
+    out = generated_dir("draft" if draft else "output")
     check_delivery_paths(out)
-    generated_file(out / "master.mp4")
-    generated_file(out / "captions.srt")
+    generated_file(out / ("preview.mp4" if draft else "master.mp4"))
+    if not draft:
+        generated_file(out / "captions.srt")
     with tempfile.TemporaryDirectory(dir=cache) as temp:
         mixed = mix(d, length, Path(temp) / "mix.wav", silent)
         audio = None
         if mixed:
+            # Draft can be an intentionally silent opening of a sounded
+            # film. Check the entire arranged mix, not just the excerpt,
+            # so an all-silent requested soundtrack is still rejected.
+            if draft:
+                loudness(mixed)
             audio = cache / "mix.wav"
             publish(mixed, audio)
     paths = []
@@ -614,7 +640,7 @@ def render(silent):
         end = min(n, start + FPS * 8)
         cut = cache / f"cut-{start:06}.mp4"
         print(f"Frames {start} to {end - 1} of {n}", flush=True)
-        part(cut, start, end, w, h, threads)
+        part(cut, start, end, w, h, threads, draft)
         cuts.append((cut, end - start))
         paths.append("file '" + cut.name + "'")
     lst = cache / "list.txt"
@@ -638,14 +664,31 @@ def render(silent):
             "-c:a",
             "aac",
             "-b:a",
-            "224k",
+            "64k" if draft else "224k",
             "-ar",
             "48000",
         ]
     with tempfile.TemporaryDirectory(dir=cache) as temp:
         master = Path(temp) / "master.mp4"
-        run(*cmd, "-c:v", "copy", "-movflags", "+faststart", "-t", str(length), master)
-        validate(master, n, (w, h), bool(audio))
+        # Draft clips are explicitly limited to the first 30 seconds. The
+        # full mix uses original timeline validation; output is trimmed only
+        # at the final mux so no cue timing is silently reinterpreted.
+        run(*cmd, "-c:v", "copy", "-movflags", "+faststart", "-t", str(n / FPS), master)
+        verified = validate(master, n, (w, h), bool(audio))
+        if draft:
+            check(master.stat().st_size < LIMIT, "Draft exceeds preview budget")
+            publish(master, out / "preview.mp4")
+            report = {
+                "profile": "draft-360p30",
+                "preview_file": "preview.mp4",
+                "excerpt": n < total_frames,
+                "source_seconds": total_frames / FPS,
+                "preview": verified,
+                "master": False,
+            }
+            dump(out / "report.json", report)
+            print(json.dumps(report, indent=2), flush=True)
+            return
         publish(master, out / "master.mp4")
     subtitles(d, out)
     deliver((out / "master.mp4").resolve(), out)
@@ -867,12 +910,12 @@ def select_job(ref, create=False):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("action", choices=["init", "preflight", "doctor", "proof", "render", "deliver"])
+    cli.add_argument("action", choices=["init", "preflight", "doctor", "proof", "draft", "render", "deliver"])
     cli.add_argument("path", type=Path)
     cli.add_argument("--silent", action="store_true")
     cli.add_argument("--out", type=Path)
     a = cli.parse_args()
-    check(not a.silent or a.action == "render", "Use --silent only with render")
+    check(not a.silent or a.action in ("render", "draft"), "Use --silent only with render or draft")
     if a.action == "deliver":
         check(a.out is not None, "Use --out with a fresh directory")
         out = generated_path(a.out, directory=True)
@@ -890,7 +933,7 @@ def main():
         doctor()
         run("node", "draw.cjs", "proof")
     else:
-        render(a.silent)
+        render(a.silent, draft=a.action == "draft")
 
 
 if __name__ == "__main__":
