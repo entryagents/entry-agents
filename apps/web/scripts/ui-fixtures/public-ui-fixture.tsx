@@ -63,6 +63,7 @@ export function installPublicFixture(state: string, record: RecordCall) {
   const publicPage = state.startsWith("landing") || state.startsWith("login");
   const onboard = state.startsWith("onboard");
   let branchAttempts = 0;
+  let feedbackAttempts = 0;
   window.fetch = Object.assign(
     (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(
@@ -72,6 +73,33 @@ export function installPublicFixture(state: string, record: RecordCall) {
       const method =
         init?.method ?? (input instanceof Request ? input.method : "GET");
       record("public-request", { path: url.pathname, method });
+      if (
+        state.startsWith("feedback") &&
+        url.origin === location.origin &&
+        url.pathname === "/api/feedback" &&
+        method === "POST" &&
+        typeof init?.body === "string"
+      ) {
+        record("feedback-submit", JSON.parse(init.body));
+        feedbackAttempts++;
+        if (state !== "feedback" && feedbackAttempts === 1) {
+          record("feedback-timeout-signal", init.signal instanceof AbortSignal);
+          return Promise.reject(
+            state === "feedback-timeout"
+              ? new DOMException("Fixture timeout", "TimeoutError")
+              : new TypeError("Fixture connection lost"),
+          );
+        }
+        const response =
+          feedbackAttempts === 1
+            ? json({ error: "Fixture unavailable" }, 503)
+            : json({ success: true });
+        return new Promise<Response>((resolve) => {
+          Object.assign(window, {
+            releaseFixtureFeedback: () => resolve(response),
+          });
+        });
+      }
       if (url.origin !== location.origin || method !== "GET")
         return json(
           { error: "Fixture blocks external and mutation requests" },

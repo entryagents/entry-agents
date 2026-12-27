@@ -98,13 +98,23 @@ function SidebarProvider({
   // Adds a keyboard shortcut to toggle the sidebar.
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (isImeComposing(event)) return;
+      if (isImeComposing(event) || event.defaultPrevented) return;
       if (
         event.key === SIDEBAR_KEYBOARD_SHORTCUT &&
         (event.metaKey || event.ctrlKey) &&
         !event.shiftKey &&
         !event.altKey
       ) {
+        // A nested modal can be owned by the mobile sheet. Do not unmount
+        // its controls (or its pending submission) via a background shortcut.
+        if (
+          document.querySelector(
+            '[data-slot="dialog-content"][role="dialog"][data-state="open"]',
+          )
+        ) {
+          event.preventDefault();
+          return;
+        }
         event.preventDefault();
         toggleSidebar();
       }
