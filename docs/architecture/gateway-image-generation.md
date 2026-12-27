@@ -1,40 +1,60 @@
 # Gateway image generation: staged integration
 
-The language catalog and image catalog are distinct. Only a unique, image-only
-`openai-images` catalog entry with an explicitly supported size, default size and
-positive fixed integer-microUSD retail price can be selected as the platform
-image default. If the gateway publishes a fixed quality, the admin sees it.
-These prices are the **Entry retail tariff**, not proof of the upstream
-provider's actual bill. No price is inferred from text-token rates.
+Image and language catalogs are distinct. Image entries require an explicit
+image-only discriminator, the openai-images protocol and valid integer-microUSD
+retail tariffs. A price matrix advertises exact size × quality tuples with a
+version and explicit default tuple; the headline price is that default, not
+necessarily the cheapest. Older fixed-price routes remain supported. Retail
+tariffs are not proof of upstream charges and are never inferred from token rates.
 
 ## Configuration and capability
 
-Settings → Admin → Models → Image generation selects or disables the default.
-Selection is admin-only, rejects ineligible/ambiguous entries, and is never
-used to resolve a language model. Disabling remains possible during a catalog
-outage. A stale/missing model or unavailable storage does not authorize any
-fallback provider.
+Settings → Admin → Models → Image generation controls the global allowlist,
+default model, and Free, Sprint, Builder and Scale availability/defaults.
+Policies begin disabled; unknown or malformed policy data denies access.
+An inherited tier default is valid only when the globally enabled current
+catalog model is also allowed for that tier. Admins remain subject to the
+global switch and enabled live model catalog. Restrictive changes and clearing
+stale preferences remain possible during catalog outages; expansion requires
+a live eligible model.
+
+The existing model selector has a separate Image models preference page.
+Once gateway generation is active, choosing a model saves a user-owned preference for image tools without changing
+the language model. While paused, model listings are informational and new
+personal choices are disabled (clearing remains available). A stale or disallowed personal model never silently switches
+to an admin default or another paid provider. Only a user without a personal
+choice inherits an eligible tier default. Free plan access requires explicit
+policy plus the existing Free capacity and credit gates. Agent tools may specify
+a supported quality, and every requested size/quality is quoted exactly before
+dispatch, with no automatic quality fallback.
+
+The direct image command contract is staged offline: immutable owner/chat/
+message/command identity, prompt, selected model, size/quality and quote version;
+no language inference or sandbox. No clickable direct send is exposed until
+durable command admission, shared budget holds and delivery recovery are ready.
 
 The migration is **not active**. The runtime has a hard false shared-reservation
-prerequisite; setting `ENTRY_GATEWAY_IMAGE_GENERATION_ENABLED=true` alone cannot
+prerequisite; setting ENTRY_GATEWAY_IMAGE_GENERATION_ENABLED=true alone cannot
 activate paid gateway images. Existing explicitly configured legacy direct
-image service remains available when migration is not requested. Once migration
-is requested, the runtime never falls back to legacy/direct inference.
+image service remains available only when gateway migration is not requested,
+no personal gateway model was saved, and no explicit quality was requested.
+Admin staging configuration does not itself shut down legacy generation.
+Gateway requests never fall back to legacy/direct inference.
 Customer-facing tool failures are fixed generic messages; historical failed
 image output has a sanitized outbound model projection, with original stored
 messages left intact.
 
 ## One effect / one receipt / one owned asset
 
-1. Before dispatch, check current default, eligible model, supported aspect size,
+1. Before dispatch, check exact personal model or eligible tier default, supported size/quality,
    concrete tier access and balance/window/turn budgets.
 2. Claim the stable hashed owner/session/chat/run/message/tool-call identity
    with owner-row locking. An unresolved operation on the same message cannot
    be silently reissued through another tool-call ID. Unresolved claims retain
    holds across messages and time. Do not auto-release an unknown result.
-3. Single authenticated gateway POST uses the exact configured size and retail
+3. Single authenticated gateway POST uses the exact selected size, quality, quote version and retail
    price cap and stable operation id. Validate receipt ID and header, operation,
-   model, count=1, exact microUSD tariff and bounded direct PNG bytes. Never
+   model, matrix tuple/version, count=1, exact microUSD tariff and bounded direct PNG bytes. Never
    follow provider URLs. No paid provider retry or fallback is authorized.
 4. Persist verified gateway receipt independent of asset/ledger success.
 5. Create an exact private R2 asset candidate keyed by owner hash, operation
@@ -73,6 +93,10 @@ Before activation:
   durable owner-scoped asset/receipt before allowing a changed tool-call id
   to generate again in the same logical turn; a fresh id alone is not
   renewed user authorization.
+- Persist the exact immutable selected matrix tuple and quote version alongside
+  the operation receipt in a subsequent migration before activation. Existing
+  attempt rows retain model, exact tariff, receipt and artifact; they are not
+  sufficient for matrix recovery without that added evidence.
 - Verify the exact configured R2 bucket is private (including Workers/domain
   routes), the real storage/provider contracts and bounded runtime behavior.
   Existing workspace R2 credential scope is reused; no new bucket or secret

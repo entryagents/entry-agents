@@ -128,6 +128,8 @@ import {
   writeFileTool,
 } from "./tools";
 
+import { configuredGenerateImageTool } from "./tools/generate-image";
+
 export interface AgentModelSelection {
   id: SharedProviderModelId;
   providerOptionsOverrides?: ProviderOptionsByProvider;
@@ -714,6 +716,10 @@ export const openAgent = new ToolLoopAgent({
       // explicit toolset cannot resurrect a disconnected integration.
       if (typeof options.generateImage?.generate !== "function")
         delete current.generate_image;
+      else
+        current.generate_image = configuredGenerateImageTool(
+          options.generateImage.qualities,
+        );
       if (
         options.vercel?.connected !== true ||
         typeof options.vercel?.run !== "function"

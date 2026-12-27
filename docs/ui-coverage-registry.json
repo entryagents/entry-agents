@@ -29,7 +29,7 @@
   "counts": {
     "pages": 54,
     "routeFiles": 74,
-    "componentFiles": 348,
+    "componentFiles": 349,
     "modalHosts": 69,
     "renderers": 23,
     "railTabs": 8
@@ -970,6 +970,7 @@
         "components/model-combobox.tsx",
         "components/model-selector-compact.tsx",
         "components/model-selector-context-view.tsx",
+        "components/model-selector-image-view.tsx",
         "components/model-selector-usage-view.tsx",
         "components/new-session-dialog.tsx",
         "components/permission-mode-selector.tsx",

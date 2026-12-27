@@ -6,6 +6,7 @@ import {
   buildGeneratedImageResult,
   isImageGenerationConfigured,
   resolveGatewayImageSize,
+  resolveGatewayImageQuote,
 } from "./gateway-image-transport";
 import type { GatewayImageModel } from "./image-catalog";
 
@@ -428,4 +429,112 @@ test("CRC-valid PNG with wrong dimensions is rejected rather than misrepresentin
   });
   await expect(dispatch()).rejects.toThrow("image_invalid_payload");
   expect(requests).toHaveLength(1);
+});
+
+test("matrix quality quote and version are exact on wire; never reuse default tariff", async () => {
+  setGateway();
+  const matrix = {
+    ...model,
+    quality: "low",
+    tariffs: [
+      { size: "1024x1024", quality: "low", costMicros: 24720 },
+      { size: "1024x1024", quality: "high", costMicros: 107000 },
+      { size: "1536x1024", quality: "low", costMicros: 19920 },
+    ],
+    quoteVersion: "b".repeat(64),
+  };
+  const quote = resolveGatewayImageQuote(matrix, "1:1", "high");
+  expect(quote).toMatchObject({
+    costMicros: 107000,
+    size: "1024x1024",
+    quality: "high",
+  });
+  expect(resolveGatewayImageQuote(matrix, "16:9", "high")).toBeNull();
+  providerResponse = gatewayResponse({
+    size: "1024x1024",
+    quality: "high",
+    image_quote_version: matrix.quoteVersion,
+    usage: { images: 1, cost_usd: 0.107 },
+  });
+  const result = await requestGatewayImage({
+    prompt: request.prompt,
+    model: matrix,
+    size: "1024x1024",
+    quality: "high",
+    operationId,
+  });
+  expect(result).toMatchObject({
+    costMicros: 107000,
+    quality: "high",
+    quoteVersion: matrix.quoteVersion,
+  });
+  expect(requests[0]?.body).toMatchObject({
+    size: "1024x1024",
+    quality: "high",
+    max_cost_usd: 0.107,
+    image_quote_version: matrix.quoteVersion,
+  });
+  for (const invalid of [
+    { quality: "low" },
+    { size: "1536x1024" },
+    { image_quote_version: "a".repeat(64) },
+    { usage: { images: 1, cost_usd: 0.02472 } },
+  ]) {
+    providerResponse = gatewayResponse({
+      size: "1024x1024",
+      quality: "high",
+      image_quote_version: matrix.quoteVersion,
+      usage: { images: 1, cost_usd: 0.107 },
+      ...invalid,
+    });
+    await expect(
+      requestGatewayImage({
+        prompt: request.prompt,
+        model: matrix,
+        size: "1024x1024",
+        quality: "high",
+        operationId,
+      }),
+    ).rejects.toThrow("image_invalid_receipt");
+  }
+  const calls = requests.length;
+  await expect(
+    requestGatewayImage({
+      prompt: request.prompt,
+      model: matrix,
+      size: "1536x1024",
+      quality: "high",
+      operationId,
+    }),
+  ).rejects.toThrow("image_request_unavailable");
+  expect(requests).toHaveLength(calls);
+});
+
+test("sparse matrix never switches deterministic aspect size to obtain a different quality tariff", () => {
+  const sparse: GatewayImageModel = {
+    ...model,
+    sizes: ["512x512", "1024x1024", "1920x1080", "1536x1024"],
+    defaultSize: "512x512",
+    costMicros: 19920,
+    quality: "low",
+    quoteVersion: "a".repeat(64),
+    tariffs: [
+      { size: "512x512", quality: "low", costMicros: 19920 },
+      { size: "1024x1024", quality: "high", costMicros: 107000 },
+      { size: "1920x1080", quality: "low", costMicros: 24720 },
+      { size: "1536x1024", quality: "high", costMicros: 99000 },
+    ],
+  };
+  expect(resolveGatewayImageQuote(sparse, "1:1", "high")).toBeNull();
+  expect(resolveGatewayImageQuote(sparse, "16:9", "high")).toBeNull();
+  expect(resolveGatewayImageQuote(sparse, "4:3", "high")).toMatchObject({
+    size: "1536x1024",
+    quality: "high",
+    costMicros: 99000,
+  });
+  expect(resolveGatewayImageQuote(sparse, "1:1", "low")).toMatchObject({
+    size: "512x512",
+    quality: "low",
+    costMicros: 19920,
+  });
 });

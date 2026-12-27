@@ -95,10 +95,7 @@ import {
   isGatewayImageGenerationEnabled,
   isGatewayImageMigrationRequested,
 } from "@/lib/media/image-catalog";
-import {
-  generateImageAsset,
-  isImageGenerationConfigured,
-} from "@/lib/media/generate-image";
+import { isImageGenerationConfigured } from "@/lib/media/generate-image";
 import { sanitizeFailedImageToolHistory } from "@/lib/media/sanitize-image-history";
 import { assistantFileLinkPrompt } from "@/lib/assistant-file-links";
 import {
@@ -6570,7 +6567,13 @@ const runAgentStep = async (
       generateImage: isGatewayImageMigrationRequested()
         ? generationContext
         : isImageGenerationConfigured()
-          ? { generate: generateImageAsset }
+          ? {
+              generate: (params) =>
+                import("@/lib/media/legacy-image-context").then(
+                  ({ legacyImageContext }) =>
+                    legacyImageContext(userId).generate(params),
+                ),
+            }
           : undefined,
       // Rebuilt here for the same reason as commitAndPush above --
       // functions can't cross the workflow-step boundary. Lets the

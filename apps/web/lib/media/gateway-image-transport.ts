@@ -5,6 +5,8 @@ import type {
 import { decodePng, readImagePayload } from "./image-png";
 import {
   imageDimensions,
+  quoteImagePair,
+  type SelectedImageQuote,
   type GatewayImageModel,
   type ImageSize,
 } from "./image-catalog";
@@ -13,25 +15,34 @@ import {
  * For providers with the standard landscape/portrait 3:2 and 2:3 sizes,
  * preserve the legacy approximation; never replace square with landscape
  * or portrait. The output records actual pixel dimensions. */
-export function resolveGatewayImageSize(
+export function resolveGatewayImageQuote(
   model: GatewayImageModel,
   aspectRatio: GenerateImageAspectRatio,
-): ImageSize | null {
+  quality?: string,
+): SelectedImageQuote | null {
   const [w, h] = aspectRatio.split(":").map(Number);
   if (!w || !h) return null;
   const ordered = [
     model.defaultSize,
     ...model.sizes.filter((s) => s !== model.defaultSize),
   ];
+  // Determine the size without considering price or quality. A missing
+  // tariff for that exact pair must never select another resolution, even
+  // when another size shares the aspect ratio or is a legacy approximation.
   const find = (rw: number, rh: number) =>
     ordered.find((size) => {
-      if (!model.sizes.includes(size)) return false;
       const dims = imageDimensions(size);
       return !!dims && dims[0] * rh === dims[1] * rw;
     });
-  return (
-    find(w, h) ?? (w > h ? find(3, 2) : h > w ? find(2, 3) : undefined) ?? null
-  );
+  const size =
+    find(w, h) ?? (w > h ? find(3, 2) : h > w ? find(2, 3) : undefined);
+  return size ? quoteImagePair(model, size, quality) : null;
+}
+export function resolveGatewayImageSize(
+  model: GatewayImageModel,
+  aspectRatio: GenerateImageAspectRatio,
+): ImageSize | null {
+  return resolveGatewayImageQuote(model, aspectRatio)?.size ?? null;
 }
 
 function resolveGatewayImageEndpoint(): {
@@ -70,6 +81,8 @@ export interface VerifiedGatewayImage {
   receiptId: string;
   costMicros: number;
   size: ImageSize;
+  quality?: string;
+  quoteVersion?: string;
 }
 
 /** Single dispatch; the caller must establish a durable claim and settle
@@ -78,13 +91,15 @@ export async function requestGatewayImage(params: {
   prompt: string;
   model: GatewayImageModel;
   size: ImageSize;
+  quality?: string;
   operationId: string;
   signal?: AbortSignal;
 }): Promise<VerifiedGatewayImage> {
   const endpoint = resolveGatewayImageEndpoint();
+  const quote = quoteImagePair(params.model, params.size, params.quality);
   if (
     !endpoint ||
-    !params.model.sizes.includes(params.size) ||
+    !quote ||
     !/^[A-Za-z0-9_-]{16,128}$/.test(params.operationId)
   ) {
     throw new Error("image_request_unavailable");
@@ -109,7 +124,10 @@ export async function requestGatewayImage(params: {
         prompt: params.prompt,
         size: params.size,
         n: 1,
-        max_cost_usd: params.model.costMicros / 1_000_000,
+        max_cost_usd: quote.costMicros / 1_000_000,
+        ...(quote.quoteVersion
+          ? { quality: quote.quality, image_quote_version: quote.quoteVersion }
+          : {}),
       }),
     });
   } catch {
@@ -136,7 +154,11 @@ export async function requestGatewayImage(params: {
     usage?.images !== 1 ||
     typeof listedCost !== "number" ||
     !Number.isFinite(listedCost) ||
-    listedCost !== params.model.costMicros / 1_000_000 ||
+    listedCost !== quote.costMicros / 1_000_000 ||
+    (quote.quoteVersion !== undefined &&
+      (envelope.size !== quote.size ||
+        envelope.quality !== quote.quality ||
+        envelope.image_quote_version !== quote.quoteVersion)) ||
     !Array.isArray(envelope.data) ||
     envelope.data.length !== 1
   )
@@ -159,8 +181,10 @@ export async function requestGatewayImage(params: {
   return {
     bytes,
     receiptId,
-    costMicros: params.model.costMicros,
-    size: params.size,
+    costMicros: quote.costMicros,
+    size: quote.size,
+    ...(quote.quality ? { quality: quote.quality } : {}),
+    ...(quote.quoteVersion ? { quoteVersion: quote.quoteVersion } : {}),
   };
 }
 
@@ -183,5 +207,6 @@ export function buildGeneratedImageResult(params: {
     base64: params.verified.bytes.toString("base64"),
     costUsd: params.verified.costMicros / 1_000_000,
     size: params.verified.size,
+    ...(params.verified.quality ? { quality: params.verified.quality } : {}),
   };
 }

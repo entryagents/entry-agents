@@ -1,6 +1,9 @@
 import { asSchema } from "ai";
 import { describe, expect, test } from "bun:test";
-import { generateImageTool } from "./generate-image";
+import {
+  configuredGenerateImageTool,
+  generateImageTool,
+} from "./generate-image";
 
 const exec = generateImageTool.execute as NonNullable<
   typeof generateImageTool.execute
@@ -215,4 +218,68 @@ test("explicit workspace save may demand a workspace, but failure still returns 
   });
   expect(workspaceDemands).toBe(1);
   expect(generations).toBe(1);
+});
+
+test("explicit quality reaches the selected image host; verified actual price, quality and size are shown", async () => {
+  let quality: string | undefined;
+  const result = await exec(
+    {
+      prompt: "synthetic fixture",
+      aspectRatio: "1:1",
+      quality: "high",
+      saveToWorkspace: false,
+    },
+    {
+      toolCallId: "quality-fixture",
+      messages: [],
+      experimental_context: {
+        generateImage: {
+          generate: async (params: { quality?: string }) => {
+            quality = params.quality;
+            return {
+              url: "/api/media/generated-images/fixture",
+              mimeType: "image/png",
+              model: "fixture",
+              quality: "high",
+              size: "1024x1024",
+              costUsd: 0.107,
+            };
+          },
+        },
+      },
+    },
+  );
+  expect(quality).toBe("high");
+  expect(result).toMatchObject({
+    success: true,
+    model: "fixture",
+    quality: "high",
+    size: "1024x1024",
+    costUsd: 0.107,
+  });
+});
+
+test("configured tool rejects injected quality or model instead of stripping and generating another choice", async () => {
+  expect(configuredGenerateImageTool().description).toContain(
+    "instead of generating with the default",
+  );
+  expect(configuredGenerateImageTool(["low", "high"]).description).toContain(
+    "Never replace an explicitly requested unavailable quality",
+  );
+  for (const [qualities, input] of [
+    [undefined, { quality: "high" }],
+    [["low", "high"], { quality: "medium" }],
+    [undefined, { modelId: "other" }],
+    [["low", "high"], { modelId: "other" }],
+  ] as const) {
+    const schema = asSchema(configuredGenerateImageTool(qualities).inputSchema);
+    const parsed = await schema.validate!({ prompt: "Fixture", ...input });
+    expect(parsed.success).toBe(false);
+  }
+  const schema = asSchema(
+    configuredGenerateImageTool(["low", "high"]).inputSchema,
+  );
+  expect(
+    (await schema.validate!({ prompt: "Fixture", quality: "high" })).success,
+  ).toBe(true);
 });

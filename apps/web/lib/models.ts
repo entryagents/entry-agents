@@ -113,6 +113,10 @@ export interface GatewayAvailableModel {
   image_sizes?: string[];
   image_default_size?: string;
   image_quality?: string;
+  image_qualities?: unknown;
+  image_tariffs?: unknown;
+  image_default_quality?: unknown;
+  image_quote_version?: unknown;
   /** Reasoning effort levels advertised by the gateway for this model. */
   reasoningEffortLevels?: GatewayReasoningEffortLevel[];
   /** Default reasoning effort advertised by the gateway for this model. */

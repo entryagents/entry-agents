@@ -80,6 +80,7 @@ export function GenerateImageToolRenderer({
           </span>
           <span className="shrink-0 text-muted-foreground/70">
             {output.size?.replace("x", "×") || aspectRatio}
+            {output.quality ? ` · ${output.quality}` : ""}
           </span>
           {typeof output.costUsd === "number" &&
             Number.isFinite(output.costUsd) &&

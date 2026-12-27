@@ -133,7 +133,10 @@ export async function generateImageAsset(params: {
   prompt: string;
   aspectRatio: GenerateImageAspectRatio;
   filename?: string;
+  quality?: string;
 }): Promise<GenerateImageToolResult> {
+  if (params.quality !== undefined)
+    throw new Error("Image quality is not available for legacy generation.");
   const provider = resolveImageProvider();
   if (!provider) {
     throw new Error(
