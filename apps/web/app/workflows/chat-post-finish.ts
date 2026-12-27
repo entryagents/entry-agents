@@ -340,7 +340,7 @@ export async function persistUnconfirmedAssistantFailureStep(
 
 /**
  * Atomic final persist (upstream open-agents #845): the assistant
- * message, the activeStreamId clear and the terminal "completed"
+ * message, the activeStreamId clear and the requested terminal
  * status commit together in one transaction, closing the
  * refresh-replay window between them. The status write is guarded by
  * stream-pointer ownership, so a stale finishing run can never
@@ -351,6 +351,7 @@ export async function persistFinalAssistantMessage(
   chatId: string,
   message: WebAgentUIMessage,
   workflowRunId: string,
+  finalizeStatus: "completed" | "failed" = "completed",
 ): Promise<boolean> {
   "use step";
 
@@ -385,7 +386,7 @@ export async function persistFinalAssistantMessage(
         metadata: safeMetadata,
       },
       workflowRunId,
-      { finalizeStatus: "completed" },
+      { finalizeStatus },
     );
 
     if (result.status === "conflict") {
@@ -433,7 +434,7 @@ export async function persistFinalAssistantMessage(
             metadata: fallbackMetadata,
           },
           workflowRunId,
-          { finalizeStatus: "completed" },
+          { finalizeStatus },
         );
       } catch (fallbackError) {
         // The fallback itself failed; log it and rethrow the original encoding

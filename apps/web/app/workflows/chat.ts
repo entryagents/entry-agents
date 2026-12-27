@@ -3140,6 +3140,8 @@ export async function runAgentWorkflow(options: Options) {
   let wasAborted = false;
   let wasTimedOut = false;
   let exhaustedMaxSteps = false;
+  const stepBudgetNotice =
+    "This turn reached its step limit before finishing. Saved progress is available; send a follow-up to continue.";
   let managedTerminalStepAttempted = false;
   let continuedToNextSegment = false;
   let lostStreamOwnership = false;
@@ -3572,6 +3574,13 @@ export async function runAgentWorkflow(options: Options) {
     let retryDeliveriesUsed = 0;
     let consecutiveZeroProgressToolSteps = 0;
     let explicitStopCause: WorkflowStopCause | null = null;
+
+    // A continuation may resume after its newly resolved plan budget has
+    // already been consumed. The loop would dispatch zero steps in that
+    // case, but the previous segment's partial answer is not a completion.
+    if (effectiveMaxSteps !== undefined && stepOffset >= effectiveMaxSteps) {
+      exhaustedMaxSteps = true;
+    }
 
     for (
       let step = 0;
@@ -4366,6 +4375,15 @@ export async function runAgentWorkflow(options: Options) {
             result.responseMessage?.parts ?? pendingAssistantResponse.parts,
           )
         ) {
+          // A compaction nudge consumes the next iteration. At the final
+          // global step there is no next iteration, so report exhaustion.
+          if (
+            effectiveMaxSteps !== undefined &&
+            stepOffset + step + 1 >= effectiveMaxSteps
+          ) {
+            exhaustedMaxSteps = true;
+            break;
+          }
           modelMessages.push({
             role: "user",
             content:
@@ -4467,7 +4485,7 @@ export async function runAgentWorkflow(options: Options) {
             MAX_CONSECUTIVE_IDENTICAL_TOOL_CALLS
           ) {
             console.warn(
-              `[chat-workflow] Consecutive identical tool call loop detected (${consecutiveIdenticalToolCount}x: ${currentSignature}) for chat ${options.chatId}. Breaking loop to prevent runaway token spend.`,
+              `[chat-workflow] Consecutive identical tool call loop detected (${consecutiveIdenticalToolCount}x) for chat ${options.chatId}. Breaking loop to prevent runaway token spend.`,
             );
             explicitStopCause = "identical_tool_loop";
             break;
@@ -4763,6 +4781,28 @@ export async function runAgentWorkflow(options: Options) {
       ),
       completionOutcome,
     });
+    // The explicit budget stop is incomplete, not a successful turn.
+    // Keep all saved progress/usage and provide a visible notice even when
+    // the model produced only tools or reasoning.
+    const budgetNoticeNeedsText =
+      exhaustedMaxSteps &&
+      !extractPlainText(pendingAssistantResponse.parts).trim();
+    if (exhaustedMaxSteps) {
+      pendingAssistantResponse = {
+        ...pendingAssistantResponse,
+        parts: budgetNoticeNeedsText
+          ? [
+              ...pendingAssistantResponse.parts,
+              { type: "text", text: stepBudgetNotice },
+            ]
+          : pendingAssistantResponse.parts,
+        metadata: {
+          ...pendingAssistantResponse.metadata,
+          turnError: stepBudgetNotice,
+        },
+      };
+    }
+
     const finishedNaturally = completionOutcome === "succeeded";
 
     const finalTurnDurationMs =
@@ -4924,13 +4964,20 @@ export async function runAgentWorkflow(options: Options) {
 
     // Final atomic persist: saves the final assistant message (including
     // usage metadata and any commit/PR data parts), clears activeStreamId,
-    // and finalizes the chat status to "completed" in one atomic transaction.
+    // and finalizes the chat status in one atomic transaction.
     // Retried by the Workflow engine on transient database outage.
-    const committed = await persistFinalAssistantMessage(
-      options.chatId,
-      pendingAssistantResponse,
-      workflowRunId,
-    );
+    const committed = exhaustedMaxSteps
+      ? await persistFinalAssistantMessage(
+          options.chatId,
+          pendingAssistantResponse,
+          workflowRunId,
+          "failed",
+        )
+      : await persistFinalAssistantMessage(
+          options.chatId,
+          pendingAssistantResponse,
+          workflowRunId,
+        );
     if (committed === false) {
       // The final write did not own this chat. Do not finish the new run,
       // drain its queue, publish its review, or reconcile its session status.
@@ -4939,6 +4986,14 @@ export async function runAgentWorkflow(options: Options) {
       return;
     }
     didPersistFinalCompletion = true;
+    if (exhaustedMaxSteps) {
+      workflowStatus = "failed";
+      await sendStepBudgetNotice(
+        writable,
+        stepBudgetNotice,
+        budgetNoticeNeedsText,
+      ).catch(() => {});
+    }
 
     await Promise.all([
       clearActiveStream(options.chatId, workflowRunId).catch((err) => {
@@ -4977,16 +5032,25 @@ export async function runAgentWorkflow(options: Options) {
     ]);
 
     telemetry.recordStep("reconcileSessionStatusStep");
-    // reconcileSessionStatusStep returns whether the session reconcile and the
-    // telemetry row persisted (internal failures are caught and reported as
-    // false), so the finally block retries only whichever part failed.
-    const happyPathResult = await reconcileSessionStatusStep(
-      options.sessionId,
-      "completed",
-      telemetry.snapshot({
-        modelId: modelId ?? selectedModelId ?? null,
-        finishReason: terminalStopCause,
-      }),
+    // Preserve the same independently retryable session/telemetry writes,
+    // but settle a known budget stop as failed from the outset.
+    const terminalTelemetry = telemetry.snapshot({
+      modelId: modelId ?? selectedModelId ?? null,
+      finishReason: terminalStopCause,
+    });
+    const happyPathResult = await (
+      exhaustedMaxSteps
+        ? reconcileSessionStatusStep(
+            options.sessionId,
+            "failed",
+            terminalTelemetry,
+            stepBudgetNotice,
+          )
+        : reconcileSessionStatusStep(
+            options.sessionId,
+            "completed",
+            terminalTelemetry,
+          )
     ).catch((err) => {
       console.warn(
         "[workflow] Best-effort reconcileSessionStatusStep failed after completion:",
@@ -4994,9 +5058,6 @@ export async function runAgentWorkflow(options: Options) {
       );
       return { reconciled: false, telemetryPersisted: false };
     });
-    // Track the reconcile and telemetry outcomes separately so a silent failure
-    // of one (e.g. the telemetry insert failing while the session status write
-    // succeeded) retries only the part that did not persist.
     didReconcileSessionStatus = happyPathResult.reconciled;
     didRecordWorkflowTelemetry = happyPathResult.telemetryPersisted;
 
@@ -5209,21 +5270,27 @@ export async function runAgentWorkflow(options: Options) {
       if (!continuedToNextSegment && !lostStreamOwnership) {
         const terminalState =
           workflowStatus === "failed" || caughtError ? "failed" : "completed";
+        // Known, atomically settled step-budget failures were already
+        // reconciled with the correct terminal state above. Retry only a
+        // missing write; unexpected failures keep the existing retry policy.
+        const terminalStateChanged =
+          terminalState === "failed" &&
+          !(exhaustedMaxSteps && didPersistFinalCompletion && !caughtError);
         if (
           workflowStatus !== "aborted" &&
           (!didReconcileSessionStatus ||
             !didRecordWorkflowTelemetry ||
-            terminalState === "failed")
+            terminalStateChanged)
         ) {
           // Capture prior flags before mutating so the task short-circuits
           // below reflect what was actually persisted on the happy path.
           const needsReconcile = decideTerminalReconcileNeeded({
             reconciled: didReconcileSessionStatus,
-            failed: terminalState === "failed",
+            failed: terminalStateChanged,
           });
           const needsTelemetry = decideTerminalTelemetryNeeded({
             telemetryPersisted: didRecordWorkflowTelemetry,
-            failed: terminalState === "failed",
+            failed: terminalStateChanged,
           });
           didReconcileSessionStatus = true;
           didRecordWorkflowTelemetry = true;
@@ -5258,7 +5325,9 @@ export async function runAgentWorkflow(options: Options) {
               })();
           const failureReason =
             terminalState === "failed"
-              ? extractSessionFailureReason(caughtError, workflowStatus)
+              ? exhaustedMaxSteps && didPersistFinalCompletion
+                ? stepBudgetNotice
+                : extractSessionFailureReason(caughtError, workflowStatus)
               : undefined;
           const reconcileTask = !needsReconcile
             ? Promise.resolve()
@@ -5367,7 +5436,11 @@ export async function runAgentWorkflow(options: Options) {
             stepTimings,
             errorMessage: caughtError
               ? serializeErrorForDiagnostics(caughtError)
-              : undefined,
+              : exhaustedMaxSteps &&
+                  didPersistFinalCompletion &&
+                  workflowStatus === "failed"
+                ? stepBudgetNotice
+                : undefined,
           },
         ),
         ...(continuedToNextSegment || lostStreamOwnership
@@ -9103,6 +9176,29 @@ async function sendSetupBlockedNotice(
     });
     if (!hasPriorParts) {
       const id = "setup-error";
+      await writer.write({ type: "text-start", id });
+      await writer.write({ type: "text-delta", id, delta: notice });
+      await writer.write({ type: "text-end", id });
+    }
+  } finally {
+    writer.releaseLock();
+  }
+}
+
+async function sendStepBudgetNotice(
+  writable: Writable,
+  notice: string,
+  needsText: boolean,
+) {
+  "use step";
+  const writer = writable.getWriter();
+  try {
+    await writer.write({
+      type: "message-metadata",
+      messageMetadata: { turnError: notice },
+    });
+    if (needsText) {
+      const id = "step-budget-error";
       await writer.write({ type: "text-start", id });
       await writer.write({ type: "text-delta", id, delta: notice });
       await writer.write({ type: "text-end", id });
