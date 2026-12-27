@@ -4194,6 +4194,9 @@ export function SessionChatContent({
                           lastSendTimestamp={lastSendTimestampRef.current}
                           lastUserMessageSentAt={lastUserMessageSentAt}
                           readOnly={isArchivedReview}
+                          showStopNoticeAction={
+                            !isArchivedReview && !isArchived
+                          }
                           agentName="Entry"
                           emptyStateMessage="Send a message to get started"
                           showThinkingIndicator={showThinkingIndicator}

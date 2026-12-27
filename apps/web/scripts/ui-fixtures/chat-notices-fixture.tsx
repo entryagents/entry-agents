@@ -79,47 +79,50 @@ export function ChatNoticesFixture({
     cancelError: null,
     cancelling: false,
   });
-  const turns: WebAgentUIMessage[] =
-    state === "limits"
-      ? [
-          user,
-          {
-            id: "fixture-limit",
-            role: "assistant",
-            parts: [
-              { type: "text", text: "Partial answer survives." },
-              ...toolParts,
-            ],
-            metadata: { windowExhausted: true },
-          },
-          { ...user, id: "fixture-user-two" },
-          {
-            id: "fixture-typed-limit",
-            role: "assistant",
-            parts: [
-              {
-                type: "text",
-                text: "You've hit your 5-hour usage limit. Wait for the window to reset, upgrade your plan, or add $5 Extra Credits to keep going immediately.",
-              },
-            ],
-            metadata: { turnErrorCode: "PLAN_WINDOW_LIMIT_REACHED" },
-          },
-          { ...user, id: "fixture-user-three" },
-          {
-            id: "fixture-typed-capacity",
-            role: "assistant",
-            parts: [
-              {
-                type: "text",
-                text: "A workspace allocation needs verification.",
-              },
-            ],
-            metadata: { turnErrorCode: "WORKSPACE_RECOVERY_REQUIRED" },
-          },
-        ]
-      : active
-        ? [user, { id: "fixture-agent", role: "assistant", parts: toolParts }]
-        : [user];
+  const turns: WebAgentUIMessage[] = [
+    "limits",
+    "readonly-limits",
+    "unowned-limits",
+  ].includes(state)
+    ? [
+        user,
+        {
+          id: "fixture-limit",
+          role: "assistant",
+          parts: [
+            { type: "text", text: "Partial answer survives." },
+            ...toolParts,
+          ],
+          metadata: { windowExhausted: true },
+        },
+        { ...user, id: "fixture-user-two" },
+        {
+          id: "fixture-typed-limit",
+          role: "assistant",
+          parts: [
+            {
+              type: "text",
+              text: "You've hit your 5-hour usage limit. Wait for the window to reset, upgrade your plan, or add $5 Extra Credits to keep going immediately.",
+            },
+          ],
+          metadata: { turnErrorCode: "PLAN_WINDOW_LIMIT_REACHED" },
+        },
+        { ...user, id: "fixture-user-three" },
+        {
+          id: "fixture-typed-capacity",
+          role: "assistant",
+          parts: [
+            {
+              type: "text",
+              text: "A workspace allocation needs verification.",
+            },
+          ],
+          metadata: { turnErrorCode: "WORKSPACE_RECOVERY_REQUIRED" },
+        },
+      ]
+    : active
+      ? [user, { id: "fixture-agent", role: "assistant", parts: toolParts }]
+      : [user];
   return (
     <main
       id="chat-notices-fixture"
@@ -129,6 +132,8 @@ export function ChatNoticesFixture({
       <div id="fixture-transcript" className="flex-1 overflow-y-auto px-3 py-3">
         <ChatMessageFeed
           messages={turns}
+          readOnly={state === "readonly-limits"}
+          showStopNoticeAction={state !== "unowned-limits"}
           isStreaming={active}
           lastSendTimestamp={Date.now() - 22_000}
           workspaceStatusMessage={

@@ -869,7 +869,7 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
   } else if (state === "uncertain") {
     await bodyContains(page, "Workspace needs verification");
     assert.ok(!(await text()).includes("Retry request"));
-  } else if (state === "limits") {
+  } else if (["limits", "readonly-limits", "unowned-limits"].includes(state)) {
     await bodyContains(page, "Partial answer survives.");
     await bodyContains(page, "5-hour limit reached");
     await bodyContains(page, "Workspace needs verification");
@@ -881,7 +881,7 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
       await page.evaluate(
         `document.querySelectorAll('[data-chat-notice] a[href="/settings/usage"]').length`,
       ),
-      2,
+      state === "limits" ? 2 : 0,
     );
     equal(
       await page.evaluate(
@@ -2043,6 +2043,8 @@ try {
         "waiting",
         "uncertain",
         "limits",
+        "readonly-limits",
+        "unowned-limits",
         "transport",
         "reconnecting",
         "gate",

@@ -81,7 +81,7 @@ export function AssistantMessageGroups({
   );
 
   const stopNoticeCard = stopNotice ? (
-    <TurnStopNoticeRow notice={stopNotice} />
+    <TurnStopNoticeRow notice={stopNotice} showAction={false} />
   ) : null;
 
   // If no collapsible content, just render children directly

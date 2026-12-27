@@ -8,6 +8,7 @@ import {
 import { ChatNotice } from "./chat-notice";
 import { TurnStopNoticeRow } from "./turn-stop-notice";
 import { resolveTurnStopNotice } from "./sable-turn-grouping";
+import { SableTurnView } from "./sable-turn-view";
 import { SandboxAdmissionNotice } from "@/components/sandbox/sandbox-admission-notice";
 import { SandboxCreateErrorBanner } from "@/app/sessions/[sessionId]/chats/[chatId]/sandbox-create-error-banner";
 
@@ -21,11 +22,46 @@ const checkNeutral = (html: string) => {
 describe("compact chat notice presentation", () => {
   test("limit shows only a quiet status row with a manual usage link", () => {
     const notice = resolveTurnStopNotice({ windowExhausted: true }, false)!;
-    const html = renderToStaticMarkup(<TurnStopNoticeRow notice={notice} />);
+    const html = renderToStaticMarkup(
+      <TurnStopNoticeRow notice={notice} showAction />,
+    );
     expect(html).toContain('role="status"');
     expect(html).toContain("Usage limit reached");
     expect(html).toContain('href="/settings/usage"');
     checkNeutral(html);
+  });
+
+  test("read-only notice keeps the factual stop without account links", () => {
+    const notice = resolveTurnStopNotice({ windowExhausted: true }, false)!;
+    const html = renderToStaticMarkup(
+      <TurnStopNoticeRow notice={notice} showAction={false} />,
+    );
+    expect(html).toContain("Usage limit reached");
+    expect(html).toContain('role="status"');
+    expect(html).not.toContain("/settings/");
+  });
+  test("direct shared transcript defaults to no account action; writable host opts in", () => {
+    const props = {
+      message: {
+        id: "fixture-shared",
+        role: "assistant" as const,
+        parts: [],
+        metadata: { windowExhausted: true },
+      },
+      isStreaming: false,
+      durationMs: null,
+      startedAt: null,
+      renderTextChunk: () => null,
+      renderShowChunk: () => null,
+      renderWorkItem: () => null,
+    };
+    const shared = renderToStaticMarkup(<SableTurnView {...props} />);
+    expect(shared).toContain("Usage limit reached");
+    expect(shared).not.toContain("/settings/");
+    const owned = renderToStaticMarkup(
+      <SableTurnView {...props} showStopNoticeAction />,
+    );
+    expect(owned).toContain('href="/settings/usage"');
   });
 
   test("transport failure shows friendly error and explicit retry, never provider details", () => {

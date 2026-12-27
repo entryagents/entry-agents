@@ -530,6 +530,8 @@ export interface SableTurnViewProps {
   onOpenFile?: (filePath: string) => void;
   workspaceStatusMessage?: string | null;
   workspaceStarting?: boolean;
+  /** Only an owner-controlled chat may offer its account recovery links. */
+  showStopNoticeAction?: boolean;
   isAwaitingInput?: boolean;
   renderTextChunk: (chunk: TextFlowChunk) => ReactNode;
   renderShowChunk: (chunk: ShowFlowChunk) => ReactNode;
@@ -554,6 +556,7 @@ export const SableTurnView = memo(function SableTurnView({
   onOpenFile,
   workspaceStatusMessage = null,
   workspaceStarting = false,
+  showStopNoticeAction = false,
   isAwaitingInput = false,
   renderTextChunk,
   renderShowChunk,
@@ -793,7 +796,12 @@ export const SableTurnView = memo(function SableTurnView({
     <section className="sable-tg" data-state={isStreaming ? "running" : "done"}>
       {pieces}
 
-      {stopNotice && <TurnStopNoticeRow notice={stopNotice} />}
+      {stopNotice && (
+        <TurnStopNoticeRow
+          notice={stopNotice}
+          showAction={showStopNoticeAction}
+        />
+      )}
 
       {footer}
 

@@ -5,7 +5,13 @@ import Link from "next/link";
 import { ChatNotice, chatNoticeActionClass } from "./chat-notice";
 import type { TurnStopNotice } from "./sable-turn-grouping";
 
-export function TurnStopNoticeRow({ notice }: { notice: TurnStopNotice }) {
+export function TurnStopNoticeRow({
+  notice,
+  showAction = false,
+}: {
+  notice: TurnStopNotice;
+  showAction?: boolean;
+}) {
   return (
     <ChatNotice
       className="mt-2"
@@ -14,7 +20,7 @@ export function TurnStopNoticeRow({ notice }: { notice: TurnStopNotice }) {
       kind={notice.isHardError ? "error" : "status"}
       icon={notice.isHardError ? undefined : PauseCircle}
       action={
-        notice.action ? (
+        showAction && notice.action ? (
           <Link
             href={
               notice.action === "usage"
