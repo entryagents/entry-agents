@@ -2340,14 +2340,22 @@ async function publicCheck(page, viewport, theme, state, name) {
     const trigger =
       "document.querySelector('[aria-label^=\"Select Git branch\"]')";
     await page.wait(trigger);
-    if (state === "branch-default")
-      await page.wait(
-        "window.fixtureCalls.some(c=>c[0]==='public-request'&&c[1].path==='/api/github/branches')",
-      );
     await delay(200);
+    if (state === "branch-default" || state === "branch-bounded") {
+      assert.equal(
+        await page.evaluate(
+          "window.fixtureCalls.filter(c=>c[0]==='public-request'&&c[1].path==='/api/github/branches').length",
+        ),
+        0,
+      );
+    }
     const label = await page.evaluate(`${trigger}.innerText`);
     assert.ok(
-      label.includes(state === "branch-default" ? "develop" : "Default"),
+      label.includes(
+        state === "branch-default" || state === "branch-bounded"
+          ? "develop"
+          : "Default",
+      ),
       "Branch picker must not guess main: " + label,
     );
     await activate(page, trigger);
@@ -2355,6 +2363,10 @@ async function publicCheck(page, viewport, theme, state, name) {
       "document.querySelector('[placeholder=\"Search branches...\"]')",
     );
     await capture(page, name + "-branch");
+    await page.wait(
+      "window.fixtureCalls.some(c=>c[0]==='public-request'&&c[1].path==='/api/github/branches'&&c[1].limit==='50')",
+    );
+
     if (state === "branch-default") {
       await focus(page, '[placeholder="Search branches..."]');
       await page.send("Input.insertText", { text: "impossible-fixture-query" });
@@ -2383,6 +2395,62 @@ async function publicCheck(page, viewport, theme, state, name) {
       await press(page, "Enter");
       await page.wait(
         "window.fixtureCalls.some(c=>c[0]==='create-session'&&c[1].branch==='main')",
+      );
+    } else if (state === "branch-bounded") {
+      await page.wait(`${trigger}.innerText.includes("trunk")`);
+      await bodyContains(page, "Showing up to 50 branches");
+      await focus(page, '[placeholder="Search branches..."]');
+      await page.send("Input.insertText", { text: "substring" });
+      await bodyContains(page, "feature/local-substring");
+      await page.wait(
+        "window.fixtureCalls.some(c=>c[0]==='public-request'&&c[1].query==='substring')",
+      );
+      await press(page, "Escape");
+      await activate(page, trigger);
+      await focus(page, '[placeholder="Search branches..."]');
+      await page.send("Input.insertText", { text: "remote" });
+      await bodyContains(page, "remote/beyond-cap");
+      await activate(
+        page,
+        "[...document.querySelectorAll('button')].find(b=>b.innerText.trim()==='remote/beyond-cap')",
+      );
+      await page.wait(`${trigger}.innerText.includes("remote/beyond-cap")`);
+      const before = await page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='public-request'&&c[1].query==='remote').length",
+      );
+      await delay(350);
+      assert.equal(
+        await page.evaluate(
+          "window.fixtureCalls.filter(c=>c[0]==='public-request'&&c[1].query==='remote').length",
+        ),
+        before,
+      );
+      await activate(page, trigger);
+      await focus(page, '[placeholder="Search branches..."]');
+      await page.send("Input.insertText", { text: "slow" });
+      await page.wait(
+        "window.fixtureCalls.some(c=>c[0]==='public-request'&&c[1].query==='slow')",
+      );
+      await press(page, "Escape");
+      await activate(
+        page,
+        "document.querySelector('[aria-label^=\"Select project for new chat\"]')",
+      );
+      await activate(
+        page,
+        "[...document.querySelectorAll('button')].find(b=>b.innerText.includes('second-repo'))",
+      );
+      await page.wait(`${trigger}.innerText.includes("release")`);
+      await delay(1100);
+      assert.ok(
+        await page.evaluate(`${trigger}.innerText.includes("release")`),
+        "Late old repo response cannot overwrite new repo default",
+      );
+      assert.equal(
+        await page.evaluate(
+          "window.fixtureCalls.filter(c=>c[0]==='create-session').length",
+        ),
+        0,
       );
     } else if (state === "branch-error") {
       await bodyContains(page, "Branches unavailable");
@@ -2712,6 +2780,7 @@ try {
         "onboard",
         "onboard-install",
         "branch-default",
+        "branch-bounded",
         "branch-error",
         "branch-loading",
         "new-empty",

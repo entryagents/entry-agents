@@ -13,8 +13,7 @@ import {
   Plus,
   Search,
 } from "lucide-react";
-import { useMemo, useState } from "react";
-import useSWR from "swr";
+import { useEffect, useMemo, useState } from "react";
 import { CreateProjectDialog } from "@/components/create-project-dialog";
 import { GitHubImportDialog } from "@/components/github-import-dialog";
 import {
@@ -25,7 +24,6 @@ import {
 import type { SessionWithUnread } from "@/hooks/use-sessions";
 import type { Project } from "@/lib/db/schema";
 import type { SidebarProjectGroup } from "@/lib/sessions/group-projects";
-import { fetcher } from "@/lib/swr";
 
 export type SelectedNewChatTarget =
   | { kind: "standalone" }
@@ -328,6 +326,8 @@ export function NewChatProjectPicker({
 interface NewChatBranchPickerProps {
   readonly owner: string;
   readonly repo: string;
+  readonly knownDefaultBranch?: string | null;
+  readonly metadataPending?: boolean;
   readonly selectedBranch: string | null;
   readonly isNewBranch: boolean;
   readonly onChange: (next: {
@@ -336,48 +336,144 @@ interface NewChatBranchPickerProps {
   }) => void;
 }
 
-export function NewChatBranchPicker({
+interface BoundedBranches {
+  branches: string[];
+  defaultBranch: string;
+  incomplete?: boolean;
+}
+
+async function loadBoundedBranches(
+  owner: string,
+  repo: string,
+  signal: AbortSignal,
+  query?: string,
+): Promise<BoundedBranches> {
+  const params = new URLSearchParams({ owner, repo, limit: "50" });
+  if (query) params.set("query", query);
+  const result = await fetch(`/api/github/branches?${params}`, { signal });
+  if (!result.ok) throw new Error("Branches unavailable");
+  const data = (await result.json()) as BoundedBranches;
+  if (
+    !Array.isArray(data.branches) ||
+    !data.branches.every((branch) => typeof branch === "string") ||
+    typeof data.defaultBranch !== "string" ||
+    !data.defaultBranch
+  )
+    throw new Error("Branches unavailable");
+  return data;
+}
+
+export function NewChatBranchPicker(props: NewChatBranchPickerProps) {
+  // Repository changes discard state and abort both independent requests.
+  return (
+    <RepositoryBranchPicker
+      key={JSON.stringify([props.owner, props.repo])}
+      {...props}
+    />
+  );
+}
+
+function RepositoryBranchPicker({
   owner,
   repo,
+  knownDefaultBranch,
+  metadataPending,
   selectedBranch,
   isNewBranch,
   onChange,
 }: NewChatBranchPickerProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-
-  const { data, error, isLoading, mutate } = useSWR<{
-    branches?: string[];
-    defaultBranch?: string;
-  }>(
-    owner && repo
-      ? `/api/github/branches?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`
-      : null,
-    (url: string) =>
-      fetcher<{ branches?: string[]; defaultBranch?: string }>(url),
-    { revalidateOnFocus: false },
+  const [base, setBase] = useState<BoundedBranches | null>(null);
+  const [baseError, setBaseError] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [remote, setRemote] = useState<{
+    query: string;
+    data?: BoundedBranches;
+    error?: true;
+  } | null>(null);
+  const [searchRetry, setSearchRetry] = useState(0);
+  const shouldLoad = Boolean(
+    owner && repo && (open || (!metadataPending && !knownDefaultBranch)),
   );
+  const q = query.trim();
 
-  const branches = useMemo(() => data?.branches ?? [], [data?.branches]);
-  // A missing explicit branch means the server clones the repository default.
-  // Never infer that branch from a conventional name or list order.
-  const defaultBranch = error ? null : (data?.defaultBranch ?? null);
+  useEffect(() => {
+    if (!shouldLoad || base) return;
+    const controller = new AbortController();
+    setBaseError(false);
+    void loadBoundedBranches(owner, repo, controller.signal).then(
+      (data) => {
+        if (!controller.signal.aborted) setBase(data);
+      },
+      () => {
+        if (!controller.signal.aborted) setBaseError(true);
+      },
+    );
+    return () => controller.abort();
+  }, [shouldLoad, base, owner, repo, retry]);
+
+  const needsSearch = Boolean(
+    open && q && (baseError || (base && base.incomplete !== false)),
+  );
+  useEffect(() => {
+    if (!needsSearch) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void loadBoundedBranches(owner, repo, controller.signal, q).then(
+        (data) => {
+          if (!controller.signal.aborted) setRemote({ query: q, data });
+        },
+        () => {
+          if (!controller.signal.aborted) setRemote({ query: q, error: true });
+        },
+      );
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [needsSearch, owner, repo, q, searchRetry]);
+
+  const matches = remote?.query === q ? remote : null;
+  const defaultBranch = base?.defaultBranch ?? knownDefaultBranch ?? null;
   const displayLabel = isNewBranch
     ? "New branch"
     : (selectedBranch ?? defaultBranch ?? "Default branch");
-
   const filteredBranches = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return branches;
-    return branches.filter((b) => b.toLowerCase().includes(q));
-  }, [branches, query]);
+    const loaded = [...new Set(base?.branches)];
+    const local = q
+      ? loaded.filter((branch) =>
+          branch.toLowerCase().includes(q.toLowerCase()),
+        )
+      : loaded;
+    return [
+      ...new Set([
+        ...local,
+        ...(needsSearch ? (matches?.data?.branches ?? []) : []),
+      ]),
+    ];
+  }, [base, q, needsSearch, matches]);
+  const isLoading = shouldLoad && !base && !baseError;
+  const searchLoading = needsSearch && !matches;
+  const error = q && needsSearch ? matches?.error : baseError;
+  const incomplete = base?.incomplete !== false;
+  const retryLoad = () => {
+    if (q && needsSearch) {
+      setRemote(null);
+      setSearchRetry((value) => value + 1);
+    } else setRetry((value) => value + 1);
+  };
 
   return (
     <Popover
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        if (!next) setQuery("");
+        if (!next) {
+          setQuery("");
+          setRemote(null);
+        }
       }}
     >
       <PopoverTrigger asChild>
@@ -411,7 +507,10 @@ export function NewChatBranchPicker({
           <input
             type="text"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setRemote(null);
+            }}
             aria-label="Search branches"
             placeholder="Search branches..."
             className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground/70 outline-none"
@@ -423,6 +522,8 @@ export function NewChatBranchPicker({
             type="button"
             onClick={() => {
               onChange({ branch: null, isNewBranch: true });
+              setQuery("");
+              setRemote(null);
               setOpen(false);
             }}
             className={`flex h-8 w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-xs transition-colors ${
@@ -438,10 +539,14 @@ export function NewChatBranchPicker({
             )}
           </button>
 
-          {isLoading ? (
+          {isLoading || searchLoading ? (
             <div className="flex items-center gap-2 px-2 py-2 text-xs text-muted-foreground">
               <Loader2 className="size-3.5 animate-spin" />
-              <span>Loading branches...</span>
+              <span>
+                {searchLoading
+                  ? "Searching branch prefixes..."
+                  : "Loading branches..."}
+              </span>
             </div>
           ) : error ? (
             <div
@@ -452,12 +557,13 @@ export function NewChatBranchPicker({
               <button
                 type="button"
                 className="min-h-6 shrink-0 underline underline-offset-2"
-                onClick={() => void mutate()}
+                onClick={retryLoad}
               >
                 Retry
               </button>
             </div>
-          ) : filteredBranches.length > 0 ? (
+          ) : null}
+          {filteredBranches.length > 0 ? (
             <div className="my-1 border-t border-border/60 pt-1">
               {filteredBranches.map((branch) => {
                 const active =
@@ -468,6 +574,8 @@ export function NewChatBranchPicker({
                     type="button"
                     onClick={() => {
                       onChange({ branch, isNewBranch: false });
+                      setQuery("");
+                      setRemote(null);
                       setOpen(false);
                     }}
                     className={`flex h-8 w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left font-mono text-[11.5px] transition-colors ${
@@ -488,9 +596,23 @@ export function NewChatBranchPicker({
                 );
               })}
             </div>
-          ) : (
+          ) : !isLoading && !searchLoading && !error ? (
             <div className="px-2 py-2 text-xs text-muted-foreground">
-              {query.trim() ? "No matching branches" : "No branches found"}
+              {q
+                ? incomplete
+                  ? "No loaded or prefix matches"
+                  : "No matching branches"
+                : "No branches found"}
+            </div>
+          ) : null}
+          {incomplete && (base || needsSearch) && (
+            <div
+              className="px-2 py-1.5 text-[11px] text-muted-foreground"
+              role="status"
+            >
+              {q
+                ? "GitHub prefix matches; other substring matches may exist."
+                : "Showing up to 50 branches. Search by prefix for more."}
             </div>
           )}
         </div>
