@@ -13,8 +13,9 @@ import {
   Search,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
-import { toast } from "sonner";
+import { useEffect, useState } from "react";
+import useSWR from "swr";
+import { fetcherNoStore } from "@/lib/swr";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -73,9 +74,6 @@ interface SandboxInfo {
 type StatusFilter = "all" | "active" | "failed" | "idle";
 
 export default function AdminChatsPage() {
-  const [data, setData] = useState<ChatMetricData | null>(null);
-  const [sandboxes, setSandboxes] = useState<SandboxInfo | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
@@ -94,48 +92,105 @@ export default function AdminChatsPage() {
     return () => window.clearTimeout(timer);
   }, [search]);
 
-  const fetchData = useCallback(async () => {
-    setIsLoading(true);
-    try {
-      const params = new URLSearchParams({
-        page: String(page),
-        pageSize: String(pageSize),
-        status: statusFilter,
-      });
-      if (debouncedSearch) {
-        params.set("search", debouncedSearch);
-      }
-
-      const [chatRes, sandboxRes] = await Promise.all([
-        fetch(`/api/admin/chats?${params.toString()}`, { cache: "no-store" }),
-        fetch("/api/admin/sandboxes", { cache: "no-store" }),
-      ]);
-
-      if (chatRes.ok) {
-        const json = (await chatRes.json()) as ChatMetricData;
-        setData(json);
-      }
-      if (sandboxRes.ok) {
-        const sJson = await sandboxRes.json();
-        setSandboxes({ count: sJson.count ?? 0, limit: sJson.limit ?? 50 });
-      }
-    } catch (e) {
-      console.error(e);
-      toast.error("Failed to load chat metrics");
-    } finally {
-      setIsLoading(false);
-    }
-  }, [debouncedSearch, page, pageSize, statusFilter]);
-
-  useEffect(() => {
-    void fetchData();
-  }, [fetchData]);
-
-  const chatsList = data?.recentChats ?? [];
-  const pagination = data?.pagination;
+  const params = new URLSearchParams({
+    page: String(page),
+    pageSize: String(pageSize),
+    status: statusFilter,
+  });
+  if (debouncedSearch) params.set("search", debouncedSearch);
+  // Filtered results are key-scoped; late responses cannot replace a different
+  // filter. Capacity has its own key rather than being refetched on each search.
+  const {
+    data: rawChats,
+    error: chatError,
+    isLoading: chatLoading,
+    isValidating: chatValidating,
+    mutate: refreshChats,
+  } = useSWR<ChatMetricData>(
+    `/api/admin/chats?${params.toString()}`,
+    fetcherNoStore,
+    {
+      revalidateOnFocus: false,
+      revalidateOnReconnect: false,
+      shouldRetryOnError: false,
+    },
+  );
+  const {
+    data: rawSandboxes,
+    error: sandboxError,
+    isLoading: sandboxLoading,
+    isValidating: sandboxValidating,
+    mutate: refreshSandboxes,
+  } = useSWR<SandboxInfo>("/api/admin/sandboxes", fetcherNoStore, {
+    revalidateOnFocus: false,
+    revalidateOnReconnect: false,
+    shouldRetryOnError: false,
+  });
+  const data =
+    rawChats?.metrics &&
+    Array.isArray(rawChats.recentChats) &&
+    [
+      rawChats.metrics.totalChats,
+      rawChats.metrics.activeChats,
+      rawChats.metrics.totalMessages,
+      rawChats.metrics.totalRuns,
+    ].every(
+      (value) =>
+        typeof value === "number" && Number.isSafeInteger(value) && value >= 0,
+    )
+      ? rawChats
+      : null;
+  const sandboxes =
+    rawSandboxes &&
+    [rawSandboxes.count, rawSandboxes.limit].every(
+      (value) =>
+        typeof value === "number" && Number.isSafeInteger(value) && value >= 0,
+    )
+      ? rawSandboxes
+      : null;
+  const queryPending = search.trim() !== debouncedSearch;
+  const resultsPending = queryPending || (chatLoading && !data);
+  const chatUnavailable = !data && !chatLoading && !queryPending;
+  const sandboxUnavailable = !sandboxes && !sandboxLoading;
+  const chatStale = Boolean(data && chatError);
+  const sandboxStale = Boolean(sandboxes && sandboxError);
+  const isLoading =
+    queryPending ||
+    chatLoading ||
+    sandboxLoading ||
+    chatValidating ||
+    sandboxValidating;
+  const fetchData = () =>
+    Promise.allSettled([refreshChats(), refreshSandboxes()]);
+  const tableData = queryPending ? null : data;
+  const chatsList = tableData?.recentChats ?? [];
+  const pagination = tableData?.pagination;
+  const resultsVerified = Boolean(tableData && !chatError && !chatValidating);
 
   return (
     <div className="space-y-6">
+      {(chatUnavailable || sandboxUnavailable || chatStale || sandboxStale) && (
+        <div
+          role={chatUnavailable || sandboxUnavailable ? "alert" : "status"}
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+        >
+          <div className="min-w-0 flex-1 space-y-1">
+            {chatUnavailable && <p>Chat metrics unavailable.</p>}
+            {chatStale && <p>Showing previously loaded chat metrics.</p>}
+            {sandboxUnavailable && <p>Sandbox capacity unavailable.</p>}
+            {sandboxStale && <p>Showing previously loaded sandbox capacity.</p>}
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => void fetchData()}
+            disabled={isLoading}
+          >
+            {isLoading ? "Refreshing…" : "Retry"}
+          </Button>
+        </div>
+      )}
       {/* KPI strip */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card className="rounded-xl border-border/80 bg-card p-4">
@@ -167,7 +222,7 @@ export default function AdminChatsPage() {
             />
           </div>
           <div className="mt-2 font-mono text-2xl font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
-            {(data?.metrics.activeChats ?? 0).toLocaleString("en-US")}
+            {data?.metrics.activeChats.toLocaleString("en-US") ?? "—"}
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
             In-flight streaming and queued runs
@@ -185,7 +240,7 @@ export default function AdminChatsPage() {
             {data?.metrics.totalMessages.toLocaleString("en-US") ?? "—"}
           </div>
           <p className="mt-1 font-mono text-xs tabular-nums text-muted-foreground">
-            {(data?.metrics.totalRuns ?? 0).toLocaleString("en-US")} workflow
+            {data?.metrics.totalRuns.toLocaleString("en-US") ?? "—"} workflow
             runs
           </p>
         </Card>
@@ -299,7 +354,7 @@ export default function AdminChatsPage() {
                     <option value={50}>50 / page</option>
                     <option value={100}>100 / page</option>
                   </select>
-                  {chatsList.length > 0 ? (
+                  {resultsVerified && chatsList.length > 0 ? (
                     <Button
                       variant="outline"
                       size="sm"
@@ -489,7 +544,11 @@ export default function AdminChatsPage() {
                           colSpan={8}
                           className="py-8 text-center text-muted-foreground"
                         >
-                          No chats match this filter
+                          {resultsPending
+                            ? "Loading chats…"
+                            : tableData
+                              ? "No chats match this filter"
+                              : "Chat results unavailable. Retry."}
                         </td>
                       </tr>
                     )}
@@ -515,7 +574,9 @@ export default function AdminChatsPage() {
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      disabled={pagination.page <= 1 || isLoading}
+                      disabled={
+                        pagination.page <= 1 || isLoading || Boolean(chatError)
+                      }
                       onClick={() => setPage((p) => Math.max(1, p - 1))}
                       className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-border px-2 text-xs text-foreground disabled:cursor-not-allowed disabled:opacity-40"
                     >
@@ -529,7 +590,9 @@ export default function AdminChatsPage() {
                     <button
                       type="button"
                       disabled={
-                        pagination.page >= pagination.totalPages || isLoading
+                        pagination.page >= pagination.totalPages ||
+                        isLoading ||
+                        Boolean(chatError)
                       }
                       onClick={() =>
                         setPage((p) => Math.min(pagination.totalPages, p + 1))

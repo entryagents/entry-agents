@@ -18,6 +18,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -166,7 +167,8 @@ const VALID_SECTIONS = new Set<TelemetrySectionFilter>([
 ]);
 
 function parseSectionFromSearch(search: string): TelemetrySectionFilter {
-  const param = new URLSearchParams(search).get("section");
+  const params = new URLSearchParams(search);
+  const param = params.get("section") ?? params.get("tab");
   if (param && VALID_SECTIONS.has(param as TelemetrySectionFilter)) {
     return param as TelemetrySectionFilter;
   }
@@ -174,6 +176,8 @@ function parseSectionFromSearch(search: string): TelemetrySectionFilter {
 }
 
 export function AdminLiveTelemetryDashboard() {
+  const searchParams = useSearchParams();
+  const sectionSearch = searchParams.toString();
   const [windowRange, setWindowRange] = useState<AdminTelemetryWindow>("24h");
   const [pollMs, setPollMs] = useState<PollIntervalMs>(60000);
   const [section, setSection] = useState<TelemetrySectionFilter>("all");
@@ -190,8 +194,8 @@ export function AdminLiveTelemetryDashboard() {
     historicalWindow && pollMs > 0 ? Math.max(120000, pollMs) : pollMs;
 
   useEffect(() => {
-    setSection(parseSectionFromSearch(window.location.search));
-  }, []);
+    setSection(parseSectionFromSearch(sectionSearch));
+  }, [sectionSearch]);
 
   const handleSelectSection = useCallback((next: TelemetrySectionFilter) => {
     setSection(next);
@@ -199,6 +203,7 @@ export function AdminLiveTelemetryDashboard() {
       return;
     }
     const url = new URL(window.location.href);
+    url.searchParams.delete("tab");
     if (next === "all") {
       url.searchParams.delete("section");
     } else {
