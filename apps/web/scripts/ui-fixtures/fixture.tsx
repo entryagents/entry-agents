@@ -1,0 +1,430 @@
+import type { UIMessage } from "ai";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
+import { createRoot } from "react-dom/client";
+import { SWRConfig } from "swr";
+import type { WebAgentUIMessage } from "@/app/types";
+import { Providers } from "@/app/providers";
+import { ChatComposer } from "@/app/sessions/[sessionId]/chats/[chatId]/components/chat-composer";
+import {
+  GitPanelProvider,
+  useGitPanel,
+} from "@/app/sessions/[sessionId]/chats/[chatId]/git-panel-context";
+import { ReviewProvider } from "@/app/sessions/[sessionId]/chats/[chatId]/review-context";
+import {
+  WorkspaceReviewTab,
+  type WorkspaceReviewTabProps,
+} from "@/app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-review-tab";
+import { VersionSwitcherDropdown } from "@/app/sessions/[sessionId]/chats/[chatId]/workspace/version-switcher-dropdown";
+import { ConversationFileSummaryPanel } from "@/components/chat/conversation-file-summary-panel";
+import { ContextUsageHeaderButton } from "@/components/context-usage-header-button";
+import { useModelSelectorContextInfo } from "@/components/model-selector-context-view";
+import { useIsMobile } from "@/hooks/use-mobile";
+import type { DiffFile } from "@/lib/diff/compute-diff";
+import type { ModelOption } from "@/lib/model-options";
+import "@/app/sessions/[sessionId]/chats/[chatId]/workspace/rail.css";
+
+const params = new URLSearchParams(location.search);
+const state = params.get("state") ?? "idle";
+const surface = params.get("surface") ?? "composer";
+const theme = params.get("theme") === "dark" ? "dark" : "light";
+const width = params.get("width") ?? "100%";
+const noop = () => {};
+localStorage.setItem("entry-theme", theme);
+document.documentElement.classList.toggle("dark", theme === "dark");
+
+const paths = [
+  "apps/web/app/really-long-workspace-directory/another-nested-long-package/component-with-a-very-long-file-name.tsx",
+  "src/components/render/another-feature.ts",
+  "src/old/deleted-file.ts",
+  "src/notes/setup.md",
+];
+const livePath = "src/current/live-only.ts";
+const cwd = "/home/boxd/workspace";
+const calls: [string, unknown][] = [];
+// Deliberately exposed only by this standalone, loopback-served fixture.
+Object.assign(window, { fixtureCalls: calls });
+const record = (kind: string, value: unknown = true) => {
+  calls.push([kind, value]);
+};
+
+const model: ModelOption = {
+  id: "fixture-model",
+  label: "A very long model name for mobile and split panels",
+  shortLabel: "A very long model name for mobile and split panels",
+  provider: "anthropic",
+  contextWindow: 100_000,
+  reasoningEffortLevels: [{ value: "high", label: "High" }],
+  defaultReasoningEffort: "high",
+};
+const contextMessages: WebAgentUIMessage[] = [
+  { id: "u1", role: "user", parts: [{ type: "text", text: "Fixture prompt" }] },
+  {
+    id: "a1",
+    role: "assistant",
+    parts: [],
+    metadata: {
+      modelId: model.id,
+      lastStepUsage: {
+        inputTokens: 89_000,
+        outputTokens: 6_000,
+        totalTokens: 95_000,
+        cachedInputTokens: 0,
+        inputTokenDetails: {
+          noCacheTokens: state === "unknown-cache" ? 89_000 : 87_000,
+          cacheReadTokens: 0,
+          cacheWriteTokens: state === "unknown-cache" ? undefined : 2_000,
+        },
+        outputTokenDetails: { textTokens: 6_000, reasoningTokens: 0 },
+        raw:
+          state === "unknown-cache"
+            ? undefined
+            : {
+                prompt_tokens: 89_000,
+                completion_tokens: 6_000,
+                total_tokens: 95_000,
+                prompt_tokens_details: {
+                  cached_tokens: 0,
+                  cache_write_tokens: 2_000,
+                },
+              },
+      },
+    },
+  },
+];
+
+function ComposerFixture() {
+  return (
+    <SWRConfig
+      value={{
+        provider: () => new Map(),
+        shouldRetryOnError: false,
+        revalidateOnFocus: false,
+        revalidateOnReconnect: false,
+      }}
+    >
+      <ComposerBody />
+    </SWRConfig>
+  );
+}
+
+function ComposerBody() {
+  const busy = state === "busy" || state === "stop";
+  const pending = state === "pending";
+  const gated = state === "gate";
+  const mobile = useIsMobile();
+  const context = state === "awaiting" ? [] : contextMessages;
+  const contextInfo = useModelSelectorContextInfo({
+    messages: context,
+    modelId: model.id,
+    modelOptions: [model],
+    onCompact: gated ? undefined : () => record("compact"),
+    isCompacting: state === "compacting",
+    isBusy: busy || pending,
+  });
+  return (
+    <main style={{ width, maxWidth: "100%", margin: "0 auto", padding: 8 }}>
+      <ChatComposer
+        isArchived={false}
+        isChatInFlight={busy}
+        hasPendingResponse={busy || pending}
+        composerGate={gated ? { reason: "Usage window reached" } : null}
+        modelId={model.id}
+        reasoningEffort="high"
+        modelOptions={[model]}
+        modelOptionsLoading={false}
+        isFreeTierLocked={false}
+        freePlanModelId={null}
+        freeTierAllowedModelIds={[]}
+        onModelChange={noop}
+        onReasoningEffortChange={noop}
+        onUpgradeRequired={noop}
+        permissionMode={busy ? "fullAccess" : "ask"}
+        isTogglingPermissionMode={false}
+        onPermissionModeChange={(v) => record("permission", v)}
+        files={[]}
+        filesLoading={false}
+        skills={[]}
+        skillsLoading={false}
+        pendingQuestions={[]}
+        hasPendingQuestion={false}
+        onSubmitQuestionAnswers={noop}
+        onCancelQuestion={noop}
+        queuedCount={5}
+        inboxUnreadCount={2}
+        isSendingInbox={false}
+        onSubmitMessage={(v) => {
+          record("send", v);
+          return true;
+        }}
+        onEnqueueMessage={(v) => {
+          record("queue", v);
+          return true;
+        }}
+        onSendInboxMessage={async (v) => {
+          record("inbox", v);
+          return true;
+        }}
+        onStopStream={() => record("stop")}
+        initialDraftText={
+          state === "stop"
+            ? ""
+            : gated
+              ? "A draft must remain legible"
+              : busy
+                ? "A draft to queue"
+                : pending
+                  ? "A draft to queue"
+                  : "Continue working on the current task"
+        }
+        contextInfo={contextInfo}
+        contextUsageSlot={
+          gated || mobile ? null : (
+            <ContextUsageHeaderButton
+              variant="panel"
+              messages={context}
+              modelId={model.id}
+              modelOptions={[model]}
+              onOpenContextPanel={() => record("context")}
+            />
+          )
+        }
+        overlaySlot={
+          gated ? (
+            <div
+              role="status"
+              className="border-b border-border px-4 py-3 text-xs"
+            >
+              Usage window reached · Review options
+            </div>
+          ) : null
+        }
+      />
+    </main>
+  );
+}
+
+function toolPart(kind: string, path: string, index: number) {
+  return {
+    type: `tool-${kind}`,
+    toolCallId: `fixture-tool-${index}`,
+    state: "output-available",
+    input: {
+      filePath: `${cwd}/${path}`,
+      ...(kind === "edit"
+        ? { oldString: "const mode = 'old';", newString: "const mode = 'new';" }
+        : kind === "write"
+          ? { content: "export const example = 1;\nexport const second = 2;" }
+          : {}),
+    },
+    output: { success: true, startLine: 3 },
+  };
+}
+const recordedParts: unknown[] = [
+  toolPart("edit", paths[0], 0),
+  toolPart("write", paths[1], 1),
+  toolPart("delete", paths[2], 2),
+  toolPart("apply_patch", paths[3], 3),
+];
+if (state === "commit" || state === "loading") {
+  recordedParts.push({
+    type: "data-commit",
+    data: { status: "success", committed: true, commitSha: "a".repeat(40) },
+  });
+}
+// Persisted UI parts are JSON; this fixture exercises the real historical
+// parser against representative stored shapes rather than a fake resolver.
+const messages = [
+  { id: "first", role: "assistant", parts: recordedParts },
+  { id: "second", role: "assistant", parts: [toolPart("write", livePath, 4)] },
+] as UIMessage[];
+function patch(path: string, body: string) {
+  return `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n${body}\n`;
+}
+const liveFiles: DiffFile[] = [
+  {
+    path: livePath,
+    status: "added",
+    additions: 1,
+    deletions: 0,
+    diff: patch(livePath, "+export const live = 1;"),
+  },
+];
+const commitFiles: DiffFile[] = [
+  {
+    path: paths[0],
+    status: "modified",
+    additions: 1,
+    deletions: 1,
+    diff: patch(paths[0], "-const mode = 'old';\n+const mode = 'new';"),
+  },
+];
+
+// No API request can reach Entry. Server actions are separately replaced at
+// bundling time; the browser driver also blocks every non-loopback request.
+window.fetch = Object.assign(
+  async (input: RequestInfo | URL) => {
+    const url = new URL(
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.href
+          : input.url,
+      location.origin,
+    );
+    if (url.origin !== location.origin)
+      throw new Error("Unexpected fixture network origin");
+    record("fetch", url.pathname);
+    if (url.pathname.endsWith("/diff/version")) {
+      if (state === "loading") return new Promise<Response>(() => {});
+      return Response.json({ files: commitFiles });
+    }
+    if (url.pathname === "/api/settings/preferences")
+      return Response.json({ compactionThreshold: 95 });
+    return Response.json({});
+  },
+  { preconnect: noop },
+);
+const session = {
+  id: "fixture-session",
+  title: "Fixture",
+  branch: "feature/very-long-branch-name",
+  cloneUrl: "https://example.invalid/repo.git",
+} as WorkspaceReviewTabProps["session"];
+const reviewProps: WorkspaceReviewTabProps = {
+  session,
+  cwd,
+  messages,
+  hasRepo: true,
+  hasExistingPr: false,
+  existingPrUrl: null,
+  prDeploymentUrl: null,
+  buildingDeploymentUrl: null,
+  failedDeploymentUrl: null,
+  isDeploymentStale: false,
+  isDeploymentFailed: false,
+  hasUncommittedGitChanges: true,
+  supportsRepoCreation: false,
+  hasDiff: true,
+  canCloseAndArchive: false,
+  diffFiles: liveFiles,
+  diffRefreshing: false,
+  onCreateRepoClick: noop,
+  autoCommitEnabled: false,
+  autoCreatePrEnabled: false,
+  onAutoCommitToggle: noop,
+  onAutoCreatePrToggle: noop,
+  isTogglingAutoCommit: false,
+  isTogglingAutoCreatePr: false,
+  refreshDiff: async () => {},
+  onMerged: noop,
+  onCloseAndArchiveClick: noop,
+  hasSandbox: true,
+  gitStatus: null,
+  gitStatusLoading: false,
+  refreshGitStatus: async () => undefined,
+  isAgentWorking: false,
+  onOpenFile: (path) => record("open", path),
+  onMentionInChat: (path) => record("mention", path),
+};
+
+function WorkspaceFixture() {
+  const { gitPanelOpen, activeWorkspaceTab, selectedVersionNumber } =
+    useGitPanel();
+  return (
+    <div
+      style={{
+        width,
+        maxWidth: "100%",
+        margin: "0 auto",
+        height: "100dvh",
+        display: "flex",
+        flexDirection: "column",
+        minHeight: 0,
+      }}
+    >
+      <div className="px-2 pb-2">
+        <ConversationFileSummaryPanel
+          changes={{ files: 4, add: 3, del: 2 }}
+          files={paths.map((path) => ({
+            path: `${cwd}/${path}`,
+            added: 1,
+            removed: 0,
+          }))}
+          versionNumber={1}
+          cwd={cwd}
+        />
+      </div>
+      {gitPanelOpen && activeWorkspaceTab === "review" ? (
+        <div
+          className="sable-rail"
+          style={{ flex: 1, minHeight: 0 }}
+          data-fixture-selected={selectedVersionNumber}
+        >
+          <WorkspaceReviewTab {...reviewProps} />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ExtremeVersionFixture() {
+  return (
+    <main
+      className="sable-rail"
+      style={{ width, maxWidth: "100%", height: 240, margin: "0 auto" }}
+    >
+      <VersionSwitcherDropdown
+        versions={[
+          {
+            versionNumber: 1234,
+            files: new Set(Array.from({ length: 1000 }, (_, i) => `file${i}`)),
+          },
+        ]}
+        selectedVersionNumber={1234}
+        totalFilesCount={1000}
+        onSelect={noop}
+        statusSlot={
+          <span className="flex min-w-0 flex-1 justify-end">
+            <span className="line-clamp-2 min-w-0 text-right text-[11px]">
+              Recorded edits · no full diff
+            </span>
+          </span>
+        }
+      />
+    </main>
+  );
+}
+
+const router = {
+  bfcacheId: "fixture-route",
+  push: noop,
+  replace: noop,
+  refresh: noop,
+  back: noop,
+  forward: noop,
+  prefetch: noop,
+};
+const root = document.querySelector("#root");
+if (!root) throw new Error("Missing fixture root");
+createRoot(root).render(
+  surface === "composer" ? (
+    <ComposerFixture />
+  ) : (
+    <AppRouterContext.Provider value={router}>
+      <PathnameContext.Provider value="/fixture">
+        <Providers>
+          <GitPanelProvider>
+            <ReviewProvider sessionId="fixture-session">
+              {surface === "extreme" ? (
+                <ExtremeVersionFixture />
+              ) : (
+                <WorkspaceFixture />
+              )}
+            </ReviewProvider>
+          </GitPanelProvider>
+        </Providers>
+      </PathnameContext.Provider>
+    </AppRouterContext.Provider>
+  ),
+);

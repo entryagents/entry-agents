@@ -36,6 +36,7 @@ import { FileSuggestionsDropdown } from "@/components/file-suggestions-dropdown"
 import { ImageAttachmentsPreview } from "@/components/image-attachments-preview";
 import { useInlineQuestion } from "@/components/inline-question-input";
 import { ModelSelectorCompact } from "@/components/model-selector-compact";
+import type { ModelSelectorContextInfo } from "@/components/model-selector-context-view";
 import {
   nextPermissionMode,
   PermissionModeSelector,
@@ -152,6 +153,7 @@ interface ChatComposerProps {
   onSendInboxMessage: (text: string) => Promise<boolean | undefined>;
   onStopStream: () => void;
   contextUsageSlot?: ReactNode;
+  contextInfo?: ModelSelectorContextInfo | null;
   topPanelsSlot?: ReactNode;
   overlaySlot?: ReactNode;
   initialDraftText?: string | null;
@@ -200,6 +202,7 @@ export const ChatComposer = memo(
       onSendInboxMessage,
       onStopStream,
       contextUsageSlot,
+      contextInfo,
       topPanelsSlot,
       overlaySlot,
       initialDraftText,
@@ -1257,6 +1260,7 @@ export const ChatComposer = memo(
                           reasoningEffort={sanitizedReasoningEffort}
                           defaultReasoningEffort={defaultReasoningEffort}
                           onReasoningEffortChange={onReasoningEffortChange}
+                          contextInfo={contextInfo}
                         />
                       )}
                       {contextUsageSlot}
