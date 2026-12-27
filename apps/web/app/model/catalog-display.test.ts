@@ -3,6 +3,7 @@ import {
   catalogAvailability,
   compareCatalogModels,
   formatPrice,
+  formatPlanAdjustedPrice,
   hasKnownBasePrices,
   isFree,
   type CatalogModel,
@@ -22,6 +23,14 @@ describe("public model catalog", () => {
     expect(formatPrice(0.000001)).not.toContain("0.0000/");
     expect(hasKnownBasePrices(model("partial", { output: 0 }))).toBe(false);
     expect(isFree(model("partial", { output: 0 }))).toBe(false);
+  });
+
+  test("paid plan prices show weighted rate, never convert unknown to zero", () => {
+    expect(formatPlanAdjustedPrice(8, 0.5)).toBe("$16.00/M");
+    expect(formatPlanAdjustedPrice(40, 0.5)).toBe("$80.00/M");
+    expect(formatPlanAdjustedPrice(8, 2)).toBe("$4.00/M");
+    expect(formatPlanAdjustedPrice(8, 0)).toBe("Free");
+    expect(formatPlanAdjustedPrice(undefined, 0)).toBe("—");
   });
 
   test("unknown or partial pricing sorts after known rates", () => {

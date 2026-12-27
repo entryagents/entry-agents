@@ -685,12 +685,18 @@ let testBillingPlan: "free" | "pro" | "builder_monthly" = "pro";
 let testBalanceCents = 100_000;
 let testUsageWindowCents = 0;
 let testPurchasedCreditCents = 0;
+const { getDefaultModelDealsConfig } =
+  await import("@/lib/billing/model-deals");
+let testModelDealsConfig = getDefaultModelDealsConfig();
+mock.module("@/lib/billing/model-deals-store", () => ({
+  getModelDealsConfig: async () => testModelDealsConfig,
+}));
 const realCreditLedger = await import("@/lib/billing/credit-ledger");
 const meteredDebits = mock(
   async (
     _userId: string,
     _usd: number,
-    _options: { billingReference: string },
+    _options: { billingReference: string; modelCreditQuote?: string },
   ) => ({ debitedCents: 0 }),
 );
 mock.module("@/lib/billing/credit-ledger", () => ({
@@ -926,6 +932,7 @@ beforeEach(() => {
   testBalanceCents = 100_000;
   testUsageWindowCents = 0;
   testConcurrencyCode = null;
+  testModelDealsConfig = getDefaultModelDealsConfig();
   testVercelToolAuth = false;
   sleepCalls.length = 0;
   meteredDebits.mockClear();
@@ -4298,6 +4305,57 @@ describe("runAgentWorkflow", () => {
 
     expect(persistedMessage.metadata?.lastStepCost).toBe(0.0025);
     expect(persistedMessage.metadata?.totalMessageCost).toBeCloseTo(0.005, 10);
+  });
+
+  test("a live two-step turn keeps the admitted 0.5 quote across an admin edit while raw usage stays raw", async () => {
+    testModelDealsConfig.deals = [
+      {
+        modelId: "gpt-4",
+        label: "Fixture model",
+        category: "frontier",
+        byPlan: {},
+        defaultRule: {
+          enabled: true,
+          stretchMultiplier: 1,
+          creditValueMultiplier: 0.5,
+        },
+      },
+    ];
+    mockModelCostCatalog = [
+      {
+        id: "gpt-4",
+        name: "Fixture",
+        modelType: "language",
+        cost: { input: 100, output: 300 },
+      },
+    ];
+    agentFinishReason = "tool-calls";
+    agentStreamParts = [
+      {
+        type: "finish-step",
+        finishReason: "tool-calls",
+        rawFinishReason: "provider_tool_use",
+        usage: agentTotalUsage,
+      },
+    ];
+    onAgentAttempt = (attempt) => {
+      if (attempt === 1)
+        testModelDealsConfig.deals[0]!.defaultRule.creditValueMultiplier = 0.25;
+    };
+    await runAgentWorkflow(makeOptions({ maxSteps: 2 }));
+    expect(
+      meteredDebits.mock.calls.map((call) => [
+        call[1],
+        call[2].modelCreditQuote,
+      ]),
+    ).toEqual([
+      [0.0025, "0.5"],
+      [0.0025, "0.5"],
+    ]);
+    const persisted = spies.persistAssistantMessageInternal.mock.calls.at(
+      -1,
+    )?.[1] as { metadata?: { totalMessageCost?: number } };
+    expect(persisted.metadata?.totalMessageCost).toBeCloseTo(0.005, 10);
   });
 
   test("preserves previously accumulated catalog cost when resuming an assistant message", async () => {

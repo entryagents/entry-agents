@@ -1,3 +1,7 @@
+import {
+  computeBilledCostUsd,
+  type DealPlanTier,
+} from "@/lib/billing/model-deals";
 import type { AvailableModel } from "@/lib/models";
 
 export type CatalogAvailability = "enabled" | "unavailable" | "unknown";
@@ -6,6 +10,7 @@ export type CatalogModel = Pick<
   "id" | "name" | "cost" | "context_window"
 > & {
   availability: CatalogAvailability;
+  creditValues?: Partial<Record<DealPlanTier, number>>;
 };
 
 export function hasKnownPrice(value: unknown): value is number {
@@ -57,4 +62,14 @@ export function catalogAvailability(
   if (hardBlocked) return "unavailable";
   if (!availableIds) return "unknown";
   return availableIds.has(id) ? "enabled" : "unavailable";
+}
+
+export function formatPlanAdjustedPrice(
+  value: unknown,
+  multiplier: number | undefined,
+): string {
+  if (!hasKnownPrice(value)) return "—";
+  return formatPrice(
+    multiplier === undefined ? value : computeBilledCostUsd(value, multiplier),
+  );
 }

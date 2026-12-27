@@ -2006,6 +2006,8 @@ export async function continueAgentWorkflowSegmentStep(params: {
   workflowRunId?: string;
   isMentionCustomTask?: boolean;
   maxTurnSpendCents?: number;
+  modelCreditTariff?: string;
+  billedTurnSpendMicros?: number;
   telemetrySnapshot?: import("./workflow-telemetry-tracker").WorkflowTelemetrySnapshot;
   continuationModelProjection?: ContinuationModelProjection;
 }): Promise<{ continued: boolean; nextRunId?: string }> {
@@ -2062,6 +2064,12 @@ export async function continueAgentWorkflowSegmentStep(params: {
           assistantId: params.assistantId,
           inputMessagesPersisted: true,
           isContinuationSegment: true,
+          ...(params.modelCreditTariff !== undefined
+            ? { modelCreditTariff: params.modelCreditTariff }
+            : {}),
+          ...(params.billedTurnSpendMicros !== undefined
+            ? { billedTurnSpendMicros: params.billedTurnSpendMicros }
+            : {}),
           previousWorkflowRunId: params.currentWorkflowRunId,
           ...(params.continuationModelProjection
             ? {

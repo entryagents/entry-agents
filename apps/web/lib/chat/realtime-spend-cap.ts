@@ -1,3 +1,4 @@
+import { providerBudgetForCredit } from "@/lib/billing/model-deals";
 import { estimateModelUsageCost, type AvailableModelCost } from "@/lib/models";
 import type { LanguageModelUsage } from "ai";
 import { extractCacheWriteDetails } from "@entry-agents/agent/cache-write-lifetimes";
@@ -417,7 +418,8 @@ export function computeRealtimeSpendCap(input: {
 export interface SubagentBudgetGuardCallbacks {
   getWindowRemainingCents(): number | null;
   getBalanceRemainingCents(): number;
-  getTurnRemainingCents?(): number;
+  getTurnRemainingCents?(modelId: string): number;
+  getCreditMultiplier?(modelId: string): number;
   getEnforceCreditBlock(): boolean;
   /**
    * Apply a spend to the live counters (mirrors the main-model
@@ -466,7 +468,9 @@ export function buildSubagentBillingReference(input: {
 export function buildSubagentBudgetGuard(
   callbacks: SubagentBudgetGuardCallbacks,
 ): SubagentBudgetGuard {
-  const bindingBudget = (): {
+  const bindingBudget = (
+    modelId: string,
+  ): {
     cents: number;
     reason: "window" | "credit" | "turn";
   } | null => {
@@ -474,17 +478,23 @@ export function buildSubagentBudgetGuard(
       cents: number;
       reason: "window" | "credit" | "turn";
     }> = [];
-    const windowBudget = callbacks.getWindowRemainingCents();
+    const multiplier = callbacks.getCreditMultiplier?.(modelId) ?? 1;
+    const windowBudget = providerBudgetForCredit(
+      callbacks.getWindowRemainingCents(),
+      multiplier,
+    );
     if (windowBudget !== null && Number.isFinite(windowBudget)) {
       candidates.push({ cents: windowBudget, reason: "window" });
     }
     if (callbacks.getEnforceCreditBlock()) {
-      candidates.push({
-        cents: callbacks.getBalanceRemainingCents(),
-        reason: "credit",
-      });
+      const balance = providerBudgetForCredit(
+        callbacks.getBalanceRemainingCents(),
+        multiplier,
+      );
+      if (balance !== null)
+        candidates.push({ cents: balance, reason: "credit" });
     }
-    const turnBudget = callbacks.getTurnRemainingCents?.();
+    const turnBudget = callbacks.getTurnRemainingCents?.(modelId);
     if (turnBudget !== undefined && Number.isFinite(turnBudget))
       candidates.push({ cents: turnBudget, reason: "turn" });
     if (candidates.length === 0) {
@@ -495,7 +505,7 @@ export function buildSubagentBudgetGuard(
 
   return {
     planSubagent(modelId: string) {
-      const binding = bindingBudget();
+      const binding = bindingBudget(modelId);
       if (!binding) {
         return { stop: false };
       }
@@ -526,7 +536,7 @@ export function buildSubagentBudgetGuard(
       usage: LanguageModelUsage,
       subagentStepId?: string,
     ) {
-      const binding = bindingBudget();
+      const binding = bindingBudget(modelId);
       const costUsd = estimateModelUsageCost(
         {
           inputTokens: usage.inputTokens ?? 0,
@@ -556,7 +566,7 @@ export function buildSubagentBudgetGuard(
       if (state.exhaustedReason) {
         return { stop: true, reason: state.exhaustedReason };
       }
-      if ((callbacks.getTurnRemainingCents?.() ?? Infinity) <= 0) {
+      if ((callbacks.getTurnRemainingCents?.(modelId) ?? Infinity) <= 0) {
         return { stop: true, reason: "turn" };
       }
       return { stop: false };

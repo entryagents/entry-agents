@@ -42,9 +42,10 @@ export const dynamic = "force-dynamic";
 async function getInitialPlans(): Promise<{
   plans: PlanRow[];
   overflowRates: OverflowRates;
+  modelDealPolicyKnown: boolean;
 }> {
   const [dealsConfig, sandboxPolicyConfig] = await Promise.all([
-    getModelDealsConfig(),
+    getModelDealsConfig().catch(() => null),
     getSandboxPolicyConfig(),
   ]);
   const plans: PlanRow[] = ACTIVE_PLAN_IDS.map((id) => {
@@ -75,11 +76,14 @@ async function getInitialPlans(): Promise<{
       snapshotRetentionDays: plan.snapshotRetentionDays,
       heavyVmAllowed: sandboxPolicy.heavyVmAllowed,
       overflowAllowed: sandboxPolicy.overflowAllowed,
-      deals: getActiveDealsSummaryForPlan(plan.id, dealsConfig),
+      deals: dealsConfig
+        ? getActiveDealsSummaryForPlan(plan.id, dealsConfig)
+        : undefined,
     };
   });
   return {
     plans,
+    modelDealPolicyKnown: dealsConfig !== null,
     overflowRates: {
       standardCentsPerHour: sandboxPolicyConfig.standardOverflowCentsPerHour,
       heavyCentsPerHour: sandboxPolicyConfig.heavyOverflowCentsPerHour,
@@ -89,8 +93,10 @@ async function getInitialPlans(): Promise<{
 }
 
 export default async function PricingPage() {
-  const [{ plans: initialPlans, overflowRates }, reqHeaders] =
-    await Promise.all([getInitialPlans(), headers()]);
+  const [
+    { plans: initialPlans, overflowRates, modelDealPolicyKnown },
+    reqHeaders,
+  ] = await Promise.all([getInitialPlans(), headers()]);
   const country = reqHeaders.get("x-vercel-ip-country")?.trim().toUpperCase();
   const initialCurrency: "NGN" | "USD" = country === "NG" ? "NGN" : "USD";
 
@@ -122,6 +128,7 @@ export default async function PricingPage() {
         initialPlans={initialPlans}
         initialCurrency={initialCurrency}
         initialOverflowRates={overflowRates}
+        initialModelDealPolicyKnown={modelDealPolicyKnown}
       />
     </>
   );

@@ -22,8 +22,8 @@ export default async function AdminDealsPage() {
           Model deals and auto-route
         </h1>
         <p className="text-sm text-muted-foreground">
-          Configure per-plan stretch multipliers, toggle models without
-          redeploying, and tune Smart Auto-Route Peak UTC windows.
+          Configure per-model, per-plan credit value, and tune Smart Auto-Route
+          Peak UTC windows.
         </p>
       </div>
       <ModelDealsAdminClient />

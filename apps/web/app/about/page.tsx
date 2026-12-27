@@ -44,7 +44,7 @@ const COMMITMENTS = [
   {
     label: "One transparent balance",
     detail:
-      "100% of every paid plan goes to model credit with prompt caching passed through in full, Flash stretch deals, included cloud VM hours, and never-expiring Extra Credits.",
+      "Every paid plan grants credit equal to its price. Model credit value varies by model and plan, with included cloud VM hours and never-expiring Extra Credits.",
   },
   {
     label: "Work that outlives your tab",

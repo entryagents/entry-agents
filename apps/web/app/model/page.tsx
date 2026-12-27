@@ -8,6 +8,9 @@ import {
   isModelHardBlocked,
 } from "@/lib/model-availability";
 import { catalogAvailability, type CatalogModel } from "./catalog-display";
+import { getModelDealsConfig } from "@/lib/billing/model-deals-store";
+import { resolveModelDealRule } from "@/lib/billing/model-deals";
+import { ACTIVE_PLAN_IDS } from "@/lib/billing/plans";
 import { PricingTable } from "./pricing-table";
 
 export const metadata: Metadata = {
@@ -29,7 +32,10 @@ export const metadata: Metadata = {
 export const dynamic = "force-dynamic";
 
 export default async function ModelPage() {
-  const catalog = await fetchAllLanguageModelsWithContext().catch(() => null);
+  const [catalog, deals] = await Promise.all([
+    fetchAllLanguageModelsWithContext().catch(() => null),
+    getModelDealsConfig().catch(() => null),
+  ]);
   const availableIds = catalog
     ? await filterDisabledModels(catalog)
         .then((available) => new Set(available.map((model) => model.id)))
@@ -40,6 +46,16 @@ export default async function ModelPage() {
     name: model.name,
     context_window: model.context_window,
     cost: model.cost,
+    ...(deals
+      ? {
+          creditValues: Object.fromEntries(
+            ACTIVE_PLAN_IDS.map((tier) => [
+              tier,
+              resolveModelDealRule(model.id, tier, deals).stretchMultiplier,
+            ]),
+          ),
+        }
+      : {}),
     availability: catalogAvailability(
       model.id,
       availableIds,
@@ -60,9 +76,10 @@ export default async function ModelPage() {
                 Models &amp; token pricing
               </h1>
               <p className="mt-4 text-pretty text-base leading-relaxed text-(--l-fg-2) sm:mt-5 sm:text-lg">
-                Pay-as-you-go, per token. No markup, no subscription required to
-                start. Check each model’s availability and token prices below.
-                Free model token usage is separate from workspace costs. See{" "}
+                Token prices are shown at the base rate or adjusted for your
+                selected plan. Model credit value may differ by model; extra
+                credits use the same rate. Free model token usage is separate
+                from workspace costs. See{" "}
                 {/* oxlint-disable-next-line nextjs/no-html-link-for-pages */}
                 <a
                   href="/pricing"
@@ -70,14 +87,17 @@ export default async function ModelPage() {
                 >
                   plans
                 </a>{" "}
-                for weekly and monthly pricing, Flash stretch deals, and
-                included cloud workspaces.
+                for weekly and monthly pricing, credit adjustments, and included
+                cloud workspaces.
               </p>
             </div>
 
             <div className="mt-10 md:mt-12">
               {catalog ? (
-                <PricingTable models={models} />
+                <PricingTable
+                  models={models}
+                  modelDealPolicyKnown={deals !== null}
+                />
               ) : (
                 <p
                   role="status"
