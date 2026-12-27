@@ -20,13 +20,16 @@ import {
   selectContinuationAssistant,
   shouldMeasureHistory,
 } from "@/lib/compact/continuation";
+import {
+  canRecoverCompletedStep,
+  reconstructStepModelMessages,
+} from "@/lib/chat/reconstruct-step-model-messages";
 import { extractReviewFinalText } from "@/lib/review/publishable-output";
 import {
   evaluatePrReviewSubmission,
   readReviewSubmissionDiagnosticCode,
-  reviewSubmissionDiagnosticCode,
+  projectReviewSubmissionBoundary,
   type ReviewSubmissionDiagnostic,
-  type ReviewSubmissionDiagnosticCode,
 } from "@/lib/review/review-submission";
 import type { ReviewSubmissionAttestation } from "@entry-agents/agent/review-submission";
 import { collectReviewCoverageEvidence } from "@/lib/review/coverage-evidence";
@@ -707,92 +710,6 @@ function countToolResultsInModelMessages(messages: ModelMessage[]): number {
     }
   }
   return count;
-}
-
-function reconstructStepModelMessages(params: {
-  streamedTextOrder: string[];
-  streamedTextById: Map<string, string>;
-  liveStepToolOrder: string[];
-  liveStepToolParts: Map<string, WebAgentUIMessage["parts"][number]>;
-}): { messages: ModelMessage[]; completedToolCount: number } {
-  const assistantParts: Array<Record<string, unknown>> = [];
-  const toolResultParts: Array<Record<string, unknown>> = [];
-
-  for (const id of params.streamedTextOrder) {
-    const text = params.streamedTextById.get(id) ?? "";
-    if (text.length > 0) {
-      assistantParts.push({ type: "text", text });
-    }
-  }
-
-  for (const toolCallId of params.liveStepToolOrder) {
-    const part = params.liveStepToolParts.get(toolCallId) as
-      | {
-          type?: string;
-          toolCallId?: string;
-          state?: string;
-          input?: unknown;
-          output?: unknown;
-          preliminary?: boolean;
-          errorText?: string;
-        }
-      | undefined;
-    if (!part?.type || !part.type.startsWith("tool-")) continue;
-    const toolName = part.type.slice("tool-".length);
-    if (!toolName) continue;
-
-    if (part.state === "output-available" && !part.preliminary) {
-      assistantParts.push({
-        type: "tool-call",
-        toolCallId,
-        toolName,
-        input: part.input ?? {},
-      });
-      toolResultParts.push({
-        type: "tool-result",
-        toolCallId,
-        toolName,
-        output: {
-          type: "json",
-          value: (part.output ?? null) as unknown,
-        },
-      });
-    } else if (part.state === "output-error") {
-      assistantParts.push({
-        type: "tool-call",
-        toolCallId,
-        toolName,
-        input: part.input ?? {},
-      });
-      toolResultParts.push({
-        type: "tool-result",
-        toolCallId,
-        toolName,
-        output: {
-          type: "error-text",
-          value:
-            typeof part.errorText === "string" && part.errorText.trim()
-              ? part.errorText
-              : "Tool execution failed",
-        },
-      });
-    }
-  }
-
-  const messages: ModelMessage[] = [];
-  if (assistantParts.length > 0) {
-    messages.push({
-      role: "assistant",
-      content: assistantParts,
-    } as unknown as ModelMessage);
-  }
-  if (toolResultParts.length > 0) {
-    messages.push({
-      role: "tool",
-      content: toolResultParts,
-    } as unknown as ModelMessage);
-  }
-  return { messages, completedToolCount: toolResultParts.length };
 }
 
 function appendTurnDirectiveToUserMessage(
@@ -4407,6 +4324,9 @@ export async function runAgentWorkflow(options: Options) {
             "reviewSubmissionAttestations" in result
               ? result.reviewSubmissionAttestations
               : [],
+          attestationUnsafe:
+            "reviewSubmissionAttestationUnsafe" in result &&
+            result.reviewSubmissionAttestationUnsafe === true,
           finishReason: result.finishReason,
         });
         if (submission.status !== "none") {
@@ -5915,10 +5835,13 @@ const runAgentStep = async (
   let streamWriteFailed = false;
   let didWriteOutputToWritable = false;
   let stepFinishedThisInvocation = false;
+  let currentInvocationFinishReason: FinishReason | undefined;
   let stepMetadataUnconfirmed = false;
   let inStreamErrorText: string | undefined;
   let rawTopLevelStreamError: unknown;
   const reviewSubmissionAttestations: ReviewSubmissionAttestation[] = [];
+  let reviewSubmissionAttestationUnsafe = false;
+  const providerExecutedToolCallIds = new Set<string>();
   let responseMessage: WebAgentUIMessage | undefined;
   // Updated only by the live gate after an actual workspace tool request.
   let resolvedToolSandboxState: SandboxState | undefined;
@@ -7325,14 +7248,20 @@ const runAgentStep = async (
                   // Two executions suffice to reject an ambiguous result; do not
                   // retain repeated payloads beyond that.
                   if (reviewSubmissionAttestations.length >= 2) return;
-                  if (
-                    stepSecretRedactor?.hasSecrets() &&
-                    JSON.stringify(
-                      stepSecretRedactor.redactUnknown(attestation),
-                    ) !== JSON.stringify(attestation)
-                  )
-                    return;
-                  reviewSubmissionAttestations.push(attestation);
+                  try {
+                    if (
+                      stepSecretRedactor?.hasSecrets() &&
+                      JSON.stringify(
+                        stepSecretRedactor.redactUnknown(attestation),
+                      ) !== JSON.stringify(attestation)
+                    ) {
+                      reviewSubmissionAttestationUnsafe = true;
+                      return;
+                    }
+                    reviewSubmissionAttestations.push(attestation);
+                  } catch {
+                    reviewSubmissionAttestationUnsafe = true;
+                  }
                 },
               }
             : {}),
@@ -7767,6 +7696,7 @@ const runAgentStep = async (
 
             if (streamPart.type === "finish-step") {
               stepFinishedThisInvocation = true;
+              currentInvocationFinishReason = streamPart.finishReason;
 
               const enrichedStepUsage = enrichUsageWithProviderCache(
                 streamPart.usage,
@@ -8068,6 +7998,15 @@ const runAgentStep = async (
               } as unknown as WebAgentUIMessage["parts"][number]);
               maybeScheduleMidStepCheckpoint(true);
             }
+          }
+          if (
+            agentOptions.unattendedPromptMode === "pr_review" &&
+            "toolCallId" in part &&
+            typeof part.toolCallId === "string" &&
+            "providerExecuted" in part &&
+            part.providerExecuted === true
+          ) {
+            providerExecutedToolCallIds.add(part.toolCallId);
           }
           if (part.type === "error") {
             const errorText =
@@ -8628,37 +8567,35 @@ const runAgentStep = async (
 
     creditExhausted ||= stopMonitor.reason === "credit";
     windowExhausted ||= stopMonitor.reason === "window";
-    // Diagnostic only: compare the exact execution-side projection with the
-    // workflow-side verification after the durable codec. Neither this label
-    // nor a successful preflight is authorized to publish a review.
-    let reviewSubmissionPreflight: ReviewSubmissionDiagnosticCode | undefined;
-    if (agentOptions.unattendedPromptMode === "pr_review") {
-      try {
-        const preflight = evaluatePrReviewSubmission({
-          parts: responseMessage.parts,
-          previousParts:
-            priorUi?.role === "assistant" && priorUi.id === responseMessage.id
-              ? priorUi.parts
-              : [],
-          responseMessages: safeResponseMessages,
-          attestations: reviewSubmissionAttestations,
-          finishReason,
-        });
-        reviewSubmissionPreflight = reviewSubmissionDiagnosticCode(preflight);
-      } catch {
-        // Additional observation cannot interrupt the existing execution path.
-        reviewSubmissionPreflight = "unavailable";
-      }
-    }
     return withoutUndefined({
       responseMessage,
       responseMessages: safeResponseMessages,
-      ...(reviewSubmissionPreflight !== undefined
-        ? { reviewSubmissionPreflight, reviewSubmissionMetadataReconstructed }
-        : {}),
-      ...(reviewSubmissionAttestations.length > 0
-        ? { reviewSubmissionAttestations }
-        : {}),
+      ...projectReviewSubmissionBoundary({
+        enabled:
+          agentOptions.unattendedPromptMode === "pr_review" &&
+          !abortController.signal.aborted &&
+          !postStepCancelled,
+        parts: responseMessage.parts,
+        previousParts:
+          priorUi?.role === "assistant" && priorUi.id === responseMessage.id
+            ? priorUi.parts
+            : [],
+        responseMessages: safeResponseMessages,
+        attestations: reviewSubmissionAttestations,
+        attestationUnsafe: reviewSubmissionAttestationUnsafe,
+        providerExecutedToolCallIds,
+        redact: stepSecretRedactor?.hasSecrets()
+          ? (value) => stepSecretRedactor!.redactUnknown(value)
+          : undefined,
+        finishReason,
+        metadataReconstructed: reviewSubmissionMetadataReconstructed,
+        ...(reviewSubmissionMetadataReconstructed
+          ? {
+              recoveredOriginalFinishReason:
+                currentInvocationFinishReason ?? "unconfirmed",
+            }
+          : {}),
+      }),
       ...(resolvedToolSandboxState ? { resolvedToolSandboxState } : {}),
       ...(workspaceCapacityBlocked ? { workspaceCapacityBlocked } : {}),
       ...(workspaceRecoveryBlocked ? { workspaceRecoveryBlocked } : {}),
@@ -8903,17 +8840,19 @@ const runAgentStep = async (
       });
     }
     if (
-      !stepMetadataUnconfirmed &&
-      stepFinishedThisInvocation &&
       partialMessage &&
-      !inStreamErrorText &&
-      rawTopLevelStreamError === undefined &&
       lastRecordedFinishReason &&
-      lastRecordedFinishReason !== "error" &&
-      (hasVisiblePartialText || reconstructedPartial.completedToolCount > 0) &&
-      (!mayHaveExecutedTool ||
-        (reconstructedPartial.completedToolCount > 0 &&
-          reconstructedPartial.completedToolCount === liveStepToolParts.size))
+      canRecoverCompletedStep({
+        metadataUnconfirmed: stepMetadataUnconfirmed,
+        stepFinished: stepFinishedThisInvocation,
+        inStreamError: Boolean(inStreamErrorText),
+        rawStreamError: rawTopLevelStreamError !== undefined,
+        finishReason: lastRecordedFinishReason,
+        visibleText: hasVisiblePartialText,
+        mayHaveExecutedTool,
+        completedToolCount: reconstructedPartial.completedToolCount,
+        liveToolCount: liveStepToolParts.size,
+      })
     ) {
       const { checkChatCancelledInternal } = await import("./chat-batch-steps");
       const [, postStepCancelled] = await Promise.all([
@@ -8934,6 +8873,28 @@ const runAgentStep = async (
       return withoutUndefined({
         responseMessage: partialMessage,
         responseMessages: safeReconstructedMessages,
+        ...projectReviewSubmissionBoundary({
+          enabled:
+            agentOptions.unattendedPromptMode === "pr_review" &&
+            !abortController.signal.aborted &&
+            !postStepCancelled,
+          parts: partialMessage.parts,
+          previousParts:
+            priorUi?.role === "assistant" && priorUi.id === messageId
+              ? priorUi.parts
+              : [],
+          responseMessages: safeReconstructedMessages,
+          attestations: reviewSubmissionAttestations,
+          attestationUnsafe: reviewSubmissionAttestationUnsafe,
+          providerExecutedToolCallIds,
+          redact: stepSecretRedactor?.hasSecrets()
+            ? (value) => stepSecretRedactor!.redactUnknown(value)
+            : undefined,
+          finishReason: recoveredFinishReason,
+          metadataReconstructed: true,
+          recoveredOriginalFinishReason:
+            currentInvocationFinishReason ?? "unconfirmed",
+        }),
         ...(resolvedToolSandboxState ? { resolvedToolSandboxState } : {}),
         ...(workspaceCapacityBlocked ? { workspaceCapacityBlocked } : {}),
         ...(workspaceRecoveryBlocked ? { workspaceRecoveryBlocked } : {}),

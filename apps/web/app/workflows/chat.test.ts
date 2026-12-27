@@ -252,6 +252,8 @@ let agentStreamAttempts = 0;
 let agentMetadataStalls = false;
 let onAgentAttempt: ((attempt: number) => void) | undefined;
 let agentSkipFinishCallback = false;
+let agentPostFinishFault = false;
+let agentPostFinishFaults = 0;
 let testStoredAssistantRow:
   | { id: string; role: string; parts: unknown; metadata?: unknown }
   | undefined;
@@ -472,6 +474,10 @@ mock.module("@/app/config", () => ({
                 streamOnFinishCallback({
                   responseMessage: assistantMessage,
                 });
+              }
+              if (agentPostFinishFault) {
+                agentPostFinishFaults++;
+                throw new Error("Synthetic post-finish stream failure");
               }
             },
           };
@@ -837,6 +843,8 @@ beforeEach(() => {
   agentMetadataStalls = false;
   onAgentAttempt = undefined;
   agentSkipFinishCallback = false;
+  agentPostFinishFault = false;
+  agentPostFinishFaults = 0;
   testStoredAssistantRow = undefined;
   simulateWorkspaceToolDemand = false;
   demandKickCalls = 0;
@@ -1946,6 +1954,92 @@ describe("runAgentWorkflow", () => {
         });
       } else {
         expect(persisted?.metadata?.reviewSubmissionDiagnostic).toBeUndefined();
+      }
+    },
+  );
+
+  test.each(["local", "no-attestation", "provider-executed"] as const)(
+    "typed review completed-step catch preserves only verified local receipts (%s)",
+    async (mode) => {
+      const payload = {
+        verdict: "comment",
+        coverage: "partial",
+        confidence: 2,
+        summary: "A verified synthetic review summary.",
+        findings: [],
+      };
+      const receipt = {
+        ok: true,
+        kind: "entry-pr-review-submission-v1",
+        payload,
+      };
+      agentPostFinishFault = true;
+      agentSkipReviewAttestation = mode === "no-attestation";
+      agentFinishReason = "tool-calls";
+      agentRawFinishReason = "tool_use";
+      agentAssistantParts = [
+        { type: "step-start" },
+        {
+          type: "tool-submit_pr_review",
+          state: "output-available",
+          toolCallId: "recovered-review",
+          input: payload,
+          output: receipt,
+        },
+      ];
+      agentStreamParts = [
+        { type: "start-step" },
+        {
+          type: "tool-input-available",
+          toolCallId: "recovered-review",
+          toolName: "submit_pr_review",
+          input: payload,
+          providerExecuted: mode === "provider-executed",
+        },
+        {
+          type: "tool-output-available",
+          toolCallId: "recovered-review",
+          output: receipt,
+        },
+        {
+          type: "finish-step",
+          finishReason: "tool-calls",
+          rawFinishReason: "tool_use",
+          usage: agentTotalUsage,
+        },
+      ];
+      // The injected exception happens after the finish metadata and UI
+      // completion callback; runAgentStep must enter its completed catch
+      // projection, not its healthy SDK metadata return or retry branch.
+      await runAgentWorkflow(
+        makeOptions({
+          prReviewRunId: "review-recovered",
+          unattended: true,
+          maxSteps: 10,
+        }),
+      );
+      expect(agentPostFinishFaults).toBe(1);
+      expect(agentStreamAttempts).toBe(1);
+      expect(sleepCalls).toHaveLength(0);
+      expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledTimes(
+        1,
+      );
+      const finalized = spies.finalizeAutomationOrPrReviewRunStep.mock
+        .calls[0]?.[0] as { workflowStatus: string; assistantText: string };
+      expect(finalized.workflowStatus).toBe(
+        mode === "local" ? "completed" : "failed",
+      );
+      if (mode === "local")
+        expect(finalized.assistantText).toContain(payload.summary);
+      else {
+        expect(finalized.assistantText).toBe("");
+        const persisted = spies.persistFinalAssistantMessage.mock
+          .calls[0]?.[1] as WebAgentUIMessage;
+        expect(persisted.metadata?.reviewSubmissionDiagnostic).toEqual({
+          beforeBoundary: "attestation_count",
+          afterBoundary: "attestation_count",
+          metadataReconstructed: true,
+        });
       }
     },
   );
