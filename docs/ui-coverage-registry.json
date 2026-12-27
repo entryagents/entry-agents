@@ -1,0 +1,1550 @@
+{
+  "schemaVersion": 1,
+  "scope": "Web TSX source inventory; no visual certification",
+  "legacyDesktop": {
+    "status": "excluded-legacy-replacement-planned",
+    "historicalSourceRoots": [
+      "apps/desktop",
+      "apps/entry-desktop",
+      "apps/desktop-backend"
+    ],
+    "fixturePath": null
+  },
+  "verificationMatrix": {
+    "viewportWidths": [320, 360, 375, 390, 768, 900, 1024, 1280, 1440],
+    "narrowDesktopPaneWidth": 390,
+    "environmentScenarios": [
+      "light",
+      "dark",
+      "system",
+      "keyboard",
+      "coarse-pointer",
+      "short-landscape",
+      "reduced-motion",
+      "large-text-and-zoom",
+      "long-content"
+    ],
+    "note": "Required for applicable changed surfaces; not measured coverage."
+  },
+  "counts": {
+    "pages": 54,
+    "routeFiles": 74,
+    "componentFiles": 341,
+    "modalHosts": 69,
+    "renderers": 23,
+    "railTabs": 8
+  },
+  "routeGroups": [
+    {
+      "profile": "admin",
+      "ownerArea": "Admin",
+      "presentationPattern": "Role-scoped dense tables and details",
+      "requiredScenarios": [
+        "data.loading",
+        "data.ready",
+        "data.empty",
+        "data.stale",
+        "data.error",
+        "data.offline",
+        "access.allowed",
+        "access.denied",
+        "access.unknown",
+        "admin.filtered",
+        "admin.detail",
+        "admin.confirm-destructive"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/settings/admin/automations/page.tsx",
+        "app/settings/admin/chats/page.tsx",
+        "app/settings/admin/danger/page.tsx",
+        "app/settings/admin/deals/page.tsx",
+        "app/settings/admin/feedback/page.tsx",
+        "app/settings/admin/gateway/page.tsx",
+        "app/settings/admin/models/page.tsx",
+        "app/settings/admin/page.tsx",
+        "app/settings/admin/sandboxes/page.tsx",
+        "app/settings/admin/subscriptions/page.tsx",
+        "app/settings/admin/users/[userId]/page.tsx",
+        "app/settings/admin/users/page.tsx",
+        "app/settings/admin/workflows/page.tsx"
+      ]
+    },
+    {
+      "profile": "auth",
+      "ownerArea": "Authentication and onboarding",
+      "presentationPattern": "Single-task recovery and return intent",
+      "requiredScenarios": [
+        "data.loading",
+        "data.ready",
+        "data.empty",
+        "data.stale",
+        "data.error",
+        "data.offline",
+        "access.allowed",
+        "access.denied",
+        "access.unknown",
+        "auth.redirect",
+        "auth.expired",
+        "auth.reconnect"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/desktop-auth/page.tsx",
+        "app/desktop/approve/page.tsx",
+        "app/get-started/page.tsx",
+        "app/login/page.tsx"
+      ]
+    },
+    {
+      "profile": "billing",
+      "ownerArea": "Billing and usage",
+      "presentationPattern": "Truthful amount, state and confirmation",
+      "requiredScenarios": [
+        "data.loading",
+        "data.ready",
+        "data.empty",
+        "data.stale",
+        "data.error",
+        "data.offline",
+        "access.allowed",
+        "access.denied",
+        "access.unknown",
+        "checkout.idle",
+        "checkout.confirm",
+        "checkout.redirect",
+        "checkout.pending",
+        "checkout.confirmed",
+        "checkout.failed",
+        "billing.currency",
+        "billing.pass-replacement",
+        "billing.limit",
+        "billing.duplicate-callback"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/billing/callback/page.tsx",
+        "app/billing/plans/page.tsx",
+        "app/pricing/page.tsx",
+        "app/settings/billing/page.tsx",
+        "app/settings/usage/page.tsx",
+        "app/usage/page.tsx"
+      ]
+    },
+    {
+      "profile": "boundary",
+      "ownerArea": "Web route boundaries",
+      "presentationPattern": "Stable shell / loading and failure recovery",
+      "requiredScenarios": [
+        "data.loading",
+        "data.error",
+        "access.denied",
+        "route.not-found"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/automations/layout.tsx",
+        "app/chats/[chatId]/loading.tsx",
+        "app/chats/layout.tsx",
+        "app/chats/loading.tsx",
+        "app/codespace/[sessionId]/layout.tsx",
+        "app/github/layout.tsx",
+        "app/layout.tsx",
+        "app/not-found.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/error.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/loading.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/not-found.tsx",
+        "app/sessions/[sessionId]/layout.tsx",
+        "app/sessions/[sessionId]/loading.tsx",
+        "app/sessions/layout.tsx",
+        "app/settings/admin/layout.tsx",
+        "app/settings/billing/layout.tsx",
+        "app/settings/layout.tsx",
+        "app/settings/profile/layout.tsx",
+        "app/settings/usage/layout.tsx",
+        "app/shared/[shareId]/error.tsx"
+      ]
+    },
+    {
+      "profile": "managed",
+      "ownerArea": "GitHub and automations",
+      "presentationPattern": "History-first list and scoped actions",
+      "requiredScenarios": [
+        "data.loading",
+        "data.ready",
+        "data.empty",
+        "data.stale",
+        "data.error",
+        "data.offline",
+        "access.allowed",
+        "access.denied",
+        "access.unknown",
+        "run.idle",
+        "run.pending",
+        "run.running",
+        "run.cancelling",
+        "run.terminal",
+        "managed.history",
+        "managed.paused",
+        "managed.edit",
+        "managed.confirm-delete",
+        "managed.review-findings"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/automations/page.tsx",
+        "app/github/[owner]/[repo]/page.tsx",
+        "app/github/page.tsx"
+      ]
+    },
+    {
+      "profile": "public",
+      "ownerArea": "Public discovery",
+      "presentationPattern": "Editorial shell and compact catalog",
+      "requiredScenarios": [
+        "data.ready",
+        "data.error",
+        "public.navigation",
+        "public.mobile"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/about/page.tsx",
+        "app/ai-coding-agent/page.tsx",
+        "app/compare/page.tsx",
+        "app/guide/page.tsx",
+        "app/model/page.tsx",
+        "app/page.tsx",
+        "app/privacy/page.tsx",
+        "app/terms/page.tsx"
+      ]
+    },
+    {
+      "profile": "settings",
+      "ownerArea": "Account and settings",
+      "presentationPattern": "Compact labeled rows / forms",
+      "requiredScenarios": [
+        "data.loading",
+        "data.ready",
+        "data.empty",
+        "data.stale",
+        "data.error",
+        "data.offline",
+        "access.allowed",
+        "access.denied",
+        "access.unknown",
+        "form.dirty",
+        "form.saving",
+        "form.validation",
+        "connection.revoked",
+        "connection.expired",
+        "secret.masked",
+        "action.confirm"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/settings/accounts/page.tsx",
+        "app/settings/connections/page.tsx",
+        "app/settings/mcp-servers/page.tsx",
+        "app/settings/models/page.tsx",
+        "app/settings/page.tsx",
+        "app/settings/plugins/page.tsx",
+        "app/settings/preferences/page.tsx",
+        "app/settings/profile/page.tsx",
+        "app/settings/secrets/page.tsx",
+        "app/settings/skills/page.tsx"
+      ]
+    },
+    {
+      "profile": "shared",
+      "ownerArea": "Public identity and sharing",
+      "presentationPattern": "Read-only content and safe redaction",
+      "requiredScenarios": [
+        "data.loading",
+        "data.ready",
+        "data.empty",
+        "data.stale",
+        "data.error",
+        "data.offline",
+        "access.denied",
+        "shared.redacted",
+        "shared.revoked"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/[username]/[repo]/page.tsx",
+        "app/[username]/page.tsx",
+        "app/shared/[shareId]/page.tsx",
+        "app/u/[username]/page.tsx"
+      ]
+    },
+    {
+      "profile": "work",
+      "ownerArea": "Conversation and workspace",
+      "presentationPattern": "Sable conversation / workbench",
+      "requiredScenarios": [
+        "data.loading",
+        "data.ready",
+        "data.empty",
+        "data.stale",
+        "data.error",
+        "data.offline",
+        "access.allowed",
+        "access.denied",
+        "access.unknown",
+        "run.idle",
+        "run.pending",
+        "run.running",
+        "run.cancelling",
+        "run.terminal",
+        "workspace.live",
+        "workspace.pausing",
+        "workspace.archived",
+        "workspace.restoring",
+        "workspace.failed",
+        "permission.awaiting",
+        "permission.approved",
+        "permission.rejected",
+        "chat.local-draft",
+        "chat.saved",
+        "chat.reconnecting",
+        "chat.queued",
+        "chat.inbox",
+        "chat.compaction",
+        "chat.read-only"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/chats/[chatId]/page.tsx",
+        "app/chats/page.tsx",
+        "app/codespace/[sessionId]/page.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/page.tsx",
+        "app/sessions/[sessionId]/page.tsx",
+        "app/sessions/page.tsx"
+      ]
+    }
+  ],
+  "componentGroups": [
+    {
+      "profile": "admin",
+      "ownerArea": "Admin",
+      "presentationPattern": "Role-scoped dense tables and details",
+      "requiredScenarios": [
+        "data.loading",
+        "data.ready",
+        "data.empty",
+        "data.stale",
+        "data.error",
+        "data.offline",
+        "access.allowed",
+        "access.denied",
+        "access.unknown",
+        "admin.filtered",
+        "admin.detail",
+        "admin.confirm-destructive"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/settings/admin/admin-activity-chart.tsx",
+        "app/settings/admin/admin-alert-banner.tsx",
+        "app/settings/admin/admin-auto-mode-section.tsx",
+        "app/settings/admin/admin-compaction-section.tsx",
+        "app/settings/admin/admin-free-tier-gate-section.tsx",
+        "app/settings/admin/admin-model-health-section.tsx",
+        "app/settings/admin/admin-models-section.tsx",
+        "app/settings/admin/admin-platform-stats-section.tsx",
+        "app/settings/admin/admin-quick-jump.tsx",
+        "app/settings/admin/admin-signups-section.tsx",
+        "app/settings/admin/admin-stat-card.tsx",
+        "app/settings/admin/admin-sub-nav.tsx",
+        "app/settings/admin/admin-usage-section.tsx",
+        "app/settings/admin/admin-user-deep-sections.tsx",
+        "app/settings/admin/admin-user-detail-view.tsx",
+        "app/settings/admin/admin-user-lookup-section.tsx",
+        "app/settings/admin/chats/chats-activity-chart.tsx",
+        "app/settings/admin/components/admin-adoption-analytics-panel.tsx",
+        "app/settings/admin/components/admin-audience-geo-panel.tsx",
+        "app/settings/admin/components/admin-automations-section.tsx",
+        "app/settings/admin/components/admin-chat-transcript-dialog.tsx",
+        "app/settings/admin/components/admin-database-telemetry-panel.tsx",
+        "app/settings/admin/components/admin-economics-panel.tsx",
+        "app/settings/admin/components/admin-live-feed-panel.tsx",
+        "app/settings/admin/components/admin-live-telemetry-dashboard.tsx",
+        "app/settings/admin/components/admin-models-insights-panel.tsx",
+        "app/settings/admin/components/admin-product-analytics-panel.tsx",
+        "app/settings/admin/components/admin-retention-panel.tsx",
+        "app/settings/admin/components/admin-rum-vitals-section.tsx",
+        "app/settings/admin/components/admin-sandbox-analytics-panel.tsx",
+        "app/settings/admin/components/admin-security-audit-panel.tsx",
+        "app/settings/admin/components/admin-shares-and-mcp-panel.tsx",
+        "app/settings/admin/components/admin-systems-panel.tsx",
+        "app/settings/admin/components/admin-task-economics-panel.tsx",
+        "app/settings/admin/components/admin-tools-errors-panel.tsx",
+        "app/settings/admin/components/admin-user-activity-cards.tsx",
+        "app/settings/admin/components/admin-user-activity-heatmap.tsx",
+        "app/settings/admin/components/admin-user-charts.tsx",
+        "app/settings/admin/components/admin-user-vitals-compaction-card.tsx",
+        "app/settings/admin/components/admin-workflow-section.tsx",
+        "app/settings/admin/components/model-comparison-chart.tsx",
+        "app/settings/admin/components/provider-cache-chart.tsx",
+        "app/settings/admin/components/telemetry-charts.tsx",
+        "app/settings/admin/components/telemetry-live-panels.tsx",
+        "app/settings/admin/components/telemetry-ops-panels.tsx",
+        "app/settings/admin/components/telemetry-plugins-teams-panels.tsx",
+        "app/settings/admin/components/user-credit-runway-card.tsx",
+        "app/settings/admin/components/workflow-lifecycle-drawer.tsx",
+        "app/settings/admin/components/workflow-runs-chart.tsx",
+        "app/settings/admin/danger-zone-section.tsx",
+        "app/settings/admin/deals/model-deals-admin-client.tsx",
+        "app/settings/admin/feedback/feedback-sentiment-chart.tsx",
+        "app/settings/admin/not-found-state.tsx",
+        "app/settings/admin/sandboxes/sandbox-costs-client.tsx",
+        "app/settings/admin/sandboxes/sandbox-policy-controls.tsx",
+        "app/settings/admin/subscriptions/global-ledger-tab.tsx",
+        "app/settings/admin/subscriptions/payment-telemetry-panel.tsx",
+        "app/settings/admin/subscriptions/subscriptions-client.tsx"
+      ]
+    },
+    {
+      "profile": "auth",
+      "ownerArea": "Authentication and onboarding",
+      "presentationPattern": "Single-task recovery and return intent",
+      "requiredScenarios": [
+        "data.loading",
+        "data.ready",
+        "data.empty",
+        "data.stale",
+        "data.error",
+        "data.offline",
+        "access.allowed",
+        "access.denied",
+        "access.unknown",
+        "auth.redirect",
+        "auth.expired",
+        "auth.reconnect"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/get-started/get-started-flow.tsx",
+        "app/login/login-shell.tsx",
+        "components/auth/auth-guard.tsx",
+        "components/auth/hero-app-mockup.tsx",
+        "components/auth/hero-icons.tsx",
+        "components/auth/sign-in-button.tsx",
+        "components/auth/signed-out-hero.tsx"
+      ]
+    },
+    {
+      "profile": "billing",
+      "ownerArea": "Billing and usage",
+      "presentationPattern": "Truthful amount, state and confirmation",
+      "requiredScenarios": [
+        "data.loading",
+        "data.ready",
+        "data.empty",
+        "data.stale",
+        "data.error",
+        "data.offline",
+        "access.allowed",
+        "access.denied",
+        "access.unknown",
+        "checkout.idle",
+        "checkout.confirm",
+        "checkout.redirect",
+        "checkout.pending",
+        "checkout.confirmed",
+        "checkout.failed",
+        "billing.currency",
+        "billing.pass-replacement",
+        "billing.limit",
+        "billing.duplicate-callback"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/pricing/plans-catalog.tsx",
+        "app/pricing/pricing-matrix.tsx",
+        "app/settings/usage/usage-insights-section.tsx",
+        "app/usage/usage-client.tsx",
+        "components/billing/compute-spec-toggle.tsx",
+        "components/billing/free-prompt-nudge-chip.tsx",
+        "components/billing/upgrade-limit-modal.tsx",
+        "components/sidebar-billing-widget.tsx"
+      ]
+    },
+    {
+      "profile": "managed",
+      "ownerArea": "GitHub and automations",
+      "presentationPattern": "History-first list and scoped actions",
+      "requiredScenarios": [
+        "data.loading",
+        "data.ready",
+        "data.empty",
+        "data.stale",
+        "data.error",
+        "data.offline",
+        "access.allowed",
+        "access.denied",
+        "access.unknown",
+        "run.idle",
+        "run.pending",
+        "run.running",
+        "run.cancelling",
+        "run.terminal",
+        "managed.history",
+        "managed.paused",
+        "managed.edit",
+        "managed.confirm-delete",
+        "managed.review-findings"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "components/automations/automations-hub-client.tsx",
+        "components/github/github-commits-branches.tsx",
+        "components/github/github-hub-empty.tsx",
+        "components/github/github-issue-list.tsx",
+        "components/github/github-pr-list.tsx",
+        "components/github/github-pr-reviews-panel.tsx",
+        "components/github/github-repo-header.tsx",
+        "components/github/github-repo-hub-client.tsx",
+        "components/github/review-fix-draft-dialog.tsx",
+        "components/managed/managed-hub-ui.tsx",
+        "components/review/diff-comment-card.tsx",
+        "components/review/review-bar.tsx"
+      ]
+    },
+    {
+      "profile": "primitive",
+      "ownerArea": "Design primitives",
+      "presentationPattern": "Accessible contextual interaction",
+      "requiredScenarios": [
+        "primitive.default",
+        "primitive.disabled",
+        "primitive.focus",
+        "primitive.keyboard",
+        "primitive.touch",
+        "primitive.reduced-motion"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "components/ui/avatar.tsx",
+        "components/ui/badge.tsx",
+        "components/ui/button-group.tsx",
+        "components/ui/button.tsx",
+        "components/ui/calendar.tsx",
+        "components/ui/card.tsx",
+        "components/ui/command.tsx",
+        "components/ui/date-range-picker.tsx",
+        "components/ui/dialog.tsx",
+        "components/ui/drawer.tsx",
+        "components/ui/dropdown-menu.tsx",
+        "components/ui/empty.tsx",
+        "components/ui/field.tsx",
+        "components/ui/input-group.tsx",
+        "components/ui/input.tsx",
+        "components/ui/label.tsx",
+        "components/ui/popover.tsx",
+        "components/ui/scroll-area.tsx",
+        "components/ui/select.tsx",
+        "components/ui/separator.tsx",
+        "components/ui/sheet.tsx",
+        "components/ui/sidebar.tsx",
+        "components/ui/skeleton.tsx",
+        "components/ui/switch.tsx",
+        "components/ui/table.tsx",
+        "components/ui/tabs.tsx",
+        "components/ui/textarea.tsx",
+        "components/ui/tooltip.tsx"
+      ]
+    },
+    {
+      "profile": "public",
+      "ownerArea": "Public discovery",
+      "presentationPattern": "Editorial shell and compact catalog",
+      "requiredScenarios": [
+        "data.ready",
+        "data.error",
+        "public.navigation",
+        "public.mobile"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/guide/guide-jump-nav.tsx",
+        "app/guide/prompt-recipe-card.tsx",
+        "app/home-page.tsx",
+        "app/lib/render-tool.tsx",
+        "app/model/pricing-table.tsx",
+        "app/opengraph-image.tsx",
+        "app/twitter-image.tsx",
+        "components/compare/compare-slider.tsx",
+        "components/landing/app-mockup.tsx",
+        "components/landing/cloud-sky-backdrop.tsx",
+        "components/landing/connected-stack-showcase.tsx",
+        "components/landing/faq.tsx",
+        "components/landing/features.tsx",
+        "components/landing/footer.tsx",
+        "components/landing/logo.tsx",
+        "components/landing/nav.tsx",
+        "components/landing/theme-toggle.tsx",
+        "components/landing/workspace-inspector-pane.tsx",
+        "components/landing/workspace-sidebar-preview.tsx"
+      ]
+    },
+    {
+      "profile": "rail",
+      "ownerArea": "Workspace rail",
+      "presentationPattern": "Dense workbench and truthful source",
+      "requiredScenarios": [
+        "data.loading",
+        "data.ready",
+        "data.empty",
+        "data.stale",
+        "data.error",
+        "data.offline",
+        "workspace.live",
+        "workspace.pausing",
+        "workspace.archived",
+        "workspace.restoring",
+        "workspace.failed",
+        "rail.overflow-menu",
+        "rail.long-path",
+        "rail.split",
+        "rail.read-only",
+        "rail.historical-source",
+        "rail.version-loading"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "components/workspace/artifact-preview.tsx",
+        "components/workspace/dev-url-chip.tsx",
+        "components/workspace/workspace-file-tree.tsx"
+      ]
+    },
+    {
+      "profile": "renderer",
+      "ownerArea": "Tool presentation",
+      "presentationPattern": "Compact activity row and safe detail",
+      "requiredScenarios": [
+        "tool.waiting",
+        "tool.running",
+        "tool.settled",
+        "tool.error",
+        "tool.cancelled",
+        "permission.awaiting",
+        "tool.expanded",
+        "tool.redacted"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "components/tool-call/renderers/artifact-tool-renderer.tsx",
+        "components/tool-call/renderers/ask-user-question-renderer.tsx",
+        "components/tool-call/renderers/bash-renderer.tsx",
+        "components/tool-call/renderers/brand-tool-renderer.tsx",
+        "components/tool-call/renderers/browser-renderer.tsx",
+        "components/tool-call/renderers/composio-connect-renderer.tsx",
+        "components/tool-call/renderers/edit-renderer.tsx",
+        "components/tool-call/renderers/fetch-renderer.tsx",
+        "components/tool-call/renderers/generate-image-tool-renderer.tsx",
+        "components/tool-call/renderers/glob-renderer.tsx",
+        "components/tool-call/renderers/grep-renderer.tsx",
+        "components/tool-call/renderers/inbox-renderer.tsx",
+        "components/tool-call/renderers/mcp-renderer.tsx",
+        "components/tool-call/renderers/process-renderer.tsx",
+        "components/tool-call/renderers/read-renderer.tsx",
+        "components/tool-call/renderers/request-credentials-renderer.tsx",
+        "components/tool-call/renderers/search-renderer.tsx",
+        "components/tool-call/renderers/skill-renderer.tsx",
+        "components/tool-call/renderers/task-renderer.tsx",
+        "components/tool-call/renderers/team-board-renderer.tsx",
+        "components/tool-call/renderers/todo-renderer.tsx",
+        "components/tool-call/renderers/visualize-tool-renderer.tsx",
+        "components/tool-call/renderers/write-renderer.tsx"
+      ]
+    },
+    {
+      "profile": "settings",
+      "ownerArea": "Account and settings",
+      "presentationPattern": "Compact labeled rows / forms",
+      "requiredScenarios": [
+        "data.loading",
+        "data.ready",
+        "data.empty",
+        "data.stale",
+        "data.error",
+        "data.offline",
+        "access.allowed",
+        "access.denied",
+        "access.unknown",
+        "form.dirty",
+        "form.saving",
+        "form.validation",
+        "connection.revoked",
+        "connection.expired",
+        "secret.masked",
+        "action.confirm"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/settings/_components/extensions-header.tsx",
+        "app/settings/_components/stack-header.tsx",
+        "app/settings/accounts-section.tsx",
+        "app/settings/active-sessions-section.tsx",
+        "app/settings/connections/composio-toolkit-drawer.tsx",
+        "app/settings/connections/composio-toolkits-section.tsx",
+        "app/settings/email-notifications-card.tsx",
+        "app/settings/mcp-server-modal.tsx",
+        "app/settings/mcp-servers-section.tsx",
+        "app/settings/models/compaction-threshold-slider.tsx",
+        "app/settings/plugins/plugins-section.tsx",
+        "app/settings/preferences-section.tsx",
+        "app/settings/profile-section.tsx",
+        "app/settings/provider-connections-section.tsx",
+        "app/settings/secrets/secrets-section.tsx",
+        "app/settings/settings-shell.tsx",
+        "app/settings/skills/skills-section.tsx",
+        "app/settings/usage-section.tsx",
+        "app/settings/vercel-section.tsx"
+      ]
+    },
+    {
+      "profile": "shared",
+      "ownerArea": "Public identity and sharing",
+      "presentationPattern": "Read-only content and safe redaction",
+      "requiredScenarios": [
+        "data.loading",
+        "data.ready",
+        "data.empty",
+        "data.stale",
+        "data.error",
+        "data.offline",
+        "access.denied",
+        "shared.redacted",
+        "shared.revoked"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/[username]/og/route.tsx",
+        "app/shared/[shareId]/opengraph-image.tsx",
+        "app/shared/[shareId]/shared-chat-content.tsx",
+        "app/shared/[shareId]/shared-chat-status.tsx",
+        "app/shared/[shareId]/twitter-image.tsx",
+        "app/u/[username]/og/route.tsx"
+      ]
+    },
+    {
+      "profile": "shell",
+      "ownerArea": "Shared navigation shell",
+      "presentationPattern": "Compact navigation and responsive regions",
+      "requiredScenarios": [
+        "layout.narrow",
+        "layout.split",
+        "layout.wide",
+        "layout.focus-return",
+        "layout.keyboard",
+        "layout.theme",
+        "layout.offline"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/providers.tsx",
+        "components/command-palette.tsx",
+        "components/inbox-sidebar-rename-dialog.tsx",
+        "components/inbox-sidebar.tsx",
+        "components/session-drawer.tsx",
+        "components/session-list.tsx",
+        "components/session-starter-vercel-sync-section.tsx",
+        "components/session-starter.tsx",
+        "components/sidebar-projects-section.tsx",
+        "components/sidebar/session-child-chats.tsx",
+        "components/sidebar/session-row.tsx",
+        "components/sidebar/sidebar-resize.tsx",
+        "components/user-avatar-dropdown.tsx"
+      ]
+    },
+    {
+      "profile": "work",
+      "ownerArea": "Conversation and workspace",
+      "presentationPattern": "Sable conversation / workbench",
+      "requiredScenarios": [
+        "data.loading",
+        "data.ready",
+        "data.empty",
+        "data.stale",
+        "data.error",
+        "data.offline",
+        "access.allowed",
+        "access.denied",
+        "access.unknown",
+        "run.idle",
+        "run.pending",
+        "run.running",
+        "run.cancelling",
+        "run.terminal",
+        "workspace.live",
+        "workspace.pausing",
+        "workspace.archived",
+        "workspace.restoring",
+        "workspace.failed",
+        "permission.awaiting",
+        "permission.approved",
+        "permission.rejected",
+        "chat.local-draft",
+        "chat.saved",
+        "chat.reconnecting",
+        "chat.queued",
+        "chat.inbox",
+        "chat.compaction",
+        "chat.read-only"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/codespace/[sessionId]/codespace-context.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/chat-sidebar.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/chat-tabs.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/code-editor-menu-items.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/commit-action-button.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/components/chat-composer.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/components/composer-voice-bar.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/components/live-browser-dock.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/dev-server-menu-items.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/diff-tab-view.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/diff-viewer.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/download-diff-dialog.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/file-tab-view.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/file-tree.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/fork-turn-dialog.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/git-panel-context.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/git-panel.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/review-context.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/sandbox-create-error-banner.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/session-chat-content.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/session-chat-context.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/session-header.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace-file-viewer.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/agent-browser-view.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/preview-devtools.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/version-switcher-dropdown.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-agent-detail.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-agents-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-code-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-context-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-deploy-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-file-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-files-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-git-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-panel.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-preview-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-rail-tabs.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-review-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-tasks-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-terminal-tab.tsx",
+        "app/sessions/[sessionId]/session-layout-context.tsx",
+        "app/sessions/[sessionId]/session-layout-shell.tsx",
+        "app/sessions/components/new-chat-project-picker.tsx",
+        "app/sessions/sessions-index-shell.tsx",
+        "app/sessions/sessions-route-shell.tsx",
+        "app/sessions/sessions-shell-context.tsx",
+        "components/assistant-file-link.tsx",
+        "components/assistant-message-groups.tsx",
+        "components/audio-attachment-card.tsx",
+        "components/branch-picker-dialog.tsx",
+        "components/branch-selector-compact.tsx",
+        "components/branch-selector.tsx",
+        "components/chat-switcher-dropdown.tsx",
+        "components/chat/agent-switch-divider.tsx",
+        "components/chat/chat-menu.tsx",
+        "components/chat/chat-message-feed.tsx",
+        "components/chat/chat-navigator.tsx",
+        "components/chat/composer-highlight.tsx",
+        "components/chat/conversation-file-summary-panel.tsx",
+        "components/chat/conversation-find-bar.tsx",
+        "components/chat/git-data-part-card.tsx",
+        "components/chat/sable-explore-run.tsx",
+        "components/chat/sable-tiles.tsx",
+        "components/chat/sable-turn-view.tsx",
+        "components/chat/smoothed-stream-parts.tsx",
+        "components/chat/timeline-stamp.tsx",
+        "components/chat/timeline-tail.tsx",
+        "components/chat/user-message-again.tsx",
+        "components/chat/user-message-rewind.tsx",
+        "components/client-telemetry-beacon.tsx",
+        "components/close-pr-dialog.tsx",
+        "components/cloud-backdrop.tsx",
+        "components/commit-dialog.tsx",
+        "components/composer/until-strip.tsx",
+        "components/connect-repo-dialog.tsx",
+        "components/context-usage-header-button.tsx",
+        "components/contribution-chart.tsx",
+        "components/create-pr-dialog.tsx",
+        "components/create-project-dialog.tsx",
+        "components/create-repo-dialog.tsx",
+        "components/diffs-provider.tsx",
+        "components/entry-loading-screen.tsx",
+        "components/entry-mark.tsx",
+        "components/feedback-dialog.tsx",
+        "components/file-suggestions-dropdown.tsx",
+        "components/file-type-icons.tsx",
+        "components/gateway-dashboard-charts.tsx",
+        "components/gateway-dashboard.tsx",
+        "components/genui/widget-block.tsx",
+        "components/github-import-dialog.tsx",
+        "components/github-reconnect-dialog.tsx",
+        "components/github-reconnect-gate.tsx",
+        "components/home-skeleton.tsx",
+        "components/image-attachments-preview.tsx",
+        "components/inline-question-input.tsx",
+        "components/merge-check-runs.tsx",
+        "components/merge-pr-dialog-actions.tsx",
+        "components/merge-pr-dialog.tsx",
+        "components/message-attachment-chip.tsx",
+        "components/message-model-pill.tsx",
+        "components/model-combobox.tsx",
+        "components/model-selector-compact.tsx",
+        "components/model-selector-context-view.tsx",
+        "components/model-selector-usage-view.tsx",
+        "components/new-session-dialog.tsx",
+        "components/permission-mode-selector.tsx",
+        "components/pinned-todo-panel.tsx",
+        "components/provider-icons.tsx",
+        "components/queued-prompts-panel.tsx",
+        "components/race/race-view.tsx",
+        "components/reasoning-effort-selector.tsx",
+        "components/repo-selection-screen.tsx",
+        "components/repo-selector-compact.tsx",
+        "components/repo-selector.tsx",
+        "components/sable-chat/collapse.tsx",
+        "components/sandbox-selector-compact.tsx",
+        "components/sandbox/sandbox-admission-notice.tsx",
+        "components/sandbox/start-vm-button.tsx",
+        "components/selected-skills-preview.tsx",
+        "components/selection-popover.tsx",
+        "components/sessions/quick-switch.tsx",
+        "components/slash-command-dropdown.tsx",
+        "components/snippet-chip.tsx",
+        "components/streaming-markdown.tsx",
+        "components/task-group-view.tsx",
+        "components/team/subagent-helpers.tsx",
+        "components/team/subagent-thread-view.tsx",
+        "components/team/team-status-button.tsx",
+        "components/team/team-workspace.tsx",
+        "components/text-attachments-preview.tsx",
+        "components/thinking-block.tsx",
+        "components/timeline/file-card.tsx",
+        "components/tool-call/approval-buttons.tsx",
+        "components/tool-call/elapsed.tsx",
+        "components/tool-call/file-name-pill.tsx",
+        "components/tool-call/open-file-context.tsx",
+        "components/tool-call/tool-call.tsx",
+        "components/tool-call/tool-layout.tsx",
+        "components/tool-call/tool-timing-context.tsx",
+        "components/tool-calls-summary-bar.tsx",
+        "components/toolkit-icons.tsx",
+        "components/triage/triage-context.tsx",
+        "components/triage/triage-deck.tsx",
+        "components/triage/waiting-count.tsx",
+        "components/user-message-fold.tsx"
+      ]
+    }
+  ],
+  "categories": {
+    "dialogs": {
+      "profile": "dialog",
+      "ownerArea": "Dialogs and transient decisions",
+      "presentationPattern": "Focused decision and sticky footer",
+      "requiredScenarios": [
+        "dialog.open",
+        "dialog.dismiss",
+        "dialog.focus-return",
+        "dialog.validation",
+        "dialog.submitting",
+        "dialog.error",
+        "dialog.denied",
+        "dialog.short-viewport"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/home-page.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/chat-tabs.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/diff-tab-view.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/diff-viewer.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/download-diff-dialog.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/fork-turn-dialog.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/git-panel.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/session-chat-content.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace-file-viewer.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-git-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-panel.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-review-tab.tsx",
+        "app/sessions/components/new-chat-project-picker.tsx",
+        "app/sessions/sessions-route-shell.tsx",
+        "app/settings/accounts-section.tsx",
+        "app/settings/admin/admin-user-deep-sections.tsx",
+        "app/settings/admin/chats/page.tsx",
+        "app/settings/admin/components/admin-chat-transcript-dialog.tsx",
+        "app/settings/admin/components/admin-shares-and-mcp-panel.tsx",
+        "app/settings/admin/components/admin-systems-panel.tsx",
+        "app/settings/admin/components/admin-workflow-section.tsx",
+        "app/settings/admin/components/workflow-lifecycle-drawer.tsx",
+        "app/settings/admin/danger-zone-section.tsx",
+        "app/settings/connections/composio-toolkit-drawer.tsx",
+        "app/settings/connections/composio-toolkits-section.tsx",
+        "app/settings/mcp-server-modal.tsx",
+        "app/settings/mcp-servers-section.tsx",
+        "app/settings/plugins/plugins-section.tsx",
+        "app/settings/secrets/secrets-section.tsx",
+        "app/settings/settings-shell.tsx",
+        "app/settings/skills/skills-section.tsx",
+        "components/automations/automations-hub-client.tsx",
+        "components/billing/upgrade-limit-modal.tsx",
+        "components/branch-picker-dialog.tsx",
+        "components/chat/conversation-find-bar.tsx",
+        "components/close-pr-dialog.tsx",
+        "components/command-palette.tsx",
+        "components/commit-dialog.tsx",
+        "components/connect-repo-dialog.tsx",
+        "components/create-pr-dialog.tsx",
+        "components/create-project-dialog.tsx",
+        "components/create-repo-dialog.tsx",
+        "components/feedback-dialog.tsx",
+        "components/genui/widget-block.tsx",
+        "components/github-import-dialog.tsx",
+        "components/github-reconnect-dialog.tsx",
+        "components/github-reconnect-gate.tsx",
+        "components/github/github-hub-empty.tsx",
+        "components/github/github-pr-reviews-panel.tsx",
+        "components/github/review-fix-draft-dialog.tsx",
+        "components/inbox-sidebar-rename-dialog.tsx",
+        "components/inbox-sidebar.tsx",
+        "components/merge-pr-dialog-actions.tsx",
+        "components/merge-pr-dialog.tsx",
+        "components/message-attachment-chip.tsx",
+        "components/model-selector-compact.tsx",
+        "components/new-session-dialog.tsx",
+        "components/selected-skills-preview.tsx",
+        "components/selection-popover.tsx",
+        "components/session-drawer.tsx",
+        "components/sessions/quick-switch.tsx",
+        "components/sidebar-projects-section.tsx",
+        "components/snippet-chip.tsx",
+        "components/text-attachments-preview.tsx",
+        "components/ui/command.tsx",
+        "components/ui/dialog.tsx",
+        "components/ui/drawer.tsx",
+        "components/ui/sheet.tsx",
+        "components/ui/sidebar.tsx"
+      ],
+      "detectedHosts": [
+        {
+          "sourceFile": "app/home-page.tsx",
+          "markers": ["SessionDrawer"]
+        },
+        {
+          "sourceFile": "app/sessions/[sessionId]/chats/[chatId]/chat-tabs.tsx",
+          "markers": ["Dialog", "DialogContent"]
+        },
+        {
+          "sourceFile": "app/sessions/[sessionId]/chats/[chatId]/diff-tab-view.tsx",
+          "markers": ["DownloadDiffDialog"]
+        },
+        {
+          "sourceFile": "app/sessions/[sessionId]/chats/[chatId]/diff-viewer.tsx",
+          "markers": ["Dialog", "DialogContent"]
+        },
+        {
+          "sourceFile": "app/sessions/[sessionId]/chats/[chatId]/download-diff-dialog.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "app/sessions/[sessionId]/chats/[chatId]/fork-turn-dialog.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "app/sessions/[sessionId]/chats/[chatId]/git-panel.tsx",
+          "markers": ["Dialog", "DialogContent"]
+        },
+        {
+          "sourceFile": "app/sessions/[sessionId]/chats/[chatId]/session-chat-content.tsx",
+          "markers": [
+            "ClosePrDialog",
+            "ConnectRepoDialog",
+            "Dialog",
+            "DialogContent",
+            "ForkTurnDialog",
+            "MergePrDialog",
+            "ReviewFixDraftDialog",
+            "ShareDialog",
+            "UpgradeLimitModal"
+          ]
+        },
+        {
+          "sourceFile": "app/sessions/[sessionId]/chats/[chatId]/workspace-file-viewer.tsx",
+          "markers": ["Dialog", "DialogContent", "Drawer", "DrawerContent"]
+        },
+        {
+          "sourceFile": "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-git-tab.tsx",
+          "markers": ["Dialog", "DialogContent"]
+        },
+        {
+          "sourceFile": "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-panel.tsx",
+          "markers": ["Dialog", "DialogContent"]
+        },
+        {
+          "sourceFile": "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-review-tab.tsx",
+          "markers": ["Dialog", "DialogContent"]
+        },
+        {
+          "sourceFile": "app/sessions/components/new-chat-project-picker.tsx",
+          "markers": ["CreateProjectDialog", "GitHubImportDialog"]
+        },
+        {
+          "sourceFile": "app/sessions/sessions-route-shell.tsx",
+          "markers": ["NewSessionDialog"]
+        },
+        {
+          "sourceFile": "app/settings/accounts-section.tsx",
+          "markers": ["Dialog", "DialogContent"]
+        },
+        {
+          "sourceFile": "app/settings/admin/admin-user-deep-sections.tsx",
+          "markers": ["AdminChatTranscriptDialog"]
+        },
+        {
+          "sourceFile": "app/settings/admin/chats/page.tsx",
+          "markers": ["AdminChatTranscriptDialog"]
+        },
+        {
+          "sourceFile": "app/settings/admin/components/admin-chat-transcript-dialog.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "app/settings/admin/components/admin-shares-and-mcp-panel.tsx",
+          "markers": ["AdminChatTranscriptDialog"]
+        },
+        {
+          "sourceFile": "app/settings/admin/components/admin-systems-panel.tsx",
+          "markers": ["AdminChatTranscriptDialog"]
+        },
+        {
+          "sourceFile": "app/settings/admin/components/admin-workflow-section.tsx",
+          "markers": ["WorkflowLifecycleDrawer"]
+        },
+        {
+          "sourceFile": "app/settings/admin/components/workflow-lifecycle-drawer.tsx",
+          "markers": ["named-file", "role=dialog"]
+        },
+        {
+          "sourceFile": "app/settings/admin/danger-zone-section.tsx",
+          "markers": ["Dialog", "DialogContent"]
+        },
+        {
+          "sourceFile": "app/settings/connections/composio-toolkit-drawer.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "app/settings/connections/composio-toolkits-section.tsx",
+          "markers": ["ComposioToolkitDrawer"]
+        },
+        {
+          "sourceFile": "app/settings/mcp-server-modal.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "app/settings/mcp-servers-section.tsx",
+          "markers": ["McpServerModal"]
+        },
+        {
+          "sourceFile": "app/settings/plugins/plugins-section.tsx",
+          "markers": ["Dialog", "DialogContent"]
+        },
+        {
+          "sourceFile": "app/settings/secrets/secrets-section.tsx",
+          "markers": ["Dialog", "DialogContent"]
+        },
+        {
+          "sourceFile": "app/settings/settings-shell.tsx",
+          "markers": ["Sheet", "SheetContent"]
+        },
+        {
+          "sourceFile": "app/settings/skills/skills-section.tsx",
+          "markers": ["Dialog", "DialogContent"]
+        },
+        {
+          "sourceFile": "components/automations/automations-hub-client.tsx",
+          "markers": ["Dialog", "DialogContent"]
+        },
+        {
+          "sourceFile": "components/billing/upgrade-limit-modal.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "components/branch-picker-dialog.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "components/chat/conversation-find-bar.tsx",
+          "markers": ["role=dialog"]
+        },
+        {
+          "sourceFile": "components/close-pr-dialog.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "components/command-palette.tsx",
+          "markers": ["CommandDialog"]
+        },
+        {
+          "sourceFile": "components/commit-dialog.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "components/connect-repo-dialog.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "components/create-pr-dialog.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "components/create-project-dialog.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "components/create-repo-dialog.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "components/feedback-dialog.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "components/genui/widget-block.tsx",
+          "markers": ["Dialog", "DialogContent"]
+        },
+        {
+          "sourceFile": "components/github-import-dialog.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "components/github-reconnect-dialog.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "components/github-reconnect-gate.tsx",
+          "markers": ["GitHubReconnectDialog"]
+        },
+        {
+          "sourceFile": "components/github/github-hub-empty.tsx",
+          "markers": ["GitHubImportDialog"]
+        },
+        {
+          "sourceFile": "components/github/github-pr-reviews-panel.tsx",
+          "markers": ["Dialog", "DialogContent"]
+        },
+        {
+          "sourceFile": "components/github/review-fix-draft-dialog.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "components/inbox-sidebar-rename-dialog.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "components/inbox-sidebar.tsx",
+          "markers": [
+            "BranchPickerDialog",
+            "Dialog",
+            "DialogContent",
+            "FeedbackDialog",
+            "GitHubImportDialog"
+          ]
+        },
+        {
+          "sourceFile": "components/merge-pr-dialog-actions.tsx",
+          "markers": ["named-file"]
+        },
+        {
+          "sourceFile": "components/merge-pr-dialog.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "components/message-attachment-chip.tsx",
+          "markers": ["Dialog", "DialogContent"]
+        },
+        {
+          "sourceFile": "components/model-selector-compact.tsx",
+          "markers": ["Dialog", "DialogContent", "Drawer", "DrawerContent"]
+        },
+        {
+          "sourceFile": "components/new-session-dialog.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
+          "sourceFile": "components/selected-skills-preview.tsx",
+          "markers": ["Dialog", "DialogContent", "SkillPreviewDialog"]
+        },
+        {
+          "sourceFile": "components/selection-popover.tsx",
+          "markers": ["role=dialog"]
+        },
+        {
+          "sourceFile": "components/session-drawer.tsx",
+          "markers": [
+            "Drawer",
+            "DrawerContent",
+            "Sheet",
+            "SheetContent",
+            "named-file"
+          ]
+        },
+        {
+          "sourceFile": "components/sessions/quick-switch.tsx",
+          "markers": ["role=dialog"]
+        },
+        {
+          "sourceFile": "components/sidebar-projects-section.tsx",
+          "markers": ["CreateProjectDialog"]
+        },
+        {
+          "sourceFile": "components/snippet-chip.tsx",
+          "markers": ["Dialog", "DialogContent"]
+        },
+        {
+          "sourceFile": "components/text-attachments-preview.tsx",
+          "markers": ["Dialog", "DialogContent", "TextAttachmentPreviewDialog"]
+        },
+        {
+          "sourceFile": "components/ui/command.tsx",
+          "markers": ["Dialog", "DialogContent"]
+        },
+        {
+          "sourceFile": "components/ui/dialog.tsx",
+          "markers": ["named-file"]
+        },
+        {
+          "sourceFile": "components/ui/drawer.tsx",
+          "markers": ["named-file"]
+        },
+        {
+          "sourceFile": "components/ui/sheet.tsx",
+          "markers": ["named-file"]
+        },
+        {
+          "sourceFile": "components/ui/sidebar.tsx",
+          "markers": ["Sheet", "SheetContent"]
+        }
+      ]
+    },
+    "renderers": {
+      "profile": "renderer",
+      "ownerArea": "Tool presentation",
+      "presentationPattern": "Compact activity row and safe detail",
+      "requiredScenarios": [
+        "tool.waiting",
+        "tool.running",
+        "tool.settled",
+        "tool.error",
+        "tool.cancelled",
+        "permission.awaiting",
+        "tool.expanded",
+        "tool.redacted"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "components/tool-call/renderers/artifact-tool-renderer.tsx",
+        "components/tool-call/renderers/ask-user-question-renderer.tsx",
+        "components/tool-call/renderers/bash-renderer.tsx",
+        "components/tool-call/renderers/brand-tool-renderer.tsx",
+        "components/tool-call/renderers/browser-renderer.tsx",
+        "components/tool-call/renderers/composio-connect-renderer.tsx",
+        "components/tool-call/renderers/edit-renderer.tsx",
+        "components/tool-call/renderers/fetch-renderer.tsx",
+        "components/tool-call/renderers/generate-image-tool-renderer.tsx",
+        "components/tool-call/renderers/glob-renderer.tsx",
+        "components/tool-call/renderers/grep-renderer.tsx",
+        "components/tool-call/renderers/inbox-renderer.tsx",
+        "components/tool-call/renderers/mcp-renderer.tsx",
+        "components/tool-call/renderers/process-renderer.tsx",
+        "components/tool-call/renderers/read-renderer.tsx",
+        "components/tool-call/renderers/request-credentials-renderer.tsx",
+        "components/tool-call/renderers/search-renderer.tsx",
+        "components/tool-call/renderers/skill-renderer.tsx",
+        "components/tool-call/renderers/task-renderer.tsx",
+        "components/tool-call/renderers/team-board-renderer.tsx",
+        "components/tool-call/renderers/todo-renderer.tsx",
+        "components/tool-call/renderers/visualize-tool-renderer.tsx",
+        "components/tool-call/renderers/write-renderer.tsx"
+      ]
+    },
+    "rail": {
+      "profile": "rail",
+      "ownerArea": "Workspace rail",
+      "presentationPattern": "Dense workbench and truthful source",
+      "requiredScenarios": [
+        "data.loading",
+        "data.ready",
+        "data.empty",
+        "data.stale",
+        "data.error",
+        "data.offline",
+        "workspace.live",
+        "workspace.pausing",
+        "workspace.archived",
+        "workspace.restoring",
+        "workspace.failed",
+        "rail.overflow-menu",
+        "rail.long-path",
+        "rail.split",
+        "rail.read-only",
+        "rail.historical-source",
+        "rail.version-loading"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/agent-browser-view.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/preview-devtools.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/version-switcher-dropdown.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-agent-detail.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-agents-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-code-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-context-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-deploy-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-file-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-files-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-git-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-panel.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-preview-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-rail-tabs.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-review-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-tasks-tab.tsx",
+        "app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-terminal-tab.tsx",
+        "components/workspace/artifact-preview.tsx",
+        "components/workspace/dev-url-chip.tsx",
+        "components/workspace/workspace-file-tree.tsx"
+      ],
+      "tabIds": [
+        "review",
+        "files",
+        "preview",
+        "terminal",
+        "deploy",
+        "tasks",
+        "context",
+        "agents"
+      ]
+    },
+    "sharedShell": {
+      "profile": "shell",
+      "ownerArea": "Shared navigation shell",
+      "presentationPattern": "Compact navigation and responsive regions",
+      "requiredScenarios": [
+        "layout.narrow",
+        "layout.split",
+        "layout.wide",
+        "layout.focus-return",
+        "layout.keyboard",
+        "layout.theme",
+        "layout.offline"
+      ],
+      "verification": {
+        "status": "inventory-only",
+        "fixturePath": null
+      },
+      "sourceFiles": [
+        "app/automations/layout.tsx",
+        "app/chats/layout.tsx",
+        "app/codespace/[sessionId]/layout.tsx",
+        "app/github/layout.tsx",
+        "app/layout.tsx",
+        "app/login/login-shell.tsx",
+        "app/providers.tsx",
+        "app/sessions/[sessionId]/layout.tsx",
+        "app/sessions/[sessionId]/session-layout-context.tsx",
+        "app/sessions/[sessionId]/session-layout-shell.tsx",
+        "app/sessions/layout.tsx",
+        "app/sessions/sessions-index-shell.tsx",
+        "app/sessions/sessions-route-shell.tsx",
+        "app/settings/admin/layout.tsx",
+        "app/settings/billing/layout.tsx",
+        "app/settings/layout.tsx",
+        "app/settings/profile/layout.tsx",
+        "app/settings/settings-shell.tsx",
+        "app/settings/usage/layout.tsx",
+        "components/inbox-sidebar.tsx",
+        "components/sidebar/session-child-chats.tsx",
+        "components/sidebar/session-row.tsx",
+        "components/sidebar/sidebar-resize.tsx"
+      ]
+    }
+  }
+}

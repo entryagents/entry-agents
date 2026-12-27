@@ -13,7 +13,9 @@
     "db:push": "drizzle-kit push",
     "db:migrate": "drizzle-kit migrate",
     "db:studio": "drizzle-kit studio",
-    "db:check": "node scripts/check-migrations.ts"
+    "db:check": "node scripts/check-migrations.ts",
+    "ui:coverage:generate": "node scripts/ui-coverage.ts --write && cd ../.. && oxfmt docs/ui-coverage-registry.json",
+    "ui:coverage:check": "node scripts/ui-coverage.ts"
   },
   "dependencies": {
     "@ai-sdk/react": "catalog:",
