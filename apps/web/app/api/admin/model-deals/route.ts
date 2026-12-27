@@ -93,12 +93,20 @@ export async function GET() {
     );
   }
 
-  const savedById = new Map(config.deals.map((d) => [d.modelId, d]));
-  const mergedDeals: ModelDealsConfig["deals"] = liveModels.map((model) => {
-    const existing = savedById.get(model.id);
+  const normalizeId = (id: string) => id.trim().toLowerCase();
+  const savedById = new Map(
+    config.deals.map((d) => [normalizeId(d.modelId), d]),
+  );
+  const liveIds = new Set<string>();
+  const mergedDeals: ModelDealsConfig["deals"] = liveModels.flatMap((model) => {
+    const normalizedId = normalizeId(model.id);
+    if (liveIds.has(normalizedId)) return [];
+    liveIds.add(normalizedId);
+    const existing = savedById.get(normalizedId);
     if (existing) {
       return {
         ...existing,
+        modelId: model.id,
         label: model.name || existing.label || model.id,
       };
     }
@@ -117,11 +125,10 @@ export async function GET() {
     };
   });
 
-  const liveIds = new Set(mergedDeals.map((deal) => deal.modelId));
   // Never drop an existing configured row because the live catalog is
   // incomplete or a route is temporarily unavailable.
   mergedDeals.push(
-    ...config.deals.filter((deal) => !liveIds.has(deal.modelId)),
+    ...config.deals.filter((deal) => !liveIds.has(normalizeId(deal.modelId))),
   );
   return NextResponse.json(
     { ...config, deals: mergedDeals },
