@@ -542,11 +542,15 @@ export const chatContinuityEvents = pgTable(
     tenantId: text("tenant_id").notNull(),
     version: integer("version").notNull(),
     kind: text("kind", {
-      enum: ["queue_prompt_accepted", "assistant_terminal_settled"],
+      enum: [
+        "queue_prompt_accepted",
+        "assistant_terminal_settled",
+        "queued_prompt_materialized",
+      ],
     }).notNull(),
     commandId: text("command_id").notNull(),
     payloadHash: text("payload_hash").notNull(),
-    // Count of the legacy queue projection immediately after this admission;
+    // Count of the legacy queue projection after this admission/materialization;
     // not a claim that other queue mutations have been journaled yet.
     queueAfterCount: integer("queue_after_count"),
     // Terminal-only evidence: command_id identifies the settled workflow run.
@@ -572,6 +576,8 @@ export const chatContinuityEvents = pgTable(
       (${table.kind} = 'queue_prompt_accepted' and ${table.queueAfterCount} is not null and ${table.queueAfterCount} between 1 and 20 and ${table.assistantMessageId} is null and ${table.terminalStatus} is null and ${table.appliedCheckpointRevision} is null)
       or
       (${table.kind} = 'assistant_terminal_settled' and ${table.queueAfterCount} is null and ${table.assistantMessageId} is not null and octet_length(${table.assistantMessageId}) between 1 and 256 and ${table.terminalStatus} is not null and ${table.terminalStatus} in ('completed', 'failed') and ${table.appliedCheckpointRevision} is not null and ${table.appliedCheckpointRevision} >= 0)
+      or
+      (${table.kind} = 'queued_prompt_materialized' and ${table.queueAfterCount} is not null and ${table.queueAfterCount} >= 0 and ${table.assistantMessageId} is null and ${table.terminalStatus} is null and ${table.appliedCheckpointRevision} is null)
     )`,
     ),
     check(

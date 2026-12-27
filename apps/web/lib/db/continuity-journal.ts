@@ -14,6 +14,7 @@ export type ContinuityJournalTx = Parameters<
 export const CONTINUITY_EVENT_VERSION = 1;
 export const QUEUE_ACCEPTED_KIND = "queue_prompt_accepted" as const;
 export const ASSISTANT_SETTLED_KIND = "assistant_terminal_settled" as const;
+export const QUEUE_MATERIALIZED_KIND = "queued_prompt_materialized" as const;
 
 /** Single explicitly selected pilot account; disabled by default. */
 export function continuityPilotUserId(): string | undefined {
@@ -25,7 +26,7 @@ export function isBoundedContinuityId(value: string): boolean {
 }
 
 /** Caller MUST own the chat row lock in this same transaction, and must have
- * already applied the factual domain mutation. Both producers share this
+ * already applied the factual domain mutation. All producers share this
  * allocator: one per-chat order, no global sequence or replay allocation. */
 export async function appendContinuityEvent(
   tx: ContinuityJournalTx,
@@ -129,4 +130,64 @@ export async function appendTerminalSettlement(
     terminalStatus,
     appliedCheckpointRevision,
   };
+}
+
+/** First durable user-row materialization from a queued prompt. The stable
+ * command ID is the actual inserted user message ID, not a dequeue attempt.
+ * This proves neither workflow launch nor every queue removal. */
+export async function appendQueuedPromptMaterialization(
+  tx: ContinuityJournalTx,
+  fact: {
+    chatId: string;
+    tenantId: string;
+    userMessageId: string;
+    queueAfterCount: number;
+  },
+): Promise<string> {
+  const { chatId, tenantId, userMessageId, queueAfterCount } = fact;
+  // The caller holds the chat lock. A user may have deleted the original
+  // row before a restored item is materialized again; it is still the same
+  // logical message ID, so preserve its first receipt and do not allocate.
+  const [prior] = await tx
+    .select({
+      sequence: chatContinuityEvents.sequence,
+      tenantId: chatContinuityEvents.tenantId,
+      version: chatContinuityEvents.version,
+    })
+    .from(chatContinuityEvents)
+    .where(
+      and(
+        eq(chatContinuityEvents.chatId, chatId),
+        eq(chatContinuityEvents.kind, QUEUE_MATERIALIZED_KIND),
+        eq(chatContinuityEvents.commandId, userMessageId),
+      ),
+    )
+    .limit(1);
+  if (prior) {
+    if (
+      prior.tenantId !== tenantId ||
+      prior.version !== CONTINUITY_EVENT_VERSION
+    )
+      throw new Error("Queued prompt materialization receipt scope conflict");
+    return prior.sequence.toString();
+  }
+  const payloadHash = createHash("sha256")
+    .update(
+      JSON.stringify({
+        version: CONTINUITY_EVENT_VERSION,
+        kind: QUEUE_MATERIALIZED_KIND,
+        userMessageId,
+        queueAfterCount,
+      }),
+    )
+    .digest("hex");
+  return appendContinuityEvent(tx, {
+    chatId,
+    tenantId,
+    version: CONTINUITY_EVENT_VERSION,
+    kind: QUEUE_MATERIALIZED_KIND,
+    commandId: userMessageId,
+    payloadHash,
+    queueAfterCount,
+  });
 }

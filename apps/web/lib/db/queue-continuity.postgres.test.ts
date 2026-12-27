@@ -97,9 +97,11 @@ test.skipIf(!testPort)(
       };
       const a = connect(),
         b = connect(),
+        c = connect(),
         observer = connect();
       const A = drizzle(a, { schema }),
-        B = drizzle(b, { schema });
+        B = drizzle(b, { schema }),
+        C = drizzle(c, { schema });
       const migrationFiles = (await readdir(migrationDir))
         .filter((name) => name.endsWith(".sql"))
         .sort();
@@ -140,6 +142,9 @@ test.skipIf(!testPort)(
       mock.module("@/lib/db/client", () => ({ db: terminalProxy }));
       const { upsertChatMessageAndClearActiveStream: settle } =
         await import("./sessions");
+      const { dequeueQueuedPromptWithAdmission: dequeue } =
+        await import("@/app/workflows/chat-post-finish");
+
       const savedFlag = process.env.ENTRY_CONTINUITY_SHADOW_USER_ID;
       delete process.env.ENTRY_CONTINUITY_SHADOW_USER_ID;
       try {
@@ -156,6 +161,16 @@ test.skipIf(!testPort)(
         );
         expect(legacyFinal).toMatchObject({ chatFinalized: true });
         expect(legacyFinal).not.toHaveProperty("continuityReceipt");
+        await observer`insert into chats (id,session_id,title,status,queued_prompts) values ('legacy-drain','fixture-session','Legacy drain','idle',${observer.json([{ id: "legacy-drain-id", text: "Legacy prompt", payload: { text: "Legacy prompt" }, createdAt: "2026-01-01T00:00:00Z" }])})`;
+        expect(
+          (
+            await dequeue("legacy-drain", {
+              sessionId: "fixture-session",
+              userId: "fixture-user",
+              kind: "interactive",
+            })
+          ).dequeued?.message.id,
+        ).toBe("legacy-drain-id");
       } finally {
         if (savedFlag !== undefined)
           process.env.ENTRY_CONTINUITY_SHADOW_USER_ID = savedFlag;
@@ -194,23 +209,64 @@ test.skipIf(!testPort)(
         ),
       ).toEqual({ commandId: "prior-id", sequence: "1", queueAfterCount: 1 });
 
+      // A real terminal event produced with the 0104 schema must survive the
+      // 0105 constraint expansion; no retroactive backfill is invented.
+      const flagBeforeMigration = process.env.ENTRY_CONTINUITY_SHADOW_USER_ID;
+      process.env.ENTRY_CONTINUITY_SHADOW_USER_ID = "fixture-user";
+      try {
+        await observer`insert into chats (id,session_id,title,status,active_stream_id) values ('pre0105-terminal','fixture-session','Before 0105','running','pre0105-run')`;
+        const priorTerminal = {
+          id: "pre0105-answer",
+          chatId: "pre0105-terminal",
+          role: "assistant" as const,
+          parts: [{ type: "text", text: "Synthetic pre0105 answer" }],
+        };
+        expect(
+          await settle(priorTerminal, "pre0105-run", {
+            finalizeStatus: "completed",
+          }),
+        ).toMatchObject({ chatFinalized: true });
+        await migration("0105_queued_prompt_materialization.sql");
+        await migration("0105_queued_prompt_materialization.sql");
+        expect(
+          await settle(priorTerminal, "pre0105-run", {
+            finalizeStatus: "completed",
+          }),
+        ).toMatchObject({ chatFinalized: true });
+        const [priorTerminalEvent] = await observer<
+          { count: number; seq: string }[]
+        >`select count(*)::int as count,max(sequence)::text as seq from chat_continuity_events where chat_id='pre0105-terminal' and kind='assistant_terminal_settled'`;
+        expect(priorTerminalEvent).toEqual({ count: 1, seq: "1" });
+        expect(
+          receipt(
+            await admitQueuedPrompt(A, {
+              ...command("prior-id"),
+              chatId: "prior-shadow",
+            }),
+          ),
+        ).toEqual({ commandId: "prior-id", sequence: "1", queueAfterCount: 1 });
+      } finally {
+        if (flagBeforeMigration === undefined)
+          delete process.env.ENTRY_CONTINUITY_SHADOW_USER_ID;
+        else process.env.ENTRY_CONTINUITY_SHADOW_USER_ID = flagBeforeMigration;
+      }
       const pids = await Promise.all(
-        [a, b, observer].map(
+        [a, b, c, observer].map(
           (client) => client<{ pid: number }[]>`select pg_backend_pid() as pid`,
         ),
       );
-      expect(new Set(pids.map((row) => row[0]?.pid)).size).toBe(3);
+      expect(new Set(pids.map((row) => row[0]?.pid)).size).toBe(4);
       const snapshot = async () => {
         const [row] = await observer<
           { ids: string[]; sequence: string }[]
         >`select coalesce((select jsonb_agg(item->>'id' order by n) from jsonb_array_elements(coalesce(c.queued_prompts,'[]'::jsonb)) with ordinality as q(item,n)),'[]'::jsonb) as ids,coalesce(h.last_sequence,0)::text as sequence from chats c left join chat_continuity_heads h on c.id=h.chat_id where c.id='fixture-chat'`;
         return row;
       };
-      const blockedOnChat = async () => {
+      const blockedOnChat = async (pid = pids[1][0]!.pid) => {
         for (let i = 0; i < 100; i++) {
           const [row] = await observer<
             { waiting: boolean }[]
-          >`select wait_event_type='Lock' as waiting from pg_stat_activity where pid=${pids[1][0]!.pid}`;
+          >`select wait_event_type='Lock' as waiting from pg_stat_activity where pid=${pid}`;
           if (row?.waiting) return;
           await Bun.sleep(10);
         }
@@ -694,6 +750,410 @@ test.skipIf(!testPort)(
         if (flagBeforeTerminal === undefined)
           delete process.env.ENTRY_CONTINUITY_SHADOW_USER_ID;
         else process.env.ENTRY_CONTINUITY_SHADOW_USER_ID = flagBeforeTerminal;
+      }
+      // Three actual producers contend on one chat. The normal queue starter
+      // only dequeues after the terminal writer clears the active stream.
+      await observer`insert into chats (id,session_id,title,status,active_stream_id) values ('materialization-race','fixture-session','Materialization','running','m-run')`;
+      const expectedDrain = {
+        sessionId: "fixture-session",
+        userId: "fixture-user",
+        kind: "interactive",
+      };
+      const mCommand = (id: string) => ({
+        ...command(id),
+        chatId: "materialization-race",
+      });
+      const mFinal = {
+        id: "m-answer",
+        chatId: "materialization-race",
+        role: "assistant" as const,
+        parts: [{ type: "text", text: "Synthetic response" }],
+      };
+      const materializedSnapshot = async () => {
+        const [row] = await observer<
+          {
+            ids: string[];
+            sequence: string;
+            status: string;
+            stream: string | null;
+            users: string[];
+          }[]
+        >`select coalesce((select jsonb_agg(item->>'id' order by n) from jsonb_array_elements(coalesce(c.queued_prompts,'[]'::jsonb)) with ordinality q(item,n)),'[]'::jsonb) as ids,coalesce(h.last_sequence,0)::text as sequence,c.status,c.active_stream_id as stream,coalesce((select jsonb_agg(m.id order by m.id) from chat_messages m where m.chat_id=c.id and m.role='user'),'[]'::jsonb) as users from chats c left join chat_continuity_heads h on c.id=h.chat_id where c.id='materialization-race'`;
+        return row;
+      };
+      const beforeMaterializationFlag =
+        process.env.ENTRY_CONTINUITY_SHADOW_USER_ID;
+      process.env.ENTRY_CONTINUITY_SHADOW_USER_ID = "fixture-user";
+      try {
+        const qHeld = promiseGate();
+        const qRelease = promiseGate();
+        const tHeld = promiseGate();
+        const tRelease = promiseGate();
+        const mHeld = promiseGate();
+        const mRelease = promiseGate();
+        gates.push(qRelease, tRelease, mRelease);
+        const q = admitQueuedPrompt(
+          controlledDb(A, async () => {
+            qHeld.release();
+            await qRelease.promise;
+          }),
+          mCommand("materialize-id"),
+        );
+        pending.push(q);
+        void q.catch(() => {});
+        await Promise.race([
+          qHeld.promise,
+          q.then(() => {
+            throw new Error("Queue did not hold");
+          }),
+        ]);
+        terminalDb = controlledDb(B, async () => {
+          tHeld.release();
+          await tRelease.promise;
+        });
+        const t = settle(mFinal, "m-run", { finalizeStatus: "completed" });
+        pending.push(t);
+        void t.catch(() => {});
+        await blockedOnChat();
+        terminalDb = controlledDb(C, async () => {
+          mHeld.release();
+          await mRelease.promise;
+        });
+        const m = dequeue("materialization-race", expectedDrain);
+        pending.push(m);
+        void m.catch(() => {});
+        await blockedOnChat(pids[2][0]!.pid);
+        expect(await materializedSnapshot()).toEqual({
+          ids: [],
+          sequence: "0",
+          status: "running",
+          stream: "m-run",
+          users: [],
+        });
+        qRelease.release();
+        expect(receipt(await q).sequence).toBe("1");
+        await Promise.race([
+          tHeld.promise,
+          t.then(() => {
+            throw new Error("Terminal did not hold");
+          }),
+        ]);
+        expect(await materializedSnapshot()).toEqual({
+          ids: ["materialize-id"],
+          sequence: "1",
+          status: "running",
+          stream: "m-run",
+          users: [],
+        });
+        tRelease.release();
+        expect(await t).toMatchObject({ chatFinalized: true });
+        await Promise.race([
+          mHeld.promise,
+          m.then(() => {
+            throw new Error("Materialization did not hold");
+          }),
+        ]);
+        expect(await materializedSnapshot()).toEqual({
+          ids: ["materialize-id"],
+          sequence: "2",
+          status: "completed",
+          stream: null,
+          users: [],
+        });
+        mRelease.release();
+        const materialized = await m;
+        expect(materialized.dequeued?.message.id).toBe("materialize-id");
+        expect(materialized).not.toHaveProperty("continuityReceipt");
+        expect(await materializedSnapshot()).toEqual({
+          ids: [],
+          sequence: "3",
+          status: "completed",
+          stream: null,
+          users: ["materialize-id"],
+        });
+        terminalDb = A;
+        const events = await observer<
+          {
+            seq: string;
+            kind: string;
+            command_id: string;
+            queue_after_count: number | null;
+            payload_hash: string;
+          }[]
+        >`select sequence::text as seq,kind,command_id,queue_after_count,payload_hash from chat_continuity_events where chat_id='materialization-race' order by sequence`;
+        expect(events.map(({ payload_hash: _, ...event }) => event)).toEqual([
+          {
+            seq: "1",
+            kind: "queue_prompt_accepted",
+            command_id: "materialize-id",
+            queue_after_count: 1,
+          },
+          {
+            seq: "2",
+            kind: "assistant_terminal_settled",
+            command_id: "m-run",
+            queue_after_count: null,
+          },
+          {
+            seq: "3",
+            kind: "queued_prompt_materialized",
+            command_id: "materialize-id",
+            queue_after_count: 0,
+          },
+        ]);
+        expect(events[2]?.payload_hash).toBe(
+          createHash("sha256")
+            .update(
+              JSON.stringify({
+                version: 1,
+                kind: "queued_prompt_materialized",
+                userMessageId: "materialize-id",
+                queueAfterCount: 0,
+              }),
+            )
+            .digest("hex"),
+        );
+        expect(JSON.stringify(events)).not.toContain("Prompt materialize-id");
+        const restoredRaw = [
+          {
+            id: "materialize-id",
+            text: "Prompt materialize-id",
+            payload: {
+              text: "Prompt materialize-id",
+              nested: { a: 1, b: [2, 3] },
+            },
+            modelId: null,
+            reasoningEffort: null,
+            createdAt: "2026-01-01T00:00:00.000Z",
+          },
+        ];
+        expect(materialized.dequeued?.rawItem).toEqual(restoredRaw[0]);
+        // Simulate the exact stored raw-item shape restored after workflow
+        // launch failure. Re-dequeue consumes it but cannot certify a second
+        // first insertion. A subsequent different ID receives a new sequence.
+        await observer`update chats set queued_prompts=${observer.json(restoredRaw)} where id='materialization-race'`;
+        expect(
+          (await dequeue("materialization-race", expectedDrain)).dequeued
+            ?.message.id,
+        ).toBe("materialize-id");
+        expect(await materializedSnapshot()).toEqual({
+          ids: [],
+          sequence: "3",
+          status: "completed",
+          stream: null,
+          users: ["materialize-id"],
+        });
+        expect(await dequeue("materialization-race", expectedDrain)).toEqual({
+          dequeued: null,
+        });
+        // A deleted user row reinserted by the same restored command still
+        // has its historical first-materialization receipt. It must not
+        // fail an otherwise valid removal through a duplicate insert.
+        await observer`delete from chat_messages where id='materialize-id' and chat_id='materialization-race'`;
+        await observer`update chats set queued_prompts=${observer.json(restoredRaw)} where id='materialization-race'`;
+        expect(
+          (await dequeue("materialization-race", expectedDrain)).dequeued
+            ?.message.id,
+        ).toBe("materialize-id");
+        expect(await materializedSnapshot()).toEqual({
+          ids: [],
+          sequence: "3",
+          status: "completed",
+          stream: null,
+          users: ["materialize-id"],
+        });
+
+        expect(
+          receipt(await admitQueuedPrompt(A, mCommand("next-id"))).sequence,
+        ).toBe("4");
+        expect(
+          (await dequeue("materialization-race", expectedDrain)).dequeued
+            ?.message.id,
+        ).toBe("next-id");
+        expect(await materializedSnapshot()).toEqual({
+          ids: [],
+          sequence: "5",
+          status: "completed",
+          stream: null,
+          users: ["materialize-id", "next-id"],
+        });
+        // Old persisted user rows are not retrospectively certified.
+        await observer`update chats set queued_prompts=${observer.json([{ id: "old-saved-id", text: "Old", payload: { text: "Old" }, createdAt: "2026-01-01T00:00:00Z" }])} where id='materialization-race'`;
+        await observer`insert into chat_messages (id,chat_id,role,parts) values ('old-saved-id','materialization-race','user',${observer.json([{ type: "text", text: "Old" }])})`;
+        expect(
+          (await dequeue("materialization-race", expectedDrain)).dequeued
+            ?.message.id,
+        ).toBe("old-saved-id");
+        expect(await materializedSnapshot()).toMatchObject({
+          ids: [],
+          sequence: "5",
+        });
+        // Failed removal (a trigger suppresses the actual update) must never
+        // commit the inserted user row or journal even inside the pilot.
+        await observer`insert into chats (id,session_id,title,status) values ('remove-fail','fixture-session','Remove failure','idle')`;
+        expect(
+          receipt(
+            await admitQueuedPrompt(A, {
+              ...command("remove-fail-id"),
+              chatId: "remove-fail",
+            }),
+          ).sequence,
+        ).toBe("1");
+        await observer.unsafe(
+          "CREATE FUNCTION fixture_suppress_remove() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END; $$",
+        );
+        await observer.unsafe(
+          "CREATE TRIGGER fixture_suppress_remove BEFORE UPDATE OF queued_prompts ON chats FOR EACH ROW WHEN (OLD.id='remove-fail') EXECUTE FUNCTION fixture_suppress_remove()",
+        );
+        await expect(dequeue("remove-fail", expectedDrain)).rejects.toThrow(
+          "Queued prompt removal was not applied",
+        );
+        const [failedRemove] = await observer<
+          { queue: number; users: number; events: number }[]
+        >`select jsonb_array_length(queued_prompts) as queue,(select count(*)::int from chat_messages where id='remove-fail-id') as users,(select count(*)::int from chat_continuity_events where chat_id='remove-fail') as events from chats where id='remove-fail'`;
+        expect(failedRemove).toEqual({ queue: 1, users: 0, events: 1 });
+        // Roll back an actual first materialization after both mutations and
+        // the append; waiting queue writer must reuse the uncommitted seq.
+        expect(
+          receipt(await admitQueuedPrompt(A, mCommand("roll-material")))
+            .sequence,
+        ).toBe("6");
+        const rollHeld = promiseGate();
+        const rollRelease = promiseGate();
+        gates.push(rollRelease);
+        terminalDb = controlledDb(A, async () => {
+          rollHeld.release();
+          await rollRelease.promise;
+          throw new Error("materialization rollback fixture");
+        });
+        const rolled = dequeue("materialization-race", expectedDrain);
+        pending.push(rolled);
+        void rolled.catch(() => {});
+        await Promise.race([
+          rollHeld.promise,
+          rolled.then(() => {
+            throw new Error("Rollback did not hold");
+          }),
+        ]);
+        const waiting = admitQueuedPrompt(B, mCommand("after-material-roll"));
+        pending.push(waiting);
+        void waiting.catch(() => {});
+        await blockedOnChat();
+        expect(await materializedSnapshot()).toMatchObject({
+          ids: ["roll-material"],
+          sequence: "6",
+          users: ["materialize-id", "next-id", "old-saved-id"],
+        });
+        rollRelease.release();
+        await expect(rolled).rejects.toThrow(
+          "materialization rollback fixture",
+        );
+        expect(receipt(await waiting).sequence).toBe("7");
+        expect(await materializedSnapshot()).toMatchObject({
+          ids: ["roll-material", "after-material-roll"],
+          sequence: "7",
+          users: ["materialize-id", "next-id", "old-saved-id"],
+        });
+        terminalDb = A;
+        expect(
+          (await dequeue("materialization-race", expectedDrain)).dequeued
+            ?.message.id,
+        ).toBe("roll-material");
+        expect(
+          (await dequeue("materialization-race", expectedDrain)).dequeued
+            ?.message.id,
+        ).toBe("after-material-roll");
+        expect(await materializedSnapshot()).toMatchObject({
+          ids: [],
+          sequence: "9",
+        });
+        // Managed plan gate remains authoritative before materialization.
+        await observer`insert into sessions (id,user_id,title,kind) values ('managed-session','fixture-user','Managed','automation')`;
+        await observer`insert into chats (id,session_id,title,status,queued_prompts) values ('managed-drain','managed-session','Managed drain','idle',${observer.json([{ id: "managed-id", text: "Managed synthetic", payload: { text: "Managed synthetic" }, createdAt: "2026-01-01T00:00:00Z" }])})`;
+        const denied = await dequeue("managed-drain", {
+          ...expectedDrain,
+          sessionId: "managed-session",
+          kind: "automation",
+        });
+        expect(denied.dequeued).toBeNull();
+        expect(denied.blockedReason).toContain("active paid plan");
+        const [managedState] = await observer<
+          { queue: number; users: number; events: number }[]
+        >`select jsonb_array_length(queued_prompts) as queue,(select count(*)::int from chat_messages where id='managed-id') as users,(select count(*)::int from chat_continuity_events where chat_id='managed-drain') as events from chats where id='managed-drain'`;
+        expect(managedState).toEqual({ queue: 1, users: 0, events: 0 });
+        // Simulated eligible managed owner, not a real account upgrade. Its
+        // existing SHARE lock must prevent billing downgrade until the
+        // materialization and journal commit, after acquiring session/chat.
+        await observer`update users set is_admin=true where id='fixture-user'`;
+        const managedHeld = promiseGate();
+        const managedRelease = promiseGate();
+        gates.push(managedRelease);
+        terminalDb = controlledDb(A, async () => {
+          managedHeld.release();
+          await managedRelease.promise;
+        });
+        const managed = dequeue("managed-drain", {
+          ...expectedDrain,
+          sessionId: "managed-session",
+          kind: "automation",
+        });
+        pending.push(managed);
+        void managed.catch(() => {});
+        await Promise.race([
+          managedHeld.promise,
+          managed.then(() => {
+            throw new Error("Managed materialization did not hold");
+          }),
+        ]);
+        const downgrade =
+          b`update users set is_admin=false where id='fixture-user'`.execute();
+        pending.push(downgrade);
+        void downgrade.catch(() => {});
+        await blockedOnChat();
+        const [managedUncommitted] = await observer<
+          { queue: number; users: number; events: number }[]
+        >`select jsonb_array_length(queued_prompts) as queue,(select count(*)::int from chat_messages where id='managed-id') as users,(select count(*)::int from chat_continuity_events where chat_id='managed-drain') as events from chats where id='managed-drain'`;
+        expect(managedUncommitted).toEqual({ queue: 1, users: 0, events: 0 });
+        managedRelease.release();
+        expect((await managed).dequeued?.message.id).toBe("managed-id");
+        await downgrade;
+        terminalDb = A;
+        const [managedCommitted] = await observer<
+          { queue: unknown; users: number; events: number; admin: boolean }[]
+        >`select c.queued_prompts as queue,(select count(*)::int from chat_messages where id='managed-id') as users,(select count(*)::int from chat_continuity_events where chat_id='managed-drain') as events,(select is_admin from users where id='fixture-user') as admin from chats c where c.id='managed-drain'`;
+        expect(managedCommitted).toEqual({
+          queue: null,
+          users: 1,
+          events: 1,
+          admin: false,
+        });
+        // Selected tenant does not change normal writers for other users, or
+        // invent a receipt for the legacy pre-0103 materialization.
+        await observer`insert into chats (id,session_id,title,status,queued_prompts) values ('other-drain','other-session','Other drain','idle',${observer.json([{ id: "other-drain-id", text: "Other", payload: { text: "Other" }, createdAt: "2026-01-01T00:00:00Z" }])})`;
+        expect(
+          (
+            await dequeue("other-drain", {
+              sessionId: "other-session",
+              userId: "other-user",
+              kind: "interactive",
+            })
+          ).dequeued?.message.id,
+        ).toBe("other-drain-id");
+        const [unshadowedDrain] = await observer<
+          { heads: number; events: number; messages: number }[]
+        >`select (select count(*)::int from chat_continuity_heads where chat_id in ('legacy-drain','other-drain')) as heads,(select count(*)::int from chat_continuity_events where chat_id in ('legacy-drain','other-drain')) as events,(select count(*)::int from chat_messages where id in ('legacy-drain-id','other-drain-id')) as messages`;
+        expect(unshadowedDrain).toEqual({ heads: 0, events: 0, messages: 2 });
+
+        await expect(
+          observer`insert into chat_continuity_events (chat_id,sequence,tenant_id,version,kind,command_id,payload_hash,queue_after_count) values ('materialization-race',99,'fixture-user',1,'queued_prompt_materialized','bad-count',${"0".repeat(64)},-1)`.execute(),
+        ).rejects.toThrow();
+      } finally {
+        terminalDb = A;
+        if (beforeMaterializationFlag === undefined)
+          delete process.env.ENTRY_CONTINUITY_SHADOW_USER_ID;
+        else
+          process.env.ENTRY_CONTINUITY_SHADOW_USER_ID =
+            beforeMaterializationFlag;
       }
       // Actual public HTTP write path uses the same transaction. Keep the
       // chat marked running so this fixture cannot attempt a model workflow.
