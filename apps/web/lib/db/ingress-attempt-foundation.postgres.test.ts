@@ -113,7 +113,15 @@ test.skipIf(!testPort)(
         b = connect(),
         c = connect(),
         observer = connect();
-      const A = drizzle(a, { schema }),
+      const observedQueries: { query: string; params: unknown[] }[] = [];
+      const A = drizzle(a, {
+          schema,
+          logger: {
+            logQuery(query, params) {
+              observedQueries.push({ query, params });
+            },
+          },
+        }),
         B = drizzle(b, { schema }),
         C = drizzle(c, { schema });
       const pids = await Promise.all(
@@ -872,6 +880,63 @@ test.skipIf(!testPort)(
         events: 0,
       });
 
+      // Privacy: SQL computes only a boolean exact string-ID match. A
+      // malformed item with an ID but no normal queue fields disqualifies
+      // direct origin; numeric IDs and malformed top-level objects do not.
+      await observer`insert into chats(id,session_id,title,status) values ('privacy-queue','fixture-session','Privacy queue','idle')`;
+      const privacyScope = await enroll("privacy-queue");
+      const sentinel = "SYNTHETIC_PAYLOAD_MUST_STAY_IN_POSTGRES";
+      await observer`update chats set queued_prompts=${observer.json([null, 7, "noise", { id: "malformed-id", privatePayload: sentinel }])} where id='privacy-queue'`;
+      observedQueries.length = 0;
+      expect(
+        await applyIngressFoundation(
+          A,
+          admission(privacyScope, 0, "privacy", "malformed-id"),
+          paidProof,
+        ),
+      ).toMatchObject({ outcome: "conflict", revision: 0 });
+      const queueQueries = observedQueries.filter((q) =>
+        q.query.includes("queued_prompts"),
+      );
+      expect(queueQueries).toHaveLength(1);
+      expect(queueQueries[0]?.query).toMatch(/^select exists\s*\(/i);
+      expect(queueQueries[0]?.query).toContain("jsonb_typeof");
+      expect(JSON.stringify(observedQueries)).not.toContain(sentinel);
+      expect(
+        observedQueries.some((q) =>
+          /select\s+"session_id",\s*"status",\s*"active_stream_id"\s+from "chats"/.test(
+            q.query,
+          ),
+        ),
+      ).toBe(true);
+      await observer`update chats set queued_prompts=${observer.json({ id: "123", privatePayload: sentinel })} where id='privacy-queue'`;
+      expect(
+        await applyIngressFoundation(
+          A,
+          admission(privacyScope, 0, "privacy", "123"),
+          paidProof,
+        ),
+      ).toMatchObject({ outcome: "accepted", revision: 1 });
+      await insertUser("privacy-queue", "123");
+      await observer`update chats set queued_prompts=${observer.json([{ id: 123, privatePayload: sentinel }])} where id='privacy-queue'`;
+      expect(
+        await applyIngressFoundation(
+          A,
+          { ...target(privacyScope, 1, "privacy"), type: "prepare" },
+          paidProof,
+        ),
+      ).toMatchObject({ outcome: "prepared", revision: 2 });
+      await observer`update chats set queued_prompts=${observer.json([{ id: "123" }])} where id='privacy-queue'`;
+      expect(
+        await applyIngressFoundation(
+          A,
+          {
+            ...reservation(privacyScope, 2, "privacy"),
+            type: "reserve_dispatch",
+          },
+          paidProof,
+        ),
+      ).toMatchObject({ outcome: "conflict", revision: 2 });
       // Legacy deletion locks a message before the chat. Hold a DELETE and
       // then let prepare acquire chat. NOWAIT rolls back, avoiding deadlock.
       const del = await enroll("delete-race");

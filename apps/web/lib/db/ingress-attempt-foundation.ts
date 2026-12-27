@@ -137,7 +137,6 @@ async function lockScope(tx: ContinuityJournalTx, scope: OwnerScope) {
       sessionId: chats.sessionId,
       status: chats.status,
       activeStreamId: chats.activeStreamId,
-      queuedPrompts: chats.queuedPrompts,
     })
     .from(chats)
     .where(eq(chats.id, scope.chatId))
@@ -198,19 +197,25 @@ async function queueOrigin(
   tx: ContinuityJournalTx,
   scope: Scope,
   messageId: string,
-  rawQueue: unknown,
 ): Promise<boolean> {
-  if (
-    Array.isArray(rawQueue) &&
-    rawQueue.some(
-      (item: unknown) =>
-        !!item &&
-        typeof item === "object" &&
-        "id" in item &&
-        item.id === messageId,
-    )
-  )
-    return true;
+  // The chat is already locked. Ask PostgreSQL for a boolean only; do not
+  // transfer queued text, attachments, or arbitrary malformed item payloads.
+  // Non-array legacy JSON is treated as absent; only an exact string ID
+  // qualifies, even if the rest of the array item is malformed.
+  const [matched] = await tx
+    .select({
+      hasQueuedId: sql<boolean>`exists (
+        select 1 from jsonb_array_elements(
+          case when jsonb_typeof(${chats.queuedPrompts}) = 'array'
+            then ${chats.queuedPrompts} else '[]'::jsonb end
+        ) as queued_item(item)
+        where jsonb_typeof(queued_item.item->'id') = 'string'
+          and queued_item.item->>'id' = ${messageId}
+      )`,
+    })
+    .from(chats)
+    .where(eq(chats.id, scope.chatId));
+  if (matched?.hasQueuedId) return true;
   const [prior] = await tx
     .select({ id: chatContinuityEvents.commandId })
     .from(chatContinuityEvents)
@@ -393,15 +398,7 @@ export async function applyIngressFoundation(
         };
       if (!target) throw new Error("Ingress prepare target missing");
       const row = await existingUserRow(tx, scope, target.userMessageId);
-      if (
-        !row ||
-        (await queueOrigin(
-          tx,
-          scope,
-          target.userMessageId,
-          locked.chat.queuedPrompts,
-        ))
-      )
+      if (!row || (await queueOrigin(tx, scope, target.userMessageId)))
         return unchanged("conflict");
       // This proves a scoped existing row only, never direct insertion or
       // prior origin. The attempted adapter has no materialization event.
@@ -421,12 +418,7 @@ export async function applyIngressFoundation(
     if (
       decision.outcome === "accepted" &&
       command.type === "admit" &&
-      (await queueOrigin(
-        tx,
-        scope,
-        command.userMessageId,
-        locked.chat.queuedPrompts,
-      ))
+      (await queueOrigin(tx, scope, command.userMessageId))
     )
       return unchanged("conflict");
     if (
@@ -435,15 +427,7 @@ export async function applyIngressFoundation(
     ) {
       if (!target) throw new Error("Ingress effect target missing");
       const row = await existingUserRow(tx, scope, target.userMessageId);
-      if (
-        !row ||
-        (await queueOrigin(
-          tx,
-          scope,
-          target.userMessageId,
-          locked.chat.queuedPrompts,
-        ))
-      )
+      if (!row || (await queueOrigin(tx, scope, target.userMessageId)))
         return unchanged("conflict");
     }
     const after = decision.snapshot.attempts.find(
