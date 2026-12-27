@@ -123,6 +123,7 @@ export type WorkspacePanelProps = GitPanelProps & {
   modelOptions?: ModelOption[];
   contextLimit?: number | null;
   isParentStreaming?: boolean;
+  contextIsBusy?: boolean;
   teamRoleModels?: Record<string, string>;
   onUpdateRoleModel?: (role: string, modelId: string | null) => void;
   isFreeTierLocked?: boolean;
@@ -150,6 +151,7 @@ export function WorkspacePanel({
   modelOptions = [],
   contextLimit = null,
   isParentStreaming = false,
+  contextIsBusy = isParentStreaming,
   teamRoleModels = {},
   onUpdateRoleModel,
   isFreeTierLocked = false,
@@ -393,7 +395,7 @@ export function WorkspacePanel({
                   contextLimit={contextLimit}
                   onCompactConversation={onCompactConversation}
                   isCompacting={isCompacting}
-                  isBusy={isParentStreaming}
+                  isBusy={contextIsBusy}
                 />
               )}
               {def.id === "agents" && (

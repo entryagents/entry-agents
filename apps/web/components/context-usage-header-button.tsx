@@ -76,11 +76,11 @@ export function ContextUsageHeaderButton({
       type="button"
       onClick={variant === "panel" ? onOpenContextPanel : undefined}
       data-warn={view.warn ? "" : undefined}
-      aria-label={`Context ${pctDisplay}% used`}
+      aria-label={`Context ${pctDisplay}% used${view.warn ? ", near limit" : ""}`}
       className={cn(
         "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] pr-[9px] pl-[6px] text-[12px] font-medium tabular-nums transition-[background-color,color,transform] duration-100 ease-out active:scale-[0.985] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         view.warn
-          ? "text-foreground hover:bg-black/[0.055] dark:hover:bg-white/[0.06]"
+          ? "text-amber-700 hover:bg-amber-500/10 dark:text-amber-400"
           : "text-muted-foreground hover:bg-black/[0.055] hover:text-foreground dark:hover:bg-white/[0.06]",
       )}
     >

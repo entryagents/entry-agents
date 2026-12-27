@@ -44,3 +44,27 @@ export function railTabShortcut(id: RailTabId): string {
 export function railTabAt(n: number): RailTabId | undefined {
   return RAIL_TABS[n - 1]?.id;
 }
+
+export const RAIL_TAB_GAP = 2;
+
+/** Conservative fit calculation: the overflow trigger always remains visible,
+ * even when the selected overflow tab carries a four-character count. */
+export function calculateRailTabLayout(
+  availableWidth: number,
+  touch: boolean,
+  primaryHasCount: readonly boolean[],
+  longestLabelWidth: number,
+): { fit: number; labels: boolean } {
+  const tabSize = touch ? 44 : 28;
+  const countRoom = 30;
+  const caretRoom = 14;
+  let used = tabSize + caretRoom + countRoom + RAIL_TAB_GAP;
+  let fit = 0;
+  for (const hasCount of primaryHasCount) {
+    const next = tabSize + RAIL_TAB_GAP + (hasCount ? countRoom : 0);
+    if (used + next > availableWidth) break;
+    used += next;
+    fit++;
+  }
+  return { fit, labels: availableWidth >= used + longestLabelWidth + 9 };
+}

@@ -545,7 +545,7 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
           {image ? (
             <button
               type="button"
-              className={`relative flex h-full w-full items-start justify-center border-0 bg-transparent p-0 text-left focus:outline-none md:items-center ${
+              className={`relative flex h-full w-full items-start justify-center border-0 bg-transparent p-0 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring md:items-center ${
                 isFramedDevice
                   ? "md:h-auto md:max-h-full md:w-auto md:max-w-full md:overflow-hidden md:rounded-xl md:border md:border-border/80 md:bg-background md:shadow-sm"
                   : ""

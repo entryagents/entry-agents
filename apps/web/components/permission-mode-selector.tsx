@@ -92,11 +92,12 @@ export function PermissionModeSelector({
                   : `Permissions: ${LABELS[value]}`
               }
               className={cn(
-                "inline-flex shrink-0 cursor-pointer items-center justify-center p-0 transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] disabled:pointer-events-none disabled:opacity-60",
+                "inline-flex h-8 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] disabled:pointer-events-none disabled:opacity-60",
                 triggerTone,
               )}
             >
               <Icon className="size-4 shrink-0" strokeWidth={1.5} />
+              <span>{planMode ? "Plan" : LABELS[value]}</span>
             </button>
           </PopoverTrigger>
         </TooltipTrigger>

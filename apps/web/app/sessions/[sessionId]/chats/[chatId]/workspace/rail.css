@@ -2247,3 +2247,18 @@
   background: none;
   cursor: default;
 }
+
+@media (pointer: coarse) {
+  .sable-rail .rail-head {
+    height: 52px;
+  }
+  .sable-rail .rail-tab,
+  .sable-rail .rail-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .sable-rail .rail-tabs-pill {
+    top: calc(50% - 22px);
+    height: 44px;
+  }
+}
