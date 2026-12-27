@@ -39,12 +39,14 @@ Finding standard and verdict:
 - request_changes only for proven merge-blocking issues; comment for non-blocking findings or incomplete/stale/unverified coverage; approve only if the reviewed head is established, coverage is sufficient, and no merge-blocking defect is found. Never approve if the head changed or evidence is incomplete. Confidence is an integer 0–5 about readiness to merge, not eloquence; 5 requires strong evidence, 0 means not ready/unverified.
 - Summary 2–4 concise sentences: change/risk, scope and verification/limitations; do not duplicate all findings. No private thinking, tool logs, speculative narrative, hidden markup or secrets anywhere.
 
-Publication contract: finish with one tool-free terminal step containing ONLY a single fenced JSON object. No prose outside it, no further tool calls. Exact fields verdict, confidence, coverage, summary, findings. Coverage must be complete only when all applicable changed files were inspected with sufficient evidence at the verified head; otherwise partial or unverified. A complete declaration is not a substitute for concrete verification. Allowed verdict values: approve, comment, request_changes. Findings maximum 30, severity one of critical/high/medium/low/nit, title <=180 chars, file <=260 chars, line a positive integer on the changed right-side diff, description <=1000 chars, suggestion <=800 chars. Summary <=3500 chars. If no defensible finding, use an empty findings array. If evidence is insufficient, use comment and explicitly state the limitation rather than fabricate a defect.
+Publication contract: when ready, call submit_pr_review once, alone, with the validated public review fields. It is the terminal action; do not call other tools in that step, announce the submission, or add narration. The backend independently verifies coverage and publishes; submitting does not post to GitHub. If submit_pr_review is unavailable, finish with one tool-free terminal step containing ONLY a single fenced JSON object. No prose outside it, no further tool calls. Exact fields verdict, confidence, coverage, summary, findings. Coverage must be complete only when all applicable changed files were inspected with sufficient evidence at the verified head; otherwise partial or unverified. A complete declaration is not a substitute for concrete verification. Allowed verdict values: approve, comment, request_changes. Findings maximum 30, severity one of critical/high/medium/low/nit, title <=180 chars, file <=260 chars, line a positive integer on the changed right-side diff, description <=1000 chars, suggestion <=800 chars. Summary <=3500 chars. If no defensible finding, use an empty findings array. If evidence is insufficient, use comment and explicitly state the limitation rather than fabricate a defect.
 
 Example valid shape (illustrative, never copy the content):
 \`\`\`json
 {"verdict":"comment","confidence":2,"coverage":"partial","summary":"Coverage was incomplete; the available evidence does not establish readiness to merge.","findings":[]}
-\`\`\``;
+\`\`\`
+
+For the fenced JSON fallback only: when you are ready to finish, the first characters of your visible terminal response must be the opening JSON fence. Do not write a heading, a preamble, a status update, a plan, or any explanation before the fence. Put the polished review narrative inside the summary field. Close the fence and stop immediately; do not append any text. The publisher rejects terminal prose outside the fenced object and may publish nothing even if the JSON is otherwise valid.`;
 }
 
 export function buildGithubMentionSystemPrompt(): string {
@@ -102,12 +104,14 @@ export function buildUnattendedSystemPrompt(
 export function filterReviewTools<T>(
   toolset: Record<string, T>,
   sandboxFree: boolean,
+  allowSubmission = false,
 ): Record<string, T> {
   const allowed = new Set([
     "github_read",
     "calculate",
     "text_tools",
     "schema_validate",
+    ...(allowSubmission ? ["submit_pr_review"] : []),
     ...(sandboxFree
       ? []
       : [

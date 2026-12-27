@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { WebAgentUIMessage } from "@/app/types";
+import type { ReviewSubmission } from "@entry-agents/agent/review-submission";
 import {
   buildAutomationTaskEnvelope,
   buildReviewTaskEnvelope,
@@ -75,6 +76,65 @@ describe("managed root message presentation", () => {
     expect(text(shown[1])).toContain("app.ts:12");
     expect(text(shown[1])).not.toContain("```json");
     expect(source).toEqual(original);
+  });
+  test("typed receipt projects only validated review fields, not raw tool arguments", () => {
+    const payload: ReviewSubmission = {
+      verdict: "comment",
+      confidence: 2,
+      coverage: "partial",
+      summary: "Coverage was incomplete.",
+      findings: [],
+    };
+    const source: WebAgentUIMessage[] = [
+      task,
+      {
+        id: "a",
+        role: "assistant",
+        metadata: { lastStepFinishReason: "tool-calls" },
+        parts: [
+          { type: "step-start" },
+          {
+            type: "tool-submit_pr_review",
+            toolCallId: "submit",
+            state: "output-available",
+            input: payload,
+            output: {
+              ok: true,
+              kind: "entry-pr-review-submission-v1",
+              payload,
+            },
+          },
+        ],
+      },
+    ];
+    const original = structuredClone(source);
+    const descriptor = buildManagedChatPresentation(run, source);
+    const shown = projectManagedChatMessages(source, descriptor, false);
+    expect(text(shown[1]!)).toContain(payload.summary);
+    expect(text(shown[1]!)).toContain("Awaiting GitHub publication");
+    expect(JSON.stringify(shown[1])).not.toContain(
+      "entry-pr-review-submission-v1",
+    );
+    expect(source).toEqual(original);
+    const streaming = projectManagedChatMessages(source, descriptor, true);
+    expect(text(streaming[1]!)).toContain("Submitting review for validation");
+    expect(JSON.stringify(streaming[1])).not.toContain(
+      "entry-pr-review-submission-v1",
+    );
+    const failed = [
+      source[0]!,
+      {
+        ...source[1]!,
+        metadata: { turnError: "invalid submission" },
+      },
+    ];
+    const failedShown = projectManagedChatMessages(failed, descriptor, false);
+    expect(text(failedShown[1]!)).toContain(
+      "Review submission was not published",
+    );
+    expect(JSON.stringify(failedShown[1])).not.toContain(
+      "entry-pr-review-submission-v1",
+    );
   });
   test("ordinary JSON and unmatched or edited task cannot activate managed presentation", () => {
     const source = [task, response(result)];

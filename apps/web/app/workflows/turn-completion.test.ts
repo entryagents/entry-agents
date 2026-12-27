@@ -42,6 +42,43 @@ describe("terminal completion side-effect gate", () => {
     );
   });
 
+  test("a verified current review submission is a terminal tool handoff, never a generic tool success", () => {
+    const typed = {
+      ...healthy,
+      finalFinishReason: "tool-calls",
+      verifiedReviewSubmission: true,
+    };
+    expect(classifyTurnCompletion(typed)).toBe("succeeded");
+    expect(
+      resolveWorkflowStopCause({ ...typed, completionOutcome: "succeeded" }),
+    ).toBe("completed");
+    for (const flag of [
+      "wasAborted",
+      "wasTimedOut",
+      "creditExhausted",
+      "windowExhausted",
+      "turnSpendCapped",
+      "exhaustedMaxSteps",
+      "hasUnsettledToolExecution",
+    ] as const) {
+      expect(classifyTurnCompletion({ ...typed, [flag]: true })).toBe(
+        "incomplete",
+      );
+    }
+    expect(
+      classifyTurnCompletion({ ...typed, hasPendingInteraction: true }),
+    ).toBe("waiting");
+    expect(
+      classifyTurnCompletion({ ...typed, finalFinishReason: "length" }),
+    ).toBe("incomplete");
+    expect(classifyTurnCompletion({ ...typed, terminalText: "" })).toBe(
+      "incomplete",
+    );
+    expect(
+      classifyTurnCompletion({ ...typed, verifiedReviewSubmission: false }),
+    ).toBe("incomplete");
+  });
+
   test("all resource stops and loop guards defeat an apparent stop result", () => {
     for (const flag of [
       "wasAborted",

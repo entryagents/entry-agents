@@ -6,6 +6,7 @@ import {
   extractPrReviewPayload,
   extractReviewFinalText,
 } from "@/lib/review/publishable-output";
+import { extractTerminalReviewSubmission } from "@/lib/review/review-submission";
 
 export type ManagedReviewPublication = {
   runId: string;
@@ -233,17 +234,56 @@ export function projectManagedChatMessages(
   // original managed task. A later ordinary question containing JSON is not
   // eligible. On a live initial reply, preserve the original stream.
   const reply = messages[1];
-  if (
-    !reply ||
-    reply.role !== "assistant" ||
+  if (!reply || reply.role !== "assistant") return display;
+  const unsettled =
     (isStreaming && messages.length === 2) ||
-    reply.metadata?.turnError ||
-    reply.metadata?.windowExhausted ||
-    reply.metadata?.creditExhausted ||
-    reply.metadata?.turnSpendCapped ||
-    reply.metadata?.turnTimedOut
-  )
-    return display;
+    Boolean(
+      reply.metadata?.turnError ||
+      reply.metadata?.windowExhausted ||
+      reply.metadata?.creditExhausted ||
+      reply.metadata?.turnSpendCapped ||
+      reply.metadata?.turnTimedOut,
+    );
+
+  if (presentation.kind === "pr_review") {
+    // Submission arguments and receipts are an internal protocol, not a
+    // separate raw-tool UI. Even failed/streaming submissions stay private.
+    const isSubmitPart = (part: (typeof reply.parts)[number]) =>
+      part.type === "tool-submit_pr_review" ||
+      (part.type === "dynamic-tool" && part.toolName === "submit_pr_review");
+    if (reply.parts.some(isSubmitPart)) {
+      const receipt = unsettled
+        ? null
+        : extractTerminalReviewSubmission(reply.parts);
+      const reason = reply.metadata?.lastStepFinishReason;
+      const ready = receipt && (reason === "tool-calls" || reason === "stop");
+      const markdown = ready
+        ? reviewMarkdown(receipt.text, presentation)
+        : undefined;
+      const fallback =
+        isStreaming && messages.length === 2
+          ? "Submitting review for validation…"
+          : "Review submission was not published.";
+      display[1] = {
+        ...reply,
+        parts: reply.parts.map((part) =>
+          isSubmitPart(part)
+            ? {
+                type: "text" as const,
+                text:
+                  markdown &&
+                  "toolCallId" in part &&
+                  part.toolCallId === receipt?.toolCallId
+                    ? markdown
+                    : fallback,
+              }
+            : part,
+        ),
+      };
+      return display;
+    }
+  }
+  if (unsettled) return display;
   const terminal = extractReviewFinalText(reply.parts);
   if (!terminal) return display;
   // Current contract emits a single JSON block in the terminal text part.

@@ -94,6 +94,19 @@ function ToolCallBody({
   onDeny,
 }: Omit<ToolCallProps, "toolStartedAt">) {
   const state = extractRenderState(part, activeApprovalId, isStreaming);
+  // The terminal review protocol is never rendered by the generic raw
+  // input/output inspector, even before managed chat metadata has loaded.
+  if (getToolName(part) === "submit_pr_review") {
+    return (
+      <span className="text-muted-foreground text-xs">
+        {state.running
+          ? "Submitting review for validation…"
+          : state.error || state.denied || state.interrupted
+            ? "Review submission was not accepted."
+            : "Review submitted for validation."}
+      </span>
+    );
+  }
   const approvalProps = { onApprove, onDeny };
 
   switch (part.type) {
