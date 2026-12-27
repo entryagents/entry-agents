@@ -3,17 +3,13 @@
 import type { AskUserQuestionInput } from "@entry-agents/agent";
 import { isToolUIPart, type FileUIPart } from "ai";
 import {
-  AlertCircle,
   Archive,
   ArrowDown,
-  Lock,
   Check,
   Copy,
   Link2,
   Loader2,
-  RefreshCw,
   Share2,
-  X,
 } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -54,6 +50,12 @@ import { mergePreservingLocalWork } from "@/lib/chat/merge-preserving-local-work
 import { consumePendingInitialPrompt } from "@/lib/chat/pending-initial-prompt";
 import { SubagentThreadView } from "@/components/team/subagent-thread-view";
 import { ChatMessageFeed } from "@/components/chat/chat-message-feed";
+import { ChatNotice } from "@/components/chat/chat-notice";
+import {
+  ChatComposerGateNotice,
+  ChatReconnectNotice,
+  ChatTransportNotice,
+} from "@/components/chat/chat-runtime-notices";
 import {
   isReviewPublicationPending,
   projectManagedChatMessages,
@@ -131,7 +133,6 @@ import {
   shouldShowThinkingIndicator,
   shouldUseChatListStreamingState,
 } from "@/lib/chat-streaming-state";
-import { toFriendlyChatErrorText } from "@/lib/chat/friendly-error";
 import {
   ChatComposer,
   type BuiltComposerMessage,
@@ -163,6 +164,7 @@ import {
 import { SandboxCreateErrorBanner } from "./sandbox-create-error-banner";
 import { useSandboxAdmission } from "@/components/sandbox/use-sandbox-admission";
 import { SandboxAdmissionNotice } from "@/components/sandbox/sandbox-admission-notice";
+import { resolveChatWorkspaceAdmissionPresentation } from "@/components/sandbox/workspace-admission-presentation";
 import { WorkspaceFileViewer } from "./workspace-file-viewer";
 
 const DiffViewer = dynamic(
@@ -336,50 +338,12 @@ function SandboxInputOverlay({
 
   if (freeTierBlocked) {
     return (
-      <div
-        role="status"
-        className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2.5"
-      >
-        <p className="flex min-w-0 flex-1 items-start gap-2 text-xs font-medium text-foreground">
-          <Lock
-            aria-hidden="true"
-            className="size-4 shrink-0"
-            strokeWidth={1.6}
-          />
-          <span>
-            {freeTierBlockedReason || "Chat is unavailable right now."}
-          </span>
-        </p>
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          {onRetryGate && (
-            <button
-              type="button"
-              onClick={onRetryGate}
-              className="rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium hover:bg-muted"
-            >
-              Retry status
-            </button>
-          )}
-          {onViewOptions && (
-            <button
-              type="button"
-              onClick={onViewOptions}
-              className="rounded-lg bg-foreground px-3 py-2 text-xs font-medium text-background hover:opacity-85"
-            >
-              View options
-            </button>
-          )}
-          {onSwitchToFreeModel && (
-            <button
-              type="button"
-              onClick={onSwitchToFreeModel}
-              className="rounded-lg border border-border bg-background px-3 py-2 text-xs font-medium hover:bg-muted"
-            >
-              Use free model
-            </button>
-          )}
-        </div>
-      </div>
+      <ChatComposerGateNotice
+        reason={freeTierBlockedReason}
+        onRetry={onRetryGate}
+        onViewOptions={onViewOptions}
+        onSwitchToFreeModel={onSwitchToFreeModel}
+      />
     );
   }
 
@@ -4035,6 +3999,30 @@ export function SessionChatContent({
       />
     ) : null;
 
+  const awaitingChatInput =
+    hasPendingQuestion ||
+    hasPendingCredentials ||
+    (() => {
+      const latest = renderMessages[renderMessages.length - 1];
+      return Boolean(
+        latest &&
+        latest.role === "assistant" &&
+        latest.parts.some(
+          (part) => isToolUIPart(part) && part.state === "approval-requested",
+        ),
+      );
+    })();
+  const admissionPresentation = resolveChatWorkspaceAdmissionPresentation({
+    admission: sandboxAdmission.admission,
+    hasLiveTranscriptLine:
+      effectiveStatus === "streaming" || showThinkingIndicator,
+    awaitingInput: awaitingChatInput,
+    workerStartFailed: sandboxAdmission.workerStartFailed,
+    statusError: sandboxAdmission.statusError,
+    cancelError: sandboxAdmission.cancelError,
+    cancelling: sandboxAdmission.cancelling,
+  });
+
   return (
     <>
       {/* Chats without active composer controls retain access to context. */}
@@ -4206,52 +4194,31 @@ export function SessionChatContent({
                           lastSendTimestamp={lastSendTimestampRef.current}
                           lastUserMessageSentAt={lastUserMessageSentAt}
                           readOnly={isArchivedReview}
+                          showStopNoticeAction={
+                            !isArchivedReview && !isArchived
+                          }
                           agentName="Entry"
                           emptyStateMessage="Send a message to get started"
                           showThinkingIndicator={showThinkingIndicator}
                           workspaceStatusMessage={
-                            workspaceStatus?.message ?? "Working"
+                            admissionPresentation.startingInTranscript
+                              ? "Starting workspace"
+                              : (workspaceStatus?.message ?? "Working")
                           }
-                          isAwaitingInput={
-                            hasPendingQuestion ||
-                            hasPendingCredentials ||
-                            (() => {
-                              const latest =
-                                renderMessages[renderMessages.length - 1];
-                              return Boolean(
-                                latest &&
-                                latest.role === "assistant" &&
-                                latest.parts.some(
-                                  (part) =>
-                                    isToolUIPart(part) &&
-                                    part.state === "approval-requested",
-                                ),
-                              );
-                            })()
+                          workspaceStarting={
+                            admissionPresentation.startingInTranscript
                           }
+                          isAwaitingInput={awaitingChatInput}
                           onSwitchModel={handleModelChange}
                         />
                         {error &&
                           isOnline &&
                           !isReconnecting &&
                           !isChatInFlight && (
-                            <div className="flex w-fit max-w-[80%] flex-col gap-2.5 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-sm text-foreground">
-                              <div className="flex items-start gap-2.5">
-                                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-                                <p className="break-words text-foreground">
-                                  {toFriendlyChatErrorText(error)}
-                                </p>
-                              </div>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                className="w-fit shrink-0 gap-1.5"
-                                onClick={() => retryChatStream()}
-                              >
-                                <RefreshCw className="h-3 w-3" />
-                                Retry
-                              </Button>
-                            </div>
+                            <ChatTransportNotice
+                              error={error}
+                              onRetry={() => retryChatStream()}
+                            />
                           )}
                       </div>
                     </OpenFileProvider>
@@ -4293,36 +4260,28 @@ export function SessionChatContent({
               {/* Input */}
               <div className="px-3 pt-2 pb-2 sm:px-4 sm:pb-6">
                 <div className="mx-auto max-w-4xl space-y-2">
-                  {isOnline && isReconnecting && (
-                    <div
-                      role="status"
-                      aria-live="polite"
-                      className="flex items-center gap-2 rounded-md border border-border/70 bg-muted/30 px-3 py-1.5 text-xs text-muted-foreground"
-                    >
-                      <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-                      <span>Reconnecting to live stream</span>
-                    </div>
-                  )}
-                  {sandboxAdmission.admission && (
-                    <SandboxAdmissionNotice
-                      admission={sandboxAdmission.admission}
-                      workerStartFailed={sandboxAdmission.workerStartFailed}
-                      statusError={sandboxAdmission.statusError}
-                      cancelling={sandboxAdmission.cancelling}
-                      cancelError={sandboxAdmission.cancelError}
-                      onCancel={() => void sandboxAdmission.cancel()}
-                      retrying={isCreatingSandbox}
-                      onRetry={(queueId) => {
-                        if (
-                          !isCreatingSandbox &&
-                          sandboxAdmission.admission?.status === "waiting" &&
-                          sandboxAdmission.admission.queueId === queueId
-                        ) {
-                          void _handleCreateNewSandbox(queueId);
-                        }
-                      }}
-                    />
-                  )}
+                  {isOnline && isReconnecting && <ChatReconnectNotice />}
+                  {sandboxAdmission.admission &&
+                    admissionPresentation.showAdmissionNotice && (
+                      <SandboxAdmissionNotice
+                        admission={sandboxAdmission.admission}
+                        workerStartFailed={sandboxAdmission.workerStartFailed}
+                        statusError={sandboxAdmission.statusError}
+                        cancelling={sandboxAdmission.cancelling}
+                        cancelError={sandboxAdmission.cancelError}
+                        onCancel={() => void sandboxAdmission.cancel()}
+                        retrying={isCreatingSandbox}
+                        onRetry={(queueId) => {
+                          if (
+                            !isCreatingSandbox &&
+                            sandboxAdmission.admission?.status === "waiting" &&
+                            sandboxAdmission.admission.queueId === queueId
+                          ) {
+                            void _handleCreateNewSandbox(queueId);
+                          }
+                        }}
+                      />
+                    )}
                   {sandboxCreateError && (
                     <SandboxCreateErrorBanner
                       error={sandboxCreateError}
@@ -4349,30 +4308,20 @@ export function SessionChatContent({
                     />
                   )}
                   {restoreError && (
-                    <div className="flex items-center justify-between rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-                      <span>{restoreError}</span>
-                      <button
-                        type="button"
-                        onClick={() => setRestoreError(null)}
-                        aria-label="Dismiss error"
-                        className="ml-2 shrink-0 rounded p-1.5 hover:bg-destructive/20"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
-                    </div>
+                    <ChatNotice
+                      kind="error"
+                      title={restoreError}
+                      onDismiss={() => setRestoreError(null)}
+                      dismissLabel="Dismiss restore error"
+                    />
                   )}
                   {deleteMessageError && (
-                    <div className="flex items-center justify-between rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
-                      <span>{deleteMessageError}</span>
-                      <button
-                        type="button"
-                        onClick={() => setDeleteMessageError(null)}
-                        aria-label="Dismiss error"
-                        className="ml-2 shrink-0 rounded p-1.5 hover:bg-destructive/20"
-                      >
-                        <X className="h-4 w-4" />
-                      </button>
-                    </div>
+                    <ChatNotice
+                      kind="error"
+                      title={deleteMessageError}
+                      onDismiss={() => setDeleteMessageError(null)}
+                      dismissLabel="Dismiss delete error"
+                    />
                   )}
                   <FreePromptNudgeChip
                     isFreePlan={
@@ -4531,15 +4480,12 @@ export function SessionChatContent({
                           {queuedBlockReason &&
                           !isChatInFlight &&
                           !hasPendingResponse ? (
-                            <p
-                              role="status"
-                              className="px-2 py-1 text-xs text-muted-foreground"
-                            >
-                              {formatQueuedBlockNotice(
+                            <ChatNotice
+                              title={formatQueuedBlockNotice(
                                 queuedBlockReason,
                                 queuedMessages.length,
                               )}
-                            </p>
+                            />
                           ) : null}
                           <QueuedPromptsPanel
                             prompts={queuedMessages}

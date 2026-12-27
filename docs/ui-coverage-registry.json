@@ -29,7 +29,7 @@
   "counts": {
     "pages": 54,
     "routeFiles": 74,
-    "componentFiles": 345,
+    "componentFiles": 348,
     "modalHosts": 69,
     "renderers": 23,
     "railTabs": 8
@@ -921,6 +921,8 @@
         "components/chat/chat-menu.tsx",
         "components/chat/chat-message-feed.tsx",
         "components/chat/chat-navigator.tsx",
+        "components/chat/chat-notice.tsx",
+        "components/chat/chat-runtime-notices.tsx",
         "components/chat/composer-highlight.tsx",
         "components/chat/conversation-file-summary-panel.tsx",
         "components/chat/conversation-find-bar.tsx",
@@ -931,6 +933,7 @@
         "components/chat/smoothed-stream-parts.tsx",
         "components/chat/timeline-stamp.tsx",
         "components/chat/timeline-tail.tsx",
+        "components/chat/turn-stop-notice.tsx",
         "components/chat/user-message-again.tsx",
         "components/chat/user-message-rewind.tsx",
         "components/client-telemetry-beacon.tsx",

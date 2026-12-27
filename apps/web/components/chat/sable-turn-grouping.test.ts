@@ -283,7 +283,7 @@ describe("shared stop-notice presentation", () => {
     });
     expect(message.parts).toEqual([{ type: "text", text }]);
   });
-  test("partial answer, tool output and original index survive a duplicate notice", () => {
+  test("ambiguous multi-part history preserves all text, tool output and original indices", () => {
     const error = "Workspace failed.";
     const message = {
       ...makeMessage([
@@ -301,13 +301,221 @@ describe("shared stop-notice presentation", () => {
     };
     const result = buildAssistantTurnFlow(message, false);
     const prose = result.flow.filter((chunk) => chunk.kind === "text");
-    expect(prose).toHaveLength(1);
+    expect(prose).toHaveLength(2);
     expect(prose[0]).toMatchObject({
       partIndex: 0,
       part: { text: "Here is the completed change." },
     });
     expect(result.totalSteps).toBe(1);
+    expect(prose[1]).toMatchObject({ partIndex: 1, part: { text: error } });
     expect(message.parts).toHaveLength(3);
+  });
+  test("typed empty setup notices appear once without losing prior real work", () => {
+    const source =
+      "You've hit your 5-hour usage limit. Wait for the window to reset, upgrade your plan, or add $5 Extra Credits to keep going immediately.";
+    const message = {
+      ...makeMessage([{ type: "text", text: source }]),
+      metadata: { turnErrorCode: "PLAN_WINDOW_LIMIT_REACHED" as const },
+    };
+    const notice = resolveTurnStopNotice(
+      message.metadata,
+      false,
+      message.parts,
+    );
+    expect(notice).toMatchObject({
+      text: "5-hour limit reached",
+      isHardError: false,
+      action: "usage",
+      duplicateText: source,
+    });
+    expect(
+      buildAssistantTurnFlow(message, false).flow.filter(
+        (chunk) => chunk.kind === "text",
+      ),
+    ).toHaveLength(0);
+    const retained = {
+      ...makeMessage([
+        { type: "text", text: "Completed the first change." },
+        toolPart(
+          "tool-read",
+          "read-1",
+          "output-available",
+          { filePath: "app.ts" },
+          { ok: true },
+        ),
+      ]),
+      metadata: {
+        turnErrorCode: "WORKSPACE_RECOVERY_REQUIRED" as const,
+        turnError: "Existing allocation needs verification.",
+      },
+    };
+    expect(
+      resolveTurnStopNotice(retained.metadata, false, retained.parts),
+    ).toMatchObject({
+      text: "Workspace needs verification",
+      isHardError: false,
+      detail: "Verify the existing workspace before continuing.",
+    });
+    expect(
+      buildAssistantTurnFlow(retained, false).flow.filter(
+        (chunk) => chunk.kind === "text",
+      ),
+    ).toHaveLength(1);
+    expect(buildAssistantTurnFlow(retained, false).totalSteps).toBe(1);
+    expect(retained.parts).toHaveLength(2);
+    expect(
+      resolveTurnStopNotice(retained.metadata, true, retained.parts),
+    ).toBeNull();
+  });
+
+  test("typed metadata-only stop preserves a prior answer identical to the notice", () => {
+    const source =
+      "Cloud workspace capacity is currently unavailable. This workspace operation did not start. Retry after another workspace finishes or your requested workspace is ready. Existing workspaces and completed chat output are retained.";
+    const message = {
+      ...makeMessage([
+        { type: "text", text: source },
+        toolPart(
+          "tool-read",
+          "read-after",
+          "output-available",
+          { filePath: "app.ts" },
+          { ok: true },
+        ),
+        { type: "text", text: "The previous result is still useful." },
+      ]),
+      metadata: {
+        turnErrorCode: "SANDBOX_CAPACITY_UNAVAILABLE" as const,
+        turnError: source,
+      },
+    };
+    const notice = resolveTurnStopNotice(
+      message.metadata,
+      false,
+      message.parts,
+    );
+    expect(notice).toMatchObject({
+      text: "Workspace capacity unavailable",
+      detail: "Retry when capacity is available.",
+      isHardError: false,
+    });
+    expect(notice?.duplicateText).toBeUndefined();
+    const result = buildAssistantTurnFlow(message, false);
+    expect(result.flow.filter((chunk) => chunk.kind === "text")).toHaveLength(
+      2,
+    );
+    expect(result.totalSteps).toBe(1);
+    expect(message.parts).toHaveLength(3);
+  });
+
+  test("known recovery states distinguish a live start, unknown status and support-required recovery", () => {
+    for (const [turnError, text, detail] of [
+      [
+        "Workspace did not finish starting. Existing setup is retained; retry once it is ready.",
+        "Workspace still starting",
+        "Retry once it is ready.",
+      ],
+      [
+        "Workspace setup status could not be verified. No replacement workspace was started. Retry shortly.",
+        "Workspace status unverified",
+        "No replacement started. Retry shortly.",
+      ],
+      [
+        "Earlier workspace setup ended. Its reference is retained because recovery could not be verified. No replacement workspace was started. Contact support for recovery.",
+        "Workspace needs recovery",
+        "Original workspace reference retained. Contact support.",
+      ],
+    ]) {
+      expect(
+        resolveTurnStopNotice(
+          { turnErrorCode: "WORKSPACE_RECOVERY_REQUIRED", turnError },
+          false,
+        ),
+      ).toMatchObject({ text, detail, isHardError: false });
+    }
+  });
+  test("preserves a custom admin capacity reason and parses only the exact daily allowance copy", () => {
+    const standard = resolveTurnStopNotice(
+      {
+        turnErrorCode: "FREE_TIER_TEMPORARILY_DISABLED",
+        turnError:
+          "We're at capacity right now -- please check back in a little while.",
+      },
+      false,
+    );
+    expect(standard).toEqual({
+      text: "Free access temporarily unavailable",
+      isHardError: false,
+    });
+    const reason = "Scheduled maintenance until 18:00 UTC.";
+    const custom = resolveTurnStopNotice(
+      { turnErrorCode: "FREE_TIER_TEMPORARILY_DISABLED", turnError: reason },
+      false,
+    );
+    expect(custom).toEqual({
+      text: "Free access temporarily unavailable",
+      detail: reason,
+      isHardError: false,
+    });
+    expect(
+      resolveTurnStopNotice(
+        {
+          turnErrorCode: "FREE_DAILY_LIMIT_REACHED",
+          turnError:
+            "Daily free limit reached (5 messages per day). Upgrade to Plus or Builder to continue chatting.",
+        },
+        false,
+      ),
+    ).toMatchObject({ text: "Daily limit reached (5/day)", action: "billing" });
+    expect(
+      resolveTurnStopNotice(
+        {
+          turnErrorCode: "FREE_DAILY_LIMIT_REACHED",
+          turnError: "Internal 12345 messages per day.",
+        },
+        false,
+      ),
+    ).toMatchObject({ text: "Daily message limit reached", action: "billing" });
+  });
+  test("only trusted account metadata offers billing or usage options", () => {
+    for (const code of [
+      "SANDBOX_CAPACITY_UNAVAILABLE",
+      "WORKSPACE_RECOVERY_REQUIRED",
+      "SANDBOX_LIMIT_REACHED",
+      "PER_SANDBOX_CONCURRENCY_REACHED",
+      "FREE_TIER_TEMPORARILY_DISABLED",
+      "SETUP_BLOCKED",
+    ] as const) {
+      const notice = resolveTurnStopNotice(
+        { turnErrorCode: code, turnError: "Workspace notice" },
+        false,
+      );
+      expect(notice?.isHardError).toBe(false);
+      expect(notice?.action).toBeUndefined();
+    }
+    expect(
+      resolveTurnStopNotice(
+        { turnError: "Model quota reached. Switch models or try again later." },
+        false,
+      )?.action,
+    ).toBeUndefined();
+    expect(
+      resolveTurnStopNotice({ turnError: "Stopped." }, false),
+    ).toMatchObject({ text: "Stopped", isHardError: false });
+    expect(
+      resolveTurnStopNotice(
+        {
+          turnError:
+            "This turn reached its step limit before finishing. Saved progress is available; send a follow-up to continue.",
+        },
+        false,
+      ),
+    ).toMatchObject({ text: "Step limit reached", isHardError: false });
+    expect(
+      resolveTurnStopNotice({ creditExhausted: true }, false)?.action,
+    ).toBe("billing");
+    expect(
+      resolveTurnStopNotice({ turnSpendCapped: true }, false)?.action,
+    ).toBeUndefined();
   });
   test("streaming errors and ordinary text do not disappear; different notice takes priority", () => {
     const text = "Workspace failed.";
@@ -326,7 +534,11 @@ describe("shared stop-notice presentation", () => {
     expect(resolveTurnStopNotice({ turnError: text }, true)).toBeNull();
     expect(
       resolveTurnStopNotice({ windowExhausted: true, turnError: text }, false),
-    ).toEqual({ text: "You've hit your usage limit", isHardError: false });
+    ).toEqual({
+      text: "Usage limit reached",
+      isHardError: false,
+      action: "usage",
+    });
     expect(
       buildAssistantTurnFlow(
         { ...message, metadata: { windowExhausted: true, turnError: text } },
