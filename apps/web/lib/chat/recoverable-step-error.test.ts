@@ -118,6 +118,107 @@ describe("permanent provider error contract", () => {
   });
 });
 
+describe("verified Gateway exhausted SDK retry envelope", () => {
+  const message = "All compatible upstream routes failed.";
+  function apiError(i: number, patch: Record<string, unknown> = {}) {
+    const requestId = `gw_1798384211787_${i.toString(36).padStart(6, "0")}`;
+    return Object.assign(new Error(message), {
+      name: "AI_APICallError",
+      statusCode: 502,
+      isRetryable: true,
+      data: { error: { type: "UpstreamError", message } },
+      responseHeaders: { "x-gateway-request-id": requestId },
+      responseBody: JSON.stringify({
+        error: {
+          type: "UpstreamError",
+          message,
+          requestId,
+          failures: ["fixture: Upstream 503: unavailable"],
+        },
+      }),
+      ...patch,
+    });
+  }
+  function envelope(errors = [apiError(1), apiError(2), apiError(3)]) {
+    return Object.assign(new Error("Failed after 3 attempts"), {
+      name: "AI_RetryError",
+      reason: "maxRetriesExceeded",
+      errors,
+      lastError: errors.at(-1),
+    });
+  }
+  it("does not schedule another storm after 3 distinct verified gateway requests", () => {
+    const wrapped = new Error("workflow wrapper", { cause: envelope() });
+    expect(isTerminalProviderApiError(wrapped)).toBe(true);
+    expect(isRecoverableStepError(wrapped)).toBe(false);
+    expect(isWorkflowStepAutoRecoverable(wrapped)).toBe(false);
+  });
+  it.each([
+    ["single raw 502", apiError(1)],
+    ["only two SDK attempts", envelope([apiError(1), apiError(2)])],
+    [
+      "duplicate request IDs",
+      envelope([apiError(1), apiError(1), apiError(3)]),
+    ],
+    [
+      "mixed 503",
+      envelope([apiError(1), apiError(2, { statusCode: 503 }), apiError(3)]),
+    ],
+    [
+      "mixed 429",
+      envelope([apiError(1), apiError(2, { statusCode: 429 }), apiError(3)]),
+    ],
+    [
+      "missing structured type",
+      envelope([apiError(1, { data: {} }), apiError(2), apiError(3)]),
+    ],
+    [
+      "missing gateway header",
+      envelope([
+        apiError(1, { responseHeaders: {} }),
+        apiError(2),
+        apiError(3),
+      ]),
+    ],
+    [
+      "malformed error body",
+      envelope([
+        apiError(1, { responseBody: "malformed" }),
+        apiError(2),
+        apiError(3),
+      ]),
+    ],
+    [
+      "oversized body",
+      envelope([
+        apiError(1, { responseBody: "x".repeat(32769) }),
+        apiError(2),
+        apiError(3),
+      ]),
+    ],
+    [
+      "mismatched body ID",
+      envelope([
+        apiError(1, {
+          responseHeaders: {
+            "x-gateway-request-id": "gw_1798384211787_00000z",
+          },
+        }),
+        apiError(2),
+        apiError(3),
+      ]),
+    ],
+    [
+      "wrong SDK exhaustion reason",
+      Object.assign(envelope(), { reason: "errorNotRetryable" }),
+    ],
+    ["plain text mimic", new Error(message)],
+  ] as const)("keeps ordinary recovery for %s", (_label, error) => {
+    expect(isTerminalProviderApiError(error)).toBe(false);
+    expect(isWorkflowStepAutoRecoverable(error)).toBe(true);
+  });
+});
+
 describe("isWorkflowStepAutoRecoverable", () => {
   it("keeps backoff steps fast within seconds", () => {
     expect(

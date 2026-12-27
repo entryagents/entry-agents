@@ -23,6 +23,7 @@ const realWorkflowApiModule = await import("workflow/api");
 const realChatPostFinish = await import("./chat-post-finish");
 const realDbWorkflowRuns = await import("@/lib/db/workflow-runs");
 const realAppConfig = await import("@/app/config");
+const realWebAgent = realAppConfig.webAgent;
 const realDbSessions = await import("@/lib/db/sessions");
 const realDbUserPreferences = await import("@/lib/db/user-preferences");
 const realDbUsers = await import("@/lib/db/users");
@@ -247,6 +248,8 @@ let testPreferences: {
 // Track what the agent stream yields
 let agentStreamParts: Array<Record<string, unknown>> = [];
 let agentStreamSetupError: Error | undefined;
+let simulateGatewayExhaustion = false;
+let gatewayFixtureRequests = 0;
 let agentRawStreamError: Error | undefined;
 let agentStreamAttempts = 0;
 let agentMetadataStalls = false;
@@ -373,6 +376,22 @@ mock.module("@/app/config", () => ({
       agentStreamOptions.push(options);
       agentStreamAttempts++;
       onAgentAttempt?.(agentStreamAttempts);
+      if (simulateGatewayExhaustion) {
+        return realWebAgent.stream({
+          prompt: "Synthetic gateway retry proof",
+          options: {
+            model: {
+              id: "gpt-6.3-astra",
+              gatewayProtocols: ["openai-responses"],
+              gatewayConfig: {
+                baseURL: "https://retry.fixture.invalid/v1",
+                apiKey: "fixture-only",
+              },
+            },
+            toolset: [],
+          },
+        });
+      }
       if (
         !agentSkipReviewAttestation &&
         typeof options.onReviewSubmission === "function"
@@ -868,6 +887,8 @@ beforeEach(() => {
   meteredDebits.mockClear();
   onDurableSleep = undefined;
   agentStreamSetupError = undefined;
+  simulateGatewayExhaustion = false;
+  gatewayFixtureRequests = 0;
   agentRawStreamError = undefined;
   agentStreamAttempts = 0;
   agentMetadataStalls = false;
@@ -1598,6 +1619,196 @@ describe("runAgentWorkflow", () => {
       },
     );
   }
+
+  test.each([
+    {
+      label: "verified exhausted Gateway 502",
+      status: 502,
+      verified: true,
+      expected: [3, 1, 0],
+    },
+    {
+      label: "generic Gateway 502",
+      status: 502,
+      verified: false,
+      expected: [15, 5, 4],
+    },
+    {
+      label: "ordinary provider 503",
+      status: 503,
+      verified: false,
+      expected: [15, 5, 4],
+    },
+    {
+      label: "ordinary provider 429",
+      status: 429,
+      verified: false,
+      expected: [15, 5, 4],
+    },
+  ])(
+    "real SDK retry policy: $label",
+    async ({ status, verified, expected }) => {
+      const originalFetch = globalThis.fetch;
+      simulateGatewayExhaustion = true;
+      globalThis.fetch = Object.assign(
+        async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url !== "https://retry.fixture.invalid/v1/responses")
+            throw new Error("Unexpected external fixture request");
+          gatewayFixtureRequests++;
+          const requestId = `gw_1798384211787_${gatewayFixtureRequests.toString(36).padStart(6, "0")}`;
+          return Response.json(
+            {
+              error: verified
+                ? {
+                    type: "UpstreamError",
+                    message: "All compatible upstream routes failed.",
+                    requestId,
+                    failures: ["conifer: Upstream 503: unavailable"],
+                  }
+                : {
+                    type: "provider_error",
+                    message: "Synthetic transient provider failure",
+                  },
+            },
+            {
+              status,
+              headers: {
+                "x-gateway-request-id": requestId,
+                "retry-after-ms": "1",
+              },
+            },
+          );
+        },
+        { preconnect: () => {} },
+      );
+      try {
+        await expect(runAgentWorkflow(makeOptions())).rejects.toThrow();
+        expect([
+          gatewayFixtureRequests,
+          agentStreamAttempts,
+          sleepCalls.length,
+        ]).toEqual(expected);
+        expect(meteredDebits).not.toHaveBeenCalled();
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    },
+  );
+
+  test("verified exhausted gateway after a completed tool step retains saved progress and prior metered usage", async () => {
+    const originalFetch = globalThis.fetch;
+    mockModelCostCatalog = [
+      {
+        id: "gpt-4",
+        name: "Priced fixture",
+        modelType: "language",
+        cost: { input: 2, output: 6 },
+      },
+    ];
+    agentFinishReason = "tool-calls";
+    agentAssistantParts = [
+      { type: "text", text: "Completed prior work" },
+      {
+        type: "tool-read",
+        state: "output-available",
+        toolCallId: "fixture-read",
+        input: { path: "fixture" },
+        output: { success: true },
+      },
+    ];
+    agentStreamParts = [
+      { type: "text-start", id: "progress" },
+      { type: "text-delta", id: "progress", delta: "Completed prior work" },
+      { type: "text-end", id: "progress" },
+      {
+        type: "finish-step",
+        finishReason: "tool-calls",
+        usage: agentTotalUsage,
+      },
+    ];
+    agentResponseMessages = [
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "fixture-read",
+            toolName: "read",
+            input: { path: "fixture" },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolCallId: "fixture-read",
+            toolName: "read",
+            output: { type: "json", value: { success: true } },
+          },
+        ],
+      },
+    ];
+    agentResponse = { messages: agentResponseMessages };
+    onAgentAttempt = (attempt) => {
+      if (attempt === 2) simulateGatewayExhaustion = true;
+    };
+    globalThis.fetch = Object.assign(
+      async (input: RequestInfo | URL) => {
+        if (String(input) !== "https://retry.fixture.invalid/v1/responses")
+          throw new Error("Unexpected external fixture request");
+        gatewayFixtureRequests++;
+        const requestId = `gw_1798384211787_${gatewayFixtureRequests.toString(36).padStart(6, "0")}`;
+        return Response.json(
+          {
+            error: {
+              type: "UpstreamError",
+              message: "All compatible upstream routes failed.",
+              requestId,
+              failures: ["conifer: Upstream 503: unavailable"],
+            },
+          },
+          {
+            status: 502,
+            headers: {
+              "x-gateway-request-id": requestId,
+              "retry-after-ms": "1",
+            },
+          },
+        );
+      },
+      { preconnect: () => {} },
+    );
+    try {
+      await expect(
+        runAgentWorkflow(makeOptions({ maxSteps: 5 })),
+      ).rejects.toThrow();
+      expect([
+        gatewayFixtureRequests,
+        agentStreamAttempts,
+        sleepCalls.length,
+      ]).toEqual([3, 2, 0]);
+      expect(meteredDebits).toHaveBeenCalledTimes(1);
+      expect(
+        spies.persistAssistantMessageInternal.mock.calls.some(
+          (call) =>
+            JSON.stringify(call).includes("Completed prior work") &&
+            JSON.stringify(call).includes("fixture-read"),
+        ),
+      ).toBe(true);
+      expect(
+        spies.persistAssistantMessage.mock.calls.some(
+          (call) =>
+            JSON.stringify(call).includes("Completed prior work") &&
+            JSON.stringify(call).includes("fixture-read"),
+        ),
+      ).toBe(true);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 
   test("permanent Muse route 404 in a streamed error is not converted into no-output or retried", async () => {
     agentRawStreamError = paidRouteUnavailableError();

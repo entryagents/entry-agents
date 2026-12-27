@@ -8912,7 +8912,10 @@ const runAgentStep = async (
     });
 
     const errorCategory = classifyChatError(errorWithStepTiming);
+    // Preserve the SDK retry exhaustion envelope before the underlying
+    // provider error is unwrapped for status/timing and safe UI reporting.
     const terminalProviderError =
+      isTerminalProviderApiError(stepError) ||
       isTerminalProviderApiError(errorWithStepTiming);
     const recoveryAction = terminalProviderError
       ? undefined
