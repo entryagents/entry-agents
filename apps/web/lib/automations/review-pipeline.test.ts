@@ -45,6 +45,9 @@ let separateSessionCreates: number;
 let separateChatCreates: number;
 let separateMessageCreates: number;
 let atomicSetupCalls: number;
+let standaloneSetupCalls: number;
+let beforeAutomaticSetup: (() => Promise<void>) | undefined;
+let startShouldThrow: boolean;
 let balanceCents: number;
 let billedPlan: string;
 let billingAnchor: Date | null;
@@ -59,6 +62,11 @@ let denyAfter: number;
 const touched = new Set<string>();
 const intents = new Map<string, Row>();
 let onCancel: (() => Promise<void>) | undefined;
+let raceOnEmptyStop: boolean;
+let stopWriteFailure: boolean;
+let stopAlwaysConflict: boolean;
+let stopCASAttempts: (string | null)[];
+let cancelledWorkflowIds: string[];
 let killedCommands: string[] = [];
 let clearedCommands: unknown[] = [];
 const deferReason =
@@ -80,13 +88,15 @@ mock.module("workflow/api", () => ({
   start: async (_workflow: unknown, args: Row[]) => {
     startCount++;
     job = args[0];
+    if (startShouldThrow) throw new Error("fixture ambiguous start RPC");
     return { runId: "wrun_fixture" };
   },
   getHookByToken: async () => {
     throw new Error("fixture hook absent");
   },
-  getRun: () => ({
+  getRun: (runId: string) => ({
     cancel: async () => {
+      cancelledWorkflowIds.push(runId);
       await onCancel?.();
     },
   }),
@@ -160,15 +170,100 @@ mock.module("@/lib/db/sessions", () => ({
   clearOwnedActiveSandboxCommand: async (params: unknown) => {
     clearedCommands.push(params);
   },
-  setChatRunStatus: async () => null,
+  setChatRunStatus: async (
+    _chatId: string,
+    status: string,
+    guards?: { onlyIfActiveStreamId?: string | null },
+  ) => {
+    if (!chat) return false;
+    if (status === "cancelled") {
+      const expected = guards?.onlyIfActiveStreamId ?? null;
+      stopCASAttempts.push(expected);
+      if (stopWriteFailure) throw new Error("fixture stop write unavailable");
+      if (raceOnEmptyStop && expected === null) {
+        // Exact reviewer reproducer: an accepted launch claims the chat just
+        // before Stop's empty-slot CAS, so this write must fail.
+        raceOnEmptyStop = false;
+        chat = {
+          ...chat,
+          status: "running",
+          activeStreamId: "late-accepted-workflow",
+        };
+        return false;
+      }
+      if (stopAlwaysConflict || expected !== (chat.activeStreamId ?? null))
+        return false;
+    }
+    chat.status = status;
+    return true;
+  },
   claimChatActiveStreamId: async () => true,
-  compareAndSetChatActiveStreamId: async () => true,
+  compareAndSetChatActiveStreamId: async (
+    _chatId: string,
+    expected: string | null,
+    next: string | null,
+  ) => {
+    if (!chat || (chat.activeStreamId ?? null) !== expected) return false;
+    chat.activeStreamId = next;
+    return true;
+  },
   createChatMessageIfNotExists: async () => {
     separateMessageCreates++;
     return true;
   },
   getChatById: async () => chat,
   getSessionById: async () => session,
+}));
+function activeSetupConflict(review: Row, anyHead: boolean) {
+  return run &&
+    (["queued", "running"].includes(String(run.status)) ||
+      (anyHead &&
+        run.status === "completed" &&
+        String(run.headSha).toLowerCase() ===
+          String(review.headSha).toLowerCase())) &&
+    run.headSha !== "issue" &&
+    run.userId === review.userId &&
+    String(run.repoOwner).toLowerCase() ===
+      String(review.repoOwner).toLowerCase() &&
+    String(run.repoName).toLowerCase() ===
+      String(review.repoName).toLowerCase() &&
+    run.prNumber === review.prNumber &&
+    (anyHead ||
+      String(run.headSha).toLowerCase() ===
+        String(review.headSha).toLowerCase())
+    ? run
+    : undefined;
+}
+mock.module("@/lib/db/pr-review-admission", () => ({
+  createStandalonePrReviewSetup: async (setup: {
+    session: Row;
+    chat: Row;
+    review: Row;
+    initialMessage: Row;
+  }) => {
+    // Atomic fixture: no await between reading active reservation and committing
+    // the bundled setup. Actual scoped lock and transaction are tested separately.
+    const active =
+      setup.review.triggerType === "manual"
+        ? activeSetupConflict(setup.review, false)
+        : undefined;
+    if (active) return { kind: "active", run: active, sameHead: true };
+    standaloneSetupCalls++;
+    session = setup.session;
+    chat = { ...setup.chat, sessionId: session.id, status: "queued" };
+    run = {
+      ...setup.review,
+      id: "standalone-" + standaloneSetupCalls,
+      sessionId: session.id,
+      chatId: chat.id,
+    };
+    return {
+      kind: "created",
+      sessionRecord: session,
+      chatRecord: chat,
+      runRecord: run,
+    };
+  },
 }));
 mock.module("@/lib/db/automatic-review-requests", () => ({
   enqueueAutomaticReview: async (payload: Row) => {
@@ -228,6 +323,20 @@ mock.module("@/lib/db/automatic-review-requests", () => ({
     // Simulate a database failure before atomic commit. The real transaction
     // rollback at each write boundary is verified by the separate SQL fixture.
     if (failAutomaticSetup) throw new Error("fixture atomic setup failed");
+    await beforeAutomaticSetup?.();
+    const active = activeSetupConflict(setup.review, true);
+    if (active) {
+      const sameHead =
+        String(active.headSha).toLowerCase() ===
+        String(setup.review.headSha).toLowerCase();
+      Object.assign(claim, {
+        state: sameHead ? "discarded" : "pending",
+        claimToken: null,
+        hookToken: null,
+        reviewRunId: null,
+      });
+      return { kind: "active", run: active, sameHead };
+    }
     session = setup.session;
     chat = { ...setup.chat, sessionId: session.id, status: "queued" };
     run = {
@@ -238,7 +347,12 @@ mock.module("@/lib/db/automatic-review-requests", () => ({
     };
     expect(Array.isArray(setup.initialMessage.parts)).toBe(true);
     claim.reviewRunId = run.id;
-    return { sessionRecord: session, chatRecord: chat, runRecord: run };
+    return {
+      kind: "created",
+      sessionRecord: session,
+      chatRecord: chat,
+      runRecord: run,
+    };
   },
   beginAutomaticReviewStart: async (
     id: string,
@@ -389,6 +503,11 @@ const originalDb = process.env.POSTGRES_URL;
 beforeEach(() => {
   run = undefined;
   onCancel = undefined;
+  raceOnEmptyStop = false;
+  stopWriteFailure = false;
+  stopAlwaysConflict = false;
+  stopCASAttempts = [];
+  cancelledWorkflowIds = [];
   killedCommands = [];
   clearedCommands = [];
   deferred = undefined;
@@ -400,6 +519,9 @@ beforeEach(() => {
   separateChatCreates = 0;
   separateMessageCreates = 0;
   atomicSetupCalls = 0;
+  standaloneSetupCalls = 0;
+  beforeAutomaticSetup = undefined;
+  startShouldThrow = false;
   balanceCents = 100;
   billedPlan = "builder_monthly";
   billingAnchor = null;
@@ -468,7 +590,7 @@ beforeEach(() => {
       ]);
     if (url.endsWith("/pulls/7") && accept?.includes("diff"))
       return new Response(diff);
-    if (url.endsWith("/pulls/7"))
+    if (url.endsWith("/pulls/7") || url.endsWith("/pulls/8"))
       return Response.json({
         number: 7,
         state: "open",
@@ -1198,6 +1320,9 @@ test("automatic setup uses claimed bundle once and manual review preserves stand
   });
   expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
   expect(atomicSetupCalls).toBe(1);
+  // A terminal review may be intentionally rerun manually.
+  if (!run) throw new Error("missing active review");
+  run.status = "completed";
   const manual = await triggerPrReviewRun({
     userId: "user_fixture",
     repoOwner: "owner",
@@ -1212,7 +1337,8 @@ test("automatic setup uses claimed bundle once and manual review preserves stand
     separateSessionCreates,
     separateChatCreates,
     separateMessageCreates,
-  ]).toEqual([1, 1, 1, 1]);
+  ]).toEqual([1, 0, 0, 0]);
+  expect(standaloneSetupCalls).toBe(1);
 });
 
 test("free or expired users cannot launch webhook PR reviews, admins can", async () => {
@@ -1353,4 +1479,202 @@ test("stale starting receipt remains ambiguous and cannot be requeued", async ()
   expect(await reconcileDeferredAutomaticReviews()).toBe(0);
   expect(intents.get(sha)?.state).toBe("starting");
   expect(startCount).toBe(0);
+});
+
+test("concurrent manual requests for one payer and exact PR head admit only one workflow", async () => {
+  const request = {
+    userId: "user_fixture",
+    repoOwner: "owner",
+    repoName: "repo",
+    prNumber: 7,
+    headSha: sha,
+    triggerType: "manual" as const,
+  };
+  const results = await Promise.all([
+    triggerPrReviewRun(request),
+    triggerPrReviewRun(request),
+  ]);
+  expect(results.filter((result) => result.triggered)).toHaveLength(1);
+  expect(startCount).toBe(1);
+  expect(standaloneSetupCalls).toBe(1);
+  const accepted = results.find((result) => result.triggered);
+  const rejected = results.find((result) => !result.triggered);
+  expect(rejected).toMatchObject({
+    code: "REVIEW_ALREADY_RUNNING",
+    runId: accepted?.runId,
+    chatId: accepted?.chatId,
+  });
+});
+
+const manualRequest = {
+  userId: "user_fixture",
+  repoOwner: "owner",
+  repoName: "repo",
+  prNumber: 7,
+  headSha: sha,
+  triggerType: "manual" as const,
+};
+
+test("manual request for active automatic head returns existing run rather than start", async () => {
+  await event();
+  const original = run;
+  expect(await triggerPrReviewRun(manualRequest)).toMatchObject({
+    triggered: false,
+    code: "REVIEW_ALREADY_RUNNING",
+    runId: original?.id,
+    chatId: original?.chatId,
+  });
+  expect(startCount).toBe(1);
+});
+
+test("automatic receipt loses same-head atomic setup race to manual and does not start duplicate", async () => {
+  beforeAutomaticSetup = async () => {
+    expect((await triggerPrReviewRun(manualRequest)).triggered).toBe(true);
+  };
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(startCount).toBe(1);
+  expect(intents.get(sha)).toMatchObject({
+    state: "discarded",
+    claimToken: null,
+  });
+});
+
+test("manual review with distinct payer, PR or exact head is not blocked", async () => {
+  expect((await triggerPrReviewRun(manualRequest)).triggered).toBe(true);
+  expect(
+    (await triggerPrReviewRun({ ...manualRequest, userId: "other" })).triggered,
+  ).toBe(true);
+  expect(
+    (
+      await triggerPrReviewRun({
+        ...manualRequest,
+        userId: "other",
+        prNumber: 8,
+      })
+    ).triggered,
+  ).toBe(true);
+  currentHead = "b".repeat(40);
+  expect(
+    (
+      await triggerPrReviewRun({
+        ...manualRequest,
+        userId: "other",
+        prNumber: 8,
+        headSha: currentHead,
+      })
+    ).triggered,
+  ).toBe(true);
+  expect(startCount).toBe(4);
+});
+
+test("ambiguous manual launch stays active and blocks blind retry until terminal", async () => {
+  startShouldThrow = true;
+  const failed = await triggerPrReviewRun(manualRequest);
+  expect(failed).toMatchObject({
+    triggered: false,
+    reason: expect.stringContaining("could not be confirmed"),
+  });
+  expect(run?.status).toBe("queued");
+  startShouldThrow = false;
+  expect(await triggerPrReviewRun(manualRequest)).toMatchObject({
+    triggered: false,
+    code: "REVIEW_ALREADY_RUNNING",
+    runId: failed.runId,
+  });
+  expect(startCount).toBe(1);
+  if (!failed.chatId) throw new Error("missing fixture chat");
+  expect(
+    await stopChatBackedAutomationOrReview({
+      userId: manualRequest.userId,
+      chatId: failed.chatId,
+    }),
+  ).toEqual({ stopped: true });
+  expect(run?.status).toBe("cancelled");
+  expect((await triggerPrReviewRun(manualRequest)).triggered).toBe(true);
+  expect(startCount).toBe(2);
+});
+
+test("ambiguous launch racing explicit stop cannot release reservation before durably cancelling late owner", async () => {
+  startShouldThrow = true;
+  const first = await triggerPrReviewRun(manualRequest);
+  expect(first).toMatchObject({
+    triggered: false,
+    code: "REVIEW_START_UNCONFIRMED",
+  });
+  expect(run?.status).toBe("queued");
+  raceOnEmptyStop = true;
+  if (!first.chatId) throw new Error("missing fixture chat");
+  onCancel = async () => {
+    expect(chat?.status).toBe("cancelled");
+    expect(run?.status).toBe("cancelled");
+  };
+  expect(
+    await stopChatBackedAutomationOrReview({
+      userId: manualRequest.userId,
+      chatId: first.chatId,
+    }),
+  ).toEqual({ stopped: true });
+  expect(stopCASAttempts).toEqual([null, "late-accepted-workflow"]);
+  expect(cancelledWorkflowIds).toEqual(["late-accepted-workflow"]);
+  expect(chat).toMatchObject({ status: "cancelled", activeStreamId: null });
+  startShouldThrow = false;
+  expect((await triggerPrReviewRun(manualRequest)).triggered).toBe(true);
+  expect(startCount).toBe(2);
+});
+
+test("unconfirmed stop DB failure preserves attached active reservation and prevents duplicate", async () => {
+  startShouldThrow = true;
+  const first = await triggerPrReviewRun(manualRequest);
+  if (!first.chatId) throw new Error("missing fixture chat");
+  stopWriteFailure = true;
+  expect(
+    await stopChatBackedAutomationOrReview({
+      userId: manualRequest.userId,
+      chatId: first.chatId,
+    }),
+  ).toMatchObject({
+    stopped: false,
+    reason: expect.stringContaining("Could not confirm"),
+  });
+  expect(run?.status).toBe("queued");
+  expect(stopCASAttempts).toEqual([null]);
+  expect(cancelledWorkflowIds).toEqual([]);
+  startShouldThrow = false;
+  expect(await triggerPrReviewRun(manualRequest)).toMatchObject({
+    triggered: false,
+    code: "REVIEW_ALREADY_RUNNING",
+    runId: first.runId,
+  });
+  expect(startCount).toBe(1);
+});
+
+test("bounded repeated stop CAS conflicts preserve active review and do not call remote cancellation", async () => {
+  await event();
+  if (!chat?.id) throw new Error("missing fixture chat");
+  chat.activeStreamId = "active";
+  chat.status = "running";
+  stopAlwaysConflict = true;
+  expect(
+    await stopChatBackedAutomationOrReview({
+      userId: "user_fixture",
+      chatId: String(chat.id),
+    }),
+  ).toMatchObject({ stopped: false });
+  expect(stopCASAttempts).toEqual(["active", "active", "active"]);
+  expect(cancelledWorkflowIds).toEqual([]);
+  expect(run?.status).toBe("running");
+});
+
+test("automatic receipt rechecks a completed same-head manual review that commits during setup", async () => {
+  beforeAutomaticSetup = async () => {
+    expect((await triggerPrReviewRun(manualRequest)).triggered).toBe(true);
+    if (!run) throw new Error("missing fixture run");
+    run.status = "completed";
+  };
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(startCount).toBe(1);
+  expect(intents.get(sha)).toMatchObject({
+    state: "discarded",
+    claimToken: null,
+  });
 });

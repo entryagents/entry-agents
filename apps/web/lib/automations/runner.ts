@@ -56,6 +56,7 @@ import {
   touchAutomaticReviewRequest,
 } from "@/lib/db/automatic-review-requests";
 import type { AutomaticReviewScope } from "@/lib/review/automatic-request";
+import { createStandalonePrReviewSetup } from "@/lib/db/pr-review-admission";
 import { canTriggerReview } from "@/lib/github/review-permission";
 import { getInstallationsByInstallationId } from "@/lib/db/installations";
 import { resolveEntryUsersForRepoInstallation } from "@/lib/github/installation-users";
@@ -328,7 +329,10 @@ type PrReviewRunRequest = {
 };
 type PrReviewRunResult = {
   triggered: boolean;
-  code?: ManagedAccessCode;
+  code?:
+    | ManagedAccessCode
+    | "REVIEW_ALREADY_RUNNING"
+    | "REVIEW_START_UNCONFIRMED";
   runId?: string;
   chatId?: string;
   sessionId?: string;
@@ -790,7 +794,7 @@ async function triggerPrReviewRunInternal(
         };
       if (
         /^[a-f0-9]{40}$/i.test(params.headSha) &&
-        params.headSha !== actualHead
+        params.headSha.toLowerCase() !== actualHead.toLowerCase()
       ) {
         return {
           triggered: false,
@@ -798,7 +802,7 @@ async function triggerPrReviewRunInternal(
             "Pull request head changed before review; review the latest commit.",
         };
       }
-      params = { ...params, headSha: actualHead };
+      params = { ...params, headSha: actualHead.toLowerCase() };
     }
 
     const creditCheck = await checkUserCanAffordRun(params.userId);
@@ -905,40 +909,34 @@ async function triggerPrReviewRunInternal(
     parts: [{ type: "text", text: promptText }],
   };
 
-  const { sessionRecord, chatRecord, runRecord } = automaticClaim
+  const setupInput = {
+    session: sessionData,
+    chat: chatData,
+    review: runData,
+    initialMessage: { id: userMessage.id, parts: userMessage.parts },
+  };
+  const setup = automaticClaim
     ? await createClaimedPrReviewSetup(
         automaticClaim.id,
         automaticClaim.claimToken!,
-        {
-          session: sessionData,
-          chat: chatData,
-          review: runData,
-          initialMessage: { id: userMessage.id, parts: userMessage.parts },
-        },
+        setupInput,
       )
-    : await (async () => {
-        // Manual review/mentions retain their existing setup behavior.
-        const sessionRecord = await createSession(sessionData);
-        const chatRecord = await createChat({
-          ...chatData,
-          sessionId: sessionRecord.id,
-        });
-        const runRecord = await createPrReviewRun({
-          ...runData,
-          sessionId: sessionRecord.id,
-          chatId: chatRecord.id,
-        });
-        await createChatMessageIfNotExists({
-          id: userMessage.id,
-          chatId: chatRecord.id,
-          role: "user",
-          parts: userMessage.parts,
-        });
-        await setChatRunStatus(chatRecord.id, "queued", {
-          onlyIfActiveStreamId: null,
-        }).catch(() => {});
-        return { sessionRecord, chatRecord, runRecord };
-      })();
+    : await createStandalonePrReviewSetup(setupInput);
+  if (setup.kind === "active") {
+    return {
+      triggered: false,
+      ...(automaticClaim ? {} : { code: "REVIEW_ALREADY_RUNNING" as const }),
+      reason: setup.sameHead
+        ? setup.run.status === "completed"
+          ? "This exact commit already has a completed review."
+          : "A review is already running for this exact commit."
+        : DEFERRED_PR_REVIEW_REASON,
+      runId: setup.run.id,
+      ...(setup.run.chatId ? { chatId: setup.run.chatId } : {}),
+      ...(setup.run.sessionId ? { sessionId: setup.run.sessionId } : {}),
+    };
+  }
+  const { sessionRecord, chatRecord, runRecord } = setup;
 
   if (automaticClaim) {
     // Workspace setup can take time; pin the still-open exact head again
@@ -1159,6 +1157,26 @@ async function triggerPrReviewRunInternal(
     }
     const msg =
       err instanceof Error ? err.message : "Failed to start PR review workflow";
+    if (params.triggerType === "manual") {
+      // A rejected start RPC may already have been accepted by the engine.
+      // Retain the active reservation until the workflow settles or the user
+      // explicitly Stops this owned review; never release to a blind retry.
+      const reason =
+        "Manual review launch could not be confirmed. Open the existing run or stop it before requesting another review.";
+      await updatePrReviewRun(
+        runRecord.id,
+        { errorMessage: reason },
+        true,
+      ).catch(() => {});
+      return {
+        triggered: false,
+        code: "REVIEW_START_UNCONFIRMED",
+        runId: runRecord.id,
+        chatId: chatRecord.id,
+        sessionId: sessionRecord.id,
+        reason,
+      };
+    }
     await finalizePrReviewRunRecord({
       runId: runRecord.id,
       status: "failed",
@@ -1242,31 +1260,57 @@ export async function markLinkedRunCancelledForChat(
 export async function stopChatBackedAutomationOrReview(params: {
   userId: string;
   chatId: string;
-}): Promise<{ stopped: boolean }> {
-  const chat = await getChatById(params.chatId);
-  if (!chat) {
-    await markLinkedRunCancelledForChat(params.chatId, params.userId);
-    return { stopped: true };
+}): Promise<{ stopped: true } | { stopped: false; reason: string }> {
+  const conflictReason =
+    "Could not confirm that this review or automation stopped. Refresh and retry Stop before starting another run.";
+  let fencedChat: Awaited<ReturnType<typeof getChatById>>;
+  // The stream pointer can be claimed or handed off between read and write.
+  // Never release a linked active reservation on an unacknowledged cancellation.
+  // Retry only against a newly read, owned exact stream; no network calls are
+  // made while performing the guarded database transition.
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const chat = await getChatById(params.chatId);
+      if (!chat) {
+        // A confirmed missing chat cannot be claimed by a workflow.
+        await markLinkedRunCancelledForChat(params.chatId, params.userId);
+        return { stopped: true };
+      }
+      const ownedSession = await getSessionById(chat.sessionId);
+      if (ownedSession?.userId !== params.userId)
+        return {
+          stopped: false,
+          reason: "This run could not be verified as yours.",
+        };
+      const cancelled = await setChatRunStatus(params.chatId, "cancelled", {
+        onlyIfActiveStreamId: chat.activeStreamId ?? null,
+      });
+      if (cancelled) {
+        fencedChat = chat;
+        break;
+      }
+    }
+  } catch {
+    // A write may have committed despite a lost response. Preserve the review
+    // reservation until an explicit retry observes and confirms the fence.
+    return { stopped: false, reason: conflictReason };
   }
-
-  const ownedSession = await getSessionById(chat.sessionId);
-  if (ownedSession?.userId !== params.userId) return { stopped: false };
+  if (!fencedChat) return { stopped: false, reason: conflictReason };
+  const chat = fencedChat;
   const activeStreamId = chat.activeStreamId;
-  if (!activeStreamId) {
-    await setChatRunStatus(params.chatId, "cancelled", {
-      onlyIfActiveStreamId: null,
-    }).catch(() => {});
+
+  // Commit linked cancellation only AFTER the exact chat cancellation fence
+  // is durable. Keep the existing ordering before any remote cancellation.
+  let linkedCancelled = true;
+  try {
     await markLinkedRunCancelledForChat(params.chatId, params.userId);
-    return { stopped: true };
+  } catch {
+    linkedCancelled = false;
   }
-
-  // 1. Durably mark chat cancelled
-  await setChatRunStatus(params.chatId, "cancelled", {
-    onlyIfActiveStreamId: activeStreamId,
-  }).catch(() => {});
-
-  // Commit linked cancellation before any potentially slow remote stop.
-  await markLinkedRunCancelledForChat(params.chatId, params.userId);
+  if (!activeStreamId)
+    return linkedCancelled
+      ? { stopped: true }
+      : { stopped: false, reason: conflictReason };
 
   // 2. Kill only this workflow's active sandbox command.
   try {
@@ -1325,5 +1369,7 @@ export async function stopChatBackedAutomationOrReview(params: {
     }
   }
 
-  return { stopped: true };
+  return linkedCancelled
+    ? { stopped: true }
+    : { stopped: false, reason: conflictReason };
 }
