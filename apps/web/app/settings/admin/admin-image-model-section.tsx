@@ -205,7 +205,7 @@ export function AdminImageModelSection() {
                   modelRows.map((model) => (
                     <label
                       key={model.id}
-                      className="flex min-h-10 cursor-pointer items-center gap-2 border-b border-border/50 px-2 py-1.5 last:border-b-0"
+                      className="flex min-h-11 cursor-pointer items-center gap-2 border-b border-border/50 px-2 py-1.5 last:border-b-0"
                     >
                       <input
                         type="checkbox"
@@ -221,18 +221,14 @@ export function AdminImageModelSection() {
                         }
                       />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm">
+                        <span className="block break-words text-sm">
                           {model.label}
                         </span>
-                        <span className="block truncate text-[11px] text-muted-foreground">
+                        <span className="block break-words text-[11px] text-muted-foreground">
                           {model.details}
+                          {model.price !== null && <> · {model.price}/image</>}
                         </span>
                       </span>
-                      {model.price !== null && (
-                        <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                          {model.price} / image
-                        </span>
-                      )}
                     </label>
                   ))
                 )}
@@ -321,7 +317,7 @@ export function AdminImageModelSection() {
                     .map((model) => (
                       <label
                         key={model.id}
-                        className="flex min-h-10 cursor-pointer items-center gap-2 border-b border-border/50 px-2 last:border-b-0"
+                        className="flex min-h-11 cursor-pointer items-center gap-2 border-b border-border/50 px-2 last:border-b-0"
                       >
                         <input
                           type="checkbox"
@@ -353,14 +349,16 @@ export function AdminImageModelSection() {
                             }));
                           }}
                         />
-                        <span className="min-w-0 flex-1 truncate text-sm">
-                          {model.label}
-                        </span>
-                        {model.price !== null && (
-                          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                            {model.price}
+                        <span className="min-w-0 flex-1">
+                          <span className="block break-words text-sm">
+                            {model.label}
                           </span>
-                        )}
+                          {model.price !== null && (
+                            <span className="block break-words text-[11px] tabular-nums text-muted-foreground">
+                              {model.price}/image
+                            </span>
+                          )}
+                        </span>
                       </label>
                     ))
                 )}

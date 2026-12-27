@@ -92,6 +92,7 @@ export async function createGatewayImageContext(
     !isImageStorageConfigured()
   )
     return undefined;
+  let admittedModel: GatewayImageModel;
   try {
     const model = await resolveUserGatewayImageModel(identity.userId);
     if (
@@ -104,11 +105,19 @@ export async function createGatewayImageContext(
       ))
     )
       return undefined;
+    admittedModel = model;
   } catch {
     return undefined;
   }
 
   return {
+    ...(admittedModel.tariffs
+      ? {
+          qualities: [
+            ...new Set(admittedModel.tariffs.map((row) => row.quality)),
+          ],
+        }
+      : {}),
     generate: async (params) => {
       // Every tool call re-reads the user choice, image policy and access. A stale
       // callback cannot dispatch after the gate, model or price is disabled.
@@ -124,6 +133,11 @@ export async function createGatewayImageContext(
         resolveGatewayImageQuote(model, params.aspectRatio, params.quality);
       if (
         !model ||
+        model.id !== admittedModel.id ||
+        model.quoteVersion !== admittedModel.quoteVersion ||
+        model.costMicros !== admittedModel.costMicros ||
+        model.quality !== admittedModel.quality ||
+        model.defaultSize !== admittedModel.defaultSize ||
         !quote ||
         !budget.maySpend(quote.costMicros) ||
         !(await accessAllowed(

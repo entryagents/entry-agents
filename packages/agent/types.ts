@@ -476,6 +476,8 @@ export interface GenerateImageToolResult {
 }
 
 export interface GenerateImageToolContext {
+  /** Server-verified configurable qualities; absent for fixed legacy routes. */
+  qualities?: readonly string[];
   generate: (params: {
     prompt: string;
     aspectRatio: GenerateImageAspectRatio;

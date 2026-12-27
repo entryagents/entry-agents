@@ -87,6 +87,22 @@ try {
             `[...document.querySelectorAll("main button")].find(b=>b.textContent.trim()===${JSON.stringify(name)}).click()`,
           );
         };
+        if (state === "ready") {
+          const names =
+            await page.evaluate(`[...document.querySelectorAll("main span")]
+            .filter(e=>["GPT Image 2.6 Flare","GPT Image 2.6 Sunburst"].includes(e.textContent.trim()))
+            .filter(e=>e.getBoundingClientRect().width>0)
+            .map(e=>({name:e.textContent.trim(), clipped:e.scrollWidth>e.clientWidth+1 && getComputedStyle(e).overflowX==="hidden", ellipsis:getComputedStyle(e).textOverflow==="ellipsis"}))`);
+          for (const name of [
+            "GPT Image 2.6 Flare",
+            "GPT Image 2.6 Sunburst",
+          ]) {
+            assert.ok(
+              names.some((n) => n.name === name && !n.clipped && !n.ellipsis),
+              `full model name ${name} at ${screen}/${viewport.width}`,
+            );
+          }
+        }
         if (state === "ready" && process.env.IMAGE_POLICY_SCREENSHOTS_DIR) {
           await mkdir(process.env.IMAGE_POLICY_SCREENSHOTS_DIR, {
             recursive: true,
@@ -98,6 +114,19 @@ try {
               `${screen}-${viewport.width}.png`,
             ),
             await page.screenshot(),
+          );
+          await page.evaluate(
+            'document.documentElement.classList.toggle("dark")',
+          );
+          await writeFile(
+            join(
+              process.env.IMAGE_POLICY_SCREENSHOTS_DIR,
+              `${screen}-${viewport.width}-${viewport.mobile ? "dark" : "light"}.png`,
+            ),
+            await page.screenshot(),
+          );
+          await page.evaluate(
+            'document.documentElement.classList.toggle("dark")',
           );
         }
         if (screen === "admin") {

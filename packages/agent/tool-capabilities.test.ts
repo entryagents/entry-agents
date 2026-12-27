@@ -4,6 +4,7 @@ import { openAgent } from "./open-agent";
 const originalFetch = globalThis.fetch;
 const requests: string[][] = [];
 const messages: string[] = [];
+const imageSchemas: unknown[] = [];
 const model = {
   id: "fixture/model",
   gatewayProtocols: ["openai-chat"],
@@ -29,16 +30,21 @@ const vercel = {
 beforeEach(() => {
   requests.length = 0;
   messages.length = 0;
+  imageSchemas.length = 0;
   globalThis.fetch = Object.assign(
     async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       if (String(input) !== "https://fixture.invalid/v1/chat/completions")
         throw new Error("Blocked external request");
       const body = JSON.parse(String(init?.body)) as {
-        tools?: Array<{ function: { name: string } }>;
+        tools?: Array<{ function: { name: string; parameters?: unknown } }>;
         messages?: unknown;
       };
       requests.push(body.tools?.map((tool) => tool.function.name) ?? []);
       messages.push(JSON.stringify(body.messages ?? []));
+      imageSchemas.push(
+        body.tools?.find((tool) => tool.function.name === "generate_image")
+          ?.function.parameters,
+      );
       return Response.json({
         id: "fixture-completion",
         model: "fixture/model",
@@ -85,6 +91,8 @@ test("connected Vercel and configured image tools remain declared", async () => 
   expect(requests[0]).toContain("generate_image");
   expect(requests[0]).toContain("vercel_cli");
   expect(requests[0]).toContain("vercel_api");
+  expect(imageSchemas[0]).toBeDefined();
+  expect(JSON.stringify(imageSchemas[0])).not.toContain('"quality"');
 });
 test("explicit toolset cannot re-enable absent capability", async () => {
   await openAgent.generate({
@@ -128,4 +136,14 @@ test("direct execution still fails closed without capability context", async () 
     error: expect.stringContaining("No Vercel account"),
   });
   expect(requests).toEqual([]);
+});
+
+test("actual provider schema exposes only selected model's supported image quality choices", async () => {
+  await openAgent.generate({
+    prompt: "Make an image",
+    options: { model, generateImage: { ...image, qualities: ["low", "high"] } },
+  });
+  expect(imageSchemas[0]).toMatchObject({
+    properties: { quality: { enum: ["low", "high"] } },
+  });
 });

@@ -150,6 +150,9 @@ test("matrix direct command requires exact same chosen model, tuple and version 
       { ...high, quality: "unsupported" },
       active,
     ),
+  ).toEqual({ allowed: false, reason: "invalid-command" });
+  expect(
+    prepareDirectImageCommand(scope, { ...high, quality: "medium" }, active),
   ).toEqual({ allowed: false, reason: "size-unavailable" });
   expect(
     prepareDirectImageCommand(

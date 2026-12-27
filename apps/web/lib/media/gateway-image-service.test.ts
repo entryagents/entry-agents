@@ -268,7 +268,7 @@ test("agent quality override reserves and settles the selected matrix price, not
   };
   const onSettled = mock(() => {});
   const ctx = await context(true, onSettled);
-  expect(ctx).toBeDefined();
+  expect(ctx?.qualities).toEqual(["low", "high"]);
   await expect(
     ctx!.generate({ ...input, quality: "unsupported" }),
   ).rejects.toThrow("image_unavailable");
@@ -290,4 +290,16 @@ test("saved selected image access removed after capability creation never falls 
   currentModel = null;
   await expect(ctx!.generate(input)).rejects.toThrow("image_unavailable");
   expect(gatewayCalls).toBe(0);
+});
+
+test("model or matrix change after declaration cannot switch paid effect", async () => {
+  enabled = true;
+  const ctx = await context();
+  expect(ctx?.qualities).toBeUndefined();
+  currentModel = { ...model, id: "changed-model" };
+  await expect(ctx!.generate(input)).rejects.toThrow("image_unavailable");
+  currentModel = { ...model, quoteVersion: "a".repeat(64) };
+  await expect(ctx!.generate(input)).rejects.toThrow("image_unavailable");
+  expect(gatewayCalls).toBe(0);
+  expect(claimPrice).toBe(0);
 });

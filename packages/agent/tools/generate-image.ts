@@ -157,3 +157,22 @@ export const generateImageTool = tool({
     }
   },
 });
+
+// Only an app-owned context which proves supported qualities may advertise
+// that choice. Legacy providers keep their original no-quality tool contract.
+export function configuredGenerateImageTool(qualities?: readonly string[]) {
+  const available = [...new Set(qualities)].filter((value) =>
+    /^[A-Za-z0-9_-]{1,32}$/.test(value),
+  );
+  const inputSchema = available.length
+    ? generateImageInputSchema.extend({
+        quality: z
+          .enum(available as [string, ...string[]])
+          .optional()
+          .describe(
+            "Choose an available quality. Omit to use the selected image model's default.",
+          ),
+      })
+    : generateImageInputSchema.omit({ quality: true });
+  return { ...generateImageTool, inputSchema };
+}

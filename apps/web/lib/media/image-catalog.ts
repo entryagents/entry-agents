@@ -32,9 +32,19 @@ export interface GatewayImageModel {
   tariffs?: ImageTariff[];
   quoteVersion?: string;
 }
-const QUALITY = /^[A-Za-z0-9_-]{1,32}$/;
+// Wire contract shared with gateway image-routes.js. New provider qualities
+// require a deliberate update to both catalogs.
+const QUALITY = new Set([
+  "low",
+  "medium",
+  "high",
+  "standard",
+  "hd",
+  "xhigh",
+  "max",
+]);
 export function isImageQuality(value: unknown): value is string {
-  return typeof value === "string" && QUALITY.test(value);
+  return typeof value === "string" && QUALITY.has(value);
 }
 function exactPriceMicros(price: unknown): number | null {
   if (
@@ -185,8 +195,7 @@ export function parseGatewayImageCatalog(
       new Set(sizes).size !== sizes.length ||
       !m.image_default_size ||
       !sizes.includes(m.image_default_size) ||
-      (m.image_quality !== undefined &&
-        !/^[A-Za-z0-9_-]{1,32}$/.test(m.image_quality))
+      (m.image_quality !== undefined && !isImageQuality(m.image_quality))
     )
       continue;
     const matrixPresent =

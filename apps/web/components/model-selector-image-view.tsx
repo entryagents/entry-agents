@@ -108,13 +108,13 @@ export function ModelSelectorImageView({ onBack }: { onBack: () => void }) {
               aria-pressed={selected === null && Boolean(data)}
               onClick={() => void select(null)}
               className={cn(
-                "flex min-h-10 w-full items-center gap-2 rounded-lg px-2 text-left hover:bg-muted/60 disabled:opacity-60",
+                "flex min-h-11 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-muted/60 disabled:opacity-60",
                 selected === null && data && "bg-muted/60",
               )}
             >
               <span className="min-w-0 flex-1">
                 <span className="block text-sm sm:text-xs">Plan default</span>
-                <span className="block truncate text-[11px] text-muted-foreground">
+                <span className="block break-words text-[11px] text-muted-foreground">
                   {inherited ? inherited.name : "No eligible default"}
                 </span>
               </span>
@@ -130,7 +130,7 @@ export function ModelSelectorImageView({ onBack }: { onBack: () => void }) {
                 aria-pressed={selected === model.id}
                 onClick={() => void select(model.id)}
                 className={cn(
-                  "flex min-h-10 w-full items-center gap-2 rounded-lg px-2 text-left hover:bg-muted/60 disabled:opacity-60",
+                  "flex min-h-11 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-muted/60 disabled:opacity-60",
                   selected === model.id && "bg-muted/60",
                 )}
               >
@@ -139,18 +139,15 @@ export function ModelSelectorImageView({ onBack }: { onBack: () => void }) {
                   className="size-3.5 shrink-0"
                 />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm sm:text-xs">
+                  <span className="block break-words text-sm sm:text-xs">
                     {model.name}
                   </span>
-                  <span className="block truncate text-[11px] text-muted-foreground">
+                  <span className="block break-words text-[11px] text-muted-foreground">
                     {model.quality
                       ? `${model.quality} default`
                       : "Default quality"}{" "}
-                    · {model.defaultSize}
+                    · {formatImageRetailRange(model)}/image
                   </span>
-                </span>
-                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                  {formatImageRetailRange(model)}
                 </span>
                 <CheckIcon
                   className={cn(

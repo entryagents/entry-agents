@@ -46,6 +46,7 @@ test("only accepts a uniquely identified image model with bounded exact price an
     { image_sizes: ["001x1"], image_default_size: "001x1" },
     { image_default_size: "auto" },
     { image_sizes: [] },
+    { image_quality: "unknown" },
     { image_sizes: ["1024x1024", "1024x1024"] },
   ])
     expect(parseGatewayImageCatalog([{ ...image, ...mutation }])).toEqual([]);
@@ -106,6 +107,18 @@ test("matrix price always matches exact selected size/quality pair and default t
     quoteVersion: "a".repeat(64),
   });
   expect(quoteImagePair(model!, "1536x1024", "high")).toBeNull();
+  expect(
+    parseGatewayImageCatalog([
+      {
+        ...matrix,
+        image_qualities: ["low", "foo"],
+        image_tariffs: [
+          { size: "1024x1024", quality: "low", cost_usd: 0.02472 },
+          { size: "1536x1024", quality: "foo", cost_usd: 0.01992 },
+        ],
+      },
+    ]),
+  ).toEqual([]);
   expect(quoteImagePair(model!, "1536x1024")).toMatchObject({
     quality: "low",
     costMicros: 19920,
