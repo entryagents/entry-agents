@@ -804,6 +804,327 @@ async function automationCheck(page, viewport, theme, state, name) {
   return metrics;
 }
 
+async function transcriptCheck(page, viewport, theme, state, name) {
+  await page.wait("document.querySelector('a[data-workspace-file]')");
+  await delay(400);
+  const metrics = await page.evaluate(`(() => {
+    const host=document.querySelector('main'), bubble=document.querySelector('.sable-user-card');
+    const row=document.querySelector('[data-find-msg-id=assistant]');
+    const footer=row.querySelector('button[aria-label="Copy assistant response"]')?.parentElement.parentElement;
+    const usage=row.querySelector('button[aria-label^="Show usage breakdown"]');
+    const f=footer?.getBoundingClientRect(), u=usage?.getBoundingClientRect(), b=bubble.getBoundingClientRect();
+    const cost=usage?.querySelector(".tabular-nums"), cr=cost?.getBoundingClientRect();
+    const alert=row.querySelector('[role=alert]'), alertBody=alert?.lastElementChild;
+    const range=alertBody?document.createRange():null;if(range)range.selectNodeContents(alertBody);
+    const bounds=alert?.getBoundingClientRect();
+    return {bodyOverflow:document.documentElement.scrollWidth>innerWidth,hostOverflow:host.scrollWidth>host.clientWidth,
+      bubble:{width:b.width,height:b.height},footer:f?{width:f.width,scrollWidth:footer.scrollWidth}:null,
+      usage:u?{left:u.left,right:u.right,footerRight:f.right,costRight:cr?.right,costText:cost?.textContent,label:usage.getAttribute("aria-label")}:null,
+      notice:alert?{text:alertBody.textContent,allVisible:[...range.getClientRects()].every(r=>r.left>=bounds.left&&r.right<=bounds.right&&r.top>=bounds.top&&r.bottom<=bounds.bottom),width:alertBody.clientWidth,scrollWidth:alertBody.scrollWidth}:null,
+      fakeButtons:row.querySelectorAll('.group[role=button][tabindex="0"]').length,
+      markdown:row.querySelector('.sable-md').innerText.includes('Final result retained.'),
+      userScroll:bubble.firstElementChild.scrollHeight>bubble.firstElementChild.clientHeight};
+  })()`);
+  if (state === "idle" || state === "readonly") {
+    const bubble = "document.querySelector('.sable-user-card')";
+    const scroll = `(${bubble}).firstElementChild`;
+    const actions = `(${bubble}).nextElementSibling`;
+    const nested = await page.evaluate(`(() => {
+      const child=${scroll}; child.scrollIntoView({block:'start'}); child.scrollTop=0; child.focus();
+      const active=document.activeElement===child;
+      const defaultAllowed=child.dispatchEvent(new KeyboardEvent("keydown",{key:" ",bubbles:true,cancelable:true}));
+      return {active,defaultAllowed,actionsActive:${state === "idle" ? `(${actions}).classList.contains("opacity-100")` : "false"}};
+    })()`);
+    metrics.userScrollFocus = nested;
+    assert.ok(
+      nested.active,
+      "Long prompt scroll container can receive keyboard focus",
+    );
+    assert.ok(
+      nested.defaultAllowed,
+      "Nested Space must not be consumed by bubble: " + JSON.stringify(nested),
+    );
+    assert.equal(
+      nested.actionsActive,
+      false,
+      "Scrolling does not toggle message actions",
+    );
+    for (const type of ["keyDown", "keyUp"])
+      await page.send("Input.dispatchKeyEvent", {
+        type,
+        key: " ",
+        code: "Space",
+        windowsVirtualKeyCode: 32,
+        nativeVirtualKeyCode: 32,
+        ...(type === "keyDown" ? { text: " " } : {}),
+      });
+    await page.wait(`(${scroll}).scrollTop>0`);
+    if (state === "readonly") {
+      equal(
+        await page.evaluate(`(${bubble}).getAttribute('role')`),
+        null,
+        "Read-only user bubble is not a button",
+      );
+      equal(
+        await page.evaluate(`(${bubble}).getAttribute('tabindex')`),
+        null,
+        "No inert user bubble tab stop",
+      );
+    } else {
+      await activate(page, bubble);
+      assert.ok(
+        await page.evaluate(`(${actions}).classList.contains('opacity-100')`),
+        "Direct Enter opens message actions",
+      );
+      const point = await page.evaluate(
+        `(() => {const el=${bubble};el.scrollIntoView({block:'center'});const b=el.getBoundingClientRect();return {x:b.left+10,y:b.top+22};})()`,
+      );
+      await page.send("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        button: "left",
+        clickCount: 1,
+        ...point,
+      });
+      await page.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        button: "left",
+        clickCount: 1,
+        ...point,
+      });
+      await page.wait(`!(${actions}).classList.contains('opacity-100')`);
+      await delay(100);
+      assert.equal(
+        await page.evaluate(`(${actions}).classList.contains('opacity-100')`),
+        false,
+        "Pointer bubble toggle closes actions once",
+      );
+    }
+  }
+  await page.evaluate(
+    "document.querySelector('[data-find-msg-id=assistant]').scrollIntoView({block:'end'})",
+  );
+  await capture(page, name);
+  const anchor = "document.querySelector('a[data-workspace-file]')";
+  await activate(page, anchor);
+  const point = await page.evaluate(
+    `(() => {const a=${anchor};a.scrollIntoView({block:"center"});const b=a.getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2};})()`,
+  );
+  await page.send("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    button: "left",
+    clickCount: 1,
+    ...point,
+  });
+  await page.send("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    button: "left",
+    clickCount: 1,
+    ...point,
+  });
+  metrics.fileCalls = await page.evaluate(
+    "window.fixtureCalls.filter(c=>c[0]==='open-file')",
+  );
+  assert.equal(metrics.bodyOverflow, false, "No horizontal document overflow");
+  assert.equal(
+    metrics.hostOverflow,
+    false,
+    "No horizontal transcript overflow",
+  );
+  assert.ok(
+    metrics.markdown && metrics.userScroll,
+    "Long prompt and markdown retained",
+  );
+  if (state === "failed") {
+    assert.ok(
+      metrics.notice?.allVisible &&
+        metrics.notice.scrollWidth <= metrics.notice.width + 1,
+      "Full long error notice wraps inside its card",
+    );
+    assert.ok(
+      metrics.notice.text.endsWith("f".repeat(180)),
+      "Exact error text retained",
+    );
+  }
+  if (["queued", "awaiting", "reconnect"].includes(state)) {
+    await bodyContains(
+      page,
+      state === "queued"
+        ? "Waiting for workspace"
+        : state === "awaiting"
+          ? "Waiting for you"
+          : "Reconnecting",
+    );
+  }
+  assert.equal(
+    metrics.fileCalls.length,
+    2,
+    "Keyboard and pointer each open workspace link exactly once: " +
+      JSON.stringify(metrics),
+  );
+  assert.equal(
+    metrics.fakeButtons,
+    0,
+    "Assistant prose cannot be a fake button around real controls",
+  );
+  if (metrics.usage) {
+    assert.ok(
+      metrics.usage.right <= metrics.usage.footerRight + 1 &&
+        metrics.usage.costRight <= metrics.usage.footerRight + 1,
+      "Usage control and cost visible within footer: " +
+        JSON.stringify(metrics),
+    );
+    assert.equal(metrics.usage.costText, "$0.0123");
+    assert.ok(
+      metrics.usage.label.includes(
+        "An extremely long model name for gateway inference and deep reasoning",
+      ),
+    );
+    await activate(
+      page,
+      "document.querySelector('button[aria-label^=\"Show usage breakdown\"]')",
+    );
+    await bodyContains(page, "Turn Usage");
+    await press(page, "Escape");
+    await page.wait(
+      "document.activeElement.getAttribute('aria-label')?.startsWith('Show usage breakdown')",
+    );
+  }
+  if (state === "idle") {
+    const codeCopy = byText(".sable-md button", "Copy");
+    await activate(page, codeCopy);
+    await page.wait(
+      "window.fixtureCalls.some(c=>c[0]==='clipboard'&&c[1].includes('longIdentifier'))",
+    );
+    await activate(page, "document.querySelector('button.sable-work-line')");
+    await page.wait("document.querySelector('.sable-think button')");
+    await activate(page, "document.querySelector('.sable-think button')");
+    await page.wait(
+      "document.querySelector('.sable-think-body')?.innerText.includes('Reasoning fixture line 19')",
+    );
+    const bash =
+      "[...document.querySelectorAll('[role=button][aria-expanded]')].find(el=>el.textContent.startsWith('Bash'))";
+    await activate(page, bash);
+    await page.wait(
+      "document.querySelector('.sable-term-out')?.innerText.includes('z'.repeat(200))",
+    );
+    const read =
+      "[...document.querySelectorAll('[role=button][aria-expanded]')].find(el=>el.textContent.startsWith('Read'))";
+    await page.wait(`(${read})?.querySelector('button')`);
+    const file = `(${read}).querySelector('button')`;
+    const prior = await page.evaluate(
+      `(${read}).getAttribute('aria-expanded')`,
+    );
+    await activate(page, file);
+    const opens = await page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='open-file')",
+    );
+    assert.equal(
+      opens.length,
+      3,
+      "Read file chip keyboard callback once (without expanding parent)",
+    );
+    equal(
+      await page.evaluate(`(${read}).getAttribute('aria-expanded')`),
+      prior,
+      "Read file action must not toggle tool output",
+    );
+    await page.evaluate(`(${file}).focus()`);
+    for (const type of ["keyDown", "keyUp"])
+      await page.send("Input.dispatchKeyEvent", {
+        type,
+        key: " ",
+        code: "Space",
+        windowsVirtualKeyCode: 32,
+        nativeVirtualKeyCode: 32,
+        ...(type === "keyDown" ? { text: " " } : {}),
+      });
+    await page.wait(
+      "window.fixtureCalls.filter(c=>c[0]==='open-file').length===4",
+    );
+    equal(
+      await page.evaluate(`(${read}).getAttribute('aria-expanded')`),
+      prior,
+      "Space activates file without expanding parent",
+    );
+    await activate(page, read);
+    await page.wait(`(${read}).getAttribute('aria-expanded')==='true'`);
+    await capture(page, name + "-expanded");
+  }
+  if (state !== "active") {
+    await activate(
+      page,
+      "document.querySelector('[aria-label=\"Copy assistant response\"]')",
+    );
+    assert.equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='copy-assistant').length",
+      ),
+      1,
+    );
+  }
+  return metrics;
+}
+async function sidebarRowCheck(page, viewport, theme, state, name) {
+  const row = "document.querySelector('.side-row-open')";
+  await page.wait(row);
+  const metrics = await page.evaluate(
+    `(() => {const r=document.querySelector('.side-row-open').getBoundingClientRect(),a=document.querySelector('.side-row-action').getBoundingClientRect();return {rowHeight:r.height,actionWidth:a.width,actionHeight:a.height,inside:a.right<=innerWidth,overflow:document.documentElement.scrollWidth>innerWidth};})()`,
+  );
+  await capture(page, name);
+  await activate(page, row);
+  assert.equal(
+    await page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='session-open').length",
+    ),
+    1,
+  );
+  await activate(page, "document.querySelector('.side-row-action')");
+  await activate(page, byText("[role=menuitem]", "Rename chat"));
+  await page.wait("document.querySelector('input[aria-label=\"Chat title\"]')");
+  const input = "document.querySelector('input[aria-label=\"Chat title\"]')";
+  await page.evaluate(`(${input}).focus();(${input}).select()`);
+  await page.send("Input.insertText", { text: "Updated fixture title" });
+  await page.wait(`(${input}).value==='Updated fixture title'`);
+  // Synthetic composing Enter as browsers dispatch it while confirming IME.
+  metrics.imeDefault = await page.evaluate(
+    `(${input}).dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true,cancelable:true}))`,
+  );
+  await delay(200);
+  metrics.renameCalls = await page.evaluate(
+    "window.fixtureCalls.filter(c=>c[0]==='rename')",
+  );
+  for (const key of ["Enter", "Escape"]) {
+    const result = await page.evaluate(
+      `(${input}).dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},isComposing:false,keyCode:229,bubbles:true,cancelable:true}))`,
+    );
+    assert.equal(result, true, "IME boundary keyCode229 ignored");
+    await page.wait(input);
+  }
+  assert.equal(
+    metrics.imeDefault,
+    true,
+    "Composing key not consumed: " + JSON.stringify(metrics),
+  );
+  assert.equal(
+    metrics.renameCalls.length,
+    0,
+    "IME confirmation must not rename",
+  );
+  assert.ok(await page.evaluate(`Boolean(${input})`), "Rename remains open");
+  await press(page, "Enter");
+  await page.wait(
+    "!document.querySelector('input[aria-label=\"Chat title\"]')",
+  );
+  assert.equal(
+    await page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='rename').length",
+    ),
+    1,
+    "Normal Enter renames exactly once",
+  );
+  return metrics;
+}
+
 try {
   const built = spawnSync(
     process.env.BUN ?? "bun",
@@ -910,6 +1231,34 @@ try {
       }
     }
   }
+  for (const viewport of [viewports[0], viewports[2]])
+    for (const theme of ["light", "dark"]) {
+      for (const state of [
+        "idle",
+        "active",
+        "failed",
+        "readonly",
+        "queued",
+        "awaiting",
+        "reconnect",
+      ])
+        await runCase(
+          origin,
+          "transcript",
+          viewport,
+          theme,
+          state,
+          transcriptCheck,
+        );
+      await runCase(
+        origin,
+        "sidebar-row",
+        viewport,
+        theme,
+        "pending",
+        sidebarRowCheck,
+      );
+    }
   const passed = report.filter((item) => item.passed).length;
   console.log(
     `UI fixture contracts: ${passed}/${report.length} passed${mutateSpacing ? " (spacing mutation injected)" : ""}`,
@@ -923,5 +1272,10 @@ try {
     );
   if (browser) await browser.close();
   if (server) await new Promise((resolve) => server.close(resolve));
-  await rm(work, { recursive: true, force: true });
+  await rm(work, {
+    recursive: true,
+    force: true,
+    maxRetries: 3,
+    retryDelay: 100,
+  });
 }

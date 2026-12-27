@@ -1,64 +1,65 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { useUserPreferences } from "@/hooks/use-user-preferences";
 
 const MIN_PCT = 5;
 const MAX_PCT = 98;
 const DEFAULT_PCT = 95;
+const validThreshold = (value: unknown): value is number =>
+  typeof value === "number" &&
+  Number.isInteger(value) &&
+  value >= MIN_PCT &&
+  value <= MAX_PCT;
 
 export function CompactionThresholdSlider() {
-  const [percent, setPercent] = useState<number>(DEFAULT_PCT);
+  const { preferences, loading, error, updatePreferences } =
+    useUserPreferences();
+  const [draft, setDraft] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
-  const [savedNotice, setSavedNotice] = useState(false);
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const savingRef = useRef(false);
+  const [notice, setNotice] = useState<
+    { kind: "saved"; threshold: number } | { kind: "failed" } | null
+  >(null);
+  const confirmed = preferences?.compactionThreshold;
+  const available = !loading && !error && validThreshold(confirmed);
+  const percent = draft ?? (validThreshold(confirmed) ? confirmed : null);
+  const dirty = available && percent !== confirmed;
+  const showSaved =
+    notice?.kind === "saved" &&
+    available &&
+    !dirty &&
+    notice.threshold === confirmed;
+  const showFailed = notice?.kind === "failed";
 
   useEffect(() => {
-    let active = true;
-    fetch("/api/settings/preferences")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { compactionThreshold?: number } | null) => {
-        if (!active || !data) return;
-        const val = data.compactionThreshold;
-        if (typeof val === "number" && val >= MIN_PCT && val <= MAX_PCT) {
-          setPercent(val);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
+    if (available && notice?.kind === "saved" && notice.threshold !== confirmed)
+      setNotice(null);
+  }, [available, confirmed, notice]);
 
-  const persist = async (next: number) => {
-    setSaving(true);
-    try {
-      const res = await fetch("/api/settings/preferences", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ compactionThreshold: next }),
-      });
-      if (res.ok) {
-        setSavedNotice(true);
-        window.setTimeout(() => setSavedNotice(false), 1500);
-      }
-    } finally {
-      setSaving(false);
-    }
+  const change = (next: number) => {
+    if (!available || saving || !validThreshold(next)) return;
+    setDraft(next);
+    setNotice(null);
   };
 
-  const handleChange = (next: number, immediate = false) => {
-    const clamped = Math.min(MAX_PCT, Math.max(MIN_PCT, Math.round(next)));
-    setPercent(clamped);
-    if (saveTimerRef.current) {
-      clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    if (immediate) {
-      void persist(clamped);
-    } else {
-      saveTimerRef.current = setTimeout(() => {
-        void persist(clamped);
-      }, 250);
+  const persist = async () => {
+    if (!dirty || savingRef.current || !validThreshold(percent)) return;
+    savingRef.current = true;
+    setSaving(true);
+    setNotice(null);
+    try {
+      const result = await updatePreferences({ compactionThreshold: percent });
+      if (result.compactionThreshold !== percent)
+        throw new Error("Threshold was not confirmed");
+      setDraft(null);
+      setNotice({ kind: "saved", threshold: percent });
+    } catch {
+      setNotice({ kind: "failed" });
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
     }
   };
 
@@ -74,41 +75,68 @@ export function CompactionThresholdSlider() {
             reaches this percentage of the model&apos;s window. Default is 95%.
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
-          {savedNotice && (
-            <span className="text-[11px] text-muted-foreground">Saved</span>
+        <span className="shrink-0 font-mono text-sm font-medium tabular-nums text-foreground">
+          {percent === null ? "—" : `${percent}%`}
+        </span>
+      </div>
+      {available && percent !== null ? (
+        <>
+          <div className="space-y-1.5 pt-1">
+            <input
+              type="range"
+              min={MIN_PCT}
+              max={MAX_PCT}
+              step={1}
+              value={percent}
+              disabled={saving}
+              aria-label="Context compaction threshold percentage"
+              onChange={(event) => change(Number(event.target.value))}
+              className="h-7 w-full cursor-pointer accent-foreground"
+            />
+            <div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
+              <span>{MIN_PCT}%</span>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => change(DEFAULT_PCT)}
+                className="min-h-7 cursor-pointer text-muted-foreground transition-colors hover:text-foreground disabled:cursor-not-allowed"
+              >
+                Reset to {DEFAULT_PCT}%
+              </button>
+              <span>{MAX_PCT}%</span>
+            </div>
+          </div>
+          {(dirty || showSaved || showFailed) && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p
+                role={showFailed ? "alert" : "status"}
+                className="text-xs text-muted-foreground"
+              >
+                {showFailed
+                  ? "Could not save. Your change is not confirmed."
+                  : showSaved
+                    ? "Saved"
+                    : "Unsaved change"}
+              </p>
+              {dirty && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={persist}
+                  disabled={saving}
+                >
+                  {saving ? "Saving…" : showFailed ? "Retry save" : "Save"}
+                </Button>
+              )}
+            </div>
           )}
-          <span className="font-mono text-sm font-medium text-foreground tabular-nums">
-            {percent}%
-          </span>
-        </div>
-      </div>
-
-      <div className="space-y-1.5 pt-1">
-        <input
-          type="range"
-          min={MIN_PCT}
-          max={MAX_PCT}
-          step={1}
-          value={percent}
-          disabled={saving}
-          aria-label="Context compaction threshold percentage"
-          onChange={(e) => handleChange(Number.parseInt(e.target.value, 10))}
-          onPointerUp={() => handleChange(percent, true)}
-          className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-muted accent-foreground"
-        />
-        <div className="flex items-center justify-between text-[11px] text-muted-foreground tabular-nums">
-          <span>{MIN_PCT}%</span>
-          <button
-            type="button"
-            onClick={() => handleChange(DEFAULT_PCT, true)}
-            className="cursor-pointer text-muted-foreground transition-colors hover:text-foreground"
-          >
-            Reset to {DEFAULT_PCT}%
-          </button>
-          <span>{MAX_PCT}%</span>
-        </div>
-      </div>
+        </>
+      ) : (
+        <p role="status" className="text-xs text-muted-foreground">
+          Saved threshold is unavailable.
+        </p>
+      )}
     </section>
   );
 }

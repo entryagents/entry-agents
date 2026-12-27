@@ -478,23 +478,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
             "pt-1",
         )}
       >
-        <div
-          className="group min-w-0 w-full overflow-hidden"
-          // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- wraps nested interactive buttons
-          role="button"
-          tabIndex={0}
-          onClick={() => {
-            if (!readOnly) {
-              onToggleActions(m.id);
-            }
-          }}
-          onKeyDown={(event) => {
-            if (!readOnly && (event.key === "Enter" || event.key === " ")) {
-              event.preventDefault();
-              onToggleActions(m.id);
-            }
-          }}
-        >
+        <div className="group min-w-0 w-full overflow-hidden">
           <div className="sable-md min-w-0 break-words [overflow-wrap:anywhere] select-text">
             <SmoothedAssistantMarkdown
               content={chunk.part.text}
@@ -575,7 +559,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
     const footer = !isMessageStreaming ? (
       <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border/40 pt-1.5 select-none text-xs text-muted-foreground">
         {canCopyAssistant ? (
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               onClick={(event) => {
@@ -622,8 +606,11 @@ const ChatMessageRow = memo(function ChatMessageRow({
         ) : (
           <div />
         )}
-        <div className="flex items-center gap-2">
-          <TimelineStamp timestamp={startedAt} />
+        <div className="flex min-w-0 items-center gap-2">
+          <TimelineStamp
+            timestamp={startedAt}
+            className="shrink-0 whitespace-nowrap"
+          />
           <MessageModelPill metadata={m.metadata} modelOptions={modelOptions} />
         </div>
       </div>
@@ -673,6 +660,8 @@ const ChatMessageRow = memo(function ChatMessageRow({
         const p = group.part;
         if (p.type === "text") {
           if (p.text.length === 0) return null;
+          const userCardClass =
+            "sable-user-card min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-left transition-opacity";
           return (
             <div
               key={`${m.id}-${group.renderKey}`}
@@ -680,28 +669,32 @@ const ChatMessageRow = memo(function ChatMessageRow({
               className="flex min-w-0 justify-end py-2"
             >
               <div className="group flex w-fit min-w-0 max-w-[85%] sm:max-w-[80%] flex-col items-end">
-                <div
-                  className="sable-user-card min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-left transition-opacity"
-                  // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- wraps nested interactive UserMessageFold controls
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => {
-                    if (!readOnly) {
-                      onToggleActions(m.id);
-                    }
-                  }}
-                  onKeyDown={(event) => {
-                    if (
-                      !readOnly &&
-                      (event.key === "Enter" || event.key === " ")
-                    ) {
-                      event.preventDefault();
-                      onToggleActions(m.id);
-                    }
-                  }}
-                >
-                  <UserMessageFold text={p.text} />
-                </div>
+                {readOnly ? (
+                  <div className={userCardClass}>
+                    <UserMessageFold text={p.text} />
+                  </div>
+                ) : (
+                  <div
+                    className={userCardClass}
+                    // oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- retains rich, independently scrollable prompt content
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => onToggleActions(m.id)}
+                    onKeyDown={(event) => {
+                      if (
+                        event.defaultPrevented ||
+                        event.target !== event.currentTarget
+                      )
+                        return;
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        onToggleActions(m.id);
+                      }
+                    }}
+                  >
+                    <UserMessageFold text={p.text} />
+                  </div>
+                )}
                 {!readOnly && group.index === 0 && (
                   <div
                     data-open={userPopoverOpen || undefined}

@@ -10,6 +10,7 @@ let currentSession: {
 };
 
 const preferencesState = {
+  compactionThreshold: 73,
   defaultModelId: "anthropic/claude-haiku-4.5",
   defaultSubagentModelId: null as string | null,
   defaultSandboxType: "vercel" as const,
@@ -59,6 +60,7 @@ function createJsonRequest(method: "PATCH" | "GET", body?: unknown): Request {
 describe("/api/settings/preferences", () => {
   beforeEach(() => {
     currentSession = { user: { id: "user-1" } };
+    preferencesState.compactionThreshold = 73;
     preferencesState.defaultModelId = "anthropic/claude-haiku-4.5";
     preferencesState.defaultSubagentModelId = null;
     preferencesState.enabledModelIds = [];
@@ -89,6 +91,39 @@ describe("/api/settings/preferences", () => {
     expect(body.preferences.autoCreatePr).toBe(false);
     expect(body.preferences.defaultSandboxType).toBe("vercel");
     expect(body.preferences.globalSkillRefs).toEqual([]);
+  });
+
+  test("GET returns saved threshold nested under preferences; PATCH changes only requested threshold", async () => {
+    const { GET, PATCH } = await routeModulePromise;
+    const get = await GET(createJsonRequest("GET"));
+    expect(await get.json()).toMatchObject({
+      preferences: { compactionThreshold: 73 },
+    });
+    for (const threshold of [5, 95, 98]) {
+      const response = await PATCH(
+        createJsonRequest("PATCH", { compactionThreshold: threshold }),
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        preferences: { compactionThreshold: threshold, autoCommitPush: false },
+      });
+    }
+    expect(updateCalls).toEqual([
+      { compactionThreshold: 5 },
+      { compactionThreshold: 95 },
+      { compactionThreshold: 98 },
+    ]);
+  });
+
+  test("PATCH rejects out-of-range and fractional compaction thresholds without writing", async () => {
+    const { PATCH } = await routeModulePromise;
+    for (const threshold of [4, 99, 73.5]) {
+      const response = await PATCH(
+        createJsonRequest("PATCH", { compactionThreshold: threshold }),
+      );
+      expect(response.status).toBe(400);
+    }
+    expect(updateCalls).toEqual([]);
   });
 
   test("PATCH rejects invalid sandbox types", async () => {

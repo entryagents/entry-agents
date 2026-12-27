@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { PreferencesLoadGate } from "../_components/preferences-load-gate";
 import { ModelPreferencesSection } from "../preferences-section";
 import { CompactionThresholdSlider } from "./compaction-threshold-slider";
 
@@ -17,8 +18,9 @@ export default function ModelsPage() {
         </p>
       </div>
 
-      <ModelPreferencesSection />
-      <CompactionThresholdSlider />
+      <PreferencesLoadGate preserveDraft={<CompactionThresholdSlider />}>
+        <ModelPreferencesSection />
+      </PreferencesLoadGate>
     </div>
   );
 }

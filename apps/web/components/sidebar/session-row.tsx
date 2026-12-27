@@ -28,6 +28,7 @@ import { useSidebar } from "@/components/ui/sidebar";
 import { useIsMobile } from "@/hooks/use-mobile";
 import type { SessionWithUnread } from "@/hooks/use-sessions";
 import type { Project } from "@/lib/db/schema";
+import { isImeComposing } from "@/lib/ime-keyboard";
 import { formatCompactAge } from "@/lib/sessions/format-compact-age";
 import "./sable-sidebar.css";
 
@@ -300,6 +301,7 @@ export const SessionRow = memo(function SessionRow({
             void handleFinishRename();
           }}
           onKeyDown={(event) => {
+            if (isImeComposing(event.nativeEvent)) return;
             if (event.key === "Enter") {
               event.preventDefault();
               void handleFinishRename();
