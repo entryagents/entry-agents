@@ -206,15 +206,16 @@ describe("compact chat notice presentation", () => {
   });
 
   test("only exact support-required states offer a manual report, never recovery or allocation", () => {
-    for (const turnError of [
-      PROVISIONING_RECOVERY_REQUIRED_NOTICE,
-      RETAINED_LEGACY_WORKSPACE_NOTICE,
-    ]) {
+    for (const [turnError, reportKind] of [
+      [PROVISIONING_RECOVERY_REQUIRED_NOTICE, "setup-ended"],
+      [RETAINED_LEGACY_WORKSPACE_NOTICE, "retired-provider"],
+    ] as const) {
       const notice = resolveTurnStopNotice(
         { turnErrorCode: "WORKSPACE_RECOVERY_REQUIRED", turnError },
         false,
       )!;
       expect(notice.action).toBe("report");
+      expect(notice.reportKind).toBe(reportKind);
       const own = renderToStaticMarkup(
         <TurnStopNoticeRow notice={notice} showAction />,
       );
@@ -250,6 +251,7 @@ describe("compact chat notice presentation", () => {
         false,
       )!;
       expect(notice.action).toBeUndefined();
+      expect(notice.reportKind).toBeUndefined();
       expect(
         renderToStaticMarkup(<TurnStopNoticeRow notice={notice} showAction />),
       ).not.toContain("Report issue");

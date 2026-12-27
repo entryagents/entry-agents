@@ -13,7 +13,10 @@ import {
   compactUntypedChatNotice,
   expectedChatNoticeCategory,
 } from "./chat-notice-policy";
-import { resolveWorkspaceRecoveryNotice } from "./workspace-recovery-policy";
+import {
+  resolveWorkspaceRecoveryNotice,
+  type WorkspaceRecoveryReportKind,
+} from "./workspace-recovery-policy";
 import { isLeadIn, leadTitle } from "./lead-in";
 import { plural, thinkingHeadline } from "./timeline-util";
 
@@ -593,6 +596,7 @@ export type TurnStopNotice = {
   isHardError: boolean;
   detail?: string;
   action?: "usage" | "billing" | "report";
+  reportKind?: WorkspaceRecoveryReportKind;
   /** Exact synthetic server text, not an arbitrary matching substring. */
   duplicateText?: string;
 };
