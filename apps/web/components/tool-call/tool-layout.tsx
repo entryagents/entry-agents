@@ -189,6 +189,9 @@ export function ToolLayout({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    // The header may contain real buttons/links (e.g. a file chip).
+    // Do not steal their native keyboard activation.
+    if (e.defaultPrevented || e.target !== e.currentTarget) return;
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
       if (onHeaderClick) {

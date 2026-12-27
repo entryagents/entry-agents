@@ -796,7 +796,9 @@ export const SableTurnView = memo(function SableTurnView({
             }`}
             aria-hidden="true"
           />
-          <span>{stopNotice.text}</span>
+          <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+            {stopNotice.text}
+          </span>
         </div>
       )}
 

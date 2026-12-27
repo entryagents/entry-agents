@@ -1,3 +1,4 @@
+import { TranscriptFixture } from "./transcript-fixture";
 import { installManagedFixture } from "./managed-fixture";
 import type { UIMessage } from "ai";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
@@ -413,7 +414,20 @@ const ManagedFixture =
     ? installManagedFixture(state, record)
     : null;
 createRoot(root).render(
-  ManagedFixture ? (
+  surface === "transcript" || surface === "sidebar-row" ? (
+    <AppRouterContext.Provider value={router}>
+      <PathnameContext.Provider value="/fixture">
+        <Providers>
+          <TranscriptFixture
+            surface={surface}
+            state={state}
+            width={width}
+            record={record}
+          />
+        </Providers>
+      </PathnameContext.Provider>
+    </AppRouterContext.Provider>
+  ) : ManagedFixture ? (
     <AppRouterContext.Provider value={router}>
       <PathnameContext.Provider value="/fixture">
         <ManagedFixture surface={surface} />

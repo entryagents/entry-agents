@@ -388,26 +388,29 @@ export function MessageModelPill({
     displayCost !== undefined,
   );
 
+  const fullModelLabel = option?.label ?? displayLabel;
   const pill = (
-    <span className="inline-flex max-w-[380px] items-center gap-1 rounded px-1.5 py-0.5 text-[11px] leading-tight text-muted-foreground/70 transition-colors hover:text-muted-foreground">
+    <span className="inline-flex min-w-0 max-w-[min(380px,100%)] items-center gap-1 rounded px-1.5 py-0.5 text-[11px] leading-tight text-muted-foreground/70 transition-colors hover:text-muted-foreground">
       <ProviderIcon provider={provider} className="size-3 shrink-0" />
-      <span className="truncate">{shortLabel}</span>
+      <span className="min-w-0 truncate" title={fullModelLabel}>
+        {shortLabel}
+      </span>
       {displayCost !== undefined ? (
         <>
-          <span aria-hidden className="text-muted-foreground/40">
+          <span aria-hidden className="shrink-0 text-muted-foreground/40">
             ·
           </span>
-          <span className="tabular-nums font-medium text-foreground/80">
+          <span className="shrink-0 whitespace-nowrap tabular-nums font-medium text-foreground/80">
             {formatCostUsd(displayCost)}
           </span>
         </>
       ) : null}
       {totalTokens > 0 && displayCost === undefined ? (
         <>
-          <span aria-hidden className="text-muted-foreground/40">
+          <span aria-hidden className="shrink-0 text-muted-foreground/40">
             ·
           </span>
-          <span className="tabular-nums text-muted-foreground/80">
+          <span className="shrink-0 whitespace-nowrap tabular-nums text-muted-foreground/80">
             {formatTokenCount(totalTokens)} tok
           </span>
         </>
@@ -424,8 +427,8 @@ export function MessageModelPill({
       <PopoverTrigger asChild>
         <button
           type="button"
-          className="cursor-pointer rounded transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          aria-label="Show usage breakdown"
+          className="min-w-0 max-w-full cursor-pointer rounded transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          aria-label={`Show usage breakdown for ${fullModelLabel}${displayCost !== undefined ? `, ${formatCostUsd(displayCost)}` : totalTokens > 0 ? `, ${formatTokenCount(totalTokens)} tokens` : ""}`}
         >
           {pill}
         </button>
