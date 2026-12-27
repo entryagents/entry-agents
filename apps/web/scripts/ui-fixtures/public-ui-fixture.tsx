@@ -63,77 +63,80 @@ export function installPublicFixture(state: string, record: RecordCall) {
   const publicPage = state === "landing" || state.startsWith("login");
   const onboard = state.startsWith("onboard");
   let branchAttempts = 0;
-  window.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = new URL(
-      input instanceof Request ? input.url : String(input),
-      location.origin,
-    );
-    const method =
-      init?.method ?? (input instanceof Request ? input.method : "GET");
-    record("public-request", { path: url.pathname, method });
-    if (url.origin !== location.origin || method !== "GET")
-      return json(
-        { error: "Fixture blocks external and mutation requests" },
-        503,
+  window.fetch = Object.assign(
+    (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(
+        input instanceof Request ? input.url : String(input),
+        location.origin,
       );
-    if (url.pathname === "/api/auth/info")
-      return json(
-        publicPage
-          ? { user: undefined }
-          : {
-              ...signedIn,
-              ...(state === "onboard-install"
-                ? { hasGitHubAccount: true }
-                : {}),
+      const method =
+        init?.method ?? (input instanceof Request ? input.method : "GET");
+      record("public-request", { path: url.pathname, method });
+      if (url.origin !== location.origin || method !== "GET")
+        return json(
+          { error: "Fixture blocks external and mutation requests" },
+          503,
+        );
+      if (url.pathname === "/api/auth/info")
+        return json(
+          publicPage
+            ? { user: undefined }
+            : {
+                ...signedIn,
+                ...(state === "onboard-install"
+                  ? { hasGitHubAccount: true }
+                  : {}),
+              },
+        );
+      if (url.pathname === "/api/github/branches") {
+        branchAttempts++;
+        if (state === "branch-error" && branchAttempts === 1)
+          return json({ error: "Fixture unavailable" }, 503);
+        if (state === "branch-loading") return new Promise<Response>(() => {});
+        return json({
+          branches: [
+            "develop",
+            "main",
+            "feature/very-long-branch-name-for-the-branch-picker",
+          ],
+          defaultBranch: "develop",
+        });
+      }
+      if (url.pathname === "/api/projects")
+        return json({ projects: state === "new-empty" ? [] : [project] });
+      if (url.pathname === "/api/sessions")
+        return json({ sessions: [], archivedCount: 0 });
+      if (url.pathname === "/api/billing/me")
+        return json({
+          plan: "free",
+          planName: "Free",
+          creditBalanceCents: 100,
+          creditGrantCents: 100,
+        });
+      if (url.pathname === "/api/models")
+        return json({
+          models: [
+            {
+              id: "fixture-model",
+              name: "Fixture model",
+              provider: "anthropic",
+              context_window: 100000,
             },
-      );
-    if (url.pathname === "/api/github/branches") {
-      branchAttempts++;
-      if (state === "branch-error" && branchAttempts === 1)
-        return json({ error: "Fixture unavailable" }, 503);
-      if (state === "branch-loading") return new Promise<Response>(() => {});
-      return json({
-        branches: [
-          "develop",
-          "main",
-          "feature/very-long-branch-name-for-the-branch-picker",
-        ],
-        defaultBranch: "develop",
-      });
-    }
-    if (url.pathname === "/api/projects")
-      return json({ projects: state === "new-empty" ? [] : [project] });
-    if (url.pathname === "/api/sessions")
-      return json({ sessions: [], archivedCount: 0 });
-    if (url.pathname === "/api/billing/me")
-      return json({
-        plan: "free",
-        planName: "Free",
-        creditBalanceCents: 100,
-        creditGrantCents: 100,
-      });
-    if (url.pathname === "/api/models")
-      return json({
-        models: [
-          {
-            id: "fixture-model",
-            name: "Fixture model",
-            provider: "anthropic",
-            context_window: 100000,
+          ],
+          userPlan: { id: "fixture", modelAccess: "all" },
+          autoModeEnabled: false,
+        });
+      if (url.pathname === "/api/settings/preferences")
+        return json({
+          preferences: {
+            defaultModelId: "fixture-model",
+            defaultPermissionMode: "ask",
           },
-        ],
-        userPlan: { id: "fixture", modelAccess: "all" },
-        autoModeEnabled: false,
-      });
-    if (url.pathname === "/api/settings/preferences")
-      return json({
-        preferences: {
-          defaultModelId: "fixture-model",
-          defaultPermissionMode: "ask",
-        },
-      });
-    return json({ error: "Unknown fixture endpoint" }, 503);
-  };
+        });
+      return json({ error: "Unknown fixture endpoint" }, 503);
+    },
+    { preconnect: () => {} },
+  );
   return function PublicFixture() {
     const initial = state.startsWith("branch")
       ? new URLSearchParams({
