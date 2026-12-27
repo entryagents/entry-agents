@@ -303,3 +303,23 @@ test("model or matrix change after declaration cannot switch paid effect", async
   expect(gatewayCalls).toBe(0);
   expect(claimPrice).toBe(0);
 });
+
+test("sparse tariff at resolved aspect cannot reserve a different size before dispatch", async () => {
+  enabled = true;
+  currentModel = {
+    ...model,
+    sizes: ["1024x1024", "512x512"],
+    tariffs: [
+      { size: "1024x1024", quality: "low", costMicros: 24720 },
+      { size: "512x512", quality: "high", costMicros: 99000 },
+    ],
+    quoteVersion: "b".repeat(64),
+  };
+  const ctx = await context();
+  expect(ctx?.qualities).toEqual(["low", "high"]);
+  await expect(ctx!.generate({ ...input, quality: "high" })).rejects.toThrow(
+    "image_unavailable",
+  );
+  expect(claimPrice).toBe(0);
+  expect(gatewayCalls).toBe(0);
+});

@@ -509,3 +509,32 @@ test("matrix quality quote and version are exact on wire; never reuse default ta
   ).rejects.toThrow("image_request_unavailable");
   expect(requests).toHaveLength(calls);
 });
+
+test("sparse matrix never switches deterministic aspect size to obtain a different quality tariff", () => {
+  const sparse: GatewayImageModel = {
+    ...model,
+    sizes: ["512x512", "1024x1024", "1920x1080", "1536x1024"],
+    defaultSize: "512x512",
+    costMicros: 19920,
+    quality: "low",
+    quoteVersion: "a".repeat(64),
+    tariffs: [
+      { size: "512x512", quality: "low", costMicros: 19920 },
+      { size: "1024x1024", quality: "high", costMicros: 107000 },
+      { size: "1920x1080", quality: "low", costMicros: 24720 },
+      { size: "1536x1024", quality: "high", costMicros: 99000 },
+    ],
+  };
+  expect(resolveGatewayImageQuote(sparse, "1:1", "high")).toBeNull();
+  expect(resolveGatewayImageQuote(sparse, "16:9", "high")).toBeNull();
+  expect(resolveGatewayImageQuote(sparse, "4:3", "high")).toMatchObject({
+    size: "1536x1024",
+    quality: "high",
+    costMicros: 99000,
+  });
+  expect(resolveGatewayImageQuote(sparse, "1:1", "low")).toMatchObject({
+    size: "512x512",
+    quality: "low",
+    costMicros: 19920,
+  });
+});

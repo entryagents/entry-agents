@@ -26,16 +26,17 @@ export function resolveGatewayImageQuote(
     model.defaultSize,
     ...model.sizes.filter((s) => s !== model.defaultSize),
   ];
+  // Determine the size without considering price or quality. A missing
+  // tariff for that exact pair must never select another resolution, even
+  // when another size shares the aspect ratio or is a legacy approximation.
   const find = (rw: number, rh: number) =>
-    ordered
-      .map((size) => quoteImagePair(model, size, quality))
-      .find((quote) => {
-        const dims = quote && imageDimensions(quote.size);
-        return !!dims && dims[0] * rh === dims[1] * rw;
-      });
-  return (
-    find(w, h) ?? (w > h ? find(3, 2) : h > w ? find(2, 3) : undefined) ?? null
-  );
+    ordered.find((size) => {
+      const dims = imageDimensions(size);
+      return !!dims && dims[0] * rh === dims[1] * rw;
+    });
+  const size =
+    find(w, h) ?? (w > h ? find(3, 2) : h > w ? find(2, 3) : undefined);
+  return size ? quoteImagePair(model, size, quality) : null;
 }
 export function resolveGatewayImageSize(
   model: GatewayImageModel,
