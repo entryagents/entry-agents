@@ -13,3 +13,28 @@ Do not enable destructive cleanup in shared/production environments yet. The def
 ## Launch gate
 
 Before enabling in a shared environment, extend the machine-scoped atomic admission to remaining mutable commands, Git/files routes, provisioning/reconnect and provider-side SSH; quiesce background writers for the archive/delete window. Exercise race tests and verify end-to-end upload, delete, restore and provider billing with an isolated test VM. Until then do not promise loss-free deletion; default-disabled behavior is deliberate.
+
+## Legacy snapshot retention hold
+
+The cron/admin legacy 14-day snapshot reaper and the unused legacy overflow-cap
+eviction entry point are fail-closed too. Their previous code counted failed
+provider deletion or missing R2 configuration as success, cleared session
+references, and treated Boxd inventory age as proof of orphanhood, including
+snapshots referenced by live/newer sessions. A fixed cutoff also cannot express
+all existing plan-specific retention windows. Even checking references before
+delete is insufficient: provisioning/restore/pointer writers do not participate
+in a shared snapshot deletion claim, and legacy names do not establish backup
+identity or ownership. The installed Boxd SDK 0.2.14 documents snapshots as
+latest-only versions under a name, supports re-saving that name, and exposes
+`delete(name, { org? })` without an expected generation parameter
+(`dist/snapshots.js`, `dist/snapshots.d.ts`); Entry’s wrapper passes the name
+alone. Even a recent list response is not a version-fenced delete.
+
+These entry points now report zero actual legacy deletions/evictions and
+`legacyCleanupDisabled: true`. The legacy cleanup path performs no provider
+inventory, delete or session pointer access. Existing plan cap/retention metadata and restoration eligibility
+are unchanged, and the separate default-disabled isolated-canary superseded
+autosave GC invocation is preserved. Retaining legacy objects costs storage
+until a verified retention/recovery protocol can safely reconcile ownership,
+references, in-flight restores, confirmed backup identity and provider outcomes.
+Do not re-enable age-only or cap-only deletion to reclaim this storage.
