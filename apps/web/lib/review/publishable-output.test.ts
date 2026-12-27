@@ -139,6 +139,97 @@ describe("public review boundary", () => {
   });
 });
 
+describe("opt-in incomplete terminal comment recovery", () => {
+  const partial = {
+    verdict: "comment",
+    coverage: "partial",
+    summary: 'Coverage was incomplete. The label "summary": is illustrative.',
+    findings: [],
+    confidence: 2,
+  };
+  const prefix = "I inspected the changes. Unpublished narration.\n\n";
+  const recover = (text: string) =>
+    extractPrReviewPayload(text, true, { recoverTerminalComment: true });
+
+  test("the strict contract stays strict, while the opted-in review discards narration", () => {
+    const raw = prefix + block(partial);
+    expect(extractPrReviewPayload(raw).isStructuredReview).toBe(false);
+    const result = recover(raw);
+    expect(result).toEqual(extractPrReviewPayload(block(partial)));
+    expect(result.verdict).toBe("comment");
+    expect(JSON.stringify(result)).not.toContain("Unpublished narration");
+    expect(
+      recover(prefix + block({ ...partial, coverage: "unverified" })),
+    ).toMatchObject({ verdict: "comment", isStructuredReview: true });
+    expect(
+      extractMentionReply(prefix + block({ reply: "A reply." })),
+    ).toBeNull();
+  });
+
+  test("multiple or ambiguous fences, trailing prose and malformed JSON fail closed", () => {
+    for (const raw of [
+      prefix + block(partial) + "\nMore prose",
+      block(partial) + "\n" + block(partial),
+      prefix + "```text\nexample\n```\n" + block(partial),
+      prefix + "~~~text\n" + block(partial),
+      prefix + "<pre>\n" + block(partial),
+      prefix + " " + block(partial),
+      prefix + "> " + block(partial),
+      prefix + "`" + block(partial) + "`",
+      prefix + "```json\n{oops}\n```",
+      "x".repeat(16_384) + "\n" + block(partial),
+    ]) {
+      expect(recover(raw).isStructuredReview).toBe(false);
+    }
+  });
+
+  test("no recovered approval, request changes, findings, unknown keys or private markers", () => {
+    for (const raw of [
+      prefix + block({ ...partial, verdict: "approve", coverage: "complete" }),
+      prefix + block(review),
+      prefix + block({ ...partial, findings: review.findings }),
+      prefix + block({ ...partial, coverage: "complete" }),
+      prefix + block({ ...partial, coverage: undefined }),
+      prefix + block({ ...partial, reply: "Extra payload" }),
+      prefix + block({ ...partial, confidence: "2" }),
+      prefix + block({ ...partial, summary: "<think>private</think>" }),
+      prefix + block(partial).replace("Coverage", "\\u003cthink>"),
+      "<think>private</think>\n" + block(partial),
+      "ghp_abcdefgh12345678901234567890\n" + block(partial),
+      prefix +
+        block(partial).replace('"findings":[]', '"findings":[1],"findings":[]'),
+      prefix +
+        block(partial).replace(
+          '"verdict":"comment"',
+          '"verdict":"approve","\\u0076erdict":"comment"',
+        ),
+    ]) {
+      expect(recover(raw).isStructuredReview).toBe(false);
+    }
+  });
+
+  test("the last step must be finished and tool-free", () => {
+    for (const invalidPart of [
+      { type: "tool-github_read" },
+      { type: "text", text: prefix + block(partial), state: "streaming" },
+    ]) {
+      const raw = extractReviewFinalText([
+        { type: "step-start" },
+        { type: "text", text: prefix + block(partial) },
+        invalidPart,
+      ]);
+      expect(recover(raw).isStructuredReview).toBe(false);
+    }
+    const raw = extractReviewFinalText([
+      { type: "step-start" },
+      { type: "text", text: prefix + block(partial) },
+      { type: "step-start" },
+      { type: "reasoning", text: "Earlier payload cannot publish." },
+    ]);
+    expect(recover(raw).isStructuredReview).toBe(false);
+  });
+});
+
 describe("coverage-gated verdict", () => {
   test("approval is never emitted without explicitly complete coverage", () => {
     for (const coverage of [undefined, "partial", "unverified"]) {
