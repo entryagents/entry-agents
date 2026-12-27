@@ -79,7 +79,7 @@ test.skipIf(!port)(
       await recordWorkflowRunTelemetry({ ...base, finishReason: "error" });
       const rows =
         await sql`select workflow_run_id as id, phase_timing_json as timing, finish_reason as finish from workflow_run_telemetry order by id`;
-      expect(rows).toEqual([
+      expect([...rows]).toEqual([
         { id: "new", timing: measured, finish: "error" },
         { id: "old", timing: null, finish: "unknown" },
       ]);
@@ -90,7 +90,7 @@ test.skipIf(!port)(
       });
       const after =
         await sql`select count(*)::int as count, max((phase_timing_json->>'measuredAttempts')::int) as attempts from workflow_run_telemetry where workflow_run_id='new'`;
-      expect(after).toEqual([{ count: 1, attempts: 2 }]);
+      expect([...after]).toEqual([{ count: 1, attempts: 2 }]);
     } finally {
       await Promise.allSettled(
         clients.map((client) => client.end({ timeout: 2 })),
