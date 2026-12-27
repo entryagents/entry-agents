@@ -1,5 +1,6 @@
 import { installWorkspaceRemainingFixture } from "./workspace-remaining-fixture";
 import { TranscriptFixture } from "./transcript-fixture";
+import { ChatNoticesFixture } from "./chat-notices-fixture";
 import { useState, useEffect } from "react";
 import { installManagedFixture } from "./managed-fixture";
 import type { UIMessage } from "ai";
@@ -538,6 +539,14 @@ createRoot(root).render(
               <RemainingFixture />
             </ReviewProvider>
           </GitPanelProvider>
+        </Providers>
+      </PathnameContext.Provider>
+    </AppRouterContext.Provider>
+  ) : surface === "chat-notices" ? (
+    <AppRouterContext.Provider value={router}>
+      <PathnameContext.Provider value="/fixture">
+        <Providers>
+          <ChatNoticesFixture state={state} width={width} record={record} />
         </Providers>
       </PathnameContext.Provider>
     </AppRouterContext.Provider>

@@ -9,6 +9,16 @@ import {
   shouldRenderGitDataPart,
 } from "@/lib/chat-streaming-state";
 import { getAppliedChangedFilePaths } from "@/lib/chat/turn-versions";
+import {
+  compactUntypedChatNotice,
+  expectedChatNoticeCategory,
+} from "./chat-notice-policy";
+import {
+  PROVISIONING_RECOVERY_REQUIRED_NOTICE,
+  PROVISIONING_STATE_UNKNOWN_NOTICE,
+  PROVISIONING_STILL_RUNNING_NOTICE,
+  RETAINED_LEGACY_WORKSPACE_NOTICE,
+} from "@/lib/sandbox/provisioning-blockers";
 import { isLeadIn, leadTitle } from "./lead-in";
 import { plural, thinkingHeadline } from "./timeline-util";
 
@@ -583,22 +593,181 @@ function isPartRunningTool(
   );
 }
 
-/** Shared, presentation-only stop notice. Never turn an ordinary assistant
- * text part into an error unless the server actually supplied stop metadata. */
+export type TurnStopNotice = {
+  text: string;
+  isHardError: boolean;
+  detail?: string;
+  action?: "usage" | "billing";
+  /** Exact synthetic server text, not an arbitrary matching substring. */
+  duplicateText?: string;
+};
+
+/** Display-only policy. Only a structured server signal can recommend
+ * account changes; provider failures and ordinary assistant prose cannot. */
 export function resolveTurnStopNotice(
   metadata: WebAgentUIMessage["metadata"],
   isStreaming: boolean,
-): { text: string; isHardError: boolean } | null {
+  parts?: WebAgentUIMessagePart[],
+): TurnStopNotice | null {
   if (metadata?.windowExhausted)
-    return { text: "You've hit your usage limit", isHardError: false };
+    return {
+      text: "Usage limit reached",
+      isHardError: false,
+      action: "usage",
+    };
   if (metadata?.creditExhausted)
-    return { text: "You're out of credit", isHardError: false };
+    return {
+      text: "Credit exhausted",
+      isHardError: false,
+      action: "billing",
+    };
   if (metadata?.turnSpendCapped)
-    return { text: "Turn spend cap reached", isHardError: false };
+    return {
+      text: "Turn spend limit reached",
+      isHardError: false,
+      detail: "Send a follow-up to continue.",
+    };
   if (metadata?.turnTimedOut)
-    return { text: "Turn duration limit reached", isHardError: false };
-  if (!isStreaming && metadata?.turnError?.trim())
-    return { text: metadata.turnError, isHardError: true };
+    return {
+      text: "Turn duration limit reached",
+      isHardError: false,
+      detail: "Send a follow-up to continue.",
+    };
+  if (isStreaming) return null;
+
+  // Existing server setup contract: if the turn has no prior parts, it
+  // persists one synthetic text part plus the structured code, without
+  // turnError. A resumed turn instead preserves all work and sets turnError.
+  const singleText =
+    parts?.length === 1 && parts[0]?.type === "text"
+      ? parts[0].text.trim()
+      : undefined;
+  const code = metadata?.turnErrorCode;
+  const errorText = metadata?.turnError?.trim();
+  const source = errorText || (code ? singleText : undefined);
+  // A typed stop with turnError is metadata-only by construction and must
+  // never erase an earlier answer, even if its wording happens to match.
+  // Untyped failure/step-budget paths may append a text notice after work;
+  // only a lone matching text can safely be collapsed (keep ambiguous work).
+  const duplicateText =
+    (code && !errorText && singleText) ||
+    (!code && errorText && singleText === errorText ? singleText : undefined);
+  const expected = (notice: Omit<TurnStopNotice, "isHardError">) => ({
+    ...notice,
+    isHardError: false,
+    ...(duplicateText ? { duplicateText } : {}),
+  });
+
+  switch (code) {
+    case "FREE_DAILY_LIMIT_REACHED":
+      return expected({
+        text: "Daily message limit reached",
+        action: "billing",
+      });
+    case "PLAN_WINDOW_LIMIT_REACHED":
+      return expected({
+        text: source?.startsWith("You've hit your 5-hour")
+          ? "5-hour limit reached"
+          : source?.startsWith("You've hit your 7-day")
+            ? "7-day limit reached"
+            : source?.startsWith("You've hit your cycle")
+              ? "Cycle limit reached"
+              : "Usage limit reached",
+        action: "usage",
+      });
+    case "PLAN_BALANCE_EXHAUSTED":
+      return expected({
+        text: "Credit exhausted",
+        action: "billing",
+      });
+    case "MODEL_PLAN_REQUIRED":
+      return expected({
+        text: "Model requires a paid plan",
+        action: "billing",
+      });
+    case "FREE_TIER_TEMPORARILY_DISABLED":
+      return expected({ text: "Free access temporarily unavailable" });
+    case "SANDBOX_LIMIT_REACHED": {
+      const count = source?.match(
+        /^Concurrent chat limit reached \((\d{1,4}) concurrent sandboxes? on /,
+      )?.[1];
+      return expected({
+        text: "Workspace limit reached",
+        detail: count
+          ? `${count} concurrent workspace${count === "1" ? "" : "s"}. Wait for a run to finish.`
+          : "Wait for a workspace to become available.",
+      });
+    }
+    case "SANDBOX_CAPACITY_UNAVAILABLE":
+      return expected({
+        text: "Workspace capacity unavailable",
+        detail: "Retry when capacity is available.",
+      });
+    case "WORKSPACE_RECOVERY_REQUIRED":
+      if (source === PROVISIONING_STILL_RUNNING_NOTICE)
+        return expected({
+          text: "Workspace still starting",
+          detail: "Retry once it is ready.",
+        });
+      if (source === PROVISIONING_STATE_UNKNOWN_NOTICE)
+        return expected({
+          text: "Workspace status unverified",
+          detail: "No replacement started. Retry shortly.",
+        });
+      if (
+        source === PROVISIONING_RECOVERY_REQUIRED_NOTICE ||
+        source === RETAINED_LEGACY_WORKSPACE_NOTICE
+      )
+        return expected({
+          text: "Workspace needs recovery",
+          detail: "Original workspace reference retained. Contact support.",
+        });
+      return expected({
+        text: "Workspace needs verification",
+        detail: "Verify the existing workspace before continuing.",
+      });
+    case "PER_SANDBOX_CONCURRENCY_REACHED": {
+      const count = source?.match(
+        /^Up to (\d{1,4}) chats can run at once inside the same sandbox\./,
+      )?.[1];
+      return expected({
+        text: "Workspace is busy",
+        detail: count
+          ? `${count} concurrent chats per workspace. Wait for a run to finish.`
+          : "Wait for another run to finish.",
+      });
+    }
+    case "SETUP_BLOCKED":
+      return expected({
+        text:
+          source ===
+          "Automations require an active paid plan (Sprint or higher). Your existing chats and history remain accessible."
+            ? "Automations require an active paid plan"
+            : source ===
+                "PR reviews require an active paid plan (Sprint or higher). Your existing chats and history remain accessible."
+              ? "PR reviews require an active paid plan"
+              : "Turn could not start",
+      });
+  }
+
+  if (errorText === "Stopped." || errorText === "The request was stopped.") {
+    return expected({ text: "Stopped" });
+  }
+  if (
+    errorText ===
+    "This turn reached its step limit before finishing. Saved progress is available; send a follow-up to continue."
+  ) {
+    return expected({
+      text: "Step limit reached",
+      detail: "Progress saved. Send a follow-up to continue.",
+    });
+  }
+  if (errorText)
+    return {
+      text: compactUntypedChatNotice(errorText),
+      isHardError: expectedChatNoticeCategory(errorText) === null,
+      ...(duplicateText ? { duplicateText } : {}),
+    };
   return null;
 }
 
@@ -613,7 +782,11 @@ export function buildAssistantTurnFlow(
   isStreaming: boolean,
 ): AssistantTurnFlow {
   const parts = message.parts;
-  const stopNotice = resolveTurnStopNotice(message.metadata, isStreaming);
+  const stopNotice = resolveTurnStopNotice(
+    message.metadata,
+    isStreaming,
+    message.parts,
+  );
   const entries: RawEntry[] = [];
   const rawChars: string[] = [];
   const identityCounts = new Map<string, number>();
@@ -660,8 +833,8 @@ export function buildAssistantTurnFlow(
       // parts, or shift the original indices used by the message renderer.
       if (
         !isStreaming &&
-        stopNotice?.isHardError &&
-        part.text.trim() === stopNotice.text.trim()
+        stopNotice?.duplicateText &&
+        part.text.trim() === stopNotice.duplicateText
       )
         continue;
       const partStreaming = isStreaming && part.state === "streaming";

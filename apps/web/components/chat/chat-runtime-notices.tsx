@@ -1,0 +1,102 @@
+"use client";
+
+import { Loader2, Lock, RefreshCw } from "lucide-react";
+import { toFriendlyChatErrorText } from "@/lib/chat/friendly-error";
+import { ChatNotice, chatNoticeActionClass } from "./chat-notice";
+import {
+  canRetryTransportNotice,
+  compactUntypedChatNotice,
+  expectedChatNoticeCategory,
+} from "./chat-notice-policy";
+
+export function ChatTransportNotice({
+  error,
+  onRetry,
+}: {
+  error: unknown;
+  onRetry: () => void;
+}) {
+  const text = toFriendlyChatErrorText(error);
+  const expected = expectedChatNoticeCategory(text);
+  return (
+    <ChatNotice
+      title={compactUntypedChatNotice(text).replace(/\. Try again\.$/, ".")}
+      kind={expected ? "status" : "error"}
+      action={
+        canRetryTransportNotice(expected) ? (
+          <button
+            type="button"
+            className={chatNoticeActionClass}
+            onClick={onRetry}
+          >
+            <RefreshCw className="mr-1 size-3" aria-hidden="true" />
+            Retry
+          </button>
+        ) : undefined
+      }
+    />
+  );
+}
+
+export function ChatReconnectNotice() {
+  return (
+    <ChatNotice
+      icon={Loader2}
+      iconClassName="animate-spin"
+      title="Reconnecting to live stream"
+    />
+  );
+}
+
+export function ChatComposerGateNotice({
+  reason,
+  onRetry,
+  onViewOptions,
+  onSwitchToFreeModel,
+}: {
+  reason: string | null;
+  onRetry?: () => void;
+  onViewOptions?: () => void;
+  onSwitchToFreeModel?: () => void;
+}) {
+  return (
+    <ChatNotice
+      inline
+      icon={Lock}
+      title={reason || "Chat is temporarily unavailable."}
+      action={
+        onRetry || onViewOptions || onSwitchToFreeModel ? (
+          <>
+            {onRetry && (
+              <button
+                type="button"
+                onClick={onRetry}
+                className={chatNoticeActionClass}
+              >
+                Retry status
+              </button>
+            )}
+            {onViewOptions && (
+              <button
+                type="button"
+                onClick={onViewOptions}
+                className={chatNoticeActionClass}
+              >
+                View options
+              </button>
+            )}
+            {onSwitchToFreeModel && (
+              <button
+                type="button"
+                onClick={onSwitchToFreeModel}
+                className={chatNoticeActionClass}
+              >
+                Use free model
+              </button>
+            )}
+          </>
+        ) : undefined
+      }
+    />
+  );
+}

@@ -7,6 +7,7 @@ import {
   resolveTurnStopNotice,
   summarizeTurnWork,
 } from "./chat/sable-turn-grouping";
+import { TurnStopNoticeRow } from "./chat/turn-stop-notice";
 import { ToolCallsSummaryBar } from "./tool-calls-summary-bar";
 
 /**
@@ -73,25 +74,14 @@ export function AssistantMessageGroups({
   const effectiveExpanded =
     hasActiveApproval || (manualExpanded ?? isStreaming);
 
-  const stopNotice = resolveTurnStopNotice(message.metadata, isStreaming);
+  const stopNotice = resolveTurnStopNotice(
+    message.metadata,
+    isStreaming,
+    message.parts,
+  );
 
   const stopNoticeCard = stopNotice ? (
-    <div
-      role={stopNotice.isHardError ? "alert" : "status"}
-      className={`mt-3 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium ${
-        stopNotice.isHardError
-          ? "border-destructive/25 bg-destructive/[0.06] text-destructive"
-          : "border-amber-500/25 bg-amber-500/[0.06] text-amber-700 dark:border-amber-400/20 dark:bg-amber-400/[0.08] dark:text-amber-300"
-      }`}
-    >
-      <span
-        className={`size-1.5 shrink-0 rounded-full ${
-          stopNotice.isHardError ? "bg-destructive" : "bg-amber-500"
-        }`}
-        aria-hidden="true"
-      />
-      <span>{stopNotice.text}</span>
-    </div>
+    <TurnStopNoticeRow notice={stopNotice} />
   ) : null;
 
   // If no collapsible content, just render children directly

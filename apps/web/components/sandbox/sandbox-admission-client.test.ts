@@ -176,6 +176,48 @@ describe("durable workspace admission UI", () => {
     }
   });
 
+  test("workspace claim 409 status is presentation-only and never an entitlement signal", async () => {
+    for (const status of [409, 429, 503]) {
+      for (const code of [
+        "WORKSPACE_SETUP_IN_PROGRESS",
+        "WORKSPACE_RECOVERY_REQUIRED",
+      ] as const) {
+        respond(status, { error: "Existing workspace claim", code });
+        try {
+          await createSandbox(undefined, undefined, false, "workspace", "boxd");
+          throw new Error("unexpected success");
+        } catch (error) {
+          const details = getSandboxCreateErrorDetails(error);
+          expect(details.code).toBeUndefined();
+          expect(details.workspaceStatus).toBe(
+            status === 409 ? code : undefined,
+          );
+        }
+      }
+    }
+  });
+
+  test("only actual 429 workspace capacity response permits the status-only classification", async () => {
+    for (const status of [402, 409, 429, 503]) {
+      respond(status, {
+        error: "capacity",
+        code: "SANDBOX_CONCURRENCY_LIMIT_REACHED",
+      });
+      try {
+        await createSandbox(undefined, undefined, false, "workspace", "boxd");
+        throw new Error("unexpected success");
+      } catch (error) {
+        const details = getSandboxCreateErrorDetails(error);
+        expect(details.workspaceStatus).toBe(
+          status === 429 ? "SANDBOX_CONCURRENCY_LIMIT_REACHED" : undefined,
+        );
+        expect(details.code).toBe(
+          status === 402 ? "SANDBOX_CONCURRENCY_LIMIT_REACHED" : undefined,
+        );
+      }
+    }
+  });
+
   test("GET reconciles waiting/reserved/uncertain/null, and null cannot mean ready", async () => {
     for (const status of ["waiting", "reserved", "uncertain"] as const) {
       respond(200, {

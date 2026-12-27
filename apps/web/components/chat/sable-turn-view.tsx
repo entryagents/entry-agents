@@ -29,6 +29,7 @@ import {
   type TurnLiveInfo,
   type WorkItem,
 } from "./sable-turn-grouping";
+import { TurnStopNoticeRow } from "./turn-stop-notice";
 import { plural, shortDuration, useHeld, useTick } from "./timeline-util";
 
 const TITLE_HOLD_MS = 900;
@@ -528,6 +529,7 @@ export interface SableTurnViewProps {
   versionNumber?: number;
   onOpenFile?: (filePath: string) => void;
   workspaceStatusMessage?: string | null;
+  workspaceStarting?: boolean;
   isAwaitingInput?: boolean;
   renderTextChunk: (chunk: TextFlowChunk) => ReactNode;
   renderShowChunk: (chunk: ShowFlowChunk) => ReactNode;
@@ -551,6 +553,7 @@ export const SableTurnView = memo(function SableTurnView({
   versionNumber,
   onOpenFile,
   workspaceStatusMessage = null,
+  workspaceStarting = false,
   isAwaitingInput = false,
   renderTextChunk,
   renderShowChunk,
@@ -633,15 +636,24 @@ export const SableTurnView = memo(function SableTurnView({
     return durationMs;
   }, [durationMs, settled, effectiveTurnStartMs]);
 
-  const effectiveLive = useMemo<TurnLiveInfo>(
-    () => ({
+  const effectiveLive = useMemo<TurnLiveInfo>(() => {
+    const waiting = turnFlow.live.waiting || Boolean(isAwaitingInput);
+    return {
       ...turnFlow.live,
-      waiting: turnFlow.live.waiting || Boolean(isAwaitingInput),
-    }),
-    [turnFlow.live, isAwaitingInput],
-  );
+      waiting,
+      // A confirmed reserved workspace is real activity, even before the
+      // agent emits another step. Keep the existing timer/step count.
+      ...(workspaceStarting && !waiting
+        ? { title: "Starting workspace", quiet: false }
+        : {}),
+    };
+  }, [turnFlow.live, isAwaitingInput, workspaceStarting]);
 
-  const stopNotice = resolveTurnStopNotice(message.metadata, isStreaming);
+  const stopNotice = resolveTurnStopNotice(
+    message.metadata,
+    isStreaming,
+    message.parts,
+  );
 
   const flow = turnFlow.flow;
   const shown = isStreaming || open;
@@ -781,26 +793,7 @@ export const SableTurnView = memo(function SableTurnView({
     <section className="sable-tg" data-state={isStreaming ? "running" : "done"}>
       {pieces}
 
-      {stopNotice && (
-        <div
-          role={stopNotice.isHardError ? "alert" : "status"}
-          className={`mt-3 flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium ${
-            stopNotice.isHardError
-              ? "border-destructive/25 bg-destructive/[0.06] text-destructive"
-              : "border-amber-500/25 bg-amber-500/[0.06] text-amber-700 dark:border-amber-400/20 dark:bg-amber-400/[0.08] dark:text-amber-300"
-          }`}
-        >
-          <span
-            className={`size-1.5 shrink-0 rounded-full ${
-              stopNotice.isHardError ? "bg-destructive" : "bg-amber-500"
-            }`}
-            aria-hidden="true"
-          />
-          <span className="min-w-0 break-words [overflow-wrap:anywhere]">
-            {stopNotice.text}
-          </span>
-        </div>
-      )}
+      {stopNotice && <TurnStopNoticeRow notice={stopNotice} />}
 
       {footer}
 

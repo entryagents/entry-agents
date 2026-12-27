@@ -1,15 +1,10 @@
 "use client";
 
 import type { GenerateImageToolOutput } from "@entry-agents/agent";
-import {
-  AlertCircle,
-  Download,
-  ExternalLink,
-  ImageIcon,
-  Loader2,
-} from "lucide-react";
+import { Download, ExternalLink, ImageIcon, Loader2 } from "lucide-react";
 import type { WebAgentUIToolPart } from "@/app/types";
 import type { ToolRenderState } from "@/app/lib/render-tool";
+import { ChatNotice } from "@/components/chat/chat-notice";
 
 interface GenerateImageToolRendererProps {
   part: WebAgentUIToolPart;
@@ -58,13 +53,12 @@ export function GenerateImageToolRenderer({
     const errorMessage =
       "Image generation is temporarily unavailable. Please try again later.";
     return (
-      <div className="my-2 rounded-xl border border-destructive/30 bg-destructive/5 p-3">
-        <div className="flex items-center gap-2 text-xs font-medium text-destructive">
-          <AlertCircle className="size-3.5 shrink-0" />
-          <span>Image generation failed</span>
-        </div>
-        <p className="mt-1 text-xs text-muted-foreground">{errorMessage}</p>
-      </div>
+      <ChatNotice
+        className="my-2"
+        kind="error"
+        title="Image generation failed"
+        detail={errorMessage}
+      />
     );
   }
 

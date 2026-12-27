@@ -166,6 +166,7 @@ export interface ChatMessageFeedProps {
   emptyStateMessage?: string;
   showThinkingIndicator?: boolean;
   workspaceStatusMessage?: string;
+  workspaceStarting?: boolean;
   isAwaitingInput?: boolean;
   onSwitchModel?: (modelId: string) => void;
 }
@@ -207,6 +208,7 @@ interface ChatMessageRowProps {
   isActionsActive: boolean;
   onToggleActions: (messageId: string) => void;
   workspaceStatusMessage?: string;
+  workspaceStarting?: boolean;
   isAwaitingInput?: boolean;
   versionNumber?: number;
 }
@@ -243,6 +245,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
   isActionsActive,
   onToggleActions,
   workspaceStatusMessage,
+  workspaceStarting,
   isAwaitingInput = false,
 }: ChatMessageRowProps) {
   const [userPopoverOpen, setUserPopoverOpen] = useState(false);
@@ -629,6 +632,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
         workspaceStatusMessage={
           isMessageStreaming ? workspaceStatusMessage : null
         }
+        workspaceStarting={isMessageStreaming && workspaceStarting}
         isAwaitingInput={isMessageStreaming ? isAwaitingInput : false}
         renderTextChunk={renderTextChunk}
         renderShowChunk={renderShowChunk}
@@ -791,6 +795,7 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
   emptyStateMessage = "Send a message to get started",
   showThinkingIndicator = false,
   workspaceStatusMessage,
+  workspaceStarting,
   isAwaitingInput = false,
   onSwitchModel,
 }: ChatMessageFeedProps) {
@@ -1073,6 +1078,7 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
                     workspaceStatusMessage={
                       isMessageStreaming ? workspaceStatusMessage : undefined
                     }
+                    workspaceStarting={isMessageStreaming && workspaceStarting}
                     isAwaitingInput={
                       isMessageStreaming ? isAwaitingInput : undefined
                     }
