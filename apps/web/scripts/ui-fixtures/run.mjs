@@ -1932,6 +1932,12 @@ async function publicCheck(page, viewport, theme, state, name) {
         "[...document.querySelectorAll('button')].find(b=>b.innerText.trim()==='main')",
       );
       await page.wait(`${trigger}.innerText.includes("main")`);
+      await page.wait(
+        "!document.querySelector('[placeholder=\"Search branches...\"]')",
+      );
+      await page.wait(
+        "document.activeElement.getAttribute('aria-label')?.startsWith('Select Git branch')",
+      );
       await focus(page, ".sable-cmp-card textarea");
       await page.send("Input.insertText", { text: "Explicit branch fixture" });
       await press(page, "Enter");
