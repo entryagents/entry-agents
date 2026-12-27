@@ -4,15 +4,13 @@ import { and, count, eq, gte } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { chatMessages, chats, sessions } from "@/lib/db/schema";
 
-export const FREE_DAILY_MESSAGE_LIMIT = 5;
-export const FREE_DAILY_WINDOW_MS = 24 * 60 * 60 * 1000;
+export {
+  FREE_DAILY_MESSAGE_LIMIT,
+  isFreeDailyLimitExceeded,
+  evaluatePersistedFreeDailyAllowance,
+} from "./free-daily-message-policy";
 
-export function isFreeDailyLimitExceeded(
-  messageCount: number,
-  limit: number = FREE_DAILY_MESSAGE_LIMIT,
-): boolean {
-  return messageCount > limit;
-}
+export const FREE_DAILY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export async function countUserMessagesLast24Hours(
   userId: string,
