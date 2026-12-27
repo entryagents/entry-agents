@@ -18,7 +18,8 @@ import { projects, sessions, users } from "@/lib/db/schema";
 import { updateSession } from "@/lib/db/sessions";
 import { isUserAdmin } from "@/lib/db/users";
 import { saveSandboxWorkspaceToR2 } from "@/lib/sandbox/r2-sandbox-io";
-import { clearSandboxState } from "@/lib/sandbox/utils";
+import { clearSandboxState, isRetiredSandboxState } from "@/lib/sandbox/utils";
+import { RETAINED_LEGACY_WORKSPACE_NOTICE } from "@/lib/sandbox/provisioning-blockers";
 import { getServerSession } from "@/lib/session/get-server-session";
 
 const patchBodySchema = z.object({
@@ -186,6 +187,7 @@ export async function PATCH(
     );
 
   let restarted = false;
+  let retainedWorkspaceCount = 0;
   if (parsedBody.restartNow) {
     const projectSessions = await db
       .select()
@@ -199,6 +201,10 @@ export async function PATCH(
 
     const seenHandles = new Set<string>();
     for (const s of projectSessions) {
+      if (isRetiredSandboxState(s.sandboxState)) {
+        retainedWorkspaceCount++;
+        continue;
+      }
       const handle = getSandboxRuntimeHandle(s.sandboxState);
       if (!handle || !s.sandboxState || seenHandles.has(handle)) continue;
       seenHandles.add(handle);
@@ -242,7 +248,11 @@ export async function PATCH(
 
       await Promise.all(
         projectSessions
-          .filter((ps) => getSandboxRuntimeHandle(ps.sandboxState) === handle)
+          .filter(
+            (ps) =>
+              !isRetiredSandboxState(ps.sandboxState) &&
+              getSandboxRuntimeHandle(ps.sandboxState) === handle,
+          )
           .map((ps) =>
             updateSession(ps.id, {
               sandboxState: clearSandboxState(s.sandboxState!),
@@ -258,6 +268,17 @@ export async function PATCH(
       restarted = true;
     }
   }
+
+  if (retainedWorkspaceCount > 0)
+    return Response.json(
+      {
+        error: RETAINED_LEGACY_WORKSPACE_NOTICE,
+        settingsUpdated: true,
+        restarted,
+        retainedWorkspaceCount,
+      },
+      { status: 409 },
+    );
 
   const spec = BOXD_SIZE_SPECS[requestedSize];
   const usage = await getUserSandboxUsageSummary({

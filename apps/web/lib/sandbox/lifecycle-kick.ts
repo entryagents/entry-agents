@@ -15,7 +15,7 @@ import {
   getLifecycleDueAtMs,
   type SandboxLifecycleReason,
 } from "./lifecycle";
-import { canOperateOnSandbox } from "./utils";
+import { canOperateOnSandbox, isRetiredSandboxState } from "./utils";
 
 interface KickSandboxLifecycleInput {
   sessionId: string;
@@ -70,7 +70,10 @@ function shouldStartLifecycle(
   if (!session.sandboxState) {
     return false;
   }
-  if (!canOperateOnSandbox(session.sandboxState)) {
+  if (
+    isRetiredSandboxState(session.sandboxState) ||
+    !canOperateOnSandbox(session.sandboxState)
+  ) {
     return false;
   }
   if (!isKnownSandboxType(session.sandboxState.type)) {

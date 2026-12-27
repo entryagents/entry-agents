@@ -109,6 +109,59 @@ describe("session policy fields", () => {
     expect((await patch({ status: "running" })).status).toBe(409);
   });
 
+  test.each(
+    [
+      {
+        type: "modal",
+        sandboxId: "retained-modal-id",
+        expiresAt: Date.now() + 600_000,
+      },
+      {
+        type: "modal",
+        volumeName: "retained-volume",
+        expiresAt: Date.now() + 600_000,
+      },
+      {
+        type: "novita",
+        sandboxId: "retained-novita-id",
+        expiresAt: Date.now() + 600_000,
+      },
+    ].flatMap((state) =>
+      [null, "verified-snapshot"].flatMap((snapshotUrl) =>
+        [1_000, 60_000].map((ageMs) => ({ state, snapshotUrl, ageMs })),
+      ),
+    ),
+  )(
+    "retired unarchive preserves handle across archive grace and backup cases (%o)",
+    async ({ state, snapshotUrl, ageMs }) => {
+      updateSession.mockClear();
+      sessionRecord = {
+        id: "session",
+        userId: "owner",
+        kind: "interactive",
+        status: "archived",
+        lifecycleState: "archived",
+        sandboxState: state,
+        snapshotUrl,
+        updatedAt: new Date(Date.now() - ageMs),
+      };
+      const response = await patch({ status: "running" });
+      expect(response.status).toBe(200);
+      const payload = await response.json();
+      expect(payload.session.sandboxState).toEqual(state);
+      expect(payload.session.snapshotUrl).toBe(snapshotUrl);
+      expect(payload.session.lifecycleError).toContain(
+        "original workspace reference was retained",
+      );
+      expect(updateSession.mock.calls[0]?.[1]).not.toHaveProperty(
+        "sandboxState",
+      );
+      expect(updateSession.mock.calls[0]?.[1]).not.toHaveProperty(
+        "snapshotUrl",
+      );
+    },
+  );
+
   test("delete refuses to drop the durable reference when the database reports a retained or provisioning machine", async () => {
     deleteSession.mockImplementationOnce(async () => false);
     const res = await DELETE(

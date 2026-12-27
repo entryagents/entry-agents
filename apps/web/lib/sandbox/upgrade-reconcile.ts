@@ -10,7 +10,7 @@ import { db } from "@/lib/db/client";
 import { chats, sessions } from "@/lib/db/schema";
 import { getSandboxAdmissionBusySessionIds } from "@/lib/billing/sandbox-limits";
 import { DEFAULT_SANDBOX_TIMEOUT_MS } from "@/lib/sandbox/config";
-import { clearSandboxState } from "@/lib/sandbox/utils";
+import { clearSandboxState, isRetiredSandboxState } from "@/lib/sandbox/utils";
 import { planUpgradeSandboxReconciliation } from "./upgrade-reconcile-plan";
 
 /**
@@ -63,7 +63,7 @@ export async function reconcileUserSandboxesOnPlanUpgrade(
   await Promise.all([
     ...plan.detachSessionIds.map(async (sessionId) => {
       const target = sessionMap.get(sessionId);
-      if (!target) return;
+      if (!target || isRetiredSandboxState(target.sandboxState)) return;
       // Every alias of this machine must still be idle. A target can have
       // started a new tool or run since the first read; do not detach then.
       const { getSandboxRuntimeHandle } =
@@ -86,6 +86,7 @@ export async function reconcileUserSandboxesOnPlanUpgrade(
             aliases.length !== relatedIds.length ||
             aliases.some(
               (s) =>
+                isRetiredSandboxState(s.sandboxState) ||
                 getSandboxRuntimeHandle(s.sandboxState) !== handle ||
                 s.activeSandboxCommand ||
                 s.sandboxProvisioningRunId ||

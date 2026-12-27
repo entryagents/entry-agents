@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
   hasRuntimeSandboxState,
+  clearSandboxState,
+  clearSandboxResumeState,
+  clearUnavailableSandboxState,
   hasPausedSandboxState,
   hasResumableSandboxState,
   isSandboxActive,
@@ -29,6 +32,28 @@ describe("boxd runtime state", () => {
     expect(isSandboxActive(state)).toBe(false);
   });
 
+  test("generic clear helpers never strip retired workspace references", () => {
+    for (const state of [
+      {
+        type: "modal" as const,
+        sandboxId: "retired-id",
+        volumeName: "volume",
+        expiresAt: 1234,
+      },
+      { type: "modal" as const, sandboxId: "retired-id-only", expiresAt: 1234 },
+      {
+        type: "novita" as const,
+        sandboxId: "retired-novita-id",
+        expiresAt: 1234,
+      },
+    ]) {
+      expect(clearSandboxState(state)).toEqual(state);
+      expect(clearSandboxResumeState(state)).toEqual(state);
+      expect(clearUnavailableSandboxState(state, "status code 404")).toEqual(
+        state,
+      );
+    }
+  });
   test("retired providers are never active for workspace demand, even with a future expiration", () => {
     for (const state of [
       {

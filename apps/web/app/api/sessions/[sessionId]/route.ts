@@ -6,7 +6,14 @@ import {
 } from "@/lib/db/sessions";
 import { getProjectById } from "@/lib/db/projects";
 import { archiveSession } from "@/lib/sandbox/archive-session";
-import { hasRuntimeSandboxState } from "@/lib/sandbox/utils";
+import {
+  hasRuntimeSandboxState,
+  isRetiredSandboxState,
+} from "@/lib/sandbox/utils";
+import {
+  hasRetainedLegacyWorkspace,
+  RETAINED_LEGACY_WORKSPACE_NOTICE,
+} from "@/lib/sandbox/provisioning-blockers";
 import { getServerSession } from "@/lib/session/get-server-session";
 import { isUserAdmin } from "@/lib/db/users";
 
@@ -136,6 +143,7 @@ export async function PATCH(
   const ARCHIVE_STOP_GRACE_MS = 30_000;
   const hasPendingArchiveSandbox =
     shouldUnarchive &&
+    !isRetiredSandboxState(existingSession.sandboxState) &&
     !existingSession.snapshotUrl &&
     hasRuntimeSandboxState(existingSession.sandboxState);
   const archiveUpdatedMs = existingSession.updatedAt
@@ -187,8 +195,8 @@ export async function PATCH(
 
   const updatePayload: UpdateSessionRequest &
     Partial<{
-      lifecycleState: "archived" | null;
-      lifecycleError: null;
+      lifecycleState: "archived" | "failed" | null;
+      lifecycleError: string | null;
       sandboxState: null;
       sandboxExpiresAt: null;
       hibernateAfter: null;
@@ -198,8 +206,13 @@ export async function PATCH(
     // Reset lifecycle state so the session can be resumed normally.
     // If an older archive-stop job never cleared sandboxState, clear the stale
     // runtime handle here instead of permanently deadlocking unarchive with 409.
-    updatePayload.lifecycleState = null;
-    updatePayload.lifecycleError = null;
+    const retainedLegacy = hasRetainedLegacyWorkspace(
+      existingSession.sandboxState,
+    );
+    updatePayload.lifecycleState = retainedLegacy ? "failed" : null;
+    updatePayload.lifecycleError = retainedLegacy
+      ? RETAINED_LEGACY_WORKSPACE_NOTICE
+      : null;
     if (hasPendingArchiveSandbox && !isBoxdUnarchive) {
       updatePayload.sandboxState = null;
     }
