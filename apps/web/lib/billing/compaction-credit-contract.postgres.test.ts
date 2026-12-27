@@ -1,0 +1,156 @@
+import { expect, mock, test } from "bun:test";
+import { readFile, readdir } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { drizzle } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
+import * as schema from "../db/schema";
+
+const rawPort = process.env.QUEUE_CONTINUITY_TEST_PORT;
+const parsed = rawPort && /^\d{1,5}$/.test(rawPort) ? Number(rawPort) : 0;
+const port = parsed > 0 && parsed <= 65535 ? parsed : 0;
+const user = process.env.QUEUE_CONTINUITY_TEST_USER ?? "postgres";
+const migrations = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "../db/migrations",
+);
+
+test.skipIf(!port)(
+  "actual credit ledger: per-reference debit idempotency is not an admission reservation or complete settlement receipt",
+  async () => {
+    const database = `entry_continuity_${crypto.randomUUID().replaceAll("-", "")}`;
+    const opts = {
+      host: "127.0.0.1",
+      port,
+      user,
+      max: 4,
+      connect_timeout: 3,
+      idle_timeout: 0,
+    };
+    const admin = postgres({ ...opts, database: "postgres" });
+    const originalFetch = globalThis.fetch;
+    const clients: ReturnType<typeof postgres>[] = [];
+    let created = false;
+    try {
+      await admin`create database ${admin(database)}`;
+      created = true;
+      const sql = postgres({ ...opts, database });
+      const observer = postgres({ ...opts, database });
+      clients.push(sql, observer);
+      for (const name of (await readdir(migrations))
+        .filter(
+          (n) => /^\d{4}_.*\.sql$/.test(n) && Number(n.slice(0, 4)) <= 106,
+        )
+        .sort())
+        for (const stmt of (
+          await readFile(join(migrations, name), "utf8")
+        ).split("--> statement-breakpoint"))
+          if (stmt.trim()) await observer.unsafe(stmt);
+      await observer`insert into users(id,username,plan,credit_balance_cents,plan_grant_balance_cents,billing_cycle_anchor) values ('fixture-race','race','builder_monthly',1,1,now()),('fixture-usage','usage','builder_monthly',10,10,now())`;
+      const db = drizzle(sql, { schema });
+      mock.module("server-only", () => ({}));
+      mock.module("@/lib/db/client", () => ({ db }));
+      mock.module("./credit-alerts", () => ({
+        maybeNotifyCreditUsageStage: async () => {},
+      }));
+      globalThis.fetch = (async () => {
+        throw new Error("Unexpected network in disposable billing fixture");
+      }) as unknown as typeof fetch;
+      const {
+        enforcePlanExpiry,
+        getUserBillingState,
+        getUserCreditBreakdown,
+        recordBillableUsage,
+      } = await import("./credit-ledger");
+      // Actual expiry reconciliation, not a mock of the effective plan:
+      // explicit expired plan lot and valid purchased lot in the same account.
+      await observer`insert into users(id,username,plan,credit_balance_cents,plan_grant_balance_cents,billing_cycle_anchor,is_admin) values ('fixture-expired','expired','builder_monthly',15,10,now()-interval '60 days',false),('fixture-admin','admin','builder_monthly',5,0,now()-interval '60 days',true)`;
+      await observer`insert into credit_lots(id,user_id,kind,original_cents,remaining_cents,expires_at) values ('fixture-plan-lot','fixture-expired','plan',10,10,now()-interval '1 day'),('fixture-purchase-lot','fixture-expired','purchased',5,5,now()+interval '30 days'),('fixture-admin-purchase','fixture-admin','purchased',5,5,now()+interval '30 days')`;
+      const expired = await enforcePlanExpiry("fixture-expired");
+      expect(expired?.plan).toBe("free");
+      expect(expired?.creditBalanceCents).toBe(5);
+      expect(expired?.billingCycleAnchor).toBeNull();
+      const expiryBreakdown = await getUserCreditBreakdown("fixture-expired");
+      expect(expiryBreakdown.planCreditCents).toBe(0);
+      expect(expiryBreakdown.purchasedCreditCents).toBe(5);
+      const adminState = await enforcePlanExpiry("fixture-admin", {
+        isAdmin: true,
+      });
+      expect(adminState?.plan).toBe("builder_monthly");
+      expect(adminState?.creditBalanceCents).toBe(5);
+      const [expiryLedger] =
+        await observer`select count(*)::int as n,sum(amount_cents)::int as cents from credit_transactions where user_id='fixture-expired' and type='grant_expiry'`;
+      expect(expiryLedger).toEqual({ n: 1, cents: -10 });
+      // Both admission snapshots are real and each reports 1 cent available.
+      const [firstAdmission, secondAdmission] = await Promise.all([
+        getUserBillingState("fixture-race"),
+        getUserBillingState("fixture-race"),
+      ]);
+      expect(firstAdmission?.creditBalanceCents).toBe(1);
+      expect(secondAdmission?.creditBalanceCents).toBe(1);
+      // Two already completed synthetic model effects settle via the actual
+      // serialized ledger. It charges both accurately, but cannot prevent their
+      // earlier admission against the same cent.
+      const results = await Promise.all([
+        recordBillableUsage("fixture-race", 0.01, {
+          billingReference: "normal-step",
+        }),
+        recordBillableUsage("fixture-race", 0.01, {
+          billingReference: "manual-compaction",
+        }),
+      ]);
+      expect(results.map((r) => r.chargedCents)).toEqual([1, 1]);
+      expect(results.map((r) => r.duplicate)).toEqual([false, false]);
+      expect(
+        (await getUserBillingState("fixture-race"))?.creditBalanceCents,
+      ).toBe(-1);
+      const [raceRows] =
+        await observer`select count(*)::int as events,sum(cost_micros)::int as micros from billing_usage_events where user_id='fixture-race'`;
+      expect(raceRows).toEqual({ events: 2, micros: 20000 });
+      const [raceDebits] =
+        await observer`select count(*)::int as debits,sum(amount_cents)::int as cents from credit_transactions where user_id='fixture-race' and type='usage_debit'`;
+      expect(raceDebits).toEqual({ debits: 2, cents: -2 });
+      const first = await recordBillableUsage("fixture-usage", 0.004, {
+        billingReference: "attempt/epoch/known",
+      });
+      expect(first.chargedCents).toBe(0);
+      expect(first.duplicate).toBe(false);
+      const exact = await recordBillableUsage("fixture-usage", 0.004, {
+        billingReference: "attempt/epoch/known",
+      });
+      expect(exact.duplicate).toBe(true);
+      const mismatch = await recordBillableUsage("fixture-usage", 0.02, {
+        billingReference: "attempt/epoch/known",
+      });
+      expect(mismatch.duplicate).toBe(true);
+      expect(mismatch.chargedCents).toBe(0);
+      const [known] =
+        await observer`select cost_micros from billing_usage_events where user_id='fixture-usage' and reference='attempt/epoch/known'`;
+      expect(known?.cost_micros).toBe(4000);
+      const zero = await recordBillableUsage("fixture-usage", 0, {
+        billingReference: "attempt/epoch/zero",
+      });
+      expect(zero.chargedCents).toBe(0);
+      expect(zero.duplicate).toBe(false);
+      const [absent] =
+        await observer`select count(*)::int as events from billing_usage_events where user_id='fixture-usage' and reference='attempt/epoch/zero'`;
+      expect(absent?.events).toBe(0);
+      // A genuine sub-cent usage event is not equivalent to a known zero-cost
+      // receipt; its carry participates in the next actual debit.
+      const next = await recordBillableUsage("fixture-usage", 0.006, {
+        billingReference: "attempt/epoch/next",
+      });
+      expect(next.chargedCents).toBe(1);
+      expect(next.balanceCents).toBe(9);
+      const [carry] =
+        await observer`select billing_accrued_micros as carry,credit_balance_cents as balance from users where id='fixture-usage'`;
+      expect(carry).toEqual({ carry: 0, balance: 9 });
+    } finally {
+      globalThis.fetch = originalFetch;
+      await Promise.allSettled(clients.map((c) => c.end({ timeout: 2 })));
+      if (created) await admin`drop database ${admin(database)} with (force)`;
+      await admin.end({ timeout: 2 });
+    }
+  },
+  60000,
+);
