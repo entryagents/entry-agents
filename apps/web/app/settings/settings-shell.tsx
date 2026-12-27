@@ -251,7 +251,10 @@ function SettingsLayout({
               <span>Back</span>
             </Link>
           </div>
-          <nav aria-label="Settings navigation" className="flex-1 px-3 py-1">
+          <nav
+            aria-label="Settings navigation"
+            className="min-h-0 flex-1 overflow-y-auto px-3 py-1"
+          >
             <div className="mb-2 px-3 text-xs font-medium text-muted-foreground">
               Settings
             </div>
@@ -271,7 +274,7 @@ function SettingsLayout({
       </aside>
 
       <Sheet open={mobileSidebarOpen} onOpenChange={setMobileSidebarOpen}>
-        <SheetContent side="left" className="flex w-64 flex-col p-0">
+        <SheetContent side="left" className="flex min-h-0 w-64 flex-col p-0">
           <SheetHeader className="sr-only">
             <SheetTitle>Settings navigation</SheetTitle>
           </SheetHeader>
@@ -286,7 +289,10 @@ function SettingsLayout({
               <span>Back</span>
             </Link>
           </div>
-          <nav aria-label="Settings navigation" className="flex-1 px-3 py-1">
+          <nav
+            aria-label="Settings navigation"
+            className="min-h-0 flex-1 overflow-y-auto px-3 py-1"
+          >
             <div className="mb-2 px-3 text-xs font-medium text-muted-foreground">
               Settings
             </div>
@@ -311,11 +317,18 @@ function SettingsLayout({
             type="button"
             aria-label="Open settings navigation"
             onClick={() => setMobileSidebarOpen(true)}
-            className="rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            className="flex size-11 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           >
             <Menu className="size-4" strokeWidth={1.5} />
           </button>
-          <span className="flex-1 truncate text-sm font-medium">Settings</span>
+          <span className="flex-1 truncate text-sm font-medium">
+            {resolvePageTitle(
+              pathname,
+              sidebarItems.find((item) =>
+                matchesPrefix(pathname, item.matchPrefixes),
+              ),
+            )}
+          </span>
         </div>
         <div
           className={cn(

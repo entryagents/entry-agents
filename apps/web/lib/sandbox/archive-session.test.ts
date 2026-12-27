@@ -15,11 +15,23 @@ interface TestSessionRecord {
   prNumber: number | null;
   prStatus: "open" | "merged" | "closed" | null;
   sandboxState:
-    | { type: "modal"; volumeName?: string; expiresAt?: number }
+    | {
+        type: "modal";
+        volumeName?: string;
+        sandboxId?: string;
+        expiresAt?: number;
+      }
+    | { type: "novita"; sandboxId: string; expiresAt?: number }
+    | {
+        type: "boxd";
+        machineId: string;
+        machineName: string;
+        allocatedVcpus?: number;
+      }
     | { type: "local" }
     | null;
   snapshotUrl: string | null;
-  lifecycleState: "active" | "archived" | null;
+  lifecycleState: "active" | "archived" | "failed" | null;
   lifecycleError: string | null;
   sandboxExpiresAt: Date | null;
   hibernateAfter: Date | null;
@@ -64,6 +76,7 @@ type MockFindPullRequestResult =
 
 let sessionRecord: TestSessionRecord | null = null;
 let sandboxQueue: MockSandbox[] = [];
+let siblingSessions: TestSessionRecord[] = [];
 
 const spies = {
   getSessionById: mock(async (_sessionId: string) => {
@@ -78,6 +91,7 @@ const spies = {
         : null,
     };
   }),
+  getSessionsByUserId: mock(async () => siblingSessions),
   updateSession: mock(
     async (_sessionId: string, patch: Record<string, unknown>) => {
       if (!sessionRecord) {
@@ -127,12 +141,16 @@ const spies = {
     (_sessionId: string, _logPrefix: string) => {},
   ),
   deleteModalSessionVolume: mock(async (_volumeName: string) => {}),
+  cleanupBoxdWorkspace: mock(
+    async (_sessionId: string, _options?: { requireArchived?: boolean }) =>
+      true,
+  ),
 };
 
 mock.module("@/lib/db/sessions", () => ({
   getSessionById: spies.getSessionById,
   updateSession: spies.updateSession,
-  getSessionsByUserId: async () => [],
+  getSessionsByUserId: spies.getSessionsByUserId,
 }));
 
 mock.module("@entry-agents/sandbox", () => ({
@@ -147,6 +165,10 @@ mock.module("@/lib/db/users", () => ({
 }));
 mock.module("@/lib/billing/credit-ledger", () => ({
   getUserBillingState: async () => null,
+}));
+
+mock.module("@/lib/sandbox/verified-boxd-cleanup", () => ({
+  cleanupBoxdWorkspace: spies.cleanupBoxdWorkspace,
 }));
 
 mock.module("./modal-volume", () => ({
@@ -207,6 +229,7 @@ function createMockSandbox(overrides: Partial<MockSandbox> = {}): MockSandbox {
 beforeEach(() => {
   sessionRecord = makeSessionRecord();
   sandboxQueue = [];
+  siblingSessions = [];
   Object.values(spies).forEach((spy) => spy.mockClear());
 
   spies.getUserGitHubToken.mockImplementation(async () => "repo-token");
@@ -220,6 +243,7 @@ beforeEach(() => {
   // mockClear() above keeps any implementation a previous test installed,
   // so a volume-delete override has to be reset here or it leaks forward.
   spies.deleteModalSessionVolume.mockImplementation(async () => {});
+  spies.cleanupBoxdWorkspace.mockImplementation(async () => true);
 });
 
 describe("archiveSession", () => {
@@ -239,6 +263,13 @@ describe("archiveSession", () => {
 
   test("refreshes merged PR status before archiving", async () => {
     const { archiveSession } = await archiveSessionModulePromise;
+    sessionRecord = makeSessionRecord({
+      sandboxState: {
+        type: "boxd",
+        machineId: "known-machine",
+        machineName: "entry-workspace",
+      },
+    });
 
     sandboxQueue = [createMockSandbox(), createMockSandbox()];
     spies.getPullRequestStatus.mockImplementation(async () => ({
@@ -265,68 +296,64 @@ describe("archiveSession", () => {
   });
 });
 
+describe("retired workspace references", () => {
+  const retainedStates = [
+    {
+      type: "modal" as const,
+      volumeName: "legacy-volume",
+      expiresAt: Date.now() + 600_000,
+    },
+    {
+      type: "modal" as const,
+      sandboxId: "legacy-modal-id",
+      expiresAt: Date.now() + 600_000,
+    },
+    {
+      type: "novita" as const,
+      sandboxId: "legacy-novita-id",
+      expiresAt: Date.now() + 600_000,
+    },
+    { type: "modal" as const, volumeName: "legacy-volume-only" },
+  ];
+  const cases = retainedStates.flatMap((state) =>
+    [null, "verified-snapshot-reference"].map((snapshotUrl) => ({
+      state,
+      snapshotUrl,
+    })),
+  );
+  test.each(cases)(
+    "archive guards preserve retired reference and snapshot (%o)",
+    async ({ state, snapshotUrl }) => {
+      const { archiveSession, finalizeArchivedSessionSandboxInline } =
+        await archiveSessionModulePromise;
+      const { archiveSandboxStopWorkflow } =
+        await import("@/app/workflows/archive-sandbox-stop");
+      sessionRecord = makeSessionRecord({ sandboxState: state, snapshotUrl });
+      // Even an active sibling sharing the same handle must not cause detach.
+      siblingSessions = [
+        makeSessionRecord({ id: "sibling", sandboxState: state }),
+      ];
+      await archiveSession("session-1", { logPrefix: "[Test]" });
+      expect(spies.connectSandbox).not.toHaveBeenCalled();
+      const patchesBeforeFinalizers = spies.updateSession.mock.calls.length;
+      await finalizeArchivedSessionSandboxInline("session-1", "[Test]");
+      expect(await archiveSandboxStopWorkflow("session-1", "[Test]")).toEqual({
+        action: "skipped",
+        reason: "retired-workspace-retained",
+      });
+      expect(spies.connectSandbox).not.toHaveBeenCalled();
+      expect(spies.deleteModalSessionVolume).not.toHaveBeenCalled();
+      expect(spies.getSessionsByUserId).not.toHaveBeenCalled();
+      expect(spies.updateSession.mock.calls.length).toBe(
+        patchesBeforeFinalizers,
+      );
+      expect(sessionRecord?.sandboxState).toEqual(state);
+      expect(sessionRecord?.snapshotUrl).toBe(snapshotUrl);
+    },
+  );
+});
+
 describe("finalizeArchivedSessionSandboxInline", () => {
-  test("clears runtime sandbox state when finalization fails without a snapshot", async () => {
-    const { archiveSession, finalizeArchivedSessionSandboxInline } =
-      await archiveSessionModulePromise;
-
-    const result = await archiveSession("session-1", { logPrefix: "[Test]" });
-    expect(result.archiveTriggered).toBe(true);
-
-    // sandboxQueue is empty, so connectSandbox() throws inside finalize --
-    // exercising the failure/recovery path.
-    await finalizeArchivedSessionSandboxInline("session-1", "[Test]");
-
-    const updateCalls = spies.updateSession.mock.calls as Array<
-      [string, Record<string, unknown>]
-    >;
-
-    expect(updateCalls).toHaveLength(2);
-    const recoveryPatch = updateCalls[1]?.[1];
-
-    expect(recoveryPatch).toMatchObject({
-      lifecycleState: "archived",
-      sandboxExpiresAt: null,
-      hibernateAfter: null,
-      lifecycleError: "Archive finalization failed: sandbox connection failed",
-      // The Volume survives: it is the session's durable workspace, so
-      // clearing runtime state must not orphan it.
-      sandboxState: {
-        type: "modal",
-        volumeName: "entry-workspace-session-1",
-      },
-    });
-
-    expect(sessionRecord?.sandboxState).toEqual({
-      type: "modal",
-      volumeName: "entry-workspace-session-1",
-    });
-  });
-
-  test("deletes the Modal Volume when the archived session owns one", async () => {
-    const { finalizeArchivedSessionSandboxInline } =
-      await archiveSessionModulePromise;
-
-    sessionRecord = makeSessionRecord({
-      status: "archived",
-      sandboxState: {
-        type: "modal",
-        volumeName: "entry-workspace-session-1",
-        expiresAt: Date.now() + 60_000,
-      },
-      snapshotUrl: null,
-      lifecycleError: null,
-    });
-    sandboxQueue = [createMockSandbox()];
-
-    await finalizeArchivedSessionSandboxInline("session-1", "[Test]");
-
-    expect(sandboxQueue).toHaveLength(0);
-    expect(spies.deleteModalSessionVolume).toHaveBeenCalledWith(
-      "entry-workspace-session-1",
-    );
-  });
-
   test("does not delete any volume for a sandbox without one", async () => {
     const { finalizeArchivedSessionSandboxInline } =
       await archiveSessionModulePromise;
@@ -341,67 +368,131 @@ describe("finalizeArchivedSessionSandboxInline", () => {
 
     expect(spies.deleteModalSessionVolume).not.toHaveBeenCalled();
   });
+});
 
-  test("still archives when the volume deletion fails", async () => {
+describe("archive Boxd verified cleanup ownership", () => {
+  const machine = {
+    type: "boxd" as const,
+    machineId: "boxd-machine",
+    machineName: "entry-workspace",
+    allocatedVcpus: 4,
+  };
+  test.each([null, "verified-snapshot-reference"])(
+    "failed verified cleanup retains exact Boxd reference and snapshot (%s)",
+    async (snapshotUrl) => {
+      const { finalizeArchivedSessionSandboxInline } =
+        await archiveSessionModulePromise;
+      sessionRecord = makeSessionRecord({
+        status: "archived",
+        lifecycleState: "archived",
+        sandboxState: machine,
+        snapshotUrl,
+      });
+      spies.cleanupBoxdWorkspace.mockImplementationOnce(async () => {
+        // The verified cleanup transaction has already recorded its outcome.
+        await spies.updateSession("session-1", {
+          lifecycleState: "failed",
+          lifecycleError: "Verified cleanup failed; machine handle retained",
+        });
+        throw new Error("R2 unavailable");
+      });
+      await finalizeArchivedSessionSandboxInline("session-1", "[Test]");
+      expect(spies.cleanupBoxdWorkspace).toHaveBeenCalledWith("session-1", {
+        requireArchived: true,
+      });
+      expect(spies.updateSession).toHaveBeenCalledTimes(1);
+      expect(spies.connectSandbox).not.toHaveBeenCalled();
+      expect(sessionRecord?.sandboxState).toEqual(machine);
+      expect(sessionRecord?.snapshotUrl).toBe(snapshotUrl);
+      expect(sessionRecord?.lifecycleState).toBe("failed");
+      expect(sessionRecord?.lifecycleError).toBe(
+        "Verified cleanup failed; machine handle retained",
+      );
+    },
+  );
+  test("disabled verified cleanup does not rewrite archived Boxd metadata", async () => {
     const { finalizeArchivedSessionSandboxInline } =
       await archiveSessionModulePromise;
-
     sessionRecord = makeSessionRecord({
       status: "archived",
-      sandboxState: {
-        type: "modal",
-        volumeName: "entry-workspace-session-1",
-        expiresAt: Date.now() + 60_000,
-      },
-    });
-    sandboxQueue = [createMockSandbox()];
-    spies.deleteModalSessionVolume.mockImplementation(async () => {
-      throw new Error("volume delete rejected");
-    });
-
-    await finalizeArchivedSessionSandboxInline("session-1", "[Test]");
-
-    // Losing the volume costs money, not the session's ability to archive.
-    const updateCalls = spies.updateSession.mock.calls as Array<
-      [string, Record<string, unknown>]
-    >;
-    expect(sandboxQueue).toHaveLength(0);
-    expect(spies.deleteModalSessionVolume).toHaveBeenCalledWith(
-      "entry-workspace-session-1",
-    );
-    expect(updateCalls[0]?.[1]).toMatchObject({
       lifecycleState: "archived",
-      lifecycleError: null,
+      sandboxState: machine,
     });
-  });
-
-  test("preserves runtime sandbox state when finalization fails but snapshot already exists", async () => {
-    const { archiveSession, finalizeArchivedSessionSandboxInline } =
-      await archiveSessionModulePromise;
-
-    sessionRecord = makeSessionRecord({ snapshotUrl: "snapshot-existing" });
-
-    const result = await archiveSession("session-1", { logPrefix: "[Test]" });
-    expect(result.archiveTriggered).toBe(true);
-
+    spies.cleanupBoxdWorkspace.mockImplementationOnce(async () => {
+      throw new Error("Verified VM deletion is disabled");
+    });
     await finalizeArchivedSessionSandboxInline("session-1", "[Test]");
-
-    const updateCalls = spies.updateSession.mock.calls as Array<
-      [string, Record<string, unknown>]
-    >;
-
-    expect(updateCalls).toHaveLength(2);
-    const recoveryPatch = updateCalls[1]?.[1];
-
-    expect(recoveryPatch?.lifecycleError).toBe(
-      "Archive finalization failed: sandbox connection failed",
-    );
-    expect(recoveryPatch?.sandboxState).toBeUndefined();
-    expect(sessionRecord?.sandboxState).toEqual(
-      expect.objectContaining({
-        type: "modal",
-        volumeName: "entry-workspace-session-1",
-      }),
-    );
+    expect(spies.updateSession).not.toHaveBeenCalled();
+    expect(spies.cleanupBoxdWorkspace).toHaveBeenCalledTimes(1);
+    expect(spies.connectSandbox).not.toHaveBeenCalled();
+    expect(sessionRecord?.sandboxState).toEqual(machine);
+  });
+  test("durable archive delegates to verified cleanup and retries failures without fallback clearing", async () => {
+    const { archiveSandboxStopWorkflow } =
+      await import("@/app/workflows/archive-sandbox-stop");
+    sessionRecord = makeSessionRecord({
+      status: "archived",
+      sandboxState: machine,
+      snapshotUrl: "verified-snapshot-reference",
+    });
+    spies.cleanupBoxdWorkspace.mockImplementationOnce(async () => {
+      throw new Error("R2 unavailable");
+    });
+    await expect(
+      archiveSandboxStopWorkflow("session-1", "[Test]"),
+    ).rejects.toThrow("R2 unavailable");
+    expect(spies.cleanupBoxdWorkspace).toHaveBeenCalledWith("session-1", {
+      requireArchived: true,
+    });
+    expect(spies.updateSession).not.toHaveBeenCalled();
+    expect(spies.connectSandbox).not.toHaveBeenCalled();
+    expect(sessionRecord?.sandboxState).toEqual(machine);
+    expect(sessionRecord?.snapshotUrl).toBe("verified-snapshot-reference");
+  });
+  test("a shared active sibling leaves cleanup busy and does not detach the reference", async () => {
+    const { finalizeArchivedSessionSandboxInline } =
+      await archiveSessionModulePromise;
+    const { archiveSandboxStopWorkflow } =
+      await import("@/app/workflows/archive-sandbox-stop");
+    sessionRecord = makeSessionRecord({
+      status: "archived",
+      sandboxState: machine,
+      snapshotUrl: "verified-snapshot-reference",
+    });
+    siblingSessions = [
+      makeSessionRecord({ id: "sibling", sandboxState: machine }),
+    ];
+    // The shared-group claim refused destructive cleanup because the sibling is active.
+    spies.cleanupBoxdWorkspace.mockImplementation(async () => false);
+    await finalizeArchivedSessionSandboxInline("session-1", "[Test]");
+    expect(await archiveSandboxStopWorkflow("session-1", "[Test]")).toEqual({
+      action: "skipped",
+      reason: "workspace-busy",
+    });
+    expect(spies.cleanupBoxdWorkspace).toHaveBeenCalledTimes(2);
+    expect(spies.getSessionsByUserId).not.toHaveBeenCalled();
+    expect(spies.updateSession).not.toHaveBeenCalled();
+    expect(spies.connectSandbox).not.toHaveBeenCalled();
+    expect(sessionRecord?.sandboxState).toEqual(machine);
+    expect(sessionRecord?.snapshotUrl).toBe("verified-snapshot-reference");
+    expect(siblingSessions[0]?.sandboxState).toEqual(machine);
+  });
+  test("successful verified cleanup remains exclusively responsible for deletion and backup metadata", async () => {
+    const { finalizeArchivedSessionSandboxInline } =
+      await archiveSessionModulePromise;
+    const { archiveSandboxStopWorkflow } =
+      await import("@/app/workflows/archive-sandbox-stop");
+    sessionRecord = makeSessionRecord({
+      status: "archived",
+      sandboxState: machine,
+      snapshotUrl: "verified-snapshot-reference",
+    });
+    await finalizeArchivedSessionSandboxInline("session-1", "[Test]");
+    expect(await archiveSandboxStopWorkflow("session-1", "[Test]")).toEqual({
+      action: "stopped",
+    });
+    expect(spies.cleanupBoxdWorkspace).toHaveBeenCalledTimes(2);
+    expect(spies.updateSession).not.toHaveBeenCalled();
+    expect(spies.connectSandbox).not.toHaveBeenCalled();
   });
 });

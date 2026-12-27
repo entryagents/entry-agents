@@ -235,15 +235,9 @@
 }
 
 .sable-topbar .topbar-actions-slot {
-  display: none;
+  display: flex;
   align-items: center;
   gap: 2px;
-}
-
-@media (min-width: 768px) {
-  .sable-topbar .topbar-actions-slot {
-    display: flex;
-  }
 }
 
 /* On desktop, the panel header owns the hide toggle when open, so the topbar toggle folds smoothly away. */
@@ -284,5 +278,16 @@
   .sable-topbar .topbar-crumb-btn,
   .sable-topbar .topbar-panel {
     transition: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .sable-topbar {
+    height: 52px;
+  }
+  .sable-topbar .topbar-icon-btn,
+  .sable-topbar .topbar-home {
+    width: 44px;
+    height: 44px;
   }
 }

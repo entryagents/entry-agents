@@ -112,7 +112,6 @@ import {
 } from "@/components/ui/dialog";
 
 import { ContextUsageHeaderButton } from "@/components/context-usage-header-button";
-import { useModelSelectorContextInfo } from "@/components/model-selector-context-view";
 import {
   Tooltip,
   TooltipContent,
@@ -335,8 +334,11 @@ function SandboxInputOverlay({
 
   if (freeTierBlocked) {
     return (
-      <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 rounded-[inherit] bg-background/95 px-3 text-center">
-        <p className="flex max-w-full items-center gap-2 text-sm font-medium text-foreground">
+      <div
+        role="status"
+        className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2.5"
+      >
+        <p className="flex min-w-0 flex-1 items-start gap-2 text-xs font-medium text-foreground">
           <Lock
             aria-hidden="true"
             className="size-4 shrink-0"
@@ -346,7 +348,7 @@ function SandboxInputOverlay({
             {freeTierBlockedReason || "Chat is unavailable right now."}
           </span>
         </p>
-        <div className="flex flex-wrap justify-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           {onRetryGate && (
             <button
               type="button"
@@ -381,7 +383,10 @@ function SandboxInputOverlay({
 
   if (isArchived) {
     return (
-      <div className="absolute inset-0 z-20 flex items-center justify-center rounded-[inherit] bg-background/80 px-4 backdrop-blur-md">
+      <div
+        role="status"
+        className="flex items-center justify-center border-b border-border px-3 py-2"
+      >
         <div className="flex flex-wrap items-center justify-center gap-3">
           <div className="flex items-center gap-2 text-sm font-medium text-muted-foreground">
             {snapshotPending ? (
@@ -3900,16 +3905,6 @@ export function SessionChatContent({
     [archiveSession, router, updateSessionPullRequest],
   );
 
-  const composerContextInfo = useModelSelectorContextInfo({
-    messages: renderMessages,
-    modelId: chatInfo.modelId ?? "",
-    modelOptions,
-    contextLimit,
-    onCompact: () => void handleCompactConversation(),
-    isCompacting,
-    isBusy: isChatInFlight,
-  });
-
   // Default matches turn-versions.ts; the real workspace cwd comes from the
   // active sandbox provider (boxd uses /home/boxd/workspace).
   const sandboxCwd =
@@ -3925,6 +3920,7 @@ export function SessionChatContent({
         devServer={devServer}
         messages={messages}
         contextMessages={renderMessages}
+        contextIsBusy={isChatInFlight}
         hasRepo={hasRepo}
         hasExistingPr={hasExistingPr}
         existingPrUrl={existingPrUrl}
@@ -3999,11 +3995,12 @@ export function SessionChatContent({
 
   return (
     <>
-      {/* Context Usage meter portaled into SessionHeader actions slot (matches Sable 1:1) */}
-      {headerActionsNode &&
+      {/* Chats without active composer controls retain access to context. */}
+      {(isArchivedReview || isArchived || composerGate) &&
+        headerActionsNode &&
         createPortal(
           <ContextUsageHeaderButton
-            variant={isArchivedReview ? "popover" : "panel"}
+            variant="popover"
             messages={renderMessages}
             modelId={chatInfo.modelId ?? ""}
             modelOptions={modelOptions}
@@ -4131,41 +4128,6 @@ export function SessionChatContent({
                   : "hidden"
               }
             >
-              {session.kind === "automation" || session.kind === "pr_review" ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/20 px-4 py-1.5 text-xs">
-                  <Link
-                    href={
-                      session.kind === "pr_review" &&
-                      session.repoOwner &&
-                      session.repoName
-                        ? `/github/${encodeURIComponent(session.repoOwner)}/${encodeURIComponent(session.repoName)}?tab=reviews`
-                        : "/automations"
-                    }
-                    className="inline-flex items-center gap-1.5 font-medium text-muted-foreground transition-colors hover:text-foreground"
-                  >
-                    <span>←</span>
-                    <span>
-                      {session.kind === "pr_review" &&
-                      session.repoOwner &&
-                      session.repoName
-                        ? `Back to ${session.repoOwner}/${session.repoName} PR Reviews`
-                        : "Back to Automations"}
-                    </span>
-                  </Link>
-                  <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-                    <span className="rounded bg-muted px-1.5 py-0.5 font-medium text-foreground/80">
-                      {session.kind === "pr_review"
-                        ? "Isolated PR review chat"
-                        : "Isolated automation chat"}
-                    </span>
-                    {session.readOnlyGithub ? (
-                      <span className="rounded border border-border/70 px-1.5 py-0.5 text-[10.5px]">
-                        Read-only GitHub review
-                      </span>
-                    ) : null}
-                  </div>
-                </div>
-              ) : null}
               {/* Messages */}
               <div className="relative flex-1 overflow-hidden">
                 <div ref={containerRef} className="h-full overflow-y-auto">
@@ -4287,7 +4249,7 @@ export function SessionChatContent({
               </div>
 
               {/* Input */}
-              <div className="p-4 pb-2 sm:pb-8">
+              <div className="px-3 pt-2 pb-2 sm:px-4 sm:pb-6">
                 <div className="mx-auto max-w-4xl space-y-2">
                   {isOnline && isReconnecting && (
                     <div
@@ -4350,7 +4312,8 @@ export function SessionChatContent({
                       <button
                         type="button"
                         onClick={() => setRestoreError(null)}
-                        className="ml-2 rounded p-0.5 hover:bg-destructive/20"
+                        aria-label="Dismiss error"
+                        className="ml-2 shrink-0 rounded p-1.5 hover:bg-destructive/20"
                       >
                         <X className="h-4 w-4" />
                       </button>
@@ -4362,7 +4325,8 @@ export function SessionChatContent({
                       <button
                         type="button"
                         onClick={() => setDeleteMessageError(null)}
-                        className="ml-2 rounded p-0.5 hover:bg-destructive/20"
+                        aria-label="Dismiss error"
+                        className="ml-2 shrink-0 rounded p-1.5 hover:bg-destructive/20"
                       >
                         <X className="h-4 w-4" />
                       </button>
@@ -4370,7 +4334,14 @@ export function SessionChatContent({
                   )}
                   <FreePromptNudgeChip
                     isFreePlan={
-                      userPlan?.id === "free" && !composerGate && !isArchived
+                      userPlan?.id === "free" &&
+                      !composerGate &&
+                      !isArchived &&
+                      !sandboxAdmission.admission &&
+                      !sandboxCreateError &&
+                      !restoreError &&
+                      !deleteMessageError &&
+                      !isReconnecting
                     }
                     turnCountSignal={sentPrompts.length}
                     onOpenUpgrade={() =>
@@ -4399,22 +4370,20 @@ export function SessionChatContent({
                       chatId={chatInfo.id}
                       sentPrompts={sentPrompts}
                       onRunShellCommand={handleRunShellCommand}
-                      contextInfo={composerContextInfo}
                       contextUsageSlot={
-                        <span className="inline-flex md:hidden">
+                        !isArchived && !composerGate ? (
                           <ContextUsageHeaderButton
-                            variant="popover"
+                            variant="panel"
                             messages={renderMessages}
                             modelId={chatInfo.modelId ?? ""}
                             modelOptions={modelOptions}
                             contextLimit={contextLimit}
-                            onCompactConversation={() =>
-                              void handleCompactConversation()
-                            }
-                            isCompacting={isCompacting}
-                            isBusy={isChatInFlight}
+                            onOpenContextPanel={() => {
+                              setActiveWorkspaceTab("context");
+                              setGitPanelOpen(true);
+                            }}
                           />
-                        </span>
+                        ) : null
                       }
                       isArchived={isArchived}
                       isChatInFlight={isChatInFlight}

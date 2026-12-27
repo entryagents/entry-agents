@@ -26,9 +26,12 @@ export function SandboxCreateErrorBanner({
       : null;
 
   return (
-    <div className="flex items-start justify-between rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+    <div
+      role="status"
+      className="flex items-start justify-between gap-2 rounded-lg border border-destructive/20 bg-background px-3 py-2 text-xs text-destructive"
+    >
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-        <span>{error.message}</span>
+        <span className="min-w-0 break-words">{error.message}</span>
         {onViewOptions && (
           <button
             type="button"
@@ -51,7 +54,7 @@ export function SandboxCreateErrorBanner({
         type="button"
         onClick={onDismiss}
         aria-label="Dismiss workspace notice"
-        className="ml-2 rounded p-0.5 hover:bg-destructive/20"
+        className="shrink-0 rounded p-1.5 hover:bg-destructive/10"
       >
         <X className="h-4 w-4" />
       </button>

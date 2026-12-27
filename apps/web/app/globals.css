@@ -584,3 +584,10 @@
     animation: none;
   }
 }
+
+/* Workspace menus follow the same touch-target policy as their triggers. */
+@media (pointer: coarse) {
+  .entry-workspace-menu [role="menuitem"] {
+    min-height: 44px;
+  }
+}

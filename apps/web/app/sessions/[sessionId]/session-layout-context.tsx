@@ -2,7 +2,7 @@
 
 import { createContext, useContext } from "react";
 import type { SessionChatListItem } from "@/hooks/use-session-chats";
-import type { Chat } from "@/lib/db/schema";
+import type { Chat, Session } from "@/lib/db/schema";
 
 type CreateChatResult = {
   chat: Chat;
@@ -19,6 +19,7 @@ type SessionLayoutContextValue = {
     cloneUrl: string | null;
     branch: string | null;
     status: string;
+    kind?: Session["kind"];
     isolatedRun?: boolean;
     archivedReview?: boolean;
     prNumber: number | null;

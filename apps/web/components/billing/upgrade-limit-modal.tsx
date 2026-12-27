@@ -113,14 +113,20 @@ export function UpgradeLimitModal({
   const daily = errorCode === "FREE_DAILY_LIMIT_REACHED";
   const windowLimit = errorCode === "PLAN_WINDOW_LIMIT_REACHED";
   const title = heavy
-    ? "More power for demanding builds"
+    ? "Larger workspace required"
     : paidBalance
-      ? "Refill your model balance"
+      ? "Model credit exhausted"
       : daily
-        ? "Keep building beyond today"
+        ? "Daily usage limit reached"
         : windowLimit
-          ? "More room for your next run"
-          : "Make room for bigger work";
+          ? "Usage window reached"
+          : errorCode === "MODEL_PLAN_REQUIRED"
+            ? "Choose a plan for this model"
+            : errorCode === "SANDBOX_CAP_REACHED"
+              ? "Workspace allowance used"
+              : errorCode === "SANDBOX_CONCURRENCY_LIMIT_REACHED"
+                ? "Workspace concurrency limit reached"
+                : "Your plan limit has been reached";
   const showTopup = reason !== "free_daily_limit" && !heavy;
   const showPlan = offer.hasHigherTier && !paidBalance;
 
@@ -131,150 +137,158 @@ export function UpgradeLimitModal({
         if (!next) onClose();
       }}
     >
-      <DialogContent className="max-h-[calc(100dvh-2rem)] gap-0 overflow-y-auto rounded-xl p-0 sm:max-w-[480px]">
-        <div className="px-5 pt-6 pb-4 sm:px-7">
-          <div className="mb-4 flex size-10 items-center justify-center rounded-xl border border-border bg-muted/60">
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden rounded-xl p-0 sm:max-w-[480px] [&>[data-slot=dialog-close]]:flex [&>[data-slot=dialog-close]]:size-11 [&>[data-slot=dialog-close]]:items-center [&>[data-slot=dialog-close]]:justify-center">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 pt-5 pb-4 sm:px-7">
+          <div className="mb-3 flex size-9 items-center justify-center rounded-xl border border-border bg-muted/60">
             {heavy ? <Cpu className="size-5" /> : <Layers className="size-5" />}
           </div>
-          <DialogTitle className="pr-5 text-[25px] leading-tight font-semibold tracking-tight">
+          <DialogTitle className="pr-8 text-xl leading-tight font-semibold tracking-tight">
             {title}
           </DialogTitle>
-          <DialogDescription className="mt-2 text-sm leading-relaxed">
+          <DialogDescription className="mt-2 break-words text-sm leading-relaxed">
             {detailMessage ||
               (heavy
                 ? "Scale includes larger Linux workspaces for your demanding tasks."
                 : "Choose a one-time pass with model credit and included cloud workspaces. No automatic renewal.")}
           </DialogDescription>
-        </div>
 
-        {showPlan && (
-          <div className="mx-5 overflow-hidden rounded-xl border border-border sm:mx-7">
-            <div className="flex items-center justify-between gap-3 bg-muted/40 px-4 pt-4 pb-3">
-              <div>
-                <p className="text-sm font-semibold">{plan.name} pass</p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Pay once. Build in the cloud.
+          {showPlan && (
+            <div className="mt-4 overflow-hidden rounded-xl border border-border">
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-muted/40 px-4 pt-3 pb-3">
+                <div>
+                  <p className="text-sm font-semibold">{plan.name} pass</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Pay once. Build in the cloud.
+                  </p>
+                </div>
+                <div
+                  className="flex rounded-lg border border-border bg-background p-0.5"
+                  role="group"
+                  aria-label="Pass duration"
+                >
+                  {(["weekly", "monthly"] as const).map((value) => (
+                    <button
+                      key={value}
+                      type="button"
+                      aria-pressed={cadence === value}
+                      onClick={() => setCadence(value)}
+                      className={`min-h-10 rounded-md px-2.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring ${cadence === value ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground"}`}
+                    >
+                      {value === "weekly" ? "7 days" : "30 days"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="bg-muted/40 px-4 pb-4">
+                <p className="text-3xl leading-none font-semibold tracking-tight tabular-nums">
+                  {formatUpgradePrice(plan.id, currency)}
+                </p>
+                <p className="mt-2 text-xs text-muted-foreground">
+                  {formatUsdCents(plan.creditGrantCents)} USD model credit
+                  included
                 </p>
               </div>
-              <div
-                className="flex rounded-lg border border-border bg-background p-0.5"
-                role="group"
-                aria-label="Pass duration"
-              >
-                {(["weekly", "monthly"] as const).map((value) => (
-                  <button
-                    key={value}
-                    type="button"
-                    aria-pressed={cadence === value}
-                    onClick={() => setCadence(value)}
-                    className={`min-h-8 rounded-md px-2.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-ring ${cadence === value ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground"}`}
-                  >
-                    {value === "weekly" ? "7 days" : "30 days"}
-                  </button>
+              <div className="space-y-2 px-4 py-3 text-sm">
+                {[
+                  `${plan.sandboxHoursCap} included vCPU-hours · ${plan.maxConcurrentVms} concurrent workspace${plan.maxConcurrentVms === 1 ? "" : "s"}`,
+                  `${plan.backgroundRunLabel} background runs`,
+                  `${plan.snapshotRetentionDays}-day workspace snapshot retention`,
+                  "Access to all available models",
+                  ...(plan.tier === "scale"
+                    ? [
+                        `1, 2 or 4 vCPU workspace sizes · up to ${plan.maxConcurrentVcpus} active vCPUs total`,
+                      ]
+                    : []),
+                ].map((item) => (
+                  <div key={item} className="flex items-start gap-2.5">
+                    <Check
+                      aria-hidden="true"
+                      className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                    />
+                    <span>{item}</span>
+                  </div>
                 ))}
               </div>
             </div>
-            <div className="bg-muted/40 px-4 pb-4">
-              <p className="text-4xl leading-none font-semibold tracking-tight tabular-nums">
+          )}
+
+          {windowLimit && showTopup && (
+            <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+              Wait for your usage window to reset, or use purchased Extra
+              Credits to bypass plan pacing limits.
+            </p>
+          )}
+        </div>
+
+        <div className="shrink-0 border-t border-border bg-background px-5 pt-3 pb-3 sm:px-7">
+          {showPlan && (
+            <Action
+              href={`/pricing?subscribe=${plan.id}`}
+              onClick={onSelectPlan ? () => onSelectPlan(plan.id) : undefined}
+              className={primary}
+            >
+              <span>
+                Choose {plan.name} ·{" "}
+                {cadence === "weekly" ? "7 days" : "30 days"}
+              </span>
+              <span className="flex shrink-0 items-center gap-2 font-semibold tabular-nums">
                 {formatUpgradePrice(plan.id, currency)}
-              </p>
-              <p className="mt-2 text-xs text-muted-foreground">
-                {formatUsdCents(plan.creditGrantCents)} USD model credit
-                included
-              </p>
-            </div>
-            <div className="space-y-2.5 px-4 py-4 text-sm">
-              {[
-                `${plan.sandboxHoursCap} included vCPU-hours · ${plan.maxConcurrentVms} concurrent workspace${plan.maxConcurrentVms === 1 ? "" : "s"}`,
-                `${plan.backgroundRunLabel} background runs`,
-                `${plan.snapshotRetentionDays}-day workspace snapshot retention`,
-                "Access to all available models",
-                ...(plan.tier === "scale"
-                  ? [
-                      `1, 2 or 4 vCPU workspace sizes · up to ${plan.maxConcurrentVcpus} active vCPUs total`,
-                    ]
-                  : []),
-              ].map((item) => (
-                <div key={item} className="flex items-start gap-2.5">
-                  <Check
-                    aria-hidden="true"
-                    className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-                  />
-                  <span>{item}</span>
-                </div>
-              ))}
-              <Action
-                href={`/pricing?subscribe=${plan.id}`}
-                onClick={onSelectPlan ? () => onSelectPlan(plan.id) : undefined}
-                className={`${primary} mt-3`}
-              >
-                <span>
-                  Choose {plan.name} ·{" "}
-                  {cadence === "weekly" ? "7 days" : "30 days"}
-                </span>
                 <ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+              </span>
+            </Action>
+          )}
+          {showTopup && (
+            <div className={showPlan ? "mt-2" : undefined}>
+              <Action
+                href="/settings/billing?topup=500"
+                onClick={
+                  onBuyExtraCredits ? () => onBuyExtraCredits(500) : undefined
+                }
+                className={!showPlan ? primary : `${secondary} w-full gap-2`}
+              >
+                <CreditCard aria-hidden="true" className="size-4 shrink-0" />
+                <span>
+                  {paidBalance
+                    ? "Explore credit top-ups"
+                    : "View extra credit options"}
+                </span>
+                {paidBalance && (
+                  <ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+                )}
               </Action>
             </div>
-          </div>
-        )}
+          )}
 
-        {showTopup && (
-          <div className="mx-5 mt-3 sm:mx-7">
-            {windowLimit && (
-              <p className="mb-2 text-xs leading-relaxed text-muted-foreground">
-                Wait for your usage window to reset, or use purchased Extra
-                Credits to bypass plan pacing limits.
-              </p>
-            )}
-            <Action
-              href="/settings/billing?topup=500"
-              onClick={
-                onBuyExtraCredits ? () => onBuyExtraCredits(500) : undefined
-              }
-              className={paidBalance ? primary : `${secondary} w-full gap-2`}
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
+            <Link
+              href="/pricing"
+              className="inline-flex min-h-9 items-center font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
             >
-              <CreditCard aria-hidden="true" className="size-4 shrink-0" />
-              <span>
-                {paidBalance
-                  ? "Explore credit top-ups"
-                  : "View extra credit options"}
-              </span>
-              {paidBalance && (
-                <ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+              Compare all plans
+            </Link>
+            {onSwitchToFreeModel &&
+              reason === "free_daily_limit" &&
+              !daily &&
+              errorCode !== "PLAN_BALANCE_EXHAUSTED" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSwitchToFreeModel();
+                    onClose();
+                  }}
+                  className="min-h-9 font-medium underline underline-offset-4"
+                >
+                  Use free model
+                </button>
               )}
-            </Action>
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-9 font-medium text-muted-foreground hover:text-foreground"
+            >
+              Not now
+            </button>
           </div>
-        )}
-
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-5 py-5 text-xs sm:px-7">
-          <Link
-            href="/pricing"
-            className="font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-          >
-            Compare all plans
-          </Link>
-          {onSwitchToFreeModel &&
-            reason === "free_daily_limit" &&
-            !daily &&
-            errorCode !== "PLAN_BALANCE_EXHAUSTED" && (
-              <button
-                type="button"
-                onClick={() => {
-                  onSwitchToFreeModel();
-                  onClose();
-                }}
-                className="font-medium underline underline-offset-4"
-              >
-                Use free model
-              </button>
-            )}
-          <button
-            type="button"
-            onClick={onClose}
-            className="font-medium text-muted-foreground hover:text-foreground"
-          >
-            Not now
-          </button>
         </div>
       </DialogContent>
     </Dialog>

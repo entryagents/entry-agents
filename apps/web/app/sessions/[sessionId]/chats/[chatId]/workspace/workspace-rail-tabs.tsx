@@ -31,12 +31,13 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { RAIL_TABS, railTabShortcut, type RailTabId } from "./rail-tabs";
-
-const TAB = 28;
-const TAB_GAP = 2;
-const COUNT_ROOM = 20;
-const CARET = 14;
+import {
+  calculateRailTabLayout,
+  RAIL_TAB_GAP,
+  RAIL_TABS,
+  railTabShortcut,
+  type RailTabId,
+} from "./rail-tabs";
 
 /** The selected tab's name opens and closes with the same spring as Sable's panel. */
 const LABEL_SPRING = {
@@ -61,15 +62,12 @@ function textWidth(text: string, el: HTMLElement | null): number {
   return measureCtx.measureText(text).width;
 }
 
-function clamp(n: number, min: number, max: number): number {
-  return Math.max(min, Math.min(max, n));
-}
-
-function useRowLayout(ref: React.RefObject<HTMLElement | null>): {
-  fit: number;
-  labels: boolean;
-} {
-  const [key, setKey] = useState("");
+function useRowLayout(
+  ref: React.RefObject<HTMLElement | null>,
+  counts: Partial<Record<RailTabId, number>>,
+): { fit: number; labels: boolean } {
+  const [layout, setLayout] = useState({ fit: 1, labels: false });
+  const countKey = PRIMARY.map((tab) => (counts[tab.id] ? 1 : 0)).join("");
 
   useEffect(() => {
     const el = ref.current;
@@ -78,28 +76,34 @@ function useRowLayout(ref: React.RefObject<HTMLElement | null>): {
     const longest = Math.ceil(
       Math.max(...RAIL_TABS.map((t) => textWidth(t.label, font))),
     );
+    const touch = window.matchMedia("(pointer: coarse)");
     const decide = (w: number) => {
-      const tabW =
-        typeof window !== "undefined" && window.innerWidth < 768 ? 32 : TAB;
-      const fit = clamp(
-        Math.floor((w - tabW - CARET - COUNT_ROOM) / (tabW + TAB_GAP)),
-        1,
-        PRIMARY.length,
+      const next = calculateRailTabLayout(
+        w,
+        touch.matches,
+        [...countKey].map((count) => count === "1"),
+        longest,
       );
-      const labels =
-        w >= fit * (tabW + TAB_GAP) + tabW + CARET + COUNT_ROOM + longest + 9;
-      setKey(`${fit}|${labels ? 1 : 0}`);
+      setLayout((previous) =>
+        previous.fit === next.fit && previous.labels === next.labels
+          ? previous
+          : next,
+      );
     };
-    decide(el.clientWidth);
+    const update = () => decide(el.clientWidth);
+    update();
     const ro = new ResizeObserver(([entry]) => {
       if (entry) decide(entry.contentRect.width);
     });
     ro.observe(el);
-    return () => ro.disconnect();
-  }, [ref]);
+    touch.addEventListener("change", update);
+    return () => {
+      ro.disconnect();
+      touch.removeEventListener("change", update);
+    };
+  }, [ref, countKey]);
 
-  if (!key) return { fit: PRIMARY.length, labels: false };
-  return { fit: Number(key[0]), labels: key.endsWith("1") };
+  return layout;
 }
 
 function TabIcon({ id, size = 16 }: { id: RailTabId; size?: number }) {
@@ -181,21 +185,9 @@ export function WorkspaceRailTabs({
   onPick: (t: RailTabId) => void;
 }) {
   const row = useRef<HTMLDivElement>(null);
-  const [isMobileViewport, setIsMobileViewport] = useState(false);
-
-  useEffect(() => {
-    const update = () => setIsMobileViewport(window.innerWidth < 768);
-    update();
-    window.addEventListener("resize", update);
-    return () => window.removeEventListener("resize", update);
-  }, []);
-
-  const visibleTabs = isMobileViewport
-    ? RAIL_TABS.filter((t) => t.id !== "context")
-    : RAIL_TABS;
-  const visiblePrimary = visibleTabs.filter((t) => !t.more);
-
-  const { fit, labels } = useRowLayout(row);
+  const visibleTabs = RAIL_TABS;
+  const visiblePrimary = PRIMARY;
+  const { fit, labels } = useRowLayout(row, counts);
   const shown = visiblePrimary.slice(0, fit);
   const inRow = shown.some((t) => t.id === tab);
   const rest = visibleTabs.filter((t) => !shown.includes(t));
@@ -218,7 +210,7 @@ export function WorkspaceRailTabs({
           ? labelEl.firstElementChild.getBoundingClientRect().width
           : 0;
       if (on) next = { x, w: base + name };
-      x += base + name + TAB_GAP;
+      x += base + name + RAIL_TAB_GAP;
     }
     setPill((was) =>
       was &&

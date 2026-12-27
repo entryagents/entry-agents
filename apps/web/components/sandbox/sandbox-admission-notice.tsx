@@ -28,10 +28,10 @@ export function SandboxAdmissionNotice({
     <section
       role="status"
       aria-live="polite"
-      className="rounded-lg border border-border bg-muted/30 px-3 py-2.5 text-sm"
+      className="rounded-lg border border-border bg-background px-3 py-2 text-xs"
     >
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+        <div className="flex min-w-[12rem] flex-1 items-start gap-2">
           {waiting ? (
             <Clock3
               aria-hidden="true"
@@ -72,7 +72,7 @@ export function SandboxAdmissionNotice({
             {onRetry && (
               <button
                 type="button"
-                className="rounded-md border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50"
+                className="min-h-9 rounded-md border border-border px-2.5 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-50"
                 disabled={retrying || cancelling}
                 onClick={() => onRetry(admission.queueId)}
               >
@@ -81,7 +81,7 @@ export function SandboxAdmissionNotice({
             )}
             <button
               type="button"
-              className="rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+              className="min-h-9 rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
               disabled={cancelling || retrying}
               onClick={onCancel}
             >

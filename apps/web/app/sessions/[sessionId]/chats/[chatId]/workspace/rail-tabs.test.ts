@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  calculateRailTabLayout,
   isBuiltinRailTab,
   RAIL_TABS,
   railTabAt,
@@ -110,5 +111,42 @@ describe("sable rail visibility and interaction contracts", () => {
 
     expect(tabsSrc).not.toMatch(/<TooltipTrigger[^>]*>\s*<DropdownMenuTrigger/);
     expect(tabsSrc).toContain("<DropdownMenuTrigger asChild>");
+  });
+});
+
+describe("responsive workspace rail", () => {
+  it("keeps more trigger reachable for mobile and narrow desktop split panes", () => {
+    const counts = [true, false, false, false, false];
+    for (const width of [150, 200, 250, 280, 320, 360, 390, 460]) {
+      for (const touch of [true, false]) {
+        const result = calculateRailTabLayout(width, touch, counts, 80);
+        const tab = touch ? 44 : 28;
+        const occupied =
+          tab +
+          14 +
+          30 +
+          2 +
+          counts
+            .slice(0, result.fit)
+            .reduce((sum, count) => sum + tab + 2 + (count ? 30 : 0), 0);
+        expect(occupied).toBeLessThanOrEqual(width);
+        if (result.labels) expect(occupied + 89).toBeLessThanOrEqual(width);
+      }
+    }
+  });
+
+  it("preserves more even when no primary tab fits, rather than clipping", () => {
+    expect(calculateRailTabLayout(100, true, [true], 80)).toEqual({
+      fit: 0,
+      labels: false,
+    });
+  });
+
+  it("mobile touch targets reduce visible tab density rather than clipping", () => {
+    const counts = [false, false, false, false, false];
+    expect(calculateRailTabLayout(250, true, counts, 70).fit).toBeLessThan(
+      calculateRailTabLayout(250, false, counts, 70).fit,
+    );
+    expect(calculateRailTabLayout(500, true, counts, 70).fit).toBe(5);
   });
 });

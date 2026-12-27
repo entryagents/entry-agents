@@ -5,6 +5,8 @@ import {
   getSessionSandboxGroupKey,
 } from "@/lib/billing/sandbox-limits";
 
+import { isRetiredSandboxState } from "./utils";
+
 export interface UpgradeReconcileSessionInput {
   id: string;
   status: string;
@@ -53,6 +55,7 @@ export function planUpgradeSandboxReconciliation(
   const byHandle = new Map<string, UpgradeReconcileSessionInput[]>();
 
   for (const session of sessions) {
+    if (isRetiredSandboxState(session.sandboxState)) continue;
     const handle = getSandboxRuntimeHandle(session.sandboxState);
     if (!handle) continue;
     const group = byHandle.get(handle);

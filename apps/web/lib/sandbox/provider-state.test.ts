@@ -4,6 +4,7 @@ import { isKnownSandboxType } from "@entry-agents/sandbox/registry.js";
 import { SANDBOX_MIGRATION_LEAD_MS } from "./config";
 import {
   isSandboxState,
+  isSandboxActive,
   isSandboxUnavailableError,
   type ModalSandboxState,
 } from "./utils";
@@ -42,7 +43,7 @@ describe("provider-neutral sandbox state guards", () => {
     expect(isSandboxState({ type: "boat", sandboxId: "bx_abc" })).toBe(false);
   });
 
-  test("keeps working for existing modal sessions", () => {
+  test("recognizes persisted Modal references without claiming runtime availability", () => {
     const current: ModalSandboxState = {
       type: "modal",
       volumeName: "entry-workspace-abc",
@@ -51,13 +52,14 @@ describe("provider-neutral sandbox state guards", () => {
 
     expect(isSandboxState(current)).toBe(true);
     expect(isKnownSandboxType(current.type)).toBe(true);
+    expect(isSandboxActive(current)).toBe(false);
   });
 });
 
 describe("lifecycle capability gating", () => {
   const nearExpiry = () => Date.now() + SANDBOX_MIGRATION_LEAD_MS / 2;
 
-  test("migration is never due for modal because the volume persists", () => {
+  test("migration is never due for retired Modal workspace references", () => {
     const modalState = {
       type: "modal",
       volumeName: "entry-workspace-abc",
@@ -68,10 +70,8 @@ describe("lifecycle capability gating", () => {
       false,
     );
 
-    // This is the whole point of the Modal switch: even when the sandbox
-    // is about to hit its 24h ceiling, migration is NOT triggered, because
-    // the re-provisioned sandbox remounts the same volume. The old
-    // workspace-pack/restore dance would be pure churn.
+    // A retained legacy expiry is metadata, not authorization to create a
+    // replacement workspace. Migration remains disabled for this provider.
     expect(isSandboxMigrationDue(modalState)).toBe(false);
   });
 
@@ -100,8 +100,8 @@ describe("lifecycle capability gating", () => {
 describe("provider-agnostic error classification", () => {
   test("matches modal failures", () => {
     // Modal's container is gone: the 24h cap or an idle timeout reaped it,
-    // or the sandbox was terminated. All mean "re-provision on the same
-    // volume", so they are treated as unavailable and the state is cleared.
+    // or the sandbox was terminated. They are unavailable errors; the
+    // retired adapter cannot verify recovery, so stored evidence is retained.
     expect(isSandboxUnavailableError("Sandbox is not running")).toBe(true);
     expect(isSandboxUnavailableError("sandbox_timed_out")).toBe(true);
     expect(isSandboxUnavailableError("Sandbox has already finished")).toBe(
@@ -114,9 +114,8 @@ describe("provider-agnostic error classification", () => {
   });
 
   test("does not treat quota or rate-limit errors as unavailable", () => {
-    // A quota block is real -- the degraded-memory retry in
-    // modal/connect.ts handles it -- but it is NOT a dead sandbox, so it
-    // must not clear the session's durable volume reference.
+    // Quota and rate-limit failures do not establish that a workspace
+    // is gone. They must not be classified as unavailable.
     expect(
       isSandboxUnavailableError(
         "Request failed with status code 507: quota exceeded",

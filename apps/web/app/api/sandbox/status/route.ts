@@ -12,6 +12,7 @@ import { kickSandboxLifecycleWorkflow } from "@/lib/sandbox/lifecycle-kick";
 import {
   hasPausedSandboxState,
   hasRuntimeSandboxState,
+  isRetiredSandboxState,
 } from "@/lib/sandbox/utils";
 
 export type SandboxStatusResponse = {
@@ -56,10 +57,12 @@ export async function GET(req: Request): Promise<Response> {
 
   const { sessionRecord } = sessionContext;
   let effectiveSessionRecord = sessionRecord;
-  const hasRuntimeState = hasRuntimeSandboxState(sessionRecord.sandboxState);
+  const retired = isRetiredSandboxState(sessionRecord.sandboxState);
+  const hasRuntimeState =
+    !retired && hasRuntimeSandboxState(sessionRecord.sandboxState);
   const hasPausedState =
     !hasRuntimeState &&
-    (hasPausedSandboxState(sessionRecord.sandboxState) ||
+    ((!retired && hasPausedSandboxState(sessionRecord.sandboxState)) ||
       !!sessionRecord.snapshotUrl);
 
   // Check expiry: the DB may still have sandbox runtime metadata even though the

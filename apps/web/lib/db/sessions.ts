@@ -759,6 +759,19 @@ export async function deleteSession(sessionId: string): Promise<boolean> {
           sql`COALESCE(${sessions.sandboxState}->>'machineName', '') = ''`,
         ),
       ),
+      // Retired adapters cannot confirm remote deletion or recover a lost
+      // identity. Preserve references just as we preserve Boxd identities;
+      // only identity-free legacy rows are eligible for deliberate deletion.
+      or(
+        sql`COALESCE(${sessions.sandboxState}->>'type', '') NOT IN ('modal', 'novita')`,
+        and(
+          sql`COALESCE(${sessions.sandboxState}->>'sandboxId', '') = ''`,
+          or(
+            sql`COALESCE(${sessions.sandboxState}->>'type', '') <> 'modal'`,
+            sql`COALESCE(${sessions.sandboxState}->>'volumeName', '') = ''`,
+          ),
+        ),
+      ),
     );
     const [session] = await tx
       .select({ id: sessions.id })

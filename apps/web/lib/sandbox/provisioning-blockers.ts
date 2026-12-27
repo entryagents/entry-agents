@@ -8,6 +8,13 @@ export type ProvisioningBlocker =
 export const RETAINED_LEGACY_WORKSPACE_NOTICE =
   "Retained legacy workspace requires verified recovery. Contact support to recover an existing verified workspace backup; no replacement VM was created and the original workspace reference was retained.";
 
+export class WorkspaceDemandRecoveryError extends Error {
+  constructor() {
+    super(RETAINED_LEGACY_WORKSPACE_NOTICE);
+    this.name = "WorkspaceDemandRecoveryError";
+  }
+}
+
 /** The retired provider may hold a runtime handle or a persistent Modal disk. */
 export function hasRetainedLegacyWorkspace(state: unknown): boolean {
   if (!state || typeof state !== "object") return false;
