@@ -3805,6 +3805,7 @@ export async function runAgentWorkflow(options: Options) {
         lastPreparedContextFingerprint = undefined;
         if (isStepTimingError(error)) {
           stepTimings.push(error.stepTiming);
+          telemetry.recordAgentPhaseTiming(error.stepTiming.phaseTiming);
         }
         // A thrown durable model/tool step may have been interrupted after
         // an external tool ran, or after its result was committed. Only
@@ -3834,6 +3835,7 @@ export async function runAgentWorkflow(options: Options) {
           ? result.preparedContextFingerprint
           : undefined;
       stepTimings.push(result.stepTiming);
+      telemetry.recordAgentPhaseTiming(result.stepTiming.phaseTiming);
       if (
         "injectedSteeringMessage" in result &&
         result.injectedSteeringMessage
@@ -5602,6 +5604,17 @@ const runAgentStep = async (
     stepAttempt > 0 ? `:retry:${stepAttempt}` : ""
   }`;
   const stepStartedAt = new Date();
+  const { createAgentPhaseClock } =
+    await import("@/lib/chat/agent-phase-timing");
+  const phaseClock = createAgentPhaseClock();
+  let returnedTiming: WorkflowRunStepTiming | undefined;
+  function capturePhaseTiming<T extends { stepTiming: WorkflowRunStepTiming }>(
+    result: T,
+  ): T {
+    const cleaned = withoutUndefined(result);
+    returnedTiming = cleaned.stepTiming;
+    return cleaned;
+  }
   const {
     billedUsageMicros,
     getQuotedModelCreditMultiplier,
@@ -5627,6 +5640,7 @@ const runAgentStep = async (
   // Always resolve pricing directly inside the step from the live gateway
   // catalog (60s in-process TTL cache) rather than reading a catalog passed
   // through the workflow step-argument serializer, which can corrupt floats.
+  phaseClock.mark("catalog");
   let modelCostCatalog: AvailableModel[] = [];
   try {
     const { fetchModelCostCatalog } = await import("@/lib/models-with-context");
@@ -5658,6 +5672,7 @@ const runAgentStep = async (
     modelCostCatalog = serializedModelCostCatalog;
   }
 
+  phaseClock.mark("setup");
   const abortController = new AbortController();
   const stopMonitor = startStopMonitor(
     workflowRunId,
@@ -5925,6 +5940,7 @@ const runAgentStep = async (
   let injectedSteeringMessage: ModelMessage | undefined;
   let preparedContextFingerprint: string | undefined;
   let usedContinuationCandidate = false;
+  phaseClock.mark("preflight");
   const stepDiagnostics = startStepPhaseDiagnostics({
     workflowRunId,
     stepNumber,
@@ -5962,7 +5978,7 @@ const runAgentStep = async (
       );
       abortController.abort();
       const stepFinishedAt = new Date();
-      return withoutUndefined({
+      return capturePhaseTiming({
         responseMessage: undefined as WebAgentUIMessage | undefined,
         responseMessages: [] as ModelMessage[],
         finishReason: "stop" as FinishReason,
@@ -5989,6 +6005,7 @@ const runAgentStep = async (
       });
     }
 
+    phaseClock.mark("prepare_agent");
     stepDiagnostics.mark("prepare_agent");
     injectedSteeringMessage =
       formatSteeringInboxMessage(preflight.unreadInboxMessages) ?? undefined;
@@ -6891,6 +6908,7 @@ const runAgentStep = async (
       }
     }
 
+    phaseClock.mark("integration_setup");
     const integrationAccess = await integrationAccessPromise;
 
     // Self-serve MCP servers this user has configured (see
@@ -7397,6 +7415,7 @@ const runAgentStep = async (
 
         while (true) {
           try {
+            phaseClock.mark("model_open");
             stepDiagnostics.mark("model_open");
             speedTracker.markModelCallStart();
             stream = await webAgent.stream({
@@ -7632,6 +7651,7 @@ const runAgentStep = async (
         });
         const maybeScheduleMidStepCheckpoint = midStepCheckpointWriter.schedule;
 
+        phaseClock.mark("stream_and_tools");
         stepDiagnostics.mark("stream_and_tools");
         for await (const part of stream.toUIMessageStream<WebAgentUIMessage>({
           originalMessages,
@@ -8161,8 +8181,10 @@ const runAgentStep = async (
             }
           }
         }
+        phaseClock.mark("checkpoint_drain");
         stepDiagnostics.mark("checkpoint_drain");
         await midStepCheckpointWriter.close();
+        phaseClock.mark("stream_flush");
         stepDiagnostics.mark("stream_flush");
         if (!streamWriteFailed) {
           try {
@@ -8264,6 +8286,7 @@ const runAgentStep = async (
       },
     );
 
+    phaseClock.mark("model_result");
     stepDiagnostics.mark("model_result");
     if (rawTopLevelStreamError !== undefined) {
       // Observe metadata rejections without replacing the original provider
@@ -8610,6 +8633,7 @@ const runAgentStep = async (
         finishReason === "error" ||
         emptyModelStop)
     ) {
+      phaseClock.mark("persist_result");
       stepDiagnostics.mark("persist_result");
       const shouldPersistErrorCheckpoint = responseMessage.parts.length > 0;
       await Promise.all([
@@ -8627,7 +8651,7 @@ const runAgentStep = async (
         (emptyModelStop
           ? "No output generated by provider"
           : `Model step ended with finishReason=${finishReason}`);
-      return withoutUndefined({
+      return capturePhaseTiming({
         responseMessage,
         responseMessages: safeResponseMessages,
         ...(injectedSteeringMessage ? { injectedSteeringMessage } : {}),
@@ -8659,6 +8683,7 @@ const runAgentStep = async (
     // Fold durable mid-turn assistant checkpointing and post-step cancellation
     // check into the end of `runAgentStep` in parallel with debit flushes,
     // eliminating 2 separate `"use step"` calls (6 Workflow Events) per LLM step.
+    phaseClock.mark("persist_result");
     stepDiagnostics.mark("persist_result");
     const [postStepCancelled] = await Promise.all([
       abortController.signal.aborted
@@ -8670,7 +8695,7 @@ const runAgentStep = async (
 
     creditExhausted ||= stopMonitor.reason === "credit";
     windowExhausted ||= stopMonitor.reason === "window";
-    return withoutUndefined({
+    return capturePhaseTiming({
       responseMessage,
       responseMessages: safeResponseMessages,
       ...projectReviewSubmissionBoundary({
@@ -8728,6 +8753,7 @@ const runAgentStep = async (
       ),
     });
   } catch (error) {
+    phaseClock.mark("recover_error");
     stepDiagnostics.mark("recover_error");
     // No stale timer or asynchronous DB save may outlive the step's
     // recovery/abort snapshot. This also flushes the last pending live tail.
@@ -8781,7 +8807,7 @@ const runAgentStep = async (
             )
           : Promise.resolve(),
       ]);
-      return withoutUndefined({
+      return capturePhaseTiming({
         responseMessage: abortedResponseMessage,
         responseMessages: [],
         ...(injectedSteeringMessage ? { injectedSteeringMessage } : {}),
@@ -8919,7 +8945,7 @@ const runAgentStep = async (
     });
     if (workspaceCapacityBlocked || workspaceRecoveryBlocked) {
       await Promise.allSettled(pendingDebits);
-      return withoutUndefined({
+      return capturePhaseTiming({
         responseMessage: partialMessage,
         responseMessages: reconstructedPartial.messages,
         ...(workspaceCapacityBlocked ? { workspaceCapacityBlocked } : {}),
@@ -9002,7 +9028,7 @@ const runAgentStep = async (
           `[workflow] Agent step recovered after reason 'other':\n${JSON.stringify(diagnostic)}`,
         );
       }
-      return withoutUndefined({
+      return capturePhaseTiming({
         responseMessage: partialMessage,
         responseMessages: safeReconstructedMessages,
         ...projectReviewSubmissionBoundary({
@@ -9069,15 +9095,14 @@ const runAgentStep = async (
         errorWithStepTiming.message,
       );
     }
-    Object.assign(errorWithStepTiming, {
-      stepTiming: buildStepTiming(
-        stepNumber,
-        stepStartedAt,
-        stepFinishedAt,
-        "error",
-        errorWithStepTiming.name,
-      ),
-    });
+    returnedTiming = buildStepTiming(
+      stepNumber,
+      stepStartedAt,
+      stepFinishedAt,
+      "error",
+      errorWithStepTiming.name,
+    );
+    Object.assign(errorWithStepTiming, { stepTiming: returnedTiming });
 
     const errorCategory = classifyChatError(errorWithStepTiming);
     // Preserve the SDK retry exhaustion envelope before the underlying
@@ -9105,7 +9130,7 @@ const runAgentStep = async (
         isWorkflowStepAutoRecoverable(errorWithStepTiming))
     ) {
       await Promise.allSettled(pendingDebits);
-      return withoutUndefined({
+      return capturePhaseTiming({
         responseMessage: partialMessage,
         responseMessages: [],
         ...(injectedSteeringMessage ? { injectedSteeringMessage } : {}),
@@ -9189,8 +9214,10 @@ const runAgentStep = async (
     throw errorWithStepTiming;
   } finally {
     try {
+      phaseClock.mark("cleanup_checkpoint");
       stepDiagnostics.mark("cleanup_checkpoint");
       await midStepCheckpointWriter?.close();
+      phaseClock.mark("cleanup_stream");
       stepDiagnostics.mark("cleanup_stream");
       try {
         const activeWriter = coalescingWriter;
@@ -9216,6 +9243,7 @@ const runAgentStep = async (
       }
       clearInterval(billingHeartbeat);
       stopMonitor.stop();
+      phaseClock.mark("cleanup_dependencies");
       stepDiagnostics.mark("cleanup_dependencies");
       await Promise.allSettled([
         Promise.allSettled(pendingDebits),
@@ -9243,6 +9271,7 @@ const runAgentStep = async (
       ]);
     } finally {
       stepDiagnostics.stop();
+      if (returnedTiming) returnedTiming.phaseTiming = phaseClock.finish();
     }
   }
 };

@@ -25,6 +25,9 @@ export interface WorkflowRunListItem {
   durationMs: number;
   finishReason: string;
   stepCounts: Record<string, number>;
+  phaseTiming?:
+    | import("@/lib/chat/agent-phase-timing").AggregateAgentPhaseTiming
+    | null;
   createdAt: string;
 }
 
@@ -127,6 +130,9 @@ export async function recordWorkflowRunTelemetry(
         totalSerializedBytes: entry.totalSerializedBytes,
         maxStepInputBytes: entry.maxStepInputBytes,
         stepCountsJson: entry.stepCountsJson,
+        ...(entry.phaseTimingJson
+          ? { phaseTimingJson: entry.phaseTimingJson }
+          : {}),
       })
       .where(eq(workflowRunTelemetry.workflowRunId, entry.workflowRunId))
       .returning({ id: workflowRunTelemetry.id });
@@ -232,6 +238,7 @@ export async function getWorkflowTelemetrySummary(
     durationMs: r.durationMs,
     finishReason: r.finishReason,
     stepCounts: r.stepCountsJson ?? {},
+    phaseTiming: r.phaseTimingJson,
     createdAt: r.createdAt.toISOString(),
   }));
 
@@ -388,6 +395,7 @@ export async function getWorkflowRunLifecycle(
           durationMs: t.durationMs,
           finishReason: t.finishReason,
           stepCounts: t.stepCountsJson ?? {},
+          phaseTiming: t.phaseTimingJson,
           createdAt: t.createdAt.toISOString(),
         }
       : null,

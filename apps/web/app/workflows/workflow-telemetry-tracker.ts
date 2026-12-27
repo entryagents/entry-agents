@@ -5,6 +5,12 @@
  * produces a compact summary snapshot to persist at turn completion.
  */
 
+import {
+  mergeAgentPhaseTiming,
+  type AgentPhaseTiming,
+  type AggregateAgentPhaseTiming,
+} from "@/lib/chat/agent-phase-timing";
+
 const EVENTS_PER_STEP = 3; // step_created + step_started + step_completed
 const RUN_LIFECYCLE_EVENTS = 3; // run_created + run_started + run_completed
 
@@ -181,11 +187,13 @@ export interface WorkflowTelemetrySnapshot {
   durationMs: number;
   finishReason: WorkflowStopCause | string;
   stepCountsJson: Record<string, number>;
+  phaseTimingJson?: AggregateAgentPhaseTiming;
 }
 
 export class WorkflowTelemetryTracker {
   private readonly stepCounts: Record<string, number> = {};
   private llmSteps = 0;
+  private phaseTiming: AggregateAgentPhaseTiming | null = null;
   private totalStepCalls = 0;
   private retryRecoveries = 0;
   private totalSerializedBytes = 0;
@@ -223,6 +231,10 @@ export class WorkflowTelemetryTracker {
     }
   }
 
+  recordAgentPhaseTiming(sample: AgentPhaseTiming | undefined): void {
+    this.phaseTiming = mergeAgentPhaseTiming(this.phaseTiming, sample);
+  }
+
   recordRetryRecovery(): void {
     this.retryRecoveries += 1;
   }
@@ -254,6 +266,7 @@ export class WorkflowTelemetryTracker {
       durationMs: Math.max(0, now - this.meta.startedAtMs),
       finishReason: params.finishReason,
       stepCountsJson: { ...this.stepCounts },
+      ...(this.phaseTiming ? { phaseTimingJson: this.phaseTiming } : {}),
     };
   }
 }
