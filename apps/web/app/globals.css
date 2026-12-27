@@ -593,11 +593,18 @@
 }
 
 @media (pointer: coarse) {
-  .version-select-trigger,
-  .version-select-menu [role="option"],
   .browser-text-control {
     min-height: 44px;
   }
+}
+
+.version-select-trigger[data-size="sm"] {
+  height: 28px;
+  min-height: 28px;
+}
+
+.version-select-menu [role="option"] {
+  min-height: 28px;
 }
 
 .version-select-menu {

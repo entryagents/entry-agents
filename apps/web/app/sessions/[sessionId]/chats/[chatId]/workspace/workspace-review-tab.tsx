@@ -16,6 +16,7 @@ import {
   GitMerge,
   GitPullRequest,
   Github,
+  Info,
   Laptop,
   Loader2,
   PenLine,
@@ -41,6 +42,11 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import {
   Tooltip,
   TooltipContent,
@@ -80,6 +86,53 @@ export type WorkspaceReviewTabProps = GitPanelProps & {
   onOpenFile?: (filePath: string) => void;
   onMentionInChat?: (mention: string) => void;
 };
+
+function HistoricalReviewStatus({
+  loading,
+  hasCommitFiles,
+}: {
+  loading: boolean;
+  hasCommitFiles: boolean;
+}) {
+  const label = loading
+    ? "Loading commit"
+    : hasCommitFiles
+      ? "Commit + edits"
+      : "Recorded edits · no full diff";
+  const description = loading
+    ? "Showing recorded turn edits while GitHub commit data loads."
+    : hasCommitFiles
+      ? "Commit-level patches may include earlier edits. Recorded edits are from this turn. Neither is the live working tree."
+      : "Recorded tool edits from this turn, not the live working tree. An exact historical diff is unavailable without a captured snapshot.";
+  return (
+    <span className="flex min-w-0 flex-1 justify-end text-muted-foreground">
+      <span role="status" className="sr-only">
+        {label}
+      </span>
+      <Popover>
+        <PopoverTrigger asChild>
+          <button
+            type="button"
+            data-history-details=""
+            aria-label={`${label}. Historical review details`}
+            className="flex min-h-7 min-w-0 max-w-full items-center gap-1 rounded-md px-1 text-right text-[11px] hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <span className="line-clamp-2 min-w-0">{label}</span>
+            <Info className="size-3 shrink-0" aria-hidden="true" />
+          </button>
+        </PopoverTrigger>
+        <PopoverContent
+          align="end"
+          sideOffset={4}
+          className="w-60 max-w-[calc(100vw-1rem)] p-2.5 text-xs"
+        >
+          <p className="font-medium">{label}</p>
+          <p className="mt-1 text-muted-foreground">{description}</p>
+        </PopoverContent>
+      </Popover>
+    </span>
+  );
+}
 
 export function WorkspaceReviewTab({
   session,
@@ -503,6 +556,13 @@ export function WorkspaceReviewTab({
     [resolvedTheme, diffStyle],
   );
 
+  const hasCommitFiles = uncommittedFiles.some(
+    (file) => file.historySource === "commit",
+  );
+  const loadingHistoricalCommit = Boolean(
+    commitKey && hasRepo && historicalCommit?.key !== commitKey,
+  );
+
   const totalAdds = uncommittedFiles.reduce(
     (sum, f) => sum + (f.additions ?? 0),
     0,
@@ -661,36 +721,21 @@ export function WorkspaceReviewTab({
         </span>
       </div>
 
-      {/* Custom-built Version Switcher Dropdown */}
       {turnVersions.length > 0 ? (
         <VersionSwitcherDropdown
           versions={turnVersions}
           selectedVersionNumber={effectiveSelectedVersion}
           totalFilesCount={(diffFiles ?? []).length}
           onSelect={setSelectedVersionNumber}
+          statusSlot={
+            activeVersion ? (
+              <HistoricalReviewStatus
+                loading={loadingHistoricalCommit}
+                hasCommitFiles={hasCommitFiles}
+              />
+            ) : null
+          }
         />
-      ) : null}
-
-      {activeVersion ? (
-        <div
-          role="status"
-          className="space-y-0.5 border-b border-border/60 px-3 py-2 text-xs text-muted-foreground"
-        >
-          <p className="font-medium text-foreground">
-            {commitKey && hasRepo && historicalCommit?.key !== commitKey
-              ? "Loading recorded commit"
-              : uncommittedFiles.some((file) => file.historySource === "commit")
-                ? "Recorded commit and turn edits"
-                : "Recorded turn edits"}
-          </p>
-          <p className="leading-relaxed">
-            {commitKey && hasRepo && historicalCommit?.key !== commitKey
-              ? "Showing recorded turn information while GitHub commit data is fetched."
-              : uncommittedFiles.some((file) => file.historySource === "commit")
-                ? "The GitHub commit may include earlier edits. This historical view is not the live working tree."
-                : "Exact historical Git diff is unavailable without a captured snapshot. This is recorded information, not the live working tree."}
-          </p>
-        </div>
       ) : null}
 
       {/* Main Diff Accordions Scroll Area */}
@@ -707,17 +752,14 @@ export function WorkspaceReviewTab({
           </div>
         ) : uncommittedFiles.length === 0 && activeVersion !== null ? (
           <div className="rail-empty">
-            <p className="rail-empty-title">
-              No historical diff available for Version{" "}
-              {activeVersion.versionNumber}
-            </p>
+            <p className="rail-empty-title">No historical diff</p>
             <p>
               {activeVersion.fileList.length > 0
-                ? "The recorded file list is still available. Open a file to view its current workspace content, not its historical contents."
-                : "No recorded file paths are available for this version."}
+                ? "Open a file to view its current content."
+                : "No recorded files."}
             </p>
             {activeVersion.fileList.length > 0 ? (
-              <div className="mt-2 flex w-full max-w-xs flex-col gap-1 text-left">
+              <div className="w-full min-w-0 text-left">
                 {activeVersion.fileList.map((filePath) => {
                   // A path deleted by the turn no longer exists on disk, so
                   // don't offer it as an open-in-editor button.
@@ -728,7 +770,7 @@ export function WorkspaceReviewTab({
                   return deleted ? (
                     <span
                       key={filePath}
-                      className="break-all rounded-md border border-border/70 bg-muted/20 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground line-through"
+                      className="block w-full truncate px-2 py-1 text-xs text-muted-foreground line-through"
                       title={`${filePath} (deleted)`}
                     >
                       {filePath}
@@ -739,10 +781,14 @@ export function WorkspaceReviewTab({
                       type="button"
                       onClick={() => onOpenFile?.(filePath)}
                       aria-label={`Open current workspace file ${filePath}`}
-                      className="break-all rounded-md border border-border/70 bg-background px-2.5 py-2 text-left font-mono text-[11px] text-foreground transition-colors hover:bg-muted"
+                      className="flex min-h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-xs text-foreground hover:bg-muted"
                       title={filePath}
                     >
-                      {filePath}
+                      <FileTypeIcon
+                        path={filePath}
+                        className="size-3.5 shrink-0"
+                      />
+                      <span className="min-w-0 truncate">{filePath}</span>
                     </button>
                   );
                 })}
@@ -822,11 +868,18 @@ export function WorkspaceReviewTab({
                   data-open={isExpanded || undefined}
                 >
                   {/* Sable 1:1 File Row + Hover/Touch Action Group */}
-                  <div className="ch-row-wrap rail-row-host">
+                  <div
+                    className={cn(
+                      "ch-row-wrap rail-row-host",
+                      file.historySource && "ch-history-row",
+                    )}
+                  >
                     <button
                       type="button"
                       className="ch-row"
                       aria-expanded={isExpanded}
+                      aria-label={`${file.path}, ${file.status}${file.additions ? `, ${file.additions} addition${file.additions === 1 ? "" : "s"}` : ""}${file.deletions ? `, ${file.deletions} deletion${file.deletions === 1 ? "" : "s"}` : ""}${file.historySource ? (file.historySource === "commit" ? ", commit-level history" : ", recorded turn edits, no exact diff") : ""}`}
+                      title={file.path}
                       onClick={() => toggleFile(file.path)}
                     >
                       <FileTypeIcon
@@ -842,6 +895,17 @@ export function WorkspaceReviewTab({
                         <span className="ch-base">{fileName}</span>
                       </span>
 
+                      {file.historySource &&
+                      (hasCommitFiles || loadingHistoricalCommit) ? (
+                        <span
+                          className="shrink-0 text-[10px] text-muted-foreground"
+                          aria-hidden="true"
+                        >
+                          {file.historySource === "commit"
+                            ? "Commit"
+                            : "Recorded"}
+                        </span>
+                      ) : null}
                       <span className="ch-stat num rail-row-deco">
                         {file.additions > 0 && (
                           <span className="dv-add">+{file.additions}</span>
@@ -885,7 +949,11 @@ export function WorkspaceReviewTab({
                           title={
                             activeVersion ? "Open current file" : "Open file"
                           }
-                          aria-label={`Open ${fileName}`}
+                          aria-label={
+                            activeVersion
+                              ? `Open current workspace file ${file.path}`
+                              : `Open ${fileName}`
+                          }
                           onClick={(e) => {
                             e.stopPropagation();
                             onOpenFile(file.path);
@@ -1021,43 +1089,52 @@ export function WorkspaceReviewTab({
                           }}
                         />
                       ) : file.historySource ? (
-                        <div className="flex flex-col gap-3 p-3">
-                          <div className="text-[11px] text-muted-foreground">
-                            {file.historySource === "commit"
-                              ? "GitHub did not return a line patch for this file."
-                              : "Recorded tool evidence (not a full historical diff)."}
-                          </div>
+                        <div className="flex min-w-0 flex-col gap-1.5 px-2 py-1.5">
+                          {file.historySource === "commit" ||
+                          hasCommitFiles ||
+                          loadingHistoricalCommit ? (
+                            <div className="text-[11px] text-muted-foreground">
+                              {file.historySource === "commit"
+                                ? "Commit patch unavailable."
+                                : "No exact diff."}
+                            </div>
+                          ) : null}
                           {(file.recordedOperations ?? []).map(
                             (operation, index) => (
                               <div
                                 key={index}
-                                className="min-w-0 rounded border border-border/50 p-2 text-xs"
+                                className="min-w-0 space-y-0.5 text-xs"
                               >
-                                <div className="mb-1 font-medium">
+                                <div className="text-[11px] font-medium">
                                   {operation.kind === "write"
-                                    ? "Written content"
+                                    ? "Written"
                                     : operation.kind === "edit"
-                                      ? "Recorded replacement"
+                                      ? "Replacement"
                                       : operation.kind === "delete"
-                                        ? "Recorded deletion"
-                                        : "Recorded file change"}
-                                  {operation.startLine
-                                    ? ` · line ${operation.startLine} at edit time`
-                                    : ""}
+                                        ? "Deleted"
+                                        : "Changed"}
+                                  {operation.startLine ? (
+                                    <span
+                                      title="Line number at edit time"
+                                      aria-label={`line ${operation.startLine} at edit time`}
+                                    >
+                                      {` · line ${operation.startLine}`}
+                                    </span>
+                                  ) : null}
                                 </div>
                                 {operation.oldText !== undefined ? (
-                                  <pre className="overflow-x-auto whitespace-pre-wrap rounded bg-red-500/10 p-2 text-[11px] text-red-500">
+                                  <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-sm bg-red-500/10 px-1.5 py-1 text-[11px] text-red-700 dark:text-red-300">
                                     {operation.oldText || "(empty)"}
                                   </pre>
                                 ) : null}
                                 {operation.newText !== undefined ? (
-                                  <pre className="overflow-x-auto whitespace-pre-wrap rounded bg-emerald-500/10 p-2 text-[11px]">
+                                  <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-sm bg-emerald-500/10 px-1.5 py-1 text-[11px]">
                                     {operation.newText || "(empty)"}
                                   </pre>
                                 ) : null}
                                 {operation.truncated ? (
                                   <p className="mt-1 text-[11px] text-muted-foreground">
-                                    Recorded text preview truncated.
+                                    Preview truncated.
                                   </p>
                                 ) : null}
                               </div>
@@ -1065,8 +1142,7 @@ export function WorkspaceReviewTab({
                           )}
                           {!file.recordedOperations?.length ? (
                             <p className="text-xs text-muted-foreground">
-                              File changed in this turn; line-level evidence is
-                              unavailable.
+                              Line evidence unavailable.
                             </p>
                           ) : null}
                         </div>
