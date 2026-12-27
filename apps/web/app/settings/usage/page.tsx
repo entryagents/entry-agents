@@ -8,12 +8,18 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { estimateModelUsageCost, type AvailableModel } from "@/lib/models";
 import { fetcher } from "@/lib/swr";
+import { deriveUsagePresentation } from "@/lib/usage/presentation";
 import { formatDateOnly } from "@/lib/usage/date-range";
 import type { UsageInsights, UsageRepositoryInsight } from "@/lib/usage/types";
 import { UsageInsightsSection } from "./usage-insights-section";
 
 const formatFullTokens = (value: number) =>
   Math.round(value).toLocaleString("en-US");
+const compactUsageTokens = (value: number) =>
+  new Intl.NumberFormat("en-US", {
+    notation: "compact",
+    maximumFractionDigits: 1,
+  }).format(value);
 
 interface DailyUsageRow {
   date: string;
@@ -203,12 +209,30 @@ const RANK_DOT_CLASSES = [
   "bg-neutral-700 dark:bg-neutral-700",
 ];
 
-function StatCard({ label, value }: { label: string; value: string }) {
+function StatCard({
+  label,
+  value,
+  exactValue,
+}: {
+  label: string;
+  value: string;
+  exactValue?: string;
+}) {
   return (
-    <div className="rounded-xl border border-border/70 bg-card/60 px-4 py-3">
+    <div className="min-w-0 rounded-xl border border-border/70 bg-card/60 px-4 py-3">
       <div className="text-xs text-muted-foreground">{label}</div>
-      <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground">
-        {value}
+      <div
+        title={exactValue}
+        className="mt-1 break-words font-mono text-lg font-semibold tabular-nums text-foreground"
+      >
+        {exactValue ? (
+          <>
+            <span aria-hidden="true">{value}</span>
+            <span className="sr-only">{exactValue}</span>
+          </>
+        ) : (
+          value
+        )}
       </div>
     </div>
   );
@@ -297,11 +321,15 @@ export default function UsagePage() {
     data: fullData,
     isLoading: isFullDataLoading,
     error: fullDataError,
+    mutate: refreshFullData,
+    isValidating: isFullValidating,
   } = useSWR<UsageResponse>("/api/usage", fetcher);
   const {
     data: filteredData,
     isLoading: isFilteredDataLoading,
     error: filteredDataError,
+    mutate: refreshFilteredData,
+    isValidating: isFilteredValidating,
   } = useSWR<UsageResponse>(filteredUsagePath, fetcher);
   const { data: modelsData } = useSWR<ModelsResponse>(
     "/api/models/costs",
@@ -309,9 +337,23 @@ export default function UsagePage() {
   );
 
   const data = filteredUsagePath ? filteredData : fullData;
-  const isLoading =
-    isFullDataLoading || (filteredUsagePath !== null && isFilteredDataLoading);
-  const error = fullDataError ?? filteredDataError;
+  const isLoading = filteredUsagePath
+    ? isFilteredDataLoading
+    : isFullDataLoading;
+  const selectedError = filteredUsagePath ? filteredDataError : fullDataError;
+  const { unavailable, stale, activityUnavailable } = deriveUsagePresentation({
+    hasSelectedData: Boolean(data),
+    loadingSelected: isLoading,
+    selectedError: Boolean(selectedError),
+    hasFullData: Boolean(fullData),
+    loadingFull: isFullDataLoading,
+  });
+  const refreshing =
+    isFullValidating || (Boolean(filteredUsagePath) && isFilteredValidating);
+  const refreshUsage = () => {
+    void refreshFullData().catch(() => {});
+    if (filteredUsagePath) void refreshFilteredData().catch(() => {});
+  };
 
   const {
     totals,
@@ -413,21 +455,54 @@ export default function UsagePage() {
         ) : null}
       </div>
 
+      {(unavailable || stale || (fullDataError && filteredUsagePath)) && (
+        <div
+          role={unavailable ? "alert" : "status"}
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 px-3 py-3 text-sm"
+        >
+          <div className="min-w-0 flex-1">
+            <p className="font-medium text-foreground">
+              {unavailable
+                ? "Usage data is unavailable"
+                : stale
+                  ? "Showing previously loaded usage"
+                  : "Daily activity could not refresh"}
+            </p>
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+              {unavailable
+                ? "We couldn’t load usage for this selection. No usage or cost estimate is shown until the request succeeds."
+                : "The displayed data may be out of date. Refresh to retrieve the latest measurements."}
+            </p>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            className="min-h-10"
+            onClick={refreshUsage}
+            disabled={refreshing}
+          >
+            {refreshing ? "Refreshing…" : "Retry"}
+          </Button>
+        </div>
+      )}
+
       {isLoading ? (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           {[1, 2, 3, 4, 5].map((i) => (
             <Skeleton key={i} className="h-[74px] rounded-xl" />
           ))}
         </div>
-      ) : (
+      ) : unavailable ? null : (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           <StatCard
             label="Total tokens"
-            value={formatFullTokens(totalTokens)}
+            value={compactUsageTokens(totalTokens)}
+            exactValue={formatFullTokens(totalTokens)}
           />
           <StatCard
             label="Cache read"
-            value={formatFullTokens(totals.cachedInputTokens)}
+            value={compactUsageTokens(totals.cachedInputTokens)}
+            exactValue={formatFullTokens(totals.cachedInputTokens)}
           />
           <StatCard label="Estimated cost" value={estimatedCostValue} />
           <StatCard
@@ -446,12 +521,18 @@ export default function UsagePage() {
           <h2 className="text-sm font-medium text-muted-foreground">
             Daily activity
           </h2>
-          <span className="text-xs text-muted-foreground">
-            Click a day to filter
-          </span>
+          {!activityUnavailable && !isFullDataLoading ? (
+            <span className="text-xs text-muted-foreground">
+              Select a day to filter
+            </span>
+          ) : null}
         </div>
-        {isLoading ? (
+        {isFullDataLoading ? (
           <Skeleton className="h-[96px] w-full rounded-md" />
+        ) : activityUnavailable ? (
+          <p className="rounded-lg border border-border px-4 py-5 text-sm text-muted-foreground">
+            Daily activity is unavailable. Retry to load the activity history.
+          </p>
         ) : (
           <ContributionChart
             data={chartData}
@@ -467,11 +548,7 @@ export default function UsagePage() {
           <Skeleton className="h-32 rounded-xl" />
           <Skeleton className="h-32 rounded-xl" />
         </div>
-      ) : error ? (
-        <p className="text-sm text-muted-foreground">
-          Failed to load usage data.
-        </p>
-      ) : (
+      ) : unavailable ? null : (
         <>
           {(hasUsage || modelItems.length > 0 || codeChurnItems.length > 0) && (
             <div className="grid gap-4 sm:grid-cols-3">

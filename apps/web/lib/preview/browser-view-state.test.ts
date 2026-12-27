@@ -3,6 +3,7 @@ import {
   canPollPreview,
   chunkBrowserText,
   createPreviewCommandLane,
+  createBrowserTouchTracker,
   mapContainedViewportPoint,
   safeExternalPreviewUrl,
 } from "./browser-view-state";
@@ -113,4 +114,67 @@ test("external preview navigation allows only absolute credential-free HTTP(S) U
     null,
   ])
     expect(safeExternalPreviewUrl(raw)).toBeNull();
+});
+
+const touchPoint = (identifier: number, clientX: number, clientY: number) => ({
+  identifier,
+  clientX,
+  clientY,
+});
+
+test("a normal single-finger tap remains clickable", () => {
+  const tracker = createBrowserTouchTracker();
+  tracker.start([touchPoint(1, 20, 40)], 100);
+  expect(tracker.end(0, [touchPoint(1, 21, 42)], 120)).toBeNull();
+  expect(tracker.shouldSuppressClick(121)).toBe(false);
+});
+
+test("one vertical swipe creates one bounded remote scroll and suppresses its synthetic click", () => {
+  const tracker = createBrowserTouchTracker();
+  tracker.start([touchPoint(1, 20, 200)], 100);
+  tracker.move([touchPoint(1, 21, 150)], 120);
+  expect(tracker.end(0, [touchPoint(1, 20, 100)], 140)).toEqual({
+    clientX: 20,
+    clientY: 100,
+    dy: 240,
+  });
+  expect(tracker.shouldSuppressClick(141)).toBe(true);
+  expect(tracker.shouldSuppressClick(641)).toBe(false);
+  expect(tracker.end(0, [touchPoint(1, 20, 100)], 650)).toBeNull();
+});
+
+test("multitouch and touch cancel cannot issue remote scroll or click", () => {
+  const tracker = createBrowserTouchTracker();
+  tracker.start([touchPoint(1, 20, 200)], 100);
+  tracker.start([touchPoint(1, 20, 200), touchPoint(2, 80, 200)], 110);
+  tracker.move([touchPoint(1, 20, 100), touchPoint(2, 80, 260)], 120);
+  expect(tracker.end(1, [touchPoint(1, 20, 100)], 130)).toBeNull();
+  expect(tracker.end(0, [touchPoint(2, 80, 260)], 140)).toBeNull();
+  expect(tracker.shouldSuppressClick(150)).toBe(true);
+  tracker.start([touchPoint(3, 30, 30)], 160);
+  tracker.cancel(170);
+  expect(tracker.end(0, [touchPoint(3, 30, 5)], 180)).toBeNull();
+  expect(tracker.shouldSuppressClick(181)).toBe(true);
+  tracker.start([touchPoint(4, 30, 30)], 190);
+  expect(tracker.end(0, [touchPoint(4, 30, 31)], 200)).toBeNull();
+  expect(tracker.shouldSuppressClick(201)).toBe(false);
+});
+
+test("horizontal movement, mismatched IDs and short drags never send an accidental scroll or click", () => {
+  const tracker = createBrowserTouchTracker();
+  tracker.start([touchPoint(1, 20, 40)], 100);
+  expect(tracker.end(0, [touchPoint(1, 80, 60)], 110)).toBeNull();
+  expect(tracker.shouldSuppressClick(111)).toBe(true);
+  tracker.start([touchPoint(2, 20, 40)], 120);
+  expect(tracker.end(0, [touchPoint(3, 20, 10)], 130)).toBeNull();
+  expect(tracker.shouldSuppressClick(131)).toBe(true);
+  tracker.start([touchPoint(4, 20, 40)], 140);
+  expect(tracker.end(0, [touchPoint(4, 20, 27)], 150)).toBeNull();
+  expect(tracker.shouldSuppressClick(151)).toBe(true);
+});
+
+test("fast large swipe remains within server scroll limits", () => {
+  const tracker = createBrowserTouchTracker();
+  tracker.start([touchPoint(1, 10, 1200)], 0);
+  expect(tracker.end(0, [touchPoint(1, 10, 0)], 10)?.dy).toBe(1600);
 });

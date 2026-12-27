@@ -90,3 +90,82 @@ export function safeExternalPreviewUrl(raw: string | null): string | null {
     return null;
   }
 }
+
+type BrowserTouchPoint = Pick<Touch, "identifier" | "clientX" | "clientY">;
+
+/** Track a single finger for remote scrolling. Multitouch, horizontal drags
+ * and cancelled gestures must never be converted into a remote click/scroll. */
+export function createBrowserTouchTracker() {
+  let start: BrowserTouchPoint | null = null;
+  let moved = false;
+  let suppressUntil = 0;
+  const suppress = (now: number) => {
+    suppressUntil = now + 500;
+  };
+  const cancel = (now: number) => {
+    start = null;
+    moved = false;
+    suppress(now);
+  };
+  return {
+    start(touches: ArrayLike<BrowserTouchPoint>, now: number) {
+      if (touches.length !== 1) {
+        cancel(now);
+        return;
+      }
+      const touch = touches[0]!;
+      start = {
+        identifier: touch.identifier,
+        clientX: touch.clientX,
+        clientY: touch.clientY,
+      };
+      moved = false;
+      suppressUntil = 0;
+    },
+    move(touches: ArrayLike<BrowserTouchPoint>, now: number) {
+      const touch = touches[0];
+      if (
+        !start ||
+        touches.length !== 1 ||
+        touch?.identifier !== start.identifier
+      ) {
+        cancel(now);
+        return;
+      }
+      if (
+        Math.hypot(
+          start.clientX - touch.clientX,
+          start.clientY - touch.clientY,
+        ) > 10
+      ) {
+        moved = true;
+        suppress(now);
+      }
+    },
+    end(remaining: number, changed: ArrayLike<BrowserTouchPoint>, now: number) {
+      const origin = start;
+      const touch = Array.from(changed).find(
+        (point) => point.identifier === origin?.identifier,
+      );
+      start = null;
+      if (!origin || !touch || remaining !== 0 || changed.length !== 1) {
+        cancel(now);
+        return null;
+      }
+      const dx = origin.clientX - touch.clientX;
+      const dy = origin.clientY - touch.clientY;
+      if (moved || Math.hypot(dx, dy) > 10) suppress(now);
+      moved = false;
+      if (Math.abs(dy) < 16 || Math.abs(dx) > Math.abs(dy)) return null;
+      return {
+        clientX: touch.clientX,
+        clientY: touch.clientY,
+        dy: Math.max(-1600, Math.min(1600, dy * 2.4)),
+      };
+    },
+    cancel,
+    shouldSuppressClick(now: number) {
+      return now < suppressUntil;
+    },
+  };
+}
