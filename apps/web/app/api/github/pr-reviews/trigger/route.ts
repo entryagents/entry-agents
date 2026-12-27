@@ -62,9 +62,12 @@ export async function POST(req: Request) {
         status:
           result.code === "PLAN_UPGRADE_REQUIRED"
             ? 403
-            : result.code === "BILLING_UNAVAILABLE"
+            : result.code === "BILLING_UNAVAILABLE" ||
+                result.code === "REVIEW_START_UNCONFIRMED"
               ? 503
-              : 402,
+              : result.code === "REVIEW_ALREADY_RUNNING"
+                ? 409
+                : 402,
       },
     );
   }

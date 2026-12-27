@@ -1,14 +1,14 @@
 import { and, asc, desc, eq, inArray, lt, isNull, or } from "drizzle-orm";
-import { nanoid } from "nanoid";
 import { db } from "./client";
+import {
+  findReviewAdmissionConflict,
+  insertReviewSetup,
+  lockReviewAdmissionScope,
+  type ReviewSetup,
+} from "./pr-review-admission";
 import {
   automaticPrReviewRequests as requests,
   type AutomaticPrReviewRequestRow,
-  type NewPrReviewRunRow,
-  type NewSession,
-  type NewChat,
-  type NewChatMessage,
-  chatMessages,
   prReviewRuns,
   chats,
   sessions,
@@ -132,13 +132,6 @@ export async function finishAutomaticReviewRequest(
   return row;
 }
 
-type ClaimedReviewSetup = {
-  session: NewSession;
-  chat: Pick<NewChat, "id" | "title" | "modelId">;
-  review: Omit<NewPrReviewRunRow, "id" | "createdAt" | "sessionId" | "chatId">;
-  initialMessage: Pick<NewChatMessage, "id" | "parts">;
-};
-
 /** All visible automatic-review setup must share the receipt claim lock.
  * A crash, constraint failure or stale/discarded claim cannot leave an
  * unattached running session, chat or prompt. A committed retry cannot
@@ -146,9 +139,10 @@ type ClaimedReviewSetup = {
 export async function createClaimedPrReviewSetup(
   id: string,
   claimToken: string,
-  setup: ClaimedReviewSetup,
+  setup: ReviewSetup,
 ) {
   return db.transaction(async (tx) => {
+    await lockReviewAdmissionScope(tx, setup.review);
     const [claim] = await tx
       .select()
       .from(requests)
@@ -165,7 +159,7 @@ export async function createClaimedPrReviewSetup(
 
     // Do not link a different user's workspace, PR or head to the claim.
     // All mutable session/chat foreign keys are constructed in this transaction.
-    const { session, chat, review, initialMessage } = setup;
+    const { session, review } = setup;
     if (
       claim.userId !== session.userId ||
       claim.userId !== review.userId ||
@@ -183,44 +177,45 @@ export async function createClaimedPrReviewSetup(
       throw new Error("Automatic review setup does not match its claim");
     }
 
-    const [sessionRecord] = await tx
-      .insert(sessions)
-      .values(session)
-      .returning();
-    if (!sessionRecord)
-      throw new Error("Failed to create automatic review session");
-    const [chatRecord] = await tx
-      .insert(chats)
-      .values({
-        ...chat,
-        sessionId: sessionRecord.id,
-        status: "queued",
-        runStatusUpdatedAt: new Date(),
-      })
-      .returning();
-    if (!chatRecord) throw new Error("Failed to create automatic review chat");
-
-    const [runRecord] = await tx
-      .insert(prReviewRuns)
-      .values({
-        ...review,
-        id: `prev_${nanoid(12)}`,
-        sessionId: sessionRecord.id,
-        chatId: chatRecord.id,
-      })
-      .returning();
-    if (!runRecord) throw new Error("Failed to create automatic review run");
-
-    // Strict insert: a message id collision must roll back, not silently
-    // produce a queued workflow whose accepted initial message is missing.
-    await tx
-      .insert(chatMessages)
-      .values({ ...initialMessage, chatId: chatRecord.id, role: "user" });
-
+    // A manual or mention may have committed a queued review after the
+    // webhook's preliminary checks. Recheck while holding the shared scope
+    // lock before allocating a session or crossing the external start marker.
+    const active = await findReviewAdmissionConflict(tx, review, "automatic");
+    if (active) {
+      const sameHead =
+        active.headSha.toLowerCase() === review.headSha.toLowerCase();
+      const [settled] = await tx
+        .update(requests)
+        .set({
+          state: sameHead ? "discarded" : "pending",
+          claimToken: null,
+          hookToken: null,
+          reviewRunId: null,
+          reason: sameHead
+            ? active.status === "completed"
+              ? "This head already has a completed review."
+              : "This head already has an active review."
+            : "Another review is active; automatic review remains pending.",
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(requests.id, id),
+            eq(requests.state, "claimed"),
+            eq(requests.claimToken, claimToken),
+            isNull(requests.reviewRunId),
+          ),
+        )
+        .returning({ id: requests.id });
+      if (!settled)
+        throw new Error("Automatic launch claim changed during admission");
+      return { kind: "active" as const, run: active, sameHead };
+    }
+    const created = await insertReviewSetup(tx, setup);
     const [linked] = await tx
       .update(requests)
       .set({
-        reviewRunId: runRecord.id,
+        reviewRunId: created.runRecord.id,
         updatedAt: new Date(),
       })
       .where(
@@ -233,7 +228,7 @@ export async function createClaimedPrReviewSetup(
       )
       .returning({ id: requests.id });
     if (!linked) throw new Error("Automatic launch claim changed during setup");
-    return { sessionRecord, chatRecord, runRecord };
+    return created;
   });
 }
 

@@ -20,10 +20,15 @@ export async function POST(_req: Request, context: RouteContext) {
   }
 
   if (run.chatId) {
-    await stopChatBackedAutomationOrReview({
+    const result = await stopChatBackedAutomationOrReview({
       userId: auth.userId,
       chatId: run.chatId,
     });
+    if (!result.stopped)
+      return Response.json(
+        { stopped: false, error: result.reason },
+        { status: 409 },
+      );
   } else {
     await finalizePrReviewRunRecord({
       runId: run.id,
