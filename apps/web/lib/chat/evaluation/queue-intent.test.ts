@@ -557,6 +557,88 @@ describe("off-path queue intent and authenticated proof contract", () => {
     ).toBe(true);
   });
 
+  test("cross-chat writes never evict expired unresolved intent; capacity refuses until proven retirement", async () => {
+    const store = new MemoryStore();
+    const created = ready(
+      await beginExplicitQueueIntent(store, draft(), now, id(201)),
+    );
+    const expiredNow = now + 24 * 60 * 60 * 1000;
+    const anotherChat = (n: number) => ({
+      ...draft(),
+      scope: { ...scope, chatId: `later-${n}` },
+    });
+    // The old implementation pruned the first record during this write;
+    // revisiting the expired chat could then start a fresh command.
+    expect(
+      (
+        await beginExplicitQueueIntent(
+          store,
+          anotherChat(1),
+          expiredNow,
+          id(202),
+        )
+      ).kind,
+    ).toBe("ready");
+    const discovered = await inspectQueueIntent(store, scope, expiredNow);
+    expect(discovered).toEqual({
+      kind: "unknown",
+      reason: "missing or expired intent is not proof of rejection",
+      intent: created.intent,
+    });
+    expect(
+      (await beginExplicitQueueIntent(store, draft(), expiredNow, id(203)))
+        .kind,
+    ).toBe("unknown");
+    expect(
+      (
+        await prepareExplicitQueueRetry(
+          store,
+          draft(),
+          expiredNow,
+          proof(created.intent, "authoritative-not-committed"),
+        )
+      ).kind,
+    ).toBe("unknown");
+    for (let i = 2; i < 40; i++) {
+      expect(
+        (
+          await beginExplicitQueueIntent(
+            store,
+            anotherChat(i),
+            expiredNow,
+            id(300 + i),
+          )
+        ).kind,
+      ).toBe("ready");
+    }
+    const overflow = anotherChat(40);
+    expect(
+      await beginExplicitQueueIntent(store, overflow, expiredNow, id(400)),
+    ).toEqual({ kind: "unknown", reason: "intent capacity reached" });
+    const persisted = [...store.values.values()][0]!;
+    expect(JSON.parse(persisted)).toHaveLength(40);
+    expect(
+      await retireProvenIntent(store, scope, created.intent, {
+        kind: "absent",
+      }),
+    ).toBe(false);
+    if (discovered.kind !== "unknown" || !discovered.intent)
+      throw new Error("Expired metadata not recoverable");
+    expect(
+      await retireProvenIntent(
+        store,
+        scope,
+        discovered.intent,
+        proof(created.intent, "journal-accepted"),
+      ),
+    ).toBe(true);
+    expect(
+      (await beginExplicitQueueIntent(store, overflow, expiredNow, id(400)))
+        .kind,
+    ).toBe("ready");
+    expect(JSON.parse([...store.values.values()][0]!)).toHaveLength(40);
+  });
+
   test("unavailable attachments cannot be reconstructed; no attachment payload or raw content in storage", async () => {
     const store = new MemoryStore();
     const rich = draft({

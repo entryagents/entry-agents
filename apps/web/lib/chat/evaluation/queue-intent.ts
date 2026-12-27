@@ -36,7 +36,7 @@ export type IntentResult =
       envelope: Envelope;
       retryPermit?: { id: string; expiresAt: number };
     }
-  | { kind: "unknown"; reason: string }
+  | { kind: "unknown"; reason: string; intent?: QueueIntent }
   | { kind: "receipt-required"; intent: QueueIntent }
   | { kind: "confirmed"; intent: QueueIntent };
 
@@ -49,7 +49,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HASH = /^[0-9a-f]{64}$/;
 const SELECTOR = /^[A-Za-z0-9._:/@+-]{1,200}$/;
 const encoder = new TextEncoder();
-const unknown = (reason: string): IntentResult => ({ kind: "unknown", reason });
+const unknown = (reason: string, intent?: QueueIntent): IntentResult => ({
+  kind: "unknown",
+  reason,
+  ...(intent ? { intent } : {}),
+});
 
 async function sha256(text: string): Promise<string> {
   const buffer = await crypto.subtle.digest("SHA-256", encoder.encode(text));
@@ -215,12 +219,13 @@ export async function beginExplicitQueueIntent(
         return { kind: "receipt-required", intent: prior };
       // Expiration is NOT evidence of rejection. Explicit resolution/new
       // user intent is required; never silently replace an expired record.
-      return unknown("expired intent needs explicit resolution");
+      return unknown("expired intent needs explicit resolution", prior);
     }
     const canonical = await canonicalQueueEnvelope(draft.envelope);
     if (!canonical) return unknown("unreproducible envelope");
-    const retained = records.filter((record) => active(record, now));
-    if (retained.length >= MAX_RECORDS)
+    // TTL disables retry eligibility; unresolved records are not evicted
+    // just to admit another chat. Capacity is a safe refusal, not evidence.
+    if (records.length >= MAX_RECORDS)
       return unknown("intent capacity reached");
     const intent: QueueIntent = {
       version: 1,
@@ -234,7 +239,7 @@ export async function beginExplicitQueueIntent(
       createdAt: now,
     };
     // Persist and confirm before a caller may dispatch. No dispatch here.
-    if (!store.compareAndSet(key, raw, JSON.stringify([...retained, intent])))
+    if (!store.compareAndSet(key, raw, JSON.stringify([...records, intent])))
       return unknown("intent storage changed");
     return { kind: "ready", intent, envelope: canonical.envelope };
   } catch {
@@ -255,7 +260,7 @@ export async function inspectQueueIntent(
     );
     return intent && active(intent, now)
       ? { kind: "receipt-required", intent }
-      : unknown("missing or expired intent is not proof of rejection");
+      : unknown("missing or expired intent is not proof of rejection", intent);
   } catch {
     return unknown("intent storage unavailable");
   }
