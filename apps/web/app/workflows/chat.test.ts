@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import { inspect } from "node:util";
 import type { LanguageModelUsage, UIMessageChunk } from "ai";
+import { MockLanguageModelV3, simulateReadableStream } from "ai/test";
+import { z } from "zod";
 import type { AvailableModelCost } from "@/lib/models";
 import type { WebAgentUIMessage } from "@/app/types";
 import {
@@ -258,6 +260,8 @@ let agentRawStreamError: Error | undefined;
 let agentStreamAttempts = 0;
 let agentMetadataStalls = false;
 let agentMetadataRejection: Error | undefined;
+let sdkStreamFixture: (() => unknown) | undefined;
+let agentReceiptCollectionOverride: { value: unknown } | undefined;
 let onAgentAttempt: ((attempt: number) => void) | undefined;
 let agentSkipFinishCallback = false;
 let agentPostFinishFault = false;
@@ -445,6 +449,7 @@ mock.module("@/app/config", () => ({
       }
       if (agentStreamSetupError) throw agentStreamSetupError;
       agentInputMessages = structuredClone(messages);
+      if (sdkStreamFixture) return sdkStreamFixture();
       const agentSteps = buildAgentSteps();
       return {
         toUIMessageStream: (opts: {
@@ -531,6 +536,8 @@ mock.module("@/app/config", () => ({
         rawFinishReason: Promise.resolve(agentRawFinishReason),
         response: Promise.resolve(agentResponse),
         get steps() {
+          if (agentReceiptCollectionOverride)
+            return Promise.resolve(agentReceiptCollectionOverride.value);
           if (agentMetadataRejection)
             return Promise.reject(
               new Error(agentMetadataRejection.message, {
@@ -795,7 +802,7 @@ let mockModelCostCatalog: Array<{
   id: string;
   name: string;
   modelType: string;
-  cost?: { input: number; output: number; cache_read?: number };
+  cost?: AvailableModelCost;
 }> = [];
 
 mock.module("@/lib/models-with-context", () => ({
@@ -945,6 +952,8 @@ beforeEach(() => {
   agentStreamAttempts = 0;
   agentMetadataStalls = false;
   agentMetadataRejection = undefined;
+  sdkStreamFixture = undefined;
+  agentReceiptCollectionOverride = undefined;
   onAgentAttempt = undefined;
   agentSkipFinishCallback = false;
   agentPostFinishFault = false;
@@ -1575,6 +1584,206 @@ describe("runAgentWorkflow", () => {
     expect(types[types.length - 1]).toBe("finish");
     expect(spies.persistAssistantMessageInternal).toHaveBeenCalledTimes(2);
     expect(spies.persistAssistantMessage).not.toHaveBeenCalled();
+  });
+
+  test("real SDK receipts preserve completed tool work and the continuation reply", async () => {
+    mockModelCostCatalog = [
+      {
+        id: "gpt-4",
+        name: "Synthetic Gateway Model",
+        modelType: "language",
+        cost: { input: 1, output: 2, cache_read: 0.25, cache_write: 1.25 },
+      },
+    ];
+    let providerCalls = 0;
+    let toolCalls = 0;
+    const model = new MockLanguageModelV3({
+      modelId: "gpt-4",
+      doStream: async () => {
+        providerCalls++;
+        const withTool = providerCalls === 1;
+        return {
+          stream: simulateReadableStream({
+            initialDelayInMs: null,
+            chunkDelayInMs: null,
+            chunks: [
+              { type: "stream-start", warnings: [] },
+              { type: "text-start", id: `text-${providerCalls}` },
+              {
+                type: "text-delta",
+                id: `text-${providerCalls}`,
+                delta: withTool ? "Before tool" : "After tool",
+              },
+              { type: "text-end", id: `text-${providerCalls}` },
+              ...(withTool
+                ? ([
+                    {
+                      type: "tool-call",
+                      toolCallId: "fixture-receipt-call",
+                      toolName: "fixture_tool",
+                      input: "{}",
+                    },
+                  ] as const)
+                : []),
+              {
+                type: "finish",
+                finishReason: {
+                  unified: withTool ? "tool-calls" : "stop",
+                  raw: withTool ? "tool_calls" : "stop",
+                },
+                usage: {
+                  inputTokens: {
+                    total: 10,
+                    noCache: 8,
+                    cacheRead: 2,
+                    cacheWrite: undefined,
+                  },
+                  outputTokens: { total: 5, text: 5, reasoning: 0 },
+                },
+                providerMetadata: { gateway: { cacheWriteTokens: 3 } },
+              },
+            ],
+          }),
+        };
+      },
+    });
+    sdkStreamFixture = () =>
+      realAiModule.streamText({
+        model,
+        prompt: "Synthetic local provider",
+        stopWhen: realAiModule.stepCountIs(1),
+        tools: {
+          fixture_tool: realAiModule.tool({
+            inputSchema: z.object({}),
+            execute: async () => {
+              toolCalls++;
+              return { ok: true };
+            },
+          }),
+        },
+      });
+    await runAgentWorkflow(makeOptions({ maxSteps: 3 }));
+    expect(providerCalls).toBe(2);
+    expect(toolCalls).toBe(1);
+    expect(sleepCalls).toHaveLength(0);
+    const final = spies.persistFinalAssistantMessage.mock.calls.at(
+      -1,
+    )?.[1] as WebAgentUIMessage;
+    expect(final.metadata?.turnError).toBeUndefined();
+    expect(
+      final.metadata?.stepBreakdown?.map((step) => step.toolCallNames),
+    ).toEqual([["fixture_tool"], []]);
+    expect(final.metadata?.totalMessageUsage).toMatchObject({
+      inputTokens: 20,
+      outputTokens: 10,
+    });
+    expect(final.parts).toContainEqual(
+      expect.objectContaining({
+        type: "tool-fixture_tool",
+        state: "output-available",
+      }),
+    );
+    expect(final.parts).toContainEqual(
+      expect.objectContaining({ type: "text", text: "After tool" }),
+    );
+    expect(meteredDebits).toHaveBeenCalledTimes(2);
+  });
+
+  test.each([false, true])(
+    "real reasoning-only SDK receipt uses bounded empty-output retry (persistent=%s)",
+    async (persistent) => {
+      let providerCalls = 0;
+      const model = new MockLanguageModelV3({
+        modelId: "gpt-4",
+        doStream: async () => {
+          providerCalls++;
+          const reasoningOnly = persistent || providerCalls === 1;
+          return {
+            stream: simulateReadableStream({
+              initialDelayInMs: null,
+              chunkDelayInMs: null,
+              chunks: [
+                { type: "stream-start", warnings: [] },
+                ...(reasoningOnly
+                  ? ([
+                      { type: "reasoning-start", id: "analysis" },
+                      {
+                        type: "reasoning-delta",
+                        id: "analysis",
+                        delta: "Synthetic internal token",
+                      },
+                      { type: "reasoning-end", id: "analysis" },
+                    ] as const)
+                  : ([
+                      { type: "text-start", id: "reply" },
+                      {
+                        type: "text-delta",
+                        id: "reply",
+                        delta: "Recovered reply",
+                      },
+                      { type: "text-end", id: "reply" },
+                    ] as const)),
+                {
+                  type: "finish",
+                  finishReason: { unified: "stop", raw: "stop" },
+                  usage: {
+                    inputTokens: {
+                      total: 10,
+                      noCache: 10,
+                      cacheRead: 0,
+                      cacheWrite: 0,
+                    },
+                    outputTokens: {
+                      total: 5,
+                      text: reasoningOnly ? 0 : 5,
+                      reasoning: reasoningOnly ? 5 : 0,
+                    },
+                  },
+                },
+              ],
+            }),
+          };
+        },
+      });
+      sdkStreamFixture = () =>
+        realAiModule.streamText({
+          model,
+          prompt: "Synthetic local provider",
+          stopWhen: realAiModule.stepCountIs(1),
+        });
+      if (persistent) {
+        await expect(runAgentWorkflow(makeOptions())).rejects.toThrow(
+          /empty response/i,
+        );
+        expect(providerCalls).toBe(3);
+        expect(sleepCalls).toHaveLength(2);
+      } else {
+        await runAgentWorkflow(makeOptions());
+        expect(providerCalls).toBe(2);
+        expect(sleepCalls).toHaveLength(1);
+        const final = spies.persistFinalAssistantMessage.mock.calls.at(
+          -1,
+        )?.[1] as WebAgentUIMessage;
+        expect(final.metadata?.turnError).toBeUndefined();
+        expect(final.parts).toContainEqual(
+          expect.objectContaining({ type: "text", text: "Recovered reply" }),
+        );
+      }
+    },
+  );
+
+  test("malformed SDK receipt collection uses observed text recovery instead of crashing", async () => {
+    agentReceiptCollectionOverride = { value: undefined };
+    await runAgentWorkflow(makeOptions());
+    expect(agentStreamAttempts).toBe(1);
+    expect(sleepCalls).toHaveLength(0);
+    const final = spies.persistFinalAssistantMessage.mock.calls.at(
+      -1,
+    )?.[1] as WebAgentUIMessage;
+    expect(final.metadata?.turnError).toBeUndefined();
+    expect(final.parts).toContainEqual(
+      expect.objectContaining({ type: "text", text: "Hello!" }),
+    );
   });
 
   test("empty provider stop does not end a background turn; durable retry produces the missing reply", async () => {

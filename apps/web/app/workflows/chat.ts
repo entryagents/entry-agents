@@ -103,6 +103,10 @@ import {
   reconcileAggregateCacheUsage,
 } from "./usage-utils";
 import { enrichUsageWithProviderCache } from "@/lib/chat/usage-extract";
+import {
+  isSdkStepReceiptCollection,
+  projectSdkStepReceipt,
+} from "@/lib/chat/sdk-step-receipt";
 import { estimateStepCost } from "./gateway-metadata";
 import {
   type PermissionMode,
@@ -8306,6 +8310,12 @@ const runAgentStep = async (
       finishReason = resolved[1];
       rawFinishReason = resolved[2];
       response = resolved[3] as { messages: ModelMessage[] };
+      // A missing/malformed receipt collection is not a successful empty
+      // collection. Enter the existing metadata recovery path, which requires
+      // positive observed progress and rejects unconfirmed tool completion.
+      if (!isSdkStepReceiptCollection(resolved[4])) {
+        throw new Error("Agent step receipt collection was invalid");
+      }
       rawSteps = resolved[4];
     } catch (metadataError) {
       const deadlineExpired =
@@ -8367,12 +8377,7 @@ const runAgentStep = async (
       }
     }
 
-    const steps = rawSteps.map((step) => ({
-      ...step,
-      usage:
-        enrichUsageWithProviderCache(step.usage, step.providerMetadata) ??
-        step.usage,
-    }));
+    const steps = rawSteps.map(projectSdkStepReceipt);
 
     // The raw SDK total spans every model step. Never enrich that sum with
     // only the last step's metadata (which can fabricate a complete zero
@@ -8438,7 +8443,7 @@ const runAgentStep = async (
           step.usage,
           modelCostCatalog,
         ),
-        toolCallNames: step.toolCalls.map((toolCall) => toolCall.toolName),
+        toolCallNames: step.toolCallNames ?? liveStep?.toolCallNames,
         ...(liveStep?.tps !== undefined ? { tps: liveStep.tps } : {}),
         ...(liveStep?.ttftMs !== undefined ? { ttftMs: liveStep.ttftMs } : {}),
         ...(liveStep?.decodeMs !== undefined
