@@ -75,5 +75,5 @@ test("missing or malformed receipts stay unknown, valid samples aggregate withou
   tracker.recordAgentPhaseTiming(undefined);
   expect(
     tracker.snapshot({ finishReason: "stop", nowMs: 100 }).phaseTimingJson,
-  ).toEqual(first);
+  ).toEqual(first ?? undefined);
 });
