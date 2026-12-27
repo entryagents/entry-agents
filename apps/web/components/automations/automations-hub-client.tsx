@@ -635,17 +635,12 @@ export function AutomationsHubClient({
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-x-hidden bg-background">
       {/* Header */}
-      <header className="border-b border-border py-4">
-        <div className="mx-auto flex w-full max-w-5xl flex-wrap items-end justify-between gap-3 px-4 sm:px-6">
-          <div className="space-y-1">
-            <h1 className="text-xl font-semibold tracking-tight text-foreground">
-              Automations
-            </h1>
-            <p className="text-sm text-muted-foreground">
-              Recurring tasks that run on a schedule, each in its own chat.
-            </p>
-          </div>
-          <div className="flex items-center gap-1.5">
+      <header className="border-b border-border py-3">
+        <div className="mx-auto flex w-full max-w-5xl flex-wrap items-center justify-between gap-x-2 gap-y-1 px-4 sm:px-6">
+          <h1 className="min-w-0 text-base font-medium text-foreground">
+            Automations
+          </h1>
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
             <Button
               type="button"
               variant="ghost"
@@ -655,7 +650,7 @@ export function AutomationsHubClient({
               aria-label="Refresh automations"
               title="Refresh"
               data-icon-button
-              className="managed-hub-action size-9 p-0 text-muted-foreground hover:text-foreground"
+              className="managed-hub-action automation-list-action size-8 p-0 text-muted-foreground hover:text-foreground"
             >
               <RefreshCw
                 className={`size-3.5 ${refreshing ? "animate-spin" : ""}`}
@@ -668,12 +663,15 @@ export function AutomationsHubClient({
               ref={newAutomationTrigger}
               onClick={openCreateDialog}
               disabled={!access.allowed}
-              className="managed-hub-action gap-1.5 rounded-lg px-3"
+              className="managed-hub-action automation-list-action h-8 gap-1.5 rounded-lg px-2.5 text-xs"
             >
               <Plus className="size-3.5" strokeWidth={1.5} />
               <span>New automation</span>
             </Button>
           </div>
+          <p className="w-full text-xs text-muted-foreground">
+            Recurring tasks that run on a schedule, each in its own chat.
+          </p>
         </div>
       </header>
 
@@ -698,7 +696,7 @@ export function AutomationsHubClient({
                 onClick={() => setActiveTab(tab.id)}
                 aria-pressed={isActive}
                 ref={tab.id === "automations" ? schedulesTab : undefined}
-                className={`relative inline-flex h-11 cursor-pointer items-center gap-1.5 text-xs font-medium transition-colors duration-150 ${EASE} ${
+                className={`relative inline-flex h-10 cursor-pointer items-center gap-1.5 text-xs font-medium transition-colors duration-150 ${EASE} ${
                   isActive
                     ? "text-foreground"
                     : "text-muted-foreground hover:text-foreground"
@@ -719,7 +717,7 @@ export function AutomationsHubClient({
 
       {/* Body */}
       <main className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-5xl space-y-4 px-4 py-5 sm:px-6">
+        <div className="mx-auto w-full max-w-5xl space-y-4 px-4 py-3 sm:px-6 sm:py-4">
           {!access.allowed ? (
             <ManagedHubNotice
               title={
@@ -824,10 +822,10 @@ export function AutomationsHubClient({
                   return (
                     <div
                       key={a.id}
-                      className="flex min-w-0 flex-col items-stretch gap-3 px-3 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-4"
+                      className="flex min-w-0 flex-col items-stretch gap-2 px-3 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-4"
                     >
-                      <div className="w-full min-w-0 flex-1 space-y-1.5 sm:w-auto">
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <div className="w-full min-w-0 flex-1 space-y-1 sm:w-auto">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                           <h2 className="max-w-full min-w-0 break-words text-sm font-medium text-foreground">
                             {a.name}
                           </h2>
@@ -838,7 +836,7 @@ export function AutomationsHubClient({
                             {a.description}
                           </p>
                         ) : null}
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] leading-4 text-muted-foreground">
                           <span className="inline-flex items-center gap-1">
                             <Clock
                               className="size-3.5 shrink-0"
@@ -856,8 +854,6 @@ export function AutomationsHubClient({
                               Last {formatRelative(a.lastRunAt)}
                             </span>
                           ) : null}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
                           <span className="inline-flex items-center gap-1">
                             <Cpu
                               className="size-3.5 shrink-0"
@@ -885,7 +881,7 @@ export function AutomationsHubClient({
                           </span>
                           {a.repoOwner && a.repoName ? (
                             <span
-                              className="w-full min-w-0 truncate font-mono"
+                              className="max-w-full min-w-0 truncate font-mono"
                               title={`${a.repoOwner}/${a.repoName}`}
                             >
                               {a.repoOwner}/{a.repoName}
@@ -898,7 +894,7 @@ export function AutomationsHubClient({
                           <Button
                             asChild
                             variant="outline"
-                            className="managed-hub-action"
+                            className="managed-hub-action automation-list-action h-8 gap-1.5 px-2.5 text-xs"
                           >
                             <Link href={`/chats/${activeRun.chatId}`}>
                               Open chat{" "}
@@ -913,7 +909,7 @@ export function AutomationsHubClient({
                             type="button"
                             variant="outline"
                             disabled={!actions.run}
-                            className="managed-hub-action"
+                            className="managed-hub-action automation-list-action h-8 gap-1.5 px-2.5 text-xs"
                             onClick={() => void handleRunNow(a)}
                           >
                             <Play className="size-4" strokeWidth={1.5} />
@@ -931,7 +927,7 @@ export function AutomationsHubClient({
                               variant="ghost"
                               size="icon"
                               data-icon-button
-                              className="managed-hub-action size-9"
+                              className="managed-hub-action automation-list-action size-8"
                               aria-label={`Actions for ${a.name}`}
                               ref={(node) => {
                                 if (node) rowActionRefs.current.set(a.id, node);

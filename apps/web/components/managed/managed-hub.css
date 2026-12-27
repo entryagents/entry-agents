@@ -50,3 +50,17 @@
     min-width: 44px;
   }
 }
+
+/* Automation list chrome stays dense; dialog and review actions keep their
+ * own established sizing. Touch targets remain larger than desktop. */
+.managed-hub-action.automation-list-action {
+  min-height: 32px;
+}
+@media (pointer: coarse) {
+  .managed-hub-action.automation-list-action {
+    min-height: 36px;
+  }
+  .managed-hub-action.automation-list-action[data-icon-button] {
+    min-width: 36px;
+  }
+}
