@@ -62,7 +62,7 @@ export function SkillsSectionSkeleton() {
           <Skeleton key={index} className="h-8 w-28 rounded-lg" />
         ))}
       </div>
-      <div className="grid gap-3 sm:grid-cols-2">
+      <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
         {Array.from({ length: 6 }).map((_, index) => (
           <Skeleton key={index} className="h-36 w-full rounded-xl" />
         ))}
@@ -362,13 +362,13 @@ export function SkillsSection() {
           </div>
 
           {/* Built-in skills grid */}
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
             {filteredBuiltinSkills.map((skill) => {
               const isCopied = copiedSkill === skill.name;
               return (
                 <div
                   key={skill.name}
-                  className="flex flex-col justify-between gap-3 rounded-xl border border-border/80 bg-card p-4 transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-border"
+                  className="flex min-w-0 flex-col justify-between gap-3 rounded-xl border border-border/80 bg-card p-4 transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-border"
                 >
                   <div className="space-y-2">
                     <div className="flex items-start justify-between gap-2">
@@ -391,7 +391,7 @@ export function SkillsSection() {
                     </p>
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-3">
+                  <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
                     <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
                       <Check
                         className="h-3 w-3 text-emerald-600 dark:text-emerald-400"
@@ -399,7 +399,7 @@ export function SkillsSection() {
                       />
                       Active in all sessions
                     </span>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
                       <Button
                         type="button"
                         variant="ghost"
@@ -415,7 +415,9 @@ export function SkillsSection() {
                         variant="outline"
                         size="sm"
                         onClick={() => handleCopyCommand(skill.name)}
-                        className="h-7 gap-1 px-2.5 font-mono text-xs"
+                        aria-label={`Copy /${skill.name}`}
+                        title={`Copy /${skill.name}`}
+                        className="h-7 min-w-0 max-w-full gap-1 px-2.5 font-mono text-xs"
                       >
                         {isCopied ? (
                           <>
@@ -427,8 +429,10 @@ export function SkillsSection() {
                           </>
                         ) : (
                           <>
-                            <Copy className="h-3 w-3" strokeWidth={1.5} />/
-                            {skill.name}
+                            <Copy className="h-3 w-3" strokeWidth={1.5} />
+                            <span className="min-w-0 truncate">
+                              /{skill.name}
+                            </span>
                           </>
                         )}
                       </Button>
