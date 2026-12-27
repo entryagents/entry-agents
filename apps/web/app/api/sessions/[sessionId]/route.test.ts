@@ -163,6 +163,10 @@ describe("session policy fields", () => {
   );
 
   test("delete refuses to drop the durable reference when the database reports a retained or provisioning machine", async () => {
+    sessionRecord = {
+      ...sessionRecord,
+      sandboxState: { type: "boxd", machineId: "retained-boxd" },
+    };
     deleteSession.mockImplementationOnce(async () => false);
     const res = await DELETE(
       new Request("http://localhost/api/sessions/session", {
