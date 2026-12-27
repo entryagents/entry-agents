@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   Dialog,
@@ -56,25 +56,30 @@ export function FeedbackDialog({
   const [title, setTitle] = useState("");
   const [message, setMessage] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const inFlight = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   function handleOpenChange(nextOpen: boolean) {
+    if (!nextOpen && inFlight.current) return;
     if (!nextOpen) setError(null);
     onOpenChange(nextOpen);
   }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (inFlight.current) return;
     if (!message.trim()) {
       setError("Enter feedback before sending.");
       return;
     }
 
+    inFlight.current = true;
     setError(null);
     setSubmitting(true);
     try {
       const res = await fetch("/api/feedback", {
         method: "POST",
+        signal: AbortSignal.timeout(30_000),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           category,
@@ -93,10 +98,19 @@ export function FeedbackDialog({
       });
       setTitle("");
       setMessage("");
-      handleOpenChange(false);
-    } catch {
-      setError("Could not send feedback. Try again.");
+      // Only known success closes the dialog while its request is in flight.
+      onOpenChange(false);
+    } catch (cause) {
+      const unconfirmed =
+        cause instanceof DOMException &&
+        (cause.name === "TimeoutError" || cause.name === "AbortError");
+      setError(
+        unconfirmed
+          ? "Delivery unconfirmed. You can retry."
+          : "Could not send feedback. Try again.",
+      );
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
     }
   }
@@ -106,6 +120,13 @@ export function FeedbackDialog({
       <DialogContent
         className="flex w-[calc(100%-2rem)] max-h-[calc(100dvh-2rem)] max-w-md flex-col gap-3 overflow-hidden p-4 sm:p-5"
         onCloseAutoFocus={onCloseAutoFocus}
+        showCloseButton={!submitting}
+        onEscapeKeyDown={(event) => {
+          if (inFlight.current) event.preventDefault();
+        }}
+        onInteractOutside={(event) => {
+          if (inFlight.current) event.preventDefault();
+        }}
       >
         <DialogHeader className="shrink-0 pr-5 text-left">
           <DialogTitle className="text-lg font-medium">
@@ -116,7 +137,11 @@ export function FeedbackDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="flex min-h-0 flex-col gap-3">
+        <form
+          onSubmit={handleSubmit}
+          aria-busy={submitting}
+          className="flex min-h-0 flex-col gap-3"
+        >
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-0.5 py-0.5">
             <fieldset className="space-y-1.5">
               <legend className="text-xs font-medium text-foreground">
@@ -132,7 +157,8 @@ export function FeedbackDialog({
                       type="button"
                       onClick={() => setCategory(c.id)}
                       aria-pressed={isSelected}
-                      className={`flex min-h-10 min-w-0 items-center justify-center gap-1 rounded-lg border px-1 py-1.5 text-xs font-medium transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-1 sm:px-2 ${
+                      disabled={submitting}
+                      className={`flex min-h-10 min-w-0 items-center justify-center gap-1 rounded-lg border px-1 py-1.5 text-xs font-medium transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-1 disabled:cursor-not-allowed disabled:opacity-70 sm:px-2 ${
                         isSelected
                           ? "border-foreground bg-foreground text-background"
                           : "border-border bg-background/50 text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -164,7 +190,8 @@ export function FeedbackDialog({
                       type="button"
                       onClick={() => setSentiment(s.id)}
                       aria-pressed={isSelected}
-                      className={`flex min-h-10 min-w-0 flex-col items-center justify-center gap-1 rounded-lg border px-1 py-1.5 text-center transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-1 ${
+                      disabled={submitting}
+                      className={`flex min-h-10 min-w-0 flex-col items-center justify-center gap-1 rounded-lg border px-1 py-1.5 text-center transition-colors duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-1 disabled:cursor-not-allowed disabled:opacity-70 ${
                         isSelected
                           ? "border-foreground bg-muted text-foreground"
                           : "border-border/60 bg-muted/20 text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -192,11 +219,12 @@ export function FeedbackDialog({
               <input
                 id="feedback-subject-input"
                 type="text"
+                disabled={submitting}
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="e.g. Sandbox reconnect or diff viewer"
                 maxLength={120}
-                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground focus:outline-none"
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground focus:outline-none disabled:opacity-70"
               />
             </div>
 
@@ -210,11 +238,12 @@ export function FeedbackDialog({
               <textarea
                 id="feedback-details-textarea"
                 required
+                disabled={submitting}
                 rows={4}
                 value={message}
                 onChange={(e) => setMessage(e.target.value)}
                 placeholder="Describe what happened or what you would like to see..."
-                className="w-full resize-none rounded-lg border border-border bg-background p-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground focus:outline-none"
+                className="w-full resize-none rounded-lg border border-border bg-background p-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground focus:outline-none disabled:opacity-70"
               />
             </div>
           </div>

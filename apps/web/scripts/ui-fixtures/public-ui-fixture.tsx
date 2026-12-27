@@ -74,7 +74,7 @@ export function installPublicFixture(state: string, record: RecordCall) {
         init?.method ?? (input instanceof Request ? input.method : "GET");
       record("public-request", { path: url.pathname, method });
       if (
-        state === "feedback" &&
+        state.startsWith("feedback") &&
         url.origin === location.origin &&
         url.pathname === "/api/feedback" &&
         method === "POST" &&
@@ -82,9 +82,21 @@ export function installPublicFixture(state: string, record: RecordCall) {
       ) {
         record("feedback-submit", JSON.parse(init.body));
         feedbackAttempts++;
-        return feedbackAttempts === 1
-          ? json({ error: "Fixture unavailable" }, 503)
-          : json({ success: true });
+        if (state === "feedback-timeout" && feedbackAttempts === 1) {
+          record("feedback-timeout-signal", init.signal instanceof AbortSignal);
+          return Promise.reject(
+            new DOMException("Fixture timeout", "TimeoutError"),
+          );
+        }
+        const response =
+          feedbackAttempts === 1
+            ? json({ error: "Fixture unavailable" }, 503)
+            : json({ success: true });
+        return new Promise<Response>((resolve) => {
+          Object.assign(window, {
+            releaseFixtureFeedback: () => resolve(response),
+          });
+        });
       }
       if (url.origin !== location.origin || method !== "GET")
         return json(

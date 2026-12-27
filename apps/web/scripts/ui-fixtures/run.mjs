@@ -2102,11 +2102,23 @@ async function publicCheck(page, viewport, theme, state, name) {
     assert.ok(
       await page.evaluate("document.documentElement.scrollWidth<=innerWidth"),
     );
-  } else if (state === "feedback") {
+  } else if (state.startsWith("feedback")) {
     const feedback =
       "[...document.querySelectorAll('[role=dialog]')].find(e=>e.querySelector('h2')?.innerText==='Send feedback')";
     const button = (label) =>
       `[...(${feedback}).querySelectorAll('button')].find(b=>b.innerText.trim()===${JSON.stringify(label)})`;
+    const toggleSidebarShortcut = async () => {
+      const key = {
+        key: "b",
+        code: "KeyB",
+        modifiers: 2,
+        windowsVirtualKeyCode: 66,
+        nativeVirtualKeyCode: 66,
+      };
+      await page.send("Input.dispatchKeyEvent", { type: "rawKeyDown", ...key });
+      await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+      await delay(250);
+    };
     const openFeedback = async () => {
       await focus(page, '[aria-label="Open profile menu"]');
       await press(page, "Enter");
@@ -2164,9 +2176,78 @@ async function publicCheck(page, viewport, theme, state, name) {
     await page.wait(
       "window.fixtureCalls.filter(c=>c[0]==='feedback-submit').length===1",
     );
+    if (state === "feedback-timeout") {
+      equal(
+        await page.evaluate(
+          "window.fixtureCalls.find(c=>c[0]==='feedback-timeout-signal')?.[1]",
+        ),
+        true,
+        "Timeout-bounded signal supplied to fetch",
+      );
+    } else {
+      await bodyContains(page, "Sending...");
+      assert.ok(
+        await page.evaluate(
+          `(()=>{const d=${feedback};return d.querySelector('form').getAttribute('aria-busy')==='true'&&[...d.querySelectorAll('form button,form input,form textarea')].every(e=>e.disabled)&&!d.querySelector('[data-slot=dialog-close]')})()`,
+        ),
+        "All pending edits and actions disabled; Close not offered during submission",
+      );
+      // A programmatic Enter/requestSubmit is not allowed to start a second POST.
+      await page.evaluate(
+        `(${feedback}).querySelector('form').requestSubmit()`,
+      );
+      await page.send("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        x: 4,
+        y: 4,
+        button: "left",
+        clickCount: 1,
+      });
+      await page.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        x: 4,
+        y: 4,
+        button: "left",
+        clickCount: 1,
+      });
+      await delay(250);
+      assert.ok(
+        await page.evaluate(`Boolean(${feedback})`),
+        "Outside interaction must not dismiss pending feedback",
+      );
+      await press(page, "Escape");
+      assert.ok(
+        await page.evaluate(`Boolean(${feedback})`),
+        "Escape must not dismiss pending feedback",
+      );
+      await toggleSidebarShortcut();
+      assert.ok(
+        await page.evaluate(`Boolean(${feedback})`),
+        "Background sidebar shortcut must not unmount pending modal",
+      );
+      equal(
+        await page.evaluate(
+          "window.fixtureCalls.filter(c=>c[0]==='feedback-submit').length",
+        ),
+        1,
+        "Pending submit cannot duplicate",
+      );
+      await page.evaluate("window.releaseFixtureFeedback()");
+    }
     await page.wait(`!(${button("Send feedback")}).disabled`);
+    const errorMessage =
+      state === "feedback-timeout"
+        ? "Delivery unconfirmed. You can retry."
+        : "Could not send feedback. Try again.";
     await page.wait(
-      `(${feedback}).querySelector('[role=alert]')?.innerText==='Could not send feedback. Try again.'`,
+      `(${feedback}).querySelector('[role=alert]')?.innerText===${JSON.stringify(errorMessage)}`,
+    );
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='feedback-submit').length",
+      ),
+      1,
+      "Failure or timeout must not auto-resubmit",
     );
     assert.ok(
       await page.evaluate(
@@ -2191,6 +2272,10 @@ async function publicCheck(page, viewport, theme, state, name) {
     );
     await capture(page, name + "-retry");
     await activate(page, button("Send feedback"));
+    await page.wait(
+      "window.fixtureCalls.filter(c=>c[0]==='feedback-submit').length===2",
+    );
+    await page.evaluate("window.releaseFixtureFeedback()");
     await page.wait(`!(${feedback})`);
     await page.wait(
       "document.activeElement.getAttribute('aria-label')==='Open profile menu'",
@@ -2215,6 +2300,10 @@ async function publicCheck(page, viewport, theme, state, name) {
       "",
       "Successful submit clears draft",
     );
+    await page.wait(
+      `Boolean((${feedback}).querySelector('[data-slot=dialog-close]'))`,
+    );
+
     await press(page, "Escape");
     await page.wait(`!(${feedback})`);
     await page.wait(
@@ -2227,6 +2316,23 @@ async function publicCheck(page, viewport, theme, state, name) {
       );
       await page.wait(
         "document.activeElement.matches('[data-sidebar=trigger]')",
+      );
+      await toggleSidebarShortcut();
+      await page.wait(
+        "document.querySelector('[data-slot=sidebar][data-mobile=true]')",
+      );
+      await toggleSidebarShortcut();
+      await page.wait(
+        "!document.querySelector('[data-slot=sidebar][data-mobile=true]')",
+      );
+    } else {
+      await toggleSidebarShortcut();
+      await page.wait(
+        "document.querySelector('[data-slot=sidebar][data-state=collapsed]')",
+      );
+      await toggleSidebarShortcut();
+      await page.wait(
+        "document.querySelector('[data-slot=sidebar][data-state=expanded]')",
       );
     }
     return { ...metrics, feedback: geometry };
@@ -2637,6 +2743,20 @@ try {
         "feedback",
         publicCheck,
       );
+  await runCase(
+    origin,
+    "public-ui",
+    {
+      name: "short320",
+      width: 320,
+      height: 480,
+      mobile: true,
+      panelWidth: "100%",
+    },
+    "dark",
+    "feedback-timeout",
+    publicCheck,
+  );
   const passed = report.filter((item) => item.passed).length;
   console.log(
     `UI fixture contracts: ${passed}/${report.length} passed${mutateSpacing ? " (spacing mutation injected)" : ""}`,
