@@ -107,14 +107,12 @@ try {
       state,
       currency: "NGN",
     })),
-    ...viewports
-      .slice(1)
-      .map((v) => ({
-        v,
-        screen: "billing",
-        state: "topup-link",
-        currency: v.mobile ? "NGN" : "USD",
-      })),
+    ...viewports.slice(1).map((v) => ({
+      v,
+      screen: "billing",
+      state: "topup-link",
+      currency: v.mobile ? "NGN" : "USD",
+    })),
     { v: viewports[0], screen: "pricing", state: "free", currency: "USD" },
     { v: viewports[0], screen: "pricing", state: "error", currency: "USD" },
   ];
@@ -133,7 +131,7 @@ try {
       if (state === "topup-invalid") query.set("topup", "999");
       await page.navigate("/index.html?" + query);
       await page.wait(
-        'document.querySelector("h1,[role=dialog]")||document.body.innerText.includes("Loading")',
+        'document.querySelector("h1,[role=dialog],[role=alert]")||document.body.innerText.includes("Loading")||document.body.innerText.includes("Billing information unavailable")',
       );
       await new Promise((resolve) => setTimeout(resolve, 300));
       if (state === "stale") {
@@ -373,5 +371,10 @@ try {
 } finally {
   await browser?.close();
   if (server) await new Promise((resolve) => server.close(resolve));
-  await rm(tmp, { recursive: true, force: true });
+  await rm(tmp, {
+    recursive: true,
+    force: true,
+    maxRetries: 3,
+    retryDelay: 100,
+  });
 }
