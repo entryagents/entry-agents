@@ -24,7 +24,11 @@ import {
   canRecoverCompletedStep,
   reconstructStepModelMessages,
 } from "@/lib/chat/reconstruct-step-model-messages";
-import { extractReviewFinalText } from "@/lib/review/publishable-output";
+import {
+  extractMentionReply,
+  extractReviewFinalText,
+} from "@/lib/review/publishable-output";
+import { classifyAutomationOutcome } from "@/lib/automations/outcome";
 import {
   evaluatePrReviewSubmission,
   readReviewSubmissionDiagnosticCode,
@@ -2920,6 +2924,7 @@ export async function runAgentWorkflow(options: Options) {
   const invalidReviewSubmissionNotice =
     "The review submission was invalid. Nothing was posted to GitHub.";
   let managedMissingTerminalNotice: string | undefined;
+  let automationReportedFailureText: string | undefined;
   let knownTerminalFailureNotice: string | undefined;
   let continuedToNextSegment = false;
   let lostStreamOwnership = false;
@@ -4636,21 +4641,39 @@ export async function runAgentWorkflow(options: Options) {
     if (
       isManagedAutomatedRun &&
       !invalidReviewSubmission &&
-      !exhaustedMaxSteps &&
-      !selectManagedTerminalText({
+      !exhaustedMaxSteps
+    ) {
+      const candidate = selectManagedTerminalText({
         completionOutcome,
         reply: pendingAssistantResponse,
         usesReviewSubmission,
         verifiedReviewSubmissionText,
-      }).trim()
-    ) {
-      // The managed finalizer already refuses missing output. Persist the same
-      // terminal truth in the chat/workflow, instead of completing while the
-      // managed job fails or passing unverified typed review text to it.
-      managedMissingTerminalNotice = managedTerminalStepAttempted
-        ? "The run reached its execution step budget without a valid terminal result. Open the run chat for details."
-        : "The run ended without a verified terminal result. Open the run chat for details.";
-      if (completionOutcome === "succeeded") completionOutcome = "incomplete";
+      });
+      const automationOutcome =
+        options.automationRunId && candidate.trim()
+          ? classifyAutomationOutcome("completed", candidate)
+          : undefined;
+      const validMention =
+        !options.isMentionCustomTask || extractMentionReply(candidate) !== null;
+      const validAutomation =
+        !options.automationRunId || Boolean(automationOutcome?.summary);
+      if (!candidate.trim() || !validMention || !validAutomation) {
+        // The managed finalizer refuses missing or malformed local output.
+        // Persist that same truth, independently of later GitHub delivery.
+        managedMissingTerminalNotice = managedTerminalStepAttempted
+          ? "The run reached its execution step budget without a valid terminal result. Open the run chat for details."
+          : "The run ended without a verified terminal result. Open the run chat for details.";
+      } else if (automationOutcome?.status === "failed") {
+        // Partial/Blocked are valid, reported failures, not missing output.
+        // Preserve the exact safe terminal body for the finalizer to classify
+        // again; the workflow/telemetry notice contains no model text.
+        automationReportedFailureText = candidate;
+        managedMissingTerminalNotice =
+          "The automation reported a partial or blocked outcome. Open the run chat for details.";
+      }
+      if (managedMissingTerminalNotice && completionOutcome === "succeeded") {
+        completionOutcome = "incomplete";
+      }
     }
     knownTerminalFailureNotice = invalidReviewSubmission
       ? invalidReviewSubmissionNotice
@@ -5282,12 +5305,19 @@ export async function runAgentWorkflow(options: Options) {
         if (options.automationRunId || options.prReviewRunId) {
           // Both unattended job types report only the terminal tool-free
           // result, never earlier progress or an unfinished tool step.
-          const assistantText = selectManagedTerminalText({
-            completionOutcome,
-            reply: pendingAssistantResponse,
-            usesReviewSubmission,
-            verifiedReviewSubmissionText,
-          });
+          const reportedAutomationFailure =
+            automationReportedFailureText !== undefined &&
+            didPersistFinalCompletion &&
+            !caughtError &&
+            workflowStatus === "failed";
+          const assistantText = reportedAutomationFailure
+            ? (automationReportedFailureText ?? "")
+            : selectManagedTerminalText({
+                completionOutcome,
+                reply: pendingAssistantResponse,
+                usesReviewSubmission,
+                verifiedReviewSubmissionText,
+              });
           const missingManagedRunResult = !assistantText.trim();
           const finalStatus: "completed" | "failed" | "aborted" =
             workflowStatus === "aborted"
@@ -5316,6 +5346,9 @@ export async function runAgentWorkflow(options: Options) {
               userId: options.userId,
               workflowStatus: finalStatus,
               assistantText,
+              ...(reportedAutomationFailure
+                ? { automationReportedFailure: true }
+                : {}),
               ...(options.prReviewRunId && !options.isMentionCustomTask
                 ? {
                     reviewCoverageEvidence: collectReviewCoverageEvidence(

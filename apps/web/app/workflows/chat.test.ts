@@ -2289,9 +2289,25 @@ describe("runAgentWorkflow", () => {
     },
   );
 
-  test.each(["typed-review", "mention", "automation"] as const)(
-    "managed missing-terminal settlement: text-only stop (%s)",
-    async (kind) => {
+  test.each([
+    ["typed-review", "typed", false],
+    ["mention", "Synthetic mention reply", false],
+    ["mention", '```json\n{"reply":"Synthetic mention reply"}\n```', true],
+    ["mention", '```json\n{"reply":"<think>private</think>"}\n```', false],
+    ["automation", "Outcome: Completed\nSynthetic completion", true],
+    ["automation", "## No changes\nSynthetic check", true],
+    ["automation", "Synthetic progress only", false],
+    ["automation", "Outcome: Completed", false],
+    ["automation", "Outcome: Completed\nOutcome: Blocked\nSynthetic", false],
+    ["automation", "Outcome: Completed\n<think>private</think>", false],
+    ["automation", "Outcome: Partial\nSynthetic partial", false],
+    ["automation", "Outcome: Blocked\nSynthetic blocker", false],
+    ["automation", "Outcome: Partial\nSynthetic CAS loser", false, true],
+  ] as const)(
+    "managed terminal contract: %s %s",
+    async (kind, fixtureText, expectedSuccess, loseOwnership = false) => {
+      if (loseOwnership)
+        spies.persistFinalAssistantMessage.mockResolvedValueOnce(false);
       const text =
         kind === "typed-review"
           ? "```json\n" +
@@ -2303,9 +2319,9 @@ describe("runAgentWorkflow", () => {
               confidence: 2,
             }) +
             "\n```"
-          : kind === "automation"
-            ? "Outcome: Completed\nSynthetic completion"
-            : "Synthetic mention reply";
+          : fixtureText;
+      const reportedFailure =
+        kind === "automation" && /^Outcome: (Partial|Blocked)\n/.test(text);
       agentFinishReason = "stop";
       agentAssistantParts = [{ type: "step-start" }, { type: "text", text }];
       agentResponseMessages = [{ role: "assistant", content: text }];
@@ -2334,14 +2350,32 @@ describe("runAgentWorkflow", () => {
       );
       expect(agentStreamAttempts).toBe(1);
       const call = spies.persistFinalAssistantMessage.mock.calls.at(-1);
-      const notice =
-        "The run ended without a verified terminal result. Open the run chat for details.";
-      if (kind === "typed-review") {
+      const usage = spies.recordWorkflowUsage.mock.calls as unknown[][];
+      if (loseOwnership) {
+        expect(
+          spies.finalizeAutomationOrPrReviewRunStep,
+        ).not.toHaveBeenCalled();
+        expect(spies.reconcileSessionStatusStep).not.toHaveBeenCalled();
+        expect(usage.at(-1)?.[5]).toMatchObject({ status: "aborted" });
+        return;
+      }
+      expect(usage.at(-1)?.[5]).toMatchObject({
+        status: expectedSuccess ? "completed" : "failed",
+      });
+      expect(spies.reconcileSessionStatusStep.mock.calls[0]?.[1]).toBe(
+        expectedSuccess ? "completed" : "failed",
+      );
+      const notice = reportedFailure
+        ? "The automation reported a partial or blocked outcome. Open the run chat for details."
+        : "The run ended without a verified terminal result. Open the run chat for details.";
+      if (!expectedSuccess) {
         expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
           expect.objectContaining({
             workflowStatus: "failed",
-            assistantText: "",
-            errorMessage: notice,
+            assistantText: reportedFailure ? text : "",
+            ...(reportedFailure
+              ? { automationReportedFailure: true }
+              : { errorMessage: notice }),
           }),
         );
         expect(call?.[3]).toBe("failed");

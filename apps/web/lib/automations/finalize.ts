@@ -1223,6 +1223,7 @@ export async function finalizeAutomationOrPrReviewRun(params: {
   userId: string;
   workflowStatus: "completed" | "failed" | "aborted";
   assistantText: string;
+  automationReportedFailure?: boolean;
   errorMessage?: string;
   costUsd: number;
   inputTokens: number;
@@ -1240,6 +1241,7 @@ export async function finalizeAutomationOrPrReviewRun(params: {
         params.workflowStatus,
         params.assistantText,
         params.errorMessage,
+        params.automationReportedFailure === true,
       );
       const result = await finalizeAutomationRunRecord({
         runId: params.automationRunId,
