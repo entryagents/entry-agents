@@ -29,9 +29,9 @@ const generateImageInputSchema = z.object({
   saveToWorkspace: z
     .boolean()
     .optional()
-    .default(true)
+    .default(false)
     .describe(
-      "When true and a workspace sandbox is available, also saves the generated PNG under .entry-images/<filename>.",
+      "Default false: display the image inline without requesting a workspace. Set true explicitly only when the task needs the PNG saved under .entry-images/<filename>; this can start a workspace.",
     ),
 });
 
@@ -61,7 +61,7 @@ function sanitizeFilename(raw: string | undefined, prompt: string): string {
 
 export const generateImageTool = tool({
   description:
-    "Generate a high-quality raster image (illustration, hero visual, icon, UI asset, or photo) from a text prompt and display it inline in the chat. Optionally saves the PNG into the workspace under .entry-images/ so you can reference it in code.",
+    "Generate a high-quality raster image (illustration, hero visual, icon, UI asset, or photo) from a text prompt and display it inline in the chat. No workspace is requested by default. Set saveToWorkspace=true only when the task needs a PNG file under .entry-images/ for use in code.",
   inputSchema: generateImageInputSchema,
   execute: async (
     { prompt, aspectRatio, filename, saveToWorkspace },
@@ -86,7 +86,7 @@ export const generateImageTool = tool({
       });
 
       let filePath: string | null = null;
-      if (saveToWorkspace && result.base64) {
+      if (saveToWorkspace === true && result.base64) {
         try {
           const sandbox = await getSandbox(
             experimental_context,

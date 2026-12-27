@@ -81,9 +81,108 @@ export function findProviderApiError(
   return undefined;
 }
 
+const GATEWAY_EXHAUSTED_MESSAGE = "All compatible upstream routes failed.";
+const MAX_GATEWAY_ERROR_BODY_CHARS = 32_768;
+
+function recordOf(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+/** The gateway's explicit exhausted-route response is distinguishable from
+ * a generic 502. SDK parsers preserve type/message but strip the extra
+ * request ID and failure array from data; validate those via a bounded
+ * response body and the gateway-owned matching header, without logging it. */
+function gatewayExhaustedRequestId(error: unknown): string | undefined {
+  const provider = recordOf(error);
+  if (
+    !provider ||
+    provider.name !== "AI_APICallError" ||
+    provider.statusCode !== 502 ||
+    provider.isRetryable !== true ||
+    provider.message !== GATEWAY_EXHAUSTED_MESSAGE
+  )
+    return undefined;
+  const typed = recordOf(recordOf(provider.data)?.error);
+  if (
+    typed?.type !== "UpstreamError" ||
+    typed.message !== GATEWAY_EXHAUSTED_MESSAGE
+  )
+    return undefined;
+  const requestId = recordOf(provider.responseHeaders)?.[
+    "x-gateway-request-id"
+  ];
+  if (
+    typeof requestId !== "string" ||
+    !/^gw_\d{10,16}_[a-z0-9]{1,20}$/.test(requestId)
+  )
+    return undefined;
+  const body = provider.responseBody;
+  if (typeof body !== "string" || body.length > MAX_GATEWAY_ERROR_BODY_CHARS)
+    return undefined;
+  try {
+    const envelope = recordOf(recordOf(JSON.parse(body))?.error);
+    if (
+      envelope?.type !== "UpstreamError" ||
+      envelope.message !== GATEWAY_EXHAUSTED_MESSAGE ||
+      envelope.requestId !== requestId ||
+      !Array.isArray(envelope.failures) ||
+      envelope.failures.length === 0 ||
+      envelope.failures.length > 64 ||
+      !envelope.failures.every((failure) => typeof failure === "string")
+    )
+      return undefined;
+    return requestId;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A full pinned SDK retry exhaustion (3 distinct requests, each with the
+ * same verified Gateway all-compatible-routes-exhausted contract) already
+ * tried the compatible routes on every SDK attempt. Do not then restart
+ * another whole durable recovery storm. Single/mixed errors, raw 502,
+ * ordinary 503/429 and context/transport recovery remain unchanged.
+ */
+export function exhaustedGatewaySdkRequestIds(
+  error: unknown,
+): readonly string[] | null {
+  const seen = new Set<unknown>();
+  const queue = [error];
+  while (queue.length && seen.size < 8) {
+    const value = queue.shift();
+    const candidate = recordOf(value);
+    if (!candidate || seen.has(value)) continue;
+    seen.add(value);
+    if (
+      candidate.name === "AI_RetryError" &&
+      candidate.reason === "maxRetriesExceeded" &&
+      Array.isArray(candidate.errors) &&
+      candidate.errors.length === 3
+    ) {
+      // Array.from visits sparse slots; a hole must not attest an attempt.
+      const ids = Array.from(candidate.errors, gatewayExhaustedRequestId);
+      if (
+        ids.every((id): id is string => id !== undefined) &&
+        new Set(ids).size === 3
+      )
+        return ids;
+    }
+    queue.push(candidate.cause, candidate.lastError);
+  }
+  return null;
+}
+
+export function exhaustedGatewaySdkRetries(error: unknown): boolean {
+  return exhaustedGatewaySdkRequestIds(error) !== null;
+}
+
 /** A known rejected model/credential/schema cannot be repaired by repeatedly
  * sending the same request. Context overflow alone has real compaction recovery. */
 export function isTerminalProviderApiError(error: unknown): boolean {
+  if (exhaustedGatewaySdkRetries(error)) return true;
   const provider = findProviderApiError(error);
   if (!provider) return false;
   const status = provider.statusCode;
