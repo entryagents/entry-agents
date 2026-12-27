@@ -5,6 +5,9 @@ import { isSandboxActive } from "./utils";
 import {
   hasRetainedLegacyWorkspace,
   WorkspaceDemandRecoveryError,
+  PROVISIONING_STATE_UNKNOWN_NOTICE,
+  PROVISIONING_RECOVERY_REQUIRED_NOTICE,
+  PROVISIONING_STILL_RUNNING_NOTICE,
 } from "./provisioning-blockers";
 
 type WorkspaceRow = {
@@ -52,7 +55,7 @@ export function isVerifiedDemandWorkspace(
 
 export function createWorkspaceDemandGate(options: {
   read: () => Promise<WorkspaceRow | null | undefined>;
-  kick: () => Promise<{ status: string }>;
+  kick: () => Promise<{ status: string; reason?: string }>;
   readAdmission: () => Promise<{ status: string } | null>;
   touch: () => Promise<void>;
   sleep: (ms: number) => Promise<void>;
@@ -128,13 +131,25 @@ export function createWorkspaceDemandGate(options: {
             `The workspace failed to start: ${current.lifecycleError ?? "Provisioning failed"}.`,
           );
       }
-      if (!current.sandboxProvisioningRunId && !kicked) {
+      // One bounded kick also observes an existing exact run. Otherwise a
+      // terminal worker with a retained claim would be polled blindly for
+      // 120 seconds by every tool, even though it had already completed.
+      if (!kicked) {
         kicked = true;
         const result = await options.kick();
         // A refusal can have completed very quickly before start() returns;
         // re-read the persisted status, never attach a returned placeholder.
         if (result.status === "skipped") {
           const afterKick = await options.read();
+          if (afterKick && isVerifiedDemandWorkspace(afterKick)) continue;
+          if (result.reason === "provisioning-status-unknown")
+            throw new WorkspaceDemandRecoveryError(
+              PROVISIONING_STATE_UNKNOWN_NOTICE,
+            );
+          if (result.reason === "provisioning-recovery-required")
+            throw new WorkspaceDemandRecoveryError(
+              PROVISIONING_RECOVERY_REQUIRED_NOTICE,
+            );
           if (hasRetainedLegacyWorkspace(afterKick?.sandboxState))
             throw new WorkspaceDemandRecoveryError();
           const message = afterKick?.lifecycleError;
@@ -152,8 +167,10 @@ export function createWorkspaceDemandGate(options: {
         continue;
       }
       if (options.now() >= bootDeadline)
-        throw new Error(
-          "Workspace did not finish starting. Retry once it is ready.",
+        // The existing workflow stop signal preserves prior turn parts and
+        // prevents the model from spending more steps on an unavailable VM.
+        throw new WorkspaceDemandRecoveryError(
+          PROVISIONING_STILL_RUNNING_NOTICE,
         );
       await options.sleep(500);
     }

@@ -70,6 +70,73 @@ describe("sandboxControlTool", () => {
     });
   });
 
+  test("reconnect host refusal is not a successful workspace connection", async () => {
+    const context = contextWith({
+      reconnect: async () => ({
+        reconnected: false,
+        reason: "no-resumable-workspace",
+        hint: "No existing workspace to reconnect to.",
+      }),
+    });
+    const result = await sandboxControlTool().execute?.(
+      { action: "reconnect" },
+      executionOptions(context),
+    );
+    expect(result).toMatchObject({
+      success: false,
+      action: "reconnect",
+      reconnected: false,
+      reason: "no-resumable-workspace",
+      error: "No existing workspace to reconnect to.",
+    });
+  });
+
+  test("reconnect with a queued existing worker is explicitly pending, never connected", async () => {
+    const context = contextWith({
+      reconnect: async () => ({
+        reconnected: false,
+        kickStatus: "existing",
+        started: true,
+      }),
+    });
+    const result = await sandboxControlTool().execute?.(
+      { action: "reconnect" },
+      executionOptions(context),
+    );
+    expect(result).toMatchObject({
+      success: false,
+      action: "reconnect",
+      reconnected: false,
+      kickStatus: "existing",
+      pending: true,
+    });
+  });
+
+  test("confirmed reconnect stays successful and older host results without explicit false remain compatible", async () => {
+    const confirmed = await sandboxControlTool().execute?.(
+      { action: "reconnect" },
+      executionOptions(
+        contextWith({ reconnect: async () => ({ reconnected: true }) }),
+      ),
+    );
+    expect(confirmed).toMatchObject({
+      success: true,
+      action: "reconnect",
+      reconnected: true,
+    });
+    const legacy = await sandboxControlTool().execute?.(
+      { action: "reconnect" },
+      executionOptions(
+        contextWith({ reconnect: async () => ({ status: "running" }) }),
+      ),
+    );
+    expect(legacy).toMatchObject({
+      success: true,
+      action: "reconnect",
+      status: "running",
+    });
+  });
+
   test("every action routes to its own host callback", async () => {
     const calls: string[] = [];
     const context = contextWith({
