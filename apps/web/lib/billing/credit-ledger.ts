@@ -676,7 +676,11 @@ export async function debitAccountAdmin(
 export async function recordBillableUsage(
   userId: string,
   costUsd: number,
-  opts: LedgerEntryOptions & { billingReference: string },
+  opts: LedgerEntryOptions & {
+    billingReference: string;
+    /** Server-owned decimal quote captured at admission, carried into retries. */
+    modelCreditQuote?: string;
+  },
 ): Promise<{ balanceCents: number; chargedCents: number; duplicate: boolean }> {
   if (!Number.isFinite(costUsd) || costUsd <= 0) {
     return {
@@ -688,30 +692,33 @@ export async function recordBillableUsage(
   }
 
   let effectiveCostUsd = costUsd;
-  if (opts.modelId) {
-    try {
-      const [
-        { getModelDealsConfig },
-        { computeBilledCostUsd, resolveModelDealRule },
-      ] = await Promise.all([
-        import("./model-deals-store"),
-        import("./model-deals"),
-      ]);
-      const [userRow] = await db
-        .select({ plan: users.plan })
-        .from(users)
-        .where(eq(users.id, userId))
-        .limit(1);
-      const dealsConfig = await getModelDealsConfig();
-      const rule = resolveModelDealRule(
-        opts.modelId,
-        userRow?.plan,
-        dealsConfig,
-      );
-      effectiveCostUsd = computeBilledCostUsd(costUsd, rule.stretchMultiplier);
-    } catch {
-      // Fall back to 1.0x pass-through if deals config fails to load.
-    }
+  if (opts.modelCreditQuote !== undefined) {
+    const { computeBilledCostUsd, parseQuotedModelCreditMultiplier } =
+      await import("./model-deals");
+    effectiveCostUsd = computeBilledCostUsd(
+      costUsd,
+      parseQuotedModelCreditMultiplier(opts.modelCreditQuote),
+    );
+  } else if (opts.modelId) {
+    // An older deferred debit cannot acquire a newly introduced tariff.
+    const [
+      { getModelDealsConfig },
+      { computeBilledCostUsd, resolveLegacyModelDealRule },
+    ] = await Promise.all([
+      import("./model-deals-store"),
+      import("./model-deals"),
+    ]);
+    const [userRow] = await db
+      .select({ plan: users.plan })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    const rule = resolveLegacyModelDealRule(
+      opts.modelId,
+      userRow?.plan,
+      await getModelDealsConfig(),
+    );
+    effectiveCostUsd = computeBilledCostUsd(costUsd, rule.stretchMultiplier);
   }
 
   if (effectiveCostUsd <= 0) {
@@ -727,6 +734,9 @@ export async function recordBillableUsage(
   }
 
   const costMicros = Math.max(1, Math.round(effectiveCostUsd * 1_000_000));
+  if (!Number.isSafeInteger(costMicros) || costMicros > 2_147_483_647) {
+    throw new Error("Billable usage exceeds the ledger event range");
+  }
   const result = await db.transaction(async (tx) => {
     // Lock the user row before touching billing_usage_events so parallel
     // charges cannot deadlock upgrading a shared FK lock.

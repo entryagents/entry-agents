@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
+  effectiveModelCreditMultiplier,
   getDefaultModelDealsConfig,
+  isValidCreditValueMultiplier,
   type ModelDealsConfig,
 } from "@/lib/billing/model-deals";
 import {
   getModelDealsConfig,
   saveModelDealsConfig,
+  StaleModelDealPolicyError,
 } from "@/lib/billing/model-deals-store";
 import { isUserAdmin } from "@/lib/db/users";
 import { fetchAllLanguageModelsForAdmin } from "@/lib/models-with-context";
@@ -20,13 +23,26 @@ async function requireAdmin(): Promise<boolean> {
   return isUserAdmin(session.user.id).catch(() => false);
 }
 
-const ruleSchema = z.object({
-  enabled: z.boolean(),
-  stretchMultiplier: z.number().min(0).max(20),
-  badge: z.string().max(40).optional(),
-});
+const ruleSchema = z
+  .object({
+    enabled: z.boolean(),
+    stretchMultiplier: z.number().min(0).max(20),
+    creditValueMultiplier: z
+      .number()
+      .refine(isValidCreditValueMultiplier)
+      .optional(),
+    badge: z.string().max(40).optional(),
+  })
+  .refine(
+    (rule) =>
+      isValidCreditValueMultiplier(effectiveModelCreditMultiplier(rule)),
+    {
+      message: "Credit value must be 0 (sponsored) or between 0.05 and 20",
+    },
+  );
 
 const dealsConfigSchema = z.object({
+  updatedAt: z.string().datetime(),
   autoRoute: z.object({
     respectDeepSeekPeakUtc: z.boolean(),
     peakStartUtcHour: z.number().int().min(0).max(23),
@@ -37,7 +53,7 @@ const dealsConfigSchema = z.object({
   }),
   deals: z.array(
     z.object({
-      modelId: z.string().min(1),
+      modelId: z.string().trim().min(1),
       label: z.string().min(1),
       category: z.enum(["free", "flash", "mid", "frontier"]),
       defaultRule: ruleSchema,
@@ -63,17 +79,34 @@ export async function GET() {
   if (!(await requireAdmin())) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const [config, liveModels] = await Promise.all([
-    getModelDealsConfig(),
-    fetchAllLanguageModelsForAdmin().catch(() => []),
-  ]);
+  let config: ModelDealsConfig;
+  let liveModels: Awaited<ReturnType<typeof fetchAllLanguageModelsForAdmin>>;
+  try {
+    [config, liveModels] = await Promise.all([
+      getModelDealsConfig(),
+      fetchAllLanguageModelsForAdmin(),
+    ]);
+  } catch {
+    return NextResponse.json(
+      { error: "Model credit settings are unavailable. Try again." },
+      { status: 503 },
+    );
+  }
 
-  const savedById = new Map(config.deals.map((d) => [d.modelId, d]));
-  const mergedDeals: ModelDealsConfig["deals"] = liveModels.map((model) => {
-    const existing = savedById.get(model.id);
+  const normalizeId = (id: string) => id.trim().toLowerCase();
+  const savedById = new Map(
+    config.deals.map((d) => [normalizeId(d.modelId), d]),
+  );
+  const liveIds = new Set<string>();
+  const mergedDeals: ModelDealsConfig["deals"] = liveModels.flatMap((model) => {
+    const normalizedId = normalizeId(model.id);
+    if (liveIds.has(normalizedId)) return [];
+    liveIds.add(normalizedId);
+    const existing = savedById.get(normalizedId);
     if (existing) {
       return {
         ...existing,
+        modelId: model.id,
         label: model.name || existing.label || model.id,
       };
     }
@@ -92,6 +125,11 @@ export async function GET() {
     };
   });
 
+  // Never drop an existing configured row because the live catalog is
+  // incomplete or a route is temporarily unavailable.
+  mergedDeals.push(
+    ...config.deals.filter((deal) => !liveIds.has(normalizeId(deal.modelId))),
+  );
   return NextResponse.json(
     { ...config, deals: mergedDeals },
     {
@@ -113,7 +151,19 @@ export async function PUT(req: Request) {
       "reset" in body &&
       (body as { reset?: boolean }).reset === true
     ) {
-      const saved = await saveModelDealsConfig(getDefaultModelDealsConfig());
+      const revision = z
+        .object({ updatedAt: z.string().datetime() })
+        .safeParse(body);
+      if (!revision.success) {
+        return NextResponse.json(
+          { error: "Refresh model credit settings before resetting." },
+          { status: 409 },
+        );
+      }
+      const saved = await saveModelDealsConfig(
+        getDefaultModelDealsConfig(),
+        revision.data.updatedAt,
+      );
       return NextResponse.json({ success: true, config: saved });
     }
 
@@ -125,15 +175,28 @@ export async function PUT(req: Request) {
       );
     }
 
-    const saved = await saveModelDealsConfig({
-      updatedAt: new Date().toISOString(),
-      autoRoute: parsed.data.autoRoute,
-      deals: parsed.data.deals as ModelDealsConfig["deals"],
-    });
+    const ids = parsed.data.deals.map((entry) => entry.modelId.toLowerCase());
+    if (new Set(ids).size !== ids.length) {
+      return NextResponse.json(
+        { error: "Duplicate model ID" },
+        { status: 400 },
+      );
+    }
+    const saved = await saveModelDealsConfig(
+      {
+        updatedAt: parsed.data.updatedAt,
+        autoRoute: parsed.data.autoRoute,
+        deals: parsed.data.deals as ModelDealsConfig["deals"],
+      },
+      parsed.data.updatedAt,
+    );
     return NextResponse.json({ success: true, config: saved });
   } catch (err) {
+    if (err instanceof StaleModelDealPolicyError) {
+      return NextResponse.json({ error: err.message }, { status: 409 });
+    }
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to save deals" },
+      { error: "Failed to save model credit settings" },
       { status: 500 },
     );
   }

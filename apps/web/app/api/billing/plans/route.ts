@@ -32,9 +32,18 @@ export async function GET(req: Request) {
   const { getSandboxPolicyConfig } =
     await import("@/lib/billing/sandbox-policy-store");
   const [dealsConfig, sandboxPolicyConfig] = await Promise.all([
-    getModelDealsConfig(),
+    getModelDealsConfig().catch(() => null),
     getSandboxPolicyConfig(),
   ]);
+  if (!dealsConfig) {
+    return Response.json(
+      { error: "Model credit rates unavailable" },
+      {
+        status: 503,
+        headers: { ...rl.headers, "Cache-Control": "no-store" },
+      },
+    );
+  }
   const plans = ACTIVE_PLAN_IDS.map((id) => {
     const plan = PLAN_CATALOG[id];
     const overrideHours = sandboxPolicyConfig.includedHoursByPlan[plan.id];

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import type { UserBillingState } from "@/lib/billing/credit-ledger";
+import { getDefaultModelDealsConfig } from "@/lib/billing/model-deals";
 
 interface MockGatewayModel extends Record<string, unknown> {
   id: string;
@@ -21,6 +22,8 @@ let currentSession: {
 let billingState: UserBillingState;
 let billingMissing = false;
 let billingLookupError = false;
+let dealsUnavailable = false;
+let dealsConfig = getDefaultModelDealsConfig();
 
 function defaultBillingState(): UserBillingState {
   return {
@@ -63,6 +66,12 @@ mock.module("@/lib/db/platform-settings", () => ({
   getFreeTierModelId: async () => configuredFreeModels,
   getAutoModeEnabled: async () => true,
 }));
+mock.module("@/lib/billing/model-deals-store", () => ({
+  getModelDealsConfig: async () => {
+    if (dealsUnavailable) throw new Error("deals unavailable");
+    return dealsConfig;
+  },
+}));
 mock.module("@/lib/billing/credit-ledger", () => ({
   getUserBillingState: async () => {
     if (billingLookupError) throw new Error("billing database unavailable");
@@ -93,6 +102,8 @@ beforeEach(async () => {
   billingState = defaultBillingState();
   billingLookupError = false;
   billingMissing = false;
+  dealsUnavailable = false;
+  dealsConfig = getDefaultModelDealsConfig();
   process.env.GATEWAY_BASE_URL = GATEWAY_BASE_URL;
   process.env.GATEWAY_API_KEY = "test-gateway-key";
   globalThis.fetch = mock((input: RequestInfo | URL) => {
@@ -127,6 +138,62 @@ async function getModelsResponse() {
 }
 
 describe("/api/models authoritative gateway catalog", () => {
+  test("publishes only the current account and available models' plan-specific credit values", async () => {
+    currentSession = { user: { id: "paid-owner" } };
+    gatewayModels.push(
+      { id: "openai/astra", modelType: "language" },
+      { id: "anthropic/opus", modelType: "language" },
+      { id: "other/flash", modelType: "language" },
+    );
+    disabledModelIds.add("anthropic/opus");
+    dealsConfig.deals = [
+      {
+        modelId: "openai/astra",
+        label: "Astra",
+        category: "frontier",
+        defaultRule: { enabled: true, stretchMultiplier: 0.75 },
+        byPlan: { builder_monthly: { enabled: true, stretchMultiplier: 0.5 } },
+      },
+      {
+        modelId: "anthropic/opus",
+        label: "Opus",
+        category: "frontier",
+        defaultRule: { enabled: true, stretchMultiplier: 0.5 },
+        byPlan: {},
+      },
+    ];
+    const response = await getModelsResponse();
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(response.headers.get("vary")).toBe("Cookie");
+    expect((await response.json()).modelCreditValues).toEqual({
+      accountId: "paid-owner",
+      planId: "builder_monthly",
+      creditGrantCents: 1000,
+      dealsUpdatedAt: dealsConfig.updatedAt,
+      byModel: { "openai/astra": 0.5, "other/flash": 1 },
+    });
+    billingState.plan = "scale_weekly";
+    dealsConfig.deals[0].defaultRule.stretchMultiplier = 0.6;
+    expect(
+      (await (await getModelsResponse()).json()).modelCreditValues,
+    ).toEqual({
+      accountId: "paid-owner",
+      planId: "scale_weekly",
+      creditGrantCents: 800,
+      dealsUpdatedAt: dealsConfig.updatedAt,
+      byModel: { "openai/astra": 0.6, "other/flash": 1 },
+    });
+    dealsUnavailable = true;
+    expect(
+      (await (await getModelsResponse()).json()).modelCreditValues,
+    ).toBeNull();
+    dealsUnavailable = false;
+    currentSession = null;
+    expect(
+      (await (await getModelsResponse()).json()).modelCreditValues,
+    ).toBeNull();
+  });
+
   test("billing lookup outage or missing row cannot fabricate Free or zero credits", async () => {
     currentSession = { user: { id: "billing-unknown" } };
     for (const outage of [true, false]) {

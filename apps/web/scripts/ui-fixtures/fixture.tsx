@@ -166,7 +166,8 @@ function ComposerBody() {
   const pending = state === "pending";
   const gated = state === "gate";
   const mobile = useIsMobile();
-  const isSwitch = state === "switch-model";
+  const isSwitch =
+    state === "switch-model" || state.startsWith("credit-notice");
   const [switchModel, setSwitchModel] = useState(switchA.id);
   const [switchMessages, setSwitchMessages] = useState<WebAgentUIMessage[]>(
     () => [receipt("a", "fixture-a", 110_000)],
@@ -211,7 +212,20 @@ function ComposerBody() {
     });
   }, [isSwitch]);
   const activeModelId = isSwitch ? switchModel : model.id;
-  const activeModels = isSwitch ? switchOptions : [model];
+  const activeModels =
+    state === "credit-notice-effort"
+      ? switchOptions.map((option) =>
+          option.id === "fixture-b"
+            ? {
+                ...option,
+                reasoningEffortLevels: [{ value: "high", label: "High" }],
+                defaultReasoningEffort: "high",
+              }
+            : option,
+        )
+      : isSwitch
+        ? switchOptions
+        : [model];
   const context = isSwitch
     ? switchMessages
     : state === "awaiting"
@@ -377,6 +391,16 @@ const commitFiles: DiffFile[] = [
 
 // No API request can reach Entry. Server actions are separately replaced at
 // bundling time; the browser driver also blocks every non-loopback request.
+let fixtureCreditMultiplier = 0.5;
+if (state.startsWith("credit-notice")) {
+  localStorage.removeItem("entry:model-credit-notice:v1:fixture-credit-owner");
+  Object.assign(window, {
+    fixtureCreditMultiplier: (multiplier: number) => {
+      fixtureCreditMultiplier = multiplier;
+    },
+  });
+}
+
 window.fetch = Object.assign(
   async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(
@@ -390,6 +414,22 @@ window.fetch = Object.assign(
     if (url.origin !== location.origin)
       throw new Error("Unexpected fixture network origin");
     record("fetch", url.pathname);
+    if (state.startsWith("credit-notice")) {
+      if (url.pathname === "/api/auth/info") {
+        return Response.json({ user: { id: "fixture-credit-owner" } });
+      }
+      if (url.pathname === "/api/models") {
+        return Response.json({
+          modelCreditValues: {
+            accountId: "fixture-credit-owner",
+            planId: "builder_monthly",
+            creditGrantCents: 1000,
+            dealsUpdatedAt: String(fixtureCreditMultiplier),
+            byModel: { "fixture-a": 1, "fixture-b": fixtureCreditMultiplier },
+          },
+        });
+      }
+    }
     if (
       surface === "chat-notices" &&
       state === "recovery" &&
@@ -599,7 +639,7 @@ createRoot(root).render(
         <ManagedFixture surface={surface} />
       </PathnameContext.Provider>
     </AppRouterContext.Provider>
-  ) : surface === "context-switch" ? (
+  ) : surface === "context-switch" || surface === "credit-notice" ? (
     <AppRouterContext.Provider value={router}>
       <PathnameContext.Provider value="/fixture">
         <Providers>

@@ -1,5 +1,9 @@
 "use client";
 
+import {
+  formatCreditValueMultiplier,
+  type DealPlanTier,
+} from "@/lib/billing/model-deals";
 import { Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import {
@@ -9,7 +13,7 @@ import {
 } from "@/components/provider-icons";
 import {
   compareCatalogModels,
-  formatPrice,
+  formatPlanAdjustedPrice,
   hasKnownBasePrices,
   isFree,
   type CatalogModel,
@@ -24,7 +28,26 @@ function formatContext(tokens: number | undefined): string {
   return `${Math.round(tokens / 1000)}K`;
 }
 
-export function PricingTable({ models }: { readonly models: CatalogModel[] }) {
+const PLAN_OPTIONS: { id: DealPlanTier; label: string }[] = [
+  { id: "free", label: "Free" },
+  { id: "sprint_weekly", label: "Sprint 7-day" },
+  { id: "sprint_monthly", label: "Sprint monthly" },
+  { id: "builder_weekly", label: "Builder 7-day" },
+  { id: "builder_monthly", label: "Builder monthly" },
+  { id: "scale_weekly", label: "Scale 7-day" },
+  { id: "scale_monthly", label: "Scale monthly" },
+];
+
+export function PricingTable({
+  models,
+  modelDealPolicyKnown = true,
+}: {
+  readonly models: CatalogModel[];
+  readonly modelDealPolicyKnown?: boolean;
+}) {
+  const [selectedPlan, setSelectedPlan] = useState<DealPlanTier | "base">(
+    "base",
+  );
   const [query, setQuery] = useState("");
   const [selectedProvider, setSelectedProvider] = useState<string>("all");
 
@@ -97,11 +120,35 @@ export function PricingTable({ models }: { readonly models: CatalogModel[] }) {
         </div>
       </div>
 
+      <div className="flex flex-wrap items-center gap-2 text-xs text-(--l-fg-2)">
+        <label htmlFor="model-price-plan">Show rates for</label>
+        <select
+          id="model-price-plan"
+          value={selectedPlan}
+          disabled={!modelDealPolicyKnown}
+          onChange={(event) =>
+            setSelectedPlan(event.target.value as DealPlanTier | "base")
+          }
+          className="h-9 rounded-lg border border-(--l-border) bg-(--l-surface) px-3"
+        >
+          <option value="base">Base gateway prices</option>
+          {PLAN_OPTIONS.map((plan) => (
+            <option key={plan.id} value={plan.id}>
+              {plan.label}
+            </option>
+          ))}
+        </select>
+        {!modelDealPolicyKnown && (
+          <span role="status">Plan credit rates temporarily unavailable.</span>
+        )}
+      </div>
       <p className="text-xs leading-relaxed text-(--l-fg-3)">
-        Prices are in USD per million tokens. A dash means no rate is listed,
-        not zero. When no separate cache rate is listed, the input rate applies.
+        {selectedPlan === "base" ? "Base prices" : "Adjusted credit charges"}{" "}
+        are in USD per million tokens. A dash means no rate is listed, not zero.
+        When no separate cache rate is listed, the input rate applies.
         Context-based pricing tiers may apply. Enabled models are not a
-        guarantee of live uptime or access under your plan.
+        guarantee of live uptime or access under your plan. A 0.5× credit value
+        charges twice the base rate; 2× charges half.
       </p>
 
       {/* Responsive Table — exact column count matches visible cells at every breakpoint */}
@@ -128,6 +175,12 @@ export function PricingTable({ models }: { readonly models: CatalogModel[] }) {
             const provider = getProviderFromModelId(model.id);
             const free = isFree(model);
             const hasPrice = hasKnownBasePrices(model);
+            const multiplier =
+              selectedPlan === "base"
+                ? undefined
+                : model.creditValues?.[selectedPlan];
+            const price = (value: unknown) =>
+              formatPlanAdjustedPrice(value, multiplier);
             return (
               <div
                 key={model.id}
@@ -153,6 +206,19 @@ export function PricingTable({ models }: { readonly models: CatalogModel[] }) {
                             ? "Unavailable"
                             : "Status unknown"}
                       </span>
+                      {selectedPlan === "base" &&
+                        Object.values(model.creditValues ?? {}).some(
+                          (value) => value !== 1,
+                        ) && (
+                          <span className="rounded bg-(--l-fg-6) px-1.5 py-0.5">
+                            Plan rates vary
+                          </span>
+                        )}
+                      {multiplier !== undefined && multiplier !== 1 && (
+                        <span className="rounded bg-(--l-fg-6) px-1.5 py-0.5">
+                          {formatCreditValueMultiplier(multiplier)}
+                        </span>
+                      )}
                       {(!hasPrice || free) && (
                         <span className="rounded bg-(--l-fg-6) px-1.5 py-0.5">
                           {free ? "Free tokens" : "Price unknown"}
@@ -171,27 +237,25 @@ export function PricingTable({ models }: { readonly models: CatalogModel[] }) {
                   <span className="block font-sans text-[11px] text-(--l-fg-3) sm:hidden">
                     Input
                   </span>
-                  {formatPrice(model.cost?.input)}
+                  {price(model.cost?.input)}
                 </div>
                 <div className="font-mono text-xs tabular-nums text-(--l-fg-2) sm:text-right sm:text-sm">
                   <span className="block font-sans text-[11px] text-(--l-fg-3) sm:hidden">
                     Output
                   </span>
-                  {formatPrice(model.cost?.output)}
+                  {price(model.cost?.output)}
                 </div>
                 <div className="hidden text-right font-mono text-xs tabular-nums text-(--l-fg-2) sm:block sm:text-sm">
-                  {formatPrice(model.cost?.cache_read)}
+                  {price(model.cost?.cache_read)}
                 </div>
                 <div className="hidden text-right font-mono text-xs tabular-nums text-(--l-fg-2) lg:block sm:text-sm">
-                  {formatPrice(model.cost?.cache_write)}
+                  {price(model.cost?.cache_write)}
                 </div>
                 <div className="col-span-full mt-1 flex flex-wrap sm:justify-end gap-x-4 gap-y-1 text-[11px] text-(--l-fg-3) lg:hidden">
                   <span className="sm:hidden">
-                    Cache read: {formatPrice(model.cost?.cache_read)}
+                    Cache read: {price(model.cost?.cache_read)}
                   </span>
-                  <span>
-                    Cache write: {formatPrice(model.cost?.cache_write)}
-                  </span>
+                  <span>Cache write: {price(model.cost?.cache_write)}</span>
                 </div>
               </div>
             );

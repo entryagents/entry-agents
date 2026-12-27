@@ -15,6 +15,7 @@ import {
   resolveTopupNairaPrice,
   type PlanUsageWindows,
 } from "@/lib/billing/plans";
+import { formatCreditValueMultiplier } from "@/lib/billing/model-deals";
 import { PricingMatrix } from "./pricing-matrix";
 
 export interface PlanDealBadge {
@@ -104,19 +105,27 @@ function formatPlanDisplayPrice(
 }
 
 function getFlashStretchLabel(plan: PlanRow): string {
+  if (!plan.deals) return "Rates unavailable";
+  const reduced = plan.deals.some(
+    (deal) => deal.stretchMultiplier > 0 && deal.stretchMultiplier < 1,
+  );
   const flashDeals = (plan.deals ?? []).filter(
     (d) => d.category === "flash" && d.stretchMultiplier > 1,
   );
   if (flashDeals.length > 0) {
     const maxStretch = Math.max(...flashDeals.map((d) => d.stretchMultiplier));
-    return `${maxStretch}x on Flash`;
+    return reduced
+      ? `${maxStretch}x on Flash · model rates vary`
+      : `${maxStretch}x on Flash`;
   }
   const anyStretch = (plan.deals ?? []).filter((d) => d.stretchMultiplier > 1);
   if (anyStretch.length > 0) {
     const maxStretch = Math.max(...anyStretch.map((d) => d.stretchMultiplier));
-    return `Up to ${maxStretch}x stretch`;
+    return reduced
+      ? `Up to ${maxStretch}x stretch · model rates vary`
+      : `Up to ${maxStretch}x stretch`;
   }
-  return "Standard rate";
+  return reduced ? "Selected model rates adjusted" : "Standard rate";
 }
 
 function getLiveDealsStripSummary(plans: PlanRow[]): string | null {
@@ -194,13 +203,18 @@ export function PlansCatalog({
   initialPlans,
   initialCurrency = "USD",
   initialOverflowRates,
+  initialModelDealPolicyKnown = true,
 }: {
   initialPlans: PlanRow[];
   initialCurrency?: DisplayCurrency;
   initialOverflowRates: OverflowRates;
+  initialModelDealPolicyKnown?: boolean;
 }) {
   const [plans, setPlans] = useState<PlanRow[]>(initialPlans);
   const [overflowRates, setOverflowRates] = useState(initialOverflowRates);
+  const [modelDealPolicyKnown, setModelDealPolicyKnown] = useState(
+    initialModelDealPolicyKnown,
+  );
   const [cadence, setCadence] = useState<"weekly" | "monthly">("monthly");
   const [currency, setCurrency] = useState<DisplayCurrency>(initialCurrency);
   const [pendingPlan, setPendingPlan] = useState<string | null>(null);
@@ -224,6 +238,7 @@ export function PlansCatalog({
       .then((data) => {
         if (Array.isArray(data?.plans) && data.plans.length > 0) {
           setPlans(data.plans);
+          setModelDealPolicyKnown(true);
         }
         const rates = data?.overflowRates;
         if (
@@ -352,8 +367,9 @@ export function PlansCatalog({
             Simple, usage-backed pricing
           </h1>
           <p className="mx-auto mt-4 max-w-lg text-sm leading-relaxed text-(--l-fg-2) sm:text-base">
-            100% of every paid pass goes straight to model credit, with cloud
-            Linux workspaces included. One-time payment, no auto-charge.
+            Every paid pass includes credit equal to its price, with cloud Linux
+            workspaces included. Credit value varies by model and plan. One-time
+            payment, no auto-charge.
           </p>
 
           <div className="mt-7 flex flex-col items-center gap-3">
@@ -469,6 +485,69 @@ export function PlansCatalog({
           extra credits do not. Credit caps are denominated in USD and reset as
           usage ages out; your current reset times appear in Billing.
         </p>
+        {!modelDealPolicyKnown ? (
+          <p
+            role="status"
+            className="mx-auto mt-4 max-w-2xl text-center text-xs text-(--l-fg-3)"
+          >
+            Model credit rates are temporarily unavailable. Refresh before
+            choosing a model.
+          </p>
+        ) : visiblePlans.some((plan) =>
+            plan.deals?.some(
+              (deal) =>
+                deal.stretchMultiplier > 0 && deal.stretchMultiplier < 1,
+            ),
+          ) ? (
+          <details className="mx-auto mt-4 max-w-2xl rounded-lg border border-(--l-border) p-3 text-xs text-(--l-fg-2)">
+            <summary className="cursor-pointer font-medium">
+              Selected models use credit faster. See credit value by plan.
+            </summary>
+            <div className="mt-3 space-y-3">
+              <p>
+                Each model draws from the same balance. For example, 0.5× value
+                means $10 in credit buys $5 of base model usage. The rate also
+                applies to extra credits.
+              </p>
+              {visiblePlans.map((plan) => {
+                const reduced = (plan.deals ?? []).filter(
+                  (deal) =>
+                    deal.stretchMultiplier > 0 && deal.stretchMultiplier < 1,
+                );
+                if (!reduced.length) return null;
+                return (
+                  <div key={plan.id}>
+                    <p className="font-medium">{plan.name}</p>
+                    <ul className="mt-1 space-y-1">
+                      {reduced.map((deal) => (
+                        <li
+                          key={deal.modelId}
+                          className="flex flex-wrap justify-between gap-x-3"
+                        >
+                          <span>{deal.label}</span>
+                          <span className="tabular-nums">
+                            {formatCreditValueMultiplier(
+                              deal.stretchMultiplier,
+                            )}{" "}
+                            ·{" "}
+                            {formatCleanPrice(
+                              plan.creditGrantCents * deal.stretchMultiplier,
+                            )}{" "}
+                            of base usage per{" "}
+                            {formatCleanPrice(plan.creditGrantCents)} pass
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })}
+              <Link href="/model" className="underline underline-offset-2">
+                Compare model rates
+              </Link>
+            </div>
+          </details>
+        ) : null}
         {authError ? (
           <div
             role="alert"

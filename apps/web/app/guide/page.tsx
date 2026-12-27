@@ -159,7 +159,7 @@ const WORKSPACE_CONTROLS = [
 const WORKSPACE_BILLING_BASICS = [
   {
     title: "One balance for models and workspaces",
-    body: "100% of every paid plan goes straight to your model credit balance, with cloud Linux VM hours included. If you use more VM hours than your plan includes, extra compute draws from your existing balance at $0.12/hr (1x4) · $0.24/hr (2x8) · $0.48/hr (4x16).",
+    body: "Every paid plan grants credit equal to its price. Model credit value varies by model and plan, with cloud Linux VM hours included. If you use more VM hours than your plan includes, extra compute draws from your existing balance at $0.12/hr (1x4) · $0.24/hr (2x8) · $0.48/hr (4x16).",
   },
   {
     title: "Parallel VMs across projects",

@@ -79,7 +79,7 @@ export function PricingMatrix({
               : "Starter models (/model)",
         },
         {
-          label: "Flash model stretch",
+          label: "Model credit value",
           render: (p) => getFlashStretchLabel(p),
         },
         {

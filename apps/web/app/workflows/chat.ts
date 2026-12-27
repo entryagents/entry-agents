@@ -278,6 +278,9 @@ type Options = {
   prReviewRunId?: string;
   isMentionCustomTask?: boolean;
   maxTurnSpendCents?: number;
+  /** Internal server-owned continuation inputs, never supplied by a chat client. */
+  modelCreditTariff?: string;
+  billedTurnSpendMicros?: number;
 };
 
 /**
@@ -324,6 +327,7 @@ type ChatModelRuntime = {
    * abort the stream when the running balance hits zero. Admins are
    * still billed (see runAgentStep) but never blocked. */
   enforceCreditBlock: boolean;
+  modelCreditTariff: string;
   workflowRunLimits?: import("@/lib/billing/sandbox-limits").WorkflowRunPlanLimits;
 };
 
@@ -784,6 +788,8 @@ async function resolveChatModelRuntime(params: {
   overrideReasoningEffort?: string | null;
   teamRoleModels?: Record<string, string>;
   latestPromptText?: string;
+  modelCreditTariff?: string;
+  legacyContinuation?: boolean;
 }): Promise<ChatModelRuntime | UsageBlocked> {
   "use step";
 
@@ -979,6 +985,7 @@ async function resolveChatModelRuntime(params: {
       isAdmin: true,
     });
     const plan = getPlanDefinition(billingState?.plan);
+    resolvedPlanId = plan.id;
     const concurrency = await checkAndAdmitConcurrentTurn({
       userId: params.userId,
       chatId: params.chatId,
@@ -1028,6 +1035,25 @@ async function resolveChatModelRuntime(params: {
     if ("blockedCode" in pacing) return pacing;
     windowBudgetCents = pacing.windowBudgetCents;
   }
+  const { getModelDealsConfig } =
+    await import("@/lib/billing/model-deals-store");
+  const { serializeModelCreditTariff } =
+    await import("@/lib/billing/model-deals");
+  const dealsConfig = await getModelDealsConfig().catch(() => null);
+  if (!params.modelCreditTariff && !dealsConfig) {
+    return {
+      blockedCode: "SETUP_BLOCKED",
+      blockedNotice:
+        "Model credit rates are temporarily unavailable. Please try again.",
+    };
+  }
+  const modelCreditTariff =
+    params.modelCreditTariff ??
+    serializeModelCreditTariff(
+      resolvedPlanId,
+      dealsConfig!,
+      params.legacyContinuation,
+    );
   let effectiveRequestedModelId = selectedModelId;
   let autoModeAllowed = true;
   if (selectedModelId === "auto") {
@@ -1035,7 +1061,6 @@ async function resolveChatModelRuntime(params: {
     autoModeAllowed = await getAutoModeEnabled().catch(() => true);
     if (autoModeAllowed) {
       const [
-        { getModelDealsConfig },
         {
           classifyPromptComplexityWithScaleDown,
           decideAutoRouteStep,
@@ -1043,26 +1068,25 @@ async function resolveChatModelRuntime(params: {
         },
         { fetchAvailableLanguageModels },
       ] = await Promise.all([
-        import("@/lib/billing/model-deals-store"),
         import("@entry-agents/agent"),
         import("@/lib/models-with-context"),
       ]);
-      const [dealsConfig, liveAvailableModels, classifiedComplexity] =
-        await Promise.all([
-          getModelDealsConfig(),
-          fetchAvailableLanguageModels().catch(() => []),
-          isScaleDownConfigured() && params.latestPromptText
-            ? classifyPromptComplexityWithScaleDown(params.latestPromptText, {
-                timeoutMs: 2_000,
-              }).catch(() => null)
-            : Promise.resolve(null),
-        ]);
+      const [liveAvailableModels, classifiedComplexity] = await Promise.all([
+        fetchAvailableLanguageModels().catch(() => []),
+        isScaleDownConfigured() && params.latestPromptText
+          ? classifyPromptComplexityWithScaleDown(params.latestPromptText, {
+              timeoutMs: 2_000,
+            }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       const autoDecision = decideAutoRouteStep({
         userPlan: isAdminUser ? "scale_monthly" : resolvedPlanId,
         promptText: params.latestPromptText ?? "",
         stepNumber: 0,
         consecutiveToolErrors: 0,
-        config: dealsConfig.autoRoute,
+        config:
+          dealsConfig?.autoRoute ??
+          (await import("@/lib/billing/model-deals")).DEFAULT_AUTO_ROUTE_CONFIG,
         availableModels: liveAvailableModels,
         classifiedComplexity,
       });
@@ -1209,6 +1233,7 @@ async function resolveChatModelRuntime(params: {
     startingBalanceCents,
     windowBudgetCents,
     enforceCreditBlock: !isAdminUser,
+    modelCreditTariff,
     workflowRunLimits: (
       await import("@/lib/billing/sandbox-limits")
     ).getWorkflowRunPlanLimits(
@@ -2860,6 +2885,12 @@ export async function runAgentWorkflow(options: Options) {
     authSession: options.authSession,
     workflowRunId,
     ...(latestPromptText ? { latestPromptText } : {}),
+    ...(options.isContinuationSegment && options.modelCreditTariff
+      ? { modelCreditTariff: options.modelCreditTariff }
+      : {}),
+    ...(options.isContinuationSegment && !options.modelCreditTariff
+      ? { legacyContinuation: true }
+      : {}),
     ...(options.overrideModelId !== undefined
       ? { overrideModelId: options.overrideModelId }
       : {}),
@@ -3177,6 +3208,13 @@ export async function runAgentWorkflow(options: Options) {
     modelId = options.modelId ?? modelRuntime.modelId;
     let remainingBalanceCents = modelRuntime.startingBalanceCents;
     let remainingWindowBudgetCents = modelRuntime.windowBudgetCents;
+    let billedTurnSpendMicros = options.isContinuationSegment
+      ? (options.billedTurnSpendMicros ??
+        Math.ceil(
+          (pendingAssistantResponse.metadata?.totalMessageCost ?? 0) *
+            1_000_000,
+        ))
+      : 0;
     let creditExhausted = false;
     let windowExhausted = false;
     let turnSpendCapped = false;
@@ -3431,6 +3469,8 @@ export async function runAgentWorkflow(options: Options) {
             requestUrl: options.requestUrl,
             authSession: options.authSession,
             currentWorkflowRunId: workflowRunId,
+            modelCreditTariff: modelRuntime.modelCreditTariff,
+            billedTurnSpendMicros,
             assistantId,
             pendingAssistantResponse: {
               ...pendingAssistantResponse,
@@ -3746,6 +3786,8 @@ export async function runAgentWorkflow(options: Options) {
           modelRuntime.enforceCreditBlock,
           remainingWindowBudgetCents,
           consecutiveStepRecoveries,
+          modelRuntime.modelCreditTariff,
+          billedTurnSpendMicros,
         );
       } catch (error) {
         pendingContinuationCandidate = undefined;
@@ -3845,6 +3887,7 @@ export async function runAgentWorkflow(options: Options) {
       finalFinishReason = result.finishReason;
       remainingBalanceCents = result.remainingBalanceCents;
       remainingWindowBudgetCents = result.remainingWindowBudgetCents;
+      billedTurnSpendMicros = result.billedTurnSpendMicros;
       creditExhausted = creditExhausted || result.creditExhausted;
       windowExhausted = windowExhausted || result.windowExhausted;
       turnSpendCapped = turnSpendCapped || result.turnSpendCapped;
@@ -4422,6 +4465,8 @@ export async function runAgentWorkflow(options: Options) {
           requestUrl: options.requestUrl,
           authSession: options.authSession,
           currentWorkflowRunId: workflowRunId,
+          modelCreditTariff: modelRuntime.modelCreditTariff,
+          billedTurnSpendMicros,
           assistantId,
           pendingAssistantResponse: {
             ...pendingAssistantResponse,
@@ -5485,7 +5530,9 @@ export async function runAgentWorkflow(options: Options) {
 const MAX_TURN_SPEND_CENTS = 5000;
 
 type PendingStepDebit = {
-  costUsd: number;
+  // A decimal string survives durable step serialization unchanged.
+  costUsd: number | string;
+  modelCreditQuote?: string;
   billingReference: string;
   modelId?: string;
   description?: string;
@@ -5501,8 +5548,11 @@ async function flushStepDebitsStep(
   const { recordBillableUsage } = await import("@/lib/billing/credit-ledger");
   await Promise.all(
     debits.map((entry) =>
-      recordBillableUsage(userId, entry.costUsd, {
+      recordBillableUsage(userId, Number(entry.costUsd), {
         billingReference: entry.billingReference,
+        ...(entry.modelCreditQuote !== undefined
+          ? { modelCreditQuote: entry.modelCreditQuote }
+          : {}),
         ...(entry.description ? { description: entry.description } : {}),
         ...(entry.modelId ? { modelId: entry.modelId } : {}),
       }),
@@ -5529,6 +5579,8 @@ const runAgentStep = async (
   enforceCreditBlock: boolean,
   windowBudgetCents: number | null,
   stepAttempt = 0,
+  modelCreditTariff?: string,
+  initialBilledTurnSpendMicros = 0,
 ) => {
   "use step";
 
@@ -5539,6 +5591,26 @@ const runAgentStep = async (
     stepAttempt > 0 ? `:retry:${stepAttempt}` : ""
   }`;
   const stepStartedAt = new Date();
+  const {
+    billedUsageMicros,
+    getQuotedModelCreditMultiplier,
+    isLegacyModelCreditTariff,
+    parseQuotedModelCreditMultiplier,
+    providerBudgetForCredit,
+    remainingProviderTurnCents,
+  } = await import("@/lib/billing/model-deals");
+  // Existing direct/legacy callers have no new premium policy. Real admitted
+  // modern workflow calls always supply the durable string.
+  const quote = (id: string) =>
+    modelCreditTariff === undefined
+      ? undefined
+      : getQuotedModelCreditMultiplier(modelCreditTariff, id);
+  const multiplierForModel = (id: string) =>
+    parseQuotedModelCreditMultiplier(quote(id) ?? "1");
+  const mainMultiplier = multiplierForModel(modelId);
+  const legacyTariff =
+    !modelCreditTariff || isLegacyModelCreditTariff(modelCreditTariff);
+  let billedTurnSpendMicros = initialBilledTurnSpendMicros;
   const { webAgent } = await import("@/app/config");
 
   // Always resolve pricing directly inside the step from the live gateway
@@ -5625,12 +5697,16 @@ const runAgentStep = async (
       description?: string;
     },
   ) => {
+    const modelCreditQuote = opts.modelId ? quote(opts.modelId) : undefined;
+    const multiplier = opts.modelId ? multiplierForModel(opts.modelId) : 1;
+    billedTurnSpendMicros += billedUsageMicros(costUsd, multiplier);
     pendingDebits.push(
       (async () => {
         const { recordBillableUsage } =
           await import("@/lib/billing/credit-ledger");
         const entryOpts = {
           billingReference: opts.billingReference,
+          ...(modelCreditQuote !== undefined ? { modelCreditQuote } : {}),
           description: opts.description,
           ...(opts.modelId ? { modelId: opts.modelId } : {}),
         };
@@ -5661,8 +5737,9 @@ const runAgentStep = async (
                 err,
               );
               failedDebits.push({
-                costUsd,
+                costUsd: String(costUsd),
                 billingReference: opts.billingReference,
+                ...(modelCreditQuote !== undefined ? { modelCreditQuote } : {}),
                 ...(opts.modelId ? { modelId: opts.modelId } : {}),
                 ...(opts.description ? { description: opts.description } : {}),
               });
@@ -5678,14 +5755,30 @@ const runAgentStep = async (
   // arrives without a subagentStepId -- unique within this step execution
   // only (it restarts on a replay). The real task-tool path always sends
   // an id; see buildSubagentBillingReference.
-  const effectiveMaxTurnSpendCents =
+  const explicitCapCents =
     typeof agentOptions.maxTurnSpendCents === "number" &&
     agentOptions.maxTurnSpendCents > 0
-      ? Math.min(MAX_TURN_SPEND_CENTS, agentOptions.maxTurnSpendCents)
+      ? agentOptions.maxTurnSpendCents
+      : null;
+  // Legacy handoffs never acquire the new explicit billed-dollar cap, and
+  // their previous raw cost remains the historical cap authority.
+  const explicitBilledCapCents = legacyTariff ? null : explicitCapCents;
+  const effectiveMaxTurnSpendCents =
+    legacyTariff && explicitCapCents !== null
+      ? Math.min(MAX_TURN_SPEND_CENTS, explicitCapCents)
       : MAX_TURN_SPEND_CENTS;
   let turnSpendCapped = false;
   let subagentStepSeq = 0;
   let totalMessageCost: number | undefined;
+  const remainingTurnForMultiplier = (multiplier: number) =>
+    remainingProviderTurnCents({
+      rawCostUsd: totalMessageCost ?? 0,
+      rawCapCents: effectiveMaxTurnSpendCents,
+      billedCostMicros: billedTurnSpendMicros,
+      billedCapCents: explicitBilledCapCents,
+      multiplier,
+    });
+  const turnCostExhausted = () => remainingTurnForMultiplier(1) <= 0;
   let subagentCostThisStep = 0;
   let imageCostThisStep = 0;
   // Real-time subagent budget guard (framework SubagentBudgetGuard):
@@ -5696,8 +5789,9 @@ const runAgentStep = async (
   const subagentBudgetGuard = buildSubagentBudgetGuard({
     getWindowRemainingCents: () => remainingWindowBudgetCents,
     getBalanceRemainingCents: () => remainingBalanceCents,
-    getTurnRemainingCents: () =>
-      effectiveMaxTurnSpendCents - (totalMessageCost ?? 0) * 100,
+    getTurnRemainingCents: (id) =>
+      remainingTurnForMultiplier(multiplierForModel(id)),
+    getCreditMultiplier: multiplierForModel,
     getEnforceCreditBlock: () => enforceCreditBlock,
     spendCents: (costCents, costUsd, subagentModelId, subagentStepId) => {
       if (costUsd !== undefined && costUsd > 0 && subagentModelId) {
@@ -5726,7 +5820,17 @@ const runAgentStep = async (
         remainingWindowBudgetCents,
         remainingBalanceCents,
         enforceCreditBlock,
-        costCents,
+        costCents:
+          costUsd !== undefined && subagentModelId
+            ? multiplierForModel(subagentModelId) === 1
+              ? costCents
+              : Math.ceil(
+                  billedUsageMicros(
+                    costUsd,
+                    multiplierForModel(subagentModelId),
+                  ) / 10_000,
+                )
+            : costCents,
       });
       remainingWindowBudgetCents = state.remainingWindowBudgetCents;
       remainingBalanceCents = state.remainingBalanceCents;
@@ -5736,7 +5840,7 @@ const runAgentStep = async (
       if (state.exhaustedReason === "credit") {
         creditExhausted = true;
       }
-      if ((totalMessageCost ?? 0) * 100 >= effectiveMaxTurnSpendCents) {
+      if (turnCostExhausted()) {
         turnSpendCapped = true;
         abortController.abort();
       }
@@ -5861,6 +5965,7 @@ const runAgentStep = async (
         failedDebits: undefined as PendingStepDebit[] | undefined,
         remainingBalanceCents,
         remainingWindowBudgetCents,
+        billedTurnSpendMicros,
         creditExhausted,
         windowExhausted,
         turnSpendCapped,
@@ -5900,6 +6005,13 @@ const runAgentStep = async (
     stepFinishReasons = existingStepFinishReasons;
     totalMessageUsage = existingTotalMessageUsage;
     totalMessageCost = existingTotalMessageCost;
+    if (
+      initialBilledTurnSpendMicros === 0 &&
+      !modelCreditTariff &&
+      existingTotalMessageCost
+    ) {
+      billedTurnSpendMicros = billedUsageMicros(existingTotalMessageCost, 1);
+    }
     let liveTurnSpeed = aggregateTurnSpeedFromSteps(existingStepBreakdown);
     let liveTps: number | null | undefined =
       liveTurnSpeed.decodeTokPerSec ?? undefined;
@@ -5940,22 +6052,27 @@ const runAgentStep = async (
     );
     const activeModel = modelCostCatalog.find((m) => m.id === modelId);
     const spendCap = computeRealtimeSpendCap({
-      remainingWindowBudgetCents,
-      remainingTurnBudgetCents:
-        effectiveMaxTurnSpendCents - (totalMessageCost ?? 0) * 100,
+      remainingWindowBudgetCents: providerBudgetForCredit(
+        remainingWindowBudgetCents,
+        mainMultiplier,
+      ),
+      remainingTurnBudgetCents: remainingTurnForMultiplier(mainMultiplier),
       requireKnownPricing:
-        typeof agentOptions.maxTurnSpendCents === "number" &&
-        agentOptions.maxTurnSpendCents > 0,
+        (mainMultiplier > 0 && mainMultiplier !== 1) ||
+        (typeof agentOptions.maxTurnSpendCents === "number" &&
+          agentOptions.maxTurnSpendCents > 0),
       modelMaxOutputTokens: activeModel?.max_output_tokens,
-      remainingBalanceCents,
-      enforceCreditBlock,
+      remainingBalanceCents:
+        providerBudgetForCredit(remainingBalanceCents, mainMultiplier) ??
+        remainingBalanceCents,
+      enforceCreditBlock: enforceCreditBlock && mainMultiplier !== 0,
       estimatedInputTokens,
       lastStepUsage: previousSpendUsage,
       cost: activeModel?.cost,
     });
     if (spendCap.blockReason === "unpriced") {
       throw new Error(
-        "The configured automation spend cap cannot be enforced without model pricing. Choose a model with a known price.",
+        "Model credit limits cannot be verified without model pricing. Choose a model with a known price.",
       );
     }
     if (spendCap.blockReason === "turn") {
@@ -6057,14 +6174,14 @@ const runAgentStep = async (
                     (!enforceCreditBlock || remainingBalanceCents >= cents) &&
                     (remainingWindowBudgetCents === null ||
                       remainingWindowBudgetCents >= cents) &&
-                    (totalMessageCost ?? 0) * 100 + cents <=
-                      effectiveMaxTurnSpendCents
+                    cents <= remainingTurnForMultiplier(1)
                   );
                 },
                 onSettled: (micros, balanceCents) => {
                   const costUsd = micros / 1_000_000;
                   const cents = Math.ceil(micros / 10_000);
                   imageCostThisStep += costUsd;
+                  billedTurnSpendMicros += micros;
                   totalMessageCost = (totalMessageCost ?? 0) + costUsd;
                   if (enforceCreditBlock) {
                     remainingBalanceCents = Math.min(
@@ -6077,8 +6194,7 @@ const runAgentStep = async (
                     remainingWindowBudgetCents -= cents;
                     windowExhausted ||= remainingWindowBudgetCents <= 0;
                   }
-                  turnSpendCapped ||=
-                    (totalMessageCost ?? 0) * 100 >= effectiveMaxTurnSpendCents;
+                  turnSpendCapped ||= turnCostExhausted();
                 },
               },
             ),
@@ -7578,7 +7694,8 @@ const runAgentStep = async (
                 const liveStepCostUsd =
                   estInputCostUsd +
                   (liveOutputTokens / 1_000_000) * estMillionOutputCostUsd;
-                const liveStepCostCents = liveStepCostUsd * 100;
+                const liveStepCostCents =
+                  billedUsageMicros(liveStepCostUsd, mainMultiplier) / 10_000;
 
                 const wouldExhaustWindow =
                   remainingWindowBudgetCents !== null &&
@@ -7593,9 +7710,8 @@ const runAgentStep = async (
                 // blow far past the cap if the check waits for finish-step.
                 const wouldCapTurn =
                   !turnSpendCapped &&
-                  Math.round(
-                    ((totalMessageCost ?? 0) + liveStepCostUsd) * 100,
-                  ) >= effectiveMaxTurnSpendCents;
+                  liveStepCostUsd * 100 >=
+                    remainingTurnForMultiplier(mainMultiplier);
 
                 if (wouldExhaustWindow || wouldExhaustCredit || wouldCapTurn) {
                   midStreamDebited = true;
@@ -7608,7 +7724,7 @@ const runAgentStep = async (
                     description: `Usage: ${modelId}`,
                   });
                   const debitedCents = Math.max(
-                    1,
+                    0,
                     Math.ceil(liveStepCostCents),
                   );
                   if (enforceCreditBlock) {
@@ -7745,8 +7861,11 @@ const runAgentStep = async (
                   // The DB owns sub-cent carry and idempotency, not this
                   // process, so durable replay cannot miss or double-charge.
                   const stepCostCents = Math.max(
-                    1,
-                    Math.ceil(residualCostUsd * 100),
+                    0,
+                    Math.ceil(
+                      billedUsageMicros(residualCostUsd, mainMultiplier) /
+                        10_000,
+                    ),
                   );
                   recordDebit(residualCostUsd, {
                     billingReference: midStreamDebited
@@ -7756,7 +7875,7 @@ const runAgentStep = async (
                     description: `Usage: ${modelId}`,
                   });
 
-                  if (enforceCreditBlock && !midStreamDebited) {
+                  if (enforceCreditBlock) {
                     remainingBalanceCents -= stepCostCents;
                     if (remainingBalanceCents <= 0 && !creditExhausted) {
                       creditExhausted = true;
@@ -7764,11 +7883,7 @@ const runAgentStep = async (
                     }
                   }
 
-                  if (
-                    remainingWindowBudgetCents !== null &&
-                    !windowExhausted &&
-                    !midStreamDebited
-                  ) {
+                  if (remainingWindowBudgetCents !== null) {
                     remainingWindowBudgetCents -= stepCostCents;
                     if (remainingWindowBudgetCents <= 0) {
                       windowExhausted = true;
@@ -7777,11 +7892,7 @@ const runAgentStep = async (
                   }
                 }
 
-                if (
-                  !turnSpendCapped &&
-                  Math.round((totalMessageCost ?? 0) * 100) >=
-                    effectiveMaxTurnSpendCents
-                ) {
+                if (!turnSpendCapped && turnCostExhausted()) {
                   turnSpendCapped = true;
                   abortController.abort();
                 }
@@ -8519,6 +8630,7 @@ const runAgentStep = async (
         failedDebits: failedDebits.length > 0 ? failedDebits : undefined,
         remainingBalanceCents,
         remainingWindowBudgetCents,
+        billedTurnSpendMicros,
         creditExhausted,
         windowExhausted,
         turnSpendCapped,
@@ -8591,6 +8703,7 @@ const runAgentStep = async (
       failedDebits: failedDebits.length > 0 ? failedDebits : undefined,
       remainingBalanceCents,
       remainingWindowBudgetCents,
+      billedTurnSpendMicros,
       creditExhausted,
       windowExhausted,
       turnSpendCapped,
@@ -8670,6 +8783,7 @@ const runAgentStep = async (
         failedDebits: failedDebits.length > 0 ? failedDebits : undefined,
         remainingBalanceCents,
         remainingWindowBudgetCents,
+        billedTurnSpendMicros,
         creditExhausted,
         windowExhausted,
         turnSpendCapped,
@@ -8807,6 +8921,7 @@ const runAgentStep = async (
         failedDebits: failedDebits.length > 0 ? failedDebits : undefined,
         remainingBalanceCents,
         remainingWindowBudgetCents,
+        billedTurnSpendMicros,
         creditExhausted,
         windowExhausted,
         turnSpendCapped,
@@ -8914,6 +9029,7 @@ const runAgentStep = async (
         failedDebits: failedDebits.length > 0 ? failedDebits : undefined,
         remainingBalanceCents,
         remainingWindowBudgetCents,
+        billedTurnSpendMicros,
         creditExhausted,
         windowExhausted,
         turnSpendCapped,
@@ -8995,6 +9111,7 @@ const runAgentStep = async (
         failedDebits: failedDebits.length > 0 ? failedDebits : undefined,
         remainingBalanceCents,
         remainingWindowBudgetCents,
+        billedTurnSpendMicros,
         creditExhausted,
         windowExhausted,
         turnSpendCapped,

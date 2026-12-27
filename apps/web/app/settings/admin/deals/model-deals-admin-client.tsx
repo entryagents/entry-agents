@@ -3,7 +3,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { RotateCcw, Save, Server } from "lucide-react";
 import Link from "next/link";
-import type { DealPlanTier, ModelDealsConfig } from "@/lib/billing/model-deals";
+import {
+  effectiveModelCreditMultiplier,
+  formatCreditValueMultiplier,
+  isValidCreditValueMultiplier,
+  type DealPlanTier,
+  type ModelDealsConfig,
+} from "@/lib/billing/model-deals";
 
 const TIERS: Array<{ id: DealPlanTier; label: string }> = [
   { id: "free", label: "Free" },
@@ -50,6 +56,7 @@ export function ModelDealsAdminClient() {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          updatedAt: config.updatedAt,
           autoRoute: config.autoRoute,
           deals: config.deals,
         }),
@@ -60,7 +67,9 @@ export function ModelDealsAdminClient() {
       };
       if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
       if (json.config) setConfig(json.config);
-      setNotice("Saved model deals and auto-route settings live");
+      setNotice(
+        "Saved. New turns use these rates; running turns keep their quoted rates.",
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save");
     } finally {
@@ -69,6 +78,7 @@ export function ModelDealsAdminClient() {
   };
 
   const handleReset = async () => {
+    if (!config) return;
     setSaving(true);
     setNotice(null);
     setError(null);
@@ -76,7 +86,7 @@ export function ModelDealsAdminClient() {
       const res = await fetch("/api/admin/model-deals", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reset: true }),
+        body: JSON.stringify({ reset: true, updatedAt: config.updatedAt }),
       });
       const json = (await res.json()) as {
         config?: ModelDealsConfig;
@@ -85,6 +95,7 @@ export function ModelDealsAdminClient() {
       if (!res.ok) throw new Error(json.error ?? `HTTP ${res.status}`);
       if (json.config) setConfig(json.config);
       setNotice("Reset to default model deals");
+      await loadConfig();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to reset");
     } finally {
@@ -111,14 +122,16 @@ export function ModelDealsAdminClient() {
   const updateRule = (
     modelIdx: number,
     tier: DealPlanTier,
-    patch: { enabled?: boolean; stretchMultiplier?: number },
+    patch: { enabled?: boolean; creditValueMultiplier?: number },
   ) => {
     setConfig((prev) => {
       if (!prev) return prev;
       const nextDeals = prev.deals.map((deal, idx) => {
         if (idx !== modelIdx) return deal;
         const current = deal.byPlan[tier] ?? deal.defaultRule;
-        const nextMult = patch.stretchMultiplier ?? current.stretchMultiplier;
+        const nextMult =
+          patch.creditValueMultiplier ??
+          effectiveModelCreditMultiplier(current);
         return {
           ...deal,
           byPlan: {
@@ -126,12 +139,7 @@ export function ModelDealsAdminClient() {
             [tier]: {
               ...current,
               ...patch,
-              badge:
-                nextMult === 0
-                  ? "Free ($0)"
-                  : nextMult === 1
-                    ? "1x"
-                    : `${nextMult}x Stretch`,
+              badge: formatCreditValueMultiplier(nextMult),
             },
           },
         };
@@ -144,7 +152,7 @@ export function ModelDealsAdminClient() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="text-xs text-muted-foreground tabular-nums">
-          Formula: billed_cost = stretch === 0 ? 0 : gateway_cost / stretch
+          Credit charged = base model cost ÷ credit value (0 = sponsored)
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Link
@@ -338,11 +346,13 @@ export function ModelDealsAdminClient() {
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/80 px-5 py-3.5">
           <div>
             <h2 className="text-sm font-medium text-foreground">
-              Per-plan model deals and stretch multipliers
+              Model credit value by plan
             </h2>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              0 = free ($0 billed), 1.0 = pass-through, 2.5 = 2.5x credit
-              stretch. Changes go live immediately across billing and pricing.
+              0.5×: $10 credit buys $5 of base model usage. 1×: base rate. 2.5×:
+              $10 buys $25. 0: sponsored. Saved rates apply to new turns;
+              previously quoted turns are unchanged. The deal checkbox is not
+              the model access switch.
             </p>
           </div>
         </div>
@@ -360,21 +370,28 @@ export function ModelDealsAdminClient() {
               | "flash"
               | "mid"
               | "frontier";
-            const baseStretch = Number(formData.get("stretch") ?? "1") || 0;
+            const rawStretch = String(formData.get("stretch") ?? "").trim();
+            const baseStretch = Number(rawStretch);
             if (!rawId) return;
-            if (config.deals.some((d) => d.modelId === rawId)) {
+            if (!rawStretch || !isValidCreditValueMultiplier(baseStretch)) {
+              setError(
+                "Use 0 for sponsored credit, or a multiplier from 0.05 to 20.",
+              );
+              return;
+            }
+            if (
+              config.deals.some(
+                (d) => d.modelId.toLowerCase() === rawId.toLowerCase(),
+              )
+            ) {
               setError(`Model "${rawId}" is already in the table`);
               return;
             }
             const defaultRule = {
               enabled: true,
-              stretchMultiplier: baseStretch,
-              badge:
-                baseStretch === 0
-                  ? "Free ($0)"
-                  : baseStretch === 1
-                    ? "1x"
-                    : `${baseStretch}x Stretch`,
+              stretchMultiplier: rawId.toLowerCase().endsWith(":free") ? 0 : 1,
+              creditValueMultiplier: baseStretch,
+              badge: formatCreditValueMultiplier(baseStretch),
             };
             const byPlan = Object.fromEntries(
               TIERS.map((t) => [t.id, { ...defaultRule }]),
@@ -429,14 +446,15 @@ export function ModelDealsAdminClient() {
             </select>
           </label>
           <label className="w-24 space-y-1">
-            <span className="text-muted-foreground">Default stretch</span>
+            <span className="text-muted-foreground">Credit value ×</span>
             <input
               name="stretch"
               type="number"
-              step="0.1"
+              step="0.05"
               min="0"
               max="20"
-              defaultValue="1.5"
+              required
+              defaultValue="1"
               className="h-8 w-full rounded-lg border border-border bg-background px-2 text-right font-mono text-xs text-foreground"
             />
           </label>
@@ -474,6 +492,77 @@ export function ModelDealsAdminClient() {
                     <div className="font-mono text-[11px] text-muted-foreground">
                       {deal.modelId}
                     </div>
+                    <div className="mt-1 flex items-center gap-1 text-[11px] text-muted-foreground">
+                      <span>Default</span>
+                      <MultiplierInput
+                        label={`${deal.label} default credit value`}
+                        value={effectiveModelCreditMultiplier(deal.defaultRule)}
+                        onCommit={(value) =>
+                          setConfig(
+                            (prev) =>
+                              prev && {
+                                ...prev,
+                                deals: prev.deals.map((item, index) =>
+                                  index === idx
+                                    ? {
+                                        ...item,
+                                        defaultRule: {
+                                          ...item.defaultRule,
+                                          creditValueMultiplier: value,
+                                          badge:
+                                            formatCreditValueMultiplier(value),
+                                        },
+                                      }
+                                    : item,
+                                ),
+                              },
+                          )
+                        }
+                      />
+                      <button
+                        type="button"
+                        title="Apply this model’s default credit value to paid plans only"
+                        onClick={() =>
+                          setConfig(
+                            (prev) =>
+                              prev && {
+                                ...prev,
+                                deals: prev.deals.map((item, index) => {
+                                  if (index !== idx) return item;
+                                  const value = effectiveModelCreditMultiplier(
+                                    item.defaultRule,
+                                  );
+                                  return {
+                                    ...item,
+                                    byPlan: {
+                                      ...item.byPlan,
+                                      ...Object.fromEntries(
+                                        TIERS.filter(
+                                          (tier) => tier.id !== "free",
+                                        ).map((tier) => [
+                                          tier.id,
+                                          {
+                                            ...(item.byPlan[tier.id] ??
+                                              item.defaultRule),
+                                            creditValueMultiplier: value,
+                                            badge:
+                                              formatCreditValueMultiplier(
+                                                value,
+                                              ),
+                                          },
+                                        ]),
+                                      ),
+                                    },
+                                  };
+                                }),
+                              },
+                          )
+                        }
+                        className="rounded px-1.5 py-1 hover:bg-muted"
+                      >
+                        Apply to paid
+                      </button>
+                    </div>
                   </td>
                   {TIERS.map((tier) => {
                     const rule = deal.byPlan[tier.id] ?? deal.defaultRule;
@@ -482,7 +571,7 @@ export function ModelDealsAdminClient() {
                         <div className="inline-flex items-center gap-1.5">
                           <input
                             type="checkbox"
-                            aria-label={`Enable ${deal.label} on ${tier.label}`}
+                            aria-label={`Show ${deal.label} deal on ${tier.label}`}
                             checked={rule.enabled}
                             onChange={(e) =>
                               updateRule(idx, tier.id, {
@@ -490,20 +579,20 @@ export function ModelDealsAdminClient() {
                               })
                             }
                           />
-                          <input
-                            type="number"
-                            step="0.1"
-                            min="0"
-                            max="20"
-                            disabled={!rule.enabled}
-                            value={rule.stretchMultiplier}
-                            onChange={(e) =>
+                          <MultiplierInput
+                            label={`${deal.label} credit value on ${tier.label}`}
+                            value={effectiveModelCreditMultiplier(rule)}
+                            onCommit={(value) =>
                               updateRule(idx, tier.id, {
-                                stretchMultiplier: Number(e.target.value) || 0,
+                                creditValueMultiplier: value,
                               })
                             }
-                            className="h-7 w-14 rounded-md border border-border bg-background px-1.5 text-right font-mono text-xs text-foreground disabled:opacity-40"
                           />
+                        </div>
+                        <div className="mt-0.5 whitespace-nowrap text-[10px] text-muted-foreground">
+                          {formatCreditValueMultiplier(
+                            effectiveModelCreditMultiplier(rule),
+                          )}
                         </div>
                       </td>
                     );
@@ -514,12 +603,38 @@ export function ModelDealsAdminClient() {
                       onClick={() =>
                         setConfig({
                           ...config,
-                          deals: config.deals.filter((_, i) => i !== idx),
+                          deals: config.deals.map((item, i) => {
+                            if (i !== idx) return item;
+                            const value = item.modelId
+                              .toLowerCase()
+                              .endsWith(":free")
+                              ? 0
+                              : 1;
+                            return {
+                              ...item,
+                              defaultRule: {
+                                ...item.defaultRule,
+                                creditValueMultiplier: value,
+                                badge: formatCreditValueMultiplier(value),
+                              },
+                              byPlan: Object.fromEntries(
+                                TIERS.map((tier) => [
+                                  tier.id,
+                                  {
+                                    ...(item.byPlan[tier.id] ??
+                                      item.defaultRule),
+                                    creditValueMultiplier: value,
+                                    badge: formatCreditValueMultiplier(value),
+                                  },
+                                ]),
+                              ),
+                            };
+                          }),
                         })
                       }
                       className="rounded-md px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-destructive"
                     >
-                      Remove
+                      Reset rates
                     </button>
                   </td>
                 </tr>
@@ -529,5 +644,40 @@ export function ModelDealsAdminClient() {
         </div>
       </section>
     </div>
+  );
+}
+
+function MultiplierInput({
+  label,
+  value,
+  onCommit,
+}: {
+  label: string;
+  value: number;
+  onCommit: (value: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+  useEffect(() => setDraft(String(value)), [value]);
+  const candidate = Number(draft);
+  const valid = draft.trim() !== "" && isValidCreditValueMultiplier(candidate);
+  return (
+    <input
+      type="number"
+      aria-label={label}
+      aria-invalid={!valid}
+      title="0 (sponsored), or 0.05–20"
+      step="0.05"
+      min="0"
+      max="20"
+      value={draft}
+      onChange={(event) => {
+        setDraft(event.target.value);
+      }}
+      onBlur={() => {
+        if (!valid) setDraft(String(value));
+        else if (candidate !== value) onCommit(candidate);
+      }}
+      className="h-7 w-14 rounded-md border border-border bg-background px-1.5 text-right font-mono text-xs text-foreground aria-invalid:border-destructive"
+    />
   );
 }

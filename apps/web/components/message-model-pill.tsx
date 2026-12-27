@@ -113,7 +113,11 @@ function StepBreakdownRow({
           </span>
         </div>
         {typeof step.cost === "number" && (
-          <span className="shrink-0 text-xs tabular-nums font-medium text-foreground/80">
+          <span
+            className="shrink-0 text-xs tabular-nums font-medium text-foreground/80"
+            title="Base model cost before credit value adjustment"
+            aria-label={`${formatCostUsd(step.cost)} base model cost before credit value adjustment`}
+          >
             {formatCostUsd(step.cost)}
           </span>
         )}
@@ -382,6 +386,10 @@ export function MessageModelPill({
       ? estimatedCost
       : undefined;
 
+  const baseCostLabel = hasDirectCost
+    ? "Base model cost"
+    : "Estimated base model cost";
+
   const hasBreakdown = Boolean(
     (stepBreakdown && stepBreakdown.length > 0) ||
     totalTokens > 0 ||
@@ -400,7 +408,10 @@ export function MessageModelPill({
           <span aria-hidden className="shrink-0 text-muted-foreground/40">
             ·
           </span>
-          <span className="shrink-0 whitespace-nowrap tabular-nums font-medium text-foreground/80">
+          <span
+            className="shrink-0 whitespace-nowrap tabular-nums font-medium text-foreground/80"
+            title={`${baseCostLabel} before credit value adjustment`}
+          >
             {formatCostUsd(displayCost)}
           </span>
         </>
@@ -428,7 +439,7 @@ export function MessageModelPill({
         <button
           type="button"
           className="min-w-0 max-w-full cursor-pointer rounded transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          aria-label={`Show usage breakdown for ${fullModelLabel}${displayCost !== undefined ? `, ${formatCostUsd(displayCost)}` : totalTokens > 0 ? `, ${formatTokenCount(totalTokens)} tokens` : ""}`}
+          aria-label={`Show usage breakdown for ${fullModelLabel}${displayCost !== undefined ? `, ${formatCostUsd(displayCost)} ${baseCostLabel.toLowerCase()} before credit value adjustment` : totalTokens > 0 ? `, ${formatTokenCount(totalTokens)} tokens` : ""}`}
         >
           {pill}
         </button>
@@ -441,9 +452,17 @@ export function MessageModelPill({
         <div className="mb-2 flex items-center justify-between">
           <span className="text-xs font-semibold">Turn Usage</span>
           {displayCost !== undefined && (
-            <span className="text-xs tabular-nums font-semibold">
-              {formatCostUsd(displayCost)}
-            </span>
+            <div className="text-right">
+              <span className="text-xs tabular-nums font-semibold">
+                {formatCostUsd(displayCost)}
+              </span>
+              <div
+                className="text-[10px] text-muted-foreground"
+                title="Before credit value adjustment"
+              >
+                {baseCostLabel}
+              </div>
+            </div>
           )}
         </div>
         <div className="mb-2 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums">
