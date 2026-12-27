@@ -1,6 +1,7 @@
 "use client";
 
 import { History } from "lucide-react";
+import type { ReactNode } from "react";
 import {
   Select,
   SelectContent,
@@ -25,11 +26,13 @@ export function VersionSwitcherDropdown({
   selectedVersionNumber,
   totalFilesCount,
   onSelect,
+  statusSlot,
 }: {
   versions: readonly VersionSwitcherItem[];
   selectedVersionNumber: number | null;
   totalFilesCount: number;
   onSelect: (version: number | null) => void;
+  statusSlot?: ReactNode;
 }) {
   const activeEntry = versions.find(
     (v) => v.versionNumber === selectedVersionNumber,
@@ -41,7 +44,7 @@ export function VersionSwitcherDropdown({
   const count = activeEntry?.files.size ?? totalFilesCount;
 
   return (
-    <div className="flex min-h-10 shrink-0 items-center border-b border-border/60 bg-background px-3 py-1">
+    <div className="version-select-bar flex min-h-8 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2 py-0.5">
       <Select
         value={value}
         onValueChange={(next) =>
@@ -50,7 +53,7 @@ export function VersionSwitcherDropdown({
       >
         <SelectTrigger
           aria-label={`Select changes version: ${activeLabel}, ${fileCountLabel(count)}`}
-          className="version-select-trigger h-8 max-w-full gap-2 rounded-lg border-border/80 bg-card px-2.5 text-xs font-medium"
+          className={`version-select-trigger min-w-0 shrink-0 ${statusSlot ? "max-w-[60%]" : "max-w-full"} gap-1.5 rounded-md border-border/60 bg-transparent px-2 text-[11px] font-medium shadow-none`}
           size="sm"
         >
           <History
@@ -58,9 +61,11 @@ export function VersionSwitcherDropdown({
             strokeWidth={1.6}
             aria-hidden="true"
           />
-          <SelectValue>
-            <span className="min-w-0 truncate">{activeLabel}</span>
-            <span className="shrink-0 text-xs font-normal text-muted-foreground tabular-nums">
+          <SelectValue className="min-w-0">
+            <span className="min-w-0 truncate">
+              {activeEntry ? `v${activeEntry.versionNumber}` : "All changes"}
+            </span>
+            <span className="shrink-0 text-[11px] font-normal text-muted-foreground tabular-nums">
               · {fileCountLabel(count)}
             </span>
           </SelectValue>
@@ -71,7 +76,7 @@ export function VersionSwitcherDropdown({
           sideOffset={4}
           className="version-select-menu w-56 max-w-[calc(100vw-1.5rem)] rounded-xl p-1"
         >
-          <SelectItem value={ALL_CHANGES} className="min-h-9 text-xs">
+          <SelectItem value={ALL_CHANGES} className="min-h-7 py-1 text-xs">
             <span>All changes</span>
             <span className="text-muted-foreground tabular-nums">
               · {fileCountLabel(totalFilesCount)}
@@ -81,7 +86,7 @@ export function VersionSwitcherDropdown({
             <SelectItem
               key={version.versionNumber}
               value={String(version.versionNumber)}
-              className="min-h-9 text-xs"
+              className="min-h-7 py-1 text-xs"
             >
               <span>Version {version.versionNumber}</span>
               <span className="text-muted-foreground tabular-nums">
@@ -91,6 +96,7 @@ export function VersionSwitcherDropdown({
           ))}
         </SelectContent>
       </Select>
+      {statusSlot}
     </div>
   );
 }

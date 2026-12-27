@@ -32,3 +32,21 @@ test("all changes and selected turn expose the current selection and exact file 
     'aria-label="Select changes version: Version 9, 1 file"',
   );
 });
+
+test("compact selected version preserves full accessible label and inline provenance", () => {
+  const html = renderToStaticMarkup(
+    <VersionSwitcherDropdown
+      versions={versions}
+      selectedVersionNumber={8}
+      totalFilesCount={5}
+      onSelect={() => {}}
+      statusSlot={<span role="status">Recorded edits · no full diff</span>}
+    />,
+  );
+  expect(html).toContain(
+    'aria-label="Select changes version: Version 8, 2 files"',
+  );
+  expect(html).toContain(">v8</span>");
+  expect(html).toContain("Recorded edits · no full diff");
+  expect(html).toContain("version-select-bar");
+});
