@@ -18,11 +18,14 @@ global switch and enabled live model catalog. Restrictive changes and clearing
 stale preferences remain possible during catalog outages; expansion requires
 a live eligible model.
 
-The existing model selector has a separate Image models preference page.
-Once gateway generation is active, choosing a model saves a user-owned preference for image tools without changing
-the language model. While paused, model listings are informational and new
-personal choices are disabled (clearing remains available). A stale or disallowed personal model never silently switches
-to an admin default or another paid provider. Only a user without a personal
+The chat's language model selector contains only its text-model, context and
+usage controls. Settings → Models exposes a separate Image model preference
+only while gateway generation is active and the current catalog and account
+allow an image model. While paused or unavailable, the field stays hidden and
+no saved personal preference is changed. Choosing a model saves a user-owned
+image preference without changing the language model; clearing it explicitly
+uses the plan default. A stale or disallowed personal model never silently
+switches to an admin default or another paid provider. Only a user without a personal
 choice inherits an eligible tier default. Free plan access requires explicit
 policy plus the existing Free capacity and credit gates. Agent tools may specify
 a supported quality, and every requested size/quality is quoted exactly before

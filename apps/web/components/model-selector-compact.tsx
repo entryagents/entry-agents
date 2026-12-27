@@ -18,13 +18,11 @@ import {
   ChevronLeft,
   ChevronRight,
   Gauge,
-  ImageIcon,
   Lock,
   Route,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
-import { ModelSelectorImageView } from "@/components/model-selector-image-view";
 import { ModelSelectorUsageView } from "@/components/model-selector-usage-view";
 import { ProviderIcon } from "@/components/provider-icons";
 import { Button } from "@/components/ui/button";
@@ -79,7 +77,6 @@ type SelectorView =
   | { kind: "models" }
   | { kind: "effort"; model: ModelOption }
   | { kind: "usage" }
-  | { kind: "images" }
   | { kind: "context" };
 
 export function ModelSelectorCompact({
@@ -118,7 +115,6 @@ export function ModelSelectorCompact({
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<SelectorView>({ kind: "models" });
   const contextRowRef = useRef<HTMLButtonElement>(null);
-  const imageRowRef = useRef<HTMLButtonElement>(null);
   const contextBackRef = useRef<HTMLButtonElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -301,15 +297,6 @@ export function ModelSelectorCompact({
           );
         }}
         onClose={() => handleOpenChange(false)}
-      />
-    ) : view.kind === "images" ? (
-      <ModelSelectorImageView
-        onBack={() => {
-          setView({ kind: "models" });
-          window.requestAnimationFrame(() =>
-            imageRowRef.current?.focus({ preventScroll: true }),
-          );
-        }}
       />
     ) : view.kind === "usage" ? (
       <ModelSelectorUsageView onBack={() => setView({ kind: "models" })} />
@@ -525,22 +512,6 @@ export function ModelSelectorCompact({
               />
             </button>
           ) : null}
-          <button
-            ref={imageRowRef}
-            type="button"
-            onClick={() => setView({ kind: "images" })}
-            className="flex w-full items-center gap-2.5 px-4 py-3 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/50 cursor-pointer sm:px-3 sm:py-2 sm:text-xs"
-          >
-            <ImageIcon
-              className="size-4 shrink-0 text-muted-foreground sm:size-3.5"
-              strokeWidth={1.5}
-            />
-            <span className="flex-1">Image models</span>
-            <ChevronRight
-              className="size-4 shrink-0 text-muted-foreground sm:size-3.5"
-              strokeWidth={1.6}
-            />
-          </button>
           <button
             type="button"
             onClick={() => setView({ kind: "usage" })}

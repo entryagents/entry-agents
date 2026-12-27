@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { isGatewayImageGenerationEnabled } from "@/lib/media/image-catalog";
 import { PreferencesLoadGate } from "../_components/preferences-load-gate";
 import { ModelPreferencesSection } from "../preferences-section";
 import { CompactionThresholdSlider } from "./compaction-threshold-slider";
@@ -19,7 +20,9 @@ export default function ModelsPage() {
       </div>
 
       <PreferencesLoadGate preserveDraft={<CompactionThresholdSlider />}>
-        <ModelPreferencesSection />
+        <ModelPreferencesSection
+          showImageModelPreference={isGatewayImageGenerationEnabled()}
+        />
       </PreferencesLoadGate>
     </div>
   );
