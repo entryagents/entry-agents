@@ -1034,27 +1034,157 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
       await page.evaluate(`${reports}.length`),
       state === "recovery" ? 2 : 0,
     );
+    const reportPosts =
+      "window.fixtureCalls.filter(x=>x[0]==='recovery-feedback-submit')";
+    const submit =
+      "[...document.querySelectorAll('[role=dialog] button')].find(b=>b.innerText.trim()==='Send feedback')";
+    const draft = () =>
+      page.evaluate(
+        `(()=>{const d=document.querySelector('[role=dialog]');return {title:d.querySelector('#feedback-subject-input').value,message:d.querySelector('textarea').value,selected:[...d.querySelectorAll('button[aria-pressed=true]')].map(b=>b.innerText.trim())}})()`,
+      );
+    const chatPath = "/chats/fixtureChat0123456789";
+    const setChatLocation = () =>
+      page.evaluate(
+        `history.replaceState(null,"",${JSON.stringify(chatPath + "?token=fixture-only-query#fixture-only-fragment")})`,
+      );
+    const setupDraft = {
+      title: "Workspace setup needs recovery",
+      message: `Previous workspace setup ended before recovery could be verified. No replacement workspace was started.\n\nChat: ${chatPath}`,
+      selected: ["Bug report", "Neutral"],
+    };
+    await setChatLocation();
     if (state === "recovery") {
       await activate(page, `${reports}[0]`);
       await page.wait("Boolean(document.querySelector('[role=dialog]'))");
       await bodyContains(page, "Send feedback");
+      await bodyContains(page, "Experience (optional)");
       const dialog = await page.evaluate(
-        `(()=>{const d=document.querySelector('[role=dialog]'),r=d.getBoundingClientRect();return {fits:r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,empty:d.querySelector('textarea').value==='',containsFocus:d.contains(document.activeElement)}})()`,
+        `(()=>{const d=document.querySelector('[role=dialog]'),r=d.getBoundingClientRect();return {fits:r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,containsFocus:d.contains(document.activeElement)}})()`,
       );
-      assert.ok(
-        dialog.fits && dialog.empty && dialog.containsFocus,
-        JSON.stringify(dialog),
+      assert.ok(dialog.fits && dialog.containsFocus, JSON.stringify(dialog));
+      equal(await draft(), setupDraft);
+      equal(
+        await page.evaluate(`${reportPosts}.length`),
+        0,
+        "No automatic submission",
       );
+      for (const [selector, value] of [
+        ["#feedback-subject-input", "Edited fixture subject"],
+        [
+          "#feedback-details-textarea",
+          `Edited fixture details\n\nChat: ${chatPath}`,
+        ],
+      ]) {
+        await focus(page, selector);
+        await page.evaluate(
+          `document.querySelector(${JSON.stringify(selector)}).select()`,
+        );
+        await page.send("Input.insertText", { text: value });
+      }
+      for (const label of ["General", "Needs work"])
+        await activate(
+          page,
+          `[...document.querySelectorAll('[role=dialog] button')].find(b=>b.innerText.trim()===${JSON.stringify(label)})`,
+        );
+      const edited = {
+        title: "Edited fixture subject",
+        message: `Edited fixture details\n\nChat: ${chatPath}`,
+        selected: ["General", "Needs work"],
+      };
+      equal(await draft(), edited);
       await press(page, "Escape");
       await page.wait("!document.querySelector('[role=dialog]')");
       await page.wait(`document.activeElement===${reports}[0]`);
+      equal(await page.evaluate(`${reportPosts}.length`), 0);
+      await page.evaluate(
+        `history.replaceState(null,"","/settings/usage?token=fixture-only-query#fixture-only-fragment")`,
+      );
+      await activate(page, `${reports}[1]`);
+      await page.wait("Boolean(document.querySelector('[role=dialog]'))");
+      equal(
+        await draft(),
+        {
+          title: "Previous workspace needs recovery",
+          message:
+            "The previous workspace belongs to a retired provider. File recovery is unverified.",
+          selected: ["Bug report", "Neutral"],
+        },
+        "No cross-notice draft or unsafe path",
+      );
+      await press(page, "Escape");
+      await page.wait("!document.querySelector('[role=dialog]')");
+      await setChatLocation();
+      await activate(page, `${reports}[0]`);
+      await page.wait("Boolean(document.querySelector('[role=dialog]'))");
+      equal(await draft(), edited, "Same-notice draft retained");
+      await activate(page, submit);
+      await page.wait(`${reportPosts}.length===1`);
+      await page.evaluate(
+        "document.querySelector('[role=dialog] form').requestSubmit()",
+      );
+      await delay(200);
+      equal(
+        await page.evaluate(`${reportPosts}.length`),
+        1,
+        "No duplicate pending submit",
+      );
+      await page.evaluate("window.releaseFixtureRecoveryFeedback()");
+      await bodyContains(page, "Could not send feedback. Try again.");
+      equal(await draft(), edited, "Failed submission preserves edits");
+      await activate(page, submit);
+      await page.wait(`${reportPosts}.length===2`);
+      equal(
+        await page.evaluate(`${reportPosts}.map(x=>x[1])`),
+        Array.from({ length: 2 }, () => ({
+          category: "general",
+          sentiment: "bad",
+          title: edited.title,
+          message: edited.message,
+        })),
+      );
+      await page.evaluate("window.releaseFixtureRecoveryFeedback()");
+      await page.wait("!document.querySelector('[role=dialog]')");
+      await page.wait(`document.activeElement===${reports}[0]`);
+      await activate(page, `${reports}[0]`);
+      await page.wait("Boolean(document.querySelector('[role=dialog]'))");
+      equal(await draft(), setupDraft, "Known success resets the exact preset");
+      await press(page, "Escape");
+      await page.wait("!document.querySelector('[role=dialog]')");
+      const nestedPath =
+        "/sessions/fixtureSession0123456789/chats/fixtureOther0123456789";
+      await page.evaluate(
+        `history.replaceState(null,"",${JSON.stringify(nestedPath)})`,
+      );
+      await activate(page, `${reports}[0]`);
+      await page.wait("Boolean(document.querySelector('[role=dialog]'))");
+      equal(
+        await draft(),
+        {
+          ...setupDraft,
+          message: setupDraft.message.replace(chatPath, nestedPath),
+        },
+        "Recognized route change cannot reuse earlier chat context",
+      );
+      await press(page, "Escape");
+      await page.wait("!document.querySelector('[role=dialog]')");
+      equal(
+        await page.evaluate(`${reportPosts}.length`),
+        2,
+        "Reopen does not submit",
+      );
     }
     equal(
       await page.evaluate(
-        "window.fixtureCalls.filter(x=>x[0]==='fetch'&&(x[1]==='/api/feedback'||x[1].startsWith('/api/sandbox'))).length",
+        "window.fixtureCalls.filter(x=>x[0]==='fetch'&&x[1].startsWith('/api/sandbox')).length",
       ),
       0,
-      "Opening or dismissing the report must not submit feedback or touch a workspace",
+      "Reporting must not touch a workspace",
+    );
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(x=>x[0]==='fetch'&&x[1]==='/api/feedback').length",
+      ),
+      state === "recovery" ? 2 : 0,
     );
   } else if (state === "transport") {
     await bodyContains(page, "Retry");

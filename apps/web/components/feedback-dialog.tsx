@@ -23,10 +23,19 @@ import {
   ThumbsUp,
 } from "lucide-react";
 
+export type FeedbackDraft = {
+  category: "bug" | "feature" | "general";
+  sentiment: "love" | "good" | "neutral" | "bad";
+  title: string;
+  message: string;
+};
+
 interface FeedbackDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCloseAutoFocus?: (event: Event) => void;
+  /** Optional factual preset supplied only by explicit issue-report actions. */
+  preset?: FeedbackDraft;
 }
 
 const CATEGORIES = [
@@ -46,15 +55,16 @@ export function FeedbackDialog({
   open,
   onOpenChange,
   onCloseAutoFocus,
+  preset,
 }: FeedbackDialogProps) {
   const [category, setCategory] = useState<"bug" | "feature" | "general">(
-    "general",
+    preset?.category ?? "general",
   );
   const [sentiment, setSentiment] = useState<
     "love" | "good" | "neutral" | "bad"
-  >("good");
-  const [title, setTitle] = useState("");
-  const [message, setMessage] = useState("");
+  >(preset?.sentiment ?? "good");
+  const [title, setTitle] = useState(preset?.title ?? "");
+  const [message, setMessage] = useState(preset?.message ?? "");
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
   const [error, setError] = useState<string | null>(null);
@@ -97,8 +107,14 @@ export function FeedbackDialog({
       toast.success("Feedback submitted", {
         description: "Thank you for helping improve Entry.",
       });
-      setTitle("");
-      setMessage("");
+      // A known issue's next report starts from its factual preset. Ordinary
+      // sidebar feedback retains its existing category and sentiment behavior.
+      setTitle(preset?.title ?? "");
+      setMessage(preset?.message ?? "");
+      if (preset) {
+        setCategory(preset.category);
+        setSentiment(preset.sentiment);
+      }
       // Only known success closes the dialog while its request is in flight.
       onOpenChange(false);
     } catch {
@@ -128,7 +144,9 @@ export function FeedbackDialog({
             Send feedback
           </DialogTitle>
           <DialogDescription className="text-xs text-muted-foreground">
-            Your feedback goes to the Entry team.
+            {preset
+              ? "Review or edit the details before sending to the Entry team."
+              : "Your feedback goes to the Entry team."}
           </DialogDescription>
         </DialogHeader>
 
@@ -173,7 +191,7 @@ export function FeedbackDialog({
 
             <fieldset className="space-y-1.5">
               <legend className="text-xs font-medium text-foreground">
-                Experience
+                {preset ? "Experience (optional)" : "Experience"}
               </legend>
               <div className="grid grid-cols-4 gap-2">
                 {SENTIMENTS.map((s) => {

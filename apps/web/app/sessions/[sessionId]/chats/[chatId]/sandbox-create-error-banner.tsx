@@ -86,6 +86,7 @@ export function SandboxCreateErrorBanner({
       : null;
 
   const notice = resolveWorkspaceNotice(error, Boolean(actionUrl));
+  const reportKind = "reportKind" in notice ? notice.reportKind : undefined;
   return (
     <ChatNotice
       title={notice.text}
@@ -94,12 +95,13 @@ export function SandboxCreateErrorBanner({
       onDismiss={onDismiss}
       dismissLabel="Dismiss workspace notice"
       action={
-        ("action" in notice && notice.action === "report") ||
-        onViewOptions ||
-        actionUrl ? (
+        reportKind || onViewOptions || actionUrl ? (
           <>
-            {"action" in notice && notice.action === "report" && (
-              <WorkspaceRecoveryReportAction />
+            {reportKind && (
+              <WorkspaceRecoveryReportAction
+                key={reportKind}
+                kind={reportKind}
+              />
             )}
             {onViewOptions && (
               <button

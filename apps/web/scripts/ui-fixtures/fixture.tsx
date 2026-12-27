@@ -378,7 +378,7 @@ const commitFiles: DiffFile[] = [
 // No API request can reach Entry. Server actions are separately replaced at
 // bundling time; the browser driver also blocks every non-loopback request.
 window.fetch = Object.assign(
-  async (input: RequestInfo | URL) => {
+  async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(
       typeof input === "string"
         ? input
@@ -390,6 +390,31 @@ window.fetch = Object.assign(
     if (url.origin !== location.origin)
       throw new Error("Unexpected fixture network origin");
     record("fetch", url.pathname);
+    if (
+      surface === "chat-notices" &&
+      state === "recovery" &&
+      url.pathname === "/api/feedback" &&
+      init?.method === "POST" &&
+      typeof init.body === "string"
+    ) {
+      record("recovery-feedback-submit", JSON.parse(init.body));
+      const first =
+        calls.filter(([kind]) => kind === "recovery-feedback-submit").length ===
+        1;
+      return new Promise<Response>((resolve) => {
+        Object.assign(window, {
+          releaseFixtureRecoveryFeedback: () =>
+            resolve(
+              first
+                ? Response.json(
+                    { error: "Fixture unavailable" },
+                    { status: 503 },
+                  )
+                : Response.json({ success: true }),
+            ),
+        });
+      });
+    }
     if (url.pathname.endsWith("/diff/version")) {
       if (state === "loading") return new Promise<Response>(() => {});
       return Response.json({ files: commitFiles });

@@ -21,9 +21,13 @@ export function TurnStopNoticeRow({
       kind={notice.isHardError ? "error" : "status"}
       icon={notice.isHardError ? undefined : PauseCircle}
       action={
-        showAction && notice.action === "report" ? (
-          <WorkspaceRecoveryReportAction />
-        ) : showAction && notice.action ? (
+        showAction && notice.action === "report" && notice.reportKind ? (
+          <WorkspaceRecoveryReportAction
+            key={notice.reportKind}
+            kind={notice.reportKind}
+          />
+        ) : showAction &&
+          (notice.action === "usage" || notice.action === "billing") ? (
           <Link
             href={
               notice.action === "usage"
