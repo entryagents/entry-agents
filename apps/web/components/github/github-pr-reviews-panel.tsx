@@ -595,7 +595,19 @@ export function GitHubPrReviewsPanel({
       const result = (await response.json().catch(() => null)) as {
         chatId?: string;
         error?: string;
+        code?: string;
       } | null;
+      if (
+        (response.status === 409 &&
+          result?.code === "REVIEW_ALREADY_RUNNING") ||
+        (response.status === 503 && result?.code === "REVIEW_START_UNCONFIRMED")
+      ) {
+        setPendingChatId(result.chatId ?? null);
+        setMessage(result.error ?? "A review already exists for this commit.");
+        onSelectPrNumber(manualNumber);
+        await refreshHistory();
+        return;
+      }
       if (!response.ok)
         throw new Error(result?.error ?? "Could not start the review.");
       setPendingChatId(result?.chatId ?? null);
