@@ -62,9 +62,13 @@ try {
   browser = await launchChrome(join(tmp, "profile"));
   const scenarios = [
     ...viewports.flatMap((v) =>
-      ["chats", "danger"].map((screen) => ({ v, state: "ready", screen })),
+      ["chats", "danger", "sandboxes"].map((screen) => ({
+        v,
+        state: "ready",
+        screen,
+      })),
     ),
-    ...["chats", "danger"].map((screen) => ({
+    ...["chats", "danger", "sandboxes"].map((screen) => ({
       v: viewports[0],
       state: "denied",
       screen,
@@ -72,7 +76,9 @@ try {
   ];
   for (const { v, state, screen } of process.argv.includes("--danger-only")
     ? scenarios.filter((x) => x.screen === "danger")
-    : scenarios) {
+    : process.argv.includes("--sandboxes-only")
+      ? scenarios.filter((x) => x.screen === "sandboxes")
+      : scenarios) {
     const page = await createPage(browser, origin, v);
     try {
       const query = new URLSearchParams({
@@ -96,7 +102,11 @@ try {
         await page.wait(
           'document.querySelector("main")?.innerText.includes("Agent operations and capacity recovery")',
         );
-      } else
+      } else if (screen === "sandboxes")
+        await page.wait(
+          'document.querySelector("main")?.innerText.includes("Live Boxd VMs")',
+        );
+      else
         await page.wait(
           'document.querySelector("main")?.innerText.includes("Infrastructure maintenance")',
         );
@@ -108,7 +118,7 @@ try {
       assert.ok(data.calls.every((x) => x.method === "GET"));
       if (state === "denied")
         assert.ok(!data.calls.some((x) => x.url.startsWith("/api/admin/")));
-      if (!baseline && state === "ready") {
+      if (!baseline && state === "ready" && screen !== "sandboxes") {
         assert.ok(
           !data.buttons.some(
             (x) =>
@@ -119,6 +129,21 @@ try {
         );
         assert.ok(data.text.includes("Blanket reconciliation is disabled"));
         assert.ok(data.text.includes("Bulk deletion is disabled"));
+      }
+      if (!baseline && state === "ready" && screen === "sandboxes") {
+        assert.ok(
+          !data.buttons.some(
+            (x) =>
+              /Purge orphaned VMs|Purge all snapshots/.test(x.text) &&
+              !x.disabled,
+          ),
+        );
+        assert.ok(
+          data.text.includes(
+            "Bulk snapshot and orphaned VM deletion is disabled",
+          ),
+        );
+        assert.ok(data.buttons.some((x) => x.text === "Delete" && !x.disabled));
       }
       if (state === "ready" && screen === "danger") {
         const labels = ["Vercel", "GitHub"];
