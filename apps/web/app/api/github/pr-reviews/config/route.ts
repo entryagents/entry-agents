@@ -1,3 +1,5 @@
+import { getUserManagedFeatureAccess } from "@/lib/billing/managed-feature-access-server";
+import { managedFeatureDeniedResponse } from "@/lib/billing/managed-feature-access";
 import { z } from "zod";
 import { requireAuthenticatedUser } from "@/app/api/chat/_lib/chat-context";
 import {
@@ -40,8 +42,12 @@ export async function GET(req: Request) {
     );
   }
 
-  const config = await getRepoReviewConfig(auth.userId, owner, repo);
+  const [config, access] = await Promise.all([
+    getRepoReviewConfig(auth.userId, owner, repo),
+    getUserManagedFeatureAccess(auth.userId, "prReviews"),
+  ]);
   return Response.json({
+    access,
     config: config ?? {
       id: "",
       repoOwner: owner,
@@ -72,6 +78,13 @@ export async function PUT(req: Request) {
   }
 
   const d = parsed.data;
+  if (d.enabled || d.triggerOnMention) {
+    const planAccess = await getUserManagedFeatureAccess(
+      auth.userId,
+      "prReviews",
+    );
+    if (!planAccess.allowed) return managedFeatureDeniedResponse(planAccess);
+  }
   const access = await verifyReviewRepoAccess({
     userId: auth.userId,
     repoOwner: d.repoOwner,

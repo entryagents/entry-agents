@@ -950,6 +950,23 @@ async function resolveChatModelRuntime(params: {
     // webhook delivery involved; it cannot be missed.
     const billingState = await enforcePlanExpiry(params.userId);
     const plan = getPlanDefinition(billingState?.plan);
+    const managedFeature =
+      sessionRecord.kind === "automation"
+        ? "automations"
+        : sessionRecord.kind === "pr_review"
+          ? "prReviews"
+          : null;
+    if (managedFeature) {
+      const { evaluateManagedFeatureAccess } =
+        await import("@/lib/billing/managed-feature-access");
+      const access = evaluateManagedFeatureAccess({
+        feature: managedFeature,
+        plan: plan.id,
+        billingCycleAnchor: billingState?.billingCycleAnchor,
+      });
+      if (!access.allowed)
+        return { blockedCode: "SETUP_BLOCKED", blockedNotice: access.reason };
+    }
     resolvedPlanId = plan.id;
     planUsageWindows = plan.usageWindows ?? null;
     const balanceCents = billingState?.creditBalanceCents ?? 0;
@@ -3156,6 +3173,7 @@ export async function runAgentWorkflow(options: Options) {
   let skipSandboxLifecycle = false;
   let workflowStatus: WorkflowRunStatus = "completed";
   let caughtError: unknown;
+  let setupBlockedReason: string | undefined;
   let isRepeatFailure = false;
   let sandboxState: SandboxState | undefined;
   let shouldRefreshCachedDiff = false;
@@ -3194,6 +3212,7 @@ export async function runAgentWorkflow(options: Options) {
     const modelRuntime = await modelRuntimePromise;
     if ("blockedNotice" in modelRuntime) {
       const notice = modelRuntime.blockedNotice;
+      setupBlockedReason = notice;
       skipSandboxLifecycle = true;
       await turnBootstrapPromise.catch(() => {});
       await inputMessagesPersistPromise.catch(() => {});
@@ -5409,9 +5428,10 @@ export async function runAgentWorkflow(options: Options) {
                 : missingManagedRunResult
                   ? {
                       errorMessage:
-                        exhaustedMaxSteps || managedTerminalStepAttempted
+                        setupBlockedReason ??
+                        (exhaustedMaxSteps || managedTerminalStepAttempted
                           ? "The run reached its execution step budget without a valid terminal result. Open the run chat for details."
-                          : "The run ended without a verified terminal result. Open the run chat for details.",
+                          : "The run ended without a verified terminal result. Open the run chat for details."),
                     }
                   : {}),
               costUsd: pendingAssistantResponse.metadata?.totalMessageCost ?? 0,

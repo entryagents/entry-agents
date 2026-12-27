@@ -68,6 +68,7 @@ import {
   getLatestTodos,
 } from "@/components/pinned-todo-panel";
 import { QueuedPromptsPanel } from "@/components/queued-prompts-panel";
+import { formatQueuedBlockNotice } from "@/lib/chat/queue-failure-notice";
 import { ReviewBar } from "@/components/review/review-bar";
 import { ReviewFixDraftDialog } from "@/components/github/review-fix-draft-dialog";
 import {
@@ -2133,6 +2134,10 @@ export function SessionChatContent({
     [],
   );
 
+  const [queuedBlockReason, setQueuedBlockReason] = useState<string | null>(
+    null,
+  );
+
   // Server-backed queue: hydrate from the row instead of wiping.
   //
   // This effect used to call setQueuedMessages([]) on every chat change,
@@ -2142,11 +2147,13 @@ export function SessionChatContent({
   useEffect(() => {
     let cancelled = false;
     setQueuedMessages([]);
+    setQueuedBlockReason(null);
     fetch(`/api/chat/${chatInfo.id}/queue`)
       .then((res) => (res.ok ? res.json() : null))
       .then(
         (
           data: {
+            blockedReason?: string;
             queued?: Array<{
               id: string;
               text: string;
@@ -2156,7 +2163,8 @@ export function SessionChatContent({
             }>;
           } | null,
         ) => {
-          if (cancelled || !data?.queued?.length) return;
+          if (cancelled || !data || !Array.isArray(data.queued)) return;
+          setQueuedBlockReason(data.blockedReason ?? null);
           setQueuedMessages(
             data.queued.map((item) => ({
               id: item.id,
@@ -2408,6 +2416,7 @@ export function SessionChatContent({
         return false;
       }
       applyServerQueue(data.queued);
+      setQueuedBlockReason(data.blockedReason ?? null);
       if (data.started) retryChatStream({ auto: true, strategy: "reconnect" });
       return true;
     } catch {
@@ -2513,6 +2522,7 @@ export function SessionChatContent({
       .then(
         (
           data: {
+            blockedReason?: string;
             queued?: Array<{
               id: string;
               text: string;
@@ -2524,6 +2534,7 @@ export function SessionChatContent({
           } | null,
         ) => {
           if (cancelled || !data || !Array.isArray(data.queued)) return;
+          setQueuedBlockReason(data.blockedReason ?? null);
           setQueuedMessages(
             data.queued.map((item) => ({
               id: item.id,
@@ -4485,6 +4496,19 @@ export function SessionChatContent({
                             }}
                             disabled={Boolean(composerGate) || isArchived}
                           />
+                          {queuedBlockReason &&
+                          !isChatInFlight &&
+                          !hasPendingResponse ? (
+                            <p
+                              role="status"
+                              className="px-2 py-1 text-xs text-muted-foreground"
+                            >
+                              {formatQueuedBlockNotice(
+                                queuedBlockReason,
+                                queuedMessages.length,
+                              )}
+                            </p>
+                          ) : null}
                           <QueuedPromptsPanel
                             prompts={queuedMessages}
                             isBusy={isChatInFlight || hasPendingResponse}

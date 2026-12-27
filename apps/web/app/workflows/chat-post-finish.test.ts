@@ -6,6 +6,18 @@ import * as realDiffComputeDiff from "@/lib/diff/compute-diff";
 
 // ── Mutable spy state ──────────────────────────────────────────────
 
+let queueChat: Record<string, unknown> | null = null;
+let queuePlanAllowed = false;
+mock.module("@/lib/billing/managed-feature-access-server", () => ({
+  getUserManagedFeatureAccess: async () =>
+    queuePlanAllowed
+      ? { allowed: true }
+      : {
+          allowed: false,
+          code: "PLAN_UPGRADE_REQUIRED",
+          reason: "Paid plan required.",
+        },
+}));
 let finalizationSession: Record<string, unknown> | null = null;
 let createChatMessageIfNotExistsResult: unknown = { id: "msg-1" };
 let isFirstChatMessageResult = false;
@@ -80,6 +92,7 @@ mock.module("@/lib/db/sessions", () => ({
   updateChatAssistantActivity: spies.updateChatAssistantActivity,
   updateSession: spies.updateSession,
   getSessionById: async () => finalizationSession,
+  getChatById: async () => queueChat,
   upsertChatMessageScoped: spies.upsertChatMessageScoped,
   upsertChatMessageAndClearActiveStream:
     spies.upsertChatMessageAndClearActiveStream,
@@ -137,6 +150,7 @@ const {
   hasAutoCommitChangesStep,
   runAutoCommitStep,
   runAutoCreatePrStep,
+  startNextQueuedWorkflowInternal,
 } = await import("./chat-post-finish");
 
 // ── Helpers ────────────────────────────────────────────────────────
@@ -188,6 +202,8 @@ beforeEach(() => {
       spy.mockImplementation(fallback as never);
     }
   }
+  queueChat = null;
+  queuePlanAllowed = false;
   createChatMessageIfNotExistsResult = { id: "msg-1" };
   isFirstChatMessageResult = false;
   upsertChatMessageScopedResult = { status: "inserted" };
@@ -853,4 +869,36 @@ describe("finalizeAbortedChatStep", () => {
 
     await finalizeAbortedChatStep("chat-1", "wrun_abc");
   });
+});
+
+test("expired managed chat queue returns clear denial before any dequeue or status write", async () => {
+  const saved = [{ id: "queued-1", text: "Continue work", payload: {} }];
+  queueChat = {
+    id: "chat-1",
+    sessionId: "session-1",
+    status: "completed",
+    activeStreamId: null,
+    queuedPrompts: saved,
+  };
+  finalizationSession = {
+    id: "session-1",
+    userId: "user-1",
+    status: "running",
+    kind: "automation",
+  };
+  const result = await startNextQueuedWorkflowInternal({
+    chatId: "chat-1",
+    sessionId: "session-1",
+    userId: "user-1",
+    requestUrl: "https://fixture.invalid",
+    authSession: null,
+  });
+  expect(result).toEqual({
+    started: false,
+    blockedReason: "Paid plan required.",
+  });
+  expect(queueChat.queuedPrompts).toEqual(saved);
+  expect(spies.createChatMessageIfNotExists).not.toHaveBeenCalled();
+  expect(spies.setChatRunStatus).not.toHaveBeenCalled();
+  expect(spies.claimChatActiveStreamId).not.toHaveBeenCalled();
 });

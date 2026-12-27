@@ -357,6 +357,8 @@ export interface PlanDefinition {
   creditGrantCents: number;
   /** "starter-only" restricts to free/flash models; "all" is unrestricted. */
   modelAccess: "starter-only" | "all";
+  /** Managed background features share ordinary credits and workspace quotas. */
+  managedFeatures: { automations: boolean; prReviews: boolean };
   /** Optional daily prompt cap (e.g. 5 for Free). */
   dailyPromptLimit?: number | null;
   /** Max background chat run duration label shown in pricing/billing UI. */
@@ -386,6 +388,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     priceUsdCents: 0,
     creditGrantCents: 50, // $0.50 starter credit
     modelAccess: "starter-only",
+    managedFeatures: { automations: false, prReviews: false },
     dailyPromptLimit: 5,
     backgroundRunLabel: "30 min / chat",
     maxConcurrentVms: 1,
@@ -404,6 +407,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     priceUsdCents: 150, // $1.50 / 7d
     creditGrantCents: 150, // 100% base credit
     modelAccess: "all",
+    managedFeatures: { automations: true, prReviews: true },
     dailyPromptLimit: null,
     backgroundRunLabel: "4 hrs / chat",
     maxConcurrentVms: 1,
@@ -430,6 +434,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     priceUsdCents: 400, // $4.00 / month
     creditGrantCents: 400, // 100% base credit
     modelAccess: "all",
+    managedFeatures: { automations: true, prReviews: true },
     dailyPromptLimit: null,
     backgroundRunLabel: "4 hrs / chat",
     maxConcurrentVms: 1,
@@ -456,6 +461,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     priceUsdCents: 350, // $3.50 / 7d
     creditGrantCents: 350, // 100% base credit
     modelAccess: "all",
+    managedFeatures: { automations: true, prReviews: true },
     dailyPromptLimit: null,
     backgroundRunLabel: "16 hrs / chat",
     maxConcurrentVms: 3,
@@ -482,6 +488,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     priceUsdCents: 1000, // $10.00 / month
     creditGrantCents: 1000, // 100% base credit
     modelAccess: "all",
+    managedFeatures: { automations: true, prReviews: true },
     dailyPromptLimit: null,
     backgroundRunLabel: "16 hrs / chat",
     maxConcurrentVms: 3,
@@ -508,6 +515,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     priceUsdCents: 800, // $8.00 / 7d
     creditGrantCents: 800, // 100% base credit
     modelAccess: "all",
+    managedFeatures: { automations: true, prReviews: true },
     dailyPromptLimit: null,
     backgroundRunLabel: "24 hrs / chat",
     maxConcurrentVms: 6,
@@ -533,6 +541,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     priceUsdCents: 2500, // $25.00 / month
     creditGrantCents: 2500, // 100% base credit
     modelAccess: "all",
+    managedFeatures: { automations: true, prReviews: true },
     dailyPromptLimit: null,
     backgroundRunLabel: "24 hrs / chat",
     maxConcurrentVms: 6,
@@ -559,6 +568,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     priceUsdCents: 400,
     creditGrantCents: 400,
     modelAccess: "all",
+    managedFeatures: { automations: true, prReviews: true },
     dailyPromptLimit: null,
     backgroundRunLabel: "4 hrs / chat",
     maxConcurrentVms: 1,
@@ -583,6 +593,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     priceUsdCents: 1000,
     creditGrantCents: 1000,
     modelAccess: "all",
+    managedFeatures: { automations: true, prReviews: true },
     dailyPromptLimit: null,
     backgroundRunLabel: "16 hrs / chat",
     maxConcurrentVms: 3,
@@ -608,6 +619,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     priceUsdCents: 2000,
     creditGrantCents: 2000,
     modelAccess: "all",
+    managedFeatures: { automations: true, prReviews: true },
     dailyPromptLimit: null,
     backgroundRunLabel: "16 hrs / chat",
     maxConcurrentVms: 3,
@@ -626,6 +638,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     priceUsdCents: 2500,
     creditGrantCents: 2500,
     modelAccess: "all",
+    managedFeatures: { automations: true, prReviews: true },
     dailyPromptLimit: null,
     backgroundRunLabel: "24 hrs / chat",
     maxConcurrentVms: 6,

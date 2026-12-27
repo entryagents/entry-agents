@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 
+mock.module("@/lib/billing/managed-feature-access-server", () => ({
+  getUserManagedFeatureAccess: async () => ({
+    allowed: false,
+    code: "PLAN_UPGRADE_REQUIRED",
+    reason: "Paid plan required",
+  }),
+}));
 let automation: Record<string, unknown> | null;
 let deleteAllowed: boolean;
 let deletes: number;

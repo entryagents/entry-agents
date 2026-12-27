@@ -73,10 +73,10 @@ export async function GET(req: Request) {
   try {
     const overdueAutomations = await listOverdueActiveAutomations(10);
     for (const auto of overdueAutomations) {
-      await ensureAutomationSchedulerRunning(auto.id, {
+      const runId = await ensureAutomationSchedulerRunning(auto.id, {
         forceRestart: true,
-      }).catch(() => {});
-      overdueAutomationsRekicked += 1;
+      }).catch(() => null);
+      if (runId) overdueAutomationsRekicked += 1;
     }
   } catch (err) {
     console.error(

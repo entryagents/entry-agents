@@ -1,3 +1,5 @@
+import { getUserManagedFeatureAccess } from "@/lib/billing/managed-feature-access-server";
+import { managedFeatureDeniedResponse } from "@/lib/billing/managed-feature-access";
 import { requireAuthenticatedUser } from "@/app/api/chat/_lib/chat-context";
 import { triggerAutomationRun } from "@/lib/automations/runner";
 import { getAutomationById } from "@/lib/db/automations";
@@ -16,6 +18,8 @@ export async function POST(_req: Request, context: RouteContext) {
     return Response.json({ error: "Automation not found" }, { status: 404 });
   }
 
+  const access = await getUserManagedFeatureAccess(auth.userId, "automations");
+  if (!access.allowed) return managedFeatureDeniedResponse(access);
   const result = await triggerAutomationRun({
     automation,
     triggerType: "manual",
@@ -24,7 +28,14 @@ export async function POST(_req: Request, context: RouteContext) {
   if (!result.triggered) {
     return Response.json(
       { error: result.reason ?? "Could not start automation run", ...result },
-      { status: 402 },
+      {
+        status:
+          result.code === "PLAN_UPGRADE_REQUIRED"
+            ? 403
+            : result.code === "BILLING_UNAVAILABLE"
+              ? 503
+              : 402,
+      },
     );
   }
 

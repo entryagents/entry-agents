@@ -6,6 +6,8 @@ import { generateId } from "ai";
 import { getRun, getHookByToken, start } from "workflow/api";
 import { runAgentWorkflow } from "@/app/workflows/chat";
 import type { WebAgentUIMessage } from "@/app/types";
+import { getUserManagedFeatureAccess } from "@/lib/billing/managed-feature-access-server";
+import type { ManagedAccessCode } from "@/lib/billing/managed-feature-access";
 import { getUserBillingState } from "@/lib/billing/credit-ledger";
 import {
   createAutomationRun,
@@ -50,6 +52,7 @@ import {
   finishAutomaticReviewRequest,
   createClaimedPrReviewSetup,
   discardUnstartedAutomaticReview,
+  requeueUnstartedAutomaticReview,
   touchAutomaticReviewRequest,
 } from "@/lib/db/automatic-review-requests";
 import type { AutomaticReviewScope } from "@/lib/review/automatic-request";
@@ -78,6 +81,7 @@ async function checkUserCanAffordRun(
 ): Promise<{
   ok: boolean;
   reason?: string;
+  temporarilyUnavailable?: boolean;
 }> {
   try {
     const admin = await isUserAdmin(userId).catch(() => false);
@@ -89,6 +93,7 @@ async function checkUserCanAffordRun(
       return {
         ok: false,
         reason: "Billing unavailable; automatic review not admitted.",
+        temporarilyUnavailable: true,
       };
     if (billing && billing.plan !== "free" && billing.creditBalanceCents <= 0) {
       return {
@@ -101,6 +106,7 @@ async function checkUserCanAffordRun(
       return {
         ok: false,
         reason: "Billing unavailable; automatic review not admitted.",
+        temporarilyUnavailable: true,
       };
     // Allow run if billing probe fails; chatWorkflow enforces real-time billing, usage windows, and concurrency inside step
   }
@@ -116,8 +122,15 @@ export async function triggerAutomationRun(params: {
   chatId?: string;
   sessionId?: string;
   reason?: string;
+  code?: ManagedAccessCode;
 }> {
   const { automation, triggerType } = params;
+  const access = await getUserManagedFeatureAccess(
+    automation.userId,
+    "automations",
+  );
+  if (!access.allowed)
+    return { triggered: false, reason: access.reason, code: access.code };
 
   const creditCheck = await checkUserCanAffordRun(automation.userId);
   if (!creditCheck.ok) {
@@ -205,6 +218,27 @@ export async function triggerAutomationRun(params: {
     onlyIfActiveStreamId: null,
   }).catch(() => {});
 
+  const finalAccess = await getUserManagedFeatureAccess(
+    automation.userId,
+    "automations",
+  );
+  if (!finalAccess.allowed) {
+    await finalizeAutomationRunRecord({
+      runId: runRecord.id,
+      automationId: automation.id,
+      status: "failed",
+      errorMessage: finalAccess.reason,
+    });
+    await setChatRunStatus(chatRecord.id, "failed", {
+      onlyIfActiveStreamId: null,
+    }).catch(() => {});
+    return {
+      triggered: false,
+      runId: runRecord.id,
+      reason: finalAccess.reason,
+      code: finalAccess.code,
+    };
+  }
   let wfRun: Awaited<ReturnType<typeof start>>;
   try {
     wfRun = await start(
@@ -294,6 +328,7 @@ type PrReviewRunRequest = {
 };
 type PrReviewRunResult = {
   triggered: boolean;
+  code?: ManagedAccessCode;
   runId?: string;
   chatId?: string;
   sessionId?: string;
@@ -322,6 +357,12 @@ export async function triggerPrReviewRun(
       reason: "Automatic review requires verified webhook authority.",
     };
   }
+  // The webhook authority has been validated. A billing outage is not a denial:
+  // save its exact receipt before acknowledging; reconciliation rechecks
+  // entitlement before allocating a session or starting any paid work.
+  const access = await getUserManagedFeatureAccess(request.userId, "prReviews");
+  if (!access.allowed && access.code === "PLAN_UPGRADE_REQUIRED")
+    return { triggered: false, reason: access.reason, code: access.code };
   const receipt = await enqueueAutomaticReview({
     userId: request.userId,
     repoOwner: request.repoOwner,
@@ -338,6 +379,12 @@ export async function triggerPrReviewRun(
     actorLogin: auth.actorLogin,
     installationId: auth.installationId,
   });
+  if (!access.allowed && receipt.state === "pending") {
+    await touchAutomaticReviewRequest(receipt.id, access.reason).catch(
+      () => {},
+    );
+    return { triggered: false, reason: access.reason, code: access.code };
+  }
   return reconcileAutomaticReviewReceipt(receipt);
 }
 
@@ -433,11 +480,44 @@ async function reconcileAutomaticReviewReceipt(
     };
   }
   if (receipt.state === "claimed" && receipt.claimToken) {
-    await discardUnstartedAutomaticReview(
+    const staleBefore = new Date(Date.now() - 10 * 60_000);
+    if (receipt.updatedAt.getTime() >= staleBefore.getTime())
+      return { triggered: false, reason: "Automatic review already claimed." };
+    // An explicitly stopped staged review cannot be retried.
+    if (receipt.reviewRunId) {
+      const review = await getPrReviewRunById(receipt.reviewRunId);
+      if (
+        review?.userId === receipt.userId &&
+        review.status === "cancelled" &&
+        !review.workflowRunId
+      ) {
+        await discardUnstartedAutomaticReview(
+          receipt.id,
+          receipt.claimToken,
+          staleBefore,
+        );
+        return {
+          triggered: false,
+          reason: "Cancelled automatic review will not restart.",
+        };
+      }
+    }
+    // CAS requeue only while still claimed, stale and provably unstarted.
+    // A concurrent owner crossing the starting marker wins, never retries.
+    const recovered = await requeueUnstartedAutomaticReview(
       receipt.id,
       receipt.claimToken,
-      new Date(Date.now() - 10 * 60_000),
-    );
+      staleBefore,
+    ).catch(() => null);
+    if (recovered) return reconcileAutomaticReviewReceipt(recovered);
+    console.warn("[auto-review] Stale claim could not be safely requeued", {
+      requestId: receipt.id,
+    });
+    return {
+      triggered: false,
+      reason:
+        "Stale automatic claim requires reconciliation; no duplicate start.",
+    };
   }
   if (receipt.state !== "pending")
     return { triggered: false, reason: "Automatic review already claimed." };
@@ -449,6 +529,16 @@ async function reconcileAutomaticReviewReceipt(
     );
     return { triggered: false, reason: "Deferred automatic review expired." };
   }
+  const planAccess = await getUserManagedFeatureAccess(
+    request.userId,
+    "prReviews",
+  );
+  if (!planAccess.allowed)
+    return {
+      triggered: false,
+      reason: planAccess.reason,
+      code: planAccess.code,
+    };
   const release = await claimAutomaticPrReviewAdmission(request).catch(
     () => null,
   );
@@ -574,7 +664,14 @@ async function reconcileAutomaticReviewReceipt(
       };
     }
     const credit = await checkUserCanAffordRun(request.userId, true);
-    if (!credit.ok) return { triggered: false, reason: credit.reason };
+    if (!credit.ok)
+      return {
+        triggered: false,
+        reason: credit.reason,
+        ...(credit.temporarilyUnavailable
+          ? { code: "BILLING_UNAVAILABLE" as const }
+          : {}),
+      };
     const claimed = await claimAutomaticReviewRequest(receipt.id);
     if (!claimed?.claimToken || !claimed.hookToken)
       return {
@@ -618,11 +715,62 @@ export async function reconcileDeferredAutomaticReviews(
   return started;
 }
 
+/** Billing failure is not authority loss. Requeue only with confirmed CAS;
+ * otherwise leave the claim to existing stale-claim reconciliation and expose
+ * a diagnostic rather than claiming retry was scheduled. */
+async function settleUnavailableAutomaticReview(
+  claim: AutomaticPrReviewRequestRow,
+  reason: string,
+): Promise<string> {
+  const requeued = claim.claimToken
+    ? await requeueUnstartedAutomaticReview(claim.id, claim.claimToken).catch(
+        () => null,
+      )
+    : null;
+  if (requeued) return reason;
+  console.warn(
+    "[auto-review] Could not confirm unpaid claim requeue; reconciliation needed",
+    { requestId: claim.id },
+  );
+  return (
+    reason +
+    " Automatic review retry could not be confirmed. The launch claim requires reconciliation; no new workflow was started by this admission."
+  );
+}
+
 async function triggerPrReviewRunInternal(
   request: PrReviewRunRequest,
   automaticClaim?: AutomaticPrReviewRequestRow,
 ): Promise<PrReviewRunResult> {
   let params = request;
+  const planAccess = await getUserManagedFeatureAccess(
+    params.userId,
+    "prReviews",
+  );
+  if (!planAccess.allowed) {
+    if (automaticClaim?.claimToken) {
+      if (planAccess.code === "BILLING_UNAVAILABLE") {
+        return {
+          triggered: false,
+          code: planAccess.code,
+          reason: await settleUnavailableAutomaticReview(
+            automaticClaim,
+            planAccess.reason,
+          ),
+        };
+      } else {
+        await discardUnstartedAutomaticReview(
+          automaticClaim.id,
+          automaticClaim.claimToken,
+        );
+      }
+    }
+    return {
+      triggered: false,
+      reason: planAccess.reason,
+      code: planAccess.code,
+    };
+  }
   if (!automaticClaim) {
     // Prove that the billed Entry user has repository write access and the
     // app installation covers this repository before spending any credits.
@@ -827,10 +975,53 @@ async function triggerPrReviewRunInternal(
       githubLogin: original.actorLogin,
       authorAssociation: null,
     }).catch(() => false);
+    const finalPlanAccess = await getUserManagedFeatureAccess(
+      params.userId,
+      "prReviews",
+    );
+    if (!finalPlanAccess.allowed) {
+      if (finalPlanAccess.code === "BILLING_UNAVAILABLE") {
+        return {
+          triggered: false,
+          runId: runRecord.id,
+          code: finalPlanAccess.code,
+          reason: await settleUnavailableAutomaticReview(
+            automaticClaim,
+            finalPlanAccess.reason,
+          ),
+        };
+      } else {
+        await discardUnstartedAutomaticReview(
+          automaticClaim.id,
+          automaticClaim.claimToken!,
+        );
+      }
+      return {
+        triggered: false,
+        runId: runRecord.id,
+        reason: finalPlanAccess.reason,
+        code: finalPlanAccess.code,
+      };
+    }
     const creditStillAvailable = await checkUserCanAffordRun(
       params.userId,
       true,
     );
+    if (
+      !creditStillAvailable.ok &&
+      creditStillAvailable.temporarilyUnavailable
+    ) {
+      return {
+        triggered: false,
+        runId: runRecord.id,
+        reason: await settleUnavailableAutomaticReview(
+          automaticClaim,
+          creditStillAvailable.reason ??
+            "Billing verification temporarily unavailable.",
+        ),
+        code: "BILLING_UNAVAILABLE",
+      };
+    }
     const freshAccess = await verifyReviewRepoAccess(params);
     const freshHead =
       freshAccess &&
@@ -876,6 +1067,29 @@ async function triggerPrReviewRunInternal(
     }
   }
 
+  if (!automaticClaim) {
+    const finalAccess = await getUserManagedFeatureAccess(
+      params.userId,
+      "prReviews",
+    );
+    if (!finalAccess.allowed) {
+      await finalizePrReviewRunRecord({
+        runId: runRecord.id,
+        status: "failed",
+        onlyIfActive: true,
+        errorMessage: finalAccess.reason,
+      });
+      await setChatRunStatus(chatRecord.id, "failed", {
+        onlyIfActiveStreamId: null,
+      }).catch(() => {});
+      return {
+        triggered: false,
+        runId: runRecord.id,
+        reason: finalAccess.reason,
+        code: finalAccess.code,
+      };
+    }
+  }
   let wfRun: Awaited<ReturnType<typeof start>>;
   try {
     wfRun = await start(

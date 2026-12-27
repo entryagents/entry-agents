@@ -20,6 +20,14 @@ async function readAutomationStateStep(automationId: string, myRunId: string) {
     return { action: "exit" as const };
   }
 
+  const { getUserManagedFeatureAccess } =
+    await import("@/lib/billing/managed-feature-access-server");
+  const access = await getUserManagedFeatureAccess(
+    automation.userId,
+    "automations",
+  );
+  if (!access.allowed) return { action: "exit" as const };
+
   const now = new Date();
   let nextRunAt = automation.nextRunAt;
   if (!nextRunAt) {
@@ -63,6 +71,14 @@ async function fireScheduledAutomationStep(
     return { active: false };
   }
 
+  const { getUserManagedFeatureAccess } =
+    await import("@/lib/billing/managed-feature-access-server");
+  const access = await getUserManagedFeatureAccess(
+    automation.userId,
+    "automations",
+  );
+  if (!access.allowed) return { active: false };
+
   // Advance nextRunAt BEFORE triggering so overlapping retries never double-fire
   const nextRunAt = computeNextRunAt(
     automation.scheduleType,
@@ -102,6 +118,14 @@ async function handoffSchedulerSegmentStep(
   ) {
     return;
   }
+
+  const { getUserManagedFeatureAccess } =
+    await import("@/lib/billing/managed-feature-access-server");
+  const access = await getUserManagedFeatureAccess(
+    automation.userId,
+    "automations",
+  );
+  if (!access.allowed) return;
 
   const nextRun = await start(automationSchedulerWorkflow, [{ automationId }], {
     attributes: { automationId, previousSchedulerRunId: currentRunId },

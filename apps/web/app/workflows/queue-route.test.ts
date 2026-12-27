@@ -78,6 +78,13 @@ function makeTx() {
 type FakeTx = ReturnType<typeof makeTx>;
 
 // ── Module mocks (must appear before the module-under-test import) ──
+// This fixture only exercises interactive chats; managed entitlement
+// service must not read billing or import its server-only DB dependency.
+mock.module("@/lib/billing/managed-feature-access-server", () => ({
+  getUserManagedFeatureAccess: async () => {
+    throw new Error("Unexpected managed plan read for interactive queue");
+  },
+}));
 
 mock.module("@/lib/db/client", () => ({
   db: {
@@ -137,7 +144,7 @@ mock.module("@/app/api/chat/_lib/chat-context", () => ({
   requireAuthenticatedUser: async () => ({ ok: true, userId: "user-1" }),
   requireOwnedChatById: async () => ({
     ok: true,
-    sessionRecord: { id: "session-1", userId: "user-1" },
+    sessionRecord: { id: "session-1", userId: "user-1", kind: "interactive" },
     chat: currentChat,
   }),
 }));

@@ -45,6 +45,14 @@ let separateChatCreates: number;
 let separateMessageCreates: number;
 let atomicSetupCalls: number;
 let balanceCents: number;
+let billedPlan: string;
+let billingAnchor: Date | null;
+let adminUser: boolean;
+let billingReads: number;
+let downgradeAfter: number;
+let unavailableReads: Set<number>;
+let requeuedReviewRuns: Row[];
+let failRequeue: boolean;
 let permissionChecks: number;
 let denyAfter: number;
 const touched = new Set<string>();
@@ -88,16 +96,22 @@ mock.module("@/app/workflows/chat", () => ({
   },
 }));
 mock.module("@/lib/billing/credit-ledger", () => ({
-  getUserBillingState: async () => ({
-    plan: "builder",
-    creditBalanceCents: balanceCents,
-  }),
+  getUserBillingState: async () => {
+    billingReads++;
+    if (unavailableReads.has(billingReads))
+      throw new Error("fixture billing outage");
+    return {
+      plan: billingReads > downgradeAfter ? "free" : billedPlan,
+      billingCycleAnchor: billingAnchor,
+      creditBalanceCents: balanceCents,
+    };
+  },
 }));
 mock.module("@/lib/db/user-preferences", () => ({
   getUserPreferences: async () => ({ defaultModelId: "fixture-model" }),
 }));
 mock.module("@/lib/db/users", () => ({
-  isUserAdmin: async () => false,
+  isUserAdmin: async () => adminUser,
   findUserIdByGitHubAccount: async () => null,
 }));
 mock.module("@/lib/db/installations", () => ({
@@ -164,6 +178,7 @@ mock.module("@/lib/db/automatic-review-requests", () => ({
     const row = {
       id,
       payload,
+      userId: payload.userId,
       state: "pending",
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -189,6 +204,7 @@ mock.module("@/lib/db/automatic-review-requests", () => ({
       return undefined;
     Object.assign(row, {
       state: "claimed",
+      updatedAt: new Date(),
       claimToken: "claim-" + id,
       hookToken: "hook-" + id,
     });
@@ -246,13 +262,55 @@ mock.module("@/lib/db/automatic-review-requests", () => ({
     Object.assign(row, { state, reason });
     return row;
   },
-  discardUnstartedAutomaticReview: async (id: string, _claim: string) => {
+  discardUnstartedAutomaticReview: async (
+    id: string,
+    token: string,
+    staleBefore?: Date,
+  ) => {
     const row = intents.get(id);
-    if (row?.state === "claimed") {
+    if (
+      row?.state === "claimed" &&
+      row.claimToken === token &&
+      (!staleBefore || (row.updatedAt as Date) < staleBefore)
+    ) {
       row.state = "discarded";
       if (row.reviewRunId && run?.id === row.reviewRunId)
         run = { ...run, status: "failed" };
     }
+    return row;
+  },
+  requeueUnstartedAutomaticReview: async (
+    id: string,
+    token: string,
+    staleBefore?: Date,
+  ) => {
+    if (failRequeue) throw new Error("fixture DB outage");
+    const row = intents.get(id);
+    if (
+      !row ||
+      row.state !== "claimed" ||
+      row.claimToken !== token ||
+      (staleBefore && (row.updatedAt as Date) >= staleBefore)
+    )
+      return null;
+    if (
+      row.reviewRunId &&
+      (run?.status !== "queued" || run?.workflowRunId || chat?.activeStreamId)
+    )
+      throw new Error("Unstarted review ownership changed");
+    if (row.reviewRunId && run?.id === row.reviewRunId) {
+      run = { ...run, status: "failed" };
+      requeuedReviewRuns.push(run);
+      if (chat) chat.status = "failed";
+      if (session) session.status = "failed";
+    }
+    Object.assign(row, {
+      state: "pending",
+      claimToken: null,
+      hookToken: null,
+      reviewRunId: null,
+      updatedAt: new Date(),
+    });
     return row;
   },
   touchAutomaticReviewRequest: async (id: string) => {
@@ -320,6 +378,7 @@ const {
   stopChatBackedAutomationOrReview,
   reconcileDeferredAutomaticReviews,
   triggerPrReviewRun,
+  triggerAutomationRun,
 } = await import("./runner");
 const { POST } = await import("@/app/api/github/webhook/route");
 const { finalizeAutomationOrPrReviewRun } = await import("./finalize");
@@ -341,6 +400,14 @@ beforeEach(() => {
   separateMessageCreates = 0;
   atomicSetupCalls = 0;
   balanceCents = 100;
+  billedPlan = "builder_monthly";
+  billingAnchor = null;
+  adminUser = false;
+  billingReads = 0;
+  downgradeAfter = Infinity;
+  unavailableReads = new Set();
+  requeuedReviewRuns = [];
+  failRequeue = false;
   permissionChecks = 0;
   denyAfter = Infinity;
   touched.clear();
@@ -1024,4 +1091,144 @@ test("automatic setup uses claimed bundle once and manual review preserves stand
     separateChatCreates,
     separateMessageCreates,
   ]).toEqual([1, 1, 1, 1]);
+});
+
+test("free or expired users cannot launch webhook PR reviews, admins can", async () => {
+  billedPlan = "free";
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(intents.size).toBe(0);
+  expect(startCount).toBe(0);
+  expect(session).toBeUndefined();
+  billedPlan = "sprint_weekly";
+  billingAnchor = new Date(Date.now() - 8 * 86400_000);
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(startCount).toBe(0);
+  adminUser = true;
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
+  expect(startCount).toBe(1);
+});
+
+test("pending receipt rechecks billed owner entitlement before retry", async () => {
+  balanceCents = 0;
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(intents.get(sha)?.state).toBe("pending");
+  balanceCents = 100;
+  billedPlan = "free";
+  expect(await reconcileDeferredAutomaticReviews()).toBe(0);
+  expect(startCount).toBe(0);
+  billedPlan = "sprint_monthly";
+  expect(await reconcileDeferredAutomaticReviews()).toBe(1);
+  expect(startCount).toBe(1);
+});
+
+test("downgrade while automatic review sets up prevents workflow start", async () => {
+  downgradeAfter = 4;
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(startCount).toBe(0);
+});
+
+test("manual review and manual/scheduled automation admission deny free plan before allocation", async () => {
+  billedPlan = "free";
+  expect(
+    await triggerPrReviewRun({
+      userId: "user_fixture",
+      repoOwner: "owner",
+      repoName: "repo",
+      prNumber: 7,
+      headSha: sha,
+      triggerType: "manual",
+    }),
+  ).toMatchObject({ triggered: false, code: "PLAN_UPGRADE_REQUIRED" });
+  for (const triggerType of ["manual", "scheduled"] as const) {
+    expect(
+      await triggerAutomationRun({
+        automation: { userId: "user_fixture" } as Parameters<
+          typeof triggerAutomationRun
+        >[0]["automation"],
+        triggerType,
+      }),
+    ).toMatchObject({ triggered: false, code: "PLAN_UPGRADE_REQUIRED" });
+  }
+  expect(startCount).toBe(0);
+  expect(session).toBeUndefined();
+});
+
+test("signed webhook during billing outage saves exact receipt and launches once after recovery", async () => {
+  unavailableReads.add(1);
+  expect((await event()).status).toBe(200);
+  expect(intents.get(sha)?.state).toBe("pending");
+  expect(startCount).toBe(0);
+  expect(session).toBeUndefined();
+  expect(await reconcileDeferredAutomaticReviews()).toBe(1);
+  expect(await reconcileDeferredAutomaticReviews()).toBe(0);
+  expect(startCount).toBe(1);
+});
+
+test.each([4, 5, 6])(
+  "billing outage at automatic admission read %i safely requeues and recovers once",
+  async (read) => {
+    unavailableReads.add(read);
+    expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+    expect(intents.get(sha)).toMatchObject({
+      state: "pending",
+      reviewRunId: null,
+      claimToken: null,
+      hookToken: null,
+    });
+    expect(startCount).toBe(0);
+    if (read > 4) {
+      expect(requeuedReviewRuns).toHaveLength(1);
+      expect(requeuedReviewRuns[0]?.status).toBe("failed");
+      expect(chat?.status).toBe("failed");
+      expect(session?.status).toBe("failed");
+    }
+    expect(await reconcileDeferredAutomaticReviews()).toBe(1);
+    expect(await reconcileDeferredAutomaticReviews()).toBe(0);
+    expect(startCount).toBe(1);
+  },
+);
+
+test("DB failure while requeueing retains claimed receipt and cannot start a paid workflow", async () => {
+  unavailableReads.add(5);
+  failRequeue = true;
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(intents.get(sha)?.state).toBe("claimed");
+  expect(startCount).toBe(0);
+  expect(requeuedReviewRuns).toHaveLength(0);
+  failRequeue = false;
+  // A fresh claim cannot be stolen.
+  expect(await reconcileDeferredAutomaticReviews()).toBe(0);
+  expect(intents.get(sha)?.state).toBe("claimed");
+  const receipt = intents.get(sha)!;
+  receipt.updatedAt = new Date(Date.now() - 11 * 60_000);
+  expect(await reconcileDeferredAutomaticReviews()).toBe(1);
+  expect(await reconcileDeferredAutomaticReviews()).toBe(0);
+  expect(startCount).toBe(1);
+});
+
+test("stale explicitly cancelled staged review is discarded, never restarted", async () => {
+  unavailableReads.add(5);
+  failRequeue = true;
+  await event();
+  failRequeue = false;
+  if (!run) throw new Error("missing fixture review");
+  Object.assign(run, { status: "cancelled" });
+  intents.get(sha)!.updatedAt = new Date(Date.now() - 11 * 60_000);
+  expect(await reconcileDeferredAutomaticReviews()).toBe(0);
+  expect(intents.get(sha)?.state).toBe("discarded");
+  expect(startCount).toBe(0);
+});
+
+test("stale starting receipt remains ambiguous and cannot be requeued", async () => {
+  unavailableReads.add(5);
+  failRequeue = true;
+  await event();
+  failRequeue = false;
+  Object.assign(intents.get(sha)!, {
+    state: "starting",
+    updatedAt: new Date(Date.now() - 11 * 60_000),
+  });
+  expect(await reconcileDeferredAutomaticReviews()).toBe(0);
+  expect(intents.get(sha)?.state).toBe("starting");
+  expect(startCount).toBe(0);
 });

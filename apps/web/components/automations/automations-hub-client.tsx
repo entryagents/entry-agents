@@ -1,5 +1,7 @@
 "use client";
 
+import type { ManagedFeatureAccess } from "@/lib/billing/managed-feature-access";
+
 import {
   ArrowUpRight,
   CalendarClock,
@@ -101,6 +103,7 @@ export interface SerializedAutomationRun {
 }
 
 type AutomationsHubClientProps = {
+  initialAccess: ManagedFeatureAccess;
   initialAutomations: SerializedAutomation[];
   initialRuns: SerializedAutomationRun[];
   connectedRepos: ConnectedRepoItem[];
@@ -305,7 +308,9 @@ export function AutomationsHubClient({
   initialAutomations,
   initialRuns,
   connectedRepos,
+  initialAccess,
 }: AutomationsHubClientProps) {
+  const [access, setAccess] = useState(initialAccess);
   const [automations, setAutomations] =
     useState<SerializedAutomation[]>(initialAutomations);
   const [runs, setRuns] = useState<SerializedAutomationRun[]>(initialRuns);
@@ -388,7 +393,9 @@ export function AutomationsHubClient({
       const json = (await res.json()) as {
         automations: SerializedAutomation[];
         recentRuns: SerializedAutomationRun[];
+        access: ManagedFeatureAccess;
       };
+      if (json.access) setAccess(json.access);
       setAutomations(json.automations ?? []);
       setRuns(json.recentRuns ?? []);
     } catch (err) {
@@ -659,6 +666,7 @@ export function AutomationsHubClient({
               type="button"
               size="sm"
               onClick={openCreateDialog}
+              disabled={!access.allowed}
               className="h-8 gap-1.5 rounded-lg px-3 text-xs"
             >
               <Plus className="size-3.5" strokeWidth={1.5} />
@@ -668,6 +676,19 @@ export function AutomationsHubClient({
         </div>
       </header>
 
+      {!access.allowed ? (
+        <div
+          role="status"
+          className="mx-auto w-full max-w-4xl px-4 py-3 text-xs text-muted-foreground"
+        >
+          {access.reason}{" "}
+          {access.code === "PLAN_UPGRADE_REQUIRED" ? (
+            <Link href="/pricing" className="font-medium underline">
+              View plans
+            </Link>
+          ) : null}
+        </div>
+      ) : null}
       {/* Tabs */}
       <div className="border-b border-border">
         <div className="mx-auto flex w-full max-w-4xl items-center gap-5 px-4 sm:px-6">
@@ -740,6 +761,7 @@ export function AutomationsHubClient({
                   type="button"
                   size="sm"
                   onClick={openCreateDialog}
+                  disabled={!access.allowed}
                   className="mt-4 h-8 gap-1.5 rounded-lg px-3 text-xs"
                 >
                   <Plus className="size-3.5" strokeWidth={1.5} />
@@ -813,6 +835,7 @@ export function AutomationsHubClient({
                           variant="outline"
                           size="sm"
                           disabled={
+                            !access.allowed ||
                             isBusy ||
                             runs.some(
                               (run) =>
@@ -831,7 +854,9 @@ export function AutomationsHubClient({
                           type="button"
                           variant="outline"
                           size="sm"
-                          disabled={isBusy}
+                          disabled={
+                            isBusy || (!access.allowed && a.status !== "active")
+                          }
                           onClick={() => void handleTogglePause(a)}
                           className="h-7 gap-1 rounded-lg px-2.5 text-xs"
                         >
@@ -851,7 +876,9 @@ export function AutomationsHubClient({
                           type="button"
                           variant="ghost"
                           size="sm"
-                          disabled={isBusy}
+                          disabled={
+                            isBusy || (!access.allowed && a.status === "active")
+                          }
                           onClick={() => openEditDialog(a)}
                           className="h-7 w-7 p-0 text-muted-foreground hover:text-foreground"
                           title="Edit automation"
