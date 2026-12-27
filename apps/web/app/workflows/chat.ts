@@ -3952,7 +3952,8 @@ export async function runAgentWorkflow(options: Options) {
       // with the reconstructed history and never try it again.
       pendingContinuationCandidate = undefined;
       lastPreparedContextFingerprint =
-        "preparedContextFingerprint" in result
+        "preparedContextFingerprint" in result &&
+        typeof result.preparedContextFingerprint === "string"
           ? result.preparedContextFingerprint
           : undefined;
       stepTimings.push(result.stepTiming);
