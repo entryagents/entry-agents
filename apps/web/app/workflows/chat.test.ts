@@ -21,6 +21,7 @@ mock.module("server-only", () => ({}));
 // whole module namespace for every consumer, not just this file's own
 // import.
 const realAiModule = await import("ai");
+const { sharedProvider } = await import("../../../../packages/agent/models");
 const realWorkflowModule = await import("workflow");
 const realWorkflowApiModule = await import("workflow/api");
 const realChatPostFinish = await import("./chat-post-finish");
@@ -1880,6 +1881,342 @@ describe("runAgentWorkflow", () => {
       }
     },
   );
+
+  test.each([false, true])(
+    "actual OpenAI-compatible wire missing finish_reason after reasoning uses bounded recovery (persistent=%s)",
+    async (persistent) => {
+      let requests = 0;
+      const nativeFetch = globalThis.fetch;
+      const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
+      const model = sharedProvider("hy4-flash", {
+        protocol: "openai-chat",
+        config: {
+          baseURL: "https://fixture.invalid/v1",
+          apiKey: "fixture-only",
+        },
+      });
+      globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+        expect(String(input)).toBe(
+          "https://fixture.invalid/v1/chat/completions",
+        );
+        requests++;
+        const missing = persistent || requests === 1;
+        const chunk = {
+          id: "fixture",
+          object: "chat.completion.chunk",
+          model: "hy4-flash",
+          created: 1,
+        };
+        const body = [
+          frame({
+            ...chunk,
+            choices: [
+              {
+                index: 0,
+                delta: missing
+                  ? {
+                      role: "assistant",
+                      reasoning_content: "Synthetic reasoning",
+                    }
+                  : { role: "assistant", content: "Recovered reply" },
+                finish_reason: null,
+              },
+            ],
+          }),
+          ...(missing
+            ? []
+            : [
+                frame({
+                  ...chunk,
+                  choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+                }),
+              ]),
+          frame({
+            ...chunk,
+            choices: [],
+            usage: {
+              prompt_tokens: 10,
+              completion_tokens: 5,
+              total_tokens: 15,
+            },
+          }),
+          "data: [DONE]\n\n",
+        ].join("");
+        return new Response(body, {
+          headers: { "content-type": "text/event-stream" },
+        });
+      }) as typeof fetch;
+      sdkStreamFixture = () =>
+        realAiModule.streamText({
+          model,
+          prompt: "Synthetic fixture",
+          maxRetries: 0,
+          stopWhen: realAiModule.stepCountIs(1),
+        });
+      try {
+        if (persistent) {
+          await expect(runAgentWorkflow(makeOptions())).rejects.toThrow(
+            /empty response/i,
+          );
+          expect(requests).toBe(3);
+          expect(sleepCalls).toHaveLength(2);
+        } else {
+          await runAgentWorkflow(makeOptions());
+          expect(requests).toBe(2);
+          expect(sleepCalls).toHaveLength(1);
+          const final = spies.persistFinalAssistantMessage.mock.calls.at(
+            -1,
+          )?.[1] as WebAgentUIMessage;
+          expect(final.parts).toContainEqual(
+            expect.objectContaining({ type: "text", text: "Recovered reply" }),
+          );
+        }
+      } finally {
+        globalThis.fetch = nativeFetch;
+      }
+    },
+  );
+
+  test.each([
+    "visible text",
+    "partial tool input",
+    "completed tool",
+    "explicit raw reason",
+    "unsettled prior tool",
+    "user cancellation",
+  ] as const)("missing finish reason never retries %s", async (kind) => {
+    agentFinishReason = "other";
+    agentRawFinishReason =
+      kind === "explicit raw reason" ? "provider_other" : undefined;
+    agentAssistantParts = [];
+    agentResponseMessages = [];
+    agentResponse = { messages: agentResponseMessages };
+    const finish = {
+      type: "finish-step",
+      finishReason: "other",
+      rawFinishReason: agentRawFinishReason,
+      usage: agentTotalUsage,
+    };
+    const start = { type: "start-step" };
+    let options = makeOptions();
+    if (kind === "visible text") {
+      agentAssistantParts = [{ type: "text", text: "Visible work" }];
+      agentStreamParts = [
+        start,
+        { type: "text-start", id: "t" },
+        { type: "text-delta", id: "t", delta: "Visible work" },
+        { type: "text-end", id: "t" },
+        finish,
+      ];
+    } else if (kind === "partial tool input") {
+      // The receipt fails to reconstruct the incomplete tool. A partial UI
+      // input chunk is still evidence that the request must not replay.
+      agentStreamParts = [
+        start,
+        {
+          type: "tool-input-start",
+          toolCallId: "partial",
+          toolName: "fixture_tool",
+        },
+        {
+          type: "tool-input-delta",
+          toolCallId: "partial",
+          inputTextDelta: "{",
+        },
+        finish,
+      ];
+    } else if (kind === "completed tool") {
+      agentAssistantParts = [
+        {
+          type: "tool-fixture_tool",
+          toolCallId: "completed",
+          state: "output-available",
+          input: {},
+          output: { ok: true },
+        },
+      ];
+      agentStreamParts = [
+        start,
+        {
+          type: "tool-input-available",
+          toolCallId: "completed",
+          toolName: "fixture_tool",
+          input: {},
+        },
+        {
+          type: "tool-output-available",
+          toolCallId: "completed",
+          output: { ok: true },
+        },
+        finish,
+      ];
+    } else if (kind === "unsettled prior tool") {
+      const previous = {
+        id: "assistant-1",
+        role: "assistant" as const,
+        parts: [
+          {
+            type: "tool-fixture_tool",
+            toolCallId: "uncertain",
+            state: "input-streaming",
+            input: {},
+          },
+        ],
+      };
+      options = makeOptions({ messages: [previous] });
+      agentAssistantParts = previous.parts;
+      agentStreamParts = [start, finish];
+    } else {
+      agentStreamParts = [start, finish];
+    }
+    if (kind === "user cancellation") {
+      onAgentAttempt = () => {
+        runStatus = "cancelled";
+      };
+    }
+    await runAgentWorkflow(options);
+    expect(agentStreamAttempts).toBe(1);
+    expect(sleepCalls).toHaveLength(0);
+  });
+
+  test("actual compatible wire missing finish reason after a completed tool never replays it", async () => {
+    const nativeFetch = globalThis.fetch;
+    let providerCalls = 0,
+      toolCalls = 0;
+    const model = sharedProvider("hy4-flash", {
+      protocol: "openai-chat",
+      config: { baseURL: "https://fixture.invalid/v1", apiKey: "fixture-only" },
+    });
+    const chunk = {
+      id: "fixture",
+      object: "chat.completion.chunk",
+      model: "hy4-flash",
+      created: 1,
+    };
+    const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+      expect(String(input)).toBe("https://fixture.invalid/v1/chat/completions");
+      providerCalls++;
+      return new Response(
+        [
+          frame({
+            ...chunk,
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  role: "assistant",
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: "fixture-call",
+                      type: "function",
+                      function: { name: "fixture_tool", arguments: "{}" },
+                    },
+                  ],
+                },
+                finish_reason: null,
+              },
+            ],
+          }),
+          frame({
+            ...chunk,
+            choices: [],
+            usage: {
+              prompt_tokens: 10,
+              completion_tokens: 5,
+              total_tokens: 15,
+            },
+          }),
+          "data: [DONE]\n\n",
+        ].join(""),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    }) as typeof fetch;
+    sdkStreamFixture = () =>
+      realAiModule.streamText({
+        model,
+        prompt: "synthetic fixture",
+        maxRetries: 0,
+        stopWhen: realAiModule.stepCountIs(1),
+        tools: {
+          fixture_tool: realAiModule.tool({
+            inputSchema: z.object({}),
+            execute: async () => {
+              toolCalls++;
+              return { ok: true };
+            },
+          }),
+        },
+      });
+    try {
+      await runAgentWorkflow(makeOptions());
+      expect(providerCalls).toBe(1);
+      expect(toolCalls).toBe(1);
+      expect(sleepCalls).toHaveLength(0);
+      const final = spies.persistFinalAssistantMessage.mock.calls.at(
+        -1,
+      )?.[1] as WebAgentUIMessage;
+      expect(final.parts).toContainEqual(
+        expect.objectContaining({
+          type: "tool-fixture_tool",
+          state: "output-available",
+        }),
+      );
+    } finally {
+      globalThis.fetch = nativeFetch;
+    }
+  });
+
+  test("managed review recovery never substitutes a textual answer for a verified submission", async () => {
+    agentFinishReason = "other";
+    agentRawFinishReason = undefined;
+    agentAssistantParts = [];
+    agentResponseMessages = [];
+    agentResponse = { messages: [] };
+    agentStreamParts = [
+      { type: "start-step" },
+      { type: "finish-step", finishReason: "other", usage: agentTotalUsage },
+    ];
+    onDurableSleep = () => {
+      agentFinishReason = "stop";
+      agentRawFinishReason = "stop";
+      agentAssistantParts = [
+        { type: "text", text: "Unverified review verdict" },
+      ];
+      agentResponseMessages = [
+        {
+          role: "assistant",
+          content: [{ type: "text", text: "Unverified review verdict" }],
+        },
+      ];
+      agentResponse = { messages: agentResponseMessages };
+      agentStreamParts = [
+        { type: "start-step" },
+        { type: "text-start", id: "text" },
+        { type: "text-delta", id: "text", delta: "Unverified review verdict" },
+        { type: "text-end", id: "text" },
+        {
+          type: "finish-step",
+          finishReason: "stop",
+          rawFinishReason: "stop",
+          usage: agentTotalUsage,
+        },
+      ];
+    };
+    await runAgentWorkflow(
+      makeOptions({
+        prReviewRunId: "fixture-review",
+        unattended: true,
+        maxSteps: 10,
+      }),
+    );
+    expect(agentStreamAttempts).toBe(2);
+    expect(sleepCalls).toHaveLength(1);
+    expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+      expect.objectContaining({ workflowStatus: "failed", assistantText: "" }),
+    );
+  });
 
   test("malformed SDK receipt collection uses observed text recovery instead of crashing", async () => {
     agentReceiptCollectionOverride = { value: undefined };
