@@ -33,21 +33,32 @@ let storageFailure = false;
 let attachedCalls = 0;
 let claimAllowed = true;
 let configured = true;
+let claimPrice = 0;
+let settledPrice = 0;
 let currentModel: GatewayImageModel | null = model;
 const originalFetch = globalThis.fetch;
 const png = makeGatewayPng();
 
 mock.module("server-only", () => ({}));
-const { imageDimensions } = await import("./image-catalog");
+const { imageDimensions, quoteImagePair, minImageTariffMicros } =
+  await import("./image-catalog");
 mock.module("./image-catalog", () => ({
   imageDimensions,
+  quoteImagePair,
+  minImageTariffMicros,
   isGatewayImageGenerationEnabled: () => enabled,
 }));
-mock.module("./image-catalog-server", () => ({
-  resolveDefaultGatewayImageModel: async () => currentModel,
+mock.module("./image-user-access", () => ({
+  resolveUserGatewayImageModel: async () => currentModel,
 }));
 mock.module("./image-dispatch-store", () => ({
-  claimImageDispatch: async () => (claimAllowed ? claim : null),
+  claimImageDispatch: async (
+    _identity: unknown,
+    selected: GatewayImageModel,
+  ) => {
+    claimPrice = selected.costMicros;
+    return claimAllowed ? { ...claim, priceMicros: selected.costMicros } : null;
+  },
   markImageDispatchUnknown: async () => {
     unknownCalls++;
   },
@@ -60,8 +71,13 @@ mock.module("./image-dispatch-store", () => ({
     attachedCalls++;
     return true;
   },
-  settleImageDispatch: async () => {
+  settleImageDispatch: async (
+    _claim: unknown,
+    _receipt: string,
+    costMicros: number,
+  ) => {
     settledCalls++;
+    settledPrice = costMicros;
     if (settlementFailure) throw new Error("fixture-db");
     return { balanceCents: 10, duplicate: false };
   },
@@ -92,6 +108,8 @@ beforeEach(() => {
   attachedCalls = 0;
   claimAllowed = true;
   configured = true;
+  claimPrice = 0;
+  settledPrice = 0;
   currentModel = model;
   process.env.GATEWAY_BASE_URL = "https://gateway.fixture.invalid/v1";
   process.env.GATEWAY_API_KEY = "fixture-not-real";
@@ -103,12 +121,28 @@ beforeEach(() => {
       );
       expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(claim.id);
       gatewayCalls++;
+      const request = JSON.parse(String(init?.body)) as {
+        size: string;
+        quality?: string;
+        max_cost_usd: number;
+        image_quote_version?: string;
+      };
       return Response.json(
         {
           id: "fixture-receipt-20261227",
           operation_id: claim.id,
           model: model.id,
-          usage: { images: 1, cost_usd: receiptFailure ? 1 : 0.02472 },
+          usage: {
+            images: 1,
+            cost_usd: receiptFailure ? 1 : request.max_cost_usd,
+          },
+          ...(request.image_quote_version
+            ? {
+                size: request.size,
+                quality: request.quality,
+                image_quote_version: request.image_quote_version,
+              }
+            : {}),
           data: [{ b64_json: png }],
         },
         { headers: { "x-gateway-request-id": "fixture-receipt-20261227" } },
@@ -220,4 +254,40 @@ test("storage failure retains verified provider receipt but never settles or reg
   expect(verifiedCalls).toBe(1);
   expect(attachedCalls).toBe(0);
   expect(settledCalls).toBe(0);
+});
+
+test("agent quality override reserves and settles the selected matrix price, not default", async () => {
+  enabled = true;
+  currentModel = {
+    ...model,
+    tariffs: [
+      { size: "1024x1024", quality: "low", costMicros: 24720 },
+      { size: "1024x1024", quality: "high", costMicros: 107000 },
+    ],
+    quoteVersion: "c".repeat(64),
+  };
+  const onSettled = mock(() => {});
+  const ctx = await context(true, onSettled);
+  expect(ctx).toBeDefined();
+  await expect(
+    ctx!.generate({ ...input, quality: "unsupported" }),
+  ).rejects.toThrow("image_unavailable");
+  expect(gatewayCalls).toBe(0);
+  const result = await ctx!.generate({ ...input, quality: "high" });
+  expect(result).toMatchObject({
+    costUsd: 0.107,
+    quality: "high",
+    size: "1024x1024",
+  });
+  expect(claimPrice).toBe(107000);
+  expect(settledPrice).toBe(107000);
+  expect(onSettled).toHaveBeenCalledWith(107000, 10);
+  expect(gatewayCalls).toBe(1);
+});
+test("saved selected image access removed after capability creation never falls back", async () => {
+  enabled = true;
+  const ctx = await context();
+  currentModel = null;
+  await expect(ctx!.generate(input)).rejects.toThrow("image_unavailable");
+  expect(gatewayCalls).toBe(0);
 });

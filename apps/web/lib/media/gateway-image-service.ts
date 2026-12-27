@@ -2,13 +2,14 @@ import "server-only";
 import type { GenerateImageToolContext } from "@entry-agents/agent";
 import {
   isGatewayImageGenerationEnabled,
+  minImageTariffMicros,
   type GatewayImageModel,
 } from "./image-catalog";
-import { resolveDefaultGatewayImageModel } from "./image-catalog-server";
+import { resolveUserGatewayImageModel } from "./image-user-access";
 import {
   isImageGenerationConfigured,
   requestGatewayImage,
-  resolveGatewayImageSize,
+  resolveGatewayImageQuote,
   buildGeneratedImageResult,
 } from "./gateway-image-transport";
 import {
@@ -50,16 +51,13 @@ async function accessAllowed(
     return false;
   const plan = getPlanDefinition(state.plan);
   if (plan.id === "free") {
-    const {
-      getFreeTierGateStatus,
-      getFreeTierModelId,
-      parseAdminFreeTierModels,
-    } = await import("@/lib/db/platform-settings");
+    const { getFreeTierGateStatus } =
+      await import("@/lib/db/platform-settings");
     const gate = await getFreeTierGateStatus();
     if (!gate.enabled) return false;
-    const config = parseAdminFreeTierModels(await getFreeTierModelId());
-    if (!config.allowAll && !config.allowedModelIds.includes(model.id))
-      return false;
+    // The explicitly opted-in Free image allowlist is checked separately
+    // by resolveUserGatewayImageModel; never treat a text allowlist as
+    // permission to select an image model.
   }
   if (plan.usageWindows) {
     const { evaluateModelCreditPacing } =
@@ -95,11 +93,15 @@ export async function createGatewayImageContext(
   )
     return undefined;
   try {
-    const model = await resolveDefaultGatewayImageModel();
+    const model = await resolveUserGatewayImageModel(identity.userId);
     if (
       !model ||
-      !budget.maySpend(model.costMicros) ||
-      !(await accessAllowed(identity.userId, model, budget.enforceCreditBlock))
+      !budget.maySpend(minImageTariffMicros(model)) ||
+      !(await accessAllowed(
+        identity.userId,
+        { ...model, costMicros: minImageTariffMicros(model) },
+        budget.enforceCreditBlock,
+      ))
     )
       return undefined;
   } catch {
@@ -108,7 +110,7 @@ export async function createGatewayImageContext(
 
   return {
     generate: async (params) => {
-      // Every tool call re-reads the current admin default and access. A stale
+      // Every tool call re-reads the user choice, image policy and access. A stale
       // callback cannot dispatch after the gate, model or price is disabled.
       if (
         !isGatewayImageGenerationEnabled() ||
@@ -116,22 +118,24 @@ export async function createGatewayImageContext(
         params.signal?.aborted
       )
         throw new Error("image_unavailable");
-      const model = await resolveDefaultGatewayImageModel();
-      const size = model && resolveGatewayImageSize(model, params.aspectRatio);
+      const model = await resolveUserGatewayImageModel(identity.userId);
+      const quote =
+        model &&
+        resolveGatewayImageQuote(model, params.aspectRatio, params.quality);
       if (
         !model ||
-        !size ||
-        !budget.maySpend(model.costMicros) ||
+        !quote ||
+        !budget.maySpend(quote.costMicros) ||
         !(await accessAllowed(
           identity.userId,
-          model,
+          { ...model, costMicros: quote.costMicros },
           budget.enforceCreditBlock,
         ))
       )
         throw new Error("image_unavailable");
       const claim = await claimImageDispatch(
         { ...identity, toolCallId: params.toolCallId },
-        model,
+        { ...model, costMicros: quote.costMicros },
         budget.enforceCreditBlock,
       );
       if (!claim) throw new Error("image_unavailable");
@@ -140,7 +144,8 @@ export async function createGatewayImageContext(
         const verified = await requestGatewayImage({
           prompt: params.prompt,
           model,
-          size,
+          size: quote.size,
+          quality: quote.quality,
           operationId: claim.id,
           signal: params.signal,
         });

@@ -19,6 +19,13 @@ const generateImageInputSchema = z.object({
     .optional()
     .default("1:1")
     .describe("Aspect ratio of the generated image (default '1:1')."),
+  quality: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]{1,32}$/)
+    .optional()
+    .describe(
+      "Quality supported by the user's selected image model (e.g. low, medium, high). Omit to use its configured default. Unsupported quality cannot be substituted.",
+    ),
   filename: z
     .string()
     .max(120)
@@ -48,6 +55,7 @@ export interface GenerateImageToolOutput {
   filePath?: string | null;
   costUsd?: number;
   size?: string;
+  quality?: string;
   error?: string;
 }
 
@@ -66,7 +74,7 @@ export const generateImageTool = tool({
     "Generate a high-quality raster image (illustration, hero visual, icon, UI asset, or photo) from a text prompt and display it inline in the chat. No workspace is requested by default. Set saveToWorkspace=true only when the task needs a PNG file under .entry-images/ for use in code. Managed image generation may consume image credit. If generation fails, do not retry automatically.",
   inputSchema: generateImageInputSchema,
   execute: async (
-    { prompt, aspectRatio, filename, saveToWorkspace },
+    { prompt, aspectRatio, quality, filename, saveToWorkspace },
     { experimental_context, toolCallId, abortSignal },
   ): Promise<GenerateImageToolOutput> => {
     const ctx = experimental_context as AgentContext | undefined;
@@ -84,6 +92,7 @@ export const generateImageTool = tool({
       const result = await ctx.generateImage.generate({
         prompt,
         aspectRatio,
+        ...(quality !== undefined ? { quality } : {}),
         filename,
         toolCallId,
         signal: abortSignal,
@@ -126,6 +135,10 @@ export const generateImageTool = tool({
         ...(typeof result.size === "string" &&
         /^[1-9][0-9]{0,3}x[1-9][0-9]{0,3}$/.test(result.size)
           ? { size: result.size }
+          : {}),
+        ...(typeof result.quality === "string" &&
+        /^[A-Za-z0-9_-]{1,32}$/.test(result.quality)
+          ? { quality: result.quality }
           : {}),
         ...(typeof result.costUsd === "number" &&
         Number.isFinite(result.costUsd) &&

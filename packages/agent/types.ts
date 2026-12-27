@@ -472,12 +472,14 @@ export interface GenerateImageToolResult {
   costUsd?: number;
   /** Actual pixel dimensions verified by the gateway, when available. */
   size?: string;
+  quality?: string;
 }
 
 export interface GenerateImageToolContext {
   generate: (params: {
     prompt: string;
     aspectRatio: GenerateImageAspectRatio;
+    quality?: string;
     filename?: string;
     toolCallId: string;
     signal?: AbortSignal;
