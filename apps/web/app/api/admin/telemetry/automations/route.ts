@@ -86,10 +86,10 @@ export async function POST(req: Request) {
     const overdueIds = await listOverdueActiveAutomationIds(25);
     let kicked = 0;
     for (const automationId of overdueIds) {
-      await ensureAutomationSchedulerRunning(automationId, {
+      const runId = await ensureAutomationSchedulerRunning(automationId, {
         forceRestart: true,
-      }).catch(() => {});
-      kicked++;
+      }).catch(() => null);
+      if (runId) kicked++;
     }
 
     return NextResponse.json({ reconciled: kicked });

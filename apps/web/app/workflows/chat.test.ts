@@ -216,6 +216,7 @@ const spies = {
 };
 
 let testSessionRecord: {
+  kind?: "automation" | "pr_review";
   id: string;
   userId: string;
   autoCommitPushOverride: boolean | null;
@@ -3858,6 +3859,30 @@ describe("runAgentWorkflow", () => {
     } finally {
       testBillingPlan = previousPlan;
       testChatRecord.modelId = previousModel;
+    }
+  });
+
+  test("managed session inference is blocked after a downgrade independently of launch route", async () => {
+    const previous = testBillingPlan;
+    try {
+      testBillingPlan = "free";
+      for (const kind of ["automation", "pr_review"] as const) {
+        testSessionRecord.kind = kind;
+        await runAgentWorkflow(makeOptions());
+        const persisted =
+          spies.persistFinalAssistantMessage.mock.calls.at(-1)?.[1];
+        expect(persisted).toMatchObject({
+          metadata: { turnErrorCode: "SETUP_BLOCKED" },
+        });
+        expect(JSON.stringify(persisted)).toContain(
+          "require an active paid plan",
+        );
+      }
+      expect(agentStreamAttempts).toBe(0);
+      expect(spies.resolveChatSandboxRuntime).not.toHaveBeenCalled();
+    } finally {
+      testBillingPlan = previous;
+      delete testSessionRecord.kind;
     }
   });
 

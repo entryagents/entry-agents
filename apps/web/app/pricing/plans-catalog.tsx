@@ -35,6 +35,7 @@ export interface PlanRow {
   priceNgn?: number;
   creditGrantCents: number;
   modelAccess: "starter-only" | "all";
+  managedFeatures: { automations: boolean; prReviews: boolean };
   dailyPromptLimit?: number | null;
   backgroundRunLabel: string;
   maxConcurrentVms: number;

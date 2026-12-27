@@ -1,5 +1,7 @@
 "use client";
 
+import type { ManagedFeatureAccess } from "@/lib/billing/managed-feature-access";
+
 import {
   ArrowUpRight,
   GitPullRequest,
@@ -79,11 +81,13 @@ function ReviewSettings({
   repo,
   config,
   onSaved,
+  canEnable,
 }: {
   owner: string;
   repo: string;
   config: RepoReviewConfigDto;
   onSaved: (c: RepoReviewConfigDto) => void;
+  canEnable: boolean;
 }) {
   const [draft, setDraft] = useState(config);
   const [ignorePatterns, setIgnorePatterns] = useState(
@@ -174,6 +178,12 @@ function ReviewSettings({
               <input
                 type="checkbox"
                 checked={draft[toggle.field]}
+                disabled={
+                  !canEnable &&
+                  (toggle.field === "enabled" ||
+                    toggle.field === "triggerOnMention") &&
+                  !draft[toggle.field]
+                }
                 onChange={(e) =>
                   setDraft((prev) => ({
                     ...prev,
@@ -233,7 +243,13 @@ function ReviewSettings({
             placeholder="*.lock, dist/*, docs/*"
           />
         </label>
-        <Button type="button" onClick={() => void save()} disabled={saving}>
+        <Button
+          type="button"
+          onClick={() => void save()}
+          disabled={
+            saving || (!canEnable && (draft.enabled || draft.triggerOnMention))
+          }
+        >
           {saving ? "Saving…" : "Save settings"}
         </Button>
       </fieldset>
@@ -476,9 +492,13 @@ export function GitHubPrReviewsPanel({
     data: configData,
     error: configError,
     mutate: refreshConfig,
-  } = useSWR<{ config: RepoReviewConfigDto }>(configUrl, fetcherNoStore, {
-    revalidateOnFocus: false,
-  });
+  } = useSWR<{ config: RepoReviewConfigDto; access: ManagedFeatureAccess }>(
+    configUrl,
+    fetcherNoStore,
+    {
+      revalidateOnFocus: true,
+    },
+  );
 
   const currentHistoryKey = useRef(historyUrl);
   useEffect(() => {
@@ -510,6 +530,7 @@ export function GitHubPrReviewsPanel({
   const manualNumber = parseReviewPrNumber(manualPr);
   const currentManualPr = pullRequests.find((pr) => pr.number === manualNumber);
   const canStart = Boolean(
+    configData?.access.allowed &&
     manualNumber &&
     !triggering &&
     (!currentManualPr ||
@@ -649,6 +670,19 @@ export function GitHubPrReviewsPanel({
         </div>
       </header>
 
+      {configData && !configData.access.allowed ? (
+        <div
+          role="status"
+          className="rounded-lg border bg-muted/20 p-3 text-sm text-muted-foreground"
+        >
+          {configData.access.reason}{" "}
+          {configData.access.code === "PLAN_UPGRADE_REQUIRED" ? (
+            <Link className="font-medium underline" href="/pricing">
+              View plans
+            </Link>
+          ) : null}
+        </div>
+      ) : null}
       {!liveMetadataAvailable ? (
         <div
           role="status"
@@ -692,8 +726,9 @@ export function GitHubPrReviewsPanel({
               owner={owner}
               repo={repo}
               config={configData.config}
+              canEnable={configData.access.allowed}
               onSaved={(config) =>
-                void refreshConfig({ config }, { revalidate: false })
+                void refreshConfig({ ...configData, config })
               }
             />
           ) : (

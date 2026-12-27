@@ -3,6 +3,11 @@ import {
   generateId,
   type InferUIMessageChunk,
 } from "ai";
+import { getUserManagedFeatureAccess } from "@/lib/billing/managed-feature-access-server";
+import {
+  managedFeatureForSessionKind,
+  managedFeatureDeniedResponse,
+} from "@/lib/billing/managed-feature-access";
 import { checkBotProtection } from "@/lib/botid";
 import { start } from "workflow/api";
 import type { WebAgentUIMessage } from "@/app/types";
@@ -126,6 +131,12 @@ export async function POST(req: Request) {
       },
       { status: 409 },
     );
+  }
+
+  const feature = managedFeatureForSessionKind(sessionRecord.kind);
+  if (feature) {
+    const access = await getUserManagedFeatureAccess(userId, feature);
+    if (!access.allowed) return managedFeatureDeniedResponse(access);
   }
 
   // Enforce maximum 5 attachments per message

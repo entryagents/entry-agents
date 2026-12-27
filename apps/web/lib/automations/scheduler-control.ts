@@ -1,4 +1,5 @@
 import "server-only";
+import { getUserManagedFeatureAccess } from "@/lib/billing/managed-feature-access-server";
 import { getRun, start } from "workflow/api";
 import { automationSchedulerWorkflow } from "@/app/workflows/automation-scheduler";
 
@@ -27,6 +28,12 @@ export async function ensureAutomationSchedulerRunning(
   if (!automation || automation.status !== "active") {
     return null;
   }
+
+  const access = await getUserManagedFeatureAccess(
+    automation.userId,
+    "automations",
+  );
+  if (!access.allowed) return null;
 
   if (automation.schedulerRunId) {
     if (opts?.forceRestart) {

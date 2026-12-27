@@ -1,5 +1,6 @@
 import { desc, eq, gte, isNotNull, sql } from "drizzle-orm";
 import { db } from "./client";
+import { managedFeatureCandidateFilter } from "./managed-feature-candidate-filter";
 import {
   automationRuns,
   automations,
@@ -235,8 +236,9 @@ export async function listOverdueActiveAutomationIds(
   const rows = await db
     .select({ id: automations.id })
     .from(automations)
+    .innerJoin(users, eq(users.id, automations.userId))
     .where(
-      sql`${automations.status} = 'active' and ${isNotNull(automations.nextRunAt)} and ${automations.nextRunAt} < ${overdueCutoff}`,
+      sql`${automations.status} = 'active' and ${isNotNull(automations.nextRunAt)} and ${automations.nextRunAt} < ${overdueCutoff} and ${managedFeatureCandidateFilter("automations")}`,
     )
     .limit(limit);
   return rows.map((r) => r.id);

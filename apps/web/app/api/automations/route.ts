@@ -1,3 +1,5 @@
+import { getUserManagedFeatureAccess } from "@/lib/billing/managed-feature-access-server";
+import { managedFeatureDeniedResponse } from "@/lib/billing/managed-feature-access";
 import { z } from "zod";
 import { requireAuthenticatedUser } from "@/app/api/chat/_lib/chat-context";
 import { ensureAutomationSchedulerRunning } from "@/lib/automations/scheduler-control";
@@ -39,12 +41,13 @@ export async function GET() {
   const auth = await requireAuthenticatedUser();
   if (!auth.ok) return auth.response;
 
-  const [automations, recentRuns] = await Promise.all([
+  const [automations, recentRuns, access] = await Promise.all([
     listAutomationsByUserId(auth.userId),
     listRecentAutomationRunsByUser(auth.userId, 50),
+    getUserManagedFeatureAccess(auth.userId, "automations"),
   ]);
 
-  return Response.json({ automations, recentRuns });
+  return Response.json({ automations, recentRuns, access });
 }
 
 export async function POST(req: Request) {
@@ -62,6 +65,9 @@ export async function POST(req: Request) {
       { status: 400 },
     );
   }
+
+  const access = await getUserManagedFeatureAccess(auth.userId, "automations");
+  if (!access.allowed) return managedFeatureDeniedResponse(access);
 
   const d = parsed.data;
   const validation = validateSchedule(

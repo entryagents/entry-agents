@@ -1,3 +1,5 @@
+import { getUserManagedFeatureAccess } from "@/lib/billing/managed-feature-access-server";
+import { managedFeatureDeniedResponse } from "@/lib/billing/managed-feature-access";
 import { z } from "zod";
 import { requireAuthenticatedUser } from "@/app/api/chat/_lib/chat-context";
 import { triggerPrReviewRun } from "@/lib/automations/runner";
@@ -30,6 +32,8 @@ export async function POST(req: Request) {
     );
   }
 
+  const access = await getUserManagedFeatureAccess(auth.userId, "prReviews");
+  if (!access.allowed) return managedFeatureDeniedResponse(access);
   const d = parsed.data;
   const config = await getRepoReviewConfig(
     auth.userId,
@@ -54,7 +58,14 @@ export async function POST(req: Request) {
   if (!result.triggered) {
     return Response.json(
       { error: result.reason ?? "Could not start PR review", ...result },
-      { status: 402 },
+      {
+        status:
+          result.code === "PLAN_UPGRADE_REQUIRED"
+            ? 403
+            : result.code === "BILLING_UNAVAILABLE"
+              ? 503
+              : 402,
+      },
     );
   }
 

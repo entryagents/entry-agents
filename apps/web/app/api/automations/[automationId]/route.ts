@@ -1,3 +1,5 @@
+import { getUserManagedFeatureAccess } from "@/lib/billing/managed-feature-access-server";
+import { managedFeatureDeniedResponse } from "@/lib/billing/managed-feature-access";
 import { z } from "zod";
 import { requireAuthenticatedUser } from "@/app/api/chat/_lib/chat-context";
 import {
@@ -96,6 +98,13 @@ export async function PATCH(req: Request, context: RouteContext) {
   }
 
   const nextStatus = d.status ?? existing.status;
+  if (nextStatus === "active") {
+    const access = await getUserManagedFeatureAccess(
+      auth.userId,
+      "automations",
+    );
+    if (!access.allowed) return managedFeatureDeniedResponse(access);
+  }
   const resuming = d.status === "active" && existing.status !== "active";
   const pausing = d.status === "paused" && existing.status === "active";
 

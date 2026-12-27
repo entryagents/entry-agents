@@ -1,3 +1,8 @@
+import { getUserManagedFeatureAccess } from "@/lib/billing/managed-feature-access-server";
+import {
+  managedFeatureForSessionKind,
+  managedFeatureDeniedResponse,
+} from "@/lib/billing/managed-feature-access";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import { chats, chatMessages, chatSteeringInbox } from "@/lib/db/schema";
@@ -157,6 +162,12 @@ export async function POST(req: Request, context: RouteContext) {
       },
       { status: 409 },
     );
+  }
+
+  const feature = managedFeatureForSessionKind(auth.sessionRecord.kind);
+  if (feature) {
+    const access = await getUserManagedFeatureAccess(auth.userId, feature);
+    if (!access.allowed) return managedFeatureDeniedResponse(access);
   }
 
   const body = (await req.json().catch(() => ({}))) as {

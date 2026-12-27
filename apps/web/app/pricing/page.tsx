@@ -66,6 +66,7 @@ async function getInitialPlans(): Promise<{
       creditGrantCents: plan.creditGrantCents,
       usageWindows: plan.usageWindows ?? null,
       modelAccess: plan.modelAccess,
+      managedFeatures: plan.managedFeatures,
       dailyPromptLimit: plan.dailyPromptLimit ?? null,
       backgroundRunLabel: plan.backgroundRunLabel,
       maxConcurrentVms: plan.maxConcurrentVms,

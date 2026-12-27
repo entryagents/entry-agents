@@ -6,6 +6,8 @@ import { generateId } from "ai";
 import { getRun, getHookByToken, start } from "workflow/api";
 import { runAgentWorkflow } from "@/app/workflows/chat";
 import type { WebAgentUIMessage } from "@/app/types";
+import { getUserManagedFeatureAccess } from "@/lib/billing/managed-feature-access-server";
+import type { ManagedAccessCode } from "@/lib/billing/managed-feature-access";
 import { getUserBillingState } from "@/lib/billing/credit-ledger";
 import {
   createAutomationRun,
@@ -116,8 +118,15 @@ export async function triggerAutomationRun(params: {
   chatId?: string;
   sessionId?: string;
   reason?: string;
+  code?: ManagedAccessCode;
 }> {
   const { automation, triggerType } = params;
+  const access = await getUserManagedFeatureAccess(
+    automation.userId,
+    "automations",
+  );
+  if (!access.allowed)
+    return { triggered: false, reason: access.reason, code: access.code };
 
   const creditCheck = await checkUserCanAffordRun(automation.userId);
   if (!creditCheck.ok) {
@@ -205,6 +214,27 @@ export async function triggerAutomationRun(params: {
     onlyIfActiveStreamId: null,
   }).catch(() => {});
 
+  const finalAccess = await getUserManagedFeatureAccess(
+    automation.userId,
+    "automations",
+  );
+  if (!finalAccess.allowed) {
+    await finalizeAutomationRunRecord({
+      runId: runRecord.id,
+      automationId: automation.id,
+      status: "failed",
+      errorMessage: finalAccess.reason,
+    });
+    await setChatRunStatus(chatRecord.id, "failed", {
+      onlyIfActiveStreamId: null,
+    }).catch(() => {});
+    return {
+      triggered: false,
+      runId: runRecord.id,
+      reason: finalAccess.reason,
+      code: finalAccess.code,
+    };
+  }
   let wfRun: Awaited<ReturnType<typeof start>>;
   try {
     wfRun = await start(
@@ -294,6 +324,7 @@ type PrReviewRunRequest = {
 };
 type PrReviewRunResult = {
   triggered: boolean;
+  code?: ManagedAccessCode;
   runId?: string;
   chatId?: string;
   sessionId?: string;
@@ -309,6 +340,9 @@ function isAutomaticReview(request: PrReviewRunRequest): boolean {
 export async function triggerPrReviewRun(
   request: PrReviewRunRequest,
 ): Promise<PrReviewRunResult> {
+  const access = await getUserManagedFeatureAccess(request.userId, "prReviews");
+  if (!access.allowed)
+    return { triggered: false, reason: access.reason, code: access.code };
   if (!isAutomaticReview(request)) return triggerPrReviewRunInternal(request);
   const auth = request.automaticAuthorization;
   if (
@@ -449,6 +483,16 @@ async function reconcileAutomaticReviewReceipt(
     );
     return { triggered: false, reason: "Deferred automatic review expired." };
   }
+  const planAccess = await getUserManagedFeatureAccess(
+    request.userId,
+    "prReviews",
+  );
+  if (!planAccess.allowed)
+    return {
+      triggered: false,
+      reason: planAccess.reason,
+      code: planAccess.code,
+    };
   const release = await claimAutomaticPrReviewAdmission(request).catch(
     () => null,
   );
@@ -623,6 +667,22 @@ async function triggerPrReviewRunInternal(
   automaticClaim?: AutomaticPrReviewRequestRow,
 ): Promise<PrReviewRunResult> {
   let params = request;
+  const planAccess = await getUserManagedFeatureAccess(
+    params.userId,
+    "prReviews",
+  );
+  if (!planAccess.allowed) {
+    if (automaticClaim?.claimToken)
+      await discardUnstartedAutomaticReview(
+        automaticClaim.id,
+        automaticClaim.claimToken,
+      );
+    return {
+      triggered: false,
+      reason: planAccess.reason,
+      code: planAccess.code,
+    };
+  }
   if (!automaticClaim) {
     // Prove that the billed Entry user has repository write access and the
     // app installation covers this repository before spending any credits.
@@ -827,6 +887,10 @@ async function triggerPrReviewRunInternal(
       githubLogin: original.actorLogin,
       authorAssociation: null,
     }).catch(() => false);
+    const finalPlanAccess = await getUserManagedFeatureAccess(
+      params.userId,
+      "prReviews",
+    );
     const creditStillAvailable = await checkUserCanAffordRun(
       params.userId,
       true,
@@ -840,6 +904,7 @@ async function triggerPrReviewRunInternal(
     if (
       !configStillValid ||
       !actorStillAllowed ||
+      !finalPlanAccess.allowed ||
       !creditStillAvailable.ok ||
       !freshHead ||
       freshHead.sha.toLowerCase() !== params.headSha.toLowerCase() ||
@@ -876,6 +941,29 @@ async function triggerPrReviewRunInternal(
     }
   }
 
+  if (!automaticClaim) {
+    const finalAccess = await getUserManagedFeatureAccess(
+      params.userId,
+      "prReviews",
+    );
+    if (!finalAccess.allowed) {
+      await finalizePrReviewRunRecord({
+        runId: runRecord.id,
+        status: "failed",
+        onlyIfActive: true,
+        errorMessage: finalAccess.reason,
+      });
+      await setChatRunStatus(chatRecord.id, "failed", {
+        onlyIfActiveStreamId: null,
+      }).catch(() => {});
+      return {
+        triggered: false,
+        runId: runRecord.id,
+        reason: finalAccess.reason,
+        code: finalAccess.code,
+      };
+    }
+  }
   let wfRun: Awaited<ReturnType<typeof start>>;
   try {
     wfRun = await start(

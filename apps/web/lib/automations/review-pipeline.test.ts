@@ -45,6 +45,11 @@ let separateChatCreates: number;
 let separateMessageCreates: number;
 let atomicSetupCalls: number;
 let balanceCents: number;
+let billedPlan: string;
+let billingAnchor: Date | null;
+let adminUser: boolean;
+let billingReads: number;
+let downgradeAfter: number;
 let permissionChecks: number;
 let denyAfter: number;
 const touched = new Set<string>();
@@ -89,7 +94,8 @@ mock.module("@/app/workflows/chat", () => ({
 }));
 mock.module("@/lib/billing/credit-ledger", () => ({
   getUserBillingState: async () => ({
-    plan: "builder",
+    plan: ++billingReads > downgradeAfter ? "free" : billedPlan,
+    billingCycleAnchor: billingAnchor,
     creditBalanceCents: balanceCents,
   }),
 }));
@@ -97,7 +103,7 @@ mock.module("@/lib/db/user-preferences", () => ({
   getUserPreferences: async () => ({ defaultModelId: "fixture-model" }),
 }));
 mock.module("@/lib/db/users", () => ({
-  isUserAdmin: async () => false,
+  isUserAdmin: async () => adminUser,
   findUserIdByGitHubAccount: async () => null,
 }));
 mock.module("@/lib/db/installations", () => ({
@@ -320,6 +326,7 @@ const {
   stopChatBackedAutomationOrReview,
   reconcileDeferredAutomaticReviews,
   triggerPrReviewRun,
+  triggerAutomationRun,
 } = await import("./runner");
 const { POST } = await import("@/app/api/github/webhook/route");
 const { finalizeAutomationOrPrReviewRun } = await import("./finalize");
@@ -341,6 +348,11 @@ beforeEach(() => {
   separateMessageCreates = 0;
   atomicSetupCalls = 0;
   balanceCents = 100;
+  billedPlan = "builder_monthly";
+  billingAnchor = null;
+  adminUser = false;
+  billingReads = 0;
+  downgradeAfter = Infinity;
   permissionChecks = 0;
   denyAfter = Infinity;
   touched.clear();
@@ -1024,4 +1036,64 @@ test("automatic setup uses claimed bundle once and manual review preserves stand
     separateChatCreates,
     separateMessageCreates,
   ]).toEqual([1, 1, 1, 1]);
+});
+
+test("free or expired users cannot launch webhook PR reviews, admins can", async () => {
+  billedPlan = "free";
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(intents.size).toBe(0);
+  expect(startCount).toBe(0);
+  expect(session).toBeUndefined();
+  billedPlan = "sprint_weekly";
+  billingAnchor = new Date(Date.now() - 8 * 86400_000);
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(startCount).toBe(0);
+  adminUser = true;
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
+  expect(startCount).toBe(1);
+});
+
+test("pending receipt rechecks billed owner entitlement before retry", async () => {
+  balanceCents = 0;
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(intents.get(sha)?.state).toBe("pending");
+  balanceCents = 100;
+  billedPlan = "free";
+  expect(await reconcileDeferredAutomaticReviews()).toBe(0);
+  expect(startCount).toBe(0);
+  billedPlan = "sprint_monthly";
+  expect(await reconcileDeferredAutomaticReviews()).toBe(1);
+  expect(startCount).toBe(1);
+});
+
+test("downgrade while automatic review sets up prevents workflow start", async () => {
+  downgradeAfter = 4;
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(startCount).toBe(0);
+});
+
+test("manual review and manual/scheduled automation admission deny free plan before allocation", async () => {
+  billedPlan = "free";
+  expect(
+    await triggerPrReviewRun({
+      userId: "user_fixture",
+      repoOwner: "owner",
+      repoName: "repo",
+      prNumber: 7,
+      headSha: sha,
+      triggerType: "manual",
+    }),
+  ).toMatchObject({ triggered: false, code: "PLAN_UPGRADE_REQUIRED" });
+  for (const triggerType of ["manual", "scheduled"] as const) {
+    expect(
+      await triggerAutomationRun({
+        automation: { userId: "user_fixture" } as Parameters<
+          typeof triggerAutomationRun
+        >[0]["automation"],
+        triggerType,
+      }),
+    ).toMatchObject({ triggered: false, code: "PLAN_UPGRADE_REQUIRED" });
+  }
+  expect(startCount).toBe(0);
+  expect(session).toBeUndefined();
 });
