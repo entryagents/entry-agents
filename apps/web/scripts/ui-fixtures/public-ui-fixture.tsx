@@ -82,10 +82,12 @@ export function installPublicFixture(state: string, record: RecordCall) {
       ) {
         record("feedback-submit", JSON.parse(init.body));
         feedbackAttempts++;
-        if (state === "feedback-timeout" && feedbackAttempts === 1) {
+        if (state !== "feedback" && feedbackAttempts === 1) {
           record("feedback-timeout-signal", init.signal instanceof AbortSignal);
           return Promise.reject(
-            new DOMException("Fixture timeout", "TimeoutError"),
+            state === "feedback-timeout"
+              ? new DOMException("Fixture timeout", "TimeoutError")
+              : new TypeError("Fixture connection lost"),
           );
         }
         const response =

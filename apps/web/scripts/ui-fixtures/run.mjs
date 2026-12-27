@@ -2176,7 +2176,7 @@ async function publicCheck(page, viewport, theme, state, name) {
     await page.wait(
       "window.fixtureCalls.filter(c=>c[0]==='feedback-submit').length===1",
     );
-    if (state === "feedback-timeout") {
+    if (state !== "feedback") {
       equal(
         await page.evaluate(
           "window.fixtureCalls.find(c=>c[0]==='feedback-timeout-signal')?.[1]",
@@ -2236,9 +2236,9 @@ async function publicCheck(page, viewport, theme, state, name) {
     }
     await page.wait(`!(${button("Send feedback")}).disabled`);
     const errorMessage =
-      state === "feedback-timeout"
-        ? "Delivery unconfirmed. You can retry."
-        : "Could not send feedback. Try again.";
+      state === "feedback"
+        ? "Could not send feedback. Try again."
+        : "Delivery unconfirmed. You can retry.";
     await page.wait(
       `(${feedback}).querySelector('[role=alert]')?.innerText===${JSON.stringify(errorMessage)}`,
     );
@@ -2743,20 +2743,21 @@ try {
         "feedback",
         publicCheck,
       );
-  await runCase(
-    origin,
-    "public-ui",
-    {
-      name: "short320",
-      width: 320,
-      height: 480,
-      mobile: true,
-      panelWidth: "100%",
-    },
-    "dark",
-    "feedback-timeout",
-    publicCheck,
-  );
+  for (const state of ["feedback-timeout", "feedback-network"])
+    await runCase(
+      origin,
+      "public-ui",
+      {
+        name: "short320",
+        width: 320,
+        height: 480,
+        mobile: true,
+        panelWidth: "100%",
+      },
+      "dark",
+      state,
+      publicCheck,
+    );
   const passed = report.filter((item) => item.passed).length;
   console.log(
     `UI fixture contracts: ${passed}/${report.length} passed${mutateSpacing ? " (spacing mutation injected)" : ""}`,

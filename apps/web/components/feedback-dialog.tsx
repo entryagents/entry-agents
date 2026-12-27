@@ -90,7 +90,8 @@ export function FeedbackDialog({
       });
 
       if (!res.ok) {
-        throw new Error("Failed to submit feedback");
+        setError("Could not send feedback. Try again.");
+        return;
       }
 
       toast.success("Feedback submitted", {
@@ -100,15 +101,9 @@ export function FeedbackDialog({
       setMessage("");
       // Only known success closes the dialog while its request is in flight.
       onOpenChange(false);
-    } catch (cause) {
-      const unconfirmed =
-        cause instanceof DOMException &&
-        (cause.name === "TimeoutError" || cause.name === "AbortError");
-      setError(
-        unconfirmed
-          ? "Delivery unconfirmed. You can retry."
-          : "Could not send feedback. Try again.",
-      );
+    } catch {
+      // No HTTP response establishes whether the server accepted the request.
+      setError("Delivery unconfirmed. You can retry.");
     } finally {
       inFlight.current = false;
       setSubmitting(false);
