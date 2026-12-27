@@ -465,9 +465,9 @@ export function PlansCatalog({
         <p className="mx-auto mt-4 max-w-2xl text-center text-xs text-(--l-fg-3)">
           *Monthly prices compared with four weekly passes; savings vary by
           plan. Weekly passes last 7 days and monthly passes last one calendar
-          month from activation. Unused pass credits expire; purchased extra
-          credits do not. Credit caps are denominated in USD and reset as usage
-          ages out; your current reset times appear in Billing.
+          month (UTC) from activation. Unused pass credits expire; purchased
+          extra credits do not. Credit caps are denominated in USD and reset as
+          usage ages out; your current reset times appear in Billing.
         </p>
         {authError ? (
           <div
@@ -506,8 +506,9 @@ export function PlansCatalog({
               with the payment provider.
             </p>
             <p>
-              New passes replace unused existing pass credit. Extra credits are
-              kept.
+              Your new pass starts when payment is confirmed. It replaces any
+              existing pass period and unused pass credit, even when the old
+              pass has no credit left. Purchased Extra Credits are kept.
             </p>
             <div className="flex flex-wrap items-center gap-3">
               <button
@@ -619,7 +620,7 @@ export function PlansCatalog({
                           <span>
                             {pendingPlan === plan.id
                               ? "Redirecting…"
-                              : `Renew ${plan.name}`}
+                              : `New ${plan.name} pass`}
                           </span>
                           <ArrowRight
                             className="h-3.5 w-3.5"

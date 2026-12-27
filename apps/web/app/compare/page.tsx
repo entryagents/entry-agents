@@ -35,7 +35,7 @@ interface MatrixRow {
 const COMPARISON_ROWS: MatrixRow[] = [
   {
     feature: "Starting paid price",
-    entry: "$1.50 / 7d · $4 / 30d (one-time pass)",
+    entry: "$1.50 / 7d · $4 / month (one-time pass)",
     opencode: "Free OSS + BYOK · $10/mo Go",
     cursor: "$8/mo Plus · $30/mo Premium",
     claudeCode: "$20/mo Pro · $100/mo Max",
@@ -44,7 +44,7 @@ const COMPARISON_ROWS: MatrixRow[] = [
   },
   {
     feature: "Billing style",
-    entry: "One-time 7d / 30d pass · no auto-renew",
+    entry: "One-time weekly / monthly pass · no auto-renew",
     opencode: "BYOK or PAYG / monthly sub",
     cursor: "Monthly subscription",
     claudeCode: "Monthly sub (shared w/ chat)",
@@ -115,7 +115,7 @@ const HIGHLIGHTS = [
   },
   {
     title: "Pay once, including in Naira",
-    body: "No surprise monthly auto-renewal and no failed dollar cards. Grab a 7-day or 30-day pass with USD card or Naira bank transfer, local card, or USSD.",
+    body: "No surprise monthly auto-renewal and no failed dollar cards. Grab a 7-day or monthly pass (one UTC calendar month from activation) with USD card or Naira bank transfer, local card, or USSD.",
   },
   {
     title: "Real Linux VMs included",
@@ -312,7 +312,7 @@ export default function ComparePage() {
               Try it on your own repository
             </h2>
             <p className="mt-1 text-sm text-(--l-fg-2)">
-              Start free, or grab a one-time 7-day or 30-day pass anytime.
+              Start free, or grab a one-time 7-day or monthly pass anytime.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">

@@ -31,12 +31,12 @@ Key properties:
 
 ## Pricing and credits
 
-100% of every paid one-time pass goes straight to your model credit balance, with cloud Linux workspace hours included and no automatic renewal. Payments support USD cards and Naira bank transfer, local card, or USSD. Cloud workspaces and models share one balance: extra VM hours past your included allowance draw from your existing credit balance ($0.12/hr on 1 vCPU / 4 GB, $0.24/hr on 2 vCPU / 8 GB, $0.48/hr on 4 vCPU / 16 GB). Never-expiring Extra Credits ($5 / $20) can be added anytime on paid plans.
+100% of every paid one-time pass goes straight to your model credit balance, with cloud Linux workspace hours included and no automatic renewal. Monthly passes last one UTC calendar month from confirmed payment. A new pass replaces any existing pass period and unused pass credit; purchased Extra Credits are kept. Payments support USD cards and Naira bank transfer, local card, or USSD. Cloud workspaces and models share one balance: extra VM hours past your included allowance draw from your existing credit balance ($0.12/hr on 1 vCPU / 4 GB, $0.24/hr on 2 vCPU / 8 GB, $0.48/hr on 4 vCPU / 16 GB). Never-expiring Extra Credits ($5 / $20) can be added anytime on paid plans.
 
 - **Free ($0):** $0.50 starter credit, 5 prompts/day, starter models (see ${SITE_URL}/model), 1 cloud Linux VM (1 vCPU / 4 GB / 100 GB), 2 vCPU-hrs included VM compute, 30 min background runs, 7-day workspace snapshots.
-- **Sprint ($1.50/7d or $4/30d):** $1.50 (7-day) or $4 (30-day) model credit + active Flash stretch deals, all live gateway models (see ${SITE_URL}/model), 1 cloud Linux VM (1 vCPU / 4 GB / 100 GB), 6 vCPU-hrs (7-day) or 12 vCPU-hrs (30-day) VM included + balance-backed extra hours, 4h background runs, 7-day (7d) or 14-day (30d) snapshots.
-- **Builder ($3.50/7d or $10/30d):** $3.50 (7-day) or $10 (30-day) model credit + active Flash stretch deals, all live gateway models (see ${SITE_URL}/model), 3 concurrent cloud Linux VMs (1 vCPU / 4 GB / 100 GB), 10 vCPU-hrs (7-day) or 20 vCPU-hrs (30-day) VM included + balance-backed extra hours, 16h background runs, 14-day snapshots.
-- **Scale ($8/7d or $25/30d):** $8 (7-day) or $25 (30-day) model credit + active Flash stretch deals, all live gateway models (see ${SITE_URL}/model), 6 concurrent cloud Linux VMs (8 vCPUs total) with opt-in 2 vCPU / 8 GB and 4 vCPU / 16 GB sizes per project, 20 vCPU-hrs (7-day) or 60 vCPU-hrs (30-day) VM included + balance-backed extra hours, 24h background runs, 30-day snapshots.
+- **Sprint ($1.50/7d or $4/month):** $1.50 (7-day) or $4 (monthly) model credit + active Flash stretch deals, all live gateway models (see ${SITE_URL}/model), 1 cloud Linux VM (1 vCPU / 4 GB / 100 GB), 6 vCPU-hrs (7-day) or 12 vCPU-hrs (monthly) VM included + balance-backed extra hours, 4h background runs, 7-day (7d) or 14-day (monthly pass) snapshots.
+- **Builder ($3.50/7d or $10/month):** $3.50 (7-day) or $10 (monthly) model credit + active Flash stretch deals, all live gateway models (see ${SITE_URL}/model), 3 concurrent cloud Linux VMs (1 vCPU / 4 GB / 100 GB), 10 vCPU-hrs (7-day) or 20 vCPU-hrs (monthly) VM included + balance-backed extra hours, 16h background runs, 14-day snapshots.
+- **Scale ($8/7d or $25/month):** $8 (7-day) or $25 (monthly) model credit + active Flash stretch deals, all live gateway models (see ${SITE_URL}/model), 6 concurrent cloud Linux VMs (8 vCPUs total) with opt-in 2 vCPU / 8 GB and 4 vCPU / 16 GB sizes per project, 20 vCPU-hrs (7-day) or 60 vCPU-hrs (monthly) VM included + balance-backed extra hours, 24h background runs, 30-day snapshots.
 
 Current plans and checkout are at ${SITE_URL}/pricing. Side-by-side comparison against other cloud coding agents is at ${SITE_URL}/compare. Current model prices and context windows are at ${SITE_URL}/model.
 
@@ -45,7 +45,7 @@ Current plans and checkout are at ${SITE_URL}/pricing. Side-by-side comparison a
 - [Entry Agents](${SITE_URL}/): Product overview and sign-in.
 - [Builder guide](${SITE_URL}/guide): Quickstart paths, copy-ready prompt recipes, workspace controls, compute sizing, and turn-saving habits.
 - [Architecture](${SITE_URL}/ai-coding-agent): Cloud workspace vs local IDE copilot comparison, turn execution lifecycle, and isolation boundaries.
-- [Pricing](${SITE_URL}/pricing): One-time 7-day and 30-day passes (credit-backed, no auto-renew).
+- [Pricing](${SITE_URL}/pricing): One-time 7-day and monthly passes (credit-backed, no auto-renew).
 - [Compare](${SITE_URL}/compare): Honest side-by-side comparison vs. OpenCode, Cursor, Claude Code, Replit, and Devin.
 - [Models](${SITE_URL}/model): Supported models, prices, and context windows.
 - [About](${SITE_URL}/about): Why Entry Agents exists and engineering commitments.
@@ -58,7 +58,7 @@ Current plans and checkout are at ${SITE_URL}/pricing. Side-by-side comparison a
 - [llms.txt standard](https://llmstxt.org/): the convention this file and ${SITE_URL}/llms.txt follow.
 - [Schema.org](https://schema.org/): the vocabulary used by this site's structured data.
 - [Model prices and context windows](${SITE_URL}/model): current model choices, prices, and context windows.
-- [Pricing](${SITE_URL}/pricing): one-time 7-day and 30-day passes and included VM/credit details.
+- [Pricing](${SITE_URL}/pricing): one-time 7-day and monthly passes and included VM/credit details.
 - [Compare](${SITE_URL}/compare): cloud coding agent comparison.
 
 Canonical site: ${SITE_URL}
