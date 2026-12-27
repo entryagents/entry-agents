@@ -262,6 +262,11 @@ const callOptionsSchema = z.object({
   // Only server-side invocation code supplies this callback. It is never
   // serialized as a workflow argument or exposed as a user tool.
   preparedContextGuard: z.custom<PreparedContextGuard>().optional(),
+  // Server-owned per-invocation SDK stream error callback, never a model
+  // tool argument or durable workflow input.
+  onModelStreamError: z
+    .custom<(error: unknown) => void>((value) => typeof value === "function")
+    .optional(),
   lastKnownInputTokens: z.number().int().nonnegative().optional(),
   skipCompaction: z.boolean().optional(),
   unattended: z.boolean().optional(),
@@ -841,6 +846,12 @@ export const openAgent = new ToolLoopAgent({
       maxOutputTokens: options.maxOutputTokens ?? mainSelection.maxOutputTokens,
       tools: preparedTools,
       instructions: preparedInstructions,
+      ...(options.onModelStreamError
+        ? {
+            onError: ({ error }: { error: unknown }) =>
+              options.onModelStreamError?.(error),
+          }
+        : {}),
       ...(continuationMessages
         ? { messages: continuationMessages }
         : settings.messages
