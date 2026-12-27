@@ -82,10 +82,21 @@ try {
       "filter-race",
     ].map((state) => ({ v: viewports[0], state, screen: "chats" })),
     { v: viewports[0], state: "denied", screen: "chats" },
+    ...viewports.flatMap((v) => [
+      { v, state: "quick-jump", screen: "overview" },
+      { v, state: "nav-context", screen: "overview" },
+      { v, state: "legacy-tab", screen: "overview" },
+    ]),
   ];
   for (const { v, state, screen } of process.argv.includes("--chats-only")
     ? scenarios.filter((x) => x.screen === "chats")
-    : scenarios) {
+    : process.argv.includes("--nav-only")
+      ? scenarios.filter(
+          (x) =>
+            x.state === "ready" ||
+            ["quick-jump", "nav-context", "legacy-tab"].includes(x.state),
+        )
+      : scenarios) {
     const page = await createPage(browser, origin, v);
     try {
       const query = new URLSearchParams({
@@ -93,7 +104,10 @@ try {
         screen,
         theme: v.mobile ? "light" : "dark",
       });
-      if (screen === "overview") query.set("section", "live");
+      if (screen === "overview") {
+        if (state === "legacy-tab") query.set("tab", "feed");
+        else query.set("section", "live");
+      }
       await page.navigate("/index.html?" + query);
       await page.wait(
         'document.querySelector("main")?.innerText.includes("Admin")||document.querySelector("main")?.innerText.includes("404")',
@@ -130,6 +144,40 @@ try {
           await new Promise((resolve) => setTimeout(resolve, 900));
         }
       }
+      let navigationResult = null;
+      if (state === "quick-jump") {
+        await page.evaluate('document.querySelector("main input").focus()');
+        await page.wait(
+          '[...document.querySelectorAll("main button")].some(b=>b.textContent.includes("Live feed")&&b.textContent.includes("Real-time platform activity"))',
+        );
+        await page.evaluate(
+          '[...document.querySelectorAll("main button")].find(b=>b.textContent.includes("Live feed")&&b.textContent.includes("Real-time platform activity")).focus()',
+        );
+        await page.key("Enter");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        navigationResult = await page.evaluate(
+          `({href:window.fixtureNavigation.at(-1),selected:document.querySelector('[aria-label="Telemetry table groups"] [aria-selected=true]')?.textContent})`,
+        );
+      }
+      if (state === "legacy-tab")
+        navigationResult = await page.evaluate(
+          `({selected:document.querySelector('[aria-label="Telemetry table groups"] [aria-selected=true]')?.textContent})`,
+        );
+      if (state === "nav-context") {
+        navigationResult = await page.evaluate(
+          `(()=>{const main=document.querySelector("main");main.scrollTop=100;return {before:main.scrollTop,documentBefore:document.scrollingElement.scrollTop}})()`,
+        );
+        await page.evaluate(
+          'window.fixtureSetAdminPath("/settings/admin/gateway")',
+        );
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        Object.assign(
+          navigationResult,
+          await page.evaluate(
+            `(()=>{const main=document.querySelector("main"),link=[...main.querySelectorAll("a")].find(e=>e.getAttribute("href")==="/settings/admin/gateway"&&e.parentElement.className.includes("overflow-x-auto"));const a=link.getBoundingClientRect(),p=link.parentElement.getBoundingClientRect();return {after:main.scrollTop,documentAfter:document.scrollingElement.scrollTop,visible:a.left>=p.left-1&&a.right<=p.right+1,active:link.getAttribute("aria-current")}})()`,
+          ),
+        );
+      }
       const data = await page.evaluate(
         `(()=>{const main=document.querySelector("main"),path=location.search.includes("screen=overview")?"/settings/admin":"/settings/admin/"+new URLSearchParams(location.search).get("screen"),active=[...main.querySelectorAll("a[href]")].find(e=>e.getAttribute("href")===path&&e.parentElement.className.includes("overflow-x-auto"));const a=active?.getBoundingClientRect(),p=active?.parentElement.getBoundingClientRect();return {text:main.innerText,bodyOverflow:document.documentElement.scrollWidth>innerWidth,mainOverflow:main.scrollWidth>main.clientWidth,navVisible:active? a.left>=p.left-1&&a.right<=p.right+1:null,navCurrent:active?.getAttribute("aria-current"),buttons:[...main.querySelectorAll("button")].filter(e=>e.getClientRects().length).map(e=>({text:e.textContent.trim(),disabled:e.disabled})),calls:window.fixtureCalls};})()`,
       );
@@ -142,6 +190,46 @@ try {
           await page.screenshot(),
         );
       if (!baseline) assert.ok(!data.bodyOverflow && !data.mainOverflow);
+      if (!baseline && state === "ready") {
+        assert.equal(data.navVisible, true);
+        assert.equal(data.navCurrent, "page");
+        assert.deepEqual(
+          await page.evaluate(
+            `[...document.querySelectorAll('nav[aria-label="Admin navigation"] a')].map(e=>e.getAttribute("href"))`,
+          ),
+          [
+            "/settings/admin",
+            "/settings/admin/deals",
+            "/settings/admin/sandboxes",
+            "/settings/admin/workflows",
+            "/settings/admin/automations",
+            "/settings/admin/subscriptions",
+            "/settings/admin/chats",
+            "/settings/admin/feedback",
+            "/settings/admin/users",
+            "/settings/admin/models",
+            "/settings/admin/gateway",
+            "/settings/admin/danger",
+          ],
+        );
+      }
+      if (!baseline && state === "quick-jump")
+        assert.deepEqual(navigationResult, {
+          href: "/settings/admin?section=feed",
+          selected: "Live feed",
+        });
+      if (!baseline && state === "legacy-tab")
+        assert.equal(navigationResult.selected, "Live feed");
+      if (!baseline && state === "nav-context") {
+        assert.equal(navigationResult.visible, true);
+        assert.equal(navigationResult.active, "page");
+        assert.equal(navigationResult.before, navigationResult.after);
+        assert.equal(
+          navigationResult.documentBefore,
+          navigationResult.documentAfter,
+        );
+      }
+
       if (!baseline && screen === "chats") {
         if (state === "error") {
           assert.ok(data.text.includes("Chat metrics unavailable"));
@@ -222,13 +310,14 @@ try {
               !data.calls.some((x) => x.url.startsWith("/api/admin/")),
           );
       }
-      report.push({ width: v.width, screen, state, ...data });
+      report.push({ width: v.width, screen, state, navigationResult, ...data });
       console.log(
         JSON.stringify({
           width: v.width,
           screen,
           state,
           overflow: data.bodyOverflow || data.mainOverflow,
+          navigationResult,
           navVisible: data.navVisible,
           navCurrent: data.navCurrent,
           text: data.text.slice(0, 650),

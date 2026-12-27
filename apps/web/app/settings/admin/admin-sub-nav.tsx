@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useRef } from "react";
 import { useIdleRoutePrefetch } from "@/hooks/use-idle-route-prefetch";
 import { cn } from "@/lib/utils";
 
@@ -98,19 +99,55 @@ const ADMIN_TAB_HREFS = ADMIN_TABS.map((tab) => tab.href);
 
 export function AdminSubNav() {
   const pathname = usePathname();
+  const navRef = useRef<HTMLElement>(null);
   useIdleRoutePrefetch(ADMIN_TAB_HREFS, { delayMs: 100 });
 
+  // Bring the current route into the existing horizontal scroller, without
+  // scrollIntoView (which can also move the page's vertical scroll container).
+  useEffect(() => {
+    const nav = navRef.current;
+    const active = nav?.querySelector<HTMLAnchorElement>(
+      'a[aria-current="page"]',
+    );
+    if (!nav || !active) return;
+    const reveal = () => {
+      const bounds = nav.getBoundingClientRect();
+      const linkBounds = active.getBoundingClientRect();
+      // Leave a few pixels for the border/focus outline and subpixel rounding.
+      const innerLeft = bounds.left + nav.clientLeft;
+      const left = innerLeft + 6;
+      const right = innerLeft + nav.clientWidth - 6;
+      if (linkBounds.left < left) nav.scrollLeft += linkBounds.left - left;
+      else if (linkBounds.right > right)
+        nav.scrollLeft += linkBounds.right - right;
+    };
+    reveal();
+    const frame = requestAnimationFrame(reveal);
+    const observer = new ResizeObserver(reveal);
+    observer.observe(nav);
+    observer.observe(active);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [pathname]);
+
   return (
-    <div className="flex items-center gap-1 overflow-x-auto rounded-lg border border-border/80 bg-muted/20 p-1">
+    <nav
+      ref={navRef}
+      aria-label="Admin navigation"
+      className="flex items-center gap-1 overflow-x-auto rounded-lg border border-border/80 bg-muted/20 p-1"
+    >
       {ADMIN_TABS.map((tab) => {
         const isActive =
           tab.href === "/settings/admin"
             ? pathname === tab.href
-            : pathname.startsWith(tab.href);
+            : pathname === tab.href || pathname.startsWith(`${tab.href}/`);
         return (
           <Link
             key={tab.id}
             href={tab.href}
+            aria-current={isActive ? "page" : undefined}
             prefetch={true}
             className={cn(
               "flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors duration-150",
@@ -124,6 +161,6 @@ export function AdminSubNav() {
           </Link>
         );
       })}
-    </div>
+    </nav>
   );
 }

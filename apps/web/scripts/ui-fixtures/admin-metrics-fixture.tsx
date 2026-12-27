@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { SWRConfig } from "swr";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
@@ -547,41 +547,58 @@ window.fetch = Object.assign(
 const noop = () => {};
 if (query.get("theme") === "dark")
   document.documentElement.classList.add("dark");
-createRoot(document.querySelector("#root")!).render(
-  <SWRConfig
-    value={{
-      provider: () => new Map(),
-      revalidateOnFocus: false,
-      revalidateOnReconnect: false,
-      shouldRetryOnError: false,
-    }}
-  >
-    <AppRouterContext.Provider
+const navigation: string[] = [];
+Object.assign(window, { fixtureNavigation: navigation });
+function Fixture() {
+  const [path, setPath] = useState(
+    screen === "overview" ? "/settings/admin" : `/settings/admin/${screen}`,
+  );
+  const [params, setParams] = useState(query);
+  const push = (href: string) => {
+    navigation.push(href);
+    const link = new URL(href, location.origin);
+    const next = new URLSearchParams(location.search);
+    next.delete("section");
+    next.delete("tab");
+    link.searchParams.forEach((value, key) => next.set(key, value));
+    window.history.replaceState(null, "", `/index.html?${next}`);
+    setParams(next);
+    setPath(link.pathname);
+  };
+  // Path-only context change models the persistent admin layout without changing
+  // fixture page height, so whole-page scrolling can be measured independently.
+  Object.assign(window, { fixtureSetAdminPath: setPath });
+  return (
+    <SWRConfig
       value={{
-        push: noop,
-        replace: noop,
-        prefetch: noop,
-        refresh: noop,
-        back: noop,
-        forward: noop,
-        bfcacheId: "admin-safety",
+        provider: () => new Map(),
+        revalidateOnFocus: false,
+        revalidateOnReconnect: false,
+        shouldRetryOnError: false,
       }}
     >
-      <PathnameContext.Provider
-        value={
-          screen === "overview"
-            ? "/settings/admin"
-            : `/settings/admin/${screen}`
-        }
+      <AppRouterContext.Provider
+        value={{
+          push,
+          replace: push,
+          prefetch: noop,
+          refresh: noop,
+          back: noop,
+          forward: noop,
+          bfcacheId: "admin-metrics",
+        }}
       >
-        <SearchParamsContext.Provider value={query}>
-          <SettingsShell>
-            <AdminLayout>
-              <Page />
-            </AdminLayout>
-          </SettingsShell>
-        </SearchParamsContext.Provider>
-      </PathnameContext.Provider>
-    </AppRouterContext.Provider>
-  </SWRConfig>,
-);
+        <PathnameContext.Provider value={path}>
+          <SearchParamsContext.Provider value={params}>
+            <SettingsShell>
+              <AdminLayout>
+                <Page />
+              </AdminLayout>
+            </SettingsShell>
+          </SearchParamsContext.Provider>
+        </PathnameContext.Provider>
+      </AppRouterContext.Provider>
+    </SWRConfig>
+  );
+}
+createRoot(document.querySelector("#root")!).render(<Fixture />);
