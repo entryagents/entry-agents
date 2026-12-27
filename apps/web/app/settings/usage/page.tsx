@@ -439,9 +439,6 @@ export default function UsagePage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Usage</h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Token volume, cache efficiency, models, and repository activity
-          </p>
         </div>
         {dateRangeLabel ? (
           <Button
@@ -470,8 +467,8 @@ export default function UsagePage() {
             </p>
             <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
               {unavailable
-                ? "We couldn’t load usage for this selection. No usage or cost estimate is shown until the request succeeds."
-                : "The displayed data may be out of date. Refresh to retrieve the latest measurements."}
+                ? "Usage and cost estimates are hidden."
+                : "Data may be out of date."}
             </p>
           </div>
           <Button

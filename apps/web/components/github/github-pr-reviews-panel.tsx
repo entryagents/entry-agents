@@ -742,10 +742,6 @@ export function GitHubPrReviewsPanel({
           <h1 className="text-xl font-semibold tracking-tight text-foreground">
             PR reviews{selectedPrNumber ? ` · #${selectedPrNumber}` : ""}
           </h1>
-          <p className="max-w-lg text-sm text-muted-foreground">
-            Review history and findings, with the complete agent conversation in
-            each chat.
-          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button
@@ -865,10 +861,7 @@ export function GitHubPrReviewsPanel({
         >
           <DialogHeader className="shrink-0 border-b border-border px-5 py-4 pr-12 text-left">
             <DialogTitle>Repository review settings</DialogTitle>
-            <DialogDescription>
-              Control how reviews are triggered, what they check, and which
-              model they use.
-            </DialogDescription>
+            <DialogDescription>Triggers, checks and model.</DialogDescription>
           </DialogHeader>
           {configData?.config ? (
             <ReviewSettings
@@ -899,9 +892,7 @@ export function GitHubPrReviewsPanel({
                     </Button>
                   ) : undefined
                 }
-              >
-                {configError ? "Refresh to retry." : null}
-              </ManagedHubNotice>
+              />
             </div>
           )}
         </DialogContent>
@@ -994,11 +985,11 @@ export function GitHubPrReviewsPanel({
                   ? `No review runs for PR #${selectedPrNumber}`
                   : "No reviews recorded yet"}
               </p>
-              <p className="text-sm text-muted-foreground">
-                {configData?.access.allowed
-                  ? "Request a review for an open or draft PR."
-                  : "Your review history will appear here when available."}
-              </p>
+              {configData?.access.allowed ? (
+                <p className="text-sm text-muted-foreground">
+                  Open and draft PRs are supported.
+                </p>
+              ) : null}
               {configData?.access.allowed ? (
                 <Button
                   className="managed-hub-action"

@@ -580,6 +580,12 @@ async function hubGeometry(page) {
 }
 async function reviewCheck(page, viewport, theme, state, name) {
   await bodyContains(page, "PR reviews");
+  assert.ok(
+    !(await page.evaluate(
+      "document.body.innerText.includes('Review history and findings, with the complete agent conversation')",
+    )),
+    "Review history must not repeat the header explanation",
+  );
   const request = byText("header button", "Request review");
   if (state === "error") {
     await bodyContains(page, "Review history unavailable");
@@ -615,6 +621,7 @@ async function reviewCheck(page, viewport, theme, state, name) {
   if (state === "active") {
     await activate(page, request);
     await bodyContains(page, "Request a review");
+    await bodyContains(page, "Reviews use model credits");
     metrics.request = await dialogCheck(page, name + "-request");
     await activate(
       page,
@@ -698,6 +705,12 @@ async function reviewCheck(page, viewport, theme, state, name) {
 }
 async function automationCheck(page, viewport, theme, state, name) {
   await bodyContains(page, "Automations");
+  assert.ok(
+    !(await page.evaluate(
+      "document.body.innerText.includes('Recurring tasks that run on a schedule')",
+    )),
+    "Schedules must not repeat their purpose in a header paragraph",
+  );
   const newButton = byText("header button", "New automation");
   if (state === "error") {
     await activate(
@@ -722,6 +735,16 @@ async function automationCheck(page, viewport, theme, state, name) {
   await capture(page, name);
   if (state === "active") {
     await activate(page, newButton);
+    await bodyContains(page, "Runs use model credits");
+    await bodyContains(page, "VM mode may use workspace time");
+    await bodyContains(page, "$0.10 model spend target per run.");
+    await page.wait(
+      `document.querySelector('[role="dialog"] input[placeholder="No separate target"]')`,
+    );
+    assert.ok(
+      !(await page.evaluate("document.body.innerText.includes('Model cap')")),
+      "A model-spend target must not be labeled a guaranteed cap",
+    );
     metrics.create = await dialogCheck(page, name + "-create");
     await press(page, "Escape");
     await page.wait(
@@ -1446,6 +1469,10 @@ async function workspaceExtraCheck(page, viewport, theme, state, name) {
       const metrics = await page.evaluate(
         `(()=>{const p=document.querySelector('#rail-pane-preview');return {enabled:[...p.querySelectorAll('button[aria-label]')].filter(x=>!x.disabled&&x.offsetWidth).map(x=>x.getAttribute('aria-label')),body:p.innerText,disabled:p.querySelector('input[aria-label="Browser route or address"]').disabled}})()`,
       );
+      assert.ok(metrics.body.includes("Start a workspace to browse"));
+      assert.ok(
+        !metrics.body.includes("A running workspace is required to browse."),
+      );
       geometry.offlineBrowser = metrics;
       await capture(page, name + "-offline-browser");
       assert.ok(
@@ -1580,6 +1607,15 @@ async function workspaceExtraCheck(page, viewport, theme, state, name) {
         await capture(page, name + "-browser");
       }
     }
+  } else if (state === "tasks-empty") {
+    await pick("tasks");
+    await bodyContains(page, "No tasks yet");
+    assert.ok(
+      !(await page.evaluate(
+        "document.body.innerText.includes('When the agent plans multi-step work')",
+      )),
+      "Empty tasks should not repeat their purpose",
+    );
   } else if (state === "tasks-long") {
     await pick("tasks");
     await bodyContains(page, "1 of 3 done");
@@ -1739,6 +1775,12 @@ async function workspaceExtraCheck(page, viewport, theme, state, name) {
       await bodyContains(page, "Loading changes…");
     } else if (state === "diff-clean") {
       await bodyContains(page, "The working tree is clean.");
+      assert.ok(
+        !(await page.evaluate(
+          "document.body.innerText.includes('All files are synchronized with your active branch')",
+        )),
+        "A clean local diff cannot attest remote synchronization",
+      );
     } else if (state === "diff-stale-empty") {
       await bodyContains(page, "No changes in last known diff");
       assert.ok(
@@ -1942,6 +1984,7 @@ try {
         "terminal-ime",
         "browser-ime",
         "tasks-long",
+        "tasks-empty",
         "offline",
         "loading",
         "stale",
@@ -1958,6 +2001,7 @@ try {
             "terminal-ime",
             "browser-ime",
             "tasks-long",
+            "tasks-empty",
             "rail-key",
           ].includes(state) &&
           !(

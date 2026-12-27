@@ -152,8 +152,30 @@ try {
             );
           }
         }
-        if (path === "models" && state === "ready")
+        if (path === "models" && state === "ready") {
           assert.equal(data.slider.value, "73");
+          assert.ok(
+            data.text.includes(
+              "Inspect skill instructions and install GitHub skill packs.",
+            ),
+          );
+        }
+        if (path === "preferences" && state === "ready") {
+          assert.ok(data.text.includes("Default diff view"));
+          assert.ok(
+            !data.text.includes(
+              "How file changes are displayed in the workspace",
+            ),
+          );
+        }
+        if (path === "usage" && state === "ready") {
+          assert.ok(data.text.includes("Usage"));
+          assert.ok(
+            !data.text.includes(
+              "Token volume, cache efficiency, models, and repository activity",
+            ),
+          );
+        }
         if (
           state === "error" &&
           (path === "models" || path === "preferences")
