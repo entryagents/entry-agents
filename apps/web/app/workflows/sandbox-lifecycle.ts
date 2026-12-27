@@ -10,7 +10,10 @@ import type {
   SandboxLifecycleReason,
 } from "@/lib/sandbox/lifecycle";
 import type { SandboxMigrationResult } from "@/lib/sandbox/migration";
-import { canOperateOnSandbox } from "@/lib/sandbox/utils";
+import {
+  canOperateOnSandbox,
+  isRetiredSandboxState,
+} from "@/lib/sandbox/utils";
 import type { EntryAgentsResourceProfile } from "@/lib/deployment/resource-profile";
 // Dependency-free (registry-types.ts has no imports), so it is safe to
 // import statically here just like canOperateOnSandbox -- see the note below.
@@ -82,6 +85,8 @@ async function computeLifecycleWakeDecision(
   }
 
   const state = session.sandboxState;
+  if (isRetiredSandboxState(state))
+    return { shouldContinue: false, reason: "retired-workspace-retained" };
   if (!canOperateOnSandbox(state) || !isKnownSandboxType(state.type)) {
     return { shouldContinue: false, reason: "sandbox-not-operable" };
   }

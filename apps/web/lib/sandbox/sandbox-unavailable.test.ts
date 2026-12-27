@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import type { ModalSandboxState } from "./utils";
+import type { SandboxState } from "@entry-agents/sandbox";
+import { isVerifiedDemandWorkspace } from "./workspace-demand-gate";
 import {
   clearUnavailableSandboxState,
+  hasPausedSandboxState,
+  isSandboxActive,
   isSandboxUnavailableError,
 } from "./utils";
 
@@ -30,34 +33,62 @@ describe("isSandboxUnavailableError", () => {
 });
 
 describe("clearUnavailableSandboxState", () => {
-  const state: ModalSandboxState = {
-    type: "modal",
-    volumeName: "entry-workspace-session_test",
-    expiresAt: Date.now() + 60_000,
-  };
-
-  test("keeps the volume through a hard 404 so the workspace survives", () => {
-    // The unlike-the-old-world behaviour: Modal's volume is the durable
-    // workspace, so a NotFound (the container was reaped) must NOT wipe it
-    // -- only the runtime fields are cleared. Losing the volume here would
-    // orphan the session's files.
-    const cleared = clearUnavailableSandboxState(
-      state,
-      "Sandbox sb-dead not found",
-    );
-
-    expect(cleared).toEqual({
+  const expiresAt = Date.now() + 600_000;
+  const retiredStates: SandboxState[] = [
+    { type: "modal", volumeName: "entry-workspace-session_test", expiresAt },
+    {
       type: "modal",
-      volumeName: "entry-workspace-session_test",
-    });
-  });
+      sandboxId: "retired-modal-id",
+      volumeName: "retained-volume",
+      expiresAt,
+    },
+    { type: "modal", sandboxId: "retired-modal-id-only", expiresAt },
+    { type: "novita", sandboxId: "retired-novita-id", expiresAt },
+  ];
+  const failures = ["Sandbox sb-dead not found", "sandbox is stopped"];
+  const cases = retiredStates.flatMap((state) =>
+    failures.map((message) => ({ state, message })),
+  );
 
-  test("preserves the resume handle for non-404 unavailable errors", () => {
-    const cleared = clearUnavailableSandboxState(state, "sandbox is stopped");
+  test.each(cases)(
+    "retains entire retired workspace reference after unavailable failure (%o)",
+    ({ state, message }) => {
+      const original = structuredClone(state);
+      const retained = clearUnavailableSandboxState(state, message);
 
-    expect(cleared).toEqual({
-      type: "modal",
-      volumeName: "entry-workspace-session_test",
-    });
-  });
+      // The retired provider cannot confirm a deletion or backup. Runtime
+      // identifiers and expiry metadata are intact for verified recovery, but
+      // the workspace is never advertised as runnable or paused/resumable.
+      expect(retained).toEqual(original);
+      expect(state).toEqual(original);
+      expect(isSandboxActive(retained)).toBe(false);
+      expect(hasPausedSandboxState(retained)).toBe(false);
+      expect(
+        isVerifiedDemandWorkspace({
+          status: "running",
+          lifecycleState: "active",
+          sandboxState: retained,
+        }),
+      ).toBe(false);
+    },
+  );
+
+  test.each(failures)(
+    "preserves the supported Boxd machine identity without stale runtime expiry (%s)",
+    (message) => {
+      const boxd: SandboxState = {
+        type: "boxd",
+        machineId: "boxd-machine",
+        machineName: "entry-workspace",
+        expiresAt,
+      };
+      const cleared = clearUnavailableSandboxState(boxd, message);
+      expect(cleared).toEqual({
+        type: "boxd",
+        machineId: "boxd-machine",
+        machineName: "entry-workspace",
+      });
+      expect(isSandboxActive(cleared)).toBe(true);
+    },
+  );
 });

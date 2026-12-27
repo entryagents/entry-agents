@@ -1,4 +1,5 @@
 import { beforeEach, expect, mock, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { getTableName, type SQL } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
@@ -11,6 +12,33 @@ let waitingDeleted = false;
 const locks: string[] = [];
 let sessionDeleted = false;
 let deletionBlocked = false;
+let sandboxState: Record<string, unknown> | null;
+let provisioningRunId: string | null;
+
+// Execute the exact generated predicate against a local SQL engine with the
+// same JSON-text extraction/COALESCE behavior for valid string handles.
+// Lock ordering/rollback remain covered by the transaction adapter below;
+// no production database or provider is involved.
+const eligibilityDb = new Database(":memory:");
+eligibilityDb.run(
+  "CREATE TABLE sessions (id TEXT, user_id TEXT, sandbox_provisioning_run_id TEXT, sandbox_state JSON)",
+);
+function isEligible(where: SQL): boolean {
+  const { sql, params } = dialect.sqlToQuery(where);
+  eligibilityDb.run("DELETE FROM sessions");
+  eligibilityDb.run("INSERT INTO sessions VALUES (?, ?, ?, ?)", [
+    "owned-session",
+    "owned-user",
+    provisioningRunId,
+    sandboxState === null ? null : JSON.stringify(sandboxState),
+  ]);
+  return Boolean(
+    eligibilityDb
+      .query(`SELECT id FROM sessions WHERE ${sql}`)
+      .get(...(params as string[])),
+  );
+}
+
 const adapter = {
   select: () => ({
     from: (table: PgTable) => ({
@@ -20,7 +48,7 @@ const adapter = {
           name === "sessions" &&
           dialect.sqlToQuery(where).sql.includes("sandbox_provisioning_run_id");
         const result =
-          eligiblePredicate && deletionBlocked
+          eligiblePredicate && (deletionBlocked || !isEligible(where))
             ? []
             : name === "sandbox_admissions"
               ? status
@@ -50,10 +78,10 @@ const adapter = {
       }
       rendered = query.sql;
       parameters = query.params;
-      sessionDeleted = !deletionBlocked;
+      sessionDeleted = !deletionBlocked && isEligible(where);
       return {
         returning: async () =>
-          deletionBlocked ? [] : [{ id: "owned-session" }],
+          sessionDeleted ? [{ id: "owned-session" }] : [],
       };
     },
   }),
@@ -71,6 +99,8 @@ beforeEach(() => {
   waitingDeleted = false;
   sessionDeleted = false;
   deletionBlocked = false;
+  sandboxState = null;
+  provisioningRunId = null;
   locks.length = 0;
 });
 
@@ -103,6 +133,55 @@ test("reserved or uncertain identity prevents deletion without touching allocati
 test("blocked deletion preserves waiting request for ongoing worker or retained disk", async () => {
   status = "waiting";
   deletionBlocked = true;
+  expect(await deleteSession("owned-session")).toBe(false);
+  expect(waitingDeleted).toBe(false);
+  expect(sessionDeleted).toBe(false);
+});
+
+test.each([
+  { type: "modal", volumeName: "persistent-volume" },
+  { type: "modal", sandboxId: "retired-runtime" },
+  {
+    type: "modal",
+    sandboxId: "retired-runtime",
+    volumeName: "persistent-volume",
+  },
+  { type: "novita", sandboxId: "retired-runtime" },
+  { type: "boxd", machineName: "retained-machine" },
+  { type: "boxd", machineId: "retained-machine" },
+])(
+  "retained remote state %j prevents deletion without removing waiter",
+  async (state) => {
+    sandboxState = state;
+    status = "waiting";
+    expect(await deleteSession("owned-session")).toBe(false);
+    expect(waitingDeleted).toBe(false);
+    expect(sessionDeleted).toBe(false);
+    expect(locks).toEqual(["users", "sessions"]);
+  },
+);
+
+test.each([
+  null,
+  { type: "boxd" },
+  { type: "modal" },
+  { type: "modal", sandboxId: null, volumeName: "" },
+  { type: "novita", sandboxId: "" },
+  { type: "local", rootDir: "/tmp/local-test" },
+])(
+  "intentional deletion remains available for state without remote identity %j",
+  async (state) => {
+    sandboxState = state;
+    status = "waiting";
+    expect(await deleteSession("owned-session")).toBe(true);
+    expect(waitingDeleted).toBe(true);
+    expect(sessionDeleted).toBe(true);
+  },
+);
+
+test("in-flight provisioner prevents deletion even without remote state", async () => {
+  provisioningRunId = "provisioning-run";
+  status = "waiting";
   expect(await deleteSession("owned-session")).toBe(false);
   expect(waitingDeleted).toBe(false);
   expect(sessionDeleted).toBe(false);

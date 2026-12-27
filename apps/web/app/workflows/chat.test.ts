@@ -253,7 +253,7 @@ let agentSkipFinishCallback = false;
 let testStoredAssistantRow:
   | { id: string; role: string; parts: unknown; metadata?: unknown }
   | undefined;
-let simulateWorkspaceToolDemand = false;
+let simulateWorkspaceToolDemand: boolean | "reconnect" = false;
 let demandKickCalls = 0;
 let agentAssistantParts: Array<Record<string, unknown>> | undefined;
 let agentFinishReason = "stop";
@@ -362,17 +362,21 @@ mock.module("@/app/config", () => ({
       messages: unknown;
       options: Record<string, unknown> & {
         sandboxLifecycleHooks?: { beforeCommand(): Promise<unknown> };
+        sandboxControl?: { reconnect(): Promise<unknown> };
       };
     }) => {
       agentStreamOptions.push(options);
       agentStreamAttempts++;
       onAgentAttempt?.(agentStreamAttempts);
       if (simulateWorkspaceToolDemand) {
-        const gate = options?.sandboxLifecycleHooks?.beforeCommand;
+        const gate =
+          simulateWorkspaceToolDemand === "reconnect"
+            ? options?.sandboxControl?.reconnect
+            : options?.sandboxLifecycleHooks?.beforeCommand;
         if (!gate) throw new Error("Missing workspace demand gate");
         const results = await Promise.allSettled([gate(), gate(), gate()]);
         if (results.some((r) => r.status !== "rejected"))
-          throw new Error("Expected capacity refusal before execution");
+          throw new Error("Expected workspace refusal before execution");
       }
       if (agentStreamSetupError) throw agentStreamSetupError;
       agentInputMessages = structuredClone(messages);
@@ -2555,6 +2559,63 @@ describe("runAgentWorkflow", () => {
     );
     expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
   });
+
+  test.each([true, "reconnect"] as const)(
+    "retired Modal volume stops after first workspace demand (%s) and preserves prior output",
+    async (action) => {
+      simulateWorkspaceToolDemand = action;
+      Object.assign(testSessionRecord, {
+        lifecycleState: "active",
+        sandboxState: { type: "modal", volumeName: "legacy-volume" },
+      });
+      spies.resolveChatSandboxRuntime.mockImplementationOnce(async () => ({
+        didSetupWorkspace: false,
+        sessionTitle: "Recovery test",
+        skills: [],
+      }));
+      const partial = [
+        {
+          type: "text" as const,
+          text: "Already completed read-only analysis.",
+        },
+        {
+          type: "tool-bash",
+          toolCallId: "blocked-tool",
+          state: "output-error",
+          input: { command: "pnpm test" },
+          errorText: "Workspace unavailable",
+        },
+      ];
+      agentAssistantParts = partial;
+      agentFinishReason = "tool-calls";
+      agentStreamParts = [
+        {
+          type: "finish-step",
+          finishReason: "tool-calls",
+          usage: agentTotalUsage,
+        },
+      ];
+      await runAgentWorkflow(
+        makeOptions({ maxSteps: 5, autoCommitEnabled: true }),
+      );
+      expect(agentStreamAttempts).toBe(1);
+      expect(demandKickCalls).toBe(0);
+      expect(spies.persistAssistantMessage).toHaveBeenCalledWith(
+        "chat-1",
+        expect.objectContaining({
+          parts: partial,
+          metadata: expect.objectContaining({
+            turnErrorCode: "WORKSPACE_RECOVERY_REQUIRED",
+            turnError: expect.stringContaining(
+              "original workspace reference was retained",
+            ),
+          }),
+        }),
+        "wrun_test-123",
+      );
+      expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+    },
+  );
 
   test("plain chat without a live workspace never persists/connects a sandbox", async () => {
     spies.resolveChatSandboxRuntime.mockImplementationOnce(async () => ({
