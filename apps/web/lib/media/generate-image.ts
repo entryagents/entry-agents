@@ -65,6 +65,8 @@ export function isImageGenerationConfigured(): boolean {
 }
 
 const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
+const MAX_IMAGE_DIMENSION = 4096;
+const MAX_IMAGE_PIXELS = 16 * 1024 * 1024;
 const MAX_IMAGE_BASE64_CHARS = Math.ceil(MAX_IMAGE_BYTES / 3) * 4;
 const MAX_IMAGE_RESPONSE_BYTES = MAX_IMAGE_BASE64_CHARS + 64 * 1024;
 const PNG_SIGNATURE = Buffer.from([
@@ -126,6 +128,16 @@ function decodePng(value: unknown): Buffer | null {
     !bytes.subarray(0, 8).equals(PNG_SIGNATURE) ||
     bytes.readUInt32BE(8) !== 13 ||
     bytes.toString("ascii", 12, 16) !== "IHDR"
+  )
+    return null;
+  const width = bytes.readUInt32BE(16);
+  const height = bytes.readUInt32BE(20);
+  if (
+    !width ||
+    !height ||
+    width > MAX_IMAGE_DIMENSION ||
+    height > MAX_IMAGE_DIMENSION ||
+    width * height > MAX_IMAGE_PIXELS
   )
     return null;
   return bytes;

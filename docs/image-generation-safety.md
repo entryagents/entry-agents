@@ -12,7 +12,8 @@ their result URLs are neither fetched server-side nor returned to the
 browser. This avoids private-host, redirects and DNS-rebinding exposure
 until a pinned image-fetch transport is implemented. A provider URL
 accompanying valid PNG bytes is ignored. Response and decoded image sizes
-are bounded (16 MiB decoded PNG); malformed/non-PNG bytes are rejected.
+are bounded (16 MiB decoded PNG, nonzero dimensions up to 4096 per side and
+16 Mi pixels); malformed/non-PNG bytes are rejected.
 A trusted Vercel public Blob response URL may be used after uploading those
 validated bytes through the configured Blob account; otherwise the tool
 returns a PNG data URL. No fallback provider is called.

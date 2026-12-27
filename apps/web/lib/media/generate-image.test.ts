@@ -255,3 +255,27 @@ test("streamed response beyond byte cap is canceled before parse or upload", asy
   expect(cancelled).toBe(true);
   expect(requests).toHaveLength(1);
 });
+
+test.each([
+  [0, 1],
+  [1, 0],
+  [4097, 1],
+  [1, 4097],
+  [1000000000, 1000000000],
+])(
+  "PNG header with dimensions %i x %i is rejected before publication",
+  async (width, height) => {
+    setDedicatedProvider();
+    process.env.BLOB_READ_WRITE_TOKEN = "fixture-blob";
+    const bytes = Buffer.from(png, "base64");
+    bytes.writeUInt32BE(width, 16);
+    bytes.writeUInt32BE(height, 20);
+    providerResponse = Response.json({
+      data: [{ b64_json: bytes.toString("base64") }],
+    });
+    await expect(generateImageAsset(request)).rejects.toThrow(
+      "invalid or oversized PNG",
+    );
+    expect(requests).toHaveLength(1);
+  },
+);
