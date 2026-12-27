@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { PreferencesLoadGate } from "../_components/preferences-load-gate";
 import { EmailNotificationsCard } from "../email-notifications-card";
 import { PreferencesSection } from "../preferences-section";
 
@@ -18,8 +19,12 @@ export default function PreferencesPage() {
           Control workspace defaults, tool approvals, and notifications
         </p>
       </div>
-      <PreferencesSection />
-      <EmailNotificationsCard />
+      <PreferencesLoadGate>
+        <div className="space-y-8">
+          <PreferencesSection />
+          <EmailNotificationsCard />
+        </div>
+      </PreferencesLoadGate>
     </div>
   );
 }

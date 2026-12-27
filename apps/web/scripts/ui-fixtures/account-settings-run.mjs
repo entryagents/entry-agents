@@ -1,0 +1,243 @@
+// Opt-in local settings route contract. Uses the existing CDP driver.
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { launchChrome, createPage } from "./chromium.mjs";
+const baseline = process.argv.includes("--baseline");
+const input = process.argv.find((item) => item.startsWith("--input="));
+const output = process.argv.find((item) => item.startsWith("--output="));
+const artifact = output ? resolve(output.slice(9)) : null;
+if (artifact) await mkdir(artifact, { recursive: true });
+const tmp = await mkdtemp(join(tmpdir(), "entry-settings-fixture-"));
+const work = input ? resolve(input.slice(8)) : tmp;
+const webRoot = resolve(import.meta.dirname, "../..");
+let browser, server;
+const report = [];
+const viewports = [
+  { width: 320, height: 720, mobile: true },
+  { width: 375, height: 812, mobile: true },
+  { width: 1440, height: 900, mobile: false },
+];
+const routes = ["profile", "preferences", "models", "usage"];
+const mime = {
+  "index.html": "text/html",
+  "global.css": "text/css",
+  "account-settings-fixture.js": "text/javascript",
+};
+try {
+  if (!input) {
+    const build = spawnSync(
+      process.env.BUN || "bun",
+      [join(import.meta.dirname, "account-settings-build.mjs"), work],
+      { cwd: webRoot, stdio: "inherit" },
+    );
+    if (build.status !== 0) throw new Error("Settings fixture build failed");
+  }
+  server = createServer(async (req, res) => {
+    const path =
+      new URL(req.url, "http://localhost").pathname.slice(1) || "index.html";
+    if (!Object.hasOwn(mime, path) || req.method !== "GET") {
+      res.writeHead(404).end();
+      return;
+    }
+    try {
+      res.writeHead(200, {
+        "Content-Type": mime[path],
+        "Cache-Control": "no-store",
+        "Content-Security-Policy":
+          "connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'",
+      });
+      res.end(await readFile(join(work, path)));
+    } catch {
+      res.end();
+    }
+  });
+  await new Promise((resolve, reject) =>
+    server.listen(0, "127.0.0.1", resolve).on("error", reject),
+  );
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  browser = await launchChrome(join(tmp, "profile"));
+  const scenarios = [
+    ...viewports.flatMap((v) =>
+      routes.map((path) => ({ v, path, state: "ready" })),
+    ),
+    ...["loading", "error", "empty"].flatMap((state) =>
+      routes.map((path) => ({ v: viewports[0], path, state })),
+    ),
+    { v: viewports[0], path: "models", state: "save-error" },
+  ];
+  for (const { v, path, state } of scenarios) {
+    const page = await createPage(browser, origin, v);
+    try {
+      const query = new URLSearchParams({
+        path: `/settings/${path}`,
+        state,
+        theme: v.mobile ? "light" : "dark",
+      });
+      await page.navigate("/index.html?" + query);
+      await page.wait(
+        'document.querySelector("main h1") && window.fixtureCalls?.some(x=>x.url==="/api/auth/info")',
+      );
+      // Loading fixture intentionally never resolves feature APIs, auth does.
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      const data = await page.evaluate(
+        `(()=>{const main=document.querySelector("main"),slider=main.querySelector('input[type=range]');return {text:main.innerText,bodyOverflow:document.documentElement.scrollWidth>innerWidth,mainOverflow:main.scrollWidth>main.clientWidth,slider:slider?{value:slider.value,disabled:slider.disabled,height:slider.offsetHeight}:null,enabledSwitches:[...main.querySelectorAll('[role=switch]')].filter(x=>!x.disabled).length,enabledComboboxes:[...main.querySelectorAll('[role=combobox]')].filter(x=>!x.disabled).length,calls:window.fixtureCalls,overflowNodes:[...main.querySelectorAll("*")].filter(e=>e.getBoundingClientRect().right>main.getBoundingClientRect().right+1).slice(0,8).map(e=>({tag:e.tagName,classes:e.className?.baseVal??e.className,width:e.offsetWidth}))};})()`,
+      );
+      assert.equal(page.errors.length, 0, page.errors.join(" "));
+      assert.equal(page.blockedOrigins.length, 0);
+      if (artifact)
+        await writeFile(
+          join(artifact, `${path}-${v.width}-${state}.png`),
+          await page.screenshot(),
+        );
+      if (!baseline) {
+        if (path === "models" && state === "ready")
+          assert.equal(data.slider.value, "73");
+        if (
+          state === "error" &&
+          (path === "models" || path === "preferences")
+        ) {
+          assert.equal(data.enabledSwitches, 0);
+          assert.equal(data.enabledComboboxes, 0);
+          assert.ok(!data.slider || data.slider.disabled);
+          assert.ok(/couldn.t load|unavailable/i.test(data.text));
+        }
+        if (state === "loading" && path === "models")
+          assert.ok(!data.slider || data.slider.disabled);
+      }
+      assert.ok(data.calls.every((x) => x.method === "GET"));
+      if (!baseline) {
+        // Every actual rendered route and state except the known Profile error copy issue must reflow.
+        assert.ok(
+          !data.bodyOverflow && !data.mainOverflow,
+          JSON.stringify({ path, state, nodes: data.overflowNodes }),
+        );
+        if (
+          state === "error" &&
+          (path === "models" || path === "preferences")
+        ) {
+          await page.evaluate(
+            `window.fixtureRecover();[...document.querySelectorAll("main button")].find(b=>b.textContent.trim()==="Retry").focus()`,
+          );
+          await page.key("Enter");
+          await page.wait(
+            path === "models"
+              ? 'document.querySelector("main input[type=range]")?.value==="73"'
+              : 'document.querySelectorAll("main [role=switch]").length===7',
+          );
+          assert.ok(
+            (await page.evaluate("window.fixtureCalls")).every(
+              (x) => x.method === "GET",
+            ),
+          );
+        }
+        if (path === "models" && state === "save-error") {
+          const patchCalls = () =>
+            page.evaluate('window.fixtureCalls.filter(x=>x.method==="PATCH")');
+          const clickButton = async (label) => {
+            await page.evaluate(
+              `([...document.querySelectorAll("main button")].find(b=>b.textContent.trim()===${JSON.stringify(label)})).focus()`,
+            );
+            await page.key("Enter");
+          };
+          assert.equal(data.slider.value, "73");
+          assert.ok(data.slider.height >= 24);
+          await page.evaluate(
+            'document.querySelector("main input[type=range]").focus()',
+          );
+          await page.key("ArrowDown");
+          await page.wait(
+            'document.querySelector("main input[type=range]").value==="72"',
+          );
+          assert.equal((await patchCalls()).length, 0);
+          await clickButton("Reset to 95%");
+          await page.wait(
+            'document.querySelector("main input[type=range]").value==="95"',
+          );
+          assert.equal((await patchCalls()).length, 0);
+          await clickButton("Save");
+          await page.wait(
+            'document.querySelector("main input[type=range]").disabled',
+          );
+          await page.key("Enter");
+          await page.wait(
+            'document.querySelector("main [role=alert]")?.textContent.includes("not confirmed")',
+          );
+          assert.deepEqual(await patchCalls(), [
+            {
+              url: "/api/settings/preferences",
+              method: "PATCH",
+              body: { compactionThreshold: 95 },
+            },
+          ]);
+          assert.equal(
+            await page.evaluate(
+              'document.querySelector("main input[type=range]").value',
+            ),
+            "95",
+          );
+          await page.evaluate("window.fixtureRecover()");
+          await clickButton("Retry save");
+          await page.wait(
+            '[...document.querySelectorAll("main [role=status]")].some(e=>e.textContent.trim()==="Saved")',
+          );
+          assert.deepEqual(await patchCalls(), [
+            {
+              url: "/api/settings/preferences",
+              method: "PATCH",
+              body: { compactionThreshold: 95 },
+            },
+            {
+              url: "/api/settings/preferences",
+              method: "PATCH",
+              body: { compactionThreshold: 95 },
+            },
+          ]);
+          if (artifact)
+            await writeFile(
+              join(artifact, "models-320-confirmed.png"),
+              await page.screenshot(),
+            );
+          await page.navigate("/index.html?" + query);
+          await page.wait(
+            'document.querySelector("main input[type=range]")?.value==="95"',
+          );
+          assert.ok(
+            (await page.evaluate("window.fixtureCalls")).some(
+              (x) =>
+                x.url === "/api/settings/preferences" && x.method === "GET",
+            ),
+          );
+          assert.equal((await patchCalls()).length, 0);
+        }
+      }
+      report.push({ width: v.width, path, state, ...data });
+      console.log(
+        JSON.stringify({
+          width: v.width,
+          path,
+          state,
+          slider: data.slider,
+          enabledSwitches: data.enabledSwitches,
+          enabledComboboxes: data.enabledComboboxes,
+          overflow: data.bodyOverflow || data.mainOverflow,
+          text: data.text.slice(0, 300),
+        }),
+      );
+    } finally {
+      await page.close();
+    }
+  }
+  if (artifact)
+    await writeFile(
+      join(artifact, "report.json"),
+      JSON.stringify(report, null, 2),
+    );
+} finally {
+  await browser?.close();
+  if (server) await new Promise((resolve) => server.close(resolve));
+  await rm(tmp, { recursive: true, force: true });
+}

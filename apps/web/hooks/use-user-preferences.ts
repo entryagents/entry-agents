@@ -15,6 +15,7 @@ export interface UserPreferences {
   defaultDiffMode: DiffMode;
   autoCommitPush: boolean;
   autoCreatePr: boolean;
+  compactionThreshold: number;
   defaultPermissionMode: "ask" | "autoAccept" | "fullAccess";
   alertsEnabled: boolean;
   alertSoundEnabled: boolean;
