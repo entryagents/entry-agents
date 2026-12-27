@@ -1859,6 +1859,68 @@ describe("runAgentWorkflow", () => {
     expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
   });
 
+  for (const managed of [false, true]) {
+    test(`resumed ${managed ? "managed" : "interactive"} turn with already spent budget fails without dispatch`, async () => {
+      const priorText = "Saved work from previous segment.";
+      await runAgentWorkflow(
+        makeOptions({
+          maxSteps: 50,
+          stepOffset: 50,
+          messages: [
+            {
+              id: "assistant-1",
+              role: "assistant",
+              parts: [{ type: "text", text: priorText }],
+              metadata: { totalMessageUsage: { inputTokens: 40 } },
+            },
+          ],
+          ...(managed
+            ? { prReviewRunId: "review-test", unattended: true }
+            : {}),
+        }),
+      );
+
+      expect(agentStreamOptions).toHaveLength(0);
+      expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          parts: [{ type: "text", text: priorText }],
+          metadata: expect.objectContaining({
+            turnError: expect.stringContaining("step limit"),
+            totalMessageUsage: expect.objectContaining({ inputTokens: 40 }),
+          }),
+        }),
+        "wrun_test-123",
+        "failed",
+      );
+      expect(spies.reconcileSessionStatusStep).toHaveBeenCalledWith(
+        expect.any(String),
+        "failed",
+        expect.objectContaining({ finishReason: "max_steps" }),
+        expect.stringContaining("step limit"),
+      );
+      expect(writtenChunks).toContainEqual(
+        expect.objectContaining({
+          type: "message-metadata",
+          messageMetadata: expect.objectContaining({
+            turnError: expect.stringContaining("step limit"),
+          }),
+        }),
+      );
+      expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+      expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+      if (managed) {
+        expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workflowStatus: "failed",
+            assistantText: "",
+            errorMessage: expect.stringContaining("execution step budget"),
+          }),
+        );
+      }
+    });
+  }
+
   test("final budget step with natural answer still completes", async () => {
     await runAgentWorkflow(makeOptions({ maxSteps: 1 }));
     expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(

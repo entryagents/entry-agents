@@ -3575,6 +3575,13 @@ export async function runAgentWorkflow(options: Options) {
     let consecutiveZeroProgressToolSteps = 0;
     let explicitStopCause: WorkflowStopCause | null = null;
 
+    // A continuation may resume after its newly resolved plan budget has
+    // already been consumed. The loop would dispatch zero steps in that
+    // case, but the previous segment's partial answer is not a completion.
+    if (effectiveMaxSteps !== undefined && stepOffset >= effectiveMaxSteps) {
+      exhaustedMaxSteps = true;
+    }
+
     for (
       let step = 0;
       effectiveMaxSteps === undefined || stepOffset + step < effectiveMaxSteps;
