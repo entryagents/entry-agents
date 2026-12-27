@@ -1636,29 +1636,43 @@ describe("runAgentWorkflow", () => {
       label: "verified exhausted Gateway 502",
       status: 502,
       verified: true,
-      expected: [3, 1, 0],
+      expectedRequests: 3,
+      expectedCalls: 1,
+      expectedSleeps: 0,
     },
     {
       label: "generic Gateway 502",
       status: 502,
       verified: false,
-      expected: [15, 5, 4],
+      expectedRequests: 15,
+      expectedCalls: 5,
+      expectedSleeps: 4,
     },
     {
       label: "ordinary provider 503",
       status: 503,
       verified: false,
-      expected: [15, 5, 4],
+      expectedRequests: 15,
+      expectedCalls: 5,
+      expectedSleeps: 4,
     },
     {
       label: "ordinary provider 429",
       status: 429,
       verified: false,
-      expected: [15, 5, 4],
+      expectedRequests: 15,
+      expectedCalls: 5,
+      expectedSleeps: 4,
     },
   ])(
     "real SDK retry policy: $label",
-    async ({ status, verified, expected }) => {
+    async ({
+      status,
+      verified,
+      expectedRequests,
+      expectedCalls,
+      expectedSleeps,
+    }) => {
       const originalFetch = globalThis.fetch;
       simulateGatewayExhaustion = true;
       globalThis.fetch = Object.assign(
@@ -1695,11 +1709,9 @@ describe("runAgentWorkflow", () => {
       );
       try {
         await expect(runAgentWorkflow(makeOptions())).rejects.toThrow();
-        expect([
-          gatewayFixtureRequests,
-          agentStreamAttempts,
-          sleepCalls.length,
-        ]).toEqual(expected);
+        expect(gatewayFixtureRequests).toBe(expectedRequests);
+        expect(agentStreamAttempts).toBe(expectedCalls);
+        expect(sleepCalls.length).toBe(expectedSleeps);
         expect(meteredDebits).not.toHaveBeenCalled();
       } finally {
         globalThis.fetch = originalFetch;
