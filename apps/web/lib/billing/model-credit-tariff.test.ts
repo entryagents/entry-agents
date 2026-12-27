@@ -138,6 +138,7 @@ describe("per-model credit pricing", () => {
     const preflight = (multiplier: number) =>
       computeRealtimeSpendCap({
         estimatedInputTokens: 0,
+        lastStepUsage: undefined,
         cost: { input: 8, output: 40 },
         remainingWindowBudgetCents: providerBudgetForCredit(10, multiplier),
         remainingBalanceCents: 100,
@@ -195,8 +196,15 @@ describe("per-model credit pricing", () => {
       inputTokens: 0,
       outputTokens: 1000,
       totalTokens: 1000,
-      inputTokenDetails: {},
-      outputTokenDetails: {},
+      inputTokenDetails: {
+        noCacheTokens: undefined,
+        cacheReadTokens: undefined,
+        cacheWriteTokens: undefined,
+      },
+      outputTokenDetails: {
+        textTokens: undefined,
+        reasoningTokens: undefined,
+      },
     });
     expect(result.stop).toBe(false);
     expect(window).toBe(2);
