@@ -39,10 +39,6 @@ mock.module("@ai-sdk/openai-compatible", () => ({
   },
 }));
 
-mock.module("@ai-sdk/devtools", () => ({
-  devToolsMiddleware: () => ({ kind: "devtools-middleware" }),
-}));
-
 const {
   gateway,
   getProviderOptionsForModel,

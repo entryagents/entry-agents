@@ -45,6 +45,17 @@ let originalAutomationRun: {
 mock.module("@/lib/db/automations", () => ({
   getAutomationRunByChatId: async () => originalAutomationRun,
 }));
+let managedPlanAllowed = true;
+mock.module("@/lib/billing/managed-feature-access-server", () => ({
+  getUserManagedFeatureAccess: async () =>
+    managedPlanAllowed
+      ? { allowed: true }
+      : {
+          allowed: false,
+          code: "PLAN_UPGRADE_REQUIRED",
+          reason: "Paid plan required",
+        },
+}));
 let sessionRecord: TestSessionRecord | null;
 let chatRecord: TestChatRecord | null;
 let currentAuthSession: {
@@ -304,6 +315,7 @@ function createValidRequest() {
 
 describe("/api/chat route", () => {
   beforeEach(() => {
+    managedPlanAllowed = true;
     isSandboxActive = true;
     existingRunStatus = "completed";
     getRunShouldThrow = false;
@@ -427,6 +439,22 @@ describe("/api/chat route", () => {
     ).toBeUndefined();
   });
 
+  test("free plan cannot start managed follow-up; normal chat unaffected", async () => {
+    managedPlanAllowed = false;
+    if (!sessionRecord) throw new Error("missing fixture");
+    const { POST } = await routeModulePromise;
+    for (const kind of ["automation", "pr_review"] as const) {
+      sessionRecord.kind = kind;
+      const response = await POST(createValidRequest());
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({
+        code: "PLAN_UPGRADE_REQUIRED",
+      });
+    }
+    expect(startCalls).toHaveLength(0);
+    sessionRecord.kind = "interactive";
+    expect((await POST(createValidRequest())).ok).toBe(true);
+  });
   test("review follow-up preserves server-owned read-only and sandbox-free flags without reposting the original review", async () => {
     if (!sessionRecord) throw new Error("missing fixture");
     sessionRecord.kind = "pr_review";

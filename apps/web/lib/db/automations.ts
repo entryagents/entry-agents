@@ -2,6 +2,11 @@ import { and, desc, eq, inArray, lt, ne, or, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { db } from "./client";
 import {
+  AUTOMATIC_REVIEW_BILLING_RETRY_REASON,
+  AUTOMATIC_REVIEW_STALE_RETRY_REASON,
+} from "@/lib/review/automatic-request";
+import { managedFeatureCandidateFilter } from "./managed-feature-candidate-filter";
+import {
   automationMemory,
   automationRuns,
   automations,
@@ -10,6 +15,7 @@ import {
   reviewPostLeases,
   chats,
   sessions,
+  users,
   type AutomationMemoryRow,
   type AutomationRow,
   type AutomationRunRow,
@@ -102,13 +108,19 @@ export async function listOverdueActiveAutomations(
   overdueMinutes = 10,
 ): Promise<AutomationRow[]> {
   const cutoff = new Date(Date.now() - overdueMinutes * 60_000);
-  return db.query.automations.findMany({
-    where: and(
-      eq(automations.status, "active"),
-      lt(automations.nextRunAt, cutoff),
-    ),
-    limit: 50,
-  });
+  const rows = await db
+    .select({ automation: automations })
+    .from(automations)
+    .innerJoin(users, eq(users.id, automations.userId))
+    .where(
+      and(
+        eq(automations.status, "active"),
+        lt(automations.nextRunAt, cutoff),
+        managedFeatureCandidateFilter("automations"),
+      ),
+    )
+    .limit(50);
+  return rows.map((row) => row.automation);
 }
 
 // --- Automation Runs ---
@@ -552,6 +564,8 @@ export async function findExistingPrReviewRunForSha(params: {
         and(
           inArray(prReviewRuns.triggerType, ["pr_opened", "pr_synchronize"]),
           sql`${prReviewRuns.errorMessage} IS DISTINCT FROM ${DEFERRED_PR_REVIEW_REASON}`,
+          sql`${prReviewRuns.errorMessage} IS DISTINCT FROM ${AUTOMATIC_REVIEW_BILLING_RETRY_REASON}`,
+          sql`${prReviewRuns.errorMessage} IS DISTINCT FROM ${AUTOMATIC_REVIEW_STALE_RETRY_REASON}`,
         ),
       ),
     ),

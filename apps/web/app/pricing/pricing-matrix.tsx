@@ -89,6 +89,16 @@ export function PricingMatrix({
       ],
     },
     {
+      title: "Managed agents",
+      rows: [
+        {
+          label: "Scheduled automations",
+          render: (p) => p.managedFeatures.automations,
+        },
+        { label: "PR reviews", render: (p) => p.managedFeatures.prReviews },
+      ],
+    },
+    {
       title: "Cloud workspaces",
       rows: [
         {

@@ -1,4 +1,10 @@
-import { and, eq } from "drizzle-orm";
+import { getUserManagedFeatureAccess } from "@/lib/billing/managed-feature-access-server";
+import {
+  managedFeatureForSessionKind,
+  managedFeatureDeniedResponse,
+} from "@/lib/billing/managed-feature-access";
+import { and, desc, eq } from "drizzle-orm";
+import { SAVED_PROMPT_FAILURE_NOTICE } from "@/lib/chat/queue-failure-notice";
 import { db } from "@/lib/db/client";
 import { chats, chatMessages, chatSteeringInbox } from "@/lib/db/schema";
 import {
@@ -132,9 +138,35 @@ export async function GET(_req: Request, context: RouteContext) {
 
   const hasActiveStream =
     auth.chat.activeStreamId !== null && auth.chat.status !== "cancelled";
+  const queued = await readQueue(auth.chatId);
+  const feature = managedFeatureForSessionKind(auth.sessionRecord.kind);
+  const access =
+    feature && queued.length > 0 && !hasActiveStream
+      ? await getUserManagedFeatureAccess(auth.userId, feature)
+      : null;
+  let blockedReason = access && !access.allowed ? access.reason : undefined;
+  if (
+    !blockedReason &&
+    !hasActiveStream &&
+    auth.chat.status === "failed" &&
+    queued.length === 0
+  ) {
+    // A queue head is persisted before workflow launch. If launch and retry
+    // restoration both fail, the failed chat and latest user row remain
+    // durable. Reconstruct only the observable failure, not its cause.
+    const [latest] = await db
+      .select({ role: chatMessages.role })
+      .from(chatMessages)
+      .where(eq(chatMessages.chatId, auth.chatId))
+      .orderBy(desc(chatMessages.createdAt), desc(chatMessages.id))
+      .limit(1)
+      .catch(() => []);
+    if (latest?.role === "user") blockedReason = SAVED_PROMPT_FAILURE_NOTICE;
+  }
   return Response.json({
-    queued: await readQueue(auth.chatId),
+    queued,
     hasActiveStream,
+    ...(blockedReason ? { blockedReason } : {}),
   });
 }
 
@@ -157,6 +189,12 @@ export async function POST(req: Request, context: RouteContext) {
       },
       { status: 409 },
     );
+  }
+
+  const feature = managedFeatureForSessionKind(auth.sessionRecord.kind);
+  if (feature) {
+    const access = await getUserManagedFeatureAccess(auth.userId, feature);
+    if (!access.allowed) return managedFeatureDeniedResponse(access);
   }
 
   const body = (await req.json().catch(() => ({}))) as {
@@ -264,6 +302,7 @@ export async function POST(req: Request, context: RouteContext) {
 
   let queued = outcome.queued;
   let started = false;
+  let blockedReason: string | undefined;
 
   const freshChat =
     (await getChatById(auth.chatId).catch(() => null)) ?? auth.chat;
@@ -323,7 +362,8 @@ export async function POST(req: Request, context: RouteContext) {
         allowFromCancelled: true,
       });
       started = startedRun.started;
-      if (started) {
+      blockedReason = startedRun.blockedReason;
+      if (started || blockedReason) {
         queued = await readQueue(auth.chatId).catch(() => outcome.queued);
       }
     } catch {
@@ -331,7 +371,11 @@ export async function POST(req: Request, context: RouteContext) {
     }
   }
 
-  return Response.json({ queued, ...(started ? { started: true } : {}) });
+  return Response.json({
+    queued,
+    ...(started ? { started: true } : {}),
+    ...(blockedReason ? { blockedReason } : {}),
+  });
 }
 
 // The old whole-list PUT is not safe: even with a DB lock it can replace

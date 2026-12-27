@@ -53,6 +53,7 @@ export async function GET(req: Request) {
       priceNgn: resolvePlanNairaPrice(plan.id, plan.priceUsdCents),
       creditGrantCents: plan.creditGrantCents,
       modelAccess: plan.modelAccess,
+      managedFeatures: plan.managedFeatures,
       dailyPromptLimit: plan.dailyPromptLimit ?? null,
       backgroundRunLabel: plan.backgroundRunLabel,
       maxConcurrentVms: plan.maxConcurrentVms,

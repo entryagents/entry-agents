@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
+import { getUserManagedFeatureAccess } from "@/lib/billing/managed-feature-access-server";
 import { AutomationsHubClient } from "@/components/automations/automations-hub-client";
 import {
   listAutomationsByUserId,
@@ -22,10 +23,11 @@ export default async function AutomationsPage() {
     redirect("/");
   }
 
-  const [automations, recentRuns, connectedRepos] = await Promise.all([
+  const [automations, recentRuns, connectedRepos, access] = await Promise.all([
     listAutomationsByUserId(session.user.id),
     listRecentAutomationRunsByUser(session.user.id, 50),
     getUserConnectedRepos(session.user.id).catch(() => []),
+    getUserManagedFeatureAccess(session.user.id, "automations"),
   ]);
 
   return (
@@ -44,6 +46,7 @@ export default async function AutomationsPage() {
         createdAt: r.createdAt.toISOString(),
       }))}
       connectedRepos={connectedRepos}
+      initialAccess={access}
     />
   );
 }
