@@ -21,8 +21,12 @@ mock.module("./models", () => ({
   selectLatestGatewayModelId: () => undefined,
 }));
 
-const { fetchModelCostCatalog, __resetGatewayModelsCacheForTests } =
-  await import("./models-with-context");
+const {
+  fetchModelCostCatalog,
+  fetchImageGatewayModels,
+  fetchAvailableLanguageModels,
+  __resetGatewayModelsCacheForTests,
+} = await import("./models-with-context");
 const originalFetch = globalThis.fetch;
 const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
 const originalBase = process.env.GATEWAY_BASE_URL;
@@ -82,4 +86,54 @@ describe("gateway catalog deadline", () => {
       expect(requests).toBe(2);
     });
   }
+});
+
+test("image catalog is isolated from language picker and cost catalog; malformed optional image fields do not poison healthy chat models", async () => {
+  const { parseGatewayImageCatalog } = await import("./media/image-catalog");
+  const rawImage = {
+    id: "fixture-image",
+    name: "Fixture",
+    modelType: "image",
+    protocols: ["openai-images"],
+    cost: { image: 0.02472 },
+    image_sizes: ["1024x1024"],
+    image_default_size: "1024x1024",
+    image_quality: "low",
+  };
+  globalThis.fetch = Object.assign(
+    async () =>
+      Response.json({
+        data: [
+          {
+            id: "language-fixture",
+            modelType: "language",
+            protocols: ["openai-chat"],
+            cost: { input: 1, output: 2 },
+          },
+          rawImage,
+          {
+            ...rawImage,
+            id: "malformed-image",
+            cost: { image: "unknown" },
+            image_sizes: 3,
+          },
+          { ...rawImage, id: "ambiguous-image" },
+          {
+            id: "ambiguous-image",
+            modelType: "language",
+            protocols: ["openai-chat"],
+          },
+        ],
+      }),
+    { preconnect: () => {} },
+  );
+  expect(await fetchModelCostCatalog()).toMatchObject([
+    { id: "language-fixture" },
+  ]);
+  expect((await fetchAvailableLanguageModels()).map((m) => m.id)).toEqual([
+    "language-fixture",
+  ]);
+  expect(
+    parseGatewayImageCatalog(await fetchImageGatewayModels()),
+  ).toMatchObject([{ id: "fixture-image", costMicros: 24720, quality: "low" }]);
 });

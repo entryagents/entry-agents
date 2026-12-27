@@ -7,7 +7,7 @@ import { db } from "./client";
 import { usageEvents } from "./schema";
 
 export type UsageSource = "web" | "desktop";
-export type UsageAgentType = "main" | "subagent";
+export type UsageAgentType = "main" | "subagent" | "image";
 
 export async function recordUsage(
   userId: string,
@@ -75,6 +75,7 @@ export interface DailyUsage {
   cacheWriteReportedEvents: number;
   outputTokens: number;
   messageCount: number;
+  imageCount?: number;
   toolCallCount: number;
   costUsd: number | null;
 }
@@ -125,6 +126,7 @@ export async function getUsageHistory(
       costUsd: sql<
         number | null
       >`sum(${usageEvents.costUsd})::double precision`,
+      imageCount: sql<number>`coalesce(sum(case when ${usageEvents.agentType} = 'image' then 1 else 0 end), 0)::double precision`,
       messageCount: sql<number>`coalesce(sum(case when ${usageEvents.agentType} = 'main' then 1 else 0 end), 0)::double precision`,
       toolCallCount: sql<number>`coalesce(sum(${usageEvents.toolCallCount}), 0)::double precision`,
     })

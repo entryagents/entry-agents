@@ -46,6 +46,7 @@ export interface GenerateImageToolOutput {
   aspectRatio: GenerateImageAspectRatio;
   model?: string | null;
   filePath?: string | null;
+  costUsd?: number;
   error?: string;
 }
 
@@ -61,11 +62,11 @@ function sanitizeFilename(raw: string | undefined, prompt: string): string {
 
 export const generateImageTool = tool({
   description:
-    "Generate a high-quality raster image (illustration, hero visual, icon, UI asset, or photo) from a text prompt and display it inline in the chat. No workspace is requested by default. Set saveToWorkspace=true only when the task needs a PNG file under .entry-images/ for use in code.",
+    "Generate a high-quality raster image (illustration, hero visual, icon, UI asset, or photo) from a text prompt and display it inline in the chat. No workspace is requested by default. Set saveToWorkspace=true only when the task needs a PNG file under .entry-images/ for use in code. A successful generation consumes image credit. If generation fails, do not retry automatically.",
   inputSchema: generateImageInputSchema,
   execute: async (
     { prompt, aspectRatio, filename, saveToWorkspace },
-    { experimental_context },
+    { experimental_context, toolCallId, abortSignal },
   ): Promise<GenerateImageToolOutput> => {
     const ctx = experimental_context as AgentContext | undefined;
     if (!ctx?.generateImage) {
@@ -83,6 +84,8 @@ export const generateImageTool = tool({
         prompt,
         aspectRatio,
         filename,
+        toolCallId,
+        signal: abortSignal,
       });
 
       let filePath: string | null = null;
@@ -119,6 +122,11 @@ export const generateImageTool = tool({
         aspectRatio,
         model: result.model ?? null,
         filePath,
+        ...(typeof result.costUsd === "number" &&
+        Number.isFinite(result.costUsd) &&
+        result.costUsd > 0
+          ? { costUsd: result.costUsd }
+          : {}),
       };
     } catch {
       return {

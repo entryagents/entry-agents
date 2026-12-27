@@ -87,6 +87,17 @@ export function GenerateImageToolRenderer({
           <span className="shrink-0 text-muted-foreground/70">
             {aspectRatio}
           </span>
+          {typeof output.costUsd === "number" &&
+            Number.isFinite(output.costUsd) &&
+            output.costUsd > 0 && (
+              <span className="shrink-0 text-muted-foreground tabular-nums">
+                $
+                {output.costUsd
+                  .toFixed(6)
+                  .replace(/0+$/, "")
+                  .replace(/\.$/, "")}
+              </span>
+            )}
           {output.filePath ? (
             <span className="hidden truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground sm:inline">
               {output.filePath}

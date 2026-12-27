@@ -4626,11 +4626,12 @@ describe("runAgentWorkflow", () => {
     expect(JSON.stringify(vercelToolResults)).not.toContain(testVercelToken);
   });
 
-  test("passes only real configured image callbacks and eligible Vercel capability into agent steps", async () => {
+  test("explicit legacy image configuration stays available until gateway migration is activated", async () => {
     const keys = [
       "IMAGE_GEN_API_URL",
       "IMAGE_GEN_API_KEY",
       "OPENAI_API_KEY",
+      "ENTRY_GATEWAY_IMAGE_GENERATION_ENABLED",
     ] as const;
     const previous = Object.fromEntries(
       keys.map((key) => [key, process.env[key]]),
@@ -4652,6 +4653,11 @@ describe("runAgentWorkflow", () => {
         generate: expect.any(Function),
       });
       expect(agentStreamOptions[0]?.vercel).toMatchObject({ connected: true });
+      // Explicit migration request fails closed while the shared billing gate is unwired.
+      process.env.ENTRY_GATEWAY_IMAGE_GENERATION_ENABLED = "true";
+      agentStreamOptions.length = 0;
+      await runAgentWorkflow(makeOptions());
+      expect(agentStreamOptions[0]?.generateImage).toBeUndefined();
     } finally {
       for (const key of keys) {
         if (previous[key] === undefined) delete process.env[key];

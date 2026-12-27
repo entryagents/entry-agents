@@ -1,0 +1,410 @@
+import { crc32, deflateSync } from "node:zlib";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import {
+  requestGatewayImage,
+  buildGeneratedImageResult,
+  isImageGenerationConfigured,
+  resolveGatewayImageSize,
+} from "./gateway-image-transport";
+import type { GatewayImageModel } from "./image-catalog";
+
+const keys = [
+  "IMAGE_GEN_API_URL",
+  "IMAGE_GEN_API_KEY",
+  "OPENAI_API_KEY",
+  "GATEWAY_BASE_URL",
+  "GATEWAY_API_KEY",
+  "BLOB_READ_WRITE_TOKEN",
+] as const;
+const savedEnv = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+const originalFetch = globalThis.fetch;
+const requests: {
+  url: string;
+  authorization: string | null;
+  operation: string | null;
+  body: unknown;
+}[] = [];
+const png =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=";
+const fakeSecret = "fixture-signed-url-never-return";
+const model: GatewayImageModel = {
+  id: "fixture-image",
+  name: "Fixture",
+  provider: "fixture",
+  costMicros: 24720,
+  sizes: ["1024x1024", "1536x1024"],
+  defaultSize: "1024x1024",
+};
+const operationId = "a".repeat(64);
+const receiptId = "fixture-receipt-12345";
+let providerResponse: Response | undefined;
+let transportFailure = false;
+
+const request = {
+  prompt: "A synthetic solid-color tile",
+  aspectRatio: "1:1" as const,
+};
+
+function gatewayResponse(data: Record<string, unknown> = {}): Response {
+  return Response.json(
+    {
+      id: receiptId,
+      operation_id: operationId,
+      model: model.id,
+      usage: { images: 1, cost_usd: 0.02472 },
+      data: [{ b64_json: png }],
+      ...data,
+    },
+    { headers: { "x-gateway-request-id": receiptId } },
+  );
+}
+
+beforeEach(() => {
+  for (const key of keys) delete process.env[key];
+  requests.length = 0;
+  providerResponse = undefined;
+  transportFailure = false;
+
+  globalThis.fetch = Object.assign(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      requests.push({
+        url,
+        authorization: new Headers(init?.headers).get("Authorization"),
+        operation: new Headers(init?.headers).get("Idempotency-Key"),
+        body:
+          typeof init?.body === "string" ? JSON.parse(init.body) : init?.body,
+      });
+      if (url === "https://gateway.fixture.invalid/v1/images/generations") {
+        if (transportFailure)
+          throw new Error(`Fetch failed: ${url}?token=${fakeSecret}`);
+        return providerResponse ?? gatewayResponse();
+      }
+      throw new Error("Blocked external request");
+    },
+    { preconnect: () => {} },
+  );
+});
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  for (const key of keys) {
+    if (savedEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = savedEnv[key];
+  }
+});
+function setGateway() {
+  process.env.GATEWAY_BASE_URL = "https://gateway.fixture.invalid/v1/";
+  process.env.GATEWAY_API_KEY = "fixture-gateway";
+}
+function dispatch() {
+  return requestGatewayImage({
+    prompt: request.prompt,
+    model,
+    size: "1024x1024",
+    operationId,
+  });
+}
+async function generateImageAsset(_request: typeof request) {
+  return buildGeneratedImageResult({
+    verified: await dispatch(),
+    operationId,
+    modelId: model.id,
+  });
+}
+test("legacy direct provider configuration never dispatches", async () => {
+  process.env.IMAGE_GEN_API_URL = "https://images.fixture.invalid/v1";
+  process.env.IMAGE_GEN_API_KEY = "fixture-direct";
+  process.env.OPENAI_API_KEY = "fixture-direct";
+  expect(isImageGenerationConfigured()).toBe(false);
+  await expect(dispatch()).rejects.toThrow("image_request_unavailable");
+  expect(requests).toEqual([]);
+});
+test("one normalized gateway request carries only gateway key, exact tariff and operation ID", async () => {
+  setGateway();
+  process.env.OPENAI_API_KEY = "fixture-direct";
+  expect(isImageGenerationConfigured()).toBe(true);
+  expect(requests).toEqual([]);
+  const verified = await dispatch();
+  expect(verified).toMatchObject({ costMicros: 24720, receiptId });
+  expect(requests).toEqual([
+    {
+      url: "https://gateway.fixture.invalid/v1/images/generations",
+      authorization: "Bearer fixture-gateway",
+      operation: operationId,
+      body: {
+        model: model.id,
+        prompt: request.prompt,
+        size: "1024x1024",
+        n: 1,
+        max_cost_usd: 0.02472,
+      },
+    },
+  ]);
+  const result = await buildGeneratedImageResult({
+    verified,
+    operationId,
+    modelId: model.id,
+  });
+  expect(result).toMatchObject({
+    model: model.id,
+    costUsd: 0.02472,
+    url: `/api/media/generated-images/${operationId}`,
+  });
+});
+test("reject gateway URL credentials or query with no direct fallback", async () => {
+  setGateway();
+  process.env.GATEWAY_BASE_URL =
+    "https://gateway.fixture.invalid/v1?secret=hidden";
+  await expect(dispatch()).rejects.toThrow("image_request_unavailable");
+  expect(requests).toEqual([]);
+});
+test("unsupported aspect ratio is not silently replaced", () => {
+  expect(resolveGatewayImageSize(model, "9:16")).toBeNull();
+  expect(resolveGatewayImageSize(model, "4:3")).toBe("1536x1024");
+});
+test("gateway transport and HTTP rejection never leak raw credentials or retry", async () => {
+  setGateway();
+  transportFailure = true;
+  expect(await dispatch().catch(String)).not.toContain(fakeSecret);
+  expect(requests).toHaveLength(1);
+  transportFailure = false;
+  providerResponse = new Response(fakeSecret, { status: 401 });
+  expect(await dispatch().catch(String)).not.toContain(fakeSecret);
+  expect(requests).toHaveLength(2);
+});
+test.each([
+  { operation_id: "other-operation" },
+  { model: "other-image" },
+  { id: "other-receipt-id" },
+  { usage: { images: 0, cost_usd: 0.02472 } },
+  { usage: { images: 2, cost_usd: 0.02472 } },
+  { usage: { images: 1, cost_usd: 0.01992 } },
+  { usage: { images: 1, cost_usd: 0.1 } },
+  { data: [] },
+  { data: [{ b64_json: png }, { b64_json: png }] },
+])(
+  "invalid receipt or price mismatch does not publish %j",
+  async (overrides) => {
+    setGateway();
+    providerResponse = gatewayResponse(overrides);
+    await expect(generateImageAsset(request)).rejects.toThrow(
+      "image_invalid_receipt",
+    );
+    expect(requests).toHaveLength(1);
+  },
+);
+test.each([
+  "http://127.0.0.1/internal",
+  "http://169.254.169.254/metadata",
+  "https://untrusted.fixture.invalid/signed.png",
+])("URL-only output is never fetched or rendered", async (url) => {
+  setGateway();
+  providerResponse = gatewayResponse({ data: [{ url }] });
+  await expect(generateImageAsset(request)).rejects.toThrow(
+    "image_invalid_payload",
+  );
+  expect(requests).toHaveLength(1);
+});
+test("new gateway result never calls or returns a public Blob or data URL", async () => {
+  setGateway();
+  process.env.BLOB_READ_WRITE_TOKEN = "fixture-blob";
+  const verified = await dispatch();
+  const result = buildGeneratedImageResult({
+    verified,
+    operationId,
+    modelId: model.id,
+  });
+  expect(result.url).toBe(`/api/media/generated-images/${operationId}`);
+  expect(requests).toHaveLength(1);
+});
+test.each(["ZmFrZQ==", "/9j/4AAQSkZJRg==", "%%%"])(
+  "mismatched raster or malformed base64 never uploads as PNG",
+  async (b64_json) => {
+    setGateway();
+    process.env.BLOB_READ_WRITE_TOKEN = "fixture-blob";
+    providerResponse = gatewayResponse({ data: [{ b64_json }] });
+    await expect(generateImageAsset(request)).rejects.toThrow(
+      "image_invalid_payload",
+    );
+    expect(requests).toHaveLength(1);
+  },
+);
+test("declared oversized response is rejected before reading or uploading image", async () => {
+  setGateway();
+  process.env.BLOB_READ_WRITE_TOKEN = "fixture-blob";
+  providerResponse = new Response("large", {
+    headers: { "content-length": "999999999" },
+  });
+  await expect(generateImageAsset(request)).rejects.toThrow(
+    "exceeds the size limit",
+  );
+  expect(requests).toHaveLength(1);
+});
+test("streamed response beyond byte cap is canceled before parse or upload", async () => {
+  setGateway();
+  process.env.BLOB_READ_WRITE_TOKEN = "fixture-blob";
+  const chunk = new Uint8Array(1024 * 1024);
+  let cancelled = false;
+  providerResponse = new Response(
+    new ReadableStream({
+      pull(controller) {
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        cancelled = true;
+      },
+    }),
+  );
+  await expect(generateImageAsset(request)).rejects.toThrow(
+    "exceeds the size limit",
+  );
+  expect(cancelled).toBe(true);
+  expect(requests).toHaveLength(1);
+});
+
+test.each([
+  [0, 1],
+  [1, 0],
+  [4097, 1],
+  [1, 4097],
+  [1000000000, 1000000000],
+])(
+  "PNG header with dimensions %i x %i is rejected before publication",
+  async (width, height) => {
+    setGateway();
+    process.env.BLOB_READ_WRITE_TOKEN = "fixture-blob";
+    const bytes = Buffer.from(png, "base64");
+    bytes.writeUInt32BE(width, 16);
+    bytes.writeUInt32BE(height, 20);
+    bytes.writeUInt32BE(crc32(bytes.subarray(12, 29)), 29);
+    providerResponse = gatewayResponse({
+      data: [{ b64_json: bytes.toString("base64") }],
+    });
+    await expect(generateImageAsset(request)).rejects.toThrow(
+      "image_invalid_payload",
+    );
+    expect(requests).toHaveLength(1);
+  },
+);
+
+// Build real CRC-framed PNG chunks, not synthetic headers accepted as images.
+function pngChunk(type: string, data: Buffer = Buffer.alloc(0)): Buffer {
+  const chunk = Buffer.alloc(12 + data.length);
+  chunk.writeUInt32BE(data.length);
+  chunk.write(type, 4, 4, "ascii");
+  data.copy(chunk, 8);
+  chunk.writeUInt32BE(
+    crc32(chunk.subarray(4, 8 + data.length)),
+    8 + data.length,
+  );
+  return chunk;
+}
+const validPng = Buffer.from(png, "base64");
+const pngHeader = validPng.subarray(0, 33);
+const pngData = validPng.subarray(33, -12);
+const pngEnd = validPng.subarray(-12);
+const malformedPngCases = [
+  ["header only", pngHeader],
+  ["no terminal IEND", validPng.subarray(0, -12)],
+  ["no IDAT", Buffer.concat([pngHeader, pngEnd])],
+  ["empty IDAT", Buffer.concat([pngHeader, pngChunk("IDAT"), pngEnd])],
+  [
+    "duplicate IHDR",
+    Buffer.concat([pngHeader, pngHeader.subarray(8), pngData, pngEnd]),
+  ],
+  ["trailing bytes", Buffer.concat([validPng, Buffer.from("extra")])],
+  [
+    "separated IDAT",
+    Buffer.concat([
+      pngHeader,
+      pngData,
+      pngChunk("tEXt", Buffer.from("Note\0split")),
+      pngData,
+      pngEnd,
+    ]),
+  ],
+  ["truncated CRC", validPng.subarray(0, -1)],
+  [
+    "nonempty IEND",
+    Buffer.concat([pngHeader, pngData, pngChunk("IEND", Buffer.from([1]))]),
+  ],
+  [
+    "out-of-bounds chunk length",
+    (() => {
+      const bytes = Buffer.from(validPng);
+      bytes.writeUInt32BE(0xffffffff, 33);
+      return bytes;
+    })(),
+  ],
+  [
+    "invalid IDAT CRC",
+    (() => {
+      const bytes = Buffer.from(validPng);
+      const crcByte = bytes.length - 13;
+      bytes.writeUInt8(bytes.readUInt8(crcByte) ^ 1, crcByte);
+      return bytes;
+    })(),
+  ],
+] as const;
+
+test.each(malformedPngCases)(
+  "rejects malformed PNG frame: %s",
+  async (_name, bytes) => {
+    setGateway();
+    process.env.BLOB_READ_WRITE_TOKEN = "fixture-blob";
+    providerResponse = gatewayResponse({
+      data: [{ b64_json: bytes.toString("base64") }],
+    });
+    await expect(generateImageAsset(request)).rejects.toThrow(
+      "image_invalid_payload",
+    );
+    expect(requests).toHaveLength(1);
+  },
+);
+
+test("accepts valid PNG with ancillary and split IDAT chunks", async () => {
+  setGateway();
+  const compressed = deflateSync(Buffer.alloc(5));
+  const bytes = Buffer.concat([
+    pngHeader,
+    pngChunk("tEXt", Buffer.from("Comment\0synthetic fixture")),
+    pngChunk("IDAT", compressed.subarray(0, 5)),
+    pngChunk("IDAT"),
+    pngChunk("IDAT", compressed.subarray(5)),
+    pngEnd,
+  ]);
+  const base64 = bytes.toString("base64");
+  providerResponse = gatewayResponse({ data: [{ b64_json: base64 }] });
+  expect((await generateImageAsset(request)).base64).toBe(base64);
+  expect(requests).toHaveLength(1);
+});
+
+test("provider revised prompt is never surfaced to the agent", async () => {
+  setGateway();
+  providerResponse = gatewayResponse({
+    data: [
+      {
+        b64_json: png,
+        revised_prompt: `Provider echoed ${process.env.GATEWAY_API_KEY}`,
+      },
+    ],
+  });
+  const result = await generateImageAsset(request);
+  expect(result.revisedPrompt).toBeNull();
+  expect(JSON.stringify(result)).not.toContain("fixture-gateway");
+  expect(requests[0]?.body).toMatchObject({ prompt: request.prompt });
+});
+
+test("decoded size beyond 16 MiB is rejected even within the base64 length cap", async () => {
+  setGateway();
+  process.env.BLOB_READ_WRITE_TOKEN = "fixture-blob";
+  const bytes = Buffer.alloc(16 * 1024 * 1024 + 1);
+  validPng.copy(bytes);
+  providerResponse = gatewayResponse({
+    data: [{ b64_json: bytes.toString("base64") }],
+  });
+  await expect(generateImageAsset(request)).rejects.toThrow(
+    "image_invalid_payload",
+  );
+  expect(requests).toHaveLength(1);
+});
