@@ -16,6 +16,25 @@ export function evaluateFreeTierCapacity(gate: {
   };
 }
 
+/** A restricted Free account may use a concrete model only when that exact
+ * model is explicitly allowed. `null` means there is no Free allowlist
+ * restriction (paid, verified admin or configured unrestricted Free). */
+export function evaluateResolvedFreeModelAccess(
+  resolvedModelId: string | null,
+  freeAllowedModelIds: string[] | null,
+): { blockedCode: "MODEL_PLAN_REQUIRED"; blockedNotice: string } | null {
+  if (
+    freeAllowedModelIds === null ||
+    (resolvedModelId !== null && freeAllowedModelIds.includes(resolvedModelId))
+  )
+    return null;
+  return {
+    blockedCode: "MODEL_PLAN_REQUIRED",
+    blockedNotice:
+      "This model requires a paid plan. Upgrade your plan to chat with paid models.",
+  };
+}
+
 /**
  * Existing non-admin requested-model and total-credit decision. The caller
  * owns verified admin/expiry/concurrency, Free capacity/message checks, and
@@ -42,24 +61,13 @@ export function evaluateNonAdminModelCredit(input: {
   let freeAllowedModelIds: string[] | null = null;
   if (input.modelAccess === "starter-only" && !input.freeModelConfig.allowAll) {
     freeAllowedModelIds = input.freeModelConfig.allowedModelIds;
-    if (freeAllowedModelIds.length === 0) {
-      return {
-        blockedCode: "MODEL_PLAN_REQUIRED",
-        blockedNotice:
-          "This model requires a paid plan. Upgrade your plan to chat with paid models.",
-      };
-    }
     if (!selectedModelId)
       selectedModelId = input.freeModelConfig.primaryModelId;
-    const isAllowed =
-      selectedModelId !== null && freeAllowedModelIds.includes(selectedModelId);
-    if (!isAllowed) {
-      return {
-        blockedCode: "MODEL_PLAN_REQUIRED",
-        blockedNotice:
-          "This model requires a paid plan. Upgrade your plan to chat with paid models.",
-      };
-    }
+    const blocked = evaluateResolvedFreeModelAccess(
+      selectedModelId,
+      freeAllowedModelIds,
+    );
+    if (blocked) return blocked;
   }
 
   if (input.balanceCents <= 0) {

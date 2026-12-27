@@ -1077,6 +1077,19 @@ async function resolveChatModelRuntime(params: {
       : Promise.resolve(undefined),
   ]);
 
+  // Requested-model access is not proof of concrete provider eligibility:
+  // disabled requests and Auto may resolve to another live gateway model.
+  // Never silently upgrade a restricted Free user to an outside-list model.
+  if (freeAllowedModelIds !== null) {
+    const { evaluateResolvedFreeModelAccess } =
+      await import("@/lib/billing/model-credit-eligibility");
+    const blocked = evaluateResolvedFreeModelAccess(
+      mainModelSelection.id,
+      freeAllowedModelIds,
+    );
+    if (blocked) return blocked;
+  }
+
   const allowedTeamRoles = new Set([
     "architect",
     "explorer",

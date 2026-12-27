@@ -2,6 +2,7 @@ import { expect, mock, test } from "bun:test";
 import {
   evaluateFreeTierCapacity,
   evaluateNonAdminModelCredit,
+  evaluateResolvedFreeModelAccess,
 } from "./model-credit-eligibility";
 import {
   evaluatePersistedFreeDailyAllowance,
@@ -125,4 +126,36 @@ test("capacity copy and persisted-message threshold are unchanged", () => {
   }
   expect(isFreeDailyLimitExceeded(12, 12)).toBe(false);
   expect(isFreeDailyLimitExceeded(13, 12)).toBe(true);
+});
+
+test("concrete Free access requires exact configured model, preserves unrestricted and allowed alternate", () => {
+  for (const id of [
+    null,
+    "",
+    "auto",
+    "fixture/a",
+    "fixture/b",
+    "fixture/outside",
+  ]) {
+    expect(evaluateResolvedFreeModelAccess(id, null)).toBeNull();
+    expect(evaluateResolvedFreeModelAccess(id, [])).toEqual(blockedModel);
+  }
+  expect(
+    evaluateResolvedFreeModelAccess("fixture/a", ["fixture/a", "fixture/b"]),
+  ).toBeNull();
+  expect(
+    evaluateResolvedFreeModelAccess("fixture/b", ["fixture/a", "fixture/b"]),
+  ).toBeNull();
+  expect(
+    evaluateResolvedFreeModelAccess("fixture/outside", [
+      "fixture/a",
+      "fixture/b",
+    ]),
+  ).toEqual(blockedModel);
+  expect(
+    evaluateResolvedFreeModelAccess("fixture/outside", ["auto", "fixture/a"]),
+  ).toEqual(blockedModel);
+  expect(evaluateResolvedFreeModelAccess(null, ["fixture/a"])).toEqual(
+    blockedModel,
+  );
 });

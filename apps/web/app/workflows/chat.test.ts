@@ -749,8 +749,11 @@ mock.module("@/lib/models-with-context", () => ({
   fetchModelCostCatalog: mock(() => Promise.resolve(mockModelCostCatalog)),
 }));
 
+const testDisabledModels = new Set<string>();
 mock.module("@/lib/model-availability", () => ({
-  isModelDisabled: mock(() => Promise.resolve(false)),
+  isModelDisabled: mock((id: string) =>
+    Promise.resolve(testDisabledModels.has(id)),
+  ),
   // Keep filterDisabledModels mocked for any picker-path callers --
   // caught/defaulted to [] on failure either way, but mocked properly
   // here so that path doesn't spam a SyntaxError into every test's
@@ -853,6 +856,7 @@ beforeEach(() => {
   testFreeModelConfig = "deepseek/deepseek-v4.1-flash";
   testAutoModeEnabled = true;
   modelEligibilityReads.length = 0;
+  testDisabledModels.clear();
   testFreeDailyExceeded = false;
   testFreeDailyMessageCount = 0;
   testPurchasedCreditCents = 0;
@@ -1129,6 +1133,111 @@ describe("runAgentWorkflow", () => {
       ...fixture.reads,
     ]);
   });
+
+  test("resolved Free model: actual disabled-request resolver returns outside-list fallback but workflow must reject before inference", async () => {
+    testBillingPlan = "free";
+    testFreeModelConfig = "fixture/free";
+    testChatRecord.modelId = "fixture/free";
+    testDisabledModels.add("fixture/free");
+    const { resolveChatModelSelection } =
+      await import("@/app/api/chat/_lib/model-selection");
+    const realFallback = await resolveChatModelSelection({
+      selectedModelId: "fixture/free",
+      missingModelLabel: "Selected model",
+    });
+    expect(realFallback.id).toBe("gateway/latest-model");
+    await runAgentWorkflow(
+      makeOptions({
+        inputMessagesPersisted: true,
+        selectedModelId: undefined,
+        modelId: undefined,
+      }),
+    );
+    // The legacy workflow selected the outside-list gateway model here. The
+    // controlled agent stream exposes its exact provider selection, with no
+    // real inference or sandbox creation by this fixture.
+    expect(agentStreamOptions.map((o) => o.model)).toEqual([]);
+    expect(agentStreamAttempts).toBe(0);
+    expect(spies.resolveChatSandboxRuntime).not.toHaveBeenCalled();
+    expect(
+      spies.persistFinalAssistantMessage.mock.calls.at(-1)?.[1],
+    ).toMatchObject({
+      metadata: { turnErrorCode: "MODEL_PLAN_REQUIRED" },
+      parts: [
+        {
+          type: "text",
+          text: "This model requires a paid plan. Upgrade your plan to chat with paid models.",
+        },
+      ],
+    });
+  });
+
+  test("resolved Free model: configured Auto cannot use concrete outside-list model", async () => {
+    testBillingPlan = "free";
+    testFreeModelConfig = "auto,fixture/free";
+    testChatRecord.modelId = "auto";
+    testAutoModeEnabled = true;
+    await runAgentWorkflow(
+      makeOptions({
+        inputMessagesPersisted: true,
+        selectedModelId: undefined,
+        modelId: undefined,
+      }),
+    );
+    expect(agentStreamOptions.map((o) => o.model)).toEqual([]);
+    expect(agentStreamAttempts).toBe(0);
+    expect(spies.resolveChatSandboxRuntime).not.toHaveBeenCalled();
+    expect(
+      spies.persistFinalAssistantMessage.mock.calls.at(-1)?.[1],
+    ).toMatchObject({ metadata: { turnErrorCode: "MODEL_PLAN_REQUIRED" } });
+  });
+
+  test.each([
+    {
+      name: "explicitly configured alternate",
+      plan: "free" as const,
+      admin: false,
+      config: "fixture/free,gateway/latest-model",
+    },
+    {
+      name: "unrestricted Free",
+      plan: "free" as const,
+      admin: false,
+      config: "__all__",
+    },
+    {
+      name: "paid",
+      plan: "pro" as const,
+      admin: false,
+      config: "fixture/free",
+    },
+    {
+      name: "admin",
+      plan: "free" as const,
+      admin: true,
+      config: "fixture/free",
+    },
+  ])(
+    "resolved Free model: $name preserves existing alternate resolution",
+    async (fixture) => {
+      testBillingPlan = fixture.plan;
+      testAdmin = fixture.admin;
+      testFreeModelConfig = fixture.config;
+      testChatRecord.modelId = "fixture/free";
+      testDisabledModels.add("fixture/free");
+      await runAgentWorkflow(
+        makeOptions({
+          inputMessagesPersisted: true,
+          selectedModelId: undefined,
+          modelId: undefined,
+        }),
+      );
+      expect(agentStreamAttempts).toBeGreaterThan(0);
+      expect(agentStreamOptions[0]?.model).toMatchObject({
+        id: "gateway/latest-model",
+      });
+    },
+  );
 
   test("credit policy parity: a purchased-credit balance bypasses paid pacing but not exhausted overall balance", async () => {
     testBillingPlan = "builder_monthly";
