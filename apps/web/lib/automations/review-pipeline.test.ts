@@ -474,6 +474,8 @@ async function runMockModel(
     | "valid"
     | "no-output"
     | "malformed"
+    | "recovered-comment"
+    | "private-prefix"
     | "stale"
     | "approve"
     | "base-changed"
@@ -597,33 +599,41 @@ async function runMockModel(
   ).toBe(mode !== "base-changed");
   providerAttempts++;
   const fixture = JSON.stringify(
-    mode === "approve" ||
-      mode === "base-changed" ||
-      mode === "base-late" ||
-      mode === "base-missing"
+    mode === "recovered-comment" || mode === "private-prefix"
       ? {
-          verdict: "approve",
-          confidence: 4,
-          coverage: "complete",
-          summary:
-            "The change requires an explicit true admin flag and preserves the write authorization contract.",
+          verdict: "comment",
+          coverage: "partial",
+          confidence: 2,
+          summary: "Review coverage incomplete; no findings established.",
           findings: [],
         }
-      : {
-          verdict: "request_changes",
-          confidence: 1,
-          summary: "The new authorization path allows non-admin writes.",
-          findings: [
-            {
-              severity: "high",
-              title: "Restore write authorization",
-              file: filePath,
-              line: 2,
-              description: "A non-admin caller now passes the guard.",
-              suggestion: "Return user.admin.",
-            },
-          ],
-        },
+      : mode === "approve" ||
+          mode === "base-changed" ||
+          mode === "base-late" ||
+          mode === "base-missing"
+        ? {
+            verdict: "approve",
+            confidence: 4,
+            coverage: "complete",
+            summary:
+              "The change requires an explicit true admin flag and preserves the write authorization contract.",
+            findings: [],
+          }
+        : {
+            verdict: "request_changes",
+            confidence: 1,
+            summary: "The new authorization path allows non-admin writes.",
+            findings: [
+              {
+                severity: "high",
+                title: "Restore write authorization",
+                file: filePath,
+                line: 2,
+                description: "A non-admin caller now passes the guard.",
+                suggestion: "Return user.admin.",
+              },
+            ],
+          },
   );
   const parts = [
     { type: "step-start" },
@@ -638,7 +648,14 @@ async function runMockModel(
           ? "This is not structured."
           : mode === "no-output"
             ? ""
-            : "\x60\x60\x60json\n" + fixture + "\n\x60\x60\x60",
+            : (mode === "recovered-comment"
+                ? "Terminal unpublished narration.\n\n"
+                : mode === "private-prefix"
+                  ? "<think>Do not publish this.</think>\n\n"
+                  : "") +
+              "\x60\x60\x60json\n" +
+              fixture +
+              "\n\x60\x60\x60",
     },
   ];
   if (mode === "stale") currentHead = "b".repeat(40);
@@ -686,6 +703,39 @@ test("signed webhook → actual runner → pinned evidence → fake model → re
   expect(providerAttempts).toBe(1);
   expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
 });
+test("a completed incomplete review may publish only the recovered summary, not terminal narration", async () => {
+  await event();
+  await runMockModel("recovered-comment");
+  expect(run).toMatchObject({
+    status: "completed",
+    verdict: "comment",
+    githubReviewId: "987",
+    summary: "Review coverage incomplete; no findings established.",
+    findings: [],
+  });
+  expect(reviewPosts()).toHaveLength(1);
+  expect(reviewPosts()[0]!.body).toMatchObject({
+    event: "COMMENT",
+  });
+  expect(reviewPosts()[0]!.body?.comments ?? []).toEqual([]);
+  expect(JSON.stringify(reviewPosts()[0]!.body)).toContain(
+    "Review coverage incomplete; no findings established.",
+  );
+  expect(JSON.stringify(reviewPosts()[0]!.body)).not.toContain(
+    "Terminal unpublished narration",
+  );
+  expect(JSON.stringify(run)).not.toContain("Terminal unpublished narration");
+  expect(providerAttempts).toBe(1);
+});
+
+test("private markers in terminal narration fail publication completely", async () => {
+  await event();
+  await runMockModel("private-prefix");
+  expect(run).toMatchObject({ status: "failed" });
+  expect(reviewPosts()).toHaveLength(0);
+  expect(JSON.stringify(run)).not.toContain("Do not publish this.");
+});
+
 test("provider no output fails without publication, approval or success email", async () => {
   expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 1 });
   await runMockModel("no-output");
