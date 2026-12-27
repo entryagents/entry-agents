@@ -97,8 +97,8 @@ window.fetch = Object.assign(
           projectedMonthlyTotalUsd: 57.66,
           r2Configured: true,
           r2Bucket: "fixture",
-          r2ObjectCount: 0,
-          r2TotalGb: 0,
+          r2ObjectCount: 2,
+          r2TotalGb: 0.002,
           r2FreeTierGb: 10,
         },
         perUser: [],
@@ -143,7 +143,18 @@ window.fetch = Object.assign(
             costPerMonth: 0.06,
           },
         ],
-        r2Workspaces: [],
+        r2Workspaces: [
+          {
+            key: "fixture/unverified/archive",
+            sizeMb: 1,
+            lastModified: fixtureDate,
+          },
+          {
+            key: "fixture/workspace/verified/generation",
+            sizeMb: 1,
+            lastModified: fixtureDate,
+          },
+        ],
       });
     return Response.json(
       { error: "Unmocked fixture endpoint" },

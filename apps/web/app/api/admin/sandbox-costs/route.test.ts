@@ -6,6 +6,8 @@ let admin: boolean;
 let actor: string | null;
 let listCalls: number;
 let deleteCalls: string[];
+let r2Calls: string[];
+let r2ConfigCalls: number;
 let dbCalls: Array<{ table: string; sql: string; params: unknown[] }>;
 let cleanupCalls: string[];
 let machineTracked: boolean;
@@ -28,7 +30,7 @@ const fixture = () => [
   },
   {
     id: "recoverable-r2",
-    status: "archived",
+    status: "running",
     owner: "user-c",
     snapshotUrl: "r2:unverified/archive",
     snapshotCreatedAt: fresh,
@@ -86,10 +88,11 @@ mock.module("@/lib/sandbox/snapshot-retention", () => ({
 }));
 mock.module("@/lib/sandbox/r2-workspace", () => ({
   getR2Config: () => {
-    throw new Error("Unexpected R2 request");
+    r2ConfigCalls++;
+    return { bucket: "fixture-only" };
   },
-  r2DeleteObject: async () => {
-    throw new Error("Unexpected R2 deletion");
+  r2DeleteObject: async (_config: unknown, key: string) => {
+    r2Calls.push(key);
   },
   r2ListObjects: async () => {
     throw new Error("Unexpected R2 listing");
@@ -109,6 +112,16 @@ mock.module("@/lib/db/client", () => ({
           const name = getTableName(table),
             query = dialect.sqlToQuery(condition);
           dbCalls.push({ table: name, sql: query.sql, params: query.params });
+          if (
+            name === "sessions" &&
+            query.sql === '"sessions"."snapshot_url" = $1'
+          ) {
+            for (const row of rows.filter(
+              (r) => r.snapshotUrl === query.params[0],
+            ))
+              Object.assign(row, patch);
+            return;
+          }
           // Evaluate only the exact old blanket predicate, not arbitrary fitted SQL.
           if (
             name !== "sessions" ||
@@ -154,6 +167,8 @@ beforeEach(() => {
   admin = true;
   listCalls = 0;
   deleteCalls = [];
+  r2Calls = [];
+  r2ConfigCalls = 0;
   dbCalls = [];
   cleanupCalls = [];
   rows = fixture();
@@ -232,4 +247,59 @@ test("individual deletion still delegates exact tracked workspace to verified cl
   expect(listCalls).toBe(0);
   expect(deleteCalls).toEqual([]);
   expect(rows).toEqual(fixture());
+});
+
+test("individual Boxd snapshot deletion cannot discard an active workspace reference without verified backup", async () => {
+  const res = await POST(
+    request({ action: "delete_snapshot", name: "legacy-ok" }),
+  );
+  expect({ status: res.status, deleteCalls, dbCalls, rows }).toEqual({
+    status: 409,
+    deleteCalls: [],
+    dbCalls: [],
+    rows: fixture(),
+  });
+});
+test("individual R2 archive deletion cannot discard a live reference without ownership and backup proof", async () => {
+  const res = await POST(
+    request({ action: "delete_r2_object", key: "unverified/archive" }),
+  );
+  expect({ status: res.status, r2ConfigCalls, r2Calls, dbCalls, rows }).toEqual(
+    {
+      status: 409,
+      r2ConfigCalls: 0,
+      r2Calls: [],
+      dbCalls: [],
+      rows: fixture(),
+    },
+  );
+});
+test("unreferenced names lack deletion proof; verified archive path protection remains", async () => {
+  for (const body of [
+    { action: "delete_snapshot", name: "untracked-snapshot" },
+    { action: "delete_r2_object", key: "untracked/archive" },
+  ]) {
+    const response = await POST(request(body));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: expect.stringContaining("verification"),
+    });
+  }
+  const verified = await POST(
+    request({
+      action: "delete_r2_object",
+      key: "workspace/verified/generation",
+    }),
+  );
+  expect(verified.status).toBe(409);
+  expect(await verified.json()).toEqual({
+    error: "Verified workspace archive is protected",
+  });
+  expect({ deleteCalls, r2ConfigCalls, r2Calls, dbCalls, rows }).toEqual({
+    deleteCalls: [],
+    r2ConfigCalls: 0,
+    r2Calls: [],
+    dbCalls: [],
+    rows: fixture(),
+  });
 });

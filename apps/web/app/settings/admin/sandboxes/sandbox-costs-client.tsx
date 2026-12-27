@@ -141,8 +141,6 @@ export function SandboxCostsClient() {
     key: string,
     payload:
       | { action: "reap_expired" }
-      | { action: "delete_r2_object"; key: string }
-      | { action: "delete_snapshot"; name: string }
       | { action: "delete_machine"; machineId: string },
     successMessage: string,
   ) => {
@@ -519,7 +517,9 @@ export function SandboxCostsClient() {
                 <th className="px-4 py-2.5 text-right font-medium">
                   Cost (14d)
                 </th>
-                <th className="px-5 py-2.5 text-right font-medium">Action</th>
+                <th className="px-5 py-2.5 text-right font-medium">
+                  Protection
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/50 tabular-nums">
@@ -567,21 +567,9 @@ export function SandboxCostsClient() {
                       {formatUsd(s.costPer14Days, 3)}
                     </td>
                     <td className="px-5 py-2.5 text-right">
-                      <button
-                        type="button"
-                        disabled={busyKey === `snap:${s.name}`}
-                        onClick={() =>
-                          runAction(
-                            `snap:${s.name}`,
-                            { action: "delete_snapshot", name: s.name },
-                            `Deleted snapshot ${s.name}`,
-                          )
-                        }
-                        className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2 text-[11px] text-muted-foreground transition-colors hover:border-destructive/40 hover:text-destructive disabled:opacity-50"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                        <span>Delete</span>
-                      </button>
+                      <span className="text-[11px] text-muted-foreground">
+                        Verification required
+                      </span>
                     </td>
                   </tr>
                 ))
@@ -611,7 +599,9 @@ export function SandboxCostsClient() {
                 <th className="px-4 py-2.5 text-right font-medium">
                   Last saved
                 </th>
-                <th className="px-5 py-2.5 text-right font-medium">Action</th>
+                <th className="px-5 py-2.5 text-right font-medium">
+                  Protection
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border/50 tabular-nums">
@@ -639,21 +629,11 @@ export function SandboxCostsClient() {
                         : "—"}
                     </td>
                     <td className="px-5 py-2.5 text-right">
-                      <button
-                        type="button"
-                        disabled={busyKey === `r2:${obj.key}`}
-                        onClick={() =>
-                          runAction(
-                            `r2:${obj.key}`,
-                            { action: "delete_r2_object", key: obj.key },
-                            `Deleted R2 archive ${obj.key}`,
-                          )
-                        }
-                        className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2 text-[11px] text-muted-foreground transition-colors hover:border-destructive/40 hover:text-destructive disabled:opacity-50"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                        <span>Delete</span>
-                      </button>
+                      <span className="text-[11px] text-muted-foreground">
+                        {obj.key.includes("/verified/")
+                          ? "Protected"
+                          : "Verification required"}
+                      </span>
                     </td>
                   </tr>
                 ))

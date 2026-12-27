@@ -143,7 +143,14 @@ try {
             "Bulk snapshot and orphaned VM deletion is disabled",
           ),
         );
-        assert.ok(data.buttons.some((x) => x.text === "Delete" && !x.disabled));
+        assert.equal(
+          data.buttons.filter((x) => x.text === "Delete" && !x.disabled).length,
+          1,
+        );
+        assert.ok(
+          data.text.includes("Verification required") &&
+            data.text.includes("Protected"),
+        );
       }
       if (state === "ready" && screen === "danger") {
         const labels = ["Vercel", "GitHub"];

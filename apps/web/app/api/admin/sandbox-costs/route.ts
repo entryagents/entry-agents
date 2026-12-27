@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
 import {
-  deleteBoxdSnapshot,
   listAllBoxdMachines,
   listAllBoxdSnapshots,
 } from "@entry-agents/sandbox";
@@ -20,11 +19,7 @@ import {
   getMaxSavedSnapshotsForUser,
   reapExpiredBoxdSnapshots,
 } from "@/lib/sandbox/snapshot-retention";
-import {
-  getR2Config,
-  r2DeleteObject,
-  r2ListObjects,
-} from "@/lib/sandbox/r2-workspace";
+import { getR2Config, r2ListObjects } from "@/lib/sandbox/r2-workspace";
 import { getServerSession } from "@/lib/session/get-server-session";
 
 export const dynamic = "force-dynamic";
@@ -453,28 +448,25 @@ export async function POST(req: Request) {
           { error: "Verified workspace archive is protected" },
           { status: 409 },
         );
-      const r2Config = getR2Config();
-      if (!r2Config) {
-        return NextResponse.json(
-          { error: "Cloudflare R2 is not configured" },
-          { status: 400 },
-        );
-      }
-      await r2DeleteObject(r2Config, parsed.data.key);
-      await db
-        .update(sessions)
-        .set({ snapshotUrl: null, snapshotCreatedAt: null })
-        .where(eq(sessions.snapshotUrl, `r2:${parsed.data.key}`));
-      return NextResponse.json({ success: true, deleted: parsed.data.key });
+      // A caller-supplied key is not ownership or recoverable-backup evidence.
+      return NextResponse.json(
+        {
+          error:
+            "Archive deletion disabled until workspace ownership and backup verification are available",
+        },
+        { status: 409 },
+      );
     }
 
     if (parsed.data.action === "delete_snapshot") {
-      await deleteBoxdSnapshot(parsed.data.name);
-      await db
-        .update(sessions)
-        .set({ snapshotUrl: null, snapshotCreatedAt: null })
-        .where(eq(sessions.snapshotUrl, parsed.data.name));
-      return NextResponse.json({ success: true, deleted: parsed.data.name });
+      // Legacy snapshot names cannot attest to references or recovery safety.
+      return NextResponse.json(
+        {
+          error:
+            "Snapshot deletion disabled until workspace ownership and backup verification are available",
+        },
+        { status: 409 },
+      );
     }
 
     const [tracked] = await db
