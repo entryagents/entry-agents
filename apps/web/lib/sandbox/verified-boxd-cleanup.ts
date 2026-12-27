@@ -28,7 +28,11 @@ export class VerifiedDeleteDisabledError extends Error {
 /** Durable cleanup claim shared by all sessions referencing the same physical VM. */
 export async function cleanupBoxdWorkspace(
   sessionId: string,
-  options?: { requireArchived?: boolean },
+  options?: {
+    requireArchived?: boolean;
+    /** Bind an external cleanup request to the machine it actually selected. */
+    expectedMachineId?: string;
+  },
 ): Promise<boolean> {
   const session = await getSessionById(sessionId);
   const state = session?.sandboxState;
@@ -37,6 +41,13 @@ export async function cleanupBoxdWorkspace(
     state?.type !== "boxd" ||
     !("machineId" in state) ||
     !state.machineId
+  )
+    return false;
+  // An external caller may have resolved the session through an older machine
+  // ID. Never let the subsequent session reread retarget a destructive action.
+  if (
+    options?.expectedMachineId !== undefined &&
+    state.machineId !== options.expectedMachineId
   )
     return false;
   if (!isVerifiedDeleteEnabled(process.env, state.machineId)) {
