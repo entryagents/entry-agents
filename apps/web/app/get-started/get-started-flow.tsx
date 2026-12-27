@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -40,9 +40,19 @@ export function GetStartedFlow() {
     () => new Set(isGitHubReconnect ? [1] : []),
   );
 
+  const advanceFocus = useRef(false);
+  const githubStepRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (activeStep === 2 && advanceFocus.current) {
+      advanceFocus.current = false;
+      githubStepRef.current?.focus();
+    }
+  }, [activeStep]);
+
   const markComplete = useCallback((step: StepId) => {
     setCompletedSteps((prev) => new Set([...prev, step]));
     if (step < 2) {
+      advanceFocus.current = true;
       setActiveStep((step + 1) as StepId);
     }
   }, []);
@@ -76,7 +86,7 @@ export function GetStartedFlow() {
             Entry Agents
           </span>
         </div>
-        <p className="hidden max-w-sm text-sm leading-relaxed text-zinc-600 md:block">
+        <p className="hidden max-w-sm text-sm leading-relaxed text-zinc-400 md:block">
           Start coding agents in cloud workspaces. Background work can continue
           when you close your tab, subject to your pass and available credits.
         </p>
@@ -100,6 +110,10 @@ export function GetStartedFlow() {
                   <button
                     type="button"
                     onClick={() => handleStepClick(step.id)}
+                    ref={step.id === 2 ? githubStepRef : undefined}
+                    aria-expanded={isActive}
+                    aria-controls={`onboarding-step-${step.id}`}
+                    aria-current={isActive ? "step" : undefined}
                     disabled={isLocked}
                     className={`flex w-full items-center gap-3 py-4 text-left transition-colors duration-200 disabled:cursor-not-allowed ${
                       isLocked
@@ -136,6 +150,8 @@ export function GetStartedFlow() {
                   </button>
 
                   <div
+                    id={`onboarding-step-${step.id}`}
+                    inert={!isActive}
                     className={`grid transition-all duration-300 ease-in-out ${
                       isActive
                         ? "grid-rows-[1fr] opacity-100"
@@ -196,31 +212,31 @@ function EntryAccountStep({
 
   return (
     <div className="space-y-3">
-      <p className="text-xs text-zinc-500">
+      <p className="text-xs text-zinc-400">
         This account signs you in to Entry. Connecting GitHub repositories is a
         separate, optional step.
       </p>
       <div className="flex items-center justify-between rounded-lg border border-white/10 px-3 py-2.5">
-        <div className="flex items-center gap-3">
+        <div className="flex min-w-0 items-center gap-3">
           {session?.user?.avatar ? (
             <Image
               src={session.user.avatar}
               alt=""
               width={32}
               height={32}
-              className="size-8 rounded-full bg-zinc-800"
+              className="size-8 shrink-0 rounded-full bg-zinc-800"
             />
           ) : (
-            <div className="size-8 rounded-full bg-zinc-800" />
+            <div className="size-8 shrink-0 rounded-full bg-zinc-800" />
           )}
-          <div>
+          <div className="min-w-0 [overflow-wrap:anywhere]">
             <p className="text-sm font-medium text-zinc-200">
               {session?.user?.name ??
                 session?.user?.username ??
                 "Entry account"}
             </p>
             {session?.user?.email && (
-              <p className="text-xs text-zinc-600">{session.user.email}</p>
+              <p className="text-xs text-zinc-400">{session.user.email}</p>
             )}
           </div>
         </div>
@@ -272,7 +288,7 @@ function GitHubConnectStep({
   if (connectionDisabled) {
     return (
       <div className="space-y-3">
-        <p className="text-xs text-zinc-500">
+        <p className="text-xs text-zinc-400">
           You can start chats without connecting GitHub.
         </p>
         <Button
@@ -290,32 +306,35 @@ function GitHubConnectStep({
     return (
       <div className="space-y-3">
         <div className="flex items-center justify-between rounded-lg border border-white/10 px-3 py-2.5">
-          <div className="flex items-center gap-3">
+          <div className="flex min-w-0 items-center gap-3">
             {session?.user?.avatar ? (
               <Image
                 src={session.user.avatar}
                 alt=""
                 width={32}
                 height={32}
-                className="size-8 rounded-full bg-zinc-800"
+                className="size-8 shrink-0 rounded-full bg-zinc-800"
               />
             ) : (
-              <div className="flex size-8 items-center justify-center rounded-full bg-zinc-800">
+              <div className="flex size-8 shrink-0 items-center justify-center rounded-full bg-zinc-800">
                 <Github className="size-4 text-zinc-400" />
               </div>
             )}
-            <div>
+            <div className="min-w-0 [overflow-wrap:anywhere]">
               <p className="text-sm font-medium text-zinc-200">
                 GitHub connected
               </p>
               {session?.user?.username && (
-                <p className="text-xs text-zinc-600">
+                <p className="text-xs text-zinc-400">
                   @{session.user.username}
                 </p>
               )}
             </div>
           </div>
-          <Check className="size-4 text-emerald-400" strokeWidth={2.5} />
+          <Check
+            className="size-4 shrink-0 text-emerald-400"
+            strokeWidth={2.5}
+          />
         </div>
         <Button
           size="sm"
@@ -332,10 +351,10 @@ function GitHubConnectStep({
     // linked but no app installed
     return (
       <div className="space-y-3">
-        <p className="text-xs text-zinc-500">
+        <p className="text-xs text-zinc-400">
           GitHub account linked. Install the GitHub App to grant repo access.
         </p>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           <Button
             asChild
             variant="outline"
@@ -362,7 +381,7 @@ function GitHubConnectStep({
   // not linked
   return (
     <div className="space-y-3">
-      <p className="text-xs text-zinc-500">
+      <p className="text-xs text-zinc-400">
         {forceReconnect
           ? "Reconnect your GitHub account to restore repository and installation access."
           : "Connect your GitHub account to clone repos, create PRs, and push code."}
@@ -408,7 +427,7 @@ function GitHubConnectStep({
           variant="ghost"
           size="sm"
           onClick={onComplete}
-          className="px-0 text-zinc-500 hover:bg-transparent hover:text-zinc-300"
+          className="h-auto min-h-8 whitespace-normal px-0 text-left text-zinc-400 hover:bg-transparent hover:text-zinc-300"
         >
           Skip for now &ndash; connect GitHub later from Settings
         </Button>

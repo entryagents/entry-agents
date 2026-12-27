@@ -169,6 +169,7 @@ function Sidebar({
   collapsible?: "offcanvas" | "icon" | "none";
 }) {
   const { isMobile, state, openMobile, setOpenMobile } = useSidebar();
+  const mobileOpenerRef = React.useRef<HTMLElement | null>(null);
 
   if (collapsible === "none") {
     return (
@@ -192,7 +193,27 @@ function Sidebar({
           data-sidebar="sidebar"
           data-slot="sidebar"
           data-mobile="true"
-          className="bg-sidebar text-sidebar-foreground w-(--sidebar-width) p-0 [&>button]:hidden"
+          className="bg-sidebar text-sidebar-foreground w-(--sidebar-width) p-0 [&>button]:top-2 [&>button]:right-2 [&>button]:grid [&>button]:size-7 [&>button]:place-items-center [&>button]:rounded-lg"
+          onOpenAutoFocus={() => {
+            const active = document.activeElement;
+            mobileOpenerRef.current =
+              active instanceof HTMLElement ? active : null;
+          }}
+          onCloseAutoFocus={(event) => {
+            const opener = mobileOpenerRef.current;
+            mobileOpenerRef.current = null;
+            const current = document.activeElement;
+            if (
+              opener?.isConnected &&
+              (!current ||
+                current === document.body ||
+                current === opener ||
+                current.closest('[data-slot="sidebar"][data-mobile="true"]'))
+            ) {
+              event.preventDefault();
+              opener.focus();
+            }
+          }}
           style={
             {
               "--sidebar-width": SIDEBAR_WIDTH_MOBILE,
@@ -263,12 +284,13 @@ function SidebarTrigger({
   onClick,
   ...props
 }: React.ComponentProps<typeof Button>) {
-  const { toggleSidebar } = useSidebar();
+  const { toggleSidebar, isMobile, openMobile, open } = useSidebar();
 
   return (
     <Button
       data-sidebar="trigger"
       data-slot="sidebar-trigger"
+      aria-expanded={isMobile ? openMobile : open}
       variant="ghost"
       size="icon"
       className={cn("size-7", className)}

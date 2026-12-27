@@ -7,6 +7,7 @@ const outdir = process.argv[2];
 if (!outdir) throw new Error("Missing fixture output directory");
 
 const actionStubs = {
+  "@/lib/auth/actions": ["signOut"],
   "@/lib/git/actions/discard": ["discardChanges"],
   "@/lib/github/actions/pr": [
     "generatePrContent",
@@ -29,13 +30,25 @@ const result = await Bun.build({
     {
       name: "fixture: fail-closed Next server actions",
       setup(build) {
+        // Next's public image CJS barrel is normalized by Next's bundler.
+        // Use its actual client Image export in this standalone Bun build.
+        build.onResolve({ filter: /^next\/image$/ }, () => ({
+          path: "image",
+          namespace: "fixture-next-image",
+        }));
+        build.onLoad({ filter: /.*/, namespace: "fixture-next-image" }, () => ({
+          loader: "js",
+          contents:
+            'export { Image as default } from "next/dist/client/image-component.js";',
+          resolveDir: process.cwd(),
+        }));
         // Next normally replaces these server modules with action references.
         // A standalone Bun build must do that boundary explicitly; no requests
         // or server-side effects are allowed in visual fixtures.
         build.onResolve(
           {
             filter:
-              /^@\/lib\/(git\/actions\/discard|github\/actions\/pr|github\/queries\/pr)$/,
+              /^@\/lib\/(auth\/actions|git\/actions\/discard|github\/actions\/pr|github\/queries\/pr)$/,
           },
           ({ path }) => ({ path, namespace: "fixture-action" }),
         );
