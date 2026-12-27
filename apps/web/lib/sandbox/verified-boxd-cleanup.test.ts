@@ -1,0 +1,313 @@
+import { beforeEach, describe, expect, mock, test } from "bun:test";
+import type { SQL } from "drizzle-orm";
+import { PgDialect } from "drizzle-orm/pg-core";
+import { chats, sessions } from "@/lib/db/schema";
+
+mock.module("server-only", () => ({}));
+
+const REQUESTED_MACHINE = "fixture-requested-machine";
+const REPLACEMENT_MACHINE = "fixture-replacement-machine";
+const SESSION_ID = "fixture-session";
+const USER_ID = "fixture-user";
+type TestSession = {
+  id: string;
+  userId: string;
+  projectId: string | null;
+  status: "running" | "archived";
+  sandboxState: {
+    type: "boxd";
+    machineId: string;
+    machineName: string;
+  } | null;
+  lifecycleState: string;
+  lifecycleRunId: string | null;
+  activeSandboxCommand: null;
+  sandboxProvisioningRunId: null;
+  lastActivityAt: Date;
+  snapshotCreatedAt: Date | null;
+  snapshotUrl: string | null;
+  snapshotSizeBytes: number | null;
+};
+
+function sessionFor(machineId: string): TestSession {
+  return {
+    id: SESSION_ID,
+    userId: USER_ID,
+    projectId: null,
+    status: "running",
+    sandboxState: {
+      type: "boxd",
+      machineId,
+      machineName: machineId,
+    },
+    lifecycleState: "active",
+    lifecycleRunId: null,
+    activeSandboxCommand: null,
+    sandboxProvisioningRunId: null,
+    lastActivityAt: new Date("2026-12-26T12:00:00Z"),
+    snapshotCreatedAt: null,
+    snapshotUrl: null,
+    snapshotSizeBytes: null,
+  };
+}
+
+let row: TestSession = sessionFor(REPLACEMENT_MACHINE);
+let canaryEnabled = true;
+let changeAfterRead = false;
+let foreignRow: TestSession | null = null;
+let foreignAppearsDuringArchive = false;
+const foreignChecks: Array<{ sql: string; params: unknown[] }> = [];
+function foreignReference(machineId: string): TestSession {
+  return {
+    ...sessionFor(machineId),
+    id: "fixture-other-session",
+    userId: "fixture-other-user",
+  };
+}
+const steps: string[] = [];
+const dialect = new PgDialect();
+
+const getSessionById = mock(async (_sessionId: string) => {
+  const read = structuredClone(row);
+  if (changeAfterRead) row = sessionFor(REPLACEMENT_MACHINE);
+  return read;
+});
+mock.module("@/lib/db/sessions", () => ({ getSessionById }));
+
+// A deterministic fixture checks the actual machine ID in the Drizzle lock
+// predicate. This is not a production connection.
+const tx = {
+  select: (projection?: Record<string, unknown>) => ({
+    from: (table: unknown) => ({
+      where: (condition: SQL) => {
+        if (table === chats) return Promise.resolve([]);
+        if (table !== sessions) throw new Error("Unexpected fixture table");
+        const { sql, params } = dialect.sqlToQuery(condition);
+        if (!sql.includes("->>'machineId' =") || !params.includes(USER_ID))
+          throw new Error("Unexpected cleanup ownership predicate");
+        if (projection) {
+          if (
+            Object.keys(projection).join(",") !== "conflict" ||
+            !sql.includes('"user_id" <>')
+          )
+            throw new Error("Unexpected cross-owner data projection/predicate");
+          foreignChecks.push({ sql, params });
+          return {
+            limit: async (limit: number) => {
+              if (limit !== 1)
+                throw new Error("Expected bounded boolean lookup");
+              return foreignRow?.sandboxState?.machineId &&
+                params.includes(foreignRow.sandboxState.machineId) &&
+                !params.includes(foreignRow.userId)
+                ? [{ conflict: true }]
+                : [];
+            },
+          };
+        }
+        const current = row.sandboxState?.machineId;
+        return {
+          orderBy: () => ({
+            for: async (_lock: string) =>
+              current && params.includes(current) ? [structuredClone(row)] : [],
+          }),
+        };
+      },
+    }),
+  }),
+  update: mock((table: unknown) => ({
+    set: (patch: Partial<TestSession>) => ({
+      where: async (_condition: SQL) => {
+        if (table !== sessions) throw new Error("Unexpected fixture update");
+        if (patch.snapshotUrl) steps.push("persist");
+        if (patch.sandboxState === null) steps.push("clear");
+        if (patch.lifecycleState === "hibernating") steps.push("claim");
+        Object.assign(row, patch);
+      },
+    }),
+  })),
+};
+const transaction = mock(
+  async <T>(callback: (fixtureTx: typeof tx) => Promise<T>) => callback(tx),
+);
+mock.module("@/lib/db/client", () => ({
+  db: { transaction, update: tx.update },
+}));
+
+const realCore = await import("./verified-cleanup-core");
+const isVerifiedDeleteEnabled = mock(
+  (_env: Record<string, string | undefined>, machineId?: string) =>
+    canaryEnabled && machineId === REPLACEMENT_MACHINE,
+);
+mock.module("./verified-cleanup-core", () => ({
+  ...realCore,
+  isVerifiedDeleteEnabled,
+}));
+
+const realSandbox = await import("@entry-agents/sandbox");
+const destroy = mock(async () => {
+  steps.push("destroy");
+});
+const connectSandbox = mock(async (_config: unknown) => {
+  steps.push("connect");
+  return { destroy };
+});
+mock.module("@entry-agents/sandbox", () => ({
+  ...realSandbox,
+  connectSandbox,
+}));
+const saveVerifiedSandboxWorkspaceToR2 = mock(async (_input: unknown) => {
+  steps.push("archive");
+  if (foreignAppearsDuringArchive)
+    foreignRow = foreignReference(REPLACEMENT_MACHINE);
+  return { snapshotUrl: "r2:fixture/verified/current.tar.gz", bytes: 42 };
+});
+const verifyPreviousMachineArchive = mock(async () => false);
+mock.module("./r2-sandbox-io", () => ({
+  saveVerifiedSandboxWorkspaceToR2,
+  verifyPreviousMachineArchive,
+}));
+mock.module("./utils", () => ({ clearSandboxResumeState: () => null }));
+
+const { cleanupBoxdWorkspace } = await import("./verified-boxd-cleanup");
+
+describe("verified cleanup exact-machine ownership", () => {
+  beforeEach(() => {
+    row = sessionFor(REPLACEMENT_MACHINE);
+    canaryEnabled = true;
+    changeAfterRead = false;
+    foreignRow = null;
+    foreignAppearsDuringArchive = false;
+    foreignChecks.length = 0;
+    steps.length = 0;
+    for (const spy of [
+      getSessionById,
+      transaction,
+      tx.update,
+      isVerifiedDeleteEnabled,
+      destroy,
+      connectSandbox,
+      saveVerifiedSandboxWorkspaceToR2,
+      verifyPreviousMachineArchive,
+    ])
+      spy.mockClear();
+  });
+
+  test("an admin lookup for the previous machine cannot clean a replacement machine even if replacement is canary-eligible", async () => {
+    const before = structuredClone(row);
+    const options = { expectedMachineId: REQUESTED_MACHINE };
+    expect(await cleanupBoxdWorkspace(SESSION_ID, options)).toBe(false);
+    expect(row).toEqual(before);
+    expect(getSessionById).toHaveBeenCalledTimes(1);
+    expect(isVerifiedDeleteEnabled).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
+    expect(connectSandbox).not.toHaveBeenCalled();
+    expect(destroy).not.toHaveBeenCalled();
+    expect(steps).toEqual([]);
+  });
+
+  test("the exact mismatch refuses before an unavailable canary can raise an error", async () => {
+    canaryEnabled = false;
+    const options = { expectedMachineId: REQUESTED_MACHINE };
+    expect(await cleanupBoxdWorkspace(SESSION_ID, options)).toBe(false);
+    expect(isVerifiedDeleteEnabled).not.toHaveBeenCalled();
+    expect(transaction).not.toHaveBeenCalled();
+  });
+
+  test("a matching machine keeps the verified archive-before-destroy flow", async () => {
+    const options = { expectedMachineId: REPLACEMENT_MACHINE };
+    expect(await cleanupBoxdWorkspace(SESSION_ID, options)).toBe(true);
+    expect(steps).toEqual([
+      "claim",
+      "connect",
+      "archive",
+      "persist",
+      "destroy",
+      "clear",
+    ]);
+    expect(connectSandbox).toHaveBeenCalledWith({
+      state: {
+        type: "boxd",
+        machineId: REPLACEMENT_MACHINE,
+        machineName: REPLACEMENT_MACHINE,
+      },
+      options: { lightweight: true, createIfMissing: false },
+    });
+    expect(row.sandboxState).toBeNull();
+    expect(row.snapshotUrl).toBe("r2:fixture/verified/current.tar.gz");
+  });
+
+  test("a previously unqualified cleanup caller retains its original behavior", async () => {
+    expect(await cleanupBoxdWorkspace(SESSION_ID)).toBe(true);
+    expect(steps).toEqual([
+      "claim",
+      "connect",
+      "archive",
+      "persist",
+      "destroy",
+      "clear",
+    ]);
+    expect(row.sandboxState).toBeNull();
+  });
+
+  test("a replacement after the entry check still cannot pass the existing machine row claim", async () => {
+    row = sessionFor(REQUESTED_MACHINE);
+    changeAfterRead = true;
+    isVerifiedDeleteEnabled.mockReturnValueOnce(true);
+    const options = { expectedMachineId: REQUESTED_MACHINE };
+    expect(await cleanupBoxdWorkspace(SESSION_ID, options)).toBe(false);
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(connectSandbox).not.toHaveBeenCalled();
+    expect(destroy).not.toHaveBeenCalled();
+    expect(steps).toEqual([]);
+  });
+  test("an existing other-owner reference to the canary machine prevents claiming and connecting", async () => {
+    foreignRow = foreignReference(REPLACEMENT_MACHINE);
+    const before = structuredClone(row);
+    expect(
+      await cleanupBoxdWorkspace(SESSION_ID, {
+        expectedMachineId: REPLACEMENT_MACHINE,
+      }),
+    ).toBe(false);
+    expect(row).toEqual(before);
+    expect(foreignChecks).toHaveLength(1);
+    expect(foreignChecks[0]?.params).toContain(REPLACEMENT_MACHINE);
+    expect(foreignChecks[0]?.params).toContain(USER_ID);
+    expect(tx.update).not.toHaveBeenCalled();
+    expect(connectSandbox).not.toHaveBeenCalled();
+    expect(steps).toEqual([]);
+  });
+
+  test("an other-owner reference observed after backup blocks persistence and provider destruction", async () => {
+    foreignAppearsDuringArchive = true;
+    await expect(
+      cleanupBoxdWorkspace(SESSION_ID, {
+        expectedMachineId: REPLACEMENT_MACHINE,
+      }),
+    ).rejects.toThrow("Workspace cleanup ownership changed; retaining state");
+    expect(foreignChecks).toHaveLength(2);
+    expect(destroy).not.toHaveBeenCalled();
+    expect(steps).toEqual(["claim", "connect", "archive"]);
+    expect(row.sandboxState?.machineId).toBe(REPLACEMENT_MACHINE);
+    expect(row.snapshotUrl).toBeNull();
+    expect(row.lifecycleState).toBe("failed");
+  });
+  test("an unrelated other-owner machine does not block the exact canary workspace", async () => {
+    foreignRow = foreignReference("fixture-unrelated-machine");
+    const otherBefore = structuredClone(foreignRow);
+    expect(
+      await cleanupBoxdWorkspace(SESSION_ID, {
+        expectedMachineId: REPLACEMENT_MACHINE,
+      }),
+    ).toBe(true);
+    expect(foreignChecks).toHaveLength(3);
+    expect(steps).toEqual([
+      "claim",
+      "connect",
+      "archive",
+      "persist",
+      "destroy",
+      "clear",
+    ]);
+    expect(foreignRow).toEqual(otherBefore);
+  });
+});

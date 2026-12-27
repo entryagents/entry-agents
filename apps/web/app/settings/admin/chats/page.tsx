@@ -4,7 +4,6 @@ import {
   Activity,
   Bot,
   Box,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -12,7 +11,6 @@ import {
   MessageSquare,
   RefreshCw,
   Search,
-  Trash2,
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
@@ -83,8 +81,6 @@ export default function AdminChatsPage() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
-  const [isPurgingSandboxes, setIsPurgingSandboxes] = useState(false);
-  const [isReconciling, setIsReconciling] = useState(false);
   const [selectedChat, setSelectedChat] = useState<{
     id: string;
     title: string;
@@ -134,42 +130,6 @@ export default function AdminChatsPage() {
   useEffect(() => {
     void fetchData();
   }, [fetchData]);
-
-  const handlePurgeSandboxes = async () => {
-    setIsPurgingSandboxes(true);
-    try {
-      const res = await fetch("/api/admin/sandboxes", { method: "POST" });
-      const json = await res.json();
-      if (res.ok) {
-        toast.success(json.message ?? "All Boxd sandboxes purged");
-        void fetchData();
-      } else {
-        toast.error(json.error ?? "Failed to purge sandboxes");
-      }
-    } catch {
-      toast.error("Failed to purge sandboxes");
-    } finally {
-      setIsPurgingSandboxes(false);
-    }
-  };
-
-  const handleReconcileRuns = async () => {
-    setIsReconciling(true);
-    try {
-      const res = await fetch("/api/admin/reconcile-runs", { method: "POST" });
-      const json = await res.json();
-      if (res.ok) {
-        toast.success(json.message ?? "All runs reconciled");
-        void fetchData();
-      } else {
-        toast.error(json.error ?? "Failed to reconcile runs");
-      }
-    } catch {
-      toast.error("Failed to reconcile runs");
-    } finally {
-      setIsReconciling(false);
-    }
-  };
 
   const chatsList = data?.recentChats ?? [];
   const pagination = data?.pagination;
@@ -593,37 +553,32 @@ export default function AdminChatsPage() {
                 Agent operations and capacity recovery
               </CardTitle>
               <CardDescription className="text-xs">
-                Purge Boxd sandboxes and reconcile stale workflow runs across
-                the platform
+                Inspect workspace capacity and workflow recovery evidence.
               </CardDescription>
             </CardHeader>
             <CardContent className="pt-0">
-              <div className="flex flex-wrap items-center gap-3">
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  onClick={handlePurgeSandboxes}
-                  disabled={isPurgingSandboxes}
-                  className="cursor-pointer"
-                >
-                  <Trash2 className="mr-1.5 size-3.5" strokeWidth={1.5} />
-                  {isPurgingSandboxes
-                    ? "Purging sandboxes…"
-                    : "Purge all Boxd sandboxes"}
-                </Button>
-
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={handleReconcileRuns}
-                  disabled={isReconciling}
-                  className="cursor-pointer"
-                >
-                  <CheckCircle2 className="mr-1.5 size-3.5" strokeWidth={1.5} />
-                  {isReconciling
-                    ? "Reconciling runs…"
-                    : "Reconcile stale runs to idle"}
-                </Button>
+              <div className="space-y-3 text-xs text-muted-foreground">
+                <p>
+                  Bulk deletion is disabled. Verify each workspace backup before
+                  deleting an individual machine.
+                </p>
+                <p>
+                  Blanket reconciliation is disabled. Recovery requires verified
+                  evidence for each individual run to avoid interrupting healthy
+                  work.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <Button asChild size="sm" variant="outline">
+                    <Link href="/settings/admin/sandboxes">
+                      View sandbox costs
+                    </Link>
+                  </Button>
+                  <Button asChild size="sm" variant="outline">
+                    <Link href="/settings/admin/workflows">
+                      View workflow telemetry
+                    </Link>
+                  </Button>
+                </div>
               </div>
             </CardContent>
           </Card>

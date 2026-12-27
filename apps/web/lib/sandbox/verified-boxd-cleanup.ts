@@ -1,7 +1,8 @@
 import "server-only";
 import { connectSandbox, type Sandbox } from "@entry-agents/sandbox";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
+import type { DrizzleClient } from "@/lib/db/client-impl";
 import { chats, sessions } from "@/lib/db/schema";
 import { getSessionById } from "@/lib/db/sessions";
 import {
@@ -28,7 +29,11 @@ export class VerifiedDeleteDisabledError extends Error {
 /** Durable cleanup claim shared by all sessions referencing the same physical VM. */
 export async function cleanupBoxdWorkspace(
   sessionId: string,
-  options?: { requireArchived?: boolean },
+  options?: {
+    requireArchived?: boolean;
+    /** Bind an external cleanup request to the machine it actually selected. */
+    expectedMachineId?: string;
+  },
 ): Promise<boolean> {
   const session = await getSessionById(sessionId);
   const state = session?.sandboxState;
@@ -39,16 +44,42 @@ export async function cleanupBoxdWorkspace(
     !state.machineId
   )
     return false;
+  // An external caller may have resolved the session through an older machine
+  // ID. Never let the subsequent session reread retarget a destructive action.
+  if (
+    options?.expectedMachineId !== undefined &&
+    state.machineId !== options.expectedMachineId
+  )
+    return false;
   if (!isVerifiedDeleteEnabled(process.env, state.machineId)) {
     throw new VerifiedDeleteDisabledError();
   }
   const machineId = state.machineId;
   const claim = "verified-cleanup:" + Date.now() + ":" + crypto.randomUUID();
-  const whereMachine = and(
-    eq(sessions.userId, session.userId),
+  const machineReference = and(
     sql`${sessions.sandboxState}->>'type' = 'boxd'`,
     sql`${sessions.sandboxState}->>'machineId' = ${machineId}`,
   );
+  const whereMachine = and(
+    eq(sessions.userId, session.userId),
+    machineReference,
+  );
+  // A globally shared Boxd credential can address this physical machine.
+  // Never treat a known cross-owner reference as exclusive workspace
+  // ownership. Return only a bounded boolean, not any other user's row.
+  // This is an observed-conflict defense, not a global writer fence: another
+  // uninstrumented writer can publish a new reference after the transaction.
+  // The isolated machine canary remains the only enabled deletion mode.
+  const hasOtherOwnerReference = async (
+    tx: Parameters<Parameters<DrizzleClient["transaction"]>[0]>[0],
+  ): Promise<boolean> => {
+    const [conflict] = await tx
+      .select({ conflict: sql<boolean>`true` })
+      .from(sessions)
+      .where(and(ne(sessions.userId, session.userId), machineReference))
+      .limit(1);
+    return Boolean(conflict?.conflict);
+  };
   const activeStatuses = ["queued", "running", "sleeping", "resuming"] as const;
   const acquire = await db.transaction(async (tx) => {
     const group = await tx
@@ -60,6 +91,7 @@ export async function cleanupBoxdWorkspace(
     const target = group.find((s) => s.id === sessionId);
     if (!target || (options?.requireArchived && target.status !== "archived"))
       return null;
+    if (await hasOtherOwnerReference(tx)) return null;
     if (
       hasActiveWorkspaceWriter(group) ||
       group.some(
@@ -128,6 +160,8 @@ export async function cleanupBoxdWorkspace(
         )
       )
         throw new Error("Workspace cleanup claim changed; retaining state");
+      if (await hasOtherOwnerReference(tx))
+        throw new Error("Workspace cleanup ownership changed; retaining state");
       const groupChats = await tx
         .select()
         .from(chats)
