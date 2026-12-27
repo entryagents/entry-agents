@@ -11,6 +11,7 @@ import {
 import { sanitizePromptToTitle } from "@/lib/random-city";
 
 const TITLE_GENERATION_TIMEOUT_MS = 12_000;
+const TITLE_MAX_OUTPUT_TOKENS = 128;
 
 /**
  * Generates a short, descriptive session title from a user message using AI.
@@ -32,11 +33,20 @@ export async function generateSessionTitle(
     const result = await generateText({
       model: await resolveGatewayModel(titleModelId),
       abortSignal: AbortSignal.timeout(TITLE_GENERATION_TIMEOUT_MS),
+      maxOutputTokens: TITLE_MAX_OUTPUT_TOKENS,
+      // The Anthropic adapter adds the shared extended-thinking budget to
+      // maxOutputTokens. Titles need no extended thinking; override it only
+      // for this request so the wire max_tokens actually stays bounded.
+      providerOptions: { anthropic: { thinking: { type: "disabled" } } },
       prompt: `You are a developer tool that names coding sessions. Generate a concise, highly technical session title (max 5 words) for a coding session based on the user's first message below. Use an Action + Subject format (e.g., "Add User Authentication", "Fix CSS Layout", "Refactor Workspace Tabs"). Do NOT use quotes, brackets, or trailing punctuation. Respond with ONLY the title, nothing else.
 
 User message:
 ${trimmed}`,
     });
+
+    if (result.finishReason !== "stop") {
+      return sanitizePromptToTitle(trimmed);
+    }
 
     const title = result.text.trim().split("\n")[0]?.trim();
     if (title && title.length > 0) {
