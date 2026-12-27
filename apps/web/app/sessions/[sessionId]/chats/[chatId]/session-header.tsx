@@ -2,6 +2,7 @@
 
 import "./session-header.css";
 import {
+  ArrowUpRight,
   Folder,
   GitBranch,
   MoreHorizontal,
@@ -9,6 +10,7 @@ import {
   PanelRight,
   Share2,
 } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useSessionLayout } from "@/app/sessions/[sessionId]/session-layout-context";
@@ -137,6 +139,12 @@ export function SessionHeader() {
     setShareRequested,
   } = useGitPanel();
   const { session, renameSessionTitle } = useSessionLayout();
+  const sourceHref =
+    session.kind === "pr_review" && session.repoOwner && session.repoName
+      ? `/github/${encodeURIComponent(session.repoOwner)}/${encodeURIComponent(session.repoName)}?tab=reviews`
+      : session.kind === "automation"
+        ? "/automations"
+        : null;
 
   const openGitPanel = useCallback(() => {
     const defaultTab = session.prNumber
@@ -232,7 +240,7 @@ export function SessionHeader() {
       <div className="topbar-actions">
         <div
           ref={headerActionsRef}
-          className="topbar-actions-slot hidden md:inline-flex"
+          className="topbar-actions-slot inline-flex"
         />
 
         <DropdownMenu>
@@ -245,7 +253,20 @@ export function SessionHeader() {
               <MoreHorizontal size={15} strokeWidth={1.6} aria-hidden="true" />
             </button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-44">
+          <DropdownMenuContent
+            align="end"
+            className="entry-workspace-menu w-44"
+          >
+            {sourceHref && (
+              <DropdownMenuItem asChild>
+                <Link href={sourceHref}>
+                  <ArrowUpRight className="mr-2 size-3.5" strokeWidth={1.5} />
+                  {session.kind === "pr_review"
+                    ? "Open PR reviews"
+                    : "Open automations"}
+                </Link>
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem onClick={() => setShareRequested(true)}>
               <Share2 className="mr-2 size-3.5" strokeWidth={1.5} />
               Share chat
