@@ -44,6 +44,10 @@ export const automaticRequestId = (
     )
     .digest("hex");
 
+/** Exact server-generated marker for a staged automatic review which never crossed the start boundary. */
+export const AUTOMATIC_REVIEW_BILLING_RETRY_REASON =
+  "Plan verification was temporarily unavailable before workflow start. No inference was started; automatic review remains pending.";
+
 export const AUTOMATIC_REVIEW_STATES = [
   "pending",
   "claimed",

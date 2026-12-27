@@ -50,6 +50,8 @@ let billingAnchor: Date | null;
 let adminUser: boolean;
 let billingReads: number;
 let downgradeAfter: number;
+let unavailableReads: Set<number>;
+let requeuedReviewRuns: Row[];
 let permissionChecks: number;
 let denyAfter: number;
 const touched = new Set<string>();
@@ -93,11 +95,16 @@ mock.module("@/app/workflows/chat", () => ({
   },
 }));
 mock.module("@/lib/billing/credit-ledger", () => ({
-  getUserBillingState: async () => ({
-    plan: ++billingReads > downgradeAfter ? "free" : billedPlan,
-    billingCycleAnchor: billingAnchor,
-    creditBalanceCents: balanceCents,
-  }),
+  getUserBillingState: async () => {
+    billingReads++;
+    if (unavailableReads.has(billingReads))
+      throw new Error("fixture billing outage");
+    return {
+      plan: billingReads > downgradeAfter ? "free" : billedPlan,
+      billingCycleAnchor: billingAnchor,
+      creditBalanceCents: balanceCents,
+    };
+  },
 }));
 mock.module("@/lib/db/user-preferences", () => ({
   getUserPreferences: async () => ({ defaultModelId: "fixture-model" }),
@@ -261,6 +268,24 @@ mock.module("@/lib/db/automatic-review-requests", () => ({
     }
     return row;
   },
+  requeueUnstartedAutomaticReview: async (id: string, token: string) => {
+    const row = intents.get(id);
+    if (!row || row.state !== "claimed" || row.claimToken !== token)
+      return false;
+    if (row.reviewRunId && run?.id === row.reviewRunId) {
+      run = { ...run, status: "failed" };
+      requeuedReviewRuns.push(run);
+      if (chat) chat.status = "failed";
+      if (session) session.status = "failed";
+    }
+    Object.assign(row, {
+      state: "pending",
+      claimToken: null,
+      hookToken: null,
+      reviewRunId: null,
+    });
+    return true;
+  },
   touchAutomaticReviewRequest: async (id: string) => {
     touched.add(id);
   },
@@ -353,6 +378,8 @@ beforeEach(() => {
   adminUser = false;
   billingReads = 0;
   downgradeAfter = Infinity;
+  unavailableReads = new Set();
+  requeuedReviewRuns = [];
   permissionChecks = 0;
   denyAfter = Infinity;
   touched.clear();
@@ -1097,3 +1124,38 @@ test("manual review and manual/scheduled automation admission deny free plan bef
   expect(startCount).toBe(0);
   expect(session).toBeUndefined();
 });
+
+test("signed webhook during billing outage saves exact receipt and launches once after recovery", async () => {
+  unavailableReads.add(1);
+  expect((await event()).status).toBe(200);
+  expect(intents.get(sha)?.state).toBe("pending");
+  expect(startCount).toBe(0);
+  expect(session).toBeUndefined();
+  expect(await reconcileDeferredAutomaticReviews()).toBe(1);
+  expect(await reconcileDeferredAutomaticReviews()).toBe(0);
+  expect(startCount).toBe(1);
+});
+
+test.each([4, 5, 6])(
+  "billing outage at automatic admission read %i safely requeues and recovers once",
+  async (read) => {
+    unavailableReads.add(read);
+    expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+    expect(intents.get(sha)).toMatchObject({
+      state: "pending",
+      reviewRunId: null,
+      claimToken: null,
+      hookToken: null,
+    });
+    expect(startCount).toBe(0);
+    if (read > 4) {
+      expect(requeuedReviewRuns).toHaveLength(1);
+      expect(requeuedReviewRuns[0]?.status).toBe("failed");
+      expect(chat?.status).toBe("failed");
+      expect(session?.status).toBe("failed");
+    }
+    expect(await reconcileDeferredAutomaticReviews()).toBe(1);
+    expect(await reconcileDeferredAutomaticReviews()).toBe(0);
+    expect(startCount).toBe(1);
+  },
+);

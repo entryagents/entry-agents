@@ -1530,9 +1530,15 @@ async function restoreQueuedPromptToFront(
     .catch(() => {});
 }
 
+type StartNextQueuedWorkflowResult = {
+  started: boolean;
+  runId?: string;
+  blockedReason?: string;
+};
+
 export async function startNextQueuedWorkflowInternal(
   params: StartNextQueuedWorkflowParams,
-): Promise<{ started: boolean; runId?: string }> {
+): Promise<StartNextQueuedWorkflowResult> {
   "use step";
 
   try {
@@ -1563,6 +1569,16 @@ export async function startNextQueuedWorkflowInternal(
     ) {
       return { started: false };
     }
+    const { managedFeatureForSessionKind } =
+      await import("@/lib/billing/managed-feature-access");
+    const feature = managedFeatureForSessionKind(session.kind);
+    if (feature) {
+      const { getUserManagedFeatureAccess } =
+        await import("@/lib/billing/managed-feature-access-server");
+      const access = await getUserManagedFeatureAccess(params.userId, feature);
+      if (!access.allowed)
+        return { started: false, blockedReason: access.reason };
+    }
     const { resolveFollowUpConstraints } =
       await import("@/lib/chat/follow-up-constraints");
     const followUpConstraints = await resolveFollowUpConstraints(
@@ -1570,6 +1586,14 @@ export async function startNextQueuedWorkflowInternal(
       params.chatId,
     );
 
+    if (feature) {
+      // Recheck immediately before the durable pop after asynchronous setup.
+      const { getUserManagedFeatureAccess } =
+        await import("@/lib/billing/managed-feature-access-server");
+      const access = await getUserManagedFeatureAccess(params.userId, feature);
+      if (!access.allowed)
+        return { started: false, blockedReason: access.reason };
+    }
     const dequeued = await dequeueNextQueuedUserMessageInternal(params.chatId);
     if (!dequeued) {
       return { started: false };
@@ -1591,6 +1615,21 @@ export async function startNextQueuedWorkflowInternal(
       const { start, getRun } = await import("workflow/api");
       const { runAgentWorkflow } = await import("./chat");
 
+      if (feature) {
+        const { getUserManagedFeatureAccess } =
+          await import("@/lib/billing/managed-feature-access-server");
+        const access = await getUserManagedFeatureAccess(
+          params.userId,
+          feature,
+        );
+        if (!access.allowed) {
+          await restoreQueuedPromptToFront(params.chatId, dequeued.rawItem);
+          await setChatRunStatus(params.chatId, chat.status, {
+            onlyIfActiveStreamId: null,
+          }).catch(() => {});
+          return { started: false, blockedReason: access.reason };
+        }
+      }
       const nextRun = await start(
         runAgentWorkflow,
         [
@@ -1689,7 +1728,7 @@ export async function startNextQueuedWorkflowInternal(
 
 export async function startNextQueuedWorkflowStep(
   params: StartNextQueuedWorkflowParams,
-): Promise<{ started: boolean; runId?: string }> {
+): Promise<StartNextQueuedWorkflowResult> {
   "use step";
 
   return startNextQueuedWorkflowInternal({

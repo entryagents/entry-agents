@@ -14,6 +14,7 @@ import {
   sessions,
 } from "./schema";
 import {
+  AUTOMATIC_REVIEW_BILLING_RETRY_REASON,
   automaticRequestId,
   automaticScopeKey,
   type AutomaticReviewRequest,
@@ -302,6 +303,103 @@ export async function discardUnstartedAutomaticReview(
       }
     }
     return row;
+  });
+}
+
+/**
+ * An unavailable billing lookup is retryable only before the external start
+ * marker. Preserve already visible history and release the exact claim in one
+ * transaction; the failed review's exact marker identifies it as unpaid.
+ * If ownership or an active chat changed, roll back and leave the claim for
+ * normal reconciliation rather than risk another provider invocation.
+ */
+export async function requeueUnstartedAutomaticReview(
+  id: string,
+  claimToken: string,
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const [claim] = await tx
+      .select()
+      .from(requests)
+      .where(
+        and(
+          eq(requests.id, id),
+          eq(requests.state, "claimed"),
+          eq(requests.claimToken, claimToken),
+        ),
+      )
+      .for("update");
+    if (!claim) return false;
+    if (claim.reviewRunId) {
+      const [review] = await tx
+        .update(prReviewRuns)
+        .set({
+          status: "failed",
+          errorMessage: AUTOMATIC_REVIEW_BILLING_RETRY_REASON,
+          completedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(prReviewRuns.id, claim.reviewRunId),
+            eq(prReviewRuns.userId, claim.userId),
+            eq(prReviewRuns.status, "queued"),
+            isNull(prReviewRuns.workflowRunId),
+          ),
+        )
+        .returning();
+      if (!review?.chatId || !review.sessionId)
+        throw new Error("Unstarted review ownership changed");
+      const [chat] = await tx
+        .update(chats)
+        .set({
+          status: "failed",
+          runStatusUpdatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(chats.id, review.chatId),
+            eq(chats.sessionId, review.sessionId),
+            isNull(chats.activeStreamId),
+            inArray(chats.status, ["idle", "queued"]),
+          ),
+        )
+        .returning({ id: chats.id });
+      if (!chat) throw new Error("Unstarted review chat ownership changed");
+      const [session] = await tx
+        .update(sessions)
+        .set({ status: "failed" })
+        .where(
+          and(
+            eq(sessions.id, review.sessionId),
+            eq(sessions.userId, claim.userId),
+            eq(sessions.kind, "pr_review"),
+            eq(sessions.status, "running"),
+          ),
+        )
+        .returning({ id: sessions.id });
+      if (!session)
+        throw new Error("Unstarted review session ownership changed");
+    }
+    const [requeued] = await tx
+      .update(requests)
+      .set({
+        state: "pending",
+        claimToken: null,
+        hookToken: null,
+        reviewRunId: null,
+        reason: AUTOMATIC_REVIEW_BILLING_RETRY_REASON,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(requests.id, id),
+          eq(requests.state, "claimed"),
+          eq(requests.claimToken, claimToken),
+        ),
+      )
+      .returning({ id: requests.id });
+    if (!requeued) throw new Error("Unstarted automatic review claim changed");
+    return true;
   });
 }
 

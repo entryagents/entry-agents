@@ -137,9 +137,16 @@ export async function GET(_req: Request, context: RouteContext) {
 
   const hasActiveStream =
     auth.chat.activeStreamId !== null && auth.chat.status !== "cancelled";
+  const queued = await readQueue(auth.chatId);
+  const feature = managedFeatureForSessionKind(auth.sessionRecord.kind);
+  const access =
+    feature && queued.length > 0 && !hasActiveStream
+      ? await getUserManagedFeatureAccess(auth.userId, feature)
+      : null;
   return Response.json({
-    queued: await readQueue(auth.chatId),
+    queued,
     hasActiveStream,
+    ...(access && !access.allowed ? { blockedReason: access.reason } : {}),
   });
 }
 
@@ -275,6 +282,7 @@ export async function POST(req: Request, context: RouteContext) {
 
   let queued = outcome.queued;
   let started = false;
+  let blockedReason: string | undefined;
 
   const freshChat =
     (await getChatById(auth.chatId).catch(() => null)) ?? auth.chat;
@@ -334,6 +342,7 @@ export async function POST(req: Request, context: RouteContext) {
         allowFromCancelled: true,
       });
       started = startedRun.started;
+      blockedReason = startedRun.blockedReason;
       if (started) {
         queued = await readQueue(auth.chatId).catch(() => outcome.queued);
       }
@@ -342,7 +351,11 @@ export async function POST(req: Request, context: RouteContext) {
     }
   }
 
-  return Response.json({ queued, ...(started ? { started: true } : {}) });
+  return Response.json({
+    queued,
+    ...(started ? { started: true } : {}),
+    ...(blockedReason ? { blockedReason } : {}),
+  });
 }
 
 // The old whole-list PUT is not safe: even with a DB lock it can replace
