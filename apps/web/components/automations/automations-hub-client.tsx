@@ -54,6 +54,8 @@ import {
 } from "@/lib/automations/cron-human";
 import { isValidTimezone } from "@/lib/automations/schedule";
 import type { ConnectedRepoItem } from "@/lib/github/repo-overview";
+import { createLatestRefresh } from "./automation-hub-refresh";
+import { useAutomationHubRefresh } from "./use-automation-hub-refresh";
 
 export interface AutomationScheduleConfig {
   intervalMinutes?: number;
@@ -350,44 +352,46 @@ export function AutomationsHubClient({
     return map;
   }, [automations]);
 
+  const refreshVersion = useRef(createLatestRefresh());
+  useEffect(() => () => refreshVersion.current.invalidate(), []);
   const reload = useCallback(async () => {
+    const isCurrent = refreshVersion.current.start();
     setRefreshing(true);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 30_000);
     try {
-      const res = await fetch("/api/automations", { cache: "no-store" });
+      const res = await fetch("/api/automations", {
+        cache: "no-store",
+        signal: controller.signal,
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = (await res.json()) as {
         automations: SerializedAutomation[];
         recentRuns: SerializedAutomationRun[];
         access: ManagedFeatureAccess;
       };
+      if (!isCurrent()) return;
       if (json.access) setAccess(json.access);
       setAutomations(json.automations ?? []);
       setRuns(json.recentRuns ?? []);
       setRefreshError(false);
     } catch {
-      setRefreshError(true);
+      if (isCurrent()) setRefreshError(true);
     } finally {
-      setRefreshing(false);
+      clearTimeout(timeout);
+      if (isCurrent()) setRefreshing(false);
     }
   }, []);
 
   const hasActiveRuns = runs.some(
     (run) => run.status === "queued" || run.status === "running",
   );
-  useEffect(() => {
-    if (!hasActiveRuns || dialogOpen || deleteTarget) return;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const tick = async () => {
-      if (document.visibilityState === "visible") await reload();
-      if (!stopped) timer = setTimeout(tick, 15000);
-    };
-    timer = setTimeout(tick, 15000);
-    return () => {
-      stopped = true;
-      if (timer) clearTimeout(timer);
-    };
-  }, [hasActiveRuns, dialogOpen, deleteTarget, reload]);
+  useAutomationHubRefresh({
+    enabled: !dialogOpen && !deleteTarget && !busyId && !saving,
+    hasActiveRuns,
+    schedules: automations,
+    reload,
+  });
 
   const openCreateDialog = useCallback(() => {
     if (!access.allowed) return;
