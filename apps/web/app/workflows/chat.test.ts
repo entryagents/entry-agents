@@ -100,11 +100,20 @@ const spies = {
     ) => Promise.resolve({ kind: "settled", message: fallback }),
   ),
   persistFinalAssistantMessage: mock(
-    (_chatId?: unknown, _message?: unknown, _workflowRunId?: unknown) =>
-      Promise.resolve(true),
+    (
+      _chatId?: unknown,
+      _message?: unknown,
+      _workflowRunId?: unknown,
+      _status?: unknown,
+    ) => Promise.resolve(true),
   ),
-  reconcileSessionStatusStep: mock((_sessionId?: unknown, _reason?: unknown) =>
-    Promise.resolve({ reconciled: true, telemetryPersisted: true }),
+  reconcileSessionStatusStep: mock(
+    (
+      _sessionId?: unknown,
+      _reason?: unknown,
+      _telemetry?: unknown,
+      _failureReason?: unknown,
+    ) => Promise.resolve({ reconciled: true, telemetryPersisted: true }),
   ),
   persistSandboxState: mock((_sessionId?: unknown, sandboxState?: unknown) =>
     Promise.resolve(sandboxState),
@@ -730,6 +739,7 @@ mock.module("./chat-sandbox-runtime", () => ({
   persistImageAttachmentsToSandbox: mock(() => Promise.resolve([])),
 }));
 
+let mockCompactionChanged = false;
 const realChatCompaction = await import("./chat-compaction");
 mock.module("./chat-compaction", () => ({
   ...realChatCompaction,
@@ -737,7 +747,7 @@ mock.module("./chat-compaction", () => ({
   compactAndCheckpointStep: mock(
     async ({ messages }: { messages: unknown[] }) => ({
       messages,
-      changed: false,
+      changed: mockCompactionChanged,
       didCheckpoint: false,
     }),
   ),
@@ -787,6 +797,7 @@ const spyDefaults = new Map(
 
 beforeEach(() => {
   writtenChunks.length = 0;
+  mockCompactionChanged = false;
   runStatus = "running";
   testAdmin = false;
   testFreeGateEnabled = true;
@@ -1803,6 +1814,163 @@ describe("runAgentWorkflow", () => {
     );
   });
 
+  test("exhausted interactive step budget settles failed with preserved progress", async () => {
+    agentFinishReason = "tool-calls";
+    agentRawFinishReason = "provider_tool_use";
+    agentAssistantParts = [
+      { type: "text", text: "Saved work." },
+      {
+        type: "tool-bash",
+        state: "output-available",
+        toolCallId: "budget-1",
+        input: {},
+        output: {},
+      },
+    ];
+    await runAgentWorkflow(makeOptions({ maxSteps: 1 }));
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        parts: expect.arrayContaining([{ type: "text", text: "Saved work." }]),
+        metadata: expect.objectContaining({
+          turnError: expect.stringContaining("step limit"),
+          totalMessageUsage: expect.objectContaining({ inputTokens: 10 }),
+        }),
+      }),
+      expect.any(String),
+      "failed",
+    );
+    expect(spies.reconcileSessionStatusStep).toHaveBeenCalledWith(
+      expect.any(String),
+      "failed",
+      expect.objectContaining({ finishReason: "max_steps" }),
+      expect.stringContaining("step limit"),
+    );
+    expect(spies.reconcileSessionStatusStep).toHaveBeenCalledTimes(1);
+    expect(writtenChunks).toContainEqual(
+      expect.objectContaining({
+        type: "message-metadata",
+        messageMetadata: expect.objectContaining({
+          turnError: expect.stringContaining("step limit"),
+        }),
+      }),
+    );
+    expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+    expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+  });
+
+  test("final budget step with natural answer still completes", async () => {
+    await runAgentWorkflow(makeOptions({ maxSteps: 1 }));
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        parts: expect.arrayContaining([{ type: "text", text: "Hello!" }]),
+      }),
+      expect.any(String),
+    );
+    expect(spies.reconcileSessionStatusStep).toHaveBeenCalledWith(
+      expect.any(String),
+      "completed",
+      expect.objectContaining({ finishReason: "stop" }),
+    );
+    expect(spies.startNextQueuedWorkflowStep).toHaveBeenCalledTimes(1);
+  });
+
+  test("tool-only exhausted budget includes a durable and streamed notice", async () => {
+    agentFinishReason = "tool-calls";
+    agentRawFinishReason = "provider_tool_use";
+    agentAssistantParts = [
+      {
+        type: "tool-bash",
+        state: "output-available",
+        toolCallId: "budget-1",
+        input: {},
+        output: {},
+      },
+    ];
+    agentStreamParts = [];
+    agentResponseMessages = [];
+    agentResponse = { messages: agentResponseMessages };
+    await runAgentWorkflow(makeOptions({ maxSteps: 1 }));
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        parts: expect.arrayContaining([
+          expect.objectContaining({ type: "tool-bash" }),
+          expect.objectContaining({
+            type: "text",
+            text: expect.stringContaining("step limit"),
+          }),
+        ]),
+        metadata: expect.objectContaining({
+          turnError: expect.stringContaining("step limit"),
+        }),
+      }),
+      expect.any(String),
+      "failed",
+    );
+    expect(writtenChunks).toContainEqual(
+      expect.objectContaining({
+        type: "text-delta",
+        id: "step-budget-error",
+        delta: expect.stringContaining("step limit"),
+      }),
+    );
+  });
+
+  test("last-step compaction nudge with no final text exhausts the budget", async () => {
+    mockCompactionChanged = true;
+    agentFinishReason = "length";
+    agentRawFinishReason = "length";
+    agentStreamParts = [];
+    agentAssistantParts = [];
+    agentResponseMessages = [];
+    agentResponse = { messages: agentResponseMessages };
+    const messages = Array.from({ length: 61 }, (_, index) => ({
+      id: "history-" + index,
+      role: index % 2 === 0 ? "user" : "assistant",
+      parts: [{ type: "text", text: "History " + index }],
+    }));
+    await runAgentWorkflow(makeOptions({ maxSteps: 1, messages }));
+    expect(agentStreamOptions[0]).toMatchObject({ skipCompaction: true });
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          turnError: expect.stringContaining("step limit"),
+        }),
+      }),
+      expect.any(String),
+      "failed",
+    );
+    expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+  });
+
+  test("budget stop losing final ownership does not emit notice or reconcile", async () => {
+    agentFinishReason = "tool-calls";
+    agentRawFinishReason = "provider_tool_use";
+    spies.persistFinalAssistantMessage.mockImplementationOnce(
+      async () => false,
+    );
+    await runAgentWorkflow(makeOptions({ maxSteps: 1 }));
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(Object),
+      expect.any(String),
+      "failed",
+    );
+    expect(spies.reconcileSessionStatusStep).not.toHaveBeenCalled();
+    expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+    expect(writtenChunks).not.toContainEqual(
+      expect.objectContaining({
+        type: "message-metadata",
+        messageMetadata: expect.objectContaining({
+          turnError: expect.stringContaining("step limit"),
+        }),
+      }),
+    );
+  });
+
   test("managed run before the global final step still receives normal tool scope", async () => {
     await runAgentWorkflow(
       makeOptions({
@@ -2066,11 +2234,15 @@ describe("runAgentWorkflow", () => {
     );
 
     expect(
-      metadataChunks.map((chunk) => ({
-        inputTokens: chunk.messageMetadata.totalMessageUsage?.inputTokens,
-        outputTokens: chunk.messageMetadata.totalMessageUsage?.outputTokens,
-        totalTokens: chunk.messageMetadata.totalMessageUsage?.totalTokens,
-      })),
+      metadataChunks
+        .filter(
+          (chunk) => chunk.messageMetadata.totalMessageUsage !== undefined,
+        )
+        .map((chunk) => ({
+          inputTokens: chunk.messageMetadata.totalMessageUsage?.inputTokens,
+          outputTokens: chunk.messageMetadata.totalMessageUsage?.outputTokens,
+          totalTokens: chunk.messageMetadata.totalMessageUsage?.totalTokens,
+        })),
     ).toEqual([
       { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
       { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
@@ -2138,10 +2310,12 @@ describe("runAgentWorkflow", () => {
     );
 
     expect(
-      metadataChunks.map((chunk) => ({
-        lastStepCost: chunk.messageMetadata.lastStepCost,
-        totalMessageCost: chunk.messageMetadata.totalMessageCost,
-      })),
+      metadataChunks
+        .filter((chunk) => chunk.messageMetadata.totalMessageCost !== undefined)
+        .map((chunk) => ({
+          lastStepCost: chunk.messageMetadata.lastStepCost,
+          totalMessageCost: chunk.messageMetadata.totalMessageCost,
+        })),
     ).toEqual([
       { lastStepCost: 0.0025, totalMessageCost: 0.0025 },
       { lastStepCost: 0.0025, totalMessageCost: 0.005 },

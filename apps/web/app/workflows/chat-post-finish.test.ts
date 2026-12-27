@@ -588,6 +588,31 @@ describe("persistFinalAssistantMessage", () => {
     expect(spies.setChatRunStatus).not.toHaveBeenCalled();
   });
 
+  test("step budget failure preserves atomic failed status on encoding fallback", async () => {
+    const encodingErr = Object.assign(new Error("invalid byte sequence"), {
+      code: "22P05",
+    });
+    spies.upsertChatMessageAndClearActiveStream
+      .mockImplementationOnce(() => Promise.reject(encodingErr))
+      .mockImplementationOnce(() =>
+        Promise.resolve({ status: "updated", chatFinalized: true }),
+      );
+    await persistFinalAssistantMessage(
+      "chat-1",
+      makeAssistantMessage(),
+      "wrun_abc",
+      "failed",
+    );
+    const calls = spies.upsertChatMessageAndClearActiveStream.mock
+      .calls as unknown[][];
+    expect(calls).toHaveLength(2);
+    for (const call of calls) {
+      expect(call[1]).toBe("wrun_abc");
+      expect(call[2]).toEqual({ finalizeStatus: "failed" });
+    }
+    expect(spies.setChatRunStatus).not.toHaveBeenCalled();
+  });
+
   test("skips terminal status when a newer run owns the slot", async () => {
     upsertChatMessageAndClearActiveStreamResult = {
       status: "inserted",
