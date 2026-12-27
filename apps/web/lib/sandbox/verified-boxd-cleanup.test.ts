@@ -54,6 +54,16 @@ function sessionFor(machineId: string): TestSession {
 let row: TestSession = sessionFor(REPLACEMENT_MACHINE);
 let canaryEnabled = true;
 let changeAfterRead = false;
+let foreignRow: TestSession | null = null;
+let foreignAppearsDuringArchive = false;
+const foreignChecks: Array<{ sql: string; params: unknown[] }> = [];
+function foreignReference(machineId: string): TestSession {
+  return {
+    ...sessionFor(machineId),
+    id: "fixture-other-session",
+    userId: "fixture-other-user",
+  };
+}
 const steps: string[] = [];
 const dialect = new PgDialect();
 
@@ -67,7 +77,7 @@ mock.module("@/lib/db/sessions", () => ({ getSessionById }));
 // A deterministic fixture checks the actual machine ID in the Drizzle lock
 // predicate. This is not a production connection.
 const tx = {
-  select: () => ({
+  select: (projection?: Record<string, unknown>) => ({
     from: (table: unknown) => ({
       where: (condition: SQL) => {
         if (table === chats) return Promise.resolve([]);
@@ -75,6 +85,25 @@ const tx = {
         const { sql, params } = dialect.sqlToQuery(condition);
         if (!sql.includes("->>'machineId' =") || !params.includes(USER_ID))
           throw new Error("Unexpected cleanup ownership predicate");
+        if (projection) {
+          if (
+            Object.keys(projection).join(",") !== "conflict" ||
+            !sql.includes('"user_id" <>')
+          )
+            throw new Error("Unexpected cross-owner data projection/predicate");
+          foreignChecks.push({ sql, params });
+          return {
+            limit: async (limit: number) => {
+              if (limit !== 1)
+                throw new Error("Expected bounded boolean lookup");
+              return foreignRow?.sandboxState?.machineId &&
+                params.includes(foreignRow.sandboxState.machineId) &&
+                !params.includes(foreignRow.userId)
+                ? [{ conflict: true }]
+                : [];
+            },
+          };
+        }
         const current = row.sandboxState?.machineId;
         return {
           orderBy: () => ({
@@ -128,6 +157,8 @@ mock.module("@entry-agents/sandbox", () => ({
 }));
 const saveVerifiedSandboxWorkspaceToR2 = mock(async (_input: unknown) => {
   steps.push("archive");
+  if (foreignAppearsDuringArchive)
+    foreignRow = foreignReference(REPLACEMENT_MACHINE);
   return { snapshotUrl: "r2:fixture/verified/current.tar.gz", bytes: 42 };
 });
 const verifyPreviousMachineArchive = mock(async () => false);
@@ -144,6 +175,9 @@ describe("verified cleanup exact-machine ownership", () => {
     row = sessionFor(REPLACEMENT_MACHINE);
     canaryEnabled = true;
     changeAfterRead = false;
+    foreignRow = null;
+    foreignAppearsDuringArchive = false;
+    foreignChecks.length = 0;
     steps.length = 0;
     for (const spy of [
       getSessionById,
@@ -225,5 +259,55 @@ describe("verified cleanup exact-machine ownership", () => {
     expect(connectSandbox).not.toHaveBeenCalled();
     expect(destroy).not.toHaveBeenCalled();
     expect(steps).toEqual([]);
+  });
+  test("an existing other-owner reference to the canary machine prevents claiming and connecting", async () => {
+    foreignRow = foreignReference(REPLACEMENT_MACHINE);
+    const before = structuredClone(row);
+    expect(
+      await cleanupBoxdWorkspace(SESSION_ID, {
+        expectedMachineId: REPLACEMENT_MACHINE,
+      }),
+    ).toBe(false);
+    expect(row).toEqual(before);
+    expect(foreignChecks).toHaveLength(1);
+    expect(foreignChecks[0]?.params).toContain(REPLACEMENT_MACHINE);
+    expect(foreignChecks[0]?.params).toContain(USER_ID);
+    expect(tx.update).not.toHaveBeenCalled();
+    expect(connectSandbox).not.toHaveBeenCalled();
+    expect(steps).toEqual([]);
+  });
+
+  test("an other-owner reference observed after backup blocks persistence and provider destruction", async () => {
+    foreignAppearsDuringArchive = true;
+    await expect(
+      cleanupBoxdWorkspace(SESSION_ID, {
+        expectedMachineId: REPLACEMENT_MACHINE,
+      }),
+    ).rejects.toThrow("Workspace cleanup ownership changed; retaining state");
+    expect(foreignChecks).toHaveLength(2);
+    expect(destroy).not.toHaveBeenCalled();
+    expect(steps).toEqual(["claim", "connect", "archive"]);
+    expect(row.sandboxState?.machineId).toBe(REPLACEMENT_MACHINE);
+    expect(row.snapshotUrl).toBeNull();
+    expect(row.lifecycleState).toBe("failed");
+  });
+  test("an unrelated other-owner machine does not block the exact canary workspace", async () => {
+    foreignRow = foreignReference("fixture-unrelated-machine");
+    const otherBefore = structuredClone(foreignRow);
+    expect(
+      await cleanupBoxdWorkspace(SESSION_ID, {
+        expectedMachineId: REPLACEMENT_MACHINE,
+      }),
+    ).toBe(true);
+    expect(foreignChecks).toHaveLength(3);
+    expect(steps).toEqual([
+      "claim",
+      "connect",
+      "archive",
+      "persist",
+      "destroy",
+      "clear",
+    ]);
+    expect(foreignRow).toEqual(otherBefore);
   });
 });

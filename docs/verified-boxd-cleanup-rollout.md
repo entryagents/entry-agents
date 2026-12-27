@@ -38,3 +38,16 @@ autosave GC invocation is preserved. Retaining legacy objects costs storage
 until a verified retention/recovery protocol can safely reconcile ownership,
 references, in-flight restores, confirmed backup identity and provider outcomes.
 Do not re-enable age-only or cap-only deletion to reclaim this storage.
+
+Operator requests that identify a specific machine must bind the cleanup adapter
+to that same ID: a later session reread must not retarget deletion onto a
+replacement machine. The adapter also refuses an observed cross-owner reference
+to the same Boxd machine ID inside its owner-scoped claim and each persistence/
+finalization recheck transaction. The DB lookup returns only a bounded boolean,
+not other tenants' row data. This is defensive detection, **not** a global
+ownership lock: current JSONB sandbox references have no global unique ownership
+constraint, and an uninstrumented writer can publish a foreign reference after
+the transaction's check, or after backup persistence before the provider call.
+The global Boxd credential does not prove tenant ownership. Keep production
+deletion disabled and require a shared global machine admission/ownership
+protocol before broad rollout.
