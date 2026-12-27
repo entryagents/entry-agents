@@ -74,7 +74,7 @@ export const generateImageTool = tool({
         prompt,
         aspectRatio,
         error:
-          "Image generation is not configured on this server. Set IMAGE_GEN_API_URL + IMAGE_GEN_API_KEY or OPENAI_API_KEY to enable it.",
+          "Image generation is temporarily unavailable. Please try again later.",
       };
     }
 
@@ -120,15 +120,13 @@ export const generateImageTool = tool({
         model: result.model ?? null,
         filePath,
       };
-    } catch (error) {
+    } catch {
       return {
         success: false,
         prompt,
         aspectRatio,
         error:
-          error instanceof Error
-            ? error.message
-            : "Image generation failed unexpectedly.",
+          "Image generation is temporarily unavailable. Please try again later.",
       };
     }
   },

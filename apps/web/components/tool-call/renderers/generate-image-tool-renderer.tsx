@@ -53,11 +53,10 @@ export function GenerateImageToolRenderer({
   }
 
   if (!output?.success || !output.url) {
+    // Old persisted outputs may include provider configuration or credentials.
+    // Never display arbitrary tool error text, even for a historical chat.
     const errorMessage =
-      output?.error ||
-      (part.state === "output-error" && typeof part.errorText === "string"
-        ? part.errorText
-        : "Image generation failed.");
+      "Image generation is temporarily unavailable. Please try again later.";
     return (
       <div className="my-2 rounded-xl border border-destructive/30 bg-destructive/5 p-3">
         <div className="flex items-center gap-2 text-xs font-medium text-destructive">
