@@ -11,6 +11,8 @@ import {
   saveModelDealsConfig,
   StaleModelDealPolicyError,
 } from "@/lib/billing/model-deals-store";
+import { getEnabledModelIdSet } from "@/lib/db/model-overrides";
+import { isModelHardBlocked } from "@/lib/model-availability";
 import { isUserAdmin } from "@/lib/db/users";
 import { fetchAllLanguageModelsForAdmin } from "@/lib/models-with-context";
 import { getServerSession } from "@/lib/session/get-server-session";
@@ -81,10 +83,12 @@ export async function GET() {
   }
   let config: ModelDealsConfig;
   let liveModels: Awaited<ReturnType<typeof fetchAllLanguageModelsForAdmin>>;
+  let enabledModelIds: Set<string>;
   try {
-    [config, liveModels] = await Promise.all([
+    [config, liveModels, enabledModelIds] = await Promise.all([
       getModelDealsConfig(),
       fetchAllLanguageModelsForAdmin(),
+      getEnabledModelIdSet(),
     ]);
   } catch {
     return NextResponse.json(
@@ -131,7 +135,18 @@ export async function GET() {
     ...config.deals.filter((deal) => !liveIds.has(normalizeId(deal.modelId))),
   );
   return NextResponse.json(
-    { ...config, deals: mergedDeals },
+    {
+      ...config,
+      deals: mergedDeals,
+      // Access is independent from the per-plan deal-visibility flags.
+      // Do not turn on a model, imply uptime, or select saved obsolete rows.
+      enabledModelIds: liveModels
+        .filter(
+          (model) =>
+            enabledModelIds.has(model.id) && !isModelHardBlocked(model.id),
+        )
+        .map((model) => model.id),
+    },
     {
       headers: { "Cache-Control": "no-store" },
     },
