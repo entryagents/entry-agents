@@ -105,6 +105,12 @@ export async function POST(req: Request) {
   }
 
   const { sessionRecord } = sessionContext;
+  // requireOwnedSession also permits admins to inspect a session, but this
+  // mutation has always required the authenticated workspace owner:
+  // provisionSessionSandbox rejects a mismatching userId. Enforce that
+  // boundary before observing a bound workflow or returning queue metadata.
+  if (sessionRecord.userId !== session.user.id)
+    return Response.json({ error: "Forbidden" }, { status: 403 });
   const startTime = Date.now();
   const activeProviderId =
     (sessionRecord.sandboxState &&
@@ -121,7 +127,7 @@ export async function POST(req: Request) {
       // Even a completed workflow may have dispatched provider IO.
       const boundRunId = sessionRecord.sandboxProvisioningRunId;
       const outcome = await observeProvisioningRun(boundRunId);
-      if (outcome === "live" && sessionRecord.userId === session.user.id) {
+      if (outcome === "live") {
         // A retry may merely ask for the status of its own existing queue.
         // Preserve the original 202 contract, without provisioning or
         // starting another worker. An omitted ID follows the original

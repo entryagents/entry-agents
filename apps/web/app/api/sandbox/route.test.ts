@@ -137,6 +137,7 @@ function assertFixtureOwner(r: SandboxAdmissionReservation) {
 }
 const admissionWorkerKicks: Array<{ sessionId: string; queueId: string }> = [];
 let testPlan: import("@/lib/billing/plans").PlanId = "free";
+let testIsAdmin = true;
 
 let boundStatus: "running" | "completed" | "unknown" = "running";
 let boundObservations = 0;
@@ -270,7 +271,7 @@ mock.module("@/lib/db/client", () => ({
 }));
 mock.module("@/lib/db/users", () => ({
   ...realDbUsers,
-  isUserAdmin: async () => true,
+  isUserAdmin: async () => testIsAdmin,
 }));
 mock.module("@/lib/billing/credit-ledger", () => ({
   ...realCreditLedger,
@@ -653,6 +654,7 @@ describe("/api/sandbox lifecycle kicks", () => {
     dispatchEvents.length = 0;
     admissionWorkerKicks.length = 0;
     testPlan = "free";
+    testIsAdmin = true;
     currentVercelAuthInfo = {
       token: "vercel-token",
       expiresAt: 1_700_000_000,
@@ -806,11 +808,51 @@ describe("/api/sandbox lifecycle kicks", () => {
     }
   });
 
-  test("admin cannot use a different owner's queue status to synthesize 202", async () => {
+  test("verified admin cannot use a different owner's Create or live queue; original owner-only mutation scope is retained", async () => {
     const waiting = liveQueuedClaim();
     sessionRecord.userId = "another-owner";
     queueOwners.set(waiting.id, sessionRecord.userId);
-    expect((await retryQueue(waiting.id)).status).toBe(409);
+    // Exercise the real generic authorization helper: admin access to the
+    // session exists, but direct provisioning has a stricter owner contract.
+    const { requireOwnedSession } =
+      await import("@/app/api/sessions/_lib/session-context");
+    expect(
+      (
+        await requireOwnedSession({
+          userId: "user-1",
+          sessionId: sessionRecord.id,
+        })
+      ).ok,
+    ).toBe(true);
+    for (const queueId of [waiting.id, undefined]) {
+      const response = await retryQueue(queueId);
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: "Forbidden" });
+    }
+    expect(boundObservations).toBe(0);
+    expect(admissionReads).toHaveLength(0);
+    expectNoQueueSideEffects();
+    // A non-admin caller is still rejected by the generic ownership helper.
+    testIsAdmin = false;
+    expect(
+      (
+        await requireOwnedSession({
+          userId: "user-1",
+          sessionId: sessionRecord.id,
+        })
+      ).ok,
+    ).toBe(false);
+    expect((await retryQueue(waiting.id)).status).toBe(403);
+    expect(boundObservations).toBe(0);
+    expect(admissionReads).toHaveLength(0);
+    expectNoQueueSideEffects();
+  });
+
+  test("cross-owner admin cannot request fresh provisioning even without a claim", async () => {
+    sessionRecord.userId = "another-owner";
+    const response = await retryQueue();
+    expect(response.status).toBe(403);
+    expect(boundObservations).toBe(0);
     expect(admissionReads).toHaveLength(0);
     expectNoQueueSideEffects();
   });
