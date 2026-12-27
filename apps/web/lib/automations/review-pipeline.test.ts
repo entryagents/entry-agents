@@ -52,6 +52,7 @@ let billingReads: number;
 let downgradeAfter: number;
 let unavailableReads: Set<number>;
 let requeuedReviewRuns: Row[];
+let failRequeue: boolean;
 let permissionChecks: number;
 let denyAfter: number;
 const touched = new Set<string>();
@@ -269,6 +270,7 @@ mock.module("@/lib/db/automatic-review-requests", () => ({
     return row;
   },
   requeueUnstartedAutomaticReview: async (id: string, token: string) => {
+    if (failRequeue) throw new Error("fixture DB outage");
     const row = intents.get(id);
     if (!row || row.state !== "claimed" || row.claimToken !== token)
       return false;
@@ -380,6 +382,7 @@ beforeEach(() => {
   downgradeAfter = Infinity;
   unavailableReads = new Set();
   requeuedReviewRuns = [];
+  failRequeue = false;
   permissionChecks = 0;
   denyAfter = Infinity;
   touched.clear();
@@ -1159,3 +1162,12 @@ test.each([4, 5, 6])(
     expect(startCount).toBe(1);
   },
 );
+
+test("DB failure while requeueing retains claimed receipt and cannot start a paid workflow", async () => {
+  unavailableReads.add(5);
+  failRequeue = true;
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(intents.get(sha)?.state).toBe("claimed");
+  expect(startCount).toBe(0);
+  expect(requeuedReviewRuns).toHaveLength(0);
+});

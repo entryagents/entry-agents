@@ -682,6 +682,29 @@ export async function reconcileDeferredAutomaticReviews(
   return started;
 }
 
+/** Billing failure is not authority loss. Requeue only with confirmed CAS;
+ * otherwise leave the claim to existing stale-claim reconciliation and expose
+ * a diagnostic rather than claiming retry was scheduled. */
+async function settleUnavailableAutomaticReview(
+  claim: AutomaticPrReviewRequestRow,
+  reason: string,
+): Promise<string> {
+  const requeued = claim.claimToken
+    ? await requeueUnstartedAutomaticReview(claim.id, claim.claimToken).catch(
+        () => false,
+      )
+    : false;
+  if (requeued) return reason;
+  console.warn(
+    "[auto-review] Could not confirm unpaid claim requeue; reconciliation needed",
+    { requestId: claim.id },
+  );
+  return (
+    reason +
+    " Automatic review retry could not be confirmed. The launch claim requires reconciliation; no new workflow was started by this admission."
+  );
+}
+
 async function triggerPrReviewRunInternal(
   request: PrReviewRunRequest,
   automaticClaim?: AutomaticPrReviewRequestRow,
@@ -694,10 +717,14 @@ async function triggerPrReviewRunInternal(
   if (!planAccess.allowed) {
     if (automaticClaim?.claimToken) {
       if (planAccess.code === "BILLING_UNAVAILABLE") {
-        await requeueUnstartedAutomaticReview(
-          automaticClaim.id,
-          automaticClaim.claimToken,
-        ).catch(() => false);
+        return {
+          triggered: false,
+          code: planAccess.code,
+          reason: await settleUnavailableAutomaticReview(
+            automaticClaim,
+            planAccess.reason,
+          ),
+        };
       } else {
         await discardUnstartedAutomaticReview(
           automaticClaim.id,
@@ -921,10 +948,15 @@ async function triggerPrReviewRunInternal(
     );
     if (!finalPlanAccess.allowed) {
       if (finalPlanAccess.code === "BILLING_UNAVAILABLE") {
-        await requeueUnstartedAutomaticReview(
-          automaticClaim.id,
-          automaticClaim.claimToken!,
-        ).catch(() => false);
+        return {
+          triggered: false,
+          runId: runRecord.id,
+          code: finalPlanAccess.code,
+          reason: await settleUnavailableAutomaticReview(
+            automaticClaim,
+            finalPlanAccess.reason,
+          ),
+        };
       } else {
         await discardUnstartedAutomaticReview(
           automaticClaim.id,
@@ -946,14 +978,14 @@ async function triggerPrReviewRunInternal(
       !creditStillAvailable.ok &&
       creditStillAvailable.temporarilyUnavailable
     ) {
-      await requeueUnstartedAutomaticReview(
-        automaticClaim.id,
-        automaticClaim.claimToken!,
-      ).catch(() => false);
       return {
         triggered: false,
         runId: runRecord.id,
-        reason: creditStillAvailable.reason,
+        reason: await settleUnavailableAutomaticReview(
+          automaticClaim,
+          creditStillAvailable.reason ??
+            "Billing verification temporarily unavailable.",
+        ),
         code: "BILLING_UNAVAILABLE",
       };
     }
