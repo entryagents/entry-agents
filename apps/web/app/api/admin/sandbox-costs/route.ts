@@ -485,7 +485,11 @@ export async function POST(req: Request) {
       );
     const { cleanupBoxdWorkspace } =
       await import("@/lib/sandbox/verified-boxd-cleanup");
-    if (!(await cleanupBoxdWorkspace(tracked.id)))
+    if (
+      !(await cleanupBoxdWorkspace(tracked.id, {
+        expectedMachineId: parsed.data.machineId,
+      }))
+    )
       return NextResponse.json(
         { error: "Workspace busy; deletion blocked" },
         { status: 409 },

@@ -9,7 +9,7 @@ let deleteCalls: string[];
 let r2Calls: string[];
 let r2ConfigCalls: number;
 let dbCalls: Array<{ table: string; sql: string; params: unknown[] }>;
-let cleanupCalls: string[];
+let cleanupCalls: Array<{ id: string; expectedMachineId?: string }>;
 let machineTracked: boolean;
 let cleanupAllowed: boolean;
 const fresh = new Date().toISOString();
@@ -99,8 +99,11 @@ mock.module("@/lib/sandbox/r2-workspace", () => ({
   },
 }));
 mock.module("@/lib/sandbox/verified-boxd-cleanup", () => ({
-  cleanupBoxdWorkspace: async (id: string) => {
-    cleanupCalls.push(id);
+  cleanupBoxdWorkspace: async (
+    id: string,
+    opts?: { expectedMachineId?: string },
+  ) => {
+    cleanupCalls.push({ id, expectedMachineId: opts?.expectedMachineId });
     return cleanupAllowed;
   },
 }));
@@ -225,7 +228,9 @@ test("individual deletion still delegates exact tracked workspace to verified cl
       )
     ).status,
   ).toBe(200);
-  expect(cleanupCalls).toEqual(["tracked-workspace"]);
+  expect(cleanupCalls).toEqual([
+    { id: "tracked-workspace", expectedMachineId: "fixture-machine" },
+  ]);
   expect(dbCalls[0]?.params).toEqual(["fixture-machine"]);
   cleanupAllowed = false;
   expect(
@@ -243,7 +248,10 @@ test("individual deletion still delegates exact tracked workspace to verified cl
       )
     ).status,
   ).toBe(409);
-  expect(cleanupCalls).toEqual(["tracked-workspace", "tracked-workspace"]);
+  expect(cleanupCalls).toEqual([
+    { id: "tracked-workspace", expectedMachineId: "fixture-machine" },
+    { id: "tracked-workspace", expectedMachineId: "fixture-machine" },
+  ]);
   expect(listCalls).toBe(0);
   expect(deleteCalls).toEqual([]);
   expect(rows).toEqual(fixture());
