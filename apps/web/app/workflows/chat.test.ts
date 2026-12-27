@@ -1027,7 +1027,7 @@ describe("runAgentWorkflow", () => {
       metadata: { turnErrorCode: fixture.code },
       parts: [{ type: "text", text: fixture.notice }],
     });
-    expect(modelEligibilityReads).toEqual(fixture.reads);
+    expect(modelEligibilityReads).toEqual([...fixture.reads]);
   });
 
   test.each([
@@ -1125,9 +1125,9 @@ describe("runAgentWorkflow", () => {
         modelId: fixture.expected,
       },
     });
-    expect(modelEligibilityReads.slice(0, fixture.reads.length)).toEqual(
-      fixture.reads,
-    );
+    expect(modelEligibilityReads.slice(0, fixture.reads.length)).toEqual([
+      ...fixture.reads,
+    ]);
   });
 
   test("credit policy parity: a purchased-credit balance bypasses paid pacing but not exhausted overall balance", async () => {

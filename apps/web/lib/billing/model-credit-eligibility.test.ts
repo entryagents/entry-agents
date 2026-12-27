@@ -16,7 +16,7 @@ const blockedModel = {
   blockedCode: "MODEL_PLAN_REQUIRED",
   blockedNotice:
     "This model requires a paid plan. Upgrade your plan to chat with paid models.",
-};
+} as const;
 const selectedIds = [
   null,
   "",
@@ -28,7 +28,10 @@ const selectedIds = [
 const denied = Symbol("denied");
 
 test("source-preserving non-admin requested-model and balance decisions across actual plan and parsed config states", () => {
-  const fixtures = [
+  const fixtures: readonly {
+    raw: string | null;
+    expected: readonly (string | null | typeof denied)[];
+  }[] = [
     { raw: null, expected: [denied, denied, denied, denied, denied, denied] },
     { raw: "", expected: [denied, denied, denied, denied, denied, denied] },
     {
