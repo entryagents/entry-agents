@@ -129,6 +129,7 @@ import {
 } from "@/lib/chat/realtime-spend-cap";
 import { createCoalescingStreamWriter } from "@/lib/chat/coalescing-stream-writer";
 import { createMidStepCheckpointWriter } from "@/lib/chat/mid-step-checkpoint-writer";
+import { buildOtherFinishDiagnostic } from "@/lib/chat/other-finish-diagnostics";
 import {
   delayUntilAbort as delay,
   waitWithinDeadline,
@@ -1369,171 +1370,6 @@ function isStepTimingError(
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function compactRecord(
-  value: Record<string, unknown>,
-): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(value).filter(([, entryValue]) => entryValue !== undefined),
-  );
-}
-
-function summarizeContentTypes(content: unknown): unknown {
-  if (Array.isArray(content)) {
-    return content.slice(0, 8).map((part) => {
-      if (isObjectRecord(part) && typeof part.type === "string") {
-        return part.type;
-      }
-
-      return typeof part;
-    });
-  }
-
-  if (typeof content === "string") {
-    return ["text"];
-  }
-
-  if (content === undefined) {
-    return undefined;
-  }
-
-  return [typeof content];
-}
-
-function summarizeRequestTool(tool: unknown): unknown {
-  if (!isObjectRecord(tool)) {
-    return tool === undefined ? undefined : { type: typeof tool };
-  }
-
-  return compactRecord({
-    type: typeof tool.type === "string" ? tool.type : undefined,
-    name: typeof tool.name === "string" ? tool.name : undefined,
-    strict: typeof tool.strict === "boolean" ? tool.strict : undefined,
-  });
-}
-
-function summarizeRequestInputItem(item: unknown): unknown {
-  if (!isObjectRecord(item)) {
-    return { type: typeof item };
-  }
-
-  return compactRecord({
-    type:
-      typeof item.type === "string"
-        ? item.type
-        : typeof item.role === "string"
-          ? "message"
-          : undefined,
-    role: typeof item.role === "string" ? item.role : undefined,
-    contentTypes: summarizeContentTypes(item.content),
-  });
-}
-
-function summarizeRequestBody(body: unknown): unknown {
-  if (!isObjectRecord(body)) {
-    return body === undefined ? undefined : { type: typeof body };
-  }
-
-  const input = Array.isArray(body.input) ? body.input : undefined;
-  const tools = Array.isArray(body.tools) ? body.tools : undefined;
-
-  return compactRecord({
-    model: typeof body.model === "string" ? body.model : undefined,
-    stream: typeof body.stream === "boolean" ? body.stream : undefined,
-    store: typeof body.store === "boolean" ? body.store : undefined,
-    previousResponseId:
-      typeof body.previous_response_id === "string"
-        ? body.previous_response_id
-        : undefined,
-    maxOutputTokens:
-      typeof body.max_output_tokens === "number"
-        ? body.max_output_tokens
-        : undefined,
-    maxCompletionTokens:
-      typeof body.max_completion_tokens === "number"
-        ? body.max_completion_tokens
-        : undefined,
-    temperature:
-      typeof body.temperature === "number" ? body.temperature : undefined,
-    topP: typeof body.top_p === "number" ? body.top_p : undefined,
-    truncation:
-      typeof body.truncation === "string" ? body.truncation : undefined,
-    toolChoice: body.tool_choice,
-    parallelToolCalls:
-      typeof body.parallel_tool_calls === "boolean"
-        ? body.parallel_tool_calls
-        : undefined,
-    reasoning: isObjectRecord(body.reasoning) ? body.reasoning : undefined,
-    text: isObjectRecord(body.text) ? body.text : undefined,
-    include: Array.isArray(body.include) ? body.include : undefined,
-    inputCount: input?.length,
-    inputSummary: input?.slice(0, 6).map(summarizeRequestInputItem),
-    toolsCount: tools?.length,
-    tools: tools?.slice(0, 6).map(summarizeRequestTool),
-  });
-}
-
-function summarizeResponseOutputItem(item: unknown): unknown {
-  if (!isObjectRecord(item)) {
-    return { type: typeof item };
-  }
-
-  return compactRecord({
-    type: typeof item.type === "string" ? item.type : undefined,
-    status: typeof item.status === "string" ? item.status : undefined,
-    role: typeof item.role === "string" ? item.role : undefined,
-    id: typeof item.id === "string" ? item.id : undefined,
-    contentTypes: summarizeContentTypes(item.content),
-  });
-}
-
-function summarizeResponseBody(body: unknown): unknown {
-  if (!isObjectRecord(body)) {
-    return body === undefined ? undefined : { type: typeof body };
-  }
-
-  const output = Array.isArray(body.output) ? body.output : undefined;
-
-  return compactRecord({
-    id: typeof body.id === "string" ? body.id : undefined,
-    status: typeof body.status === "string" ? body.status : undefined,
-    incompleteDetails: isObjectRecord(body.incomplete_details)
-      ? body.incomplete_details
-      : undefined,
-    error: body.error,
-    outputCount: output?.length,
-    outputSummary: output?.slice(0, 8).map(summarizeResponseOutputItem),
-    usage: isObjectRecord(body.usage) ? body.usage : undefined,
-    serviceTier:
-      typeof body.service_tier === "string" ? body.service_tier : undefined,
-  });
-}
-
-function stringifyDebugPayload(value: unknown): string {
-  const seen = new WeakSet<object>();
-
-  return (
-    JSON.stringify(
-      value,
-      (_key, currentValue) => {
-        if (typeof currentValue === "bigint") {
-          return currentValue.toString();
-        }
-
-        if (typeof currentValue === "object" && currentValue !== null) {
-          if (seen.has(currentValue)) {
-            return "[Circular]";
-          }
-
-          seen.add(currentValue);
-        }
-
-        return currentValue;
-      },
-      2,
-    ) ?? "undefined"
-  );
 }
 
 function buildGitHubCommitUrl(
@@ -8245,10 +8081,16 @@ const runAgentStep = async (
       if (!stepFinishedThisInvocation && !didWriteOutputToWritable) {
         throw metadataError;
       }
-      console.warn(
-        "[workflow] Stream metadata promises rejected after model output was streamed; recovering from live step state:",
-        metadataError,
-      );
+      if (currentInvocationFinishReason === "other") {
+        console.warn(
+          "[workflow] Stream metadata promises rejected after 'other' finish; recovering bounded live step evidence.",
+        );
+      } else {
+        console.warn(
+          "[workflow] Stream metadata promises rejected after model output was streamed; recovering from live step state:",
+          metadataError,
+        );
+      }
       rawStepUsage = totalMessageUsage ?? lastStepUsage;
       rawStepUsageIncludesExisting = Boolean(totalMessageUsage);
       const reconstructed = reconstructStepModelMessages({
@@ -8418,70 +8260,35 @@ const runAgentStep = async (
     }
 
     if (finishReason === "other") {
-      const stepDiagnostics = steps.map((step) => ({
-        stepNumber: step.stepNumber,
-        model: step.model,
-        finishReason: step.finishReason,
-        rawFinishReason: step.rawFinishReason,
-        usage: step.usage,
-        warnings: step.warnings,
-        contentTypes: step.content.map((contentPart) => contentPart.type),
-        toolCalls: step.toolCalls.map((toolCall) =>
-          compactRecord({
-            toolName: toolCall.toolName,
-            dynamic: toolCall.dynamic,
-            invalid: "invalid" in toolCall ? toolCall.invalid : undefined,
-            providerExecuted: toolCall.providerExecuted,
-          }),
-        ),
-        toolResults: step.toolResults.map((toolResult) =>
-          compactRecord({
-            toolName: toolResult.toolName,
-            dynamic: toolResult.dynamic,
-            preliminary: toolResult.preliminary,
-            providerExecuted: toolResult.providerExecuted,
-          }),
-        ),
-        request: compactRecord({
-          body: summarizeRequestBody(step.request.body),
-        }),
-        response: compactRecord({
-          id: step.response.id,
-          modelId: step.response.modelId,
-          timestamp: step.response.timestamp.toISOString(),
-          headers: step.response.headers,
-          body: summarizeResponseBody(step.response.body),
-          messageCount: step.response.messages.length,
-        }),
-        providerMetadata: step.providerMetadata,
-      }));
-
-      const rawDebugPayload = stringifyDebugPayload({
+      const providerQuotaExhausted = detectProviderQuotaExhaustion(
+        finishReason,
+        extractPlainText(responseMessage.parts),
+      );
+      const diagnostic = buildOtherFinishDiagnostic({
         workflowRunId,
-        chatId,
-        sessionId,
-        messageId,
         selectedModelId,
         modelId,
+        modelCatalog: modelCostCatalog,
         finishReason,
         rawFinishReason,
         stepUsage,
-        response,
-        responseMessage,
-        stepDiagnostics,
+        steps,
+        phase: "resolved",
+        invocationFinishReason: currentInvocationFinishReason,
+        metadataReconstructed: reviewSubmissionMetadataReconstructed,
+        metadataUnconfirmed: stepMetadataUnconfirmed,
+        stepFinished: stepFinishedThisInvocation,
+        streamOutputObserved: didWriteOutputToWritable,
+        streamWriteFailed,
+        liveToolCount: liveStepToolParts.size,
+        providerQuotaExhausted,
       });
-      const debugPayload = stepSecretRedactor?.hasSecrets()
-        ? stepSecretRedactor.redact(rawDebugPayload)
-        : rawDebugPayload;
-
       console.warn(
-        `[workflow] Agent step finished with reason 'other':\n${debugPayload}`,
+        `[workflow] Agent step finished with reason 'other':\n${JSON.stringify(diagnostic)}`,
       );
-
-      const responseText = extractPlainText(responseMessage.parts);
-      if (detectProviderQuotaExhaustion(finishReason, responseText)) {
+      if (providerQuotaExhausted) {
         console.warn(
-          `[workflow] Detected provider-side quota exhaustion for model '${modelId}' -- triggering fast recovery. Raw text: ${responseText}`,
+          "[workflow] Detected provider-side quota exhaustion; triggering fast recovery.",
         );
         inStreamErrorText = inStreamErrorText ?? "Provider quota reached";
       }
@@ -8902,6 +8709,32 @@ const runAgentStep = async (
       const safeReconstructedMessages = stepSecretRedactor?.hasSecrets()
         ? stepSecretRedactor.redactUnknown(reconstructed.messages)
         : reconstructed.messages;
+      if (lastRecordedFinishReason === "other") {
+        const diagnostic = buildOtherFinishDiagnostic({
+          workflowRunId,
+          selectedModelId,
+          modelId,
+          modelCatalog: modelCostCatalog,
+          finishReason: lastRecordedFinishReason,
+          rawFinishReason: stepFinishReasons.at(-1)?.rawFinishReason,
+          stepUsage: lastStepUsage,
+          steps: [],
+          phase: "completed-step-recovery",
+          invocationFinishReason: currentInvocationFinishReason,
+          recoveredFinishReason,
+          metadataReconstructed: true,
+          metadataUnconfirmed: stepMetadataUnconfirmed,
+          stepFinished: stepFinishedThisInvocation,
+          streamOutputObserved: didWriteOutputToWritable,
+          streamWriteFailed,
+          liveToolCount: liveStepToolParts.size,
+          completedToolCount: reconstructed.completedToolCount,
+          providerQuotaExhausted: false,
+        });
+        console.warn(
+          `[workflow] Agent step recovered after reason 'other':\n${JSON.stringify(diagnostic)}`,
+        );
+      }
       return withoutUndefined({
         responseMessage: partialMessage,
         responseMessages: safeReconstructedMessages,

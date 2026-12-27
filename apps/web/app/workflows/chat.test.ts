@@ -3056,126 +3056,283 @@ describe("runAgentWorkflow", () => {
     ]);
   });
 
-  test("logs full step diagnostics when the agent finishes with reason other", async () => {
+  test("other-finish diagnostics omit synthetic private response, reasoning, tool, header, request and metadata markers", async () => {
+    const markers = [
+      "SYNTH_PRIVATE_RESPONSE_Q17",
+      "SYNTH_PRIVATE_REASONING_Q17",
+      "SYNTH_PRIVATE_TOOL_Q17",
+      "SYNTH_PRIVATE_HEADER_Q17",
+      "SYNTH_PRIVATE_REQUEST_Q17",
+      "SYNTH_PRIVATE_PROVIDER_META_Q17",
+      "SYNTH_PRIVATE_WARNING_Q17",
+      "SYNTH_PRIVATE_BODY_Q17",
+      "SYNTH_PRIVATE_KEY_Q17",
+    ];
     agentFinishReason = "other";
     agentRawFinishReason = "provider_other";
-    agentResponseMessages = [{ role: "assistant" }];
+    mockModelCostCatalog = [
+      { id: "gpt-4", name: "Known model", modelType: "language" },
+      { id: "test-model", name: "Known provider model", modelType: "language" },
+    ];
+    agentResponseMessages = [
+      {
+        role: "assistant",
+        content: [
+          { type: "text", text: markers[0] },
+          { type: "reasoning", text: markers[1] },
+          {
+            type: "tool-call",
+            toolName: "github_read",
+            toolCallId: "fixture",
+            input: { secret: markers[2] },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolName: "github_read",
+            toolCallId: "fixture",
+            output: { type: "json", value: { secret: markers[2] } },
+          },
+        ],
+      },
+    ];
     agentResponse = {
-      id: "response-1",
+      id: markers[0],
       messages: agentResponseMessages,
       modelId: "test-model",
     };
-    agentWarnings = [
+    agentAssistantParts = [
+      { type: "step-start" },
+      { type: "text", text: markers[0] },
+      { type: "reasoning", text: markers[1] },
       {
-        type: "unsupported-setting",
-        setting: "text.verbosity",
-        details: "Provider ignored the requested verbosity.",
+        type: "tool-github_read",
+        state: "output-available",
+        toolCallId: "fixture",
+        input: { secret: markers[2] },
+        output: { secret: markers[2] },
       },
     ];
+    agentStreamParts = [
+      { type: "start-step" },
+      { type: "text-start", id: "t" },
+      { type: "text-delta", id: "t", delta: markers[0] },
+      { type: "text-end", id: "t" },
+      {
+        type: "finish-step",
+        finishReason: "other",
+        rawFinishReason: "provider_other",
+        usage: agentTotalUsage,
+      },
+    ];
+    agentWarnings = [{ type: "unsupported-setting", details: markers[6] }];
     agentRequestBody = {
-      model: "openai/gpt-5",
-      store: false,
-      max_output_tokens: 512,
-      reasoning: { effort: "medium" },
+      model: "gpt-4",
+      reasoning: { secret: markers[4] },
       input: [
-        {
-          role: "user",
-          content: [{ type: "input_text", text: "Hello" }],
-        },
+        { role: "user", content: [{ type: "input_text", text: markers[4] }] },
       ],
-      tools: [{ type: "function", name: "read" }],
+      tool_choice: { secret: markers[4] },
     };
-    agentResponseHeaders = { "x-request-id": "req-123" };
+    agentResponseHeaders = {
+      authorization: `Bearer ${markers[8]}`,
+      "x-request-id": markers[3],
+    };
     agentResponseBody = {
-      id: "response-body-1",
+      id: markers[7],
       status: "incomplete",
-      incomplete_details: { reason: "max_output_tokens" },
+      incomplete_details: { reason: "max_output_tokens", detail: markers[7] },
+      error: { message: markers[7] },
       output: [
         {
-          id: "msg-1",
           type: "message",
-          status: "completed",
-          role: "assistant",
-          content: [{ type: "output_text", text: "Hi" }],
+          content: [{ type: "output_text", text: markers[7] }],
         },
       ],
-      usage: { total_tokens: 15 },
+      usage: { total_tokens: 15, secret: markers[7] },
       service_tier: "default",
     };
     agentProviderMetadata = {
-      openai: { responseId: "response-1", serviceTier: "default" },
+      openai: { responseId: markers[5], secret: markers[5] },
     };
-
     const originalWarn = console.warn;
     const warnings: unknown[][] = [];
     console.warn = (...args: unknown[]) => {
       warnings.push(args);
     };
-
     try {
       await runAgentWorkflow(makeOptions());
-
-      expect(warnings).toHaveLength(1);
-      expect(warnings[0]).toHaveLength(1);
-      const warning = warnings[0]?.[0];
+      const warning = warnings.find(
+        (args) =>
+          typeof args[0] === "string" &&
+          args[0].startsWith(
+            "[workflow] Agent step finished with reason 'other':\n",
+          ),
+      )?.[0];
       expect(typeof warning).toBe("string");
-      expect(warning).toStartWith(
-        "[workflow] Agent step finished with reason 'other':\n",
-      );
-
+      for (const marker of markers) expect(warning).not.toContain(marker);
       const payload = JSON.parse(
         (warning as string).replace(
           "[workflow] Agent step finished with reason 'other':\n",
           "",
         ),
       );
-
       expect(payload).toMatchObject({
         workflowRunId: "wrun_test-123",
-        chatId: "chat-1",
-        sessionId: "session-1",
-        messageId: "gen-id-1",
-        selectedModelId: "gpt-4",
+        modelId: "gpt-4",
         finishReason: "other",
         rawFinishReason: "provider_other",
-        response: agentResponse,
+        stepCount: 1,
         stepDiagnostics: [
           {
             stepNumber: 0,
-            model: { provider: "openai", modelId: "test-model" },
+            provider: "openai",
+            modelId: "test-model",
             finishReason: "other",
             rawFinishReason: "provider_other",
-            warnings: agentWarnings,
-            request: {
-              body: {
-                model: "openai/gpt-5",
-                store: false,
-                maxOutputTokens: 512,
-                inputCount: 1,
-                toolsCount: 1,
-              },
-            },
-            response: {
-              id: "response-1",
-              modelId: "test-model",
-              headers: { "x-request-id": "req-123" },
-              body: {
-                id: "response-body-1",
-                status: "incomplete",
-                incompleteDetails: { reason: "max_output_tokens" },
-                outputCount: 1,
-                serviceTier: "default",
-              },
-              messageCount: 1,
-            },
-            providerMetadata: {
-              openai: { responseId: "response-1", serviceTier: "default" },
-            },
+            warningCount: 1,
+            providerStatus: "incomplete",
+            incompleteReason: "max_output_tokens",
+            responseMessageCount: 2,
           },
         ],
+        recovery: {
+          metadataReconstructed: false,
+          stepFinished: true,
+          invocationFinishReason: "other",
+        },
       });
+      expect(payload).not.toHaveProperty("response");
+      expect(payload).not.toHaveProperty("responseMessage");
+      expect((warning as string).length).toBeLessThan(8192);
     } finally {
       console.warn = originalWarn;
+    }
+  });
+
+  test("other-finish quota diagnostic never includes the provider's raw text", async () => {
+    const marker = "SYNTH_PRIVATE_QUOTA_TEXT_Q17";
+    const text = `monthly token quota limit reached ${marker}`;
+    agentFinishReason = "other";
+    agentAssistantParts = [{ type: "text", text }];
+    agentResponseMessages = [{ role: "assistant", content: text }];
+    agentResponse = { messages: agentResponseMessages };
+    agentStreamParts = [
+      { type: "start-step" },
+      { type: "text-start", id: "t" },
+      { type: "text-delta", id: "t", delta: text },
+      { type: "text-end", id: "t" },
+      { type: "finish-step", finishReason: "other", usage: agentTotalUsage },
+    ];
+    const oldWarn = console.warn;
+    const warnings: unknown[][] = [];
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args);
+    };
+    try {
+      await runAgentWorkflow(makeOptions()).catch(() => {});
+      const quota = warnings.find(
+        (args) =>
+          typeof args[0] === "string" &&
+          args[0].includes("provider-side quota exhaustion"),
+      );
+      expect(quota).toBeDefined();
+      expect(JSON.stringify(quota)).not.toContain(marker);
+    } finally {
+      console.warn = oldWarn;
+    }
+  });
+
+  test("other-finish completed-step recovery emits bounded provenance without replaying the partial tool", async () => {
+    const marker = "SYNTH_PRIVATE_RECOVERED_OTHER_Q17";
+    agentFinishReason = "other";
+    agentRawFinishReason = undefined;
+    agentPostFinishFault = true;
+    mockModelCostCatalog = [
+      { id: "gpt-4", name: "Known model", modelType: "language" },
+    ];
+    agentAssistantParts = [
+      { type: "step-start" },
+      { type: "text", text: marker },
+      {
+        type: "tool-github_read",
+        state: "output-error",
+        toolCallId: "fixture-read",
+        errorText: marker,
+      },
+    ];
+    agentResponseMessages = [];
+    agentResponse = { messages: agentResponseMessages };
+    agentStreamParts = [
+      { type: "start-step" },
+      { type: "text-start", id: "t" },
+      { type: "text-delta", id: "t", delta: marker },
+      { type: "text-end", id: "t" },
+      {
+        type: "tool-input-error",
+        toolCallId: "fixture-read",
+        toolName: "github_read",
+        errorText: marker,
+      },
+      { type: "finish-step", finishReason: "other", usage: agentTotalUsage },
+    ];
+    const oldWarn = console.warn;
+    const warnings: unknown[][] = [];
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args);
+    };
+    try {
+      await runAgentWorkflow(
+        makeOptions({
+          maxSteps: 10,
+          prReviewRunId: "review-other-recovered",
+          unattended: true,
+        }),
+      );
+      expect(agentPostFinishFaults).toBe(1);
+      expect(agentStreamAttempts).toBe(1);
+      const warning = warnings.find(
+        (args) =>
+          typeof args[0] === "string" &&
+          args[0].startsWith(
+            "[workflow] Agent step recovered after reason 'other':\n",
+          ),
+      )?.[0];
+      expect(typeof warning).toBe("string");
+      expect(warning).not.toContain(marker);
+      const payload = JSON.parse(
+        (warning as string).replace(
+          "[workflow] Agent step recovered after reason 'other':\n",
+          "",
+        ),
+      );
+      expect(payload).toMatchObject({
+        workflowRunId: "wrun_test-123",
+        modelId: "gpt-4",
+        finishReason: "other",
+        stepCount: 0,
+        recovery: {
+          phase: "completed-step-recovery",
+          invocationFinishReason: "other",
+          recoveredFinishReason: "stop",
+          metadataReconstructed: true,
+          stepFinished: true,
+          liveToolCount: 1,
+          completedToolCount: 1,
+        },
+      });
+      expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workflowStatus: "failed",
+          assistantText: "",
+        }),
+      );
+    } finally {
+      console.warn = oldWarn;
     }
   });
 
