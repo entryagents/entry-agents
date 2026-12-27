@@ -1069,23 +1069,26 @@ async function resolveChatModelRuntime(params: {
     }
   }
 
-  const [mainModelSelection, subagentModelSelection] = await Promise.all([
-    resolveChatModelSelection({
-      selectedModelId: effectiveRequestedModelId,
-      reasoningEffort: requestedReasoningEffort,
-      missingModelLabel: "Selected model",
-    }),
-    preferences?.defaultSubagentModelId
-      ? resolveChatModelSelection({
-          selectedModelId: sanitizeSelectedModelIdForSession(
-            preferences.defaultSubagentModelId,
-            params.authSession,
-            params.requestUrl,
-          ),
-          missingModelLabel: "Subagent model",
-        })
-      : Promise.resolve(undefined),
-  ]);
+  const [mainModelSelection, requestedSubagentModelSelection] =
+    await Promise.all([
+      resolveChatModelSelection({
+        selectedModelId: effectiveRequestedModelId,
+        reasoningEffort: requestedReasoningEffort,
+        missingModelLabel: "Selected model",
+      }),
+      preferences?.defaultSubagentModelId
+        ? resolveChatModelSelection({
+            selectedModelId: sanitizeSelectedModelIdForSession(
+              preferences.defaultSubagentModelId,
+              params.authSession,
+              params.requestUrl,
+            ),
+            missingModelLabel: "Subagent model",
+          })
+        : Promise.resolve(undefined),
+    ]);
+
+  let subagentModelSelection = requestedSubagentModelSelection;
 
   // Requested-model access is not proof of concrete provider eligibility:
   // disabled requests and Auto may resolve to another live gateway model.
@@ -1098,6 +1101,17 @@ async function resolveChatModelRuntime(params: {
       freeAllowedModelIds,
     );
     if (blocked) return blocked;
+    // An old/default child preference must not bypass the concrete Free
+    // gate. Omit it so the SDK falls back to the authorized main model.
+    if (
+      subagentModelSelection &&
+      evaluateResolvedFreeModelAccess(
+        subagentModelSelection.id,
+        freeAllowedModelIds,
+      )
+    ) {
+      subagentModelSelection = undefined;
+    }
   }
 
   const allowedTeamRoles = new Set([
