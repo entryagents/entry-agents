@@ -81,27 +81,34 @@ export function GatewayDashboard() {
     setIsRefreshing(true);
 
     try {
+      // A stalled endpoint must not hold every other observation or keep
+      // the refresh lock occupied forever (including a stalled proxy/DB).
+      const signal = AbortSignal.timeout(8000);
       const results = await Promise.allSettled([
         fetch("/api/settings/gateway-metrics?path=/health", {
           cache: "no-store",
+          signal,
         }).then(async (response) => {
           if (!response.ok) throw new Error("Unavailable");
           return response.json();
         }),
         fetch("/api/settings/gateway-metrics?path=/metrics&daily=global", {
           cache: "no-store",
+          signal,
         }).then(async (response) => {
           if (!response.ok) throw new Error("Unavailable");
           return response.json();
         }),
         fetch("/api/settings/gateway-metrics?path=/v1/models", {
           cache: "no-store",
+          signal,
         }).then(async (response) => {
           if (!response.ok) throw new Error("Unavailable");
           return response.json();
         }),
         fetch("/api/settings/gateway-metrics?path=/v1/debug/routes", {
           cache: "no-store",
+          signal,
         }).then(async (response) => {
           if (!response.ok) throw new Error("Unavailable");
           return response.json();

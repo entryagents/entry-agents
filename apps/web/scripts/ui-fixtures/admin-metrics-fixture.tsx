@@ -377,6 +377,18 @@ window.fetch = Object.assign(
       });
     if (url.pathname === "/api/settings/gateway-metrics") {
       const path = url.searchParams.get("path");
+      if (current === "gateway-hang" && path === "/health") {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () =>
+              reject(
+                new DOMException("Fixture observation aborted", "AbortError"),
+              ),
+            { once: true },
+          );
+        });
+      }
       if (current === "gateway-db") {
         if (path !== "/metrics")
           return Response.json({ error: "Unavailable" }, { status: 502 });

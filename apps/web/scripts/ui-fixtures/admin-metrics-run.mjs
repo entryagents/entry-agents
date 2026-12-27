@@ -73,6 +73,7 @@ try {
       screens.map((screen) => ({ v, state: "ready", screen })),
     ),
     ...screens.map((screen) => ({ v: viewports[0], state: "error", screen })),
+    { v: viewports[0], screen: "gateway", state: "gateway-hang" },
     ...viewports.flatMap((v) => [
       { v, screen: "models", state: "policy-partial" },
       { v, screen: "models", state: "policy-unset" },
@@ -98,34 +99,38 @@ try {
       { v, state: "legacy-tab", screen: "overview" },
     ]),
   ];
-  for (const { v, state, screen } of process.argv.includes("--chats-only")
-    ? scenarios.filter((x) => x.screen === "chats")
-    : process.argv.includes("--nav-only")
-      ? scenarios.filter(
-          (x) =>
-            x.state === "ready" ||
-            ["quick-jump", "nav-context", "legacy-tab"].includes(x.state),
-        )
-      : process.argv.includes("--gateway-source-only")
-        ? scenarios.filter((x) =>
-            ["gateway-db", "gateway-zero"].includes(x.state),
+  for (const { v, state, screen } of process.argv.includes(
+    "--gateway-timeout-only",
+  )
+    ? scenarios.filter((x) => x.state === "gateway-hang")
+    : process.argv.includes("--chats-only")
+      ? scenarios.filter((x) => x.screen === "chats")
+      : process.argv.includes("--nav-only")
+        ? scenarios.filter(
+            (x) =>
+              x.state === "ready" ||
+              ["quick-jump", "nav-context", "legacy-tab"].includes(x.state),
           )
-        : process.argv.includes("--telemetry-only")
-          ? scenarios.filter(
-              (x) =>
-                [
-                  "policy-partial",
-                  "policy-unset",
-                  "gateway-partial",
-                  "gateway-stale",
-                  "gateway-invalid",
-                ].includes(x.state) ||
-                (x.state === "error" &&
-                  ["gateway", "models", "overview", "sandboxes"].includes(
-                    x.screen,
-                  )),
+        : process.argv.includes("--gateway-source-only")
+          ? scenarios.filter((x) =>
+              ["gateway-db", "gateway-zero"].includes(x.state),
             )
-          : scenarios) {
+          : process.argv.includes("--telemetry-only")
+            ? scenarios.filter(
+                (x) =>
+                  [
+                    "policy-partial",
+                    "policy-unset",
+                    "gateway-partial",
+                    "gateway-stale",
+                    "gateway-invalid",
+                  ].includes(x.state) ||
+                  (x.state === "error" &&
+                    ["gateway", "models", "overview", "sandboxes"].includes(
+                      x.screen,
+                    )),
+              )
+            : scenarios) {
     const page = await createPage(browser, origin, v);
     try {
       const query = new URLSearchParams({
@@ -148,6 +153,22 @@ try {
         );
         await page.key("Enter");
       };
+      if (screen === "gateway" && state === "gateway-hang") {
+        await page.wait(
+          'document.querySelector("main").innerText.includes("Partial update")&&document.querySelector("main").innerText.includes("health: unavailable")',
+          11000,
+        );
+        assert.ok(
+          /Upstream attempts\s+123/.test(
+            await page.evaluate('document.querySelector("main").innerText'),
+          ),
+        );
+        await page.evaluate("window.fixtureRecover()");
+        await pressButton("Refresh");
+        await page.wait(
+          'document.querySelector("main").innerText.includes("Connected")&&!document.querySelector("main").innerText.includes("health: unavailable")',
+        );
+      }
       if (screen === "gateway" && state === "gateway-stale") {
         await page.wait(
           'document.querySelector("main").innerText.includes("Connected")',

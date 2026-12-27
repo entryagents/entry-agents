@@ -25,6 +25,9 @@ const ALLOWED_PATHS = new Set([
 ]);
 
 const METRICS_AUTH_HEADER_NAME = "Authorization";
+// A dashboard observation must not outlive its refresh cycle just because a
+// provider is unavailable. The same abort signal covers headers and body.
+const GATEWAY_OBSERVATION_TIMEOUT_MS = 3500;
 
 export async function GET(req: NextRequest) {
   const session = await getSessionFromReq(req);
@@ -71,6 +74,7 @@ export async function GET(req: NextRequest) {
       const upstream = await fetch(`${baseUrl}${path}${suffix}`, {
         headers,
         cache: "no-store",
+        signal: AbortSignal.timeout(GATEWAY_OBSERVATION_TIMEOUT_MS),
       });
 
       if (upstream.ok) {
@@ -84,8 +88,9 @@ export async function GET(req: NextRequest) {
           },
         });
       }
+      void upstream.body?.cancel().catch(() => {});
     } catch {
-      // Upstream is unreachable; fall through quietly to DB/synthesis fallbacks
+      // Upstream is unreachable; only historical metrics may fall back.
     }
   }
 

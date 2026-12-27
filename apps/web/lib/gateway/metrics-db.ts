@@ -112,7 +112,12 @@ function getSql(): postgres.Sql | null {
   const url = process.env.POSTGRES_URL || process.env.DATABASE_URL;
   if (!url) return null;
   if (!_sql) {
-    _sql = postgres(url, { max: 2, idle_timeout: 10 });
+    _sql = postgres(url, {
+      max: 2,
+      idle_timeout: 10,
+      connect_timeout: 3,
+      connection: { statement_timeout: 3000 },
+    });
   }
   return _sql;
 }

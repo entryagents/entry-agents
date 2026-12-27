@@ -7,6 +7,7 @@ let upstream: "error" | "throw" | "ok" = "error";
 let rows: unknown[] = [];
 let calls: string[] = [];
 let queries: string[] = [];
+let databaseOptions: unknown;
 const originalFetch = globalThis.fetch;
 const envKeys = [
   "GATEWAY_BASE_URL",
@@ -24,13 +25,19 @@ mock.module("@/lib/session/server", () => ({
 }));
 mock.module("@/lib/db/users", () => ({ isUserAdmin: async () => admin }));
 mock.module("postgres", () => ({
-  default: () => async (parts: TemplateStringsArray) => {
-    const sql = parts.join("");
-    queries.push(sql);
-    if (sql.includes("gw_metrics_buckets")) return rows;
-    if (sql.includes("gw_circuit_breakers") || sql.includes("gw_metrics_daily"))
-      return [];
-    throw new Error("Unexpected fixture query");
+  default: (_url: string, options: unknown) => {
+    databaseOptions = options;
+    return async (parts: TemplateStringsArray) => {
+      const sql = parts.join("");
+      queries.push(sql);
+      if (sql.includes("gw_metrics_buckets")) return rows;
+      if (
+        sql.includes("gw_circuit_breakers") ||
+        sql.includes("gw_metrics_daily")
+      )
+        return [];
+      throw new Error("Unexpected fixture query");
+    };
   },
 }));
 const { GET } = await import("./route");
@@ -120,10 +127,37 @@ test("a thrown transport error also fails closed, preserving successful zero liv
   expect(await response.json()).toEqual(health);
   expect(await (await GET(request("/v1/models"))).json()).toEqual({ data: [] });
 });
+test("a slow gateway cannot keep the health request waiting for an unbounded upstream response", async () => {
+  let aborted = false;
+  globalThis.fetch = Object.assign(
+    async (_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        const timeout = setTimeout(() => resolve(Response.json(health)), 3950);
+        init?.signal?.addEventListener(
+          "abort",
+          () => {
+            aborted = true;
+            clearTimeout(timeout);
+            reject(new Error("fixture aborted"));
+          },
+          { once: true },
+        );
+      }),
+    { preconnect: () => {} },
+  );
+  const response = await GET(request("/health"));
+  expect(response.status).toBe(502);
+  expect(aborted).toBe(true);
+  expect(queries).toEqual([]);
+}, 6500);
 test("database fallback must contain authoritative global aggregate, not fabricate zero", async () => {
   const response = await GET(request("/metrics"));
   expect(response.status).toBe(502);
   expect(queries).toHaveLength(2);
+  expect(databaseOptions).toMatchObject({
+    connect_timeout: 3,
+    connection: { statement_timeout: 3000 },
+  });
 });
 test("database aggregate retains confirmed zero but cannot claim live active requests or uptime", async () => {
   rows = [knownZero];
