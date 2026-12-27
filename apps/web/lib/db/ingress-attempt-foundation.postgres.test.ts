@@ -186,7 +186,64 @@ test.skipIf(!testPort)(
         { heads: string | null }[]
       >`select to_regclass('chat_ingress_attempt_heads')::text as heads`;
       expect(absent?.heads).toBeNull();
+      // Legacy reconciler can crash after DDL commits but before recording
+      // migration acknowledgement. A present partial/wrong schema is never
+      // accepted as "already applied" (P0001, not duplicate-object SQLSTATE).
+      await observer`create table chat_ingress_attempt_heads(chat_id text primary key)`;
+      await expect(
+        migration("0106_ingress_attempt_foundation.sql"),
+      ).rejects.toMatchObject({ code: "P0001" });
+      const [partial] = await observer<
+        { attempts: string | null }[]
+      >`select to_regclass('chat_ingress_attempts')::text as attempts`;
+      expect(partial?.attempts).toBeNull();
+      await observer`create table chat_ingress_attempts(chat_id text primary key)`;
+      await expect(
+        migration("0106_ingress_attempt_foundation.sql"),
+      ).rejects.toMatchObject({ code: "P0001" });
+      await observer`drop table chat_ingress_attempts,chat_ingress_attempt_heads`;
       await migration("0106_ingress_attempt_foundation.sql");
+      // Exact already-completed DDL replays successfully.
+      await migration("0106_ingress_attempt_foundation.sql");
+      // Validate actual shape, not mere relation names.
+      await observer`alter table chat_ingress_attempts alter column payload_hash drop not null`;
+      await expect(
+        migration("0106_ingress_attempt_foundation.sql"),
+      ).rejects.toMatchObject({ code: "P0001" });
+      await observer`alter table chat_ingress_attempts alter column payload_hash set not null`;
+      await observer`alter table chat_ingress_attempt_heads alter column revision set default 1`;
+      await expect(
+        migration("0106_ingress_attempt_foundation.sql"),
+      ).rejects.toMatchObject({ code: "P0001" });
+      await observer`alter table chat_ingress_attempt_heads alter column revision set default 0`;
+      await observer`drop index chat_ingress_one_open_idx`;
+      await observer`create index chat_ingress_one_open_idx on chat_ingress_attempts(chat_id) where status <> 'cancelled'`;
+      await expect(
+        migration("0106_ingress_attempt_foundation.sql"),
+      ).rejects.toMatchObject({ code: "P0001" });
+      await observer`drop index chat_ingress_one_open_idx`;
+      await observer`create unique index chat_ingress_one_open_idx on chat_ingress_attempts(chat_id) where status not in ('cancelled','completed','failed')`;
+      await migration("0106_ingress_attempt_foundation.sql");
+      const [shapeCheck] = await observer<
+        { definition: string }[]
+      >`select pg_get_constraintdef(oid) as definition from pg_constraint where conname='chat_ingress_state_shape' and conrelid='chat_ingress_attempts'::regclass`;
+      if (!shapeCheck) throw new Error("Fixture shape constraint missing");
+      await observer`alter table chat_ingress_attempts drop constraint chat_ingress_state_shape`;
+      await observer`alter table chat_ingress_attempts add constraint chat_ingress_state_shape check (true)`;
+      await expect(
+        migration("0106_ingress_attempt_foundation.sql"),
+      ).rejects.toMatchObject({ code: "P0001" });
+      await observer`alter table chat_ingress_attempts drop constraint chat_ingress_state_shape`;
+      await observer.unsafe(
+        `alter table chat_ingress_attempts add constraint chat_ingress_state_shape ${shapeCheck.definition}`,
+      );
+      const exactDdl = await readFile(
+        join(migrationDir, "0106_ingress_attempt_foundation.sql"),
+        "utf8",
+      );
+      // Independent sessions can both reconcile a completed DDL rather
+      // than one claiming duplicate-object success after racing.
+      await Promise.all([a.unsafe(exactDdl), b.unsafe(exactDdl)]);
       const enroll = async (chatId: string, db = A) => {
         const result = await enrollIngressFoundation(db, identity(chatId));
         expect(result.kind).toBe("ready");
@@ -438,6 +495,14 @@ test.skipIf(!testPort)(
         revision: "4",
         attempts: 2,
         openAttempts: 1,
+      });
+      const beforeReplay = await snapshot("race");
+      await migration("0106_ingress_attempt_foundation.sql");
+      expect(await snapshot("race")).toEqual(beforeReplay);
+      expect(await enrollIngressFoundation(A, identity("race"))).toEqual({
+        kind: "ready",
+        scope,
+        revision: 4,
       });
 
       // Stop wins first, even though the user row was already saved.
