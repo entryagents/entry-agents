@@ -6,7 +6,6 @@ import {
   extractPrReviewPayload,
   extractReviewFinalText,
 } from "@/lib/review/publishable-output";
-import { extractTerminalReviewSubmission } from "@/lib/review/review-submission";
 
 export type ManagedReviewPublication = {
   runId: string;
@@ -246,39 +245,58 @@ export function projectManagedChatMessages(
     );
 
   if (presentation.kind === "pr_review") {
-    // Submission arguments and receipts are an internal protocol, not a
-    // separate raw-tool UI. Even failed/streaming submissions stay private.
+    // The entire submission step is an internal protocol. The model often
+    // narrates before emitting the tool call; once that call is known, hide
+    // the whole terminal segment, not just its raw input/output. Earlier
+    // discovery/progress remains normal chat.
     const isSubmitPart = (part: (typeof reply.parts)[number]) =>
       part.type === "tool-submit_pr_review" ||
       (part.type === "dynamic-tool" && part.toolName === "submit_pr_review");
-    if (reply.parts.some(isSubmitPart)) {
-      const receipt = unsettled
-        ? null
-        : extractTerminalReviewSubmission(reply.parts);
-      const reason = reply.metadata?.lastStepFinishReason;
-      const ready = receipt && (reason === "tool-calls" || reason === "stop");
-      const markdown = ready
-        ? reviewMarkdown(receipt.text, presentation)
+    const submitIndex = reply.parts.findIndex(isSubmitPart);
+    if (submitIndex >= 0) {
+      const terminalStart = reply.parts.findLastIndex(
+        (part, index) => index < submitIndex && part.type === "step-start",
+      );
+      // A missing marker means there is no safe distinction between earlier
+      // and terminal prose; fail closed rather than display raw arguments.
+      const earlierParts =
+        terminalStart >= 0 ? reply.parts.slice(0, terminalStart) : [];
+      const publication = presentation.publication;
+      const confirmed =
+        publication?.status === "completed" &&
+        Boolean(publication.githubReviewId);
+
+      // Client assistant metadata and provider tool parts are not authority.
+      // Show no typed draft at all before the server-owned publication row;
+      // revalidate its stored fields before displaying them.
+      const storedBlock =
+        confirmed && publication?.summary && publication.verdict
+          ? "\x60\x60\x60json\n" +
+            JSON.stringify({
+              verdict: publication.verdict,
+              coverage:
+                publication.verdict === "approve" ? "complete" : "unverified",
+              summary: publication.summary,
+              findings: publication.findings,
+            }) +
+            "\n\x60\x60\x60"
+          : undefined;
+      const markdown = storedBlock
+        ? reviewMarkdown(storedBlock, presentation)
         : undefined;
-      const fallback =
-        isStreaming && messages.length === 2
+      const fallback = confirmed
+        ? "Review posted to GitHub. Details unavailable."
+        : (!unsettled || (isStreaming && messages.length === 2)) &&
+            isReviewPublicationPending(publication)
           ? "Submitting review for validation…"
           : "Review submission was not published.";
       display[1] = {
         ...reply,
-        parts: reply.parts.map((part) =>
-          isSubmitPart(part)
-            ? {
-                type: "text" as const,
-                text:
-                  markdown &&
-                  "toolCallId" in part &&
-                  part.toolCallId === receipt?.toolCallId
-                    ? markdown
-                    : fallback,
-              }
-            : part,
-        ),
+        parts: [
+          ...earlierParts,
+          { type: "step-start" },
+          { type: "text", text: markdown ?? fallback },
+        ],
       };
       return display;
     }

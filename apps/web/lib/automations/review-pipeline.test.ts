@@ -551,6 +551,7 @@ async function runMockModel(
     | "base-missing"
     | "typed-approve"
     | "typed-unverified"
+    | "typed-provider-evidence"
     | "typed-stale"
     | "typed-aborted",
 ) {
@@ -660,7 +661,11 @@ async function runMockModel(
     headSha: sha,
     baseSha: currentBase,
   });
-  const reviewCoverageEvidence = collectReviewCoverageEvidence(receipts);
+  const reviewCoverageEvidence = collectReviewCoverageEvidence(
+    mode === "typed-provider-evidence"
+      ? receipts.map((receipt) => ({ ...receipt, providerExecuted: true }))
+      : receipts,
+  );
   expect(
     hasVerifiedReviewCoverage(reviewCoverageEvidence, {
       repoOwner: task.repository.owner,
@@ -668,7 +673,7 @@ async function runMockModel(
       prNumber: 7,
       headSha: task.verifiedHeadSha,
     }),
-  ).toBe(mode !== "base-changed");
+  ).toBe(mode !== "base-changed" && mode !== "typed-provider-evidence");
   providerAttempts++;
   const typed = mode.startsWith("typed-");
   const fixture = JSON.stringify(
@@ -893,6 +898,15 @@ test("typed review follows the real coverage, pinned HEAD and workflow status pu
 test("typed review cannot approve without independent coverage evidence", async () => {
   await event();
   await runMockModel("typed-unverified");
+  expect(run).toMatchObject({ status: "completed", verdict: "comment" });
+  expect(reviewPosts()).toHaveLength(1);
+  expect(reviewPosts()[0]!.body).toMatchObject({ event: "COMMENT" });
+  expect(JSON.stringify(reviewPosts()[0]!.body)).toContain("Approval withheld");
+});
+
+test("locally attested review cannot launder provider-executed GitHub evidence into approval", async () => {
+  await event();
+  await runMockModel("typed-provider-evidence");
   expect(run).toMatchObject({ status: "completed", verdict: "comment" });
   expect(reviewPosts()).toHaveLength(1);
   expect(reviewPosts()[0]!.body).toMatchObject({ event: "COMMENT" });

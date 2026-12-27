@@ -39,7 +39,11 @@ export function collectReviewCoverageEvidence(
   const evidence: Evidence[] = [];
   for (const raw of parts) {
     const part = record(raw);
-    if (part?.type !== "tool-github_read" || part.state !== "output-available")
+    if (
+      part?.type !== "tool-github_read" ||
+      part.state !== "output-available" ||
+      (part.providerExecuted !== undefined && part.providerExecuted !== false)
+    )
       continue;
     const input = record(part.input);
     const output = record(part.output);

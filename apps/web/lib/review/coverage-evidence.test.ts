@@ -96,6 +96,31 @@ test("approval evidence requires exact head/base bracketing and complete modern 
   ).toBe(false);
   expect(verify(head, list, diff, file, head)).toBe(false);
 });
+test("provider-executed GitHub tool results cannot establish independent approval coverage", () => {
+  const patch = patchPage(1, false, changed("a.ts"));
+  const local = [head, patch, file, head];
+  expect(verify(...local)).toBe(true);
+  for (let index = 0; index < local.length; index++) {
+    const spoofed = local.map((receipt, i) =>
+      i === index ? { ...receipt, providerExecuted: true } : receipt,
+    );
+    expect(verify(...spoofed)).toBe(false);
+  }
+  expect(
+    collectReviewCoverageEvidence(
+      local.map((receipt) => ({
+        ...receipt,
+        providerExecuted: true,
+      })),
+    ),
+  ).toEqual([]);
+  expect(
+    verify(
+      ...local.map((receipt) => ({ ...receipt, providerExecuted: false })),
+    ),
+  ).toBe(true);
+});
+
 test("an authorization timeout never substitutes for required evidence or publishes approval", () => {
   const receipt = patchPage(1, false, changed("a.ts"));
   const timedOutFile = {

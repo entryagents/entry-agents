@@ -77,12 +77,12 @@ describe("managed root message presentation", () => {
     expect(text(shown[1])).not.toContain("```json");
     expect(source).toEqual(original);
   });
-  test("typed receipt projects only validated review fields, not raw tool arguments", () => {
+  test("typed terminal step hides all raw prose, reasoning and arguments; only an authoritative published row renders a review", () => {
     const payload: ReviewSubmission = {
-      verdict: "comment",
-      confidence: 2,
-      coverage: "partial",
-      summary: "Coverage was incomplete.",
+      verdict: "approve",
+      confidence: 5,
+      coverage: "complete",
+      summary: "Untrusted provider approval summary.",
       findings: [],
     };
     const source: WebAgentUIMessage[] = [
@@ -93,6 +93,13 @@ describe("managed root message presentation", () => {
         metadata: { lastStepFinishReason: "tool-calls" },
         parts: [
           { type: "step-start" },
+          { type: "text", text: "Earlier ordinary discovery progress." },
+          { type: "step-start" },
+          {
+            type: "text",
+            text: "Same-step narration <think>not public</think>",
+          },
+          { type: "reasoning", text: "Private terminal reasoning" },
           {
             type: "tool-submit_pr_review",
             toolCallId: "submit",
@@ -104,37 +111,64 @@ describe("managed root message presentation", () => {
               payload,
             },
           },
-        ],
+          {
+            type: "tool-github_read",
+            toolCallId: "sibling",
+            state: "output-available",
+            input: {},
+            output: { private: "Same-step sibling tool output" },
+          },
+        ] as WebAgentUIMessage["parts"],
       },
     ];
     const original = structuredClone(source);
-    const descriptor = buildManagedChatPresentation(run, source);
-    const shown = projectManagedChatMessages(source, descriptor, false);
-    expect(text(shown[1]!)).toContain(payload.summary);
-    expect(text(shown[1]!)).toContain("Awaiting GitHub publication");
-    expect(JSON.stringify(shown[1])).not.toContain(
-      "entry-pr-review-submission-v1",
+    function expectHidden(shown: WebAgentUIMessage) {
+      const visible = JSON.stringify(shown);
+      expect(text(shown)).toContain("Earlier ordinary discovery progress.");
+      for (const hidden of [
+        payload.summary,
+        "Same-step narration",
+        "Private terminal reasoning",
+        "Same-step sibling tool output",
+        "entry-pr-review-submission-v1",
+      ])
+        expect(visible).not.toContain(hidden);
+    }
+    const pending = buildManagedChatPresentation(run, source);
+    for (const streaming of [false, true]) {
+      const shown = projectManagedChatMessages(source, pending, streaming)[1]!;
+      expect(text(shown)).toContain("Submitting review for validation");
+      expectHidden(shown);
+    }
+    const publication = {
+      runId: "run",
+      status: "completed" as const,
+      verdict: "comment" as const,
+      summary: "Verified server-owned review summary.",
+      findings: [],
+      githubReviewId: "987",
+    };
+    const confirmed = buildManagedChatPresentation(
+      { ...run, publication },
+      source,
     );
-    expect(source).toEqual(original);
-    const streaming = projectManagedChatMessages(source, descriptor, true);
-    expect(text(streaming[1]!)).toContain("Submitting review for validation");
-    expect(JSON.stringify(streaming[1])).not.toContain(
-      "entry-pr-review-submission-v1",
-    );
-    const failed = [
-      source[0]!,
+    const shown = projectManagedChatMessages(source, confirmed, false)[1]!;
+    expect(text(shown)).toContain(publication.summary);
+    expect(text(shown)).toContain("Comment posted to GitHub");
+    expect(text(shown)).not.toContain("Approved on GitHub");
+    expectHidden(shown);
+    const failed = buildManagedChatPresentation(
       {
-        ...source[1]!,
-        metadata: { turnError: "invalid submission" },
+        ...run,
+        publication: { ...publication, status: "failed", githubReviewId: null },
       },
-    ];
-    const failedShown = projectManagedChatMessages(failed, descriptor, false);
-    expect(text(failedShown[1]!)).toContain(
-      "Review submission was not published",
+      source,
     );
-    expect(JSON.stringify(failedShown[1])).not.toContain(
-      "entry-pr-review-submission-v1",
-    );
+    const failedShown = projectManagedChatMessages(source, failed, false)[1]!;
+    expect(text(failedShown)).toContain("Review submission was not published");
+    expect(text(failedShown)).not.toContain("Approved on GitHub");
+    expectHidden(failedShown);
+    expect(source).toEqual(original);
   });
   test("ordinary JSON and unmatched or edited task cannot activate managed presentation", () => {
     const source = [task, response(result)];
