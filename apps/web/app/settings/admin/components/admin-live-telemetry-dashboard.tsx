@@ -307,12 +307,20 @@ export function AdminLiveTelemetryDashboard() {
           <span className="flex items-center gap-2 font-medium text-foreground">
             <span
               className={`size-2 rounded-full ${
-                !error && pollMs > 0 && isVisible
+                !error && data && pollMs > 0 && isVisible
                   ? "bg-emerald-500"
                   : "bg-muted-foreground/50"
               }`}
             />
-            {pollMs > 0 && isVisible ? "Live telemetry" : "Polling paused"}
+            {error
+              ? data
+                ? "Stale telemetry"
+                : "Telemetry unavailable"
+              : !data
+                ? "Loading telemetry"
+                : pollMs > 0 && isVisible
+                  ? "Live telemetry"
+                  : "Polling paused"}
           </span>
           {data && (
             <>

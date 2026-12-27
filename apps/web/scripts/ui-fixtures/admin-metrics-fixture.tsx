@@ -30,6 +30,10 @@ const pages = {
 const Page = pages[screen as keyof typeof pages] ?? AdminChatsPage;
 let current = state;
 Object.assign(window, {
+  fixtureState: () => current,
+  fixtureGatewayPartial: () => {
+    current = "gateway-partial";
+  },
   fixtureRecover: () => {
     current = "ready";
   },
@@ -373,6 +377,13 @@ window.fetch = Object.assign(
       });
     if (url.pathname === "/api/settings/gateway-metrics") {
       const path = url.searchParams.get("path");
+      if (
+        current === "gateway-partial" &&
+        ["/metrics", "/v1/debug/routes"].includes(path ?? "")
+      )
+        return Response.json({ error: "Fixture unavailable" }, { status: 503 });
+      if (current === "gateway-invalid" && path === "/metrics")
+        return new Response("invalid JSON");
       if (path === "/health")
         return Response.json({
           ok: true,
@@ -425,6 +436,11 @@ window.fetch = Object.assign(
     }
     if (url.pathname === "/api/admin/sandboxes")
       return Response.json({ count: 3, limit: 50 });
+    if (
+      url.pathname === "/api/admin/sandbox-policy" &&
+      current === "policy-partial"
+    )
+      return Response.json({ error: "Fixture unavailable" }, { status: 503 });
     if (url.pathname === "/api/admin/sandbox-policy")
       return Response.json({
         config: {
