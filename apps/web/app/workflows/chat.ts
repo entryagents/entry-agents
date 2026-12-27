@@ -24,7 +24,11 @@ import {
   canRecoverCompletedStep,
   reconstructStepModelMessages,
 } from "@/lib/chat/reconstruct-step-model-messages";
-import { extractReviewFinalText } from "@/lib/review/publishable-output";
+import {
+  extractMentionReply,
+  extractReviewFinalText,
+} from "@/lib/review/publishable-output";
+import { classifyAutomationOutcome } from "@/lib/automations/outcome";
 import {
   evaluatePrReviewSubmission,
   readReviewSubmissionDiagnosticCode,
@@ -133,6 +137,7 @@ import {
 } from "@/lib/chat/realtime-spend-cap";
 import { createCoalescingStreamWriter } from "@/lib/chat/coalescing-stream-writer";
 import { createMidStepCheckpointWriter } from "@/lib/chat/mid-step-checkpoint-writer";
+import { buildOtherFinishDiagnostic } from "@/lib/chat/other-finish-diagnostics";
 import {
   delayUntilAbort as delay,
   waitWithinDeadline,
@@ -1374,171 +1379,6 @@ function isStepTimingError(
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function compactRecord(
-  value: Record<string, unknown>,
-): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(value).filter(([, entryValue]) => entryValue !== undefined),
-  );
-}
-
-function summarizeContentTypes(content: unknown): unknown {
-  if (Array.isArray(content)) {
-    return content.slice(0, 8).map((part) => {
-      if (isObjectRecord(part) && typeof part.type === "string") {
-        return part.type;
-      }
-
-      return typeof part;
-    });
-  }
-
-  if (typeof content === "string") {
-    return ["text"];
-  }
-
-  if (content === undefined) {
-    return undefined;
-  }
-
-  return [typeof content];
-}
-
-function summarizeRequestTool(tool: unknown): unknown {
-  if (!isObjectRecord(tool)) {
-    return tool === undefined ? undefined : { type: typeof tool };
-  }
-
-  return compactRecord({
-    type: typeof tool.type === "string" ? tool.type : undefined,
-    name: typeof tool.name === "string" ? tool.name : undefined,
-    strict: typeof tool.strict === "boolean" ? tool.strict : undefined,
-  });
-}
-
-function summarizeRequestInputItem(item: unknown): unknown {
-  if (!isObjectRecord(item)) {
-    return { type: typeof item };
-  }
-
-  return compactRecord({
-    type:
-      typeof item.type === "string"
-        ? item.type
-        : typeof item.role === "string"
-          ? "message"
-          : undefined,
-    role: typeof item.role === "string" ? item.role : undefined,
-    contentTypes: summarizeContentTypes(item.content),
-  });
-}
-
-function summarizeRequestBody(body: unknown): unknown {
-  if (!isObjectRecord(body)) {
-    return body === undefined ? undefined : { type: typeof body };
-  }
-
-  const input = Array.isArray(body.input) ? body.input : undefined;
-  const tools = Array.isArray(body.tools) ? body.tools : undefined;
-
-  return compactRecord({
-    model: typeof body.model === "string" ? body.model : undefined,
-    stream: typeof body.stream === "boolean" ? body.stream : undefined,
-    store: typeof body.store === "boolean" ? body.store : undefined,
-    previousResponseId:
-      typeof body.previous_response_id === "string"
-        ? body.previous_response_id
-        : undefined,
-    maxOutputTokens:
-      typeof body.max_output_tokens === "number"
-        ? body.max_output_tokens
-        : undefined,
-    maxCompletionTokens:
-      typeof body.max_completion_tokens === "number"
-        ? body.max_completion_tokens
-        : undefined,
-    temperature:
-      typeof body.temperature === "number" ? body.temperature : undefined,
-    topP: typeof body.top_p === "number" ? body.top_p : undefined,
-    truncation:
-      typeof body.truncation === "string" ? body.truncation : undefined,
-    toolChoice: body.tool_choice,
-    parallelToolCalls:
-      typeof body.parallel_tool_calls === "boolean"
-        ? body.parallel_tool_calls
-        : undefined,
-    reasoning: isObjectRecord(body.reasoning) ? body.reasoning : undefined,
-    text: isObjectRecord(body.text) ? body.text : undefined,
-    include: Array.isArray(body.include) ? body.include : undefined,
-    inputCount: input?.length,
-    inputSummary: input?.slice(0, 6).map(summarizeRequestInputItem),
-    toolsCount: tools?.length,
-    tools: tools?.slice(0, 6).map(summarizeRequestTool),
-  });
-}
-
-function summarizeResponseOutputItem(item: unknown): unknown {
-  if (!isObjectRecord(item)) {
-    return { type: typeof item };
-  }
-
-  return compactRecord({
-    type: typeof item.type === "string" ? item.type : undefined,
-    status: typeof item.status === "string" ? item.status : undefined,
-    role: typeof item.role === "string" ? item.role : undefined,
-    id: typeof item.id === "string" ? item.id : undefined,
-    contentTypes: summarizeContentTypes(item.content),
-  });
-}
-
-function summarizeResponseBody(body: unknown): unknown {
-  if (!isObjectRecord(body)) {
-    return body === undefined ? undefined : { type: typeof body };
-  }
-
-  const output = Array.isArray(body.output) ? body.output : undefined;
-
-  return compactRecord({
-    id: typeof body.id === "string" ? body.id : undefined,
-    status: typeof body.status === "string" ? body.status : undefined,
-    incompleteDetails: isObjectRecord(body.incomplete_details)
-      ? body.incomplete_details
-      : undefined,
-    error: body.error,
-    outputCount: output?.length,
-    outputSummary: output?.slice(0, 8).map(summarizeResponseOutputItem),
-    usage: isObjectRecord(body.usage) ? body.usage : undefined,
-    serviceTier:
-      typeof body.service_tier === "string" ? body.service_tier : undefined,
-  });
-}
-
-function stringifyDebugPayload(value: unknown): string {
-  const seen = new WeakSet<object>();
-
-  return (
-    JSON.stringify(
-      value,
-      (_key, currentValue) => {
-        if (typeof currentValue === "bigint") {
-          return currentValue.toString();
-        }
-
-        if (typeof currentValue === "object" && currentValue !== null) {
-          if (seen.has(currentValue)) {
-            return "[Circular]";
-          }
-
-          seen.add(currentValue);
-        }
-
-        return currentValue;
-      },
-      2,
-    ) ?? "undefined"
-  );
 }
 
 function buildGitHubCommitUrl(
@@ -2913,6 +2753,30 @@ async function performAgentVercelApiRequest(params: {
   }
 }
 
+/** Only verified terminal output may reach a managed finalizer. Current typed
+ * reviews require a local typed receipt; legacy text parsing remains in the
+ * existing finalizer for older pinned workflows and custom mentions. */
+function selectManagedTerminalText(params: {
+  completionOutcome: TurnCompletionOutcome;
+  reply: WebAgentUIMessage;
+  usesReviewSubmission: boolean;
+  verifiedReviewSubmissionText: string | null;
+}): string {
+  if (
+    params.completionOutcome !== "succeeded" ||
+    params.reply.metadata?.creditExhausted ||
+    params.reply.metadata?.windowExhausted ||
+    params.reply.metadata?.turnSpendCapped ||
+    (params.verifiedReviewSubmissionText === null &&
+      params.reply.metadata?.lastStepFinishReason &&
+      params.reply.metadata.lastStepFinishReason !== "stop")
+  )
+    return "";
+  if (params.usesReviewSubmission)
+    return params.verifiedReviewSubmissionText ?? "";
+  return extractReviewFinalText(params.reply.parts);
+}
+
 export async function runAgentWorkflow(options: Options) {
   "use workflow";
 
@@ -3064,6 +2928,9 @@ export async function runAgentWorkflow(options: Options) {
   let reviewSubmissionDiagnostic: ReviewSubmissionDiagnostic | undefined;
   const invalidReviewSubmissionNotice =
     "The review submission was invalid. Nothing was posted to GitHub.";
+  let managedMissingTerminalNotice: string | undefined;
+  let automationReportedFailureText: string | undefined;
+  let knownTerminalFailureNotice: string | undefined;
   let continuedToNextSegment = false;
   let lostStreamOwnership = false;
   let totalUsage: LanguageModelUsage | undefined;
@@ -4766,13 +4633,58 @@ export async function runAgentWorkflow(options: Options) {
         pendingAssistantResponse.parts,
       ),
     };
+    const isManagedAutomatedRun = Boolean(
+      options.automationRunId || options.prReviewRunId,
+    );
     completionOutcome = classifyTurnCompletion({
       ...turnCompletionInput,
-      terminalText:
-        verifiedReviewSubmissionText ??
-        extractReviewFinalText(pendingAssistantResponse.parts),
+      terminalText: usesReviewSubmission
+        ? (verifiedReviewSubmissionText ?? "")
+        : extractReviewFinalText(pendingAssistantResponse.parts),
       verifiedReviewSubmission: verifiedReviewSubmissionText !== null,
     });
+    if (
+      isManagedAutomatedRun &&
+      !invalidReviewSubmission &&
+      !exhaustedMaxSteps
+    ) {
+      const candidate = selectManagedTerminalText({
+        completionOutcome,
+        reply: pendingAssistantResponse,
+        usesReviewSubmission,
+        verifiedReviewSubmissionText,
+      });
+      const automationOutcome =
+        options.automationRunId && candidate.trim()
+          ? classifyAutomationOutcome("completed", candidate)
+          : undefined;
+      const validMention =
+        !options.isMentionCustomTask || extractMentionReply(candidate) !== null;
+      const validAutomation =
+        !options.automationRunId || Boolean(automationOutcome?.summary);
+      if (!candidate.trim() || !validMention || !validAutomation) {
+        // The managed finalizer refuses missing or malformed local output.
+        // Persist that same truth, independently of later GitHub delivery.
+        managedMissingTerminalNotice = managedTerminalStepAttempted
+          ? "The run reached its execution step budget without a valid terminal result. Open the run chat for details."
+          : "The run ended without a verified terminal result. Open the run chat for details.";
+      } else if (automationOutcome?.status === "failed") {
+        // Partial/Blocked are valid, reported failures, not missing output.
+        // Preserve the exact safe terminal body for the finalizer to classify
+        // again; the workflow/telemetry notice contains no model text.
+        automationReportedFailureText = candidate;
+        managedMissingTerminalNotice =
+          "The automation reported a partial or blocked outcome. Open the run chat for details.";
+      }
+      if (managedMissingTerminalNotice && completionOutcome === "succeeded") {
+        completionOutcome = "incomplete";
+      }
+    }
+    knownTerminalFailureNotice = invalidReviewSubmission
+      ? invalidReviewSubmissionNotice
+      : exhaustedMaxSteps
+        ? stepBudgetNotice
+        : managedMissingTerminalNotice;
     terminalStopCause = resolveWorkflowStopCause({
       ...turnCompletionInput,
       hasPendingApproval: pendingAssistantResponse.parts.some(
@@ -4803,14 +4715,31 @@ export async function runAgentWorkflow(options: Options) {
       };
     }
 
+    const managedMissingNoticeNeedsText = Boolean(
+      managedMissingTerminalNotice &&
+      !extractPlainText(pendingAssistantResponse.parts).trim(),
+    );
+    if (managedMissingTerminalNotice) {
+      pendingAssistantResponse = {
+        ...pendingAssistantResponse,
+        parts: managedMissingNoticeNeedsText
+          ? [
+              ...pendingAssistantResponse.parts,
+              { type: "text", text: managedMissingTerminalNotice },
+            ]
+          : pendingAssistantResponse.parts,
+        metadata: {
+          ...pendingAssistantResponse.metadata,
+          turnError: managedMissingTerminalNotice,
+        },
+      };
+    }
+
     const finishedNaturally = completionOutcome === "succeeded";
 
     const finalTurnDurationMs =
       pendingAssistantResponse.metadata?.turnDurationMs ??
       Math.max(0, Date.now() - originTurnStartedAt);
-    const isManagedAutomatedRun = Boolean(
-      options.automationRunId || options.prReviewRunId,
-    );
     if (
       !isManagedAutomatedRun &&
       finishedNaturally &&
@@ -4976,19 +4905,18 @@ export async function runAgentWorkflow(options: Options) {
         },
       };
     }
-    const committed =
-      exhaustedMaxSteps || invalidReviewSubmission
-        ? await persistFinalAssistantMessage(
-            options.chatId,
-            pendingAssistantResponse,
-            workflowRunId,
-            "failed",
-          )
-        : await persistFinalAssistantMessage(
-            options.chatId,
-            pendingAssistantResponse,
-            workflowRunId,
-          );
+    const committed = knownTerminalFailureNotice
+      ? await persistFinalAssistantMessage(
+          options.chatId,
+          pendingAssistantResponse,
+          workflowRunId,
+          "failed",
+        )
+      : await persistFinalAssistantMessage(
+          options.chatId,
+          pendingAssistantResponse,
+          workflowRunId,
+        );
     if (committed === false) {
       // The final write did not own this chat. Do not finish the new run,
       // drain its queue, publish its review, or reconcile its session status.
@@ -5011,6 +4939,15 @@ export async function runAgentWorkflow(options: Options) {
         writable,
         stepBudgetNotice,
         budgetNoticeNeedsText,
+      ).catch(() => {});
+    }
+
+    if (managedMissingTerminalNotice) {
+      workflowStatus = "failed";
+      await sendStepBudgetNotice(
+        writable,
+        managedMissingTerminalNotice,
+        managedMissingNoticeNeedsText,
       ).catch(() => {});
     }
 
@@ -5058,14 +4995,12 @@ export async function runAgentWorkflow(options: Options) {
       finishReason: terminalStopCause,
     });
     const happyPathResult = await (
-      exhaustedMaxSteps || invalidReviewSubmission
+      knownTerminalFailureNotice
         ? reconcileSessionStatusStep(
             options.sessionId,
             "failed",
             terminalTelemetry,
-            invalidReviewSubmission
-              ? invalidReviewSubmissionNotice
-              : stepBudgetNotice,
+            knownTerminalFailureNotice,
           )
         : reconcileSessionStatusStep(
             options.sessionId,
@@ -5126,7 +5061,7 @@ export async function runAgentWorkflow(options: Options) {
 
     workflowStatus = wasAborted
       ? "aborted"
-      : exhaustedMaxSteps || invalidReviewSubmission
+      : knownTerminalFailureNotice
         ? "failed"
         : "completed";
   } catch (error) {
@@ -5137,7 +5072,7 @@ export async function runAgentWorkflow(options: Options) {
       );
       workflowStatus = wasAborted
         ? "aborted"
-        : exhaustedMaxSteps || invalidReviewSubmission
+        : knownTerminalFailureNotice
           ? "failed"
           : "completed";
     } else {
@@ -5297,7 +5232,7 @@ export async function runAgentWorkflow(options: Options) {
         const terminalStateChanged =
           terminalState === "failed" &&
           !(
-            (exhaustedMaxSteps || invalidReviewSubmission) &&
+            knownTerminalFailureNotice &&
             didPersistFinalCompletion &&
             !caughtError
           );
@@ -5350,11 +5285,8 @@ export async function runAgentWorkflow(options: Options) {
               })();
           const failureReason =
             terminalState === "failed"
-              ? (exhaustedMaxSteps || invalidReviewSubmission) &&
-                didPersistFinalCompletion
-                ? invalidReviewSubmission
-                  ? invalidReviewSubmissionNotice
-                  : stepBudgetNotice
+              ? knownTerminalFailureNotice && didPersistFinalCompletion
+                ? knownTerminalFailureNotice
                 : extractSessionFailureReason(caughtError, workflowStatus)
               : undefined;
           const reconcileTask = !needsReconcile
@@ -5378,17 +5310,19 @@ export async function runAgentWorkflow(options: Options) {
         if (options.automationRunId || options.prReviewRunId) {
           // Both unattended job types report only the terminal tool-free
           // result, never earlier progress or an unfinished tool step.
-          const assistantText =
-            completionOutcome !== "succeeded" ||
-            pendingAssistantResponse.metadata?.creditExhausted ||
-            pendingAssistantResponse.metadata?.windowExhausted ||
-            pendingAssistantResponse.metadata?.turnSpendCapped ||
-            (verifiedReviewSubmissionText === null &&
-              pendingAssistantResponse.metadata?.lastStepFinishReason &&
-              pendingAssistantResponse.metadata.lastStepFinishReason !== "stop")
-              ? ""
-              : (verifiedReviewSubmissionText ??
-                extractReviewFinalText(pendingAssistantResponse.parts));
+          const reportedAutomationFailure =
+            automationReportedFailureText !== undefined &&
+            didPersistFinalCompletion &&
+            !caughtError &&
+            workflowStatus === "failed";
+          const assistantText = reportedAutomationFailure
+            ? (automationReportedFailureText ?? "")
+            : selectManagedTerminalText({
+                completionOutcome,
+                reply: pendingAssistantResponse,
+                usesReviewSubmission,
+                verifiedReviewSubmissionText,
+              });
           const missingManagedRunResult = !assistantText.trim();
           const finalStatus: "completed" | "failed" | "aborted" =
             workflowStatus === "aborted"
@@ -5417,6 +5351,9 @@ export async function runAgentWorkflow(options: Options) {
               userId: options.userId,
               workflowStatus: finalStatus,
               assistantText,
+              ...(reportedAutomationFailure
+                ? { automationReportedFailure: true }
+                : {}),
               ...(options.prReviewRunId && !options.isMentionCustomTask
                 ? {
                     reviewCoverageEvidence: collectReviewCoverageEvidence(
@@ -5430,6 +5367,7 @@ export async function runAgentWorkflow(options: Options) {
                   ? {
                       errorMessage:
                         setupBlockedReason ??
+                        managedMissingTerminalNotice ??
                         (invalidReviewSubmission
                           ? invalidReviewSubmissionNotice
                           : exhaustedMaxSteps || managedTerminalStepAttempted
@@ -5469,12 +5407,10 @@ export async function runAgentWorkflow(options: Options) {
             stepTimings,
             errorMessage: caughtError
               ? serializeErrorForDiagnostics(caughtError)
-              : (exhaustedMaxSteps || invalidReviewSubmission) &&
+              : knownTerminalFailureNotice &&
                   didPersistFinalCompletion &&
                   workflowStatus === "failed"
-                ? invalidReviewSubmission
-                  ? invalidReviewSubmissionNotice
-                  : stepBudgetNotice
+                ? knownTerminalFailureNotice
                 : undefined,
           },
         ),
@@ -7950,7 +7886,7 @@ const runAgentStep = async (
               type: `tool-${part.toolName}`,
               toolCallId: part.toolCallId,
               state: "output-error",
-              input: "input" in part ? part.input : {},
+              input: "input" in part ? part.input : undefined,
               errorText: rawErr,
             } as unknown as WebAgentUIMessage["parts"][number]);
             maybeScheduleMidStepCheckpoint(true);
@@ -8180,20 +8116,35 @@ const runAgentStep = async (
       response = resolved[3] as { messages: ModelMessage[] };
       rawSteps = resolved[4];
     } catch (metadataError) {
-      if (metadataError instanceof StreamMetadataUnconfirmedError) {
+      const deadlineExpired =
+        metadataError instanceof StreamMetadataUnconfirmedError;
+      const recoveryEligible =
+        !deadlineExpired &&
+        (stepFinishedThisInvocation || didWriteOutputToWritable);
+      // SDK rejection objects may contain provider bodies, credentials and
+      // messages. Log only bounded, locally derived evidence; preserve the
+      // original exception for existing classification and recovery decisions.
+      console.warn("[workflow] Stream metadata promises rejected", {
+        phase: "stream-metadata-settlement",
+        deadlineExpired,
+        invocationFinishObserved: currentInvocationFinishReason !== undefined,
+        otherFinish: currentInvocationFinishReason === "other",
+        stepFinished: stepFinishedThisInvocation,
+        streamOutputObserved: didWriteOutputToWritable,
+        streamWriteFailed,
+        liveToolCount: Math.min(liveStepToolParts.size, 1_000_000_000),
+        recoveryEligible,
+      });
+      if (deadlineExpired) {
         // No bound expired while active model/tools ran; the UI stream already
         // closed. Preserve saved output and metered receipts, but an absent
         // final result cannot certify usage, finish or safe replay.
         stepMetadataUnconfirmed = true;
         throw metadataError;
       }
-      if (!stepFinishedThisInvocation && !didWriteOutputToWritable) {
+      if (!recoveryEligible) {
         throw metadataError;
       }
-      console.warn(
-        "[workflow] Stream metadata promises rejected after model output was streamed; recovering from live step state:",
-        metadataError,
-      );
       rawStepUsage = totalMessageUsage ?? lastStepUsage;
       rawStepUsageIncludesExisting = Boolean(totalMessageUsage);
       const reconstructed = reconstructStepModelMessages({
@@ -8363,70 +8314,35 @@ const runAgentStep = async (
     }
 
     if (finishReason === "other") {
-      const stepDiagnostics = steps.map((step) => ({
-        stepNumber: step.stepNumber,
-        model: step.model,
-        finishReason: step.finishReason,
-        rawFinishReason: step.rawFinishReason,
-        usage: step.usage,
-        warnings: step.warnings,
-        contentTypes: step.content.map((contentPart) => contentPart.type),
-        toolCalls: step.toolCalls.map((toolCall) =>
-          compactRecord({
-            toolName: toolCall.toolName,
-            dynamic: toolCall.dynamic,
-            invalid: "invalid" in toolCall ? toolCall.invalid : undefined,
-            providerExecuted: toolCall.providerExecuted,
-          }),
-        ),
-        toolResults: step.toolResults.map((toolResult) =>
-          compactRecord({
-            toolName: toolResult.toolName,
-            dynamic: toolResult.dynamic,
-            preliminary: toolResult.preliminary,
-            providerExecuted: toolResult.providerExecuted,
-          }),
-        ),
-        request: compactRecord({
-          body: summarizeRequestBody(step.request.body),
-        }),
-        response: compactRecord({
-          id: step.response.id,
-          modelId: step.response.modelId,
-          timestamp: step.response.timestamp.toISOString(),
-          headers: step.response.headers,
-          body: summarizeResponseBody(step.response.body),
-          messageCount: step.response.messages.length,
-        }),
-        providerMetadata: step.providerMetadata,
-      }));
-
-      const rawDebugPayload = stringifyDebugPayload({
+      const providerQuotaExhausted = detectProviderQuotaExhaustion(
+        finishReason,
+        extractPlainText(responseMessage.parts),
+      );
+      const diagnostic = buildOtherFinishDiagnostic({
         workflowRunId,
-        chatId,
-        sessionId,
-        messageId,
         selectedModelId,
         modelId,
+        modelCatalog: modelCostCatalog,
         finishReason,
         rawFinishReason,
         stepUsage,
-        response,
-        responseMessage,
-        stepDiagnostics,
+        steps,
+        phase: "resolved",
+        invocationFinishReason: currentInvocationFinishReason,
+        metadataReconstructed: reviewSubmissionMetadataReconstructed,
+        metadataUnconfirmed: stepMetadataUnconfirmed,
+        stepFinished: stepFinishedThisInvocation,
+        streamOutputObserved: didWriteOutputToWritable,
+        streamWriteFailed,
+        liveToolCount: liveStepToolParts.size,
+        providerQuotaExhausted,
       });
-      const debugPayload = stepSecretRedactor?.hasSecrets()
-        ? stepSecretRedactor.redact(rawDebugPayload)
-        : rawDebugPayload;
-
       console.warn(
-        `[workflow] Agent step finished with reason 'other':\n${debugPayload}`,
+        `[workflow] Agent step finished with reason 'other':\n${JSON.stringify(diagnostic)}`,
       );
-
-      const responseText = extractPlainText(responseMessage.parts);
-      if (detectProviderQuotaExhaustion(finishReason, responseText)) {
+      if (providerQuotaExhausted) {
         console.warn(
-          `[workflow] Detected provider-side quota exhaustion for model '${modelId}' -- triggering fast recovery. Raw text: ${responseText}`,
+          "[workflow] Detected provider-side quota exhaustion; triggering fast recovery.",
         );
         inStreamErrorText = inStreamErrorText ?? "Provider quota reached";
       }
@@ -8847,6 +8763,32 @@ const runAgentStep = async (
       const safeReconstructedMessages = stepSecretRedactor?.hasSecrets()
         ? stepSecretRedactor.redactUnknown(reconstructed.messages)
         : reconstructed.messages;
+      if (lastRecordedFinishReason === "other") {
+        const diagnostic = buildOtherFinishDiagnostic({
+          workflowRunId,
+          selectedModelId,
+          modelId,
+          modelCatalog: modelCostCatalog,
+          finishReason: lastRecordedFinishReason,
+          rawFinishReason: stepFinishReasons.at(-1)?.rawFinishReason,
+          stepUsage: lastStepUsage,
+          steps: [],
+          phase: "completed-step-recovery",
+          invocationFinishReason: currentInvocationFinishReason,
+          recoveredFinishReason,
+          metadataReconstructed: true,
+          metadataUnconfirmed: stepMetadataUnconfirmed,
+          stepFinished: stepFinishedThisInvocation,
+          streamOutputObserved: didWriteOutputToWritable,
+          streamWriteFailed,
+          liveToolCount: liveStepToolParts.size,
+          completedToolCount: reconstructed.completedToolCount,
+          providerQuotaExhausted: false,
+        });
+        console.warn(
+          `[workflow] Agent step recovered after reason 'other':\n${JSON.stringify(diagnostic)}`,
+        );
+      }
       return withoutUndefined({
         responseMessage: partialMessage,
         responseMessages: safeReconstructedMessages,

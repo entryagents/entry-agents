@@ -257,6 +257,7 @@ let gatewayFixtureRequests = 0;
 let agentRawStreamError: Error | undefined;
 let agentStreamAttempts = 0;
 let agentMetadataStalls = false;
+let agentMetadataRejection: Error | undefined;
 let onAgentAttempt: ((attempt: number) => void) | undefined;
 let agentSkipFinishCallback = false;
 let agentPostFinishFault = false;
@@ -529,11 +530,19 @@ mock.module("@/app/config", () => ({
         finishReason: Promise.resolve(agentFinishReason),
         rawFinishReason: Promise.resolve(agentRawFinishReason),
         response: Promise.resolve(agentResponse),
-        steps: agentMetadataStalls
-          ? new Promise((resolve) => {
-              setTimeout(() => resolve(agentSteps), 12_000);
-            })
-          : Promise.resolve(agentSteps),
+        get steps() {
+          if (agentMetadataRejection)
+            return Promise.reject(
+              new Error(agentMetadataRejection.message, {
+                cause: agentMetadataRejection,
+              }),
+            );
+          return agentMetadataStalls
+            ? new Promise((resolve) => {
+                setTimeout(() => resolve(agentSteps), 12_000);
+              })
+            : Promise.resolve(agentSteps);
+        },
       };
     },
   },
@@ -928,6 +937,7 @@ beforeEach(() => {
   agentRawStreamError = undefined;
   agentStreamAttempts = 0;
   agentMetadataStalls = false;
+  agentMetadataRejection = undefined;
   onAgentAttempt = undefined;
   agentSkipFinishCallback = false;
   agentPostFinishFault = false;
@@ -2545,6 +2555,348 @@ describe("runAgentWorkflow", () => {
     });
   });
 
+  test.each(["review", "automation", "interactive"] as const)(
+    "managed missing-terminal settlement: tool error with aggregate stop (%s)",
+    async (kind) => {
+      const progress = "Synthetic progress retained.";
+      const terminalTool = {
+        type: "tool-github_read",
+        state: "output-error",
+        toolCallId: "fixture-read",
+        errorText: "Synthetic tool error",
+      };
+      agentFinishReason = "stop";
+      agentRawFinishReason = undefined;
+      agentAssistantParts = [
+        { type: "step-start" },
+        { type: "text", text: progress },
+        terminalTool,
+      ];
+      agentResponseMessages = [{ role: "assistant", content: progress }];
+      agentResponse = { messages: agentResponseMessages };
+      agentStreamParts = [
+        { type: "start-step" },
+        { type: "text-start", id: "p" },
+        { type: "text-delta", id: "p", delta: progress },
+        { type: "text-end", id: "p" },
+        {
+          type: "tool-input-error",
+          toolCallId: "fixture-read",
+          toolName: "github_read",
+          errorText: "Synthetic tool error",
+        },
+        { type: "finish-step", finishReason: "other", usage: agentTotalUsage },
+      ];
+      await runAgentWorkflow(
+        makeOptions({
+          maxSteps: 10,
+          ...(kind === "review"
+            ? { prReviewRunId: "review-missing-terminal", unattended: true }
+            : kind === "automation"
+              ? {
+                  automationRunId: "automation-missing-terminal",
+                  automationId: "automation-fixture",
+                  unattended: true,
+                }
+              : {}),
+        }),
+      );
+      const notice =
+        "The run ended without a verified terminal result. Open the run chat for details.";
+      expect(agentStreamAttempts).toBe(1);
+      const call = spies.persistFinalAssistantMessage.mock.calls.at(-1);
+      const persisted = call?.[1] as WebAgentUIMessage;
+      expect(persisted.parts).toContainEqual(
+        expect.objectContaining({ type: "text", text: progress }),
+      );
+      expect(persisted.parts).toContainEqual(
+        expect.objectContaining(terminalTool),
+      );
+      if (kind === "interactive") {
+        expect(call?.[3]).toBeUndefined();
+        expect(persisted.metadata?.turnError).not.toBe(notice);
+        expect(
+          spies.finalizeAutomationOrPrReviewRunStep,
+        ).not.toHaveBeenCalled();
+      } else {
+        expect(call?.[3]).toBe("failed");
+        expect(persisted.metadata?.turnError).toBe(notice);
+        expect(spies.reconcileSessionStatusStep).toHaveBeenCalledWith(
+          "session-1",
+          "failed",
+          expect.objectContaining({ finishReason: "error" }),
+          notice,
+        );
+        expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledTimes(
+          1,
+        );
+        expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workflowStatus: "failed",
+            assistantText: "",
+            errorMessage: notice,
+          }),
+        );
+        const usage = spies.recordWorkflowUsage.mock.calls as unknown[][];
+        expect(usage.at(-1)?.[5]).toMatchObject({
+          status: "failed",
+          errorMessage: notice,
+        });
+        expect(writtenChunks).toContainEqual(
+          expect.objectContaining({
+            type: "message-metadata",
+            messageMetadata: expect.objectContaining({ turnError: notice }),
+          }),
+        );
+      }
+    },
+  );
+
+  test.each([
+    ["typed-review", "typed", false, false],
+    ["mention", "Synthetic mention reply", false, false],
+    [
+      "mention",
+      '```json\n{"reply":"Synthetic mention reply"}\n```',
+      true,
+      false,
+    ],
+    [
+      "mention",
+      '```json\n{"reply":"<think>private</think>"}\n```',
+      false,
+      false,
+    ],
+    ["automation", "Outcome: Completed\nSynthetic completion", true, false],
+    ["automation", "## No changes\nSynthetic check", true, false],
+    ["automation", "Synthetic progress only", false, false],
+    ["automation", "Outcome: Completed", false, false],
+    [
+      "automation",
+      "Outcome: Completed\nOutcome: Blocked\nSynthetic",
+      false,
+      false,
+    ],
+    ["automation", "Outcome: Completed\n<think>private</think>", false, false],
+    ["automation", "Outcome: Partial\nSynthetic partial", false, false],
+    ["automation", "Outcome: Blocked\nSynthetic blocker", false, false],
+    ["automation", "Outcome: Partial\nSynthetic CAS loser", false, true],
+  ] as const)(
+    "managed terminal contract: %s %s",
+    async (kind, fixtureText, expectedSuccess, loseOwnership) => {
+      if (loseOwnership)
+        spies.persistFinalAssistantMessage.mockResolvedValueOnce(false);
+      const text =
+        kind === "typed-review"
+          ? "```json\n" +
+            JSON.stringify({
+              verdict: "comment",
+              coverage: "partial",
+              summary: "Synthetic review without typed receipt",
+              findings: [],
+              confidence: 2,
+            }) +
+            "\n```"
+          : fixtureText;
+      const reportedFailure =
+        kind === "automation" && /^Outcome: (Partial|Blocked)\n/.test(text);
+      agentFinishReason = "stop";
+      agentAssistantParts = [{ type: "step-start" }, { type: "text", text }];
+      agentResponseMessages = [{ role: "assistant", content: text }];
+      agentResponse = { messages: agentResponseMessages };
+      agentStreamParts = [
+        { type: "start-step" },
+        { type: "text-start", id: "p" },
+        { type: "text-delta", id: "p", delta: text },
+        { type: "text-end", id: "p" },
+        { type: "finish-step", finishReason: "stop", usage: agentTotalUsage },
+      ];
+      await runAgentWorkflow(
+        makeOptions({
+          maxSteps: 10,
+          unattended: true,
+          ...(kind === "automation"
+            ? {
+                automationRunId: "automation-valid",
+                automationId: "automation-fixture",
+              }
+            : {
+                prReviewRunId: "review-text",
+                ...(kind === "mention" ? { isMentionCustomTask: true } : {}),
+              }),
+        }),
+      );
+      expect(agentStreamAttempts).toBe(1);
+      const call = spies.persistFinalAssistantMessage.mock.calls.at(-1);
+      const usage = spies.recordWorkflowUsage.mock.calls as unknown[][];
+      if (loseOwnership) {
+        expect(
+          spies.finalizeAutomationOrPrReviewRunStep,
+        ).not.toHaveBeenCalled();
+        expect(spies.reconcileSessionStatusStep).not.toHaveBeenCalled();
+        expect(usage.at(-1)?.[5]).toMatchObject({ status: "aborted" });
+        return;
+      }
+      expect(usage.at(-1)?.[5]).toMatchObject({
+        status: expectedSuccess ? "completed" : "failed",
+      });
+      expect(spies.reconcileSessionStatusStep.mock.calls[0]?.[1]).toBe(
+        expectedSuccess ? "completed" : "failed",
+      );
+      const notice = reportedFailure
+        ? "The automation reported a partial or blocked outcome. Open the run chat for details."
+        : "The run ended without a verified terminal result. Open the run chat for details.";
+      if (!expectedSuccess) {
+        expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workflowStatus: "failed",
+            assistantText: reportedFailure ? text : "",
+            ...(reportedFailure
+              ? { automationReportedFailure: true }
+              : { errorMessage: notice }),
+          }),
+        );
+        expect(call?.[3]).toBe("failed");
+        expect(call?.[1]).toMatchObject({
+          metadata: { turnError: notice },
+          parts: expect.arrayContaining([
+            expect.objectContaining({ type: "text", text }),
+          ]),
+        });
+      } else {
+        expect(call?.[3]).toBeUndefined();
+        expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workflowStatus: "completed",
+            assistantText: text,
+          }),
+        );
+      }
+    },
+  );
+
+  test("managed missing-terminal settlement: ownership conflict cannot publish or reconcile a successor", async () => {
+    spies.persistFinalAssistantMessage.mockResolvedValueOnce(false);
+    await runAgentWorkflow(
+      makeOptions({
+        prReviewRunId: "review-lost-owner",
+        unattended: true,
+        maxSteps: 10,
+      }),
+    );
+    expect(agentStreamAttempts).toBe(1);
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(
+      "chat-1",
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          turnError: expect.stringContaining(
+            "without a verified terminal result",
+          ),
+        }),
+      }),
+      "wrun_test-123",
+      "failed",
+    );
+    expect(spies.finalizeAutomationOrPrReviewRunStep).not.toHaveBeenCalled();
+    expect(spies.reconcileSessionStatusStep).not.toHaveBeenCalled();
+    const usage = spies.recordWorkflowUsage.mock.calls as unknown[][];
+    expect(usage.at(-1)?.[5]).toMatchObject({ status: "aborted" });
+  });
+
+  test("managed missing-terminal settlement: reconciliation retry retains exact terminal failure", async () => {
+    spies.reconcileSessionStatusStep.mockResolvedValueOnce({
+      reconciled: false,
+      telemetryPersisted: false,
+    });
+    await runAgentWorkflow(
+      makeOptions({
+        prReviewRunId: "review-missing-reconcile",
+        unattended: true,
+        maxSteps: 10,
+      }),
+    );
+    const notice =
+      "The run ended without a verified terminal result. Open the run chat for details.";
+    expect(agentStreamAttempts).toBe(1);
+    expect(spies.reconcileSessionStatusStep).toHaveBeenCalledTimes(2);
+    expect(spies.reconcileSessionStatusStep.mock.calls[0]).toEqual([
+      "session-1",
+      "failed",
+      expect.objectContaining({ finishReason: "error" }),
+      notice,
+    ]);
+    expect(spies.reconcileSessionStatusStep.mock.calls[1]).toEqual([
+      "session-1",
+      "failed",
+      undefined,
+      notice,
+    ]);
+    expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledTimes(1);
+    expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workflowStatus: "failed",
+        assistantText: "",
+        errorMessage: notice,
+      }),
+    );
+  });
+
+  test("managed missing-terminal settlement: tool-only partial response keeps evidence and a visible notice", async () => {
+    agentFinishReason = "stop";
+    agentRawFinishReason = undefined;
+    const terminalTool = {
+      type: "tool-github_read",
+      state: "output-error",
+      toolCallId: "fixture-read",
+      errorText: "Synthetic tool error",
+    };
+    agentAssistantParts = [{ type: "step-start" }, terminalTool];
+    agentResponseMessages = [];
+    agentResponse = { messages: agentResponseMessages };
+    agentStreamParts = [
+      { type: "start-step" },
+      {
+        type: "tool-input-error",
+        toolCallId: "fixture-read",
+        toolName: "github_read",
+        errorText: "Synthetic tool error",
+      },
+      { type: "finish-step", finishReason: "other", usage: agentTotalUsage },
+    ];
+    await runAgentWorkflow(
+      makeOptions({
+        prReviewRunId: "review-tool-only",
+        unattended: true,
+        maxSteps: 10,
+      }),
+    );
+    const notice =
+      "The run ended without a verified terminal result. Open the run chat for details.";
+    expect(agentStreamAttempts).toBe(1);
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(
+      "chat-1",
+      expect.objectContaining({
+        metadata: expect.objectContaining({ turnError: notice }),
+        parts: expect.arrayContaining([
+          expect.objectContaining(terminalTool),
+          { type: "text", text: notice },
+        ]),
+      }),
+      "wrun_test-123",
+      "failed",
+    );
+    expect(writtenChunks).toContainEqual(
+      expect.objectContaining({ type: "text-delta", delta: notice }),
+    );
+    expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workflowStatus: "failed",
+        assistantText: "",
+        errorMessage: notice,
+      }),
+    );
+  });
+
   test("managed review at a spent budget cannot publish text from a tool step", async () => {
     agentFinishReason = "tool-calls";
     agentRawFinishReason = "provider_tool_use";
@@ -3116,127 +3468,547 @@ describe("runAgentWorkflow", () => {
     ]);
   });
 
-  test("logs full step diagnostics when the agent finishes with reason other", async () => {
+  test("other-finish diagnostics omit synthetic private response, reasoning, tool, header, request and metadata markers", async () => {
+    const markers = [
+      "SYNTH_PRIVATE_RESPONSE_Q17",
+      "SYNTH_PRIVATE_REASONING_Q17",
+      "SYNTH_PRIVATE_TOOL_Q17",
+      "SYNTH_PRIVATE_HEADER_Q17",
+      "SYNTH_PRIVATE_REQUEST_Q17",
+      "SYNTH_PRIVATE_PROVIDER_META_Q17",
+      "SYNTH_PRIVATE_WARNING_Q17",
+      "SYNTH_PRIVATE_BODY_Q17",
+      "SYNTH_PRIVATE_KEY_Q17",
+    ];
     agentFinishReason = "other";
     agentRawFinishReason = "provider_other";
-    agentResponseMessages = [{ role: "assistant" }];
+    mockModelCostCatalog = [
+      { id: "gpt-4", name: "Known model", modelType: "language" },
+      { id: "test-model", name: "Known provider model", modelType: "language" },
+    ];
+    agentResponseMessages = [
+      {
+        role: "assistant",
+        content: [
+          { type: "text", text: markers[0] },
+          { type: "reasoning", text: markers[1] },
+          {
+            type: "tool-call",
+            toolName: "github_read",
+            toolCallId: "fixture",
+            input: { secret: markers[2] },
+          },
+        ],
+      },
+      {
+        role: "tool",
+        content: [
+          {
+            type: "tool-result",
+            toolName: "github_read",
+            toolCallId: "fixture",
+            output: { type: "json", value: { secret: markers[2] } },
+          },
+        ],
+      },
+    ];
     agentResponse = {
-      id: "response-1",
+      id: markers[0],
       messages: agentResponseMessages,
       modelId: "test-model",
     };
-    agentWarnings = [
+    agentAssistantParts = [
+      { type: "step-start" },
+      { type: "text", text: markers[0] },
+      { type: "reasoning", text: markers[1] },
       {
-        type: "unsupported-setting",
-        setting: "text.verbosity",
-        details: "Provider ignored the requested verbosity.",
+        type: "tool-github_read",
+        state: "output-available",
+        toolCallId: "fixture",
+        input: { secret: markers[2] },
+        output: { secret: markers[2] },
       },
     ];
+    agentStreamParts = [
+      { type: "start-step" },
+      { type: "text-start", id: "t" },
+      { type: "text-delta", id: "t", delta: markers[0] },
+      { type: "text-end", id: "t" },
+      {
+        type: "finish-step",
+        finishReason: "other",
+        rawFinishReason: "provider_other",
+        usage: agentTotalUsage,
+      },
+    ];
+    agentWarnings = [{ type: "unsupported-setting", details: markers[6] }];
     agentRequestBody = {
-      model: "openai/gpt-5",
-      store: false,
-      max_output_tokens: 512,
-      reasoning: { effort: "medium" },
+      model: "gpt-4",
+      reasoning: { secret: markers[4] },
       input: [
-        {
-          role: "user",
-          content: [{ type: "input_text", text: "Hello" }],
-        },
+        { role: "user", content: [{ type: "input_text", text: markers[4] }] },
       ],
-      tools: [{ type: "function", name: "read" }],
+      tool_choice: { secret: markers[4] },
     };
-    agentResponseHeaders = { "x-request-id": "req-123" };
+    agentResponseHeaders = {
+      authorization: `Bearer ${markers[8]}`,
+      "x-request-id": markers[3],
+    };
     agentResponseBody = {
-      id: "response-body-1",
+      id: markers[7],
       status: "incomplete",
-      incomplete_details: { reason: "max_output_tokens" },
+      incomplete_details: { reason: "max_output_tokens", detail: markers[7] },
+      error: { message: markers[7] },
       output: [
         {
-          id: "msg-1",
           type: "message",
-          status: "completed",
-          role: "assistant",
-          content: [{ type: "output_text", text: "Hi" }],
+          content: [{ type: "output_text", text: markers[7] }],
         },
       ],
-      usage: { total_tokens: 15 },
+      usage: { total_tokens: 15, secret: markers[7] },
       service_tier: "default",
     };
     agentProviderMetadata = {
-      openai: { responseId: "response-1", serviceTier: "default" },
+      openai: { responseId: markers[5], secret: markers[5] },
     };
-
     const originalWarn = console.warn;
     const warnings: unknown[][] = [];
     console.warn = (...args: unknown[]) => {
       warnings.push(args);
     };
-
     try {
       await runAgentWorkflow(makeOptions());
-
-      expect(warnings).toHaveLength(1);
-      expect(warnings[0]).toHaveLength(1);
-      const warning = warnings[0]?.[0];
+      const warning = warnings.find(
+        (args) =>
+          typeof args[0] === "string" &&
+          args[0].startsWith(
+            "[workflow] Agent step finished with reason 'other':\n",
+          ),
+      )?.[0];
       expect(typeof warning).toBe("string");
-      expect(warning).toStartWith(
-        "[workflow] Agent step finished with reason 'other':\n",
-      );
-
+      for (const marker of markers) expect(warning).not.toContain(marker);
       const payload = JSON.parse(
         (warning as string).replace(
           "[workflow] Agent step finished with reason 'other':\n",
           "",
         ),
       );
-
       expect(payload).toMatchObject({
         workflowRunId: "wrun_test-123",
-        chatId: "chat-1",
-        sessionId: "session-1",
-        messageId: "gen-id-1",
-        selectedModelId: "gpt-4",
+        modelId: "gpt-4",
         finishReason: "other",
         rawFinishReason: "provider_other",
-        response: agentResponse,
+        stepCount: 1,
         stepDiagnostics: [
           {
             stepNumber: 0,
-            model: { provider: "openai", modelId: "test-model" },
+            provider: "openai",
+            modelId: "test-model",
             finishReason: "other",
             rawFinishReason: "provider_other",
-            warnings: agentWarnings,
-            request: {
-              body: {
-                model: "openai/gpt-5",
-                store: false,
-                maxOutputTokens: 512,
-                inputCount: 1,
-                toolsCount: 1,
-              },
-            },
-            response: {
-              id: "response-1",
-              modelId: "test-model",
-              headers: { "x-request-id": "req-123" },
-              body: {
-                id: "response-body-1",
-                status: "incomplete",
-                incompleteDetails: { reason: "max_output_tokens" },
-                outputCount: 1,
-                serviceTier: "default",
-              },
-              messageCount: 1,
-            },
-            providerMetadata: {
-              openai: { responseId: "response-1", serviceTier: "default" },
-            },
+            warningCount: 1,
+            providerStatus: "incomplete",
+            incompleteReason: "max_output_tokens",
+            responseMessageCount: 2,
           },
         ],
+        recovery: {
+          metadataReconstructed: false,
+          stepFinished: true,
+          invocationFinishReason: "other",
+        },
       });
+      expect(payload).not.toHaveProperty("response");
+      expect(payload).not.toHaveProperty("responseMessage");
+      expect((warning as string).length).toBeLessThan(8192);
     } finally {
       console.warn = originalWarn;
     }
+  });
+
+  test.each([undefined, "stop", "other"] as const)(
+    "metadata promise rejection never logs the raw SDK error (%s)",
+    async (finish) => {
+      const marker = "SYNTH_PRIVATE_METADATA_Q17";
+      agentMetadataRejection = Object.assign(new Error(marker), {
+        responseBody: { text: marker, authorization: marker },
+        cause: new Error(marker),
+      });
+      agentFinishReason = finish ?? "stop";
+      agentAssistantParts = [
+        { type: "step-start" },
+        { type: "text", text: "Synthetic progress" },
+      ];
+      agentStreamParts = [
+        { type: "start-step" },
+        { type: "text-start", id: "t" },
+        { type: "text-delta", id: "t", delta: "Synthetic progress" },
+        { type: "text-end", id: "t" },
+        ...(finish === undefined
+          ? []
+          : [
+              {
+                type: "finish-step",
+                finishReason: finish,
+                usage: agentTotalUsage,
+              },
+            ]),
+      ];
+      const originals = { warn: console.warn, error: console.error };
+      const diagnostics: unknown[][] = [];
+      console.warn = (...args: unknown[]) => {
+        diagnostics.push(args);
+      };
+      console.error = (...args: unknown[]) => {
+        diagnostics.push(args);
+      };
+      try {
+        await runAgentWorkflow(makeOptions({ maxSteps: 10 }));
+        expect(agentStreamAttempts).toBe(1);
+        const warning = diagnostics.find(
+          (args) =>
+            typeof args[0] === "string" &&
+            args[0].includes("Stream metadata promises rejected"),
+        );
+        expect(warning).toBeDefined();
+        expect(warning?.map(String).join(" ")).not.toContain(marker);
+        expect(JSON.stringify(warning)).not.toContain(marker);
+        expect(
+          diagnostics.flatMap((args) => args.map(String)).join(" "),
+        ).not.toContain(marker);
+        expect(JSON.stringify(diagnostics)).not.toContain(marker);
+        expect(warning).toEqual([
+          "[workflow] Stream metadata promises rejected",
+          {
+            phase: "stream-metadata-settlement",
+            deadlineExpired: false,
+            invocationFinishObserved: finish !== undefined,
+            otherFinish: finish === "other",
+            stepFinished: finish !== undefined,
+            streamOutputObserved: true,
+            streamWriteFailed: false,
+            liveToolCount: 0,
+            recoveryEligible: true,
+          },
+        ]);
+        expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(
+          "chat-1",
+          expect.objectContaining({
+            parts: expect.arrayContaining([
+              expect.objectContaining({
+                type: "text",
+                text: "Synthetic progress",
+              }),
+            ]),
+          }),
+          "wrun_test-123",
+        );
+      } finally {
+        console.warn = originals.warn;
+        console.error = originals.error;
+      }
+    },
+  );
+
+  test("other-finish quota diagnostic never includes the provider's raw text", async () => {
+    const marker = "SYNTH_PRIVATE_QUOTA_TEXT_Q17";
+    const text = `monthly token quota limit reached ${marker}`;
+    agentFinishReason = "other";
+    agentAssistantParts = [{ type: "text", text }];
+    agentResponseMessages = [{ role: "assistant", content: text }];
+    agentResponse = { messages: agentResponseMessages };
+    agentStreamParts = [
+      { type: "start-step" },
+      { type: "text-start", id: "t" },
+      { type: "text-delta", id: "t", delta: text },
+      { type: "text-end", id: "t" },
+      { type: "finish-step", finishReason: "other", usage: agentTotalUsage },
+    ];
+    const oldWarn = console.warn;
+    const warnings: unknown[][] = [];
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args);
+    };
+    try {
+      await runAgentWorkflow(makeOptions()).catch(() => {});
+      const quota = warnings.find(
+        (args) =>
+          typeof args[0] === "string" &&
+          args[0].includes("provider-side quota exhaustion"),
+      );
+      expect(quota).toBeDefined();
+      expect(JSON.stringify(quota)).not.toContain(marker);
+    } finally {
+      console.warn = oldWarn;
+    }
+  });
+
+  test("other-finish completed-step recovery emits bounded provenance without replaying the partial tool", async () => {
+    const marker = "SYNTH_PRIVATE_RECOVERED_OTHER_Q17";
+    agentFinishReason = "other";
+    agentRawFinishReason = undefined;
+    agentPostFinishFault = true;
+    mockModelCostCatalog = [
+      { id: "gpt-4", name: "Known model", modelType: "language" },
+    ];
+    agentAssistantParts = [
+      { type: "step-start" },
+      { type: "text", text: marker },
+      {
+        type: "tool-github_read",
+        state: "output-error",
+        toolCallId: "fixture-read",
+        errorText: marker,
+      },
+    ];
+    agentResponseMessages = [];
+    agentResponse = { messages: agentResponseMessages };
+    agentStreamParts = [
+      { type: "start-step" },
+      { type: "text-start", id: "t" },
+      { type: "text-delta", id: "t", delta: marker },
+      { type: "text-end", id: "t" },
+      {
+        type: "tool-input-error",
+        toolCallId: "fixture-read",
+        toolName: "github_read",
+        input: { action: "invalid-fixture" },
+        errorText: marker,
+      },
+      { type: "finish-step", finishReason: "other", usage: agentTotalUsage },
+    ];
+    const oldWarn = console.warn;
+    const warnings: unknown[][] = [];
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args);
+    };
+    try {
+      await runAgentWorkflow(
+        makeOptions({
+          maxSteps: 10,
+          prReviewRunId: "review-other-recovered",
+          unattended: true,
+        }),
+      );
+      expect(agentPostFinishFaults).toBe(1);
+      expect(agentStreamAttempts).toBe(1);
+      const warning = warnings.find(
+        (args) =>
+          typeof args[0] === "string" &&
+          args[0].startsWith(
+            "[workflow] Agent step recovered after reason 'other':\n",
+          ),
+      )?.[0];
+      expect(typeof warning).toBe("string");
+      expect(warning).not.toContain(marker);
+      const payload = JSON.parse(
+        (warning as string).replace(
+          "[workflow] Agent step recovered after reason 'other':\n",
+          "",
+        ),
+      );
+      expect(payload).toMatchObject({
+        workflowRunId: "wrun_test-123",
+        modelId: "gpt-4",
+        finishReason: "other",
+        stepCount: 0,
+        recovery: {
+          phase: "completed-step-recovery",
+          invocationFinishReason: "other",
+          recoveredFinishReason: "stop",
+          metadataReconstructed: true,
+          stepFinished: true,
+          liveToolCount: 1,
+          completedToolCount: 1,
+        },
+      });
+      expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workflowStatus: "failed",
+          assistantText: "",
+        }),
+      );
+    } finally {
+      console.warn = oldWarn;
+    }
+  });
+
+  [
+    { managed: true, inputEvent: "tool-input-available", input: undefined },
+    { managed: false, inputEvent: "tool-input-available", input: undefined },
+    { managed: true, inputEvent: "tool-input-error", input: undefined },
+    { managed: false, inputEvent: "tool-input-error", input: undefined },
+    {
+      managed: false,
+      inputEvent: "tool-input-available",
+      input: { action: "read" },
+    },
+    { managed: false, inputEvent: "tool-input-available", input: null },
+    {
+      managed: false,
+      inputEvent: "tool-input-error",
+      input: { action: "invalid-fixture" },
+    },
+  ].forEach((fixture) => {
+    test(`completed-step recovery preserves known inputs and rejects absent inputs (${fixture.managed}, ${fixture.inputEvent}, ${JSON.stringify(fixture.input)})`, async () => {
+      agentFinishReason = "tool-calls";
+      agentRawFinishReason = "tool_calls";
+      agentPostFinishFault = true;
+      agentResponseMessages = [];
+      agentResponse = { messages: agentResponseMessages };
+      agentAssistantParts = [
+        { type: "step-start" },
+        { type: "text", text: "Synthetic progress" },
+        {
+          type: "tool-github_read",
+          state: "output-error",
+          toolCallId: "fixture-ambiguous",
+          errorText: "Synthetic unknown effect",
+          ...(fixture.input !== undefined ? { input: fixture.input } : {}),
+        },
+      ];
+      agentStreamParts = [
+        { type: "start-step" },
+        { type: "text-start", id: "t" },
+        { type: "text-delta", id: "t", delta: "Synthetic progress" },
+        { type: "text-end", id: "t" },
+        {
+          type: fixture.inputEvent,
+          toolName: "github_read",
+          toolCallId: "fixture-ambiguous",
+          ...(fixture.input !== undefined ? { input: fixture.input } : {}),
+          ...(fixture.inputEvent === "tool-input-error"
+            ? { errorText: "Synthetic unknown effect" }
+            : {}),
+        },
+        ...(fixture.inputEvent === "tool-input-error"
+          ? []
+          : [
+              {
+                type: "tool-output-error",
+                toolCallId: "fixture-ambiguous",
+                errorText: "Synthetic unknown effect",
+              },
+            ]),
+        {
+          type: "finish-step",
+          finishReason: "tool-calls",
+          usage: agentTotalUsage,
+        },
+      ];
+      onAgentAttempt = (attempt) => {
+        if (attempt !== 2) return;
+        agentPostFinishFault = false;
+        agentFinishReason = "stop";
+        agentRawFinishReason = "stop";
+        agentAssistantParts = [
+          { type: "step-start" },
+          { type: "text", text: "Synthetic follow-up" },
+        ];
+        agentResponseMessages = [
+          { role: "assistant", content: "Synthetic follow-up" },
+        ];
+        agentResponse = { messages: agentResponseMessages };
+        agentStreamParts = [
+          { type: "start-step" },
+          { type: "text-start", id: "next" },
+          { type: "text-delta", id: "next", delta: "Synthetic follow-up" },
+          { type: "text-end", id: "next" },
+          { type: "finish-step", finishReason: "stop", usage: agentTotalUsage },
+        ];
+      };
+      const run = runAgentWorkflow(
+        makeOptions({
+          ...(fixture.managed
+            ? { prReviewRunId: "review-ambiguous", unattended: true }
+            : {}),
+          maxSteps: 10,
+        }),
+      );
+      if (fixture.input === undefined) {
+        await expect(run).rejects.toThrow();
+        expect(agentPostFinishFaults).toBe(1);
+        expect(agentStreamAttempts).toBe(1);
+        const persisted = spies.persistAssistantMessageInternal.mock.calls.map(
+          (args) => args[1],
+        );
+        expect(persisted).toContainEqual(
+          expect.objectContaining({
+            parts: expect.arrayContaining([
+              expect.objectContaining({
+                type: "tool-github_read",
+                state: "output-error",
+                toolCallId: "fixture-ambiguous",
+                errorText: "Synthetic unknown effect",
+              }),
+            ]),
+            metadata: expect.objectContaining({
+              totalMessageUsage: expect.objectContaining({
+                inputTokens: agentTotalUsage.inputTokens,
+              }),
+            }),
+          }),
+        );
+        // Both omitted and explicitly undefined are unknown; neither may
+        // become a fabricated object in the saved evidence.
+        const terminalParts = persisted
+          .flatMap(
+            (message) =>
+              (
+                message as {
+                  parts?: Array<{
+                    toolCallId?: string;
+                    state?: string;
+                    input?: unknown;
+                  }>;
+                }
+              )?.parts ?? [],
+          )
+          .filter(
+            (part) =>
+              part.toolCallId === "fixture-ambiguous" &&
+              part.state === "output-error",
+          );
+        expect(terminalParts.length).toBeGreaterThan(0);
+        expect(terminalParts.every((part) => part.input === undefined)).toBe(
+          true,
+        );
+        if (fixture.managed) {
+          expect(
+            spies.finalizeAutomationOrPrReviewRunStep,
+          ).toHaveBeenCalledWith(
+            expect.objectContaining({
+              workflowStatus: "failed",
+              assistantText: "",
+            }),
+          );
+        }
+        return;
+      }
+      await run;
+      expect(agentPostFinishFaults).toBe(1);
+      expect(agentStreamAttempts).toBe(2);
+      const messages = agentInputMessages as Array<{
+        role: string;
+        content: unknown;
+      }>;
+      const parts = messages.flatMap((message) =>
+        Array.isArray(message.content) ? message.content : [],
+      );
+      const call = parts.find(
+        (p) => p?.type === "tool-call" && p.toolCallId === "fixture-ambiguous",
+      );
+      expect(call).toMatchObject({
+        toolName: "github_read",
+        input: fixture.input,
+      });
+      expect(
+        parts.some(
+          (p) =>
+            p?.type === "tool-result" && p.toolCallId === "fixture-ambiguous",
+        ),
+      ).toBe(true);
+    });
   });
 
   test("persists raw finish reasons for each agent step in message metadata", async () => {

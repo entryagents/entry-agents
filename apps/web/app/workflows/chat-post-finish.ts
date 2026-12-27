@@ -2296,6 +2296,7 @@ export async function finalizeAutomationOrPrReviewRunStep(params: {
   userId: string;
   workflowStatus: "completed" | "failed" | "aborted";
   assistantText: string;
+  automationReportedFailure?: boolean;
   errorMessage?: string;
   costUsd: number;
   inputTokens: number;

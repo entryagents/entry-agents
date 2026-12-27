@@ -31,13 +31,17 @@ export function reconstructStepModelMessages(params: {
     if (!part?.type || !part.type.startsWith("tool-")) continue;
     const toolName = part.type.slice("tool-".length);
     if (!toolName) continue;
+    // A result cannot attest to its originating call when the streamed input
+    // was lost. Do not invent arguments; the caller's completion-count guard
+    // must stop recovery. Explicit null is distinct from missing input.
+    if (part.input === undefined) continue;
 
     if (part.state === "output-available" && !part.preliminary) {
       assistantParts.push({
         type: "tool-call",
         toolCallId,
         toolName,
-        input: part.input ?? {},
+        input: part.input,
       });
       toolResultParts.push({
         type: "tool-result",
@@ -53,7 +57,7 @@ export function reconstructStepModelMessages(params: {
         type: "tool-call",
         toolCallId,
         toolName,
-        input: part.input ?? {},
+        input: part.input,
       });
       toolResultParts.push({
         type: "tool-result",
