@@ -2009,6 +2009,9 @@ async function publicCheck(page, viewport, theme, state, name) {
     await bodyContains(page, "No account required");
     await bodyContains(page, "subject to your plan and available credits");
     await bodyContains(page, "Example workflows");
+    await page.wait(
+      "document.querySelector('[aria-label=\"Connected tools and integrations\"]')?.innerText.includes('Example run')",
+    );
     if (!viewport.mobile) {
       const chapter =
         "[...document.querySelectorAll('button')].find(b=>b.querySelector('h2')?.innerText.includes('Keep working'))";

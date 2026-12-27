@@ -23,7 +23,6 @@ type StackInvocation = {
     readonly command: string;
     readonly target: string;
   }[];
-  readonly duration: string;
   readonly resultSummary: string;
   readonly artifactLine: string;
 };
@@ -41,7 +40,6 @@ const STACK_INVOCATIONS: readonly StackInvocation[] = [
       { command: "workspace.edit && bun test", target: "14 tests passing" },
       { command: "github.push", target: "origin/feat/durable-streams" },
     ],
-    duration: "1.3s",
     resultSummary:
       "Applied every requested edge-case fix, ran checks locally in the Ubuntu VM, and pushed clean commits to the pull request.",
     artifactLine: "4 review threads resolved · checks green",
@@ -58,7 +56,6 @@ const STACK_INVOCATIONS: readonly StackInvocation[] = [
       { command: "vercel.deploy_preview", target: "preview.entryagents.app" },
       { command: "http.verify_routes", target: "200 OK across 4 routes" },
     ],
-    duration: "1.8s",
     resultSummary:
       "Compiled production bundles cleanly, deployed an isolated preview URL, and verified core routes end to end.",
     artifactLine: "Preview deployment READY · 200 OK across routes",
@@ -75,7 +72,6 @@ const STACK_INVOCATIONS: readonly StackInvocation[] = [
       { command: "workspace.edit", target: "team-board.ts + test" },
       { command: "linear.update_issue", target: "Status -> In Review" },
     ],
-    duration: "1.1s",
     resultSummary:
       "Read acceptance criteria from ENG-418, implemented the fix with regression coverage, and attached commit 8a3f92c back to Linear.",
     artifactLine: "ENG-418 moved to In Review",
@@ -92,7 +88,6 @@ const STACK_INVOCATIONS: readonly StackInvocation[] = [
       { command: "workspace.migrate", target: "add composite index" },
       { command: "slack.post_message", target: "#deployments" },
     ],
-    duration: "0.9s",
     resultSummary:
       "Found an unindexed lookup under concurrent reconnects, wrote a Drizzle migration, and posted the verified before/after timings.",
     artifactLine: "Query p95 dropped 410ms -> 18ms",
@@ -109,7 +104,6 @@ const STACK_INVOCATIONS: readonly StackInvocation[] = [
       { command: "bun test webhook-retry", target: "reproduced & fixed" },
       { command: "gmail.create_draft", target: "3 reply drafts saved" },
     ],
-    duration: "1.4s",
     resultSummary:
       "Reproduced the 504 timeout on signature replay, added an idempotency guard, and saved three customer reply drafts for review.",
     artifactLine: "PR #142 opened · 3 drafts ready in Gmail",
@@ -126,7 +120,6 @@ const STACK_INVOCATIONS: readonly StackInvocation[] = [
       { command: "workspace.diff_schemas", target: "1 header mismatch fixed" },
       { command: "notion.append_blocks", target: "Changelog table synced" },
     ],
-    duration: "1.2s",
     resultSummary:
       "Checked all six route schemas against implementation, fixed one missing header check, and updated the Notion spec table.",
     artifactLine: "Spec synced · 1 route mismatch fixed",
@@ -143,7 +136,6 @@ const STACK_INVOCATIONS: readonly StackInvocation[] = [
       { command: "workspace.edit", target: "plans-catalog.tsx" },
       { command: "browser.verify", target: "375px & 1440px · 0 overflow" },
     ],
-    duration: "1.5s",
     resultSummary:
       "Matched card radii, neutral ramp, and tabular columns from the Figma frame and confirmed zero overflow on mobile.",
     artifactLine: "Token diff applied · mobile layout verified",
@@ -160,7 +152,6 @@ const STACK_INVOCATIONS: readonly StackInvocation[] = [
       { command: "workspace.test", target: "38 regression tests green" },
       { command: "jira.add_comment", target: "Commit SHA + logs attached" },
     ],
-    duration: "1.3s",
     resultSummary:
       "Verified both regression fixes in isolated test runs and attached commit SHAs and pass counts directly to the Jira issues.",
     artifactLine: "2 blockers verified · 38 tests passing",
@@ -177,7 +168,6 @@ const STACK_INVOCATIONS: readonly StackInvocation[] = [
       { command: "calendar.create_event", target: "Release Readiness · 14:00" },
       { command: "calendar.attach_links", target: "PR + preview checklist" },
     ],
-    duration: "0.8s",
     resultSummary:
       "Checked availability across three time zones and booked the walkthrough with links to the verified PR and preview build.",
     artifactLine: "Calendar hold sent · 4 attendees",
@@ -332,7 +322,7 @@ export function ConnectedStackShowcase() {
                         </div>
                       </div>
                       <span className="font-mono text-xs tabular-nums text-(--l-panel-fg-3)">
-                        {activeItem.duration}
+                        Example run
                       </span>
                     </div>
 
