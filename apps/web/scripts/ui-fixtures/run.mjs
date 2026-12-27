@@ -825,6 +825,81 @@ async function transcriptCheck(page, viewport, theme, state, name) {
       markdown:row.querySelector('.sable-md').innerText.includes('Final result retained.'),
       userScroll:bubble.firstElementChild.scrollHeight>bubble.firstElementChild.clientHeight};
   })()`);
+  if (state === "idle" || state === "readonly") {
+    const bubble = "document.querySelector('.sable-user-card')";
+    const scroll = `(${bubble}).firstElementChild`;
+    const actions = `(${bubble}).nextElementSibling`;
+    const nested = await page.evaluate(`(() => {
+      const child=${scroll}; child.scrollIntoView({block:'start'}); child.scrollTop=0; child.focus();
+      const active=document.activeElement===child;
+      const defaultAllowed=child.dispatchEvent(new KeyboardEvent("keydown",{key:" ",bubbles:true,cancelable:true}));
+      return {active,defaultAllowed,actionsActive:${state === "idle" ? `(${actions}).classList.contains("opacity-100")` : "false"}};
+    })()`);
+    metrics.userScrollFocus = nested;
+    assert.ok(
+      nested.active,
+      "Long prompt scroll container can receive keyboard focus",
+    );
+    assert.ok(
+      nested.defaultAllowed,
+      "Nested Space must not be consumed by bubble: " + JSON.stringify(nested),
+    );
+    assert.equal(
+      nested.actionsActive,
+      false,
+      "Scrolling does not toggle message actions",
+    );
+    for (const type of ["keyDown", "keyUp"])
+      await page.send("Input.dispatchKeyEvent", {
+        type,
+        key: " ",
+        code: "Space",
+        windowsVirtualKeyCode: 32,
+        nativeVirtualKeyCode: 32,
+        ...(type === "keyDown" ? { text: " " } : {}),
+      });
+    await page.wait(`(${scroll}).scrollTop>0`);
+    if (state === "readonly") {
+      equal(
+        await page.evaluate(`(${bubble}).getAttribute('role')`),
+        null,
+        "Read-only user bubble is not a button",
+      );
+      equal(
+        await page.evaluate(`(${bubble}).getAttribute('tabindex')`),
+        null,
+        "No inert user bubble tab stop",
+      );
+    } else {
+      await activate(page, bubble);
+      assert.ok(
+        await page.evaluate(`(${actions}).classList.contains('opacity-100')`),
+        "Direct Enter opens message actions",
+      );
+      const point = await page.evaluate(
+        `(() => {const el=${bubble};el.scrollIntoView({block:'center'});const b=el.getBoundingClientRect();return {x:b.left+10,y:b.top+22};})()`,
+      );
+      await page.send("Input.dispatchMouseEvent", {
+        type: "mousePressed",
+        button: "left",
+        clickCount: 1,
+        ...point,
+      });
+      await page.send("Input.dispatchMouseEvent", {
+        type: "mouseReleased",
+        button: "left",
+        clickCount: 1,
+        ...point,
+      });
+      await page.wait(`!(${actions}).classList.contains('opacity-100')`);
+      await delay(100);
+      assert.equal(
+        await page.evaluate(`(${actions}).classList.contains('opacity-100')`),
+        false,
+        "Pointer bubble toggle closes actions once",
+      );
+    }
+  }
   await page.evaluate(
     "document.querySelector('[data-find-msg-id=assistant]').scrollIntoView({block:'end'})",
   );
