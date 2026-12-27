@@ -729,6 +729,13 @@
       "when": 1798372713095,
       "tag": "0103_chat_continuity_shadow",
       "breakpoints": true
+    },
+    {
+      "idx": 104,
+      "version": "7",
+      "when": 1798375373003,
+      "tag": "0104_assistant_terminal_continuity",
+      "breakpoints": true
     }
   ]
 }

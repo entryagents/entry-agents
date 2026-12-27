@@ -19,6 +19,12 @@ import {
 } from "./session-status-reconcile";
 import { db } from "./client";
 import {
+  appendTerminalSettlement,
+  continuityPilotUserId,
+  isBoundedContinuityId,
+  lockContinuityPilotSession,
+} from "./continuity-journal";
+import {
   chatMessages,
   chatReads,
   chats,
@@ -1817,11 +1823,23 @@ export async function upsertChatMessageAndClearActiveStream(
   ) {
     return { status: "conflict" };
   }
+  const terminalStatus =
+    opts?.finalizeStatus === "completed" || opts?.finalizeStatus === "failed"
+      ? opts.finalizeStatus
+      : undefined;
+  const pilotUserId =
+    data.role === "assistant" && terminalStatus
+      ? continuityPilotUserId()
+      : undefined;
   return db.transaction(async (tx) => {
+    const shadowScope = pilotUserId
+      ? await lockContinuityPilotSession(tx, data.chatId, pilotUserId)
+      : undefined;
     // Acquire ownership BEFORE mutating the message, not just before
     // clearing the pointer. Same assistant IDs span continuation segments.
     const [owner] = await tx
       .select({
+        sessionId: chats.sessionId,
         activeStreamId: chats.activeStreamId,
         lastSettledStreamId: chats.lastSettledStreamId,
         status: chats.status,
@@ -1830,6 +1848,17 @@ export async function upsertChatMessageAndClearActiveStream(
       .from(chats)
       .where(eq(chats.id, data.chatId))
       .for("update");
+    // A concurrent chat reassignment must not attribute a receipt to the
+    // original tenant. Session SHARE precedes the chat lock.
+    if (shadowScope && owner?.sessionId !== shadowScope.sessionId)
+      return { status: "conflict" };
+    // Server-generated run/message identifiers must be bounded. Fail closed
+    // only for the opted-in account, rather than commit a missing receipt.
+    if (
+      shadowScope &&
+      (!isBoundedContinuityId(workflowRunId) || !isBoundedContinuityId(data.id))
+    )
+      return { status: "conflict" };
     if (
       failureNotice !== undefined &&
       (owner?.activeAssistantIdentity?.workflowRunId !== workflowRunId ||
@@ -1972,9 +2001,22 @@ export async function upsertChatMessageAndClearActiveStream(
               : []),
           ),
         )
-        .returning({ id: chats.id });
+        .returning({
+          id: chats.id,
+          assistantCheckpointRevision: chats.assistantCheckpointRevision,
+        });
 
       chatFinalized = Boolean(updatedChat);
+      if (updatedChat && shadowScope && terminalStatus && message) {
+        await appendTerminalSettlement(tx, {
+          chatId: data.chatId,
+          tenantId: shadowScope.tenantId,
+          workflowRunId,
+          assistantMessageId: message.id,
+          terminalStatus,
+          appliedCheckpointRevision: updatedChat.assistantCheckpointRevision,
+        });
+      }
     }
 
     return status === "conflict"
