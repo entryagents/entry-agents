@@ -6,6 +6,8 @@ import { useMemo, type Ref } from "react";
 import type { WebAgentUIMessage } from "@/app/types";
 import {
   type ContextSegment,
+  type ContextUsageProvenance,
+  contextEstimateDescription,
   type SessionUsageTotals,
   deriveContextWindowBreakdown,
   formatCostUsd,
@@ -20,8 +22,10 @@ import { cn } from "@/lib/utils";
 
 export interface ModelSelectorContextInfo {
   modelName: string;
+  provenance: ContextUsageProvenance;
   usedTokens: number;
   currentUsageAvailable: boolean;
+  contextLimitAvailable: boolean;
   maxTokens: number;
   freeTokens: number;
   bufferTokens: number;
@@ -64,7 +68,7 @@ export function useModelSelectorContextInfo({
       contextLimit,
       userCompactionThreshold,
     );
-    if (!view.modelId || view.max <= 0) {
+    if (!view.modelId) {
       return null;
     }
     const compactionCount = messages.filter(
@@ -72,8 +76,10 @@ export function useModelSelectorContextInfo({
     ).length;
     return {
       modelName: view.modelName,
+      provenance: view.provenance,
       usedTokens: view.total,
-      currentUsageAvailable: view.total > 0,
+      currentUsageAvailable: view.total > 0 && view.max > 0,
+      contextLimitAvailable: view.max > 0,
       maxTokens: view.max,
       freeTokens: view.free,
       bufferTokens: view.buffer,
@@ -157,6 +163,7 @@ export function ModelSelectorContextView({
   onClose?: () => void;
   backRef?: Ref<HTMLButtonElement>;
 }) {
+  const estimate = contextEstimateDescription(info.provenance);
   const pctDisplay = formatPercentDisplay(info.pct);
   const clampedPct = Math.max(0, Math.min(100, info.pct));
   const isCritical = clampedPct >= 90;
@@ -187,6 +194,7 @@ export function ModelSelectorContextView({
           <div className="space-y-1.5">
             <div className="flex items-baseline justify-between gap-2 tabular-nums">
               <span className="text-sm font-semibold text-foreground">
+                {estimate ? "~" : ""}
                 {pctDisplay}%
               </span>
               <span className="font-mono text-[11px] text-muted-foreground">
@@ -194,6 +202,11 @@ export function ModelSelectorContextView({
               </span>
             </div>
 
+            {estimate && (
+              <p className="min-w-0 break-words [overflow-wrap:anywhere] text-[11px] text-muted-foreground">
+                {estimate}
+              </p>
+            )}
             <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-foreground/[0.08]">
               <div
                 className={cn(
@@ -210,7 +223,7 @@ export function ModelSelectorContextView({
 
             <div className="space-y-1 pt-1 text-[11px]">
               <div className="flex items-center justify-between gap-2 text-muted-foreground">
-                <span>Free space</span>
+                <span>{estimate ? "Estimated free space" : "Free space"}</span>
                 <span className="font-mono text-foreground/90 tabular-nums">
                   {formatTokens(info.freeTokens)} (
                   {formatShare(info.freeTokens, info.maxTokens)})
@@ -228,8 +241,13 @@ export function ModelSelectorContextView({
             </div>
           </div>
         ) : (
-          <p role="status" className="text-muted-foreground">
-            Awaiting context usage from a completed model step.
+          <p
+            role="status"
+            className="min-w-0 break-words [overflow-wrap:anywhere] text-muted-foreground"
+          >
+            {!info.contextLimitAvailable
+              ? `Context window unavailable. ${info.usedTokens > 0 ? `Last receipt: ${formatTokens(info.usedTokens)} tokens. ` : ""}${estimate ?? ""}`
+              : "Awaiting context usage from a completed model step."}
           </p>
         )}
 

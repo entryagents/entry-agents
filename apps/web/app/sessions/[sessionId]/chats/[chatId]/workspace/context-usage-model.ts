@@ -62,8 +62,32 @@ export interface SessionUsageTotals {
   costSource: CostSource | undefined;
 }
 
+export type ContextUsageProvenance =
+  | { kind: "awaiting" }
+  | { kind: "measured"; modelId: string }
+  | {
+      kind: "estimate";
+      reason: "model-changed" | "auto-route";
+      measuredModelName: string;
+    }
+  | { kind: "estimate"; reason: "unknown-model" | "compaction" };
+
+export function contextEstimateDescription(
+  provenance: ContextUsageProvenance,
+): string | null {
+  if (provenance.kind !== "estimate") return null;
+  if (provenance.reason === "compaction") return "Estimated after compaction.";
+  if (provenance.reason === "auto-route")
+    return `Last measured on ${provenance.measuredModelName}. Auto may route to a different model.`;
+  if (provenance.reason === "model-changed")
+    return `Last measured on ${provenance.measuredModelName}. Actual usage on the selected model may differ.`;
+  return "Last receipt has no confirmed model identity.";
+}
+
 export interface ContextWindowBreakdown {
-  /** Active context window tokens from the most recent non-empty assistant step. */
+  /** Provenance of the count, independent of the selected-model denominator. */
+  provenance: ContextUsageProvenance;
+  /** Active context window tokens from the most recent non-empty assistant step or compaction estimate. */
   total: number;
   /** Maximum model context window in tokens. */
   max: number;
@@ -71,7 +95,7 @@ export interface ContextWindowBreakdown {
   buffer: number;
   /** Remaining tokens before auto-compaction triggers (or free space if buffer === 0). */
   free: number;
-  /** Exact utilization percentage (0..100). */
+  /** Utilization percentage (0..100), estimated when provenance is not measured. */
   pct: number;
   /** Sable's warning threshold (`pct > 80`). */
   warn: boolean;
@@ -185,6 +209,8 @@ export function deriveContextWindowBreakdown(
   let latestOutput = 0;
   let latestTotal = 0;
   let latestWriteKnown = false;
+  let latestUsageModelId: string | undefined;
+  let latestUsageIsCompaction = false;
 
   let totalNewInput = 0;
   let totalCacheRead = 0;
@@ -214,12 +240,14 @@ export function deriveContextWindowBreakdown(
 
     // Active context window occupancy = the last non-empty step sent to the model.
     // Ignore trailing aborted/error messages with 0 tokens so the meter never resets to 0.
+    const directUsage =
+      usageTokenSum(meta.lastStepUsage) > 0 ? meta.lastStepUsage : undefined;
+    const lastMeasuredStep = meta.stepBreakdown?.findLast(
+      (step) => usageTokenSum(step.usage) > 0,
+    );
     const lastUsage =
-      (usageTokenSum(meta.lastStepUsage) > 0
-        ? meta.lastStepUsage
-        : undefined) ??
-      meta.stepBreakdown?.findLast((step) => usageTokenSum(step.usage) > 0)
-        ?.usage ??
+      directUsage ??
+      lastMeasuredStep?.usage ??
       // A cumulative turn receipt is not a measurement of one context window.
       (meta.stepFinishReasons?.length === 1
         ? meta.totalMessageUsage
@@ -228,6 +256,22 @@ export function deriveContextWindowBreakdown(
       const { inp, out, cacheRead, cacheWrite, writeKnown, reasoning } =
         partitionUsage(lastUsage);
       latestWriteKnown = writeKnown;
+      latestUsageIsCompaction = Boolean(meta.isCompactionNotice);
+      // The step receipt carries the producing model, unlike message-level
+      // modelId which can advance on a failed or fallback attempt. When both
+      // direct and step receipts exist but disagree, do not invent provenance.
+      const stepUsage = lastMeasuredStep?.usage;
+      const matchingStep =
+        !directUsage ||
+        (stepUsage?.inputTokens === directUsage.inputTokens &&
+          stepUsage?.outputTokens === directUsage.outputTokens);
+      latestUsageModelId = !latestUsageIsCompaction
+        ? lastMeasuredStep
+          ? matchingStep
+            ? (lastMeasuredStep.modelId ?? meta.modelId)
+            : undefined
+          : meta.modelId
+        : undefined;
       // AI SDK `inputTokens` = total prompt size (uncached + cacheRead + cacheWrite).
       // Splitting cleanly guarantees NewInput + CacheRead + CacheWrite + Reasoning + Output === total.
       latestCacheRead = cacheRead;
@@ -343,22 +387,56 @@ export function deriveContextWindowBreakdown(
   // limit and model label immediately before the next message completes.
   const effectiveModelId = modelId || lastMessageModelId;
   const activeOption = modelOptions.find((m) => m.id === effectiveModelId);
-  const max =
-    (typeof contextLimitOverride === "number" && contextLimitOverride > 0
-      ? contextLimitOverride
-      : undefined) ??
-    activeOption?.contextWindow ??
-    DEFAULT_CONTEXT_LIMIT;
+  // The unresolved Auto alias is a request policy, not a producing model.
+  const receiptModelId =
+    latestUsageModelId === "auto" ? undefined : latestUsageModelId;
+  const measuredModel = modelOptions.find((m) => m.id === receiptModelId);
+  const isAuto = effectiveModelId === "auto";
+  // Auto has no single context limit. Only use the last actual routed model's
+  // known catalog window for a display estimate; never invent one.
+  const windowOption = isAuto ? measuredModel : activeOption;
+  const provenance: ContextUsageProvenance =
+    latestTotal <= 0
+      ? { kind: "awaiting" }
+      : latestUsageIsCompaction
+        ? { kind: "estimate", reason: "compaction" }
+        : !receiptModelId
+          ? { kind: "estimate", reason: "unknown-model" }
+          : isAuto
+            ? {
+                kind: "estimate",
+                reason: "auto-route",
+                measuredModelName: measuredModel?.label ?? receiptModelId,
+              }
+            : receiptModelId === effectiveModelId
+              ? { kind: "measured", modelId: receiptModelId }
+              : {
+                  kind: "estimate",
+                  reason: "model-changed",
+                  measuredModelName: measuredModel?.label ?? receiptModelId,
+                };
+  const routedLimit = windowOption?.contextWindow;
+  const max = isAuto
+    ? typeof routedLimit === "number" &&
+      Number.isFinite(routedLimit) &&
+      routedLimit > 0
+      ? routedLimit
+      : 0
+    : ((typeof contextLimitOverride === "number" && contextLimitOverride > 0
+        ? contextLimitOverride
+        : undefined) ??
+      activeOption?.contextWindow ??
+      DEFAULT_CONTEXT_LIMIT);
 
   const thresholdRatio =
     typeof compactionThresholdOverride === "number" &&
     compactionThresholdOverride > 0 &&
     compactionThresholdOverride <= 1
       ? compactionThresholdOverride
-      : typeof activeOption?.compactionThreshold === "number" &&
-          activeOption.compactionThreshold > 0 &&
-          activeOption.compactionThreshold <= 1
-        ? activeOption.compactionThreshold
+      : typeof windowOption?.compactionThreshold === "number" &&
+          windowOption.compactionThreshold > 0 &&
+          windowOption.compactionThreshold <= 1
+        ? windowOption.compactionThreshold
         : AUTO_COMPACT_THRESHOLD;
   const compactAt = max > 0 ? Math.round(max * thresholdRatio) : 0;
   const buffer = max > 0 ? Math.max(0, max - compactAt) : 0;
@@ -394,8 +472,12 @@ export function deriveContextWindowBreakdown(
           ? "estimated"
           : undefined;
 
-  const modelName =
-    activeOption?.label ?? activeOption?.shortLabel ?? effectiveModelId ?? "";
+  const modelName = isAuto
+    ? "Auto"
+    : (activeOption?.label ??
+      activeOption?.shortLabel ??
+      effectiveModelId ??
+      "");
 
   const totalInputAll = totalNewInput + totalCacheRead + totalCacheWrite;
   const totalTokens = totalInputAll + totalOutput + totalReasoning;
@@ -405,6 +487,7 @@ export function deriveContextWindowBreakdown(
       : null;
 
   return {
+    provenance,
     total: latestTotal,
     max,
     buffer,

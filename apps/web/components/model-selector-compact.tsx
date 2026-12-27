@@ -2,7 +2,10 @@
 
 import { isImeComposing } from "@/lib/ime-keyboard";
 import { formatTokens } from "@entry-agents/shared";
-import { formatPercentDisplay } from "@/app/sessions/[sessionId]/chats/[chatId]/workspace/context-usage-model";
+import {
+  formatPercentDisplay,
+  contextEstimateDescription,
+} from "@/app/sessions/[sessionId]/chats/[chatId]/workspace/context-usage-model";
 import {
   ContextRingIcon,
   ModelSelectorContextView,
@@ -472,10 +475,18 @@ export function ModelSelectorCompact({
               disabled={!contextInfo}
               aria-label={
                 contextInfo?.currentUsageAvailable
-                  ? `Context ${formatPercentDisplay(contextInfo.pct)}% used${contextInfo.warn ? ", near limit" : ""}, ${formatTokens(contextInfo.usedTokens)} of ${formatTokens(contextInfo.maxTokens)} tokens`
+                  ? `Context ${contextInfo.provenance.kind === "estimate" ? "estimated " : ""}${formatPercentDisplay(contextInfo.pct)}% used${contextInfo.warn ? ", near limit" : ""}, ${formatTokens(contextInfo.usedTokens)} of ${formatTokens(contextInfo.maxTokens)} tokens`
                   : contextInfo
-                    ? "Context, awaiting usage"
+                    ? contextInfo.contextLimitAvailable
+                      ? "Context, awaiting usage"
+                      : "Context window unavailable"
                     : "Context unavailable"
+              }
+              title={
+                contextInfo
+                  ? (contextEstimateDescription(contextInfo.provenance) ??
+                    undefined)
+                  : undefined
               }
               onClick={() => setView({ kind: "context" })}
               className="flex w-full min-w-0 items-center gap-2.5 px-4 py-3 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/50 cursor-pointer disabled:opacity-60 disabled:cursor-default sm:px-3 sm:py-2 sm:text-xs"
@@ -488,9 +499,11 @@ export function ModelSelectorCompact({
               <span className="flex-1">Context</span>
               <span className="truncate font-mono text-xs font-normal text-muted-foreground tabular-nums sm:text-[11px]">
                 {contextInfo?.currentUsageAvailable
-                  ? `${formatTokens(contextInfo.usedTokens)} / ${formatTokens(contextInfo.maxTokens)} · ${formatPercentDisplay(contextInfo.pct)}%`
+                  ? `${formatTokens(contextInfo.usedTokens)} / ${formatTokens(contextInfo.maxTokens)} · ${contextInfo.provenance.kind === "estimate" ? "~" : ""}${formatPercentDisplay(contextInfo.pct)}%`
                   : contextInfo
-                    ? "Awaiting usage"
+                    ? contextInfo.contextLimitAvailable
+                      ? "Awaiting usage"
+                      : "Window unavailable"
                     : "Unavailable"}
               </span>
               <ChevronRight

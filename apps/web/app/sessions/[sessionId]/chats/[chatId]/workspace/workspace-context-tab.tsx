@@ -15,6 +15,7 @@ import type { ModelOption } from "@/lib/model-options";
 import {
   type ContextSegment,
   deriveContextWindowBreakdown,
+  contextEstimateDescription,
   formatCostUsd,
   formatCacheWriteTotal,
   cacheWriteTotalDescription,
@@ -192,7 +193,8 @@ export function WorkspaceContextTab({
     [messages],
   );
 
-  const hasContext = view.total > 0;
+  const hasContext = view.total > 0 && view.max > 0;
+  const estimate = contextEstimateDescription(view.provenance);
   const pctDisplay = formatPercentDisplay(view.pct);
 
   return (
@@ -239,6 +241,7 @@ export function WorkspaceContextTab({
                       className="cx-pct num"
                       data-warn={view.warn ? "" : undefined}
                     >
+                      {estimate ? "~" : ""}
                       {pctDisplay}
                       <span className="cx-pct-sign">%</span>
                     </div>
@@ -248,12 +251,17 @@ export function WorkspaceContextTab({
                     </div>
                     <div className="cx-left num">
                       {view.buffer > 0
-                        ? `${formatTokens(view.free)} left before it compacts`
-                        : `${formatTokens(view.free)} free`}
+                        ? `${estimate ? "~" : ""}${formatTokens(view.free)} left before it compacts`
+                        : `${estimate ? "~" : ""}${formatTokens(view.free)} free`}
                     </div>
                   </div>
                 </div>
 
+                {estimate && (
+                  <p className="cx-note min-w-0 break-words [overflow-wrap:anywhere]">
+                    {estimate}
+                  </p>
+                )}
                 {view.detailed && (
                   <ul className="cx-legend">
                     {view.buffer > 0 && (
@@ -272,7 +280,9 @@ export function WorkspaceContextTab({
                     )}
                     <li className="cx-row cx-row-quiet">
                       <span className="cx-swatch cx-swatch-free" />
-                      <span className="cx-name truncate">Free space</span>
+                      <span className="cx-name truncate">
+                        {estimate ? "Estimated free space" : "Free space"}
+                      </span>
                       <span className="cx-tokens num">
                         {formatTokens(view.free)}
                       </span>
@@ -285,7 +295,9 @@ export function WorkspaceContextTab({
               </>
             ) : (
               <p className="cx-note">
-                Context usage appears after the first reply.
+                {view.max <= 0
+                  ? `Context window unavailable. ${view.total > 0 ? `Last receipt: ${formatTokens(view.total)} tokens. ` : ""}${estimate ?? ""}`
+                  : "Context usage appears after the first reply."}
               </p>
             )}
             {onCompactConversation && (

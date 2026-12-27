@@ -5,6 +5,7 @@ import type { ModelOption } from "@/lib/model-options";
 import {
   AUTO_COMPACT_BUFFER_RATIO,
   deriveContextWindowBreakdown,
+  contextEstimateDescription,
   formatCostUsd,
   formatCacheWriteTotal,
   formatPercentDisplay,
@@ -500,4 +501,192 @@ test("aggregate-only historical context shows partial write lower bound, not exa
   expect(result.sessionTotals.cacheWriteTokens).toBe(1234);
   expect(result.sessionTotals.cacheWriteCoverage).toBe("partial");
   expect(formatCacheWriteTotal(result.sessionTotals)).toBe("≥1,234");
+});
+
+describe("active context measurement provenance", () => {
+  const a: ModelOption = {
+    id: "a",
+    provider: "fixture",
+    label: "Model A",
+    shortLabel: "A",
+    contextWindow: 1_000_000,
+  };
+  const b: ModelOption = {
+    id: "b",
+    provider: "fixture",
+    label: "Model B",
+    shortLabel: "B",
+    contextWindow: 128_000,
+  };
+  const opts = [a, b];
+  const usage = (inputTokens: number) => ({
+    inputTokens,
+    outputTokens: 0,
+    totalTokens: inputTokens,
+    inputTokenDetails: {
+      noCacheTokens: inputTokens,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    },
+    outputTokenDetails: { textTokens: 0, reasoningTokens: 0 },
+  });
+  const receipt = (id: string, modelId: string, inputTokens: number) =>
+    makeAssistantMessage(id, { modelId, lastStepUsage: usage(inputTokens) });
+  test("selected window can change before measured tokens; new receipt replaces only then", () => {
+    const first = receipt("1", "a", 110_000);
+    const selectedA = deriveContextWindowBreakdown([first], "a", opts);
+    expect(selectedA.pct).toBe(11);
+    expect(selectedA.provenance).toEqual({ kind: "measured", modelId: "a" });
+    const selectedB = deriveContextWindowBreakdown([first], "b", opts);
+    expect(selectedB.max).toBe(128_000);
+    expect(selectedB.total).toBe(110_000);
+    expect(selectedB.provenance).toEqual({
+      kind: "estimate",
+      reason: "model-changed",
+      measuredModelName: "Model A",
+    });
+    expect(contextEstimateDescription(selectedB.provenance)).toContain(
+      "Last measured on Model A",
+    );
+    const second = receipt("2", "b", 51_000);
+    const measured = deriveContextWindowBreakdown(
+      [first, second, receipt("zero", "b", 0)],
+      "b",
+      opts,
+    );
+    expect(measured.total).toBe(51_000);
+    expect(measured.provenance).toEqual({ kind: "measured", modelId: "b" });
+    expect(
+      deriveContextWindowBreakdown([first, second], "a", opts).provenance,
+    ).toEqual({
+      kind: "estimate",
+      reason: "model-changed",
+      measuredModelName: "Model B",
+    });
+  });
+  test("actual step model beats message-level model after a zero-token fallback", () => {
+    const message = makeAssistantMessage("step", {
+      modelId: "b",
+      lastStepUsage: usage(0),
+      stepBreakdown: [
+        {
+          stepNumber: 1,
+          modelId: "a",
+          finishReason: "tool-calls",
+          usage: usage(110_000),
+        },
+        { stepNumber: 2, modelId: "b", finishReason: "error", usage: usage(0) },
+      ],
+    });
+    const result = deriveContextWindowBreakdown([message], "b", opts);
+    expect(result.total).toBe(110_000);
+    expect(result.provenance).toEqual({
+      kind: "estimate",
+      reason: "model-changed",
+      measuredModelName: "Model A",
+    });
+  });
+  test("Auto uses actual step catalog window only; unknown catalog has no invented denominator", () => {
+    const auto = makeAssistantMessage("auto", {
+      modelId: "auto",
+      lastStepUsage: usage(51_000),
+      stepBreakdown: [
+        {
+          stepNumber: 1,
+          modelId: "b",
+          finishReason: "stop",
+          usage: usage(51_000),
+        },
+      ],
+    });
+    const known = deriveContextWindowBreakdown([auto], "auto", opts, 1_000_000);
+    expect(known.max).toBe(128_000);
+    expect(known.provenance).toEqual({
+      kind: "estimate",
+      reason: "auto-route",
+      measuredModelName: "Model B",
+    });
+    const unknown = deriveContextWindowBreakdown(
+      [receipt("unknown", "unlisted", 42_000)],
+      "auto",
+      opts,
+    );
+    expect(unknown.total).toBe(42_000);
+    expect(unknown.max).toBe(0);
+    expect(unknown.provenance).toEqual({
+      kind: "estimate",
+      reason: "auto-route",
+      measuredModelName: "unlisted",
+    });
+    const alias = deriveContextWindowBreakdown(
+      [receipt("alias", "auto", 42_000)],
+      "auto",
+      [...opts, { ...a, id: "auto" }],
+    );
+    expect(alias.max).toBe(0);
+    expect(alias.provenance).toEqual({
+      kind: "estimate",
+      reason: "unknown-model",
+    });
+    const invalid = deriveContextWindowBreakdown(
+      [receipt("bad", "b", 42_000)],
+      "auto",
+      [a, { ...b, contextWindow: Infinity }],
+    );
+    expect(invalid.max).toBe(0);
+  });
+  test("unknown identity, inconsistent direct/step receipts and synthetic compaction are never measured", () => {
+    const unknown = deriveContextWindowBreakdown(
+      [makeAssistantMessage("no-id", { lastStepUsage: usage(51_000) })],
+      "a",
+      opts,
+    );
+    expect(unknown.provenance).toEqual({
+      kind: "estimate",
+      reason: "unknown-model",
+    });
+    const mismatch = deriveContextWindowBreakdown(
+      [
+        makeAssistantMessage("mismatch", {
+          modelId: "b",
+          lastStepUsage: usage(51_000),
+          stepBreakdown: [
+            {
+              stepNumber: 1,
+              modelId: "a",
+              finishReason: "stop",
+              usage: usage(110_000),
+            },
+          ],
+        }),
+      ],
+      "b",
+      opts,
+    );
+    expect(mismatch.total).toBe(51_000);
+    expect(mismatch.provenance).toEqual({
+      kind: "estimate",
+      reason: "unknown-model",
+    });
+    const compaction = deriveContextWindowBreakdown(
+      [
+        receipt("1", "a", 110_000),
+        makeAssistantMessage("compact", {
+          isCompactionNotice: true,
+          lastStepUsage: usage(10_000),
+        }),
+      ],
+      "a",
+      opts,
+    );
+    expect(compaction.total).toBe(10_000);
+    expect(compaction.provenance).toEqual({
+      kind: "estimate",
+      reason: "compaction",
+    });
+    expect(compaction.sessionTotals.totalInputTokens).toBe(110_000);
+    expect(deriveContextWindowBreakdown([], "a", opts).provenance).toEqual({
+      kind: "awaiting",
+    });
+  });
 });

@@ -6,6 +6,7 @@ import { useMemo } from "react";
 import type { WebAgentUIMessage } from "@/app/types";
 import {
   deriveContextWindowBreakdown,
+  contextEstimateDescription,
   formatCostUsd,
   formatCacheWriteTotal,
   cacheWriteTotalDescription,
@@ -63,10 +64,12 @@ export function ContextUsageHeaderButton({
     [messages, modelId, modelOptions, contextLimit, userCompactionThreshold],
   );
 
-  if (view.total === 0 || view.max <= 0) {
+  if (view.total === 0) {
     return null;
   }
 
+  const estimate = contextEstimateDescription(view.provenance);
+  const limitKnown = view.max > 0;
   const pctDisplay = formatPercentDisplay(view.pct);
   const usedLabel = formatTokens(view.total);
   const maxLabel = formatTokens(view.max);
@@ -77,7 +80,11 @@ export function ContextUsageHeaderButton({
       onClick={variant === "panel" ? onOpenContextPanel : undefined}
       data-composer-context=""
       data-warn={view.warn ? "" : undefined}
-      aria-label={`Context ${pctDisplay}% used${view.warn ? ", near limit" : ""}`}
+      aria-label={
+        limitKnown
+          ? `Context ${estimate ? "estimated " : ""}${pctDisplay}% used${view.warn ? ", near limit" : ""}`
+          : "Context window unavailable"
+      }
       className={cn(
         "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] pr-[9px] pl-[6px] text-[12px] font-medium tabular-nums transition-[background-color,color,transform] duration-100 ease-out active:scale-[0.985] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
         view.warn
@@ -110,12 +117,12 @@ export function ContextUsageHeaderButton({
           strokeWidth={1.5}
           strokeLinecap="round"
           pathLength={100}
-          strokeDasharray={`${Math.max(1.5, view.pct)} 100`}
+          strokeDasharray={`${limitKnown ? Math.max(1.5, view.pct) : 0} 100`}
           transform="rotate(-90 8 8)"
         />
       </svg>
       <span data-composer-context-label="" className="tabular-nums">
-        {pctDisplay}%
+        {limitKnown ? `${estimate ? "~" : ""}${pctDisplay}%` : "—"}
       </span>
     </button>
   );
@@ -135,27 +142,41 @@ export function ContextUsageHeaderButton({
               {view.modelName || "Context window"}
             </span>
             <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
-              {pctDisplay}% · {usedLabel} / {maxLabel}
+              {limitKnown
+                ? `${estimate ? "~" : ""}${pctDisplay}% · ${usedLabel} / ${maxLabel}`
+                : "Window unavailable"}
             </span>
           </div>
 
-          <div className="mt-2 space-y-1 text-[11px]">
-            <div className="flex items-center justify-between gap-2 text-muted-foreground">
-              <span>Free space</span>
-              <span className="font-mono text-foreground/90 tabular-nums">
-                {formatTokens(view.free)} ({formatShare(view.free, view.max)})
-              </span>
-            </div>
-            {view.buffer > 0 && (
+          {estimate && (
+            <p className="mt-2 min-w-0 break-words [overflow-wrap:anywhere] text-[11px] text-muted-foreground">
+              {estimate}
+            </p>
+          )}
+          {!limitKnown && (
+            <p className="mt-2 text-[11px] text-muted-foreground">
+              Last receipt: {usedLabel} tokens.
+            </p>
+          )}
+          {limitKnown && (
+            <div className="mt-2 space-y-1 text-[11px]">
               <div className="flex items-center justify-between gap-2 text-muted-foreground">
-                <span>Autocompact buffer</span>
+                <span>{estimate ? "Estimated free space" : "Free space"}</span>
                 <span className="font-mono text-foreground/90 tabular-nums">
-                  {formatTokens(view.buffer)} (
-                  {formatShare(view.buffer, view.max)})
+                  {formatTokens(view.free)} ({formatShare(view.free, view.max)})
                 </span>
               </div>
-            )}
-          </div>
+              {view.buffer > 0 && (
+                <div className="flex items-center justify-between gap-2 text-muted-foreground">
+                  <span>Autocompact buffer</span>
+                  <span className="font-mono text-foreground/90 tabular-nums">
+                    {formatTokens(view.buffer)} (
+                    {formatShare(view.buffer, view.max)})
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="mt-2.5 grid grid-cols-2 gap-1.5 border-t border-border/60 pt-2.5 text-[11px]">
             <div className="rounded-lg border border-border/50 bg-muted/25 px-2.5 py-1.5">
@@ -245,7 +266,10 @@ export function ContextUsageHeaderButton({
     <Tooltip>
       <TooltipTrigger asChild>{triggerButton}</TooltipTrigger>
       <TooltipContent side="bottom">
-        {usedLabel} of {maxLabel} context used
+        {limitKnown
+          ? `${estimate ? "Estimated: " : ""}${usedLabel} of ${maxLabel} context used`
+          : `Context window unavailable. Last receipt: ${usedLabel} tokens.`}
+        {estimate && <div>{estimate}</div>}
       </TooltipContent>
     </Tooltip>
   );
