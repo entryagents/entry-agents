@@ -8,6 +8,8 @@ import { extractPrReviewPayload } from "./publishable-output";
 import {
   evaluatePrReviewSubmission,
   extractTerminalReviewSubmission,
+  readReviewSubmissionDiagnosticCode,
+  reviewSubmissionDiagnosticCode,
 } from "./review-submission";
 
 const payload: ReviewSubmission = {
@@ -221,6 +223,131 @@ describe("typed terminal review boundary", () => {
         evaluate({ parts: previousParts, responseMessages: [], attestations })
           .status,
       ).toBe("invalid");
+    }
+  });
+
+  test("diagnostic codes identify exact failed checks without raw payload", () => {
+    const fixtures = [
+      [{ attestations: null }, "attestation_container"],
+      [{ finishReason: "error" }, "finish_reason"],
+      [{ previousParts: parts }, "nonfresh_marker"],
+      [{ responseMessages: [] }, "sdk_call_count"],
+      [{ responseMessages: [responseMessages[0]] }, "sdk_result_count"],
+      [{ attestations: [] }, "attestation_count"],
+      [{ parts: [...parts, submissionPart] }, "ui_receipt"],
+      [{ attestations: [{ toolCallId: "current" }] }, "attestation_shape"],
+      [
+        { attestations: [{ toolCallId: "current", payload: {} }] },
+        "attestation_payload",
+      ],
+      [{ attestations: [{ toolCallId: "other", payload }] }, "attestation_id"],
+      [
+        {
+          attestations: [
+            {
+              toolCallId: "current",
+              payload: { ...payload, summary: "Synthetic different summary" },
+            },
+          ],
+        },
+        "attestation_mismatch",
+      ],
+      [
+        {
+          responseMessages: [
+            {
+              role: "assistant",
+              content: [{ ...call, providerExecuted: true }],
+            },
+            responseMessages[1],
+          ],
+        },
+        "provider_executed",
+      ],
+      [
+        {
+          responseMessages: [
+            {
+              role: "assistant",
+              content: [{ ...call, toolName: "github_read" }],
+            },
+            responseMessages[1],
+          ],
+        },
+        "sdk_tool_name",
+      ],
+      [
+        {
+          responseMessages: [
+            { role: "assistant", content: [{ ...call, toolCallId: "other" }] },
+            responseMessages[1],
+          ],
+        },
+        "sdk_id",
+      ],
+      [
+        {
+          responseMessages: [
+            responseMessages[0],
+            {
+              role: "tool",
+              content: [
+                {
+                  ...result,
+                  output: { type: "text", value: JSON.stringify(receipt) },
+                },
+              ],
+            },
+          ],
+        },
+        "sdk_output_kind",
+      ],
+      [
+        {
+          responseMessages: [
+            responseMessages[0],
+            {
+              role: "tool",
+              content: [
+                {
+                  ...result,
+                  output: {
+                    type: "json",
+                    value: {
+                      ...receipt,
+                      payload: {
+                        ...payload,
+                        summary: "Synthetic different summary",
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+        "sdk_receipt_mismatch",
+      ],
+    ] as const;
+    for (const [overrides, reason] of fixtures) {
+      const evaluation = evaluate(overrides);
+      expect(evaluation).toEqual({ status: "invalid", reason });
+      expect(reviewSubmissionDiagnosticCode(evaluation)).toBe(reason);
+      expect(readReviewSubmissionDiagnosticCode(reason)).toBe(reason);
+      expect(JSON.stringify(evaluation)).not.toContain(payload.summary);
+    }
+    expect(reviewSubmissionDiagnosticCode(evaluate())).toBe("accepted");
+    expect(readReviewSubmissionDiagnosticCode("accepted")).toBe("accepted");
+    expect(readReviewSubmissionDiagnosticCode("none")).toBe("none");
+    for (const untrusted of [
+      payload.summary,
+      null,
+      undefined,
+      { code: "sdk_id" },
+      ["sdk_id"],
+      "SDK_ID",
+    ]) {
+      expect(readReviewSubmissionDiagnosticCode(untrusted)).toBe("unavailable");
     }
   });
 

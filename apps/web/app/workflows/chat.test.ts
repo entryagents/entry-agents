@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import type { LanguageModelUsage, UIMessageChunk } from "ai";
 import type { AvailableModelCost } from "@/lib/models";
+import type { WebAgentUIMessage } from "@/app/types";
 import {
   applySpendToBudgets,
   buildSubagentBillingReference,
@@ -1934,6 +1935,18 @@ describe("runAgentWorkflow", () => {
       else expect(finalized.assistantText).toContain(payload.summary);
       expect(finalized.assistantText).not.toContain("Unpublished synthetic");
       expect(spies.persistFinalAssistantMessage).toHaveBeenCalledTimes(1);
+      const persisted = spies.persistFinalAssistantMessage.mock.calls[0]?.[1] as
+        | WebAgentUIMessage
+        | undefined;
+      if (spoofed) {
+        expect(persisted?.metadata?.reviewSubmissionDiagnostic).toEqual({
+          beforeBoundary: "attestation_count",
+          afterBoundary: "attestation_count",
+          metadataReconstructed: false,
+        });
+      } else {
+        expect(persisted?.metadata?.reviewSubmissionDiagnostic).toBeUndefined();
+      }
     },
   );
 

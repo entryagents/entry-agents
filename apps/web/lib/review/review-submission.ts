@@ -11,10 +11,66 @@ type Submission = {
   toolCallId: string;
   text: string;
 };
+const rejectionCodes = [
+  "attestation_container",
+  "finish_reason",
+  "nonfresh_marker",
+  "prior_submission",
+  "sdk_call_count",
+  "sdk_result_count",
+  "attestation_count",
+  "ui_receipt",
+  "attestation_shape",
+  "attestation_payload",
+  "attestation_id",
+  "attestation_mismatch",
+  "provider_executed",
+  "sdk_tool_name",
+  "sdk_id",
+  "sdk_output_kind",
+  "sdk_receipt_mismatch",
+  "pending_interaction",
+  "unsettled_tool",
+] as const;
+
+export type ReviewSubmissionRejection = (typeof rejectionCodes)[number];
 type Evaluation =
   | { status: "none" }
-  | { status: "invalid" }
+  | { status: "invalid"; reason: ReviewSubmissionRejection }
   | ({ status: "accepted" } & Submission);
+
+export type ReviewSubmissionDiagnosticCode =
+  | ReviewSubmissionRejection
+  | "accepted"
+  | "none"
+  | "unavailable";
+
+export type ReviewSubmissionDiagnostic = {
+  beforeBoundary: ReviewSubmissionDiagnosticCode;
+  afterBoundary: ReviewSubmissionRejection;
+  metadataReconstructed: boolean | null;
+};
+
+function invalid(reason: ReviewSubmissionRejection): Evaluation {
+  return { status: "invalid", reason };
+}
+
+/** Project only fixed diagnostic labels; never serialize text, input, output,
+ * IDs, hashes, or arbitrary strings from the provider/step boundary. */
+export function reviewSubmissionDiagnosticCode(
+  evaluation: Evaluation,
+): ReviewSubmissionDiagnosticCode {
+  return evaluation.status === "invalid"
+    ? evaluation.reason
+    : evaluation.status;
+}
+
+export function readReviewSubmissionDiagnosticCode(
+  value: unknown,
+): ReviewSubmissionDiagnosticCode {
+  if (value === "accepted" || value === "none") return value;
+  return rejectionCodes.find((code) => code === value) ?? "unavailable";
+}
 
 const uiToolType = `tool-${REVIEW_SUBMISSION_TOOL}`;
 
@@ -108,7 +164,8 @@ export function evaluatePrReviewSubmission(params: {
 }): Evaluation {
   // Durable workflow results cross a serialization boundary. A present malformed
   // attestation must never fall back to text publication or be treated as absent.
-  if (!Array.isArray(params.attestations)) return { status: "invalid" };
+  if (!Array.isArray(params.attestations))
+    return invalid("attestation_container");
   const current = terminalParts(params.parts);
   const modelCalls: Part[] = [];
   const results: Part[] = [];
@@ -134,46 +191,54 @@ export function evaluatePrReviewSubmission(params: {
   // The model may emit narration in the same step; it is never part of the
   // selected payload. A length/error/unknown outcome is not a completed action.
   if (params.finishReason !== "tool-calls" && params.finishReason !== "stop")
-    return { status: "invalid" };
+    return invalid("finish_reason");
   const markerCount = (parts: readonly unknown[]) =>
     parts.filter((part) => record(part)?.type === "step-start").length;
+  if (markerCount(params.parts) <= markerCount(params.previousParts))
+    return invalid("nonfresh_marker");
   if (
-    markerCount(params.parts) <= markerCount(params.previousParts) ||
     params.previousParts.some((part) => {
       const p = record(part);
       return p !== null && isSubmissionAttempt(p);
-    }) ||
-    modelCalls.length !== 1 ||
-    results.length !== 1 ||
-    params.attestations.length !== 1
+    })
   )
-    return { status: "invalid" };
+    return invalid("prior_submission");
+  if (modelCalls.length !== 1) return invalid("sdk_call_count");
+  if (results.length !== 1) return invalid("sdk_result_count");
+  if (params.attestations.length !== 1) return invalid("attestation_count");
   const receipt = extractTerminalReviewSubmission(params.parts);
+  if (!receipt) return invalid("ui_receipt");
   const [call] = modelCalls;
   const [result] = results;
   const attestation = record(params.attestations[0]);
-  const attested = validateReviewSubmission(attestation?.payload);
-  const output = record(result?.output);
   if (
-    !receipt ||
-    !call ||
-    !result ||
     !attestation ||
     Object.keys(attestation).length !== 2 ||
     !Object.hasOwn(attestation, "toolCallId") ||
-    !Object.hasOwn(attestation, "payload") ||
-    !attested ||
-    attestation.toolCallId !== receipt.toolCallId ||
-    canonical(attested) !== receipt.text ||
-    call.providerExecuted === true ||
-    result.providerExecuted === true ||
-    call.toolName !== REVIEW_SUBMISSION_TOOL ||
-    result.toolName !== REVIEW_SUBMISSION_TOOL ||
-    call.toolCallId !== receipt.toolCallId ||
-    result.toolCallId !== receipt.toolCallId ||
-    output?.type !== "json" ||
-    parseReceipt(call.input, output.value) !== receipt.text
+    !Object.hasOwn(attestation, "payload")
   )
-    return { status: "invalid" };
+    return invalid("attestation_shape");
+  const attested = validateReviewSubmission(attestation.payload);
+  if (!attested) return invalid("attestation_payload");
+  if (attestation.toolCallId !== receipt.toolCallId)
+    return invalid("attestation_id");
+  if (canonical(attested) !== receipt.text)
+    return invalid("attestation_mismatch");
+  if (call?.providerExecuted === true || result?.providerExecuted === true)
+    return invalid("provider_executed");
+  if (
+    call?.toolName !== REVIEW_SUBMISSION_TOOL ||
+    result?.toolName !== REVIEW_SUBMISSION_TOOL
+  )
+    return invalid("sdk_tool_name");
+  if (
+    call.toolCallId !== receipt.toolCallId ||
+    result.toolCallId !== receipt.toolCallId
+  )
+    return invalid("sdk_id");
+  const output = record(result.output);
+  if (output?.type !== "json") return invalid("sdk_output_kind");
+  if (parseReceipt(call.input, output.value) !== receipt.text)
+    return invalid("sdk_receipt_mismatch");
   return { status: "accepted", ...receipt };
 }
