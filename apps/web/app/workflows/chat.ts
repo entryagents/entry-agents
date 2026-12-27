@@ -75,6 +75,7 @@ import {
   canScheduleRetryRecovery,
   decideTerminalReconcileNeeded,
   decideTerminalTelemetryNeeded,
+  exhaustedGatewaySdkRetries,
   findProviderApiError,
   isRecoverableStepError,
   isTerminalProviderApiError,
@@ -8915,7 +8916,8 @@ const runAgentStep = async (
     // Preserve the SDK retry exhaustion envelope before the underlying
     // provider error is unwrapped for status/timing and safe UI reporting.
     const terminalProviderError =
-      isTerminalProviderApiError(stepError) ||
+      (abortDisposition !== "provider_interruption" &&
+        exhaustedGatewaySdkRetries(stepError)) ||
       isTerminalProviderApiError(errorWithStepTiming);
     const recoveryAction = terminalProviderError
       ? undefined

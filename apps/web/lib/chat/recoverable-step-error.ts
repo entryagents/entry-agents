@@ -146,7 +146,7 @@ function gatewayExhaustedRequestId(error: unknown): string | undefined {
  * another whole durable recovery storm. Single/mixed errors, raw 502,
  * ordinary 503/429 and context/transport recovery remain unchanged.
  */
-function exhaustedGatewaySdkRetries(error: unknown): boolean {
+export function exhaustedGatewaySdkRetries(error: unknown): boolean {
   const seen = new Set<unknown>();
   const queue = [error];
   while (queue.length && seen.size < 8) {

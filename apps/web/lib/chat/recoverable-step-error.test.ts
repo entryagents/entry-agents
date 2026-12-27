@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { resolveTerminalTelemetryRetryStopCause } from "../../app/workflows/workflow-telemetry-tracker";
 import {
+  exhaustedGatewaySdkRetries,
   findProviderApiError,
   isRecoverableStepError,
   isTerminalProviderApiError,
@@ -149,9 +150,24 @@ describe("verified Gateway exhausted SDK retry envelope", () => {
   }
   it("does not schedule another storm after 3 distinct verified gateway requests", () => {
     const wrapped = new Error("workflow wrapper", { cause: envelope() });
+    expect(exhaustedGatewaySdkRetries(wrapped)).toBe(true);
     expect(isTerminalProviderApiError(wrapped)).toBe(true);
     expect(isRecoverableStepError(wrapped)).toBe(false);
     expect(isWorkflowStepAutoRecoverable(wrapped)).toBe(false);
+  });
+  it("isolates the raw gateway predicate from ordinary terminal provider status", () => {
+    const terminal = Object.assign(new Error("Provider unavailable"), {
+      name: "AI_APICallError",
+      statusCode: 404,
+      isRetryable: false,
+    });
+    const mixed = Object.assign(
+      envelope([apiError(1), apiError(2), apiError(3, { statusCode: 404 })]),
+      { lastError: terminal },
+    );
+    const wrapped = new Error("workflow wrapper", { cause: mixed });
+    expect(exhaustedGatewaySdkRetries(wrapped)).toBe(false);
+    expect(isTerminalProviderApiError(wrapped)).toBe(true);
   });
   it.each([
     ["single raw 502", apiError(1)],
@@ -214,6 +230,7 @@ describe("verified Gateway exhausted SDK retry envelope", () => {
     ],
     ["plain text mimic", new Error(message)],
   ] as const)("keeps ordinary recovery for %s", (_label, error) => {
+    expect(exhaustedGatewaySdkRetries(error)).toBe(false);
     expect(isTerminalProviderApiError(error)).toBe(false);
     expect(isWorkflowStepAutoRecoverable(error)).toBe(true);
   });
