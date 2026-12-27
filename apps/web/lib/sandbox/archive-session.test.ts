@@ -15,7 +15,14 @@ interface TestSessionRecord {
   prNumber: number | null;
   prStatus: "open" | "merged" | "closed" | null;
   sandboxState:
-    | { type: "modal"; volumeName?: string; expiresAt?: number }
+    | {
+        type: "modal";
+        volumeName?: string;
+        sandboxId?: string;
+        expiresAt?: number;
+      }
+    | { type: "novita"; sandboxId: string; expiresAt?: number }
+    | { type: "boxd"; machineId: string; machineName: string }
     | { type: "local" }
     | null;
   snapshotUrl: string | null;
@@ -64,6 +71,7 @@ type MockFindPullRequestResult =
 
 let sessionRecord: TestSessionRecord | null = null;
 let sandboxQueue: MockSandbox[] = [];
+let siblingSessions: TestSessionRecord[] = [];
 
 const spies = {
   getSessionById: mock(async (_sessionId: string) => {
@@ -78,6 +86,7 @@ const spies = {
         : null,
     };
   }),
+  getSessionsByUserId: mock(async () => siblingSessions),
   updateSession: mock(
     async (_sessionId: string, patch: Record<string, unknown>) => {
       if (!sessionRecord) {
@@ -132,7 +141,7 @@ const spies = {
 mock.module("@/lib/db/sessions", () => ({
   getSessionById: spies.getSessionById,
   updateSession: spies.updateSession,
-  getSessionsByUserId: async () => [],
+  getSessionsByUserId: spies.getSessionsByUserId,
 }));
 
 mock.module("@entry-agents/sandbox", () => ({
@@ -207,6 +216,7 @@ function createMockSandbox(overrides: Partial<MockSandbox> = {}): MockSandbox {
 beforeEach(() => {
   sessionRecord = makeSessionRecord();
   sandboxQueue = [];
+  siblingSessions = [];
   Object.values(spies).forEach((spy) => spy.mockClear());
 
   spies.getUserGitHubToken.mockImplementation(async () => "repo-token");
@@ -239,6 +249,13 @@ describe("archiveSession", () => {
 
   test("refreshes merged PR status before archiving", async () => {
     const { archiveSession } = await archiveSessionModulePromise;
+    sessionRecord = makeSessionRecord({
+      sandboxState: {
+        type: "boxd",
+        machineId: "known-machine",
+        machineName: "entry-workspace",
+      },
+    });
 
     sandboxQueue = [createMockSandbox(), createMockSandbox()];
     spies.getPullRequestStatus.mockImplementation(async () => ({
@@ -265,68 +282,64 @@ describe("archiveSession", () => {
   });
 });
 
+describe("retired workspace references", () => {
+  const retainedStates = [
+    {
+      type: "modal" as const,
+      volumeName: "legacy-volume",
+      expiresAt: Date.now() + 600_000,
+    },
+    {
+      type: "modal" as const,
+      sandboxId: "legacy-modal-id",
+      expiresAt: Date.now() + 600_000,
+    },
+    {
+      type: "novita" as const,
+      sandboxId: "legacy-novita-id",
+      expiresAt: Date.now() + 600_000,
+    },
+    { type: "modal" as const, volumeName: "legacy-volume-only" },
+  ];
+  const cases = retainedStates.flatMap((state) =>
+    [null, "verified-snapshot-reference"].map((snapshotUrl) => ({
+      state,
+      snapshotUrl,
+    })),
+  );
+  test.each(cases)(
+    "archive guards preserve retired reference and snapshot (%o)",
+    async ({ state, snapshotUrl }) => {
+      const { archiveSession, finalizeArchivedSessionSandboxInline } =
+        await archiveSessionModulePromise;
+      const { archiveSandboxStopWorkflow } =
+        await import("@/app/workflows/archive-sandbox-stop");
+      sessionRecord = makeSessionRecord({ sandboxState: state, snapshotUrl });
+      // Even an active sibling sharing the same handle must not cause detach.
+      siblingSessions = [
+        makeSessionRecord({ id: "sibling", sandboxState: state }),
+      ];
+      await archiveSession("session-1", { logPrefix: "[Test]" });
+      expect(spies.connectSandbox).not.toHaveBeenCalled();
+      const patchesBeforeFinalizers = spies.updateSession.mock.calls.length;
+      await finalizeArchivedSessionSandboxInline("session-1", "[Test]");
+      expect(await archiveSandboxStopWorkflow("session-1", "[Test]")).toEqual({
+        action: "skipped",
+        reason: "retired-workspace-retained",
+      });
+      expect(spies.connectSandbox).not.toHaveBeenCalled();
+      expect(spies.deleteModalSessionVolume).not.toHaveBeenCalled();
+      expect(spies.getSessionsByUserId).not.toHaveBeenCalled();
+      expect(spies.updateSession.mock.calls.length).toBe(
+        patchesBeforeFinalizers,
+      );
+      expect(sessionRecord?.sandboxState).toEqual(state);
+      expect(sessionRecord?.snapshotUrl).toBe(snapshotUrl);
+    },
+  );
+});
+
 describe("finalizeArchivedSessionSandboxInline", () => {
-  test("clears runtime sandbox state when finalization fails without a snapshot", async () => {
-    const { archiveSession, finalizeArchivedSessionSandboxInline } =
-      await archiveSessionModulePromise;
-
-    const result = await archiveSession("session-1", { logPrefix: "[Test]" });
-    expect(result.archiveTriggered).toBe(true);
-
-    // sandboxQueue is empty, so connectSandbox() throws inside finalize --
-    // exercising the failure/recovery path.
-    await finalizeArchivedSessionSandboxInline("session-1", "[Test]");
-
-    const updateCalls = spies.updateSession.mock.calls as Array<
-      [string, Record<string, unknown>]
-    >;
-
-    expect(updateCalls).toHaveLength(2);
-    const recoveryPatch = updateCalls[1]?.[1];
-
-    expect(recoveryPatch).toMatchObject({
-      lifecycleState: "archived",
-      sandboxExpiresAt: null,
-      hibernateAfter: null,
-      lifecycleError: "Archive finalization failed: sandbox connection failed",
-      // The Volume survives: it is the session's durable workspace, so
-      // clearing runtime state must not orphan it.
-      sandboxState: {
-        type: "modal",
-        volumeName: "entry-workspace-session-1",
-      },
-    });
-
-    expect(sessionRecord?.sandboxState).toEqual({
-      type: "modal",
-      volumeName: "entry-workspace-session-1",
-    });
-  });
-
-  test("deletes the Modal Volume when the archived session owns one", async () => {
-    const { finalizeArchivedSessionSandboxInline } =
-      await archiveSessionModulePromise;
-
-    sessionRecord = makeSessionRecord({
-      status: "archived",
-      sandboxState: {
-        type: "modal",
-        volumeName: "entry-workspace-session-1",
-        expiresAt: Date.now() + 60_000,
-      },
-      snapshotUrl: null,
-      lifecycleError: null,
-    });
-    sandboxQueue = [createMockSandbox()];
-
-    await finalizeArchivedSessionSandboxInline("session-1", "[Test]");
-
-    expect(sandboxQueue).toHaveLength(0);
-    expect(spies.deleteModalSessionVolume).toHaveBeenCalledWith(
-      "entry-workspace-session-1",
-    );
-  });
-
   test("does not delete any volume for a sandbox without one", async () => {
     const { finalizeArchivedSessionSandboxInline } =
       await archiveSessionModulePromise;
@@ -340,68 +353,5 @@ describe("finalizeArchivedSessionSandboxInline", () => {
     await finalizeArchivedSessionSandboxInline("session-1", "[Test]");
 
     expect(spies.deleteModalSessionVolume).not.toHaveBeenCalled();
-  });
-
-  test("still archives when the volume deletion fails", async () => {
-    const { finalizeArchivedSessionSandboxInline } =
-      await archiveSessionModulePromise;
-
-    sessionRecord = makeSessionRecord({
-      status: "archived",
-      sandboxState: {
-        type: "modal",
-        volumeName: "entry-workspace-session-1",
-        expiresAt: Date.now() + 60_000,
-      },
-    });
-    sandboxQueue = [createMockSandbox()];
-    spies.deleteModalSessionVolume.mockImplementation(async () => {
-      throw new Error("volume delete rejected");
-    });
-
-    await finalizeArchivedSessionSandboxInline("session-1", "[Test]");
-
-    // Losing the volume costs money, not the session's ability to archive.
-    const updateCalls = spies.updateSession.mock.calls as Array<
-      [string, Record<string, unknown>]
-    >;
-    expect(sandboxQueue).toHaveLength(0);
-    expect(spies.deleteModalSessionVolume).toHaveBeenCalledWith(
-      "entry-workspace-session-1",
-    );
-    expect(updateCalls[0]?.[1]).toMatchObject({
-      lifecycleState: "archived",
-      lifecycleError: null,
-    });
-  });
-
-  test("preserves runtime sandbox state when finalization fails but snapshot already exists", async () => {
-    const { archiveSession, finalizeArchivedSessionSandboxInline } =
-      await archiveSessionModulePromise;
-
-    sessionRecord = makeSessionRecord({ snapshotUrl: "snapshot-existing" });
-
-    const result = await archiveSession("session-1", { logPrefix: "[Test]" });
-    expect(result.archiveTriggered).toBe(true);
-
-    await finalizeArchivedSessionSandboxInline("session-1", "[Test]");
-
-    const updateCalls = spies.updateSession.mock.calls as Array<
-      [string, Record<string, unknown>]
-    >;
-
-    expect(updateCalls).toHaveLength(2);
-    const recoveryPatch = updateCalls[1]?.[1];
-
-    expect(recoveryPatch?.lifecycleError).toBe(
-      "Archive finalization failed: sandbox connection failed",
-    );
-    expect(recoveryPatch?.sandboxState).toBeUndefined();
-    expect(sessionRecord?.sandboxState).toEqual(
-      expect.objectContaining({
-        type: "modal",
-        volumeName: "entry-workspace-session-1",
-      }),
-    );
   });
 });

@@ -9,6 +9,7 @@ import {
   canOperateOnSandbox,
   clearSandboxState,
   getModalVolumeName,
+  isRetiredSandboxState,
 } from "./utils";
 
 type SessionRecord = NonNullable<Awaited<ReturnType<typeof getSessionById>>>;
@@ -42,7 +43,10 @@ async function refreshArchiveGitState(
   currentSession: SessionRecord,
   logPrefix: string,
 ): Promise<SessionUpdateInput> {
-  if (!canOperateOnSandbox(currentSession.sandboxState)) {
+  if (
+    isRetiredSandboxState(currentSession.sandboxState) ||
+    !canOperateOnSandbox(currentSession.sandboxState)
+  ) {
     return {};
   }
 
@@ -163,6 +167,10 @@ export async function finalizeArchivedSessionSandboxInline(
     if (!archivedSession || archivedSession.status !== "archived") {
       return;
     }
+    // A retired adapter cannot verify the fate of its disk or VM. Retain the
+    // entire recovery reference and any independent snapshot, even when a
+    // sibling session used the same legacy workspace.
+    if (isRetiredSandboxState(archivedSession.sandboxState)) return;
     if (!canOperateOnSandbox(archivedSession.sandboxState)) {
       return;
     }
@@ -205,6 +213,13 @@ export async function finalizeArchivedSessionSandboxInline(
 
     if (sharedWithActiveSibling) {
       // Another active chat is using this shared sandbox; detach only.
+      const latest = await getSessionById(sessionId);
+      if (
+        !latest ||
+        latest.status !== "archived" ||
+        isRetiredSandboxState(latest.sandboxState)
+      )
+        return;
       await updateSession(sessionId, {
         snapshotUrl: null,
         snapshotCreatedAt: null,
@@ -228,11 +243,25 @@ export async function finalizeArchivedSessionSandboxInline(
       !isAdmin &&
       getPlanDefinition(billingState.plan).id === "free";
 
+    const beforeStop = await getSessionById(sessionId);
+    if (
+      !beforeStop ||
+      beforeStop.status !== "archived" ||
+      isRetiredSandboxState(beforeStop.sandboxState)
+    )
+      return;
     const sandbox = await connectSandbox(archivedSession.sandboxState);
     if (isFreeUser) {
       // Suspend (do not destroy) free-tier sandbox and keep its handle so a
       // future chat can re-attach it instead of spinning up a new VM.
       await sandbox.stop();
+      const latest = await getSessionById(sessionId);
+      if (
+        !latest ||
+        latest.status !== "archived" ||
+        isRetiredSandboxState(latest.sandboxState)
+      )
+        return;
       await updateSession(sessionId, {
         snapshotUrl: null,
         snapshotCreatedAt: null,
@@ -249,6 +278,14 @@ export async function finalizeArchivedSessionSandboxInline(
     } else {
       await sandbox.stop();
     }
+
+    const latest = await getSessionById(sessionId);
+    if (
+      !latest ||
+      latest.status !== "archived" ||
+      isRetiredSandboxState(latest.sandboxState)
+    )
+      return;
 
     // A Modal Volume is a BILLED resource that survives the sandbox, so
     // archiving must reclaim it. Deleting the volume after the sandbox is
@@ -289,7 +326,11 @@ export async function finalizeArchivedSessionSandboxInline(
 
     try {
       const sessionAfterFailure = await getSessionById(sessionId);
-      if (!sessionAfterFailure || sessionAfterFailure.status !== "archived") {
+      if (
+        !sessionAfterFailure ||
+        sessionAfterFailure.status !== "archived" ||
+        isRetiredSandboxState(sessionAfterFailure.sandboxState)
+      ) {
         return;
       }
 

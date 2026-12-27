@@ -2,6 +2,7 @@ import {
   canOperateOnSandbox,
   clearSandboxState,
   isSandboxNotFoundError,
+  isRetiredSandboxState,
 } from "@/lib/sandbox/utils";
 
 /**
@@ -35,6 +36,9 @@ async function finalizeArchivedSandboxStep(
   const session = await getSessionById(sessionId);
   if (!session || session.status !== "archived") {
     return { action: "skipped", reason: "not-archived" };
+  }
+  if (isRetiredSandboxState(session.sandboxState)) {
+    return { action: "skipped", reason: "retired-workspace-retained" };
   }
   if (!canOperateOnSandbox(session.sandboxState)) {
     return { action: "already-clear" };
@@ -72,6 +76,10 @@ async function finalizeArchivedSandboxStep(
   const latest = await getSessionById(sessionId);
   if (!latest || latest.status !== "archived") {
     return { action: "skipped", reason: "no-longer-archived" };
+  }
+
+  if (isRetiredSandboxState(latest.sandboxState)) {
+    return { action: "skipped", reason: "retired-workspace-retained" };
   }
 
   await updateSession(sessionId, {
