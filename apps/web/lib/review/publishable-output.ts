@@ -67,9 +67,79 @@ function terminalJson(text: string): Record<string, unknown> | null {
   }
 }
 
+/** Recover only a non-blocking, incomplete review with no findings. A
+ * terminal model may narrate before its final result; that prefix is never a
+ * publishable field. Keep this separate from the strict parser used by mentions
+ * and other consumers. Do not recover ambiguous Markdown or JSON. */
+function recoverTerminalComment(text: string): Record<string, unknown> | null {
+  // A recovered result is small (no findings); bound scanning of the prefix.
+  if (
+    text.length > 16_384 ||
+    containsPrivateOutput(text) ||
+    text.includes("~~~")
+  )
+    return null;
+  const fences = [...text.matchAll(/`{3,}/g)];
+  if (fences.length !== 2 || fences.some((fence) => fence[0].length !== 3))
+    return null;
+  const start = fences[0]?.index;
+  if (
+    start === undefined ||
+    start === 0 ||
+    text[start - 1] !== "\n" ||
+    !text.slice(0, start).trim() ||
+    /<[!/?a-z]/i.test(text.slice(0, start))
+  )
+    return null;
+  const fenced = text.slice(start);
+  const parsed = terminalJson(fenced);
+  if (
+    !parsed ||
+    parsed.verdict !== "comment" ||
+    (parsed.coverage !== "partial" && parsed.coverage !== "unverified") ||
+    !Array.isArray(parsed.findings) ||
+    parsed.findings.length !== 0 ||
+    !safePublicField(parsed.summary, 3500)
+  )
+    return null;
+  const allowed = new Set([
+    "verdict",
+    "coverage",
+    "summary",
+    "findings",
+    "confidence",
+  ]);
+  if (
+    Object.keys(parsed).some((key) => !allowed.has(key)) ||
+    (parsed.confidence !== undefined &&
+      parsed.confidence !== null &&
+      (typeof parsed.confidence !== "number" ||
+        !Number.isFinite(parsed.confidence) ||
+        parsed.confidence < 0 ||
+        parsed.confidence > 5))
+  )
+    return null;
+
+  // JSON.parse accepts duplicate keys (including Unicode-escaped aliases).
+  // This accepted shape contains only scalar fields plus an empty array.
+  // Scan complete JSON string tokens, not substrings inside string values:
+  // only a token immediately followed by a colon is a property key.
+  const seen = new Set<string>();
+  for (const token of fenced.matchAll(/"(?:[^"\\]|\\.)*"/g)) {
+    const end = (token.index ?? 0) + token[0].length;
+    if (!/^\s*:/.test(fenced.slice(end))) continue;
+    const key = JSON.parse(token[0]) as string;
+    if (!allowed.has(key) || seen.has(key)) return null;
+    seen.add(key);
+  }
+  if (seen.size !== Object.keys(parsed).length) return null;
+  return parsed;
+}
+
 export function extractPrReviewPayload(
   assistantText: string,
   verifiedCoverage = false,
+  options: { recoverTerminalComment?: boolean } = {},
 ): {
   verdict: "approve" | "comment" | "request_changes";
   summary: string;
@@ -84,7 +154,12 @@ export function extractPrReviewPayload(
     confidence: null,
     isStructuredReview: false,
   };
-  const parsed = terminalJson(assistantText);
+  const strict = terminalJson(assistantText);
+  const parsed =
+    strict ??
+    (options.recoverTerminalComment
+      ? recoverTerminalComment(assistantText)
+      : null);
   if (!parsed) return invalid;
   const verdict = parsed.verdict;
   if (

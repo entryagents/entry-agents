@@ -1334,6 +1334,7 @@ export async function finalizeAutomationOrPrReviewRun(params: {
         : extractPrReviewPayload(
             params.assistantText,
             Boolean(verifiedBaseSha),
+            { recoverTerminalComment: true },
           );
       if (isCustom ? !mentionReply : !extracted.isStructuredReview) {
         await finalizePrReviewRunRecord({
