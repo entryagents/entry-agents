@@ -1823,9 +1823,12 @@ async function publicCheck(page, viewport, theme, state, name) {
   await delay(300);
   await capture(page, name + "-initial");
   const metrics = await page.evaluate(
-    `(()=>({width:innerWidth,scrollWidth:document.documentElement.scrollWidth,heading:document.querySelector('h1').innerText}))()`,
+    `(()=>({width:innerWidth,clientWidth:document.documentElement.clientWidth,scrollWidth:document.documentElement.scrollWidth,heading:document.querySelector('h1').innerText}))()`,
   );
-  equal(metrics.scrollWidth, metrics.width, "No document overflow");
+  assert.ok(
+    metrics.scrollWidth <= metrics.clientWidth,
+    "No document overflow: " + JSON.stringify(metrics),
+  );
   if (state === "landing") {
     await bodyContains(page, "The agent keeps shipping.");
     if (viewport.mobile) {
@@ -1945,6 +1948,12 @@ async function publicCheck(page, viewport, theme, state, name) {
     } else {
       await bodyContains(page, "Loading branches...");
       await press(page, "Escape");
+      await page.wait(
+        "!document.querySelector('[placeholder=\"Search branches...\"]')",
+      );
+      await page.wait(
+        "document.activeElement.getAttribute('aria-label')?.startsWith('Select Git branch')",
+      );
       await focus(page, ".sable-cmp-card textarea");
       await page.send("Input.insertText", { text: "Default branch fixture" });
       await press(page, "Enter");
