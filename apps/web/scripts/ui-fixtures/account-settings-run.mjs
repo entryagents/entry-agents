@@ -1,5 +1,6 @@
 // Opt-in local settings route contract. Uses the existing CDP driver.
 import assert from "node:assert/strict";
+import { assertSettingsHeading } from "./settings-heading-contract.mjs";
 import { createServer } from "node:http";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -116,6 +117,16 @@ try {
           await page.screenshot(),
         );
       if (!baseline) {
+        await assertSettingsHeading(
+          page,
+          v,
+          {
+            profile: "Profile",
+            preferences: "Preferences",
+            models: "Models",
+            usage: "Usage",
+          }[path],
+        );
         if (path === "profile") {
           if (state === "ready" || state === "stale-usage")
             assert.ok(/Total prompts\s+123/.test(data.text));

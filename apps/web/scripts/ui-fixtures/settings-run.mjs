@@ -1,5 +1,6 @@
 // Opt-in local settings route contract. Uses the existing CDP driver.
 import assert from "node:assert/strict";
+import { assertSettingsHeading } from "./settings-heading-contract.mjs";
 import { createServer } from "node:http";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -99,6 +100,17 @@ try {
           await page.screenshot(),
         );
       if (!baseline) {
+        await assertSettingsHeading(
+          page,
+          v,
+          {
+            connections: "Integrations",
+            "mcp-servers": "Custom MCP tools",
+            secrets: "API keys",
+            plugins: "Plugins",
+            skills: "Agent skills",
+          }[path],
+        );
         assert.equal(
           data.links.length,
           ["skills", "plugins"].includes(path) ? 2 : 3,
