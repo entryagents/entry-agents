@@ -392,11 +392,19 @@ const commitFiles: DiffFile[] = [
 // No API request can reach Entry. Server actions are separately replaced at
 // bundling time; the browser driver also blocks every non-loopback request.
 let fixtureCreditMultiplier = 0.5;
+let fixtureCreditBalance: number | null = 320;
+let fixtureCreditAccount = "fixture-credit-owner";
 if (state.startsWith("credit-notice")) {
   localStorage.removeItem("entry:model-credit-notice:v1:fixture-credit-owner");
   Object.assign(window, {
     fixtureCreditMultiplier: (multiplier: number) => {
       fixtureCreditMultiplier = multiplier;
+    },
+    fixtureCreditBalance: (cents: number | null) => {
+      fixtureCreditBalance = cents;
+    },
+    fixtureCreditAccount: (account: string) => {
+      fixtureCreditAccount = account;
     },
   });
 }
@@ -420,13 +428,19 @@ window.fetch = Object.assign(
       }
       if (url.pathname === "/api/models") {
         return Response.json({
-          modelCreditValues: {
-            accountId: "fixture-credit-owner",
-            planId: "builder_monthly",
-            creditGrantCents: 1000,
-            dealsUpdatedAt: String(fixtureCreditMultiplier),
-            byModel: { "fixture-a": 1, "fixture-b": fixtureCreditMultiplier },
-          },
+          modelCreditValues:
+            fixtureCreditBalance === null
+              ? null
+              : {
+                  accountId: fixtureCreditAccount,
+                  planId: "builder_monthly",
+                  creditBalanceCents: fixtureCreditBalance,
+                  dealsUpdatedAt: String(fixtureCreditMultiplier),
+                  byModel: {
+                    "fixture-a": 1,
+                    "fixture-b": fixtureCreditMultiplier,
+                  },
+                },
         });
       }
     }
