@@ -1,0 +1,52 @@
+/* Shared neutral managed-run surfaces, density and touch controls. */
+.managed-hub-action {
+  min-height: 36px;
+}
+.managed-hub-menu [role="menuitem"] {
+  min-height: 36px;
+}
+.managed-dialog {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 2rem);
+  overflow: hidden;
+  padding: 0;
+  gap: 0;
+}
+.managed-dialog [data-slot="dialog-close"] {
+  display: flex;
+  width: 36px;
+  height: 36px;
+  align-items: center;
+  justify-content: center;
+}
+.managed-dialog-body {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.managed-dialog-footer {
+  flex-shrink: 0;
+  border-top: 1px solid var(--border);
+  padding: 12px 20px;
+  background: var(--background);
+}
+@media (pointer: coarse) {
+  .managed-hub-action,
+  .managed-hub-menu [role="menuitem"],
+  .managed-dialog input:not([type="checkbox"]):not([type="radio"]),
+  .managed-dialog select,
+  .managed-dialog [data-slot="dialog-close"] {
+    min-height: 44px;
+  }
+  .managed-dialog input:not([type="checkbox"]):not([type="radio"]),
+  .managed-dialog select,
+  .managed-dialog textarea {
+    font-size: 16px;
+  }
+  .managed-hub-action[data-icon-button],
+  .managed-dialog [data-slot="dialog-close"] {
+    min-width: 44px;
+  }
+}
