@@ -1,5 +1,7 @@
 "use client";
 
+import { isImeComposing } from "@/lib/ime-keyboard";
+
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { SessionWithUnread } from "@/hooks/use-sessions";
@@ -79,6 +81,7 @@ export function QuickSwitch({
     };
 
     const onDown = (e: KeyboardEvent) => {
+      if (isImeComposing(e)) return;
       if (e.key === "Tab" && e.ctrlKey && !e.altKey && !e.metaKey) {
         e.preventDefault();
         e.stopPropagation();

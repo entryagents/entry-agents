@@ -2,6 +2,8 @@
 
 import "./sable-composer.css";
 
+import { isImeComposing } from "@/lib/ime-keyboard";
+
 import type { AskUserQuestionInput } from "@entry-agents/agent";
 import {
   forwardRef,
@@ -1054,6 +1056,7 @@ export const ChatComposer = memo(
                         }
                       }}
                       onKeyDown={(e) => {
+                        if (isImeComposing(e.nativeEvent)) return;
                         if (
                           e.key === "Tab" &&
                           e.shiftKey &&

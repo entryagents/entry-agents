@@ -1,5 +1,7 @@
 "use client";
 
+import { isImeComposing } from "@/lib/ime-keyboard";
+
 import "./session-header.css";
 import {
   ArrowUpRight,
@@ -174,6 +176,7 @@ export function SessionHeader() {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return;
       const isGitPanelShortcut =
         event.code === "KeyB" &&
         (event.metaKey || event.ctrlKey) &&

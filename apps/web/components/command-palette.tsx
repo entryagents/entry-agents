@@ -1,5 +1,7 @@
 "use client";
 
+import { isImeComposing } from "@/lib/ime-keyboard";
+
 import {
   Activity,
   Blocks,
@@ -65,6 +67,7 @@ export function CommandPalette({
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return;
       if (
         (event.metaKey || event.ctrlKey) &&
         !event.shiftKey &&
