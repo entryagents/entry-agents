@@ -8,10 +8,12 @@ import {
 } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import SettingsShell from "../../app/settings/settings-shell";
 import AdminLayout from "../../app/settings/admin/layout";
+import AdminDangerPage from "../../app/settings/admin/danger/page";
 import AdminChatsPage from "../../app/settings/admin/chats/page";
 
 const query = new URLSearchParams(location.search);
 const state = query.get("state") ?? "ready";
+const danger = query.get("screen") === "danger";
 const calls: Array<{ method: string; url: string }> = [];
 Object.assign(window, { fixtureCalls: calls });
 window.fetch = Object.assign(
@@ -69,11 +71,13 @@ createRoot(document.querySelector("#root")!).render(
         bfcacheId: "admin-safety",
       }}
     >
-      <PathnameContext.Provider value="/settings/admin/chats">
+      <PathnameContext.Provider
+        value={danger ? "/settings/admin/danger" : "/settings/admin/chats"}
+      >
         <SearchParamsContext.Provider value={query}>
           <SettingsShell>
             <AdminLayout>
-              <AdminChatsPage />
+              {danger ? <AdminDangerPage /> : <AdminChatsPage />}
             </AdminLayout>
           </SettingsShell>
         </SearchParamsContext.Provider>

@@ -1,13 +1,8 @@
 "use client";
 
-import {
-  AlertTriangle,
-  Loader2,
-  RefreshCw,
-  ShieldAlert,
-  Trash2,
-} from "lucide-react";
+import { AlertTriangle, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
 import { useState } from "react";
+import Link from "next/link";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -32,9 +27,9 @@ import {
 } from "@/lib/admin/actions";
 
 export function DangerZoneSection() {
-  const [targetAction, setTargetAction] = useState<
-    "github" | "vercel" | "sandboxes" | "reconcile" | null
-  >(null);
+  const [targetAction, setTargetAction] = useState<"github" | "vercel" | null>(
+    null,
+  );
   const [isExecuting, setIsExecuting] = useState(false);
 
   async function handleConfirm() {
@@ -63,32 +58,6 @@ export function DangerZoneSection() {
         } else {
           toast.error(result.error ?? "Failed to revoke tokens");
         }
-      } else if (targetAction === "sandboxes") {
-        const res = await fetch("/api/admin/sandboxes", { method: "DELETE" });
-        const data = await res.json();
-        if (res.ok && data.success) {
-          toast.success("All Boxd Sandboxes Purged", {
-            description: `Successfully deleted ${data.deletedCount ?? 0} machines. Capacity restored.`,
-          });
-        } else {
-          toast.error("Failed to purge sandboxes", {
-            description: data.error || "Unknown error occurred",
-          });
-        }
-      } else if (targetAction === "reconcile") {
-        const res = await fetch("/api/admin/reconcile-runs", {
-          method: "POST",
-        });
-        const data = await res.json();
-        if (res.ok && data.success) {
-          toast.success("Database Reconciled", {
-            description: `Reset ${data.fixedChatsCount ?? 0} stale chats, ${data.fixedSessionsCount ?? 0} running sessions, cleared ${data.clearedLocksCount ?? 0} locks.`,
-          });
-        } else {
-          toast.error("Failed to reconcile runs", {
-            description: data.error || "Unknown error occurred",
-          });
-        }
       }
     } catch {
       toast.error("An unexpected error occurred");
@@ -111,53 +80,39 @@ export function DangerZoneSection() {
             Infrastructure maintenance
           </CardTitle>
           <CardDescription className="text-xs">
-            Reconcile runtime locks, clean stuck agent runs, and purge sandboxes
-            to free capacity
+            Inspect workspace capacity and workflow recovery evidence.
           </CardDescription>
         </CardHeader>
         <CardContent className="p-0">
           <div className="divide-y divide-border border-t border-border">
-            {/* Purge Boxd Sandboxes */}
-            <div className="flex flex-col justify-between gap-3 px-6 py-4 sm:flex-row sm:items-center">
+            <div className="flex flex-col gap-3 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <p className="text-sm font-medium text-foreground">
-                  Purge all active Boxd sandboxes
+                  Bulk deletion is disabled
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  Terminate all machines across Boxd cloud to free sandbox
-                  capacity
+                  Verify each workspace backup before deleting an individual
+                  machine.
                 </p>
               </div>
-              <Button
-                variant="outline"
-                size="sm"
-                className="shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
-                onClick={() => setTargetAction("sandboxes")}
-              >
-                <Trash2 className="mr-1.5 size-3.5" strokeWidth={1.5} />
-                Purge sandboxes
+              <Button asChild variant="outline" size="sm" className="shrink-0">
+                <Link href="/settings/admin/sandboxes">View sandbox costs</Link>
               </Button>
             </div>
-
-            {/* Reconcile Stale Runs */}
-            <div className="flex flex-col justify-between gap-3 px-6 py-4 sm:flex-row sm:items-center">
+            <div className="flex flex-col gap-3 px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <p className="text-sm font-medium text-foreground">
-                  Reconcile stale agent runs &amp; locks
+                  Blanket reconciliation is disabled
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  Reset chats stuck in queued or running with dead streams to
-                  idle and clear stale billing locks
+                  Recovery requires verified evidence for each individual run to
+                  avoid interrupting healthy work.
                 </p>
               </div>
-              <Button
-                variant="outline"
-                size="sm"
-                className="shrink-0"
-                onClick={() => setTargetAction("reconcile")}
-              >
-                <RefreshCw className="mr-1.5 size-3.5" strokeWidth={1.5} />
-                Reconcile runs
+              <Button asChild variant="outline" size="sm" className="shrink-0">
+                <Link href="/settings/admin/workflows">
+                  View workflow telemetry
+                </Link>
               </Button>
             </div>
           </div>
@@ -227,21 +182,13 @@ export function DangerZoneSection() {
               />
               {targetAction === "github"
                 ? "Revoke all GitHub tokens?"
-                : targetAction === "vercel"
-                  ? "Revoke all Vercel tokens?"
-                  : targetAction === "sandboxes"
-                    ? "Purge all Boxd sandboxes?"
-                    : "Reconcile stale runs & locks?"}
+                : "Revoke all Vercel tokens?"}
             </DialogTitle>
             <DialogDescription className="space-y-3">
               <span className="block">
                 {targetAction === "github"
                   ? "This will delete all GitHub account links and app installations for every user. All users will need to reconnect their GitHub account."
-                  : targetAction === "vercel"
-                    ? "This will delete all Vercel account links and invalidate every active session. All users — including you — will be logged out immediately."
-                    : targetAction === "sandboxes"
-                      ? "This will immediately terminate and delete every VM machine created on Boxd. Any active terminals will disconnect, freeing up machine capacity."
-                      : "This will scan the database for chats frozen in active states whose streams died, reset them to idle, clear billing run locks, and mark completed sessions."}
+                  : "This will delete all Vercel account links and invalidate every active session. All users — including you — will be logged out immediately."}
               </span>
               {targetAction === "vercel" && (
                 <span className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-600 dark:text-amber-400">
@@ -262,18 +209,14 @@ export function DangerZoneSection() {
               </Button>
             </DialogClose>
             <Button
-              variant={targetAction === "reconcile" ? "default" : "destructive"}
+              variant="destructive"
               onClick={handleConfirm}
               disabled={isExecuting}
             >
               {isExecuting ? (
                 <Loader2 className="size-4 animate-spin" strokeWidth={1.5} />
               ) : null}
-              {isExecuting
-                ? "Executing…"
-                : targetAction === "reconcile"
-                  ? "Reconcile now"
-                  : "Confirm & execute"}
+              {isExecuting ? "Executing…" : "Confirm & execute"}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -24,7 +24,7 @@ const result = await Bun.build({
         build.onLoad({ filter: /.*/, namespace: "fixture-admin" }, () => ({
           loader: "js",
           contents:
-            "export async function getAdminAlerts(){return []} export async function lookupAdminUsers(){return []}",
+            'export async function getAdminAlerts(){return []} export async function lookupAdminUsers(){return []} export async function revokeAllGitHubTokens(){throw new Error("Fixture blocks revoke")} export async function revokeAllVercelTokens(){throw new Error("Fixture blocks revoke")}',
         }));
         build.onResolve({ filter: /^@\/app\/providers$/ }, ({ path }) => ({
           path,

@@ -61,14 +61,23 @@ try {
   const origin = `http://127.0.0.1:${server.address().port}`;
   browser = await launchChrome(join(tmp, "profile"));
   const scenarios = [
-    ...viewports.map((v) => ({ v, state: "ready" })),
-    { v: viewports[0], state: "denied" },
+    ...viewports.flatMap((v) =>
+      ["chats", "danger"].map((screen) => ({ v, state: "ready", screen })),
+    ),
+    ...["chats", "danger"].map((screen) => ({
+      v: viewports[0],
+      state: "denied",
+      screen,
+    })),
   ];
-  for (const { v, state } of scenarios) {
+  for (const { v, state, screen } of process.argv.includes("--danger-only")
+    ? scenarios.filter((x) => x.screen === "danger")
+    : scenarios) {
     const page = await createPage(browser, origin, v);
     try {
       const query = new URLSearchParams({
         state,
+        screen,
         theme: v.mobile ? "light" : "dark",
       });
       await page.navigate("/index.html?" + query);
@@ -76,7 +85,7 @@ try {
         await page.wait(
           'document.querySelector("main")?.innerText.includes("404")',
         );
-      else {
+      else if (screen === "chats") {
         await page.wait(
           '[...document.querySelectorAll("main [role=tab]")].some(e=>e.textContent.includes("Sandbox & recovery ops"))',
         );
@@ -87,7 +96,10 @@ try {
         await page.wait(
           'document.querySelector("main")?.innerText.includes("Agent operations and capacity recovery")',
         );
-      }
+      } else
+        await page.wait(
+          'document.querySelector("main")?.innerText.includes("Infrastructure maintenance")',
+        );
       const data = await page.evaluate(
         `(()=>{const main=document.querySelector("main");return {text:main.innerText,bodyOverflow:document.documentElement.scrollWidth>innerWidth,mainOverflow:main.scrollWidth>main.clientWidth,buttons:[...main.querySelectorAll("button")].filter(e=>e.getClientRects().length).map(e=>({text:e.textContent.trim(),disabled:e.disabled})),calls:window.fixtureCalls};})()`,
       );
@@ -99,22 +111,49 @@ try {
       if (!baseline && state === "ready") {
         assert.ok(
           !data.buttons.some(
-            (x) => /Purge all|Reconcile stale/.test(x.text) && !x.disabled,
+            (x) =>
+              /Purge all|Reconcile stale|Purge sandboxes|Reconcile runs/.test(
+                x.text,
+              ) && !x.disabled,
           ),
         );
         assert.ok(data.text.includes("Blanket reconciliation is disabled"));
         assert.ok(data.text.includes("Bulk deletion is disabled"));
       }
+      if (state === "ready" && screen === "danger") {
+        const labels = ["Vercel", "GitHub"];
+        assert.equal(
+          data.buttons.filter((x) => x.text === "Revoke" && !x.disabled).length,
+          2,
+        );
+        for (let i = 0; i < labels.length; i++) {
+          await page.evaluate(
+            `[...document.querySelectorAll("main button")].filter(b=>b.textContent.trim()==="Revoke")[${i}].focus()`,
+          );
+          await page.key("Enter");
+          await page.wait(
+            `document.querySelector("[role=dialog]")?.innerText.includes("Revoke all ${labels[i]} tokens?")`,
+          );
+          await page.key("Escape");
+          await page.wait('!document.querySelector("[role=dialog]")');
+        }
+      }
+      assert.ok(
+        (await page.evaluate("window.fixtureCalls")).every(
+          (x) => x.method === "GET",
+        ),
+      );
       if (artifact)
         await writeFile(
-          join(artifact, `${state}-${v.width}.png`),
+          join(artifact, `${screen}-${state}-${v.width}.png`),
           await page.screenshot(),
         );
-      report.push({ width: v.width, state, ...data });
+      report.push({ width: v.width, screen, state, ...data });
       console.log(
         JSON.stringify({
           width: v.width,
           state,
+          screen,
           buttons: data.buttons,
           text: data.text.slice(-600),
           overflow: data.bodyOverflow || data.mainOverflow,
