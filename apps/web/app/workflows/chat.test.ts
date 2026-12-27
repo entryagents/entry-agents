@@ -879,7 +879,11 @@ mock.module("./chat-compaction", () => ({
   ),
 }));
 
-const { runAgentWorkflow } = await import("./chat");
+const {
+  runAgentWorkflow,
+  collectSubagentMessageHistory,
+  buildSubagentMessageHistory,
+} = await import("./chat");
 
 // ── Helpers ────────────────────────────────────────────────────────
 
@@ -1026,6 +1030,111 @@ beforeEach(() => {
       spy.mockImplementation(fallback as never);
     }
   }
+});
+
+describe("subagent history immutable prefix", () => {
+  function taskMessage(
+    index: number,
+    entries: number,
+    sessionId = String(index % 13),
+  ): WebAgentUIMessage {
+    return {
+      id: `message-${index}`,
+      role: "assistant",
+      parts: [
+        {
+          type: "tool-task",
+          state: "output-available",
+          toolCallId: `task-${index}`,
+          input: { task: `fixture ${index}`, instructions: "Inspect" },
+          output: {
+            sessionId,
+            final: Array.from({ length: entries }, (_, j) => ({
+              role: "assistant",
+              content: [
+                {
+                  text: `part ${index} ${j}`,
+                  details: Array.from({ length: 12 }, (_, k) => ({
+                    value: `v${k}`,
+                    omit: undefined,
+                  })),
+                },
+              ],
+            })),
+          },
+        },
+      ],
+    } as unknown as WebAgentUIMessage;
+  }
+
+  test("matches full scan across 1,000 varied fixtures including numeric IDs and eviction", () => {
+    for (let i = 0; i < 1000; i++) {
+      const original = Array.from({ length: i % 43 }, (_, j) =>
+        taskMessage(j, (i % 17) + 1),
+      );
+      const current = taskMessage(i + 99, (i % 19) + 1);
+      const prefix = collectSubagentMessageHistory(original);
+      const before = JSON.stringify(Array.from(prefix));
+      const output = buildSubagentMessageHistory([current], prefix);
+      expect(JSON.stringify(output)).toBe(
+        JSON.stringify(buildSubagentMessageHistory([...original, current])),
+      );
+      expect(JSON.stringify(Array.from(prefix))).toBe(before);
+    }
+  });
+
+  test("updated pending assistant replaces earlier pending projection without mutating the prefix", () => {
+    const source = Array.from({ length: 10 }, (_, i) =>
+      taskMessage(i, 2, `session-${i}`),
+    );
+    const beforeSource = JSON.stringify(source);
+    const prefix = collectSubagentMessageHistory(source);
+    expect(Array.from(prefix.keys())).toEqual(
+      Array.from({ length: 8 }, (_, i) => `session-${i + 2}`),
+    );
+    const pending = taskMessage(20, 2, "session-4");
+    const prior = buildSubagentMessageHistory([pending], prefix);
+    expect(Object.keys(prior).at(-1)).toBe("session-4");
+    expect(prior["session-4"]).toHaveLength(6);
+    const next = taskMessage(21, 25, "session-4");
+    const latest = buildSubagentMessageHistory([next], prefix);
+    expect(latest["session-4"]).toHaveLength(12);
+    expect(JSON.stringify(latest)).toBe(
+      JSON.stringify(buildSubagentMessageHistory([...source, next])),
+    );
+    expect(JSON.stringify(prior)).not.toContain("part 21 ");
+    expect(JSON.stringify(latest)).not.toContain("omit");
+    expect(JSON.stringify(source)).toBe(beforeSource);
+    expect(prefix.get("session-4")).toHaveLength(3);
+  });
+
+  test("benchmark same output and reduced historical task processing at 25 and 80 steps", () => {
+    const original = Array.from({ length: 300 }, (_, i) => taskMessage(i, 16));
+    for (const steps of [25, 80]) {
+      const pending = Array.from({ length: steps }, (_, j) =>
+        taskMessage(j + 500, 16),
+      );
+      const start = performance.now();
+      const baseline = pending.map((current) =>
+        JSON.stringify(buildSubagentMessageHistory([...original, current])),
+      );
+      const baselineMs = performance.now() - start;
+      const nextStart = performance.now();
+      const prefix = collectSubagentMessageHistory(original);
+      const optimized = pending.map((current) =>
+        JSON.stringify(buildSubagentMessageHistory([current], prefix)),
+      );
+      const optimizedMs = performance.now() - nextStart;
+      expect(optimized).toEqual(baseline);
+      console.info("synthetic immutable history benchmark", {
+        steps,
+        baselineMs,
+        optimizedMs,
+        baselineTaskPayloads: steps * (original.length + 1),
+        optimizedTaskPayloads: original.length + steps,
+      });
+    }
+  });
 });
 
 describe("runAgentWorkflow", () => {

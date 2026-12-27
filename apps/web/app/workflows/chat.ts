@@ -3263,8 +3263,14 @@ export async function runAgentWorkflow(options: Options) {
       ...modelRuntime.agentOptions.teamRoleModels,
       ...options.agentOptions?.teamRoleModels,
     };
-    const initialSubagentHistory = buildSubagentMessageHistory(
+    // The request history is immutable for this workflow segment. Keep its
+    // bounded ordered prefix locally; only the pending assistant changes per
+    // step. Do not send the Map itself through a Workflow step boundary.
+    const initialSubagentHistoryMap = collectSubagentMessageHistory(
       options.messages,
+    );
+    const initialSubagentHistory = Object.fromEntries(
+      initialSubagentHistoryMap,
     );
 
     const agentOptions: WorkflowAgentOptions = {
@@ -3651,11 +3657,12 @@ export async function runAgentWorkflow(options: Options) {
         }
       }
 
-      const stepSubagentHistory = buildSubagentMessageHistory(
-        pendingAssistantResponse
-          ? [...options.messages, pendingAssistantResponse]
-          : options.messages,
-      );
+      const stepSubagentHistory = pendingAssistantResponse
+        ? buildSubagentMessageHistory(
+            [pendingAssistantResponse],
+            initialSubagentHistoryMap,
+          )
+        : initialSubagentHistory;
       // Pre-step cancellation, live permission mode, and unread steering inbox
       // injection run inside `runAgentStep` itself so every LLM iteration
       // consumes only 1 Workflow step (3 events) instead of 4 steps (12 events).
@@ -9581,10 +9588,13 @@ async function sendTextMessage(writable: Writable, id: string, text: string) {
 const MAX_SUBAGENT_HISTORY_ENTRIES_PER_SESSION = 12;
 const MAX_SUBAGENT_SESSIONS_IN_HISTORY = 8;
 
-export function buildSubagentMessageHistory(
-  messages: WebAgentUIMessage[],
-): Record<string, unknown[]> {
-  const history = new Map<string, unknown[]>();
+/** Preserve insertion order for the eight-session LRU, including integer-like
+ * session IDs. Entries are replaced on update, never mutated. */
+export function collectSubagentMessageHistory(
+  messages: readonly WebAgentUIMessage[],
+  prefix?: ReadonlyMap<string, unknown[]>,
+): ReadonlyMap<string, unknown[]> {
+  const history = new Map(prefix);
   for (const msg of messages) {
     if (msg.role !== "assistant" || !Array.isArray(msg.parts)) continue;
     for (const part of msg.parts) {
@@ -9646,5 +9656,12 @@ export function buildSubagentMessageHistory(
       }
     }
   }
-  return Object.fromEntries(history);
+  return history;
+}
+
+export function buildSubagentMessageHistory(
+  messages: readonly WebAgentUIMessage[],
+  prefix?: ReadonlyMap<string, unknown[]>,
+): Record<string, unknown[]> {
+  return Object.fromEntries(collectSubagentMessageHistory(messages, prefix));
 }
