@@ -422,6 +422,76 @@ export async function r2GetObject(
   return Buffer.from(await res.arrayBuffer());
 }
 
+/**
+ * Authenticate an existing archive without loading it into Vercel memory.
+ * A HEAD length is only a size hint, not evidence that the stored bytes
+ * still match a previously recorded checksum.
+ */
+export async function r2VerifyObjectDigest(
+  config: R2Config,
+  key: string,
+  expectedBytes: number,
+  expectedSha256: string,
+): Promise<boolean> {
+  if (
+    !Number.isSafeInteger(expectedBytes) ||
+    expectedBytes <= 0 ||
+    expectedBytes > 2_147_483_647 ||
+    !/^[a-f0-9]{64}$/.test(expectedSha256)
+  )
+    return false;
+
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let complete = false;
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 240_000);
+  try {
+    const signed = signR2Request({
+      config,
+      method: "GET",
+      path: `/${config.bucket}/${key}`,
+    });
+    const res = await fetch(signed.url, {
+      method: "GET",
+      headers: signed.headers,
+      redirect: "error",
+      signal: abort.signal,
+    });
+    if (!res.body) return false;
+    reader = res.body.getReader();
+    if (res.status !== 200) return false;
+    const length = res.headers.get("content-length");
+    if (
+      length !== null &&
+      (!/^\d+$/.test(length) || Number(length) !== expectedBytes)
+    )
+      return false;
+
+    const hash = createHash("sha256");
+    let bytes = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        complete = true;
+        break;
+      }
+      bytes += value.byteLength;
+      if (bytes > expectedBytes) return false;
+      hash.update(value);
+    }
+    return bytes === expectedBytes && hash.digest("hex") === expectedSha256;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    if (!complete) {
+      abort.abort();
+      await reader?.cancel().catch(() => undefined);
+    }
+    reader?.releaseLock();
+  }
+}
+
 export async function r2HeadObject(
   config: R2Config,
   key: string,
