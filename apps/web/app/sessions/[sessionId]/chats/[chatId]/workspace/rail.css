@@ -2249,16 +2249,18 @@
 }
 
 @media (pointer: coarse) {
-  .sable-rail .rail-head {
-    height: 52px;
+  /* Only the primary rail header controls need the larger touch size.
+   * Inline file actions and terminal chrome retain their dense row geometry. */
+  .sable-rail .rail-tab {
+    min-width: 32px;
+    min-height: 32px;
   }
-  .sable-rail .rail-tab,
-  .sable-rail .rail-btn {
-    min-width: 44px;
-    min-height: 44px;
+  .sable-rail .rail-head > .rail-btn {
+    min-width: 36px;
+    min-height: 36px;
   }
   .sable-rail .rail-tabs-pill {
-    top: calc(50% - 22px);
-    height: 44px;
+    top: calc(50% - 16px);
+    height: 32px;
   }
 }
