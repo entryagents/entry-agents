@@ -568,17 +568,18 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
               <div className="space-y-1">
                 <p className="text-sm font-medium text-foreground">
                   {!canRun
-                    ? "Workspace browser unavailable"
+                    ? "Start a workspace to browse"
                     : busy
                       ? "Loading page…"
-                      : "Browser ready"}
+                      : error
+                        ? "Browser unavailable"
+                        : "Enter a URL"}
                 </p>
-                <p className="max-w-xs text-xs text-muted-foreground">
-                  {!canRun
-                    ? "A running workspace is required to browse."
-                    : (error ??
-                      "Enter any URL in the address bar above to open it.")}
-                </p>
+                {canRun && error ? (
+                  <p className="max-w-xs text-xs text-muted-foreground">
+                    {error}
+                  </p>
+                ) : null}
               </div>
               {devServerUrl && canRun ? (
                 <button

@@ -202,7 +202,7 @@ export function installWorkspaceRemainingFixture(
             : "fixture-repo",
         repoOwner: "fixture-owner",
       },
-      messages: todosMessages,
+      messages: state === "tasks-empty" ? [] : todosMessages,
       contextMessages: [],
       hasSandbox: canRun,
       diffIsStale:
