@@ -10,6 +10,7 @@ import {
   bigint,
   bigserial,
   check,
+  foreignKey,
   index,
   integer,
   numeric,
@@ -20,6 +21,7 @@ import {
   text,
   timestamp,
   uniqueIndex,
+  uuid,
 } from "drizzle-orm/pg-core";
 
 // users
@@ -587,6 +589,98 @@ export const chatContinuityEvents = pgTable(
     check(
       "chat_continuity_event_hash_format",
       sql`${table.payloadHash} ~ '^[0-9a-f]{64}$'`,
+    ),
+  ],
+);
+
+// Unwired direct-ingress attempt foundation. Separate from the journal and
+// legacy status/stream projection; no enrollment or runtime reader by default.
+export const chatIngressAttemptHeads = pgTable(
+  "chat_ingress_attempt_heads",
+  {
+    chatId: text("chat_id")
+      .primaryKey()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    tenantId: text("tenant_id").notNull(),
+    sessionId: text("session_id").notNull(),
+    ownershipEpoch: uuid("ownership_epoch").defaultRandom().notNull(),
+    revision: bigint("revision", { mode: "bigint" })
+      .notNull()
+      .default(sql`0`),
+  },
+  (table) => [
+    check(
+      "chat_ingress_revision_safe",
+      sql`${table.revision} between 0 and 9007199254740991`,
+    ),
+  ],
+);
+
+export const chatIngressAttempts = pgTable(
+  "chat_ingress_attempts",
+  {
+    chatId: text("chat_id").notNull(),
+    attemptId: text("attempt_id").notNull(),
+    commandId: text("command_id").notNull(),
+    userMessageId: text("user_message_id").notNull(),
+    payloadHash: text("payload_hash").notNull(),
+    mode: text("mode", { enum: ["new", "regenerate"] }).notNull(),
+    status: text("status", {
+      enum: [
+        "pending",
+        "prepared",
+        "dispatching",
+        "dispatch_unknown",
+        "run_bound",
+        "running",
+        "cancel_requested",
+        "cancelled",
+        "completed",
+        "failed",
+      ],
+    }).notNull(),
+    prepared: boolean("prepared").notNull().default(false),
+    reservationId: text("reservation_id"),
+    runId: text("run_id"),
+    gateId: text("gate_id"),
+    hookRecoveryInvalidated: boolean("hook_recovery_invalidated")
+      .notNull()
+      .default(false),
+  },
+  (table) => [
+    primaryKey({ columns: [table.chatId, table.attemptId] }),
+    foreignKey({
+      columns: [table.chatId],
+      foreignColumns: [chatIngressAttemptHeads.chatId],
+      name: "chat_ingress_attempt_head_fk",
+    }).onDelete("cascade"),
+    uniqueIndex("chat_ingress_command_idx").on(table.chatId, table.commandId),
+    index("chat_ingress_message_idx").on(table.chatId, table.userMessageId),
+    uniqueIndex("chat_ingress_one_open_idx")
+      .on(table.chatId)
+      .where(sql`${table.status} not in ('cancelled','completed','failed')`),
+    uniqueIndex("chat_ingress_reservation_idx")
+      .on(table.chatId, table.reservationId)
+      .where(sql`${table.reservationId} is not null`),
+    uniqueIndex("chat_ingress_run_idx")
+      .on(table.runId)
+      .where(sql`${table.runId} is not null`),
+    check(
+      "chat_ingress_identity_bound",
+      sql`octet_length(${table.attemptId}) between 1 and 256 and octet_length(${table.commandId}) between 1 and 256 and ${table.attemptId} <> ${table.commandId} and octet_length(${table.userMessageId}) between 1 and 256 and ${table.payloadHash} ~ '^[0-9a-f]{64}$' and ${table.mode} in ('new','regenerate') and (${table.reservationId} is null or octet_length(${table.reservationId}) between 1 and 256) and (${table.runId} is null or octet_length(${table.runId}) between 1 and 256) and (${table.gateId} is null or octet_length(${table.gateId}) between 1 and 256)`,
+    ),
+    check(
+      "chat_ingress_state_shape",
+      sql`(
+      (${table.status} = 'pending' and not ${table.prepared} and ${table.reservationId} is null and ${table.runId} is null and ${table.gateId} is null)
+      or (${table.status} = 'prepared' and ${table.prepared} and ${table.reservationId} is null and ${table.runId} is null and ${table.gateId} is null)
+      or (${table.status} in ('dispatching','dispatch_unknown') and ${table.prepared} and ${table.reservationId} is not null and ${table.runId} is null and ${table.gateId} is null)
+      or (${table.status} = 'run_bound' and ${table.prepared} and ${table.reservationId} is not null and ${table.runId} is not null and ${table.gateId} is null)
+      or (${table.status} = 'running' and ${table.prepared} and ${table.reservationId} is not null and ${table.runId} is not null and ${table.gateId} is not null)
+      or (${table.status} = 'cancel_requested' and ${table.prepared} and ${table.reservationId} is not null and (${table.gateId} is null or ${table.runId} is not null))
+      or (${table.status} in ('cancelled','failed') and ${table.reservationId} is null and ${table.runId} is null and ${table.gateId} is null)
+      or (${table.status} in ('cancelled','failed','completed') and ${table.prepared} and ${table.reservationId} is not null and ${table.runId} is not null)
+    ) and (not ${table.hookRecoveryInvalidated} or ${table.reservationId} is not null)`,
     ),
   ],
 );
