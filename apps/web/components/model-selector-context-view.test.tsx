@@ -18,8 +18,10 @@ const empty = deriveContextWindowBreakdown([], "fixture", [
 ]);
 const info: ModelSelectorContextInfo = {
   modelName: "Fixture",
+  provenance: empty.provenance,
   usedTokens: 0,
   currentUsageAvailable: false,
+  contextLimitAvailable: true,
   maxTokens: empty.max,
   freeTokens: empty.free,
   bufferTokens: empty.buffer,

@@ -1125,6 +1125,210 @@ async function sidebarRowCheck(page, viewport, theme, state, name) {
   return metrics;
 }
 
+async function contextSwitchCheck(page, viewport, theme, state, name) {
+  const trigger = "[data-composer-model]";
+  const panel = viewport.mobile
+    ? "[data-slot=drawer-content]"
+    : "[data-slot=popover-content]";
+  const row = panel + ' button[aria-label^="Context"]';
+  const open = async () => {
+    await focus(page, trigger);
+    await press(page, "Enter");
+    await page.wait(`document.querySelector(${JSON.stringify(row)})`);
+  };
+  const label = async () =>
+    page.evaluate(
+      `document.querySelector(${JSON.stringify(row)}).getAttribute('aria-label')`,
+    );
+  const detail = async () => {
+    await focus(page, row);
+    await press(page, "Enter");
+    await page.wait(
+      "document.querySelector('[aria-label=\"Back to model selection\"]')",
+    );
+    return page.evaluate(
+      `document.querySelector(${JSON.stringify(panel)}).innerText`,
+    );
+  };
+  const waitReturnFocus = async () => {
+    // Desktop restores the textarea on the next animation frame; do not
+    // race that intentional focus handoff by reopening the selector early.
+    if (!viewport.mobile)
+      await page.wait(
+        "document.activeElement.matches('.sable-cmp-card textarea')",
+      );
+    else
+      await page.wait(
+        "document.activeElement.matches('[data-composer-model]')",
+      );
+  };
+  const dismiss = async () => {
+    await press(page, "Escape");
+    await page.wait(`!document.querySelector(${JSON.stringify(panel)})`);
+    await waitReturnFocus();
+  };
+  const select = async (model) => {
+    await open();
+    const option = `[...document.querySelectorAll(${JSON.stringify(panel + " [role=option]")})].find(el=>el.innerText.includes(${JSON.stringify(model)}))`;
+    await page.wait(option);
+    await page.evaluate(`(${option}).click()`);
+    await page.wait(`!document.querySelector(${JSON.stringify(panel)})`);
+    await page.wait(
+      `document.querySelector('[data-composer-model]').getAttribute('aria-label').includes(${JSON.stringify(model)})`,
+    );
+    await waitReturnFocus();
+  };
+  const initial = await page.evaluate(
+    "document.querySelector('.sable-cmp-card')?.getBoundingClientRect().height",
+  );
+  await open();
+  const a = await label();
+  assert.ok(a.includes("11% used") && !a.includes("estimated"), a);
+  await dismiss();
+  await select("Fixture B");
+  await open();
+  const switched = await label();
+  const details = await detail();
+  await capture(page, name + "-before-b-receipt");
+  assert.ok(
+    switched.includes("estimated") && switched.includes("86%"),
+    "Cross-model percentage must be labeled estimate: " + switched,
+  );
+  assert.ok(details.includes("Last measured on Fixture A"), details);
+  await dismiss();
+  if (!viewport.mobile) {
+    const header = await page.evaluate(
+      "document.querySelector('[data-composer-context]').getAttribute('aria-label')",
+    );
+    assert.ok(header.includes("estimated") && header.includes("86%"), header);
+    await activate(page, "document.querySelector('[data-composer-context]')");
+    await bodyContains(page, "Last measured on Fixture A");
+    await capture(page, name + "-workspace-context");
+  }
+  await select("Fixture A");
+  await open();
+  const returned = await label();
+  assert.ok(
+    returned.includes("11% used") && !returned.includes("estimated"),
+    returned,
+  );
+  await dismiss();
+  await select("Fixture B");
+  await page.evaluate("window.fixtureReceiptB()");
+  await open();
+  const measured = await label();
+  assert.ok(
+    measured.includes("40% used") && !measured.includes("estimated"),
+    measured,
+  );
+  await capture(page, name + "-b-receipt");
+  await dismiss();
+  await page.evaluate("window.fixtureZeroB()");
+  await open();
+  equal(
+    await label(),
+    measured,
+    "Trailing zero B receipt preserves B measurement",
+  );
+  await dismiss();
+  await select("Fixture A");
+  await open();
+  const after = await label();
+  assert.ok(after.includes("estimated") && after.includes("5%"), after);
+  const afterDetail = await detail();
+  assert.ok(afterDetail.includes("Last measured on Fixture B"), afterDetail);
+  await dismiss();
+  await select("Auto");
+  await open();
+  const autoKnown = await label();
+  assert.ok(
+    autoKnown.includes("estimated 40%") && autoKnown.includes("128"),
+    autoKnown,
+  );
+  const autoDetail = await detail();
+  assert.ok(
+    autoDetail.includes("Last measured on Fixture B") &&
+      autoDetail.includes("Auto may route"),
+    autoDetail,
+  );
+  await capture(page, name + "-auto-known");
+  await dismiss();
+  await page.evaluate("window.fixtureReceiptUnknown()");
+  await open();
+  const autoUnknown = await label();
+  equal(autoUnknown, "Context window unavailable");
+  const autoUnknownDetail = await detail();
+  assert.ok(
+    autoUnknownDetail.includes("Context window unavailable") &&
+      autoUnknownDetail.includes("40.0k") &&
+      autoUnknownDetail.includes("fixture-unlisted"),
+    autoUnknownDetail,
+  );
+  await capture(page, name + "-auto-unknown");
+  await dismiss();
+  if (!viewport.mobile) {
+    equal(
+      await page.evaluate(
+        "document.querySelector('[data-composer-context]').getAttribute('aria-label')",
+      ),
+      "Context window unavailable",
+    );
+    await bodyContains(page, "Context window unavailable");
+  }
+  if (viewport.name === "mobile320" && theme === "light") {
+    await select("Fixture B");
+    await page.evaluate("window.fixtureReceiptNoIdentity()");
+    await open();
+    assert.ok((await label()).includes("estimated"));
+    assert.ok(
+      (await detail()).includes(
+        "Last receipt has no confirmed model identity.",
+      ),
+    );
+    await dismiss();
+    await page.evaluate("window.fixtureCompaction()");
+    await open();
+    assert.ok((await label()).includes("estimated 8%"));
+    const compact = await detail();
+    assert.ok(compact.includes("Estimated after compaction."), compact);
+    await capture(page, name + "-compaction-estimate");
+    await dismiss();
+    await select("Fixture no limit");
+    await page.evaluate("window.fixtureReceiptNoLimit()");
+    await open();
+    equal(await label(), "Context window unavailable");
+    const unknownExplicit = await detail();
+    assert.ok(
+      unknownExplicit.includes("Last receipt: 28.0k tokens") &&
+        unknownExplicit.includes("Last measured on Fixture no limit") &&
+        unknownExplicit.includes("context limit is unavailable"),
+      unknownExplicit,
+    );
+    await capture(page, name + "-explicit-unknown");
+    await dismiss();
+  }
+  const height = await page.evaluate(
+    "document.querySelector('.sable-cmp-card').getBoundingClientRect().height",
+  );
+  between(height, 84, 90, "Composer remains compact");
+  equal(height, initial, "Model switching must not resize composer");
+  return {
+    initial,
+    a,
+    switched,
+    details,
+    returned,
+    measured,
+    after,
+    afterDetail,
+    autoKnown,
+    autoDetail,
+    autoUnknown,
+    autoUnknownDetail,
+    height,
+  };
+}
+
 try {
   const built = spawnSync(
     process.env.BUN ?? "bun",
@@ -1259,6 +1463,17 @@ try {
         sidebarRowCheck,
       );
     }
+
+  for (const viewport of viewports)
+    for (const theme of ["light", "dark"])
+      await runCase(
+        origin,
+        "context-switch",
+        viewport,
+        theme,
+        "switch-model",
+        contextSwitchCheck,
+      );
   const passed = report.filter((item) => item.passed).length;
   console.log(
     `UI fixture contracts: ${passed}/${report.length} passed${mutateSpacing ? " (spacing mutation injected)" : ""}`,

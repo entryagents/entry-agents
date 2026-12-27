@@ -1,4 +1,5 @@
 import { TranscriptFixture } from "./transcript-fixture";
+import { useState, useEffect } from "react";
 import { installManagedFixture } from "./managed-fixture";
 import type { UIMessage } from "ai";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
@@ -17,6 +18,7 @@ import {
   WorkspaceReviewTab,
   type WorkspaceReviewTabProps,
 } from "@/app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-review-tab";
+import { WorkspaceContextTab } from "@/app/sessions/[sessionId]/chats/[chatId]/workspace/workspace-context-tab";
 import { VersionSwitcherDropdown } from "@/app/sessions/[sessionId]/chats/[chatId]/workspace/version-switcher-dropdown";
 import { ConversationFileSummaryPanel } from "@/components/chat/conversation-file-summary-panel";
 import { ContextUsageHeaderButton } from "@/components/context-usage-header-button";
@@ -59,6 +61,52 @@ const model: ModelOption = {
   reasoningEffortLevels: [{ value: "high", label: "High" }],
   defaultReasoningEffort: "high",
 };
+const switchA: ModelOption = {
+  id: "fixture-a",
+  label: "Fixture A",
+  shortLabel: "Fixture A",
+  provider: "anthropic",
+  contextWindow: 1_000_000,
+};
+const switchB: ModelOption = {
+  id: "fixture-b",
+  label: "Fixture B",
+  shortLabel: "Fixture B",
+  provider: "openai",
+  contextWindow: 128_000,
+};
+const switchUnknown: ModelOption = {
+  id: "fixture-no-limit",
+  label: "Fixture no limit",
+  shortLabel: "Fixture no limit",
+  provider: "fixture",
+};
+const switchOptions = [switchA, switchB, switchUnknown];
+function receipt(
+  id: string,
+  modelId: string,
+  tokens: number,
+): WebAgentUIMessage {
+  return {
+    id,
+    role: "assistant",
+    parts: [],
+    metadata: {
+      modelId,
+      lastStepUsage: {
+        inputTokens: tokens,
+        outputTokens: 0,
+        totalTokens: tokens,
+        inputTokenDetails: {
+          noCacheTokens: tokens,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+        },
+        outputTokenDetails: { textTokens: 0, reasoningTokens: 0 },
+      },
+    },
+  };
+}
 const contextMessages: WebAgentUIMessage[] = [
   { id: "u1", role: "user", parts: [{ type: "text", text: "Fixture prompt" }] },
   {
@@ -115,11 +163,61 @@ function ComposerBody() {
   const pending = state === "pending";
   const gated = state === "gate";
   const mobile = useIsMobile();
-  const context = state === "awaiting" ? [] : contextMessages;
+  const isSwitch = state === "switch-model";
+  const [switchModel, setSwitchModel] = useState(switchA.id);
+  const [switchMessages, setSwitchMessages] = useState<WebAgentUIMessage[]>(
+    () => [receipt("a", "fixture-a", 110_000)],
+  );
+  const [panelOpen, setPanelOpen] = useState(false);
+  useEffect(() => {
+    if (!isSwitch) return;
+    Object.assign(window, {
+      fixtureReceiptB: () =>
+        setSwitchMessages((prev) => [
+          ...prev,
+          receipt("b", "fixture-b", 51_000),
+        ]),
+      fixtureZeroB: () =>
+        setSwitchMessages((prev) => [...prev, receipt("zero", "fixture-b", 0)]),
+      fixtureReceiptUnknown: () =>
+        setSwitchMessages((prev) => [
+          ...prev,
+          receipt("unknown", "fixture-unlisted", 40_000),
+        ]),
+      fixtureReceiptNoLimit: () =>
+        setSwitchMessages((prev) => [
+          ...prev,
+          receipt("explicit-no-limit", "fixture-no-limit", 28_000),
+        ]),
+      fixtureReceiptNoIdentity: () =>
+        setSwitchMessages((prev) => [
+          ...prev,
+          receipt("unidentified", "", 32_000),
+        ]),
+      fixtureCompaction: () =>
+        setSwitchMessages((prev) => [
+          ...prev,
+          {
+            ...receipt("compact", "", 10_000),
+            metadata: {
+              ...receipt("compact", "", 10_000).metadata,
+              isCompactionNotice: true,
+            },
+          },
+        ]),
+    });
+  }, [isSwitch]);
+  const activeModelId = isSwitch ? switchModel : model.id;
+  const activeModels = isSwitch ? switchOptions : [model];
+  const context = isSwitch
+    ? switchMessages
+    : state === "awaiting"
+      ? []
+      : contextMessages;
   const contextInfo = useModelSelectorContextInfo({
     messages: context,
-    modelId: model.id,
-    modelOptions: [model],
+    modelId: activeModelId,
+    modelOptions: activeModels,
     onCompact: gated ? undefined : () => record("compact"),
     isCompacting: state === "compacting",
     isBusy: busy || pending,
@@ -131,14 +229,14 @@ function ComposerBody() {
         isChatInFlight={busy}
         hasPendingResponse={busy || pending}
         composerGate={gated ? { reason: "Usage window reached" } : null}
-        modelId={model.id}
+        modelId={activeModelId}
         reasoningEffort="high"
-        modelOptions={[model]}
+        modelOptions={activeModels}
         modelOptionsLoading={false}
         isFreeTierLocked={false}
         freePlanModelId={null}
         freeTierAllowedModelIds={[]}
-        onModelChange={noop}
+        onModelChange={isSwitch ? setSwitchModel : noop}
         onReasoningEffortChange={noop}
         onUpgradeRequired={noop}
         permissionMode={busy ? "fullAccess" : "ask"}
@@ -185,9 +283,12 @@ function ComposerBody() {
             <ContextUsageHeaderButton
               variant="panel"
               messages={context}
-              modelId={model.id}
-              modelOptions={[model]}
-              onOpenContextPanel={() => record("context")}
+              modelId={activeModelId}
+              modelOptions={activeModels}
+              onOpenContextPanel={() => {
+                record("context");
+                if (isSwitch) setPanelOpen(true);
+              }}
             />
           )
         }
@@ -202,6 +303,15 @@ function ComposerBody() {
           ) : null
         }
       />
+      {isSwitch && panelOpen ? (
+        <div className="sable-rail" style={{ height: 500, marginTop: 8 }}>
+          <WorkspaceContextTab
+            messages={context}
+            modelId={activeModelId}
+            modelOptions={activeModels}
+          />
+        </div>
+      ) : null}
     </main>
   );
 }
@@ -431,6 +541,14 @@ createRoot(root).render(
     <AppRouterContext.Provider value={router}>
       <PathnameContext.Provider value="/fixture">
         <ManagedFixture surface={surface} />
+      </PathnameContext.Provider>
+    </AppRouterContext.Provider>
+  ) : surface === "context-switch" ? (
+    <AppRouterContext.Provider value={router}>
+      <PathnameContext.Provider value="/fixture">
+        <Providers>
+          <ComposerFixture />
+        </Providers>
       </PathnameContext.Provider>
     </AppRouterContext.Provider>
   ) : surface === "composer" ? (
