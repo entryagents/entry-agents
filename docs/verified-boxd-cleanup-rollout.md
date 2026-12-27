@@ -51,3 +51,33 @@ the transaction's check, or after backup persistence before the provider call.
 The global Boxd credential does not prove tenant ownership. Keep production
 deletion disabled and require a shared global machine admission/ownership
 protocol before broad rollout.
+
+## Autosave timing and remaining writer coverage
+
+Current checkpoints are not synchronous per-write backups. The direct file
+editor, Git branch creation/repository connection, terminal and browser
+operations use a workspace operation lease; releasing that lease normally
+queues a durable checkpoint with a 15-second delay. Busy checkpoints get four
+attempts spaced 30 seconds apart (the final busy result is not itself a durable
+dirty-generation record). Dev-server leases explicitly skip queueing. Agent
+turns attempt a mid-turn checkpoint at completed write/edit/bash boundaries,
+at most once per 60 seconds, and a best-effort checkpoint at turn completion.
+These are scheduling thresholds, not R2 availability or write-flush guarantees.
+A long tool, workflow cancellation/failure, queue dispatch failure, or a
+detached writer can therefore leave newer changes only in the retained VM.
+
+Git discard now shares the direct writer lease: it updates activity and queues
+a checkpoint even if a partially executed multi-command discard fails. It
+cannot mutate a workspace already claimed by an autosave or active chat when
+it attempts admission. Prior to this fix, discard directly restored/reset/
+cleaned the Git working tree and index without that lease or checkpoint
+request; a previously saved archive could retain content the user had discarded.
+
+Verified autosaves use unique R2 keys scoped to workspace and machine, and
+publication compares the machine group, prior pointer, activity timestamp and
+lease marker. There is no universally incremented dirty revision. Detached
+code-editor/dev-server processes and provider-side SSH need a writer-quiescence
+contract; agent tool admission and mid-turn checkpoint timing also need a
+shared machine-level fence. A later pointer is not evidence of every write
+being durable. Keep verified VM deletion disabled pending that contract;
+do not treat a best-effort autosave as permission to delete a VM.
