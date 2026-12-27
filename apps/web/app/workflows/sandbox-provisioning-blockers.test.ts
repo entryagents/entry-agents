@@ -44,6 +44,9 @@ let workerProvisionEntered: (() => void) | null = null;
 let releaseWorkerProvision: (() => void) | null = null;
 let workerProvisionGate: Promise<void> | null = null;
 let runLive = false;
+let lookupError: Error | null = null;
+let statusChecks = 0;
+let onStatusCheck: (() => void) | undefined;
 let claimCalls = 0;
 let workerClaimEntered: (() => void) | null = null;
 let releaseWorkerClaim: (() => void) | null = null;
@@ -259,7 +262,15 @@ mock.module("workflow/api", () => ({
   },
   getRun: () => ({
     exists: true,
-    status: runLive ? "running" : "completed",
+    get returnValue() {
+      throw new Error("read-only status check must not hydrate payload");
+    },
+    get status() {
+      statusChecks++;
+      onStatusCheck?.();
+      if (lookupError) throw lookupError;
+      return runLive ? "running" : "completed";
+    },
     cancel: () => {},
   }),
 }));
@@ -298,6 +309,9 @@ beforeEach(() => {
   releaseWorkerProvision = null;
   workerProvisionGate = null;
   runLive = false;
+  lookupError = null;
+  statusChecks = 0;
+  onStatusCheck = undefined;
   claimCalls = 0;
   workerClaimEntered = null;
   releaseWorkerClaim = null;
@@ -310,6 +324,77 @@ beforeEach(() => {
 });
 
 describe("sandbox provisioning terminal workflow behavior", () => {
+  test("unknown run observation never clears the old claim or starts another workflow", async () => {
+    update({
+      sandboxProvisioningRunId: "old-run",
+      lifecycleState: "provisioning",
+    });
+    state.error = "";
+    lookupError = new Error("temporary workflow transport unavailable");
+    const before = structuredClone(state.row);
+    expect(await kickSandboxProvisioningWorkflow("session-1")).toEqual({
+      status: "skipped",
+      reason: "provisioning-status-unknown",
+    });
+    expect(state.row).toEqual(before);
+    expect(state.starts).toBe(0);
+    expect(statusChecks).toBe(1);
+  });
+
+  test("confirmed terminal claims remain retained with or without admission evidence", async () => {
+    for (const queueExists of [false, true]) {
+      update({
+        sandboxProvisioningRunId: "old-run",
+        lifecycleState: "provisioning",
+      });
+      state.error = "";
+      state.queueExists = queueExists;
+      const before = structuredClone(state.row);
+      expect(await kickSandboxProvisioningWorkflow("session-1")).toEqual({
+        status: "skipped",
+        reason: "provisioning-recovery-required",
+      });
+      expect(state.row).toEqual(before);
+      expect(state.queueExists).toBe(queueExists);
+      expect(state.starts).toBe(0);
+      expect(state.attempts).toBe(0);
+    }
+    expect(statusChecks).toBe(2);
+  });
+
+  test("completed observation racing a verified workspace publication returns active, never starts again", async () => {
+    update({
+      sandboxProvisioningRunId: "old-run",
+      lifecycleState: "provisioning",
+    });
+    onStatusCheck = () =>
+      update({
+        sandboxProvisioningRunId: null,
+        sandboxState: { type: "boxd", machineName: "verified-name" },
+        lifecycleState: "active",
+      });
+    expect(await kickSandboxProvisioningWorkflow("session-1")).toEqual({
+      status: "active",
+    });
+    expect(state.starts).toBe(0);
+    expect(statusChecks).toBe(1);
+  });
+
+  test("changed claim during terminal observation is retained and never starts again", async () => {
+    update({
+      sandboxProvisioningRunId: "old-run",
+      lifecycleState: "provisioning",
+    });
+    onStatusCheck = () => update({ sandboxProvisioningRunId: "new-owner" });
+    expect(await kickSandboxProvisioningWorkflow("session-1")).toEqual({
+      status: "skipped",
+      reason: "provisioning-status-unknown",
+    });
+    expect(state.row.sandboxProvisioningRunId).toBe("new-owner");
+    expect(state.starts).toBe(0);
+    expect(statusChecks).toBe(1);
+  });
+
   test("actual caller winning the same-run claim cannot strand the worker before provisioning", async () => {
     state.error = "";
     concurrentStart = true;

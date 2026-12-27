@@ -47,6 +47,9 @@ interface TestSessionRecord {
     sandboxId?: string;
   } | null;
   status?: string;
+  lifecycleState?: string | null;
+  sandboxProvisioningRunId?: string | null;
+  updatedAt?: Date;
   snapshotUrl?: string;
   snapshotCreatedAt?: Date;
   vercelProjectId: string | null;
@@ -135,6 +138,23 @@ function assertFixtureOwner(r: SandboxAdmissionReservation) {
 const admissionWorkerKicks: Array<{ sessionId: string; queueId: string }> = [];
 let testPlan: import("@/lib/billing/plans").PlanId = "free";
 
+let boundStatus: "running" | "completed" | "unknown" = "running";
+let boundObservations = 0;
+const realWorkflowApi = await import("workflow/api");
+mock.module("workflow/api", () => ({
+  ...realWorkflowApi,
+  getRun: () => ({
+    get returnValue() {
+      throw new Error("read-only status check must not hydrate payload");
+    },
+    get status() {
+      boundObservations++;
+      if (boundStatus === "unknown")
+        throw new Error("synthetic transport unavailable");
+      return boundStatus;
+    },
+  }),
+}));
 let sessionRecord: TestSessionRecord;
 let currentVercelAuthInfo: TestVercelAuthInfo | null;
 let currentDotenvContent: string;
@@ -584,6 +604,8 @@ const routeModulePromise = import("./route");
 
 describe("/api/sandbox lifecycle kicks", () => {
   beforeEach(() => {
+    boundStatus = "running";
+    boundObservations = 0;
     revokedTokens.length = 0;
     kickCalls.length = 0;
     updateCalls.length = 0;
@@ -614,12 +636,56 @@ describe("/api/sandbox lifecycle kicks", () => {
       id: "session-1",
       userId: "user-1",
       lifecycleVersion: 3,
+      updatedAt: new Date(1000),
       sandboxState: { type: "boxd" },
       vercelProjectId: "project-1",
       vercelProjectName: "entry-agents-web",
       vercelTeamId: "team-1",
       globalSkillRefs: [],
     };
+  });
+
+  test("explicit workspace create cannot bypass a live or unverifiable provisioning claim", async () => {
+    const { POST } = await routeModulePromise;
+    sessionRecord.sandboxProvisioningRunId = "bound-run";
+    sessionRecord.lifecycleState = "provisioning";
+    for (const status of ["running", "unknown"] as const) {
+      boundStatus = status;
+      const response = await POST(
+        new Request("http://localhost/api/sandbox", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionId: sessionRecord.id }),
+        }),
+      );
+      expect(response.status).toBe(409);
+      expect(connectConfigs).toHaveLength(0);
+      expect(queueRows).toHaveLength(0);
+      expect(sessionRecord.sandboxProvisioningRunId).toBe("bound-run");
+    }
+    expect(boundObservations).toBe(2);
+  });
+
+  test("explicit workspace create retains terminal bound claim without allocation", async () => {
+    const { POST } = await routeModulePromise;
+    sessionRecord.sandboxProvisioningRunId = "bound-run";
+    sessionRecord.lifecycleState = "provisioning";
+    boundStatus = "completed";
+    const response = await POST(
+      new Request("http://localhost/api/sandbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: sessionRecord.id }),
+      }),
+    );
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe("WORKSPACE_RECOVERY_REQUIRED");
+    expect(boundObservations).toBe(1);
+    expect(sessionRecord.sandboxProvisioningRunId).toBe("bound-run");
+    expect(connectConfigs).toHaveLength(0);
+    expect(dispatchEvents).toHaveLength(0);
+    expect(queueRows).toHaveLength(0);
+    expect(admissionWorkerKicks).toHaveLength(0);
   });
 
   test("a new compatible chat attaches without restarting or restoring over an active workspace", async () => {

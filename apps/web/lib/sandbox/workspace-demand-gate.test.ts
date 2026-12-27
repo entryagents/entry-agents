@@ -30,6 +30,7 @@ function fixture() {
     recoveryStops: 0,
     cancelled: false,
     onKick: () => {},
+    kickResult: { status: "started", reason: undefined as string | undefined },
     onSleep: () => {},
   };
   const before = createWorkspaceDemandGate({
@@ -37,7 +38,7 @@ function fixture() {
     kick: async () => {
       state.kicked++;
       state.onKick();
-      return { status: "started" };
+      return state.kickResult;
     },
     readAdmission: async () => state.admission,
     touch: async () => {
@@ -63,6 +64,80 @@ function fixture() {
 }
 
 describe("first real sandbox-tool demand", () => {
+  test("an existing claim with no admission gets one observation and uses only verified active state", async () => {
+    const { state, before } = fixture();
+    state.row.sandboxProvisioningRunId = "old-terminal-run";
+    state.row.lifecycleState = "provisioning";
+    state.onKick = () => {
+      state.row.sandboxProvisioningRunId = null;
+      state.row.sandboxState = live;
+      state.row.lifecycleState = "active";
+    };
+    expect((await before()).sandboxState).toEqual(live);
+    expect(state.kicked).toBe(1);
+    expect(state.sleeps).toBe(0);
+  });
+
+  test("unknown/retained existing setup stops the turn once and does not wait or restart", async () => {
+    for (const reason of [
+      "provisioning-status-unknown",
+      "provisioning-recovery-required",
+    ]) {
+      const { state, before } = fixture();
+      state.row.sandboxProvisioningRunId = "old-run";
+      state.row.lifecycleState = "provisioning";
+      state.kickResult = { status: "skipped", reason };
+      const result = await Promise.allSettled([before(), before()]);
+      expect(
+        result.every(
+          (r) =>
+            r.status === "rejected" &&
+            r.reason.name === "WorkspaceDemandRecoveryError",
+        ),
+      ).toBe(true);
+      await expect(before()).rejects.toThrow(
+        "No replacement workspace was started",
+      );
+      expect(state.kicked).toBe(1);
+      expect(state.sleeps).toBe(0);
+      expect(state.recoveryStops).toBe(1);
+      expect(state.row.sandboxProvisioningRunId).toBe("old-run");
+    }
+  });
+
+  test("a published active workspace can win a stale terminal observation", async () => {
+    const { state, before } = fixture();
+    state.row.sandboxProvisioningRunId = "old-run";
+    state.row.lifecycleState = "provisioning";
+    state.kickResult = {
+      status: "skipped",
+      reason: "provisioning-recovery-required",
+    };
+    state.onKick = () => {
+      state.row.sandboxProvisioningRunId = null;
+      state.row.sandboxState = live;
+      state.row.lifecycleState = "active";
+    };
+    expect((await before()).sandboxState).toEqual(live);
+    expect(state.kicked).toBe(1);
+    expect(state.touched).toBe(1);
+    expect(state.recoveryStops).toBe(0);
+  });
+
+  test("confirmed live setup times out once with existing workflow retained and stop signal", async () => {
+    const { state, before } = fixture();
+    state.row.sandboxProvisioningRunId = "live-run";
+    state.row.lifecycleState = "provisioning";
+    state.kickResult = { status: "existing", reason: undefined };
+    await expect(before()).rejects.toThrow("Workspace did not finish starting");
+    expect(state.kicked).toBe(1);
+    expect(state.sleeps).toBe(240);
+    expect(state.recoveryStops).toBe(1);
+    await expect(before()).rejects.toThrow("Workspace did not finish starting");
+    expect(state.sleeps).toBe(240);
+    expect(state.row.sandboxProvisioningRunId).toBe("live-run");
+  });
+
   test("parallel first tools share one owned kick and wait for persisted active state", async () => {
     const { state, before } = fixture();
     state.onKick = () => {

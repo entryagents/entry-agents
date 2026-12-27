@@ -13,6 +13,13 @@ import { checkBotProtection } from "@/lib/botid";
 import { updateSession } from "@/lib/db/sessions";
 import { checkRateLimit, rateLimitKey } from "@/lib/rate-limit";
 import { DEFAULT_SANDBOX_TIMEOUT_MS } from "@/lib/sandbox/config";
+import { observeProvisioningRun } from "@/lib/sandbox/provisioning-run-recovery";
+import { isVerifiedDemandWorkspace } from "@/lib/sandbox/workspace-demand-gate";
+import {
+  PROVISIONING_RECOVERY_REQUIRED_NOTICE,
+  PROVISIONING_STATE_UNKNOWN_NOTICE,
+  PROVISIONING_STILL_RUNNING_NOTICE,
+} from "@/lib/sandbox/provisioning-blockers";
 import { provisionSessionSandbox } from "@/lib/sandbox/provisioning";
 import { kickSandboxProvisioningWorkflow } from "@/lib/sandbox/provisioning-kick";
 import {
@@ -105,6 +112,31 @@ export async function POST(req: Request) {
       : body.sandboxType) ?? DEFAULT_SANDBOX_PROVIDER;
 
   try {
+    if (
+      sessionRecord.sandboxProvisioningRunId &&
+      !isVerifiedDemandWorkspace(sessionRecord)
+    ) {
+      // An explicit Create is not authority to replace a bound claim.
+      // Even a completed workflow may have dispatched provider IO.
+      const outcome = await observeProvisioningRun(
+        sessionRecord.sandboxProvisioningRunId,
+      );
+      return Response.json(
+        {
+          error:
+            outcome === "live"
+              ? PROVISIONING_STILL_RUNNING_NOTICE
+              : outcome === "terminal"
+                ? PROVISIONING_RECOVERY_REQUIRED_NOTICE
+                : PROVISIONING_STATE_UNKNOWN_NOTICE,
+          code:
+            outcome === "live"
+              ? "WORKSPACE_SETUP_IN_PROGRESS"
+              : "WORKSPACE_RECOVERY_REQUIRED",
+        },
+        { status: 409 },
+      );
+    }
     const provisioned = await provisionSessionSandbox({
       sessionId,
       userId: session.user.id,

@@ -2129,7 +2129,7 @@ async function reconnectSandboxStep(
     return {
       reconnected: false,
       reason: "no-resumable-workspace",
-      hint: "No paused or running workspace to reconnect to. Use the provision action instead.",
+      hint: "No paused or running workspace to reconnect to. Reconnect cannot create a workspace. A normal workspace command can request initial setup; do not repeatedly reconnect.",
     };
   }
 
@@ -2138,10 +2138,21 @@ async function reconnectSandboxStep(
   const { kickSandboxProvisioningWorkflow } =
     await import("@/lib/sandbox/provisioning-kick");
   const kick = await kickSandboxProvisioningWorkflow(sessionId);
+  const reason = "reason" in kick ? kick.reason : undefined;
+  const {
+    PROVISIONING_STATE_UNKNOWN_NOTICE,
+    PROVISIONING_RECOVERY_REQUIRED_NOTICE,
+  } = await import("@/lib/sandbox/provisioning-blockers");
   return withoutUndefined({
     kickStatus: kick.status,
     reconnected: kick.status === "active",
     started: Boolean(kick.runId),
+    reason,
+    ...(reason === "provisioning-status-unknown"
+      ? { hint: PROVISIONING_STATE_UNKNOWN_NOTICE }
+      : reason === "provisioning-recovery-required"
+        ? { hint: PROVISIONING_RECOVERY_REQUIRED_NOTICE }
+        : {}),
   });
 }
 
