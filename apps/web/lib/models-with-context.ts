@@ -73,6 +73,9 @@ const gatewayModelsResponseSchema = z.object({
         capabilities: z.array(z.string()).optional(),
         protocols: z.array(z.string()).optional(),
         owned_by: z.string().optional(),
+        image_sizes: z.unknown().optional(),
+        image_default_size: z.unknown().optional(),
+        image_quality: z.unknown().optional(),
         created: z.number().finite().optional(),
         released_at: z.string().optional(),
         releasedAt: z.string().optional(),
@@ -122,6 +125,7 @@ const gatewayModelsResponseSchema = z.object({
             input: z.number().finite().optional(),
             output: z.number().finite().optional(),
             cache_read: z.number().finite().optional(),
+            image: z.unknown().optional(),
           })
           .passthrough()
           .optional(),
@@ -232,87 +236,146 @@ async function fetchGatewayModelsUncached(): Promise<GatewayModel[]> {
   }
 
   const parsed = gatewayModelsResponseSchema.parse(await response.json());
-  return parsed.data.map((model) => {
-    const context_window =
-      model.context_window ?? model.contextWindow ?? model.limit?.context;
-    const max_output_tokens =
-      model.max_output_tokens ?? model.maxOutputTokens ?? model.limit?.output;
-    const compaction_threshold =
-      model.compaction_threshold ?? model.compactionThreshold;
+  const imageIds = new Set(
+    parsed.data
+      .filter(
+        (model) =>
+          model.modelType === "image" ||
+          model.protocols?.includes("openai-images"),
+      )
+      .map((model) => model.id),
+  );
+  const counts = new Map<string, number>();
+  for (const model of parsed.data)
+    counts.set(model.id, (counts.get(model.id) ?? 0) + 1);
+  // A cross-modality/ambiguous id must not accidentally enter either catalog.
+  return parsed.data
+    .filter((model) => {
+      if (!imageIds.has(model.id)) return true;
+      // Require an explicit and unambiguous image discriminator; an image
+      // protocol alone is never enough to promote a language model.
+      return (
+        counts.get(model.id) === 1 &&
+        model.modelType === "image" &&
+        model.protocols?.length === 1 &&
+        model.protocols[0] === "openai-images"
+      );
+    })
+    .map((model) => {
+      const context_window =
+        model.context_window ?? model.contextWindow ?? model.limit?.context;
+      const max_output_tokens =
+        model.max_output_tokens ?? model.maxOutputTokens ?? model.limit?.output;
+      const compaction_threshold =
+        model.compaction_threshold ?? model.compactionThreshold;
 
-    const reasoningObject =
-      model.reasoning && typeof model.reasoning === "object"
-        ? model.reasoning
-        : undefined;
-    const rawReasoningLevels =
-      model.reasoning_efforts ??
-      model.reasoning_levels ??
-      model.supported_reasoning_efforts ??
-      model.reasoningEffortLevels ??
-      reasoningObject?.efforts ??
-      reasoningObject?.levels;
-    const reasoningEffortLevels =
-      normalizeGatewayReasoningLevels(rawReasoningLevels);
-    const rawDefaultEffort =
-      reasoningObject?.default_effort ??
-      reasoningObject?.defaultEffort ??
-      model.default_reasoning_effort ??
-      model.defaultReasoningEffort;
-    const defaultReasoningEffort =
-      typeof rawDefaultEffort === "string" && rawDefaultEffort.trim()
-        ? rawDefaultEffort.trim()
-        : undefined;
-    const supportsReasoningEffort =
-      typeof model.reasoning === "boolean"
-        ? model.reasoning
-        : typeof reasoningObject?.supported === "boolean"
-          ? reasoningObject.supported
-          : reasoningEffortLevels !== undefined
-            ? reasoningEffortLevels.length > 0
-            : undefined;
+      const reasoningObject =
+        model.reasoning && typeof model.reasoning === "object"
+          ? model.reasoning
+          : undefined;
+      const rawReasoningLevels =
+        model.reasoning_efforts ??
+        model.reasoning_levels ??
+        model.supported_reasoning_efforts ??
+        model.reasoningEffortLevels ??
+        reasoningObject?.efforts ??
+        reasoningObject?.levels;
+      const reasoningEffortLevels =
+        normalizeGatewayReasoningLevels(rawReasoningLevels);
+      const rawDefaultEffort =
+        reasoningObject?.default_effort ??
+        reasoningObject?.defaultEffort ??
+        model.default_reasoning_effort ??
+        model.defaultReasoningEffort;
+      const defaultReasoningEffort =
+        typeof rawDefaultEffort === "string" && rawDefaultEffort.trim()
+          ? rawDefaultEffort.trim()
+          : undefined;
+      const supportsReasoningEffort =
+        typeof model.reasoning === "boolean"
+          ? model.reasoning
+          : typeof reasoningObject?.supported === "boolean"
+            ? reasoningObject.supported
+            : reasoningEffortLevels !== undefined
+              ? reasoningEffortLevels.length > 0
+              : undefined;
 
-    const releasedAt = model.releasedAt ?? model.released_at;
-    const isLatest = model.isLatest ?? model.is_latest;
-    const isDefault = model.isDefault ?? model.is_default;
+      const releasedAt = model.releasedAt ?? model.released_at;
+      const isLatest = model.isLatest ?? model.is_latest;
+      const isDefault = model.isDefault ?? model.is_default;
 
-    const {
-      reasoningEffortLevels: _rawEffortLevels,
-      defaultReasoningEffort: _rawDefaultReasoningEffort,
-      released_at: _rawReleasedAt,
-      is_latest: _rawIsLatest,
-      is_default: _rawIsDefault,
-      ...modelRest
-    } = model;
+      const {
+        reasoningEffortLevels: _rawEffortLevels,
+        defaultReasoningEffort: _rawDefaultReasoningEffort,
+        released_at: _rawReleasedAt,
+        is_latest: _rawIsLatest,
+        is_default: _rawIsDefault,
+        image_sizes: rawImageSizes,
+        image_default_size: rawImageDefaultSize,
+        image_quality: rawImageQuality,
+        cost: rawCost,
+        ...modelRest
+      } = model;
 
-    return {
-      ...modelRest,
-      ...(typeof context_window === "number" && context_window > 0
-        ? { context_window }
-        : {}),
-      ...(typeof max_output_tokens === "number" && max_output_tokens > 0
-        ? { max_output_tokens }
-        : {}),
-      ...(typeof compaction_threshold === "number" && compaction_threshold > 0
-        ? { compaction_threshold }
-        : {}),
-      ...(reasoningEffortLevels ? { reasoningEffortLevels } : {}),
-      ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
-      ...(supportsReasoningEffort !== undefined
-        ? { supportsReasoningEffort }
-        : {}),
-      ...(releasedAt ? { releasedAt } : {}),
-      ...(isLatest !== undefined ? { isLatest } : {}),
-      ...(isDefault !== undefined ? { isDefault } : {}),
-      modelType: model.modelType ?? "language",
-      name: model.name ?? model.id,
-      // Workspace access is provided by Entry's agent runtime for every
-      // language model. Preserve gateway-advertised capabilities and make
-      // this capability explicit for plugins and model-aware clients.
-      capabilities: Array.from(
-        new Set([...(model.capabilities ?? []), "workspace"]),
-      ),
-    };
-  });
+      const { image: rawImagePrice, ...languageCost } = rawCost ?? {};
+      return {
+        ...modelRest,
+        ...(Array.isArray(rawImageSizes) &&
+        rawImageSizes.every((size) => typeof size === "string")
+          ? { image_sizes: rawImageSizes as string[] }
+          : {}),
+        ...(typeof rawImageDefaultSize === "string"
+          ? { image_default_size: rawImageDefaultSize }
+          : {}),
+        ...(typeof rawImageQuality === "string"
+          ? { image_quality: rawImageQuality }
+          : rawImageQuality === undefined
+            ? {}
+            : { image_quality: "!" }),
+        ...(rawCost
+          ? {
+              cost: {
+                ...languageCost,
+                ...(typeof rawImagePrice === "number" &&
+                Number.isFinite(rawImagePrice)
+                  ? { image: rawImagePrice }
+                  : {}),
+              },
+            }
+          : {}),
+        ...(typeof context_window === "number" && context_window > 0
+          ? { context_window }
+          : {}),
+        ...(typeof max_output_tokens === "number" && max_output_tokens > 0
+          ? { max_output_tokens }
+          : {}),
+        ...(typeof compaction_threshold === "number" && compaction_threshold > 0
+          ? { compaction_threshold }
+          : {}),
+        ...(reasoningEffortLevels ? { reasoningEffortLevels } : {}),
+        ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+        ...(supportsReasoningEffort !== undefined
+          ? { supportsReasoningEffort }
+          : {}),
+        ...(releasedAt ? { releasedAt } : {}),
+        ...(isLatest !== undefined ? { isLatest } : {}),
+        ...(isDefault !== undefined ? { isDefault } : {}),
+        modelType: model.modelType ?? "language",
+        name: model.name ?? model.id,
+        // Workspace access is provided by Entry's agent runtime for every
+        // language model. Preserve gateway-advertised capabilities and make
+        // this capability explicit for plugins and model-aware clients.
+        capabilities: Array.from(
+          new Set([
+            ...(model.capabilities ?? []),
+            ...(model.protocols?.includes("openai-images") ||
+            model.modelType === "image"
+              ? []
+              : ["workspace"]),
+          ]),
+        ),
+      };
+    });
 }
 
 export async function fetchAvailableLanguageModels(): Promise<
@@ -402,10 +465,23 @@ export async function resolveGatewayModel(modelId: string) {
   const { resolveGatewayProtocol } =
     await import("@entry-agents/agent/gateway-protocol");
   const catalog = await fetchGatewayModels();
-  const model = catalog.find((entry) => entry.id === modelId);
+  const model = catalog.find(
+    (entry) => entry.id === modelId && entry.modelType === "language",
+  );
   if (!model) throw new Error(`Gateway model ${modelId} is not available.`);
   return sharedProvider(modelId, {
     protocol: resolveGatewayProtocol(modelId, model.protocols),
     ownedBy: model.owned_by,
   });
+}
+
+/** Image-only catalog, separate from language selection and pricing. */
+export async function fetchImageGatewayModels(): Promise<AvailableModel[]> {
+  const models = await fetchGatewayModels();
+  const counts = new Map<string, number>();
+  for (const model of models)
+    counts.set(model.id, (counts.get(model.id) ?? 0) + 1);
+  return models.filter(
+    (model) => model.modelType === "image" && counts.get(model.id) === 1,
+  );
 }

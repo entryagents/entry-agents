@@ -468,6 +468,10 @@ export interface GenerateImageToolResult {
   model?: string | null;
   /** Optional base64-encoded image bytes for saving to the sandbox workspace. */
   base64?: string | null;
+  /** Verified per-image retail charge, provided only by host settlement. */
+  costUsd?: number;
+  /** Actual pixel dimensions verified by the gateway, when available. */
+  size?: string;
 }
 
 export interface GenerateImageToolContext {
@@ -475,6 +479,8 @@ export interface GenerateImageToolContext {
     prompt: string;
     aspectRatio: GenerateImageAspectRatio;
     filename?: string;
+    toolCallId: string;
+    signal?: AbortSignal;
   }) => Promise<GenerateImageToolResult>;
 }
 

@@ -267,3 +267,35 @@ export async function getPlatformSettingsRow(): Promise<PlatformSettingsRow> {
     updatedAt: row.updatedAt,
   };
 }
+
+// This dedicated configuration row follows the existing per-purpose setting
+// pattern; it never replaces the actual chat-title or free-tier setting.
+const IMAGE_MODEL_SETTINGS_ID = "image_generation_model";
+
+export async function getDefaultImageModelId(): Promise<string | null> {
+  const [row] = await db
+    .select({ modelId: platformSettings.titleModelId })
+    .from(platformSettings)
+    .where(eq(platformSettings.id, IMAGE_MODEL_SETTINGS_ID))
+    .limit(1);
+  return row?.modelId ?? null;
+}
+
+export async function setDefaultImageModelId(
+  modelId: string | null,
+  updatedBy: string,
+): Promise<void> {
+  const value = modelId?.trim() || null;
+  await db
+    .insert(platformSettings)
+    .values({
+      id: IMAGE_MODEL_SETTINGS_ID,
+      titleModelId: value,
+      updatedBy,
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: platformSettings.id,
+      set: { titleModelId: value, updatedBy, updatedAt: new Date() },
+    });
+}

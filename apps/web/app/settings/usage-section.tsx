@@ -23,13 +23,14 @@ import { UsageInsightsSection } from "./usage/usage-insights-section";
 interface DailyUsageRow {
   date: string;
   source: "web";
-  agentType: "main" | "subagent";
+  agentType: "main" | "subagent" | "image";
   provider: string | null;
   modelId: string | null;
   inputTokens: number;
   cachedInputTokens: number;
   outputTokens: number;
   messageCount: number;
+  imageCount?: number;
   toolCallCount: number;
   /**
    * Billed cost in USD, summed from usage_events.cost_usd by
@@ -121,6 +122,9 @@ function sumRows(rows: DailyUsageRow[]) {
       cachedInputTokens: acc.cachedInputTokens + d.cachedInputTokens,
       outputTokens: acc.outputTokens + d.outputTokens,
       messageCount: acc.messageCount + d.messageCount,
+      imageCount: acc.imageCount + (d.imageCount ?? 0),
+      imageCostUsd:
+        acc.imageCostUsd + (d.agentType === "image" ? (d.costUsd ?? 0) : 0),
       toolCallCount: acc.toolCallCount + d.toolCallCount,
     }),
     {
@@ -128,6 +132,8 @@ function sumRows(rows: DailyUsageRow[]) {
       cachedInputTokens: 0,
       outputTokens: 0,
       messageCount: 0,
+      imageCount: 0,
+      imageCostUsd: 0,
       toolCallCount: 0,
     },
   );
@@ -276,7 +282,7 @@ function estimateUsageCost(
     pricedTokens += modelTotalTokens;
   }
 
-  if (totalTokens <= 0) {
+  if (totalTokens <= 0 && amount <= 0) {
     return { amount: 0, pricedTokens: 0, totalTokens: 0, recordedTokens: 0 };
   }
 
@@ -656,13 +662,16 @@ export function UsageSection() {
   const subagentTokens =
     subagentTotals.inputTokens + subagentTotals.outputTokens;
 
-  const hasUsage = totalTokens > 0 || totals.messageCount > 0;
+  const hasUsage =
+    totalTokens > 0 || totals.messageCount > 0 || totals.imageCount > 0;
   const costEstimateValue =
-    costEstimate && costEstimate.pricedTokens > 0
+    costEstimate && (costEstimate.pricedTokens > 0 || totals.imageCount > 0)
       ? formatUsd(costEstimate.amount)
       : "—";
   const costEstimateDetail = hasUsage
-    ? getCostEstimateDetail(costEstimate, isModelsLoading)
+    ? totalTokens === 0 && totals.imageCount > 0
+      ? "Recorded image retail cost"
+      : getCostEstimateDetail(costEstimate, isModelsLoading)
     : "No usage yet";
   const agentSegments: PieSegment[] = [
     {
@@ -760,6 +769,16 @@ export function UsageSection() {
             />
           </div>
 
+          {totals.imageCount > 0 && (
+            <p className="text-xs text-muted-foreground">
+              Images: {totals.imageCount.toLocaleString()} · $
+              {totals.imageCostUsd
+                .toFixed(6)
+                .replace(/0+$/, "")
+                .replace(/\.$/, "")}{" "}
+              recorded retail cost
+            </p>
+          )}
           <ContributionChart
             data={chartData}
             selectedRange={dateRange}

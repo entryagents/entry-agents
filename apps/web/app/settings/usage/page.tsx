@@ -24,13 +24,14 @@ const compactUsageTokens = (value: number) =>
 interface DailyUsageRow {
   date: string;
   source: "web";
-  agentType: "main" | "subagent";
+  agentType: "main" | "subagent" | "image";
   provider: string | null;
   modelId: string | null;
   inputTokens: number;
   cachedInputTokens: number;
   outputTokens: number;
   messageCount: number;
+  imageCount?: number;
   toolCallCount: number;
   costUsd: number | null;
 }
@@ -75,6 +76,9 @@ function sumRows(rows: DailyUsageRow[]) {
       cachedInputTokens: acc.cachedInputTokens + d.cachedInputTokens,
       outputTokens: acc.outputTokens + d.outputTokens,
       messageCount: acc.messageCount + d.messageCount,
+      imageCount: acc.imageCount + (d.imageCount ?? 0),
+      imageCostUsd:
+        acc.imageCostUsd + (d.agentType === "image" ? (d.costUsd ?? 0) : 0),
       toolCallCount: acc.toolCallCount + d.toolCallCount,
     }),
     {
@@ -82,6 +86,8 @@ function sumRows(rows: DailyUsageRow[]) {
       cachedInputTokens: 0,
       outputTokens: 0,
       messageCount: 0,
+      imageCount: 0,
+      imageCostUsd: 0,
       toolCallCount: 0,
     },
   );
@@ -190,7 +196,7 @@ function estimateUsageCost(
     pricedTokens += rowTotalTokens;
   }
 
-  if (totalTokens <= 0) {
+  if (totalTokens <= 0 && amount <= 0) {
     return undefined;
   }
 
@@ -382,9 +388,9 @@ export default function UsagePage() {
   const mainTokens = mainTotals.inputTokens + mainTotals.outputTokens;
   const subagentTokens =
     subagentTotals.inputTokens + subagentTotals.outputTokens;
-  const hasUsage = totals.messageCount > 0;
+  const hasUsage = totals.messageCount > 0 || totals.imageCount > 0;
   const estimatedCostValue =
-    costEstimate && costEstimate.pricedTokens > 0
+    costEstimate && (costEstimate.pricedTokens > 0 || totals.imageCount > 0)
       ? formatUsd(costEstimate.amount)
       : "—";
 
@@ -513,6 +519,13 @@ export default function UsagePage() {
         </div>
       )}
 
+      {!isLoading && !unavailable && totals.imageCount > 0 && (
+        <p className="text-xs text-muted-foreground">
+          Images: {totals.imageCount.toLocaleString()} · $
+          {totals.imageCostUsd.toFixed(6).replace(/0+$/, "").replace(/\.$/, "")}{" "}
+          recorded retail cost
+        </p>
+      )}
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-medium text-muted-foreground">

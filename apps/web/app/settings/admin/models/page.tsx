@@ -4,6 +4,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { AdminAutoModeSection } from "../admin-auto-mode-section";
 import { AdminFreeTierGateSection } from "../admin-free-tier-gate-section";
 import { AdminModelsSection } from "../admin-models-section";
+import { AdminImageModelSection } from "../admin-image-model-section";
 import { AdminModelsInsightsPanel } from "../components/admin-models-insights-panel";
 
 export default function AdminModelsPage() {
@@ -21,6 +22,7 @@ export default function AdminModelsPage() {
       <TabsContent value="controls" className="space-y-6">
         <AdminFreeTierGateSection />
         <AdminAutoModeSection />
+        <AdminImageModelSection />
         <AdminModelsSection />
       </TabsContent>
 

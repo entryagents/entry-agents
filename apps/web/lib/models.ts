@@ -110,6 +110,9 @@ export interface GatewayAvailableModel {
   /** Actual transport protocols and provider label advertised by the gateway. */
   protocols?: string[];
   owned_by?: string;
+  image_sizes?: string[];
+  image_default_size?: string;
+  image_quality?: string;
   /** Reasoning effort levels advertised by the gateway for this model. */
   reasoningEffortLevels?: GatewayReasoningEffortLevel[];
   /** Default reasoning effort advertised by the gateway for this model. */
@@ -231,6 +234,8 @@ export interface AvailableModelCostTier {
 }
 
 export interface AvailableModelCost extends AvailableModelCostTier {
+  /** Fixed USD retail tariff per successful image, never a token rate. */
+  image?: number;
   context_over_200k?: AvailableModelCostTier;
   // Generic tiered-context keys, e.g. `context_over_272k` for
   // gpt-5.6-sol/terra/luna (their real threshold, per opencode.ai/docs/zen,
