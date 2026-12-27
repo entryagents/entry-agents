@@ -1349,6 +1349,12 @@ export async function dequeueQueuedPromptWithAdmission(
     const { evaluateManagedFeatureAccess, managedFeatureForSessionKind } =
       await import("@/lib/billing/managed-feature-access");
 
+    // The journal is Node-only and pilot-only. Load it before the transaction
+    // (nothing changes for flag-off callers or existing pinned workflows).
+    const journal = process.env.ENTRY_CONTINUITY_SHADOW_USER_ID
+      ? await import("@/lib/db/continuity-journal")
+      : undefined;
+    const pilotUserId = journal?.continuityPilotUserId();
     const popped = await db.transaction(async (tx) => {
       // Match the repository's user -> session/chat lock ordering (not
       // chat -> user, which would deadlock session deletion/provisioning).
@@ -1398,6 +1404,21 @@ export async function dequeueQueuedPromptWithAdmission(
         if (!access.allowed)
           return { dequeued: null, blockedReason: access.reason };
       }
+
+      // Preserve managed billing's user SHARE first, then session SHARE,
+      // then the existing chat lock. Never lock session after chat.
+      const shadowScope =
+        journal && pilotUserId && candidate.ownerId === pilotUserId
+          ? await journal.lockContinuityPilotSession(tx, chatId, pilotUserId)
+          : undefined;
+      if (
+        journal &&
+        pilotUserId === candidate.ownerId &&
+        (!shadowScope ||
+          shadowScope.sessionId !== candidate.sessionId ||
+          shadowScope.tenantId !== candidate.ownerId)
+      )
+        return { dequeued: null };
 
       // Row lock across read+pop+write: concurrent queue POSTs/DELETEs (and
       // other dequeue steps) take the same lock, so a prompt enqueued while
@@ -1524,13 +1545,37 @@ export async function dequeueQueuedPromptWithAdmission(
           .limit(1);
         if (!existing) throw new Error("Queued user message ID scope conflict");
       }
-      await tx
+      const removeHead = tx
         .update(chats)
         .set({
           queuedPrompts: rest.length > 0 ? rest : null,
           updatedAt: new Date(),
         })
         .where(eq(chats.id, chatId));
+      if (
+        inserted &&
+        shadowScope &&
+        journal &&
+        journal.isBoundedContinuityId(userMessage.id)
+      ) {
+        // A first insertion is the only materialization fact. Launch-failure
+        // restoration may dequeue this same ID again, but its existing user
+        // row is not a second materialization. Confirm the actual head
+        // removal before appending; any failure rolls back both writes.
+        const [updated] = await removeHead.returning({ id: chats.id });
+        if (!updated) throw new Error("Queued prompt removal was not applied");
+        await journal.appendQueuedPromptMaterialization(tx, {
+          chatId,
+          tenantId: shadowScope.tenantId,
+          userMessageId: inserted.id,
+          queueAfterCount: rest.length,
+        });
+      } else {
+        // Historical IDs outside the bounded journal contract and messages
+        // already materialized by older code retain legacy behavior, without
+        // retrospectively certifying a first insertion.
+        await removeHead;
+      }
 
       const queuedModelId =
         typeof first.modelId === "string" && first.modelId

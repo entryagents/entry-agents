@@ -736,6 +736,13 @@
       "when": 1798375373003,
       "tag": "0104_assistant_terminal_continuity",
       "breakpoints": true
+    },
+    {
+      "idx": 105,
+      "version": "7",
+      "when": 1798376333413,
+      "tag": "0105_queued_prompt_materialization",
+      "breakpoints": true
     }
   ]
 }
