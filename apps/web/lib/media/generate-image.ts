@@ -22,14 +22,27 @@ function resolveImageProvider(): ResolvedImageProvider | null {
   const customKey = process.env.IMAGE_GEN_API_KEY?.trim();
   const model = process.env.IMAGE_GEN_MODEL?.trim() || "gpt-image-1";
 
-  if (customUrl && customKey) {
-    return {
-      endpoint: customUrl.endsWith("/images/generations")
-        ? customUrl
-        : `${customUrl.replace(/\/$/, "")}/images/generations`,
-      apiKey: customKey,
-      model,
-    };
+  // Partial dedicated configuration is an operator misconfiguration, not
+  // permission to spend another provider's credits or send its key elsewhere.
+  if (customUrl || customKey) {
+    if (!customUrl || !customKey) return null;
+    try {
+      const endpoint = new URL(customUrl);
+      if (
+        !["http:", "https:"].includes(endpoint.protocol) ||
+        endpoint.username ||
+        endpoint.password
+      )
+        return null;
+      const pathname = endpoint.pathname.replace(/\/+$/, "");
+      endpoint.pathname = pathname.endsWith("/images/generations")
+        ? pathname
+        : `${pathname}/images/generations`;
+      endpoint.hash = "";
+      return { endpoint: endpoint.toString(), apiKey: customKey, model };
+    } catch {
+      return null;
+    }
   }
 
   const openaiKey = process.env.OPENAI_API_KEY?.trim();
@@ -41,17 +54,14 @@ function resolveImageProvider(): ResolvedImageProvider | null {
     };
   }
 
-  const gatewayUrl = process.env.GATEWAY_BASE_URL?.trim();
-  const gatewayKey = process.env.GATEWAY_API_KEY?.trim();
-  if (gatewayUrl && gatewayKey) {
-    return {
-      endpoint: `${gatewayUrl.replace(/\/$/, "")}/images/generations`,
-      apiKey: gatewayKey,
-      model,
-    };
-  }
-
+  // Entry's language gateway supports chat/responses/messages/Gemini,
+  // not /images/generations. Language credentials aren't image capability.
   return null;
+}
+
+/** Configuration-only capability check; never probes or spends inference. */
+export function isImageGenerationConfigured(): boolean {
+  return resolveImageProvider() !== null;
 }
 
 function sanitizeBlobFilename(raw: string | undefined, prompt: string): string {
@@ -127,24 +137,19 @@ export async function generateImageAsset(params: {
   });
 
   if (!response.ok) {
-    let detail = `HTTP ${response.status}`;
-    try {
-      const errBody = (await response.json()) as {
-        error?: { message?: string } | string;
-        message?: string;
-      };
-      if (typeof errBody.error === "string") {
-        detail = errBody.error;
-      } else if (errBody.error?.message) {
-        detail = errBody.error.message;
-      } else if (errBody.message) {
-        detail = errBody.message;
-      }
-    } catch {
-      // ignore non-JSON error body
-    }
+    // Raw upstream messages may include credentials or private request
+    // material. Preserve the actionable HTTP category, never echo them.
+    await response.body?.cancel().catch(() => {});
+    const detail =
+      response.status === 404
+        ? "The configured image endpoint or model is unavailable."
+        : response.status === 401 || response.status === 403
+          ? "The configured image provider rejected authentication or access."
+          : response.status === 429
+            ? "The configured image provider is rate limited or out of quota."
+            : "The configured image provider rejected the request or is unavailable.";
     throw new Error(
-      `Image generation failed (${detail}). Ensure an image model is enabled on your configured provider or set OPENAI_API_KEY / IMAGE_GEN_API_URL.`,
+      `Image generation failed (HTTP ${response.status}). ${detail} Ask the administrator to verify the image provider; no fallback provider was called.`,
     );
   }
 

@@ -675,6 +675,15 @@ export const openAgent = new ToolLoopAgent({
       unattendedPromptMode: options.unattendedPromptMode,
     });
 
+    if (!options.managedFinalStep) {
+      if (typeof options.generateImage?.generate !== "function")
+        promptParts.dynamicContext +=
+          "\nNative image generation is not configured for this run. Do not claim an image was generated or try an unconfigured provider.";
+      if (options.vercel?.connected !== true)
+        promptParts.dynamicContext +=
+          "\nNative Vercel tools are unavailable without a usable account connection. When relevant, direct the user to Settings → Accounts to connect or reconnect; do not claim a successful Vercel action.";
+    }
+
     if (options.managedFinalStep && options.unattendedPromptMode) {
       promptParts.dynamicContext +=
         options.unattendedPromptMode === "pr_review"
@@ -695,6 +704,21 @@ export const openAgent = new ToolLoopAgent({
         ) as typeof baseMergedTools;
       }
       let current: Record<string, unknown> = { ...baseMergedTools };
+      // These native tools require app-owned capability contexts. Gate the
+      // declared schema before toolset/plugin policy intersections so an
+      // explicit toolset cannot resurrect a disconnected integration.
+      if (typeof options.generateImage?.generate !== "function")
+        delete current.generate_image;
+      if (
+        options.vercel?.connected !== true ||
+        typeof options.vercel?.run !== "function"
+      )
+        delete current.vercel_cli;
+      if (
+        options.vercel?.connected !== true ||
+        typeof options.vercel?.request !== "function"
+      )
+        delete current.vercel_api;
       if (isReviewPromptMode(options.unattendedPromptMode)) {
         current = filterReviewTools(
           current,

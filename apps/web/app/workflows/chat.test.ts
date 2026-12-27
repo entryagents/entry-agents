@@ -29,6 +29,7 @@ const realDbUsers = await import("@/lib/db/users");
 const realChatSandboxRuntime = await import("./chat-sandbox-runtime");
 const realDbMcpServers = await import("@/lib/db/mcp-servers");
 const realDbSecrets = await import("@/lib/db/secrets");
+const realGithubClient = await import("@/lib/github/client");
 const realResolveMcpServerConfig =
   await import("@/lib/mcp/resolve-server-config");
 
@@ -712,8 +713,14 @@ mock.module("@/lib/billing/free-daily-limit", () => ({
 // lib/billing/plans.ts is pure (no DB import) -- no mock needed, the
 // real getPlanDefinition runs as-is.
 
+mock.module("@/lib/github/client", () => ({
+  ...realGithubClient,
+  getUserOctokit: mock(() => Promise.resolve(null)),
+}));
+let testVercelToolAuth = false;
 mock.module("@/lib/vercel/token", () => ({
   hasVercelAccountLinked: mock(() => Promise.resolve(false)),
+  canAttemptVercelToolAuth: mock(() => Promise.resolve(testVercelToolAuth)),
   getUserVercelToken: mock(() => Promise.resolve(null)),
   refreshUserVercelToken: mock(() => Promise.resolve(null)),
   isVercelAuthFailure: mock(() => false),
@@ -864,6 +871,7 @@ beforeEach(() => {
   testBalanceCents = 100_000;
   testUsageWindowCents = 0;
   testConcurrencyCode = null;
+  testVercelToolAuth = false;
   sleepCalls.length = 0;
   meteredDebits.mockClear();
   onDurableSleep = undefined;
@@ -3354,6 +3362,40 @@ describe("runAgentWorkflow", () => {
         repoName: "repo",
       }),
     );
+  });
+
+  test("passes only real configured image callbacks and eligible Vercel capability into agent steps", async () => {
+    const keys = [
+      "IMAGE_GEN_API_URL",
+      "IMAGE_GEN_API_KEY",
+      "OPENAI_API_KEY",
+    ] as const;
+    const previous = Object.fromEntries(
+      keys.map((key) => [key, process.env[key]]),
+    );
+    try {
+      for (const key of keys) delete process.env[key];
+      await runAgentWorkflow(makeOptions());
+      expect(agentStreamOptions[0]?.generateImage).toBeUndefined();
+      expect(agentStreamOptions[0]?.vercel).toMatchObject({ connected: false });
+
+      // A second turn after valid configuration (only the capability is
+      // inspected; this stream fixture never executes the callbacks).
+      agentStreamOptions.length = 0;
+      process.env.IMAGE_GEN_API_URL = "https://images.fixture.invalid/v1";
+      process.env.IMAGE_GEN_API_KEY = "fixture-only";
+      testVercelToolAuth = true;
+      await runAgentWorkflow(makeOptions());
+      expect(agentStreamOptions[0]?.generateImage).toMatchObject({
+        generate: expect.any(Function),
+      });
+      expect(agentStreamOptions[0]?.vercel).toMatchObject({ connected: true });
+    } finally {
+      for (const key of keys) {
+        if (previous[key] === undefined) delete process.env[key];
+        else process.env[key] = previous[key];
+      }
+    }
   });
 
   test("forwards sandbox-free mode to runtime and blocks automatic commits even with an existing sandbox", async () => {
