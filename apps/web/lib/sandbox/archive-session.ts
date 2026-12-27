@@ -176,8 +176,19 @@ export async function finalizeArchivedSessionSandboxInline(
     }
 
     if (archivedSession.sandboxState.type === "boxd") {
-      const { cleanupBoxdWorkspace } = await import("./verified-boxd-cleanup");
-      await cleanupBoxdWorkspace(sessionId, { requireArchived: true });
+      // Only verified cleanup owns Boxd backup, failure and deletion state.
+      // In particular, a refusal or failure must not fall through to the old
+      // generic inline recovery patch (which strips allocated VM metadata).
+      try {
+        const { cleanupBoxdWorkspace } =
+          await import("./verified-boxd-cleanup");
+        await cleanupBoxdWorkspace(sessionId, { requireArchived: true });
+      } catch (error) {
+        console.error(
+          `${logPrefix} Verified Boxd archive cleanup did not complete for session ${sessionId}:`,
+          error,
+        );
+      }
       return;
     }
 
@@ -329,7 +340,8 @@ export async function finalizeArchivedSessionSandboxInline(
       if (
         !sessionAfterFailure ||
         sessionAfterFailure.status !== "archived" ||
-        isRetiredSandboxState(sessionAfterFailure.sandboxState)
+        isRetiredSandboxState(sessionAfterFailure.sandboxState) ||
+        sessionAfterFailure.sandboxState?.type === "boxd"
       ) {
         return;
       }
