@@ -81,5 +81,6 @@ describe("current typed entitlement offers", () => {
       getAutomaticUpgradeCode("FREE_TIER_TEMPORARILY_DISABLED"),
     ).toBeNull();
     expect(getAutomaticUpgradeCode("SANDBOX_CAPACITY_UNAVAILABLE")).toBeNull();
+    expect(getAutomaticUpgradeCode("WORKSPACE_RECOVERY_REQUIRED")).toBeNull();
   });
 });

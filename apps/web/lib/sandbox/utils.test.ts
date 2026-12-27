@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { hasRuntimeSandboxState, isSandboxActive } from "./utils";
+import {
+  hasRuntimeSandboxState,
+  hasPausedSandboxState,
+  hasResumableSandboxState,
+  isSandboxActive,
+} from "./utils";
 
 describe("boxd runtime state", () => {
   test("treats a stable boxd machine without expiresAt as active", () => {
@@ -13,7 +18,7 @@ describe("boxd runtime state", () => {
     expect(isSandboxActive(state)).toBe(true);
   });
 
-  test("still requires an expiry timestamp for providers that need one", () => {
+  test("retired Modal without expiry is not active", () => {
     const state = {
       type: "modal" as const,
       sandboxId: "sandbox-123",
@@ -22,5 +27,24 @@ describe("boxd runtime state", () => {
 
     expect(hasRuntimeSandboxState(state)).toBe(false);
     expect(isSandboxActive(state)).toBe(false);
+  });
+
+  test("retired providers are never active for workspace demand, even with a future expiration", () => {
+    for (const state of [
+      {
+        type: "modal" as const,
+        volumeName: "legacy-volume",
+        expiresAt: Date.now() + 600_000,
+      },
+      {
+        type: "novita" as const,
+        sandboxId: "legacy-runtime",
+        expiresAt: Date.now() + 600_000,
+      },
+    ]) {
+      expect(isSandboxActive(state)).toBe(false);
+      expect(hasResumableSandboxState(state)).toBe(true);
+      expect(hasPausedSandboxState(state)).toBe(false);
+    }
   });
 });

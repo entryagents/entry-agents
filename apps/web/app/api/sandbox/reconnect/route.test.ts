@@ -22,7 +22,8 @@ let sessionRecord: {
   lifecycleState: "failed" | "active" | "hibernated";
   lifecycleError: string | null;
   sandboxState: {
-    type: "modal";
+    type: "modal" | "boxd";
+    machineId?: string;
     volumeName?: string;
     expiresAt?: number;
   };
@@ -103,14 +104,34 @@ describe("/api/sandbox/reconnect", () => {
       lifecycleState: "failed",
       lifecycleError: "snapshot failed",
       sandboxState: {
-        type: "modal",
-        volumeName: "entry-workspace-session-1",
+        type: "boxd",
+        machineId: "entry-machine-1",
         expiresAt: now + 5 * 60_000,
       },
       lastActivityAt: new Date(now - 5_000),
       hibernateAfter: new Date(now + 10_000),
       sandboxExpiresAt: new Date(now + 5 * 60_000),
     };
+  });
+
+  test("does not connect to a retired Modal volume or claim it is a snapshot", async () => {
+    const { GET } = await routeModulePromise;
+    const retained = {
+      type: "modal" as const,
+      volumeName: "legacy-volume",
+      expiresAt: Date.now() + 600_000,
+    };
+    sessionRecord.sandboxState = retained;
+    sessionRecord.snapshotUrl = null;
+    sessionRecord.lifecycleState = "active";
+    const response = await GET(
+      new Request("http://localhost/api/sandbox/reconnect?sessionId=session-1"),
+    );
+    const payload = await response.json();
+    expect(payload.status).toBe("no_sandbox");
+    expect(payload.hasSnapshot).toBe(false);
+    expect(updateCalls).toHaveLength(0);
+    expect(sessionRecord.sandboxState).toEqual(retained);
   });
 
   test("recovers failed lifecycle state when reconnect succeeds", async () => {
@@ -164,8 +185,8 @@ describe("/api/sandbox/reconnect", () => {
     expect(updateCalls[0]?.patch.lifecycleState).toBe("hibernated");
     expect(updateCalls[0]?.patch.lifecycleError).toBeNull();
     expect(updateCalls[0]?.patch.sandboxState).toEqual({
-      type: "modal",
-      volumeName: "entry-workspace-session-1",
+      type: "boxd",
+      machineId: "entry-machine-1",
     });
   });
 

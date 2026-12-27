@@ -2,6 +2,10 @@ import type { SandboxState } from "@entry-agents/sandbox";
 import { isSandboxCapacityUnavailableMessage } from "./capacity-error";
 import { isSandboxCapacityQueuedMessage } from "./admission-errors";
 import { isSandboxActive } from "./utils";
+import {
+  hasRetainedLegacyWorkspace,
+  RETAINED_LEGACY_WORKSPACE_NOTICE,
+} from "./provisioning-blockers";
 
 type WorkspaceRow = {
   status?: string | null;
@@ -23,6 +27,13 @@ export class WorkspaceDemandCapacityError extends Error {
       "Cloud workspace capacity is currently unavailable. This workspace operation did not start. Retry after another workspace finishes or your requested workspace is ready. Existing workspaces and completed chat output are retained.",
     );
     this.name = "WorkspaceDemandCapacityError";
+  }
+}
+
+export class WorkspaceDemandRecoveryError extends Error {
+  constructor() {
+    super(RETAINED_LEGACY_WORKSPACE_NOTICE);
+    this.name = "WorkspaceDemandRecoveryError";
   }
 }
 
@@ -55,9 +66,13 @@ export function createWorkspaceDemandGate(options: {
   now: () => number;
   checkCancelled: () => void;
   onCapacityBlocked: (error: WorkspaceDemandCapacityError) => void;
+  onRetainedWorkspaceBlocked: (error: WorkspaceDemandRecoveryError) => void;
 }) {
   let inFlight: Promise<GateResult> | undefined;
-  let capacityBlocked: WorkspaceDemandCapacityError | undefined;
+  let blocked:
+    | WorkspaceDemandCapacityError
+    | WorkspaceDemandRecoveryError
+    | undefined;
   async function prepare(): Promise<GateResult> {
     let kicked = false;
     let checkedExternalAdmission = false;
@@ -90,6 +105,8 @@ export function createWorkspaceDemandGate(options: {
         await options.sleep(750);
         continue;
       }
+      if (hasRetainedLegacyWorkspace(current.sandboxState))
+        throw new WorkspaceDemandRecoveryError();
       if (isVerifiedDemandWorkspace(current)) {
         if (current.sandboxState.type === "boxd") await options.touch();
         return {
@@ -125,6 +142,8 @@ export function createWorkspaceDemandGate(options: {
         // re-read the persisted status, never attach a returned placeholder.
         if (result.status === "skipped") {
           const afterKick = await options.read();
+          if (hasRetainedLegacyWorkspace(afterKick?.sandboxState))
+            throw new WorkspaceDemandRecoveryError();
           const message = afterKick?.lifecycleError;
           if (
             isSandboxCapacityUnavailableMessage(message) ||
@@ -146,15 +165,37 @@ export function createWorkspaceDemandGate(options: {
       await options.sleep(500);
     }
   }
-  return async () => {
-    if (capacityBlocked) throw capacityBlocked;
+  function rememberBlocked(error: unknown) {
+    if (blocked instanceof WorkspaceDemandRecoveryError || blocked === error)
+      return;
+    if (error instanceof WorkspaceDemandCapacityError && !blocked) {
+      blocked = error;
+      options.onCapacityBlocked(error);
+    } else if (error instanceof WorkspaceDemandRecoveryError) {
+      blocked = error;
+      options.onRetainedWorkspaceBlocked(error);
+    }
+  }
+
+  // Lifecycle control (e.g. explicit reconnect) must share the same recovery
+  // latch, but must not use the automatic first-command provisioning path.
+  async function checkRetainedControl() {
+    options.checkCancelled();
+    if (blocked instanceof WorkspaceDemandRecoveryError) throw blocked;
+    const current = await options.read();
+    if (hasRetainedLegacyWorkspace(current?.sandboxState)) {
+      const error = new WorkspaceDemandRecoveryError();
+      rememberBlocked(error);
+      throw error;
+    }
+  }
+
+  const gate = async () => {
+    if (blocked) throw blocked;
     if (!inFlight) {
       inFlight = prepare()
         .catch((error: unknown) => {
-          if (error instanceof WorkspaceDemandCapacityError) {
-            capacityBlocked = error;
-            options.onCapacityBlocked(error);
-          }
+          rememberBlocked(error);
           throw error;
         })
         .finally(() => {
@@ -163,4 +204,5 @@ export function createWorkspaceDemandGate(options: {
     }
     return inFlight;
   };
+  return Object.assign(gate, { checkRetainedControl });
 }

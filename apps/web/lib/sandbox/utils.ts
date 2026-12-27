@@ -97,7 +97,11 @@ export function hasResumableSandboxState(state: unknown): boolean {
 }
 
 export function hasPausedSandboxState(state: unknown): boolean {
-  return hasResumableSandboxState(state) && !hasRuntimeSandboxState(state);
+  return (
+    !isRetiredSandboxState(state) &&
+    hasResumableSandboxState(state) &&
+    !hasRuntimeSandboxState(state)
+  );
 }
 
 /**
@@ -106,7 +110,7 @@ export function hasPausedSandboxState(state: unknown): boolean {
 export function isSandboxActive(
   state: SandboxState | null | undefined,
 ): state is SandboxState {
-  if (!state) return false;
+  if (!state || isRetiredSandboxState(state)) return false;
 
   const expiresAt = getSandboxExpiresAt(state);
   // boxd machines do not expose a hard expiry timestamp. Their machineId
@@ -202,6 +206,12 @@ export function isSandboxUnavailableError(message: string): boolean {
     normalized.includes("machine not found") ||
     normalized.includes("sandbox machine is not running")
   );
+}
+
+export function isRetiredSandboxState(state: unknown): boolean {
+  if (!state || typeof state !== "object") return false;
+  const type = (state as { type?: unknown }).type;
+  return type === "modal" || type === "novita";
 }
 
 function hasRuntimeState(state: SandboxState): boolean {

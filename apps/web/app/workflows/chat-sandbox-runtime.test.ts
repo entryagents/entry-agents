@@ -69,6 +69,38 @@ describe("resolveChatSandboxRuntime instant startup", () => {
     expect(result.skills.map((s) => s.name)).toContain("sandbox");
   });
 
+  test("retained retired Modal volume is not offered to the agent as a live workspace", async () => {
+    state.kickedSessionId = null;
+    state.mockSession = {
+      id: "session-1",
+      userId: "user-1",
+      title: "Retained workspace",
+      status: "running",
+      lifecycleState: "active",
+      sandboxState: {
+        type: "modal",
+        volumeName: "legacy-volume",
+        expiresAt: Date.now() + 600_000,
+      },
+      repoOwner: "test-owner",
+      repoName: "test-repo",
+      branch: "main",
+    };
+    const result = await resolveChatSandboxRuntime({
+      userId: "user-1",
+      sessionId: "session-1",
+    });
+    expect(result.sandboxState).toBeUndefined();
+    expect(result.workingDirectory).toBeUndefined();
+    expect(result.repoOwner).toBe("test-owner");
+    expect(result.repoName).toBe("test-repo");
+    expect(getKickedSessionId()).toBeNull();
+    expect(state.mockSession?.sandboxState).toHaveProperty(
+      "volumeName",
+      "legacy-volume",
+    );
+  });
+
   test("does not wake a hibernated runtime just for a plain chat", async () => {
     state.kickedSessionId = null;
     state.mockSession = {
