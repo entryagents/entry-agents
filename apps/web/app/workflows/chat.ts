@@ -4398,7 +4398,7 @@ export async function runAgentWorkflow(options: Options) {
           responseMessages: result.responseMessages,
           attestations:
             "reviewSubmissionAttestations" in result
-              ? (result.reviewSubmissionAttestations ?? [])
+              ? result.reviewSubmissionAttestations
               : [],
           finishReason: result.finishReason,
         });

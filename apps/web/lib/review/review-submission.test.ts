@@ -200,6 +200,30 @@ describe("typed terminal review boundary", () => {
     ).toBe("none");
   });
 
+  test("fails closed on a malformed durable attestation even without a submission attempt", () => {
+    for (const attestations of [
+      null,
+      undefined,
+      {},
+      { length: 0 },
+      { 0: { toolCallId: "current", payload }, length: 1 },
+      "[]",
+      [null],
+      [[]],
+      ["current"],
+      [{ toolCallId: "current" }],
+      [{ toolCallId: {}, payload }],
+      [{ toolCallId: "current", payload, extra: true }],
+      [{ toolCallId: "current", payload: { ...payload, extra: true } }],
+    ]) {
+      expect(evaluate({ attestations }).status).toBe("invalid");
+      expect(
+        evaluate({ parts: previousParts, responseMessages: [], attestations })
+          .status,
+      ).toBe("invalid");
+    }
+  });
+
   test("receipt cannot introduce different fields, secret markers, or contradictory verdicts", () => {
     for (const candidate of [
       { ...payload, summary: "<think>private</think>" },

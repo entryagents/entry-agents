@@ -3,7 +3,6 @@ import {
   readReviewSubmissionReceipt,
   validateReviewSubmission,
   type ReviewSubmission,
-  type ReviewSubmissionAttestation,
 } from "@entry-agents/agent/review-submission";
 import { extractPrReviewPayload } from "./publishable-output";
 
@@ -104,9 +103,12 @@ export function evaluatePrReviewSubmission(params: {
   parts: readonly unknown[];
   previousParts: readonly unknown[];
   responseMessages: readonly unknown[];
-  attestations: readonly ReviewSubmissionAttestation[];
+  attestations: unknown;
   finishReason: string | null | undefined;
 }): Evaluation {
+  // Durable workflow results cross a serialization boundary. A present malformed
+  // attestation must never fall back to text publication or be treated as absent.
+  if (!Array.isArray(params.attestations)) return { status: "invalid" };
   const current = terminalParts(params.parts);
   const modelCalls: Part[] = [];
   const results: Part[] = [];
@@ -149,7 +151,7 @@ export function evaluatePrReviewSubmission(params: {
   const receipt = extractTerminalReviewSubmission(params.parts);
   const [call] = modelCalls;
   const [result] = results;
-  const [attestation] = params.attestations;
+  const attestation = record(params.attestations[0]);
   const attested = validateReviewSubmission(attestation?.payload);
   const output = record(result?.output);
   if (
@@ -157,6 +159,9 @@ export function evaluatePrReviewSubmission(params: {
     !call ||
     !result ||
     !attestation ||
+    Object.keys(attestation).length !== 2 ||
+    !Object.hasOwn(attestation, "toolCallId") ||
+    !Object.hasOwn(attestation, "payload") ||
     !attested ||
     attestation.toolCallId !== receipt.toolCallId ||
     canonical(attested) !== receipt.text ||
