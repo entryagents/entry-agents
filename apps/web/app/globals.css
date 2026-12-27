@@ -591,3 +591,15 @@
     min-height: 44px;
   }
 }
+
+@media (pointer: coarse) {
+  .version-select-trigger,
+  .version-select-menu [role="option"],
+  .browser-text-control {
+    min-height: 44px;
+  }
+}
+
+.version-select-menu {
+  max-height: min(24rem, var(--radix-select-content-available-height));
+}
