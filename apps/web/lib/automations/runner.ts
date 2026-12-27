@@ -1258,31 +1258,57 @@ export async function markLinkedRunCancelledForChat(
 export async function stopChatBackedAutomationOrReview(params: {
   userId: string;
   chatId: string;
-}): Promise<{ stopped: boolean }> {
-  const chat = await getChatById(params.chatId);
-  if (!chat) {
-    await markLinkedRunCancelledForChat(params.chatId, params.userId);
-    return { stopped: true };
+}): Promise<{ stopped: true } | { stopped: false; reason: string }> {
+  const conflictReason =
+    "Could not confirm that this review or automation stopped. Refresh and retry Stop before starting another run.";
+  let fencedChat: Awaited<ReturnType<typeof getChatById>>;
+  // The stream pointer can be claimed or handed off between read and write.
+  // Never release a linked active reservation on an unacknowledged cancellation.
+  // Retry only against a newly read, owned exact stream; no network calls are
+  // made while performing the guarded database transition.
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const chat = await getChatById(params.chatId);
+      if (!chat) {
+        // A confirmed missing chat cannot be claimed by a workflow.
+        await markLinkedRunCancelledForChat(params.chatId, params.userId);
+        return { stopped: true };
+      }
+      const ownedSession = await getSessionById(chat.sessionId);
+      if (ownedSession?.userId !== params.userId)
+        return {
+          stopped: false,
+          reason: "This run could not be verified as yours.",
+        };
+      const cancelled = await setChatRunStatus(params.chatId, "cancelled", {
+        onlyIfActiveStreamId: chat.activeStreamId ?? null,
+      });
+      if (cancelled) {
+        fencedChat = chat;
+        break;
+      }
+    }
+  } catch {
+    // A write may have committed despite a lost response. Preserve the review
+    // reservation until an explicit retry observes and confirms the fence.
+    return { stopped: false, reason: conflictReason };
   }
-
-  const ownedSession = await getSessionById(chat.sessionId);
-  if (ownedSession?.userId !== params.userId) return { stopped: false };
+  if (!fencedChat) return { stopped: false, reason: conflictReason };
+  const chat = fencedChat;
   const activeStreamId = chat.activeStreamId;
-  if (!activeStreamId) {
-    await setChatRunStatus(params.chatId, "cancelled", {
-      onlyIfActiveStreamId: null,
-    }).catch(() => {});
+
+  // Commit linked cancellation only AFTER the exact chat cancellation fence
+  // is durable. Keep the existing ordering before any remote cancellation.
+  let linkedCancelled = true;
+  try {
     await markLinkedRunCancelledForChat(params.chatId, params.userId);
-    return { stopped: true };
+  } catch {
+    linkedCancelled = false;
   }
-
-  // 1. Durably mark chat cancelled
-  await setChatRunStatus(params.chatId, "cancelled", {
-    onlyIfActiveStreamId: activeStreamId,
-  }).catch(() => {});
-
-  // Commit linked cancellation before any potentially slow remote stop.
-  await markLinkedRunCancelledForChat(params.chatId, params.userId);
+  if (!activeStreamId)
+    return linkedCancelled
+      ? { stopped: true }
+      : { stopped: false, reason: conflictReason };
 
   // 2. Kill only this workflow's active sandbox command.
   try {
@@ -1341,5 +1367,7 @@ export async function stopChatBackedAutomationOrReview(params: {
     }
   }
 
-  return { stopped: true };
+  return linkedCancelled
+    ? { stopped: true }
+    : { stopped: false, reason: conflictReason };
 }

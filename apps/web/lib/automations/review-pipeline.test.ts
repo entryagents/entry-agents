@@ -61,6 +61,11 @@ let denyAfter: number;
 const touched = new Set<string>();
 const intents = new Map<string, Row>();
 let onCancel: (() => Promise<void>) | undefined;
+let raceOnEmptyStop: boolean;
+let stopWriteFailure: boolean;
+let stopAlwaysConflict: boolean;
+let stopCASAttempts: (string | null)[];
+let cancelledWorkflowIds: string[];
 let killedCommands: string[] = [];
 let clearedCommands: unknown[] = [];
 const deferReason =
@@ -88,8 +93,9 @@ mock.module("workflow/api", () => ({
   getHookByToken: async () => {
     throw new Error("fixture hook absent");
   },
-  getRun: () => ({
+  getRun: (runId: string) => ({
     cancel: async () => {
+      cancelledWorkflowIds.push(runId);
       await onCancel?.();
     },
   }),
@@ -163,9 +169,43 @@ mock.module("@/lib/db/sessions", () => ({
   clearOwnedActiveSandboxCommand: async (params: unknown) => {
     clearedCommands.push(params);
   },
-  setChatRunStatus: async () => null,
+  setChatRunStatus: async (
+    _chatId: string,
+    status: string,
+    guards?: { onlyIfActiveStreamId?: string | null },
+  ) => {
+    if (!chat) return false;
+    if (status === "cancelled") {
+      const expected = guards?.onlyIfActiveStreamId ?? null;
+      stopCASAttempts.push(expected);
+      if (stopWriteFailure) throw new Error("fixture stop write unavailable");
+      if (raceOnEmptyStop && expected === null) {
+        // Exact reviewer reproducer: an accepted launch claims the chat just
+        // before Stop's empty-slot CAS, so this write must fail.
+        raceOnEmptyStop = false;
+        chat = {
+          ...chat,
+          status: "running",
+          activeStreamId: "late-accepted-workflow",
+        };
+        return false;
+      }
+      if (stopAlwaysConflict || expected !== (chat.activeStreamId ?? null))
+        return false;
+    }
+    chat.status = status;
+    return true;
+  },
   claimChatActiveStreamId: async () => true,
-  compareAndSetChatActiveStreamId: async () => true,
+  compareAndSetChatActiveStreamId: async (
+    _chatId: string,
+    expected: string | null,
+    next: string | null,
+  ) => {
+    if (!chat || (chat.activeStreamId ?? null) !== expected) return false;
+    chat.activeStreamId = next;
+    return true;
+  },
   createChatMessageIfNotExists: async () => {
     separateMessageCreates++;
     return true;
@@ -458,6 +498,11 @@ const originalDb = process.env.POSTGRES_URL;
 beforeEach(() => {
   run = undefined;
   onCancel = undefined;
+  raceOnEmptyStop = false;
+  stopWriteFailure = false;
+  stopAlwaysConflict = false;
+  stopCASAttempts = [];
+  cancelledWorkflowIds = [];
   killedCommands = [];
   clearedCommands = [];
   deferred = undefined;
@@ -1421,4 +1466,75 @@ test("ambiguous manual launch stays active and blocks blind retry until terminal
   expect(run?.status).toBe("cancelled");
   expect((await triggerPrReviewRun(manualRequest)).triggered).toBe(true);
   expect(startCount).toBe(2);
+});
+
+test("ambiguous launch racing explicit stop cannot release reservation before durably cancelling late owner", async () => {
+  startShouldThrow = true;
+  const first = await triggerPrReviewRun(manualRequest);
+  expect(first).toMatchObject({
+    triggered: false,
+    code: "REVIEW_START_UNCONFIRMED",
+  });
+  expect(run?.status).toBe("queued");
+  raceOnEmptyStop = true;
+  if (!first.chatId) throw new Error("missing fixture chat");
+  onCancel = async () => {
+    expect(chat?.status).toBe("cancelled");
+    expect(run?.status).toBe("cancelled");
+  };
+  expect(
+    await stopChatBackedAutomationOrReview({
+      userId: manualRequest.userId,
+      chatId: first.chatId,
+    }),
+  ).toEqual({ stopped: true });
+  expect(stopCASAttempts).toEqual([null, "late-accepted-workflow"]);
+  expect(cancelledWorkflowIds).toEqual(["late-accepted-workflow"]);
+  expect(chat).toMatchObject({ status: "cancelled", activeStreamId: null });
+  startShouldThrow = false;
+  expect((await triggerPrReviewRun(manualRequest)).triggered).toBe(true);
+  expect(startCount).toBe(2);
+});
+
+test("unconfirmed stop DB failure preserves attached active reservation and prevents duplicate", async () => {
+  startShouldThrow = true;
+  const first = await triggerPrReviewRun(manualRequest);
+  if (!first.chatId) throw new Error("missing fixture chat");
+  stopWriteFailure = true;
+  expect(
+    await stopChatBackedAutomationOrReview({
+      userId: manualRequest.userId,
+      chatId: first.chatId,
+    }),
+  ).toMatchObject({
+    stopped: false,
+    reason: expect.stringContaining("Could not confirm"),
+  });
+  expect(run?.status).toBe("queued");
+  expect(stopCASAttempts).toEqual([null]);
+  expect(cancelledWorkflowIds).toEqual([]);
+  startShouldThrow = false;
+  expect(await triggerPrReviewRun(manualRequest)).toMatchObject({
+    triggered: false,
+    code: "REVIEW_ALREADY_RUNNING",
+    runId: first.runId,
+  });
+  expect(startCount).toBe(1);
+});
+
+test("bounded repeated stop CAS conflicts preserve active review and do not call remote cancellation", async () => {
+  await event();
+  if (!chat?.id) throw new Error("missing fixture chat");
+  chat.activeStreamId = "active";
+  chat.status = "running";
+  stopAlwaysConflict = true;
+  expect(
+    await stopChatBackedAutomationOrReview({
+      userId: "user_fixture",
+      chatId: String(chat.id),
+    }),
+  ).toMatchObject({ stopped: false });
+  expect(stopCASAttempts).toEqual(["active", "active", "active"]);
+  expect(cancelledWorkflowIds).toEqual([]);
+  expect(run?.status).toBe("running");
 });
