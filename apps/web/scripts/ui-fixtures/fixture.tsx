@@ -8,7 +8,7 @@ import type { UIMessage } from "ai";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { createRoot } from "react-dom/client";
-import { SWRConfig } from "swr";
+import { SWRConfig, useSWRConfig } from "swr";
 import type { WebAgentUIMessage } from "@/app/types";
 import { Providers } from "@/app/providers";
 import { ChatComposer } from "@/app/sessions/[sessionId]/chats/[chatId]/components/chat-composer";
@@ -162,6 +162,16 @@ function ComposerFixture() {
 }
 
 function ComposerBody() {
+  const { mutate } = useSWRConfig();
+  useEffect(() => {
+    if (!state.startsWith("credit-notice")) return;
+    Object.assign(window, {
+      fixtureSwitchAuthAccount: async (account: string | null) => {
+        fixtureAuthAccount = account;
+        await mutate("/api/auth/info");
+      },
+    });
+  }, [mutate]);
   const busy = state === "busy" || state === "stop";
   const pending = state === "pending";
   const gated = state === "gate";
@@ -392,11 +402,21 @@ const commitFiles: DiffFile[] = [
 // No API request can reach Entry. Server actions are separately replaced at
 // bundling time; the browser driver also blocks every non-loopback request.
 let fixtureCreditMultiplier = 0.5;
+let fixtureCreditBalance: number | null = 320;
+let fixtureCreditAccount = "fixture-credit-owner";
+let fixtureAuthAccount: string | null = "fixture-credit-owner";
 if (state.startsWith("credit-notice")) {
   localStorage.removeItem("entry:model-credit-notice:v1:fixture-credit-owner");
+  localStorage.removeItem("entry:model-credit-notice:v1:second-credit-owner");
   Object.assign(window, {
     fixtureCreditMultiplier: (multiplier: number) => {
       fixtureCreditMultiplier = multiplier;
+    },
+    fixtureCreditBalance: (cents: number | null) => {
+      fixtureCreditBalance = cents;
+    },
+    fixtureCreditAccount: (account: string) => {
+      fixtureCreditAccount = account;
     },
   });
 }
@@ -416,17 +436,25 @@ window.fetch = Object.assign(
     record("fetch", url.pathname);
     if (state.startsWith("credit-notice")) {
       if (url.pathname === "/api/auth/info") {
-        return Response.json({ user: { id: "fixture-credit-owner" } });
+        return Response.json({
+          user: fixtureAuthAccount ? { id: fixtureAuthAccount } : undefined,
+        });
       }
       if (url.pathname === "/api/models") {
         return Response.json({
-          modelCreditValues: {
-            accountId: "fixture-credit-owner",
-            planId: "builder_monthly",
-            creditGrantCents: 1000,
-            dealsUpdatedAt: String(fixtureCreditMultiplier),
-            byModel: { "fixture-a": 1, "fixture-b": fixtureCreditMultiplier },
-          },
+          modelCreditValues:
+            fixtureCreditBalance === null
+              ? null
+              : {
+                  accountId: fixtureCreditAccount,
+                  planId: "builder_monthly",
+                  creditBalanceCents: fixtureCreditBalance,
+                  dealsUpdatedAt: String(fixtureCreditMultiplier),
+                  byModel: {
+                    "fixture-a": 1,
+                    "fixture-b": fixtureCreditMultiplier,
+                  },
+                },
         });
       }
     }

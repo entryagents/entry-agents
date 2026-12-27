@@ -27,6 +27,7 @@ import { toast } from "sonner";
 import { useSession } from "@/hooks/use-session";
 import {
   claimModelCreditNotice,
+  createModelCreditToastOwnership,
   getModelCreditNotice,
   type ModelCreditValues,
 } from "@/lib/model-credit-notice";
@@ -61,6 +62,10 @@ import { fetcher } from "@/lib/swr";
 import { cn } from "@/lib/utils";
 
 const AUTO_MODEL_ID = "auto";
+const MODEL_CREDIT_TOAST_ID = "entry-model-credit-notice";
+const modelCreditToastOwnership = createModelCreditToastOwnership(() =>
+  toast.dismiss(MODEL_CREDIT_TOAST_ID),
+);
 
 interface ModelSelectorCompactProps {
   value: string;
@@ -114,12 +119,33 @@ export function ModelSelectorCompact({
   }>("/api/models", fetcher);
   const { session, loading: sessionLoading } = useSession();
   const accountId = sessionLoading ? undefined : session?.user?.id;
+  const authSnapshotAvailable = session !== null;
   const seenCreditNotices = useRef(new Map<string, string>());
   const activeCreditRate = useRef<{ key: string; fingerprint: string } | null>(
     null,
   );
   const deliberateSelection = useRef<string | null>(null);
   const [selectionRevision, setSelectionRevision] = useState(0);
+  const creditToastSelector = useRef(Symbol("model-credit-selector")).current;
+  const confirmedAccount = useRef<string | null | undefined>(undefined);
+
+  useEffect(() => {
+    if (sessionLoading || !authSnapshotAvailable) return;
+    const next = accountId ?? null;
+    const previous = confirmedAccount.current;
+    confirmedAccount.current = next;
+    // Initial hydration/loading is not evidence of an account switch.
+    if (previous !== undefined && previous !== next) {
+      modelCreditToastOwnership.accountTransition(previous, next);
+      deliberateSelection.current = null;
+      activeCreditRate.current = null;
+    }
+  }, [accountId, authSnapshotAvailable, sessionLoading]);
+
+  useEffect(
+    () => () => modelCreditToastOwnership.unmount(creditToastSelector),
+    [creditToastSelector],
+  );
 
   function noteDeliberateSelection(modelId: string) {
     deliberateSelection.current = modelId;
@@ -291,8 +317,9 @@ export function ModelSelectorCompact({
         observedChange,
       )
     ) {
+      modelCreditToastOwnership.claim(accountId, creditToastSelector);
       toast.message(modelCreditNotice.title, {
-        id: "entry-model-credit-notice",
+        id: MODEL_CREDIT_TOAST_ID,
         description: modelCreditNotice.description,
         duration: 6500,
         position: "top-center",
@@ -300,6 +327,7 @@ export function ModelSelectorCompact({
     }
   }, [
     accountId,
+    creditToastSelector,
     disabled,
     isSelectedModelLocked,
     modelCreditNotice,

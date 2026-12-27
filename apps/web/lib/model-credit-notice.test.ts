@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   claimModelCreditNotice,
+  createModelCreditToastOwnership,
   getModelCreditNotice,
   type ModelCreditValues,
 } from "./model-credit-notice";
@@ -8,7 +9,7 @@ import {
 const values: ModelCreditValues = {
   accountId: "fixture-user",
   planId: "builder_monthly",
-  creditGrantCents: 1000,
+  creditBalanceCents: 1000,
   dealsUpdatedAt: "2026-12-27T21:01:00Z",
   byModel: { astra: 0.5, flash: 3, standard: 1, free: 0 },
 };
@@ -35,25 +36,30 @@ function storageFixture() {
 }
 
 describe("authoritative model credit notices", () => {
-  test("uses actual full grant for every tier and labels shared model-price usage", () => {
-    for (const [planId, creditGrantCents, face, worth] of [
-      ["sprint_weekly", 150, "$1.50", "$0.75"],
-      ["sprint_monthly", 400, "$4.00", "$2.00"],
-      ["builder_weekly", 350, "$3.50", "$1.75"],
-      ["builder_monthly", 1000, "$10.00", "$5.00"],
-      ["scale_weekly", 800, "$8.00", "$4.00"],
-      ["scale_monthly", 2500, "$25.00", "$12.50"],
+  test("uses actual remaining balance, not a plan grant, and labels shared model-price usage", () => {
+    for (const [planId, creditBalanceCents, face, worth] of [
+      ["sprint_weekly", 120, "$1.20", "$0.60"],
+      ["sprint_monthly", 240, "$2.40", "$1.20"],
+      ["builder_weekly", 200, "$2.00", "$1.00"],
+      ["builder_monthly", 320, "$3.20", "$1.60"],
+      // Purchased credits can make the balance larger than the plan's grant.
+      ["scale_weekly", 1700, "$17.00", "$8.50"],
+      ["scale_monthly", 3000, "$30.00", "$15.00"],
+      ["builder_monthly", 0, "$0.00", "$0.00"],
     ] as const) {
-      const result = notice({ planId, creditGrantCents })!;
+      const result = notice({ planId, creditBalanceCents })!;
       expect(result.title).toBe("astra · 0.5× model value");
       expect(result.short).toBe(
-        `Full ${face} plan credit buys up to ${worth} model-price usage`,
+        `Remaining ${face} credit → up to ${worth} model-price usage`,
       );
       expect(result.description).toContain(
         "2× credit debit. Shared balance and usage limits still apply.",
       );
     }
     expect(notice({}, "flash")?.short).toContain("$30.00");
+    expect(notice({ creditBalanceCents: 320 }, "flash")?.short).toBe(
+      "Remaining $3.20 credit → up to $9.60 model-price usage",
+    );
   });
 
   test("no fabricated quote on absent, mismatched, standard, free or invalid values", () => {
@@ -66,13 +72,22 @@ describe("authoritative model credit notices", () => {
     for (const multiplier of [-1, Infinity, NaN, 21]) {
       expect(notice({ byModel: { astra: multiplier } })).toBeNull();
     }
-    expect(notice({ creditGrantCents: -1 })).toBeNull();
-    expect(notice({ creditGrantCents: Infinity })).toBeNull();
+    expect(notice({ creditBalanceCents: -1 })).toBeNull();
+    expect(notice({ creditBalanceCents: Infinity })).toBeNull();
+    expect(notice({ creditBalanceCents: 1.5 })).toBeNull();
+    expect(notice({ creditBalanceCents: undefined })).toBeNull();
+    expect(notice({ creditBalanceCents: NaN })).toBeNull();
+    expect(notice({ creditBalanceCents: 0 }, "free")?.description).toContain(
+      "No model credit is charged",
+    );
+    expect(notice({ creditBalanceCents: 0 }, "standard")?.short).toContain(
+      "$0.00 model-price usage",
+    );
     expect(
-      notice({ creditGrantCents: 51, byModel: { astra: 0.5 } })?.short,
+      notice({ creditBalanceCents: 51, byModel: { astra: 0.5 } })?.short,
     ).toContain("$0.25");
     expect(
-      notice({ creditGrantCents: 1, byModel: { astra: 0.5 } })?.short,
+      notice({ creditBalanceCents: 1, byModel: { astra: 0.5 } })?.short,
     ).toContain("less than $0.01");
   });
 
@@ -90,6 +105,23 @@ describe("authoritative model credit notices", () => {
         storage,
       ),
     ).toBe(false);
+    for (const creditBalanceCents of [320, 0, 1700]) {
+      const changedBalance = notice({ creditBalanceCents })!;
+      expect(changedBalance.fingerprint).toBe(astra.fingerprint);
+      expect(
+        claimModelCreditNotice(changedBalance, memory, storage, true),
+      ).toBe(false);
+      expect(claimModelCreditNotice(changedBalance, new Map(), storage)).toBe(
+        false,
+      );
+    }
+    expect(
+      claimModelCreditNotice(
+        notice({ planId: "scale_monthly" })!,
+        memory,
+        storage,
+      ),
+    ).toBe(true);
     const updated = notice({ byModel: { astra: 0.6 } })!;
     expect(claimModelCreditNotice(updated, memory, storage)).toBe(true);
     expect(claimModelCreditNotice(notice({}, "flash")!, memory, storage)).toBe(
@@ -149,5 +181,36 @@ describe("authoritative model credit notices", () => {
         getItem: () => "{",
       }),
     ).toBe(true);
+  });
+});
+
+describe("model credit toast ownership", () => {
+  test("account transition and sign-out dismiss only prior principal; stale selector cleanup cannot dismiss replacement", () => {
+    let dismissed = 0;
+    const ownership = createModelCreditToastOwnership(() => {
+      dismissed += 1;
+    });
+    const first = Symbol("first");
+    const second = Symbol("second");
+    const replacement = Symbol("replacement");
+    ownership.claim("account-a", first);
+    ownership.accountTransition("account-a", "account-a");
+    expect(dismissed).toBe(0);
+    ownership.accountTransition("account-a", "account-b");
+    expect(dismissed).toBe(1);
+    ownership.claim("account-b", second);
+    ownership.accountTransition("account-a", null);
+    ownership.unmount(first);
+    expect(dismissed).toBe(1);
+    ownership.claim("account-b", replacement);
+    ownership.unmount(second);
+    expect(dismissed).toBe(1);
+    ownership.accountTransition("account-b", null);
+    expect(dismissed).toBe(2);
+    ownership.unmount(replacement);
+    expect(dismissed).toBe(2);
+    ownership.claim("account-c", first);
+    ownership.unmount(first);
+    expect(dismissed).toBe(3);
   });
 });

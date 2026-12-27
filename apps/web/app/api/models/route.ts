@@ -54,13 +54,17 @@ export async function GET(req: Request) {
     const freeModelConfig = parseAdminFreeTierModels(configuredFreeModelId);
 
     let creditGate: CreditGateStatus | null = null;
+    let creditBalanceCents: number | null = null;
     let userPlan: { id: string; modelAccess: "starter-only" | "all" } | null =
       null;
     if (session?.user?.id && !isAdminUser) {
       const billingState = await getUserBillingState(session.user.id).catch(
         () => null,
       );
-      if (!billingState || !Number.isFinite(billingState.creditBalanceCents)) {
+      if (
+        !billingState ||
+        !Number.isSafeInteger(billingState.creditBalanceCents)
+      ) {
         // A missing billing row or failed lookup is not evidence of a Free
         // plan or exhausted balance. The composer presents a retry, never an offer.
         creditGate = {
@@ -69,6 +73,10 @@ export async function GET(req: Request) {
           kind: null,
         };
       } else {
+        // A settled debit can exceed the previous balance. Preserve the
+        // existing exhausted-credit gate, but there is no spendable credit
+        // below zero. Never modify the ledger just to display the quote.
+        creditBalanceCents = Math.max(0, billingState.creditBalanceCents);
         const plan = getPlanDefinition(billingState.plan);
         const effectiveModelAccess = freeModelConfig.allowAll
           ? "all"
@@ -112,14 +120,14 @@ export async function GET(req: Request) {
 
     const availableModels = filterModelsForSession(models, session, req.url);
     let modelCreditValues: ModelCreditValues | null = null;
-    if (session?.user?.id && userPlan) {
+    if (session?.user?.id && userPlan && creditBalanceCents !== null) {
       const config = await getModelDealsConfig().catch(() => null);
       if (config) {
         const plan = getPlanDefinition(userPlan.id);
         modelCreditValues = {
           accountId: session.user.id,
           planId: plan.id,
-          creditGrantCents: plan.creditGrantCents,
+          creditBalanceCents,
           dealsUpdatedAt: config.updatedAt,
           byModel: Object.fromEntries(
             availableModels.map((model) => [

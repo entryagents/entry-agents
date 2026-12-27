@@ -140,6 +140,8 @@ async function getModelsResponse() {
 describe("/api/models authoritative gateway catalog", () => {
   test("publishes only the current account and available models' plan-specific credit values", async () => {
     currentSession = { user: { id: "paid-owner" } };
+    billingState.creditBalanceCents = 320;
+    billingState.planGrantBalanceCents = 200;
     gatewayModels.push(
       { id: "openai/astra", modelType: "language" },
       { id: "anthropic/opus", modelType: "language" },
@@ -168,21 +170,57 @@ describe("/api/models authoritative gateway catalog", () => {
     expect((await response.json()).modelCreditValues).toEqual({
       accountId: "paid-owner",
       planId: "builder_monthly",
-      creditGrantCents: 1000,
+      creditBalanceCents: 320,
       dealsUpdatedAt: dealsConfig.updatedAt,
       byModel: { "openai/astra": 0.5, "other/flash": 1 },
     });
     billingState.plan = "scale_weekly";
+    billingState.creditBalanceCents = 1700;
+    billingState.planGrantBalanceCents = 500;
     dealsConfig.deals[0].defaultRule.stretchMultiplier = 0.6;
     expect(
       (await (await getModelsResponse()).json()).modelCreditValues,
     ).toEqual({
       accountId: "paid-owner",
       planId: "scale_weekly",
-      creditGrantCents: 800,
+      creditBalanceCents: 1700,
       dealsUpdatedAt: dealsConfig.updatedAt,
       byModel: { "openai/astra": 0.6, "other/flash": 1 },
     });
+    // Fresh current balance is included without exposing another account.
+    currentSession = { user: { id: "another-owner" } };
+    billingState.creditBalanceCents = 0;
+    const exhausted = await (await getModelsResponse()).json();
+    expect(exhausted.modelCreditValues).toMatchObject({
+      accountId: "another-owner",
+      creditBalanceCents: 0,
+    });
+    expect(exhausted.creditGate).toMatchObject({ blocked: true, kind: "paid" });
+    // Actual ledger balance may be negative after a final settled debit.
+    // It is exhausted, not a temporary billing error or a negative quote.
+    for (const [plan, kind] of [
+      ["builder_monthly", "paid"],
+      ["free", "free"],
+    ] as const) {
+      billingState.plan = plan;
+      billingState.creditBalanceCents = -25;
+      const exhaustedNegative = await (await getModelsResponse()).json();
+      expect(exhaustedNegative.modelCreditValues).toMatchObject({
+        creditBalanceCents: 0,
+      });
+      expect(exhaustedNegative.creditGate).toMatchObject({
+        blocked: true,
+        kind,
+      });
+      expect(billingState.creditBalanceCents).toBe(-25);
+    }
+    for (const invalidBalance of [1.5, NaN, Infinity]) {
+      billingState.creditBalanceCents = invalidBalance;
+      const invalid = await (await getModelsResponse()).json();
+      expect(invalid.modelCreditValues).toBeNull();
+      expect(invalid.creditGate).toMatchObject({ blocked: true, kind: null });
+    }
+    billingState.creditBalanceCents = 1700;
     dealsUnavailable = true;
     expect(
       (await (await getModelsResponse()).json()).modelCreditValues,
@@ -203,6 +241,7 @@ describe("/api/models authoritative gateway catalog", () => {
       expect(response.ok).toBe(true);
       const body = await response.json();
       expect(body.userPlan).toBeNull();
+      expect(body.modelCreditValues).toBeNull();
       expect(body.creditGate).toMatchObject({ blocked: true, kind: null });
       expect(body.creditGate.reason).toContain("temporarily unavailable");
       expect(body.freeTierGate).toBeNull();

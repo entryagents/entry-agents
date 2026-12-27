@@ -1612,7 +1612,7 @@ async function creditNoticeCheck(page, viewport, _theme, state, name) {
   );
   await select("Fixture B");
   await page.wait(
-    `[...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes("0.5× model value") && t.textContent.includes("Full $10.00 plan credit buys up to $5.00 model-price usage"))`,
+    `[...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes("0.5× model value") && t.textContent.includes("Remaining $3.20 credit → up to $1.60 model-price usage"))`,
   );
   await delay(400);
   const position = await page.evaluate(
@@ -1633,18 +1633,37 @@ async function creditNoticeCheck(page, viewport, _theme, state, name) {
     "Toast must not alter composer height",
   );
   await capture(page, name + "-first");
-  await open();
-  const usage = `[...document.querySelectorAll(${JSON.stringify(panel + " button")})].find(b=>b.textContent.trim()==="View usage")`;
-  await page.wait(usage);
-  await page.evaluate(`(${usage}).click()`);
-  await page.wait(
-    `document.querySelector(${JSON.stringify(panel)}).textContent.includes("Full $10.00 plan credit buys up to $5.00 model-price usage")`,
+
+  const openUsage = async () => {
+    await open();
+    const usage = `[...document.querySelectorAll(${JSON.stringify(panel + " button")})].find(b=>b.textContent.trim()==="View usage")`;
+    await page.wait(usage);
+    await page.evaluate(`(${usage}).click()`);
+    await page.wait(
+      `document.querySelector(${JSON.stringify(panel)}).textContent.includes("Usage")`,
+    );
+  };
+  const expectCurrentDetails = async (text) => {
+    await page.wait(
+      `document.querySelector(${JSON.stringify(panel)}).textContent.includes(${JSON.stringify(text)})`,
+    );
+    assert.ok(
+      !(await page.evaluate(
+        `[...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes(${JSON.stringify(text)}))`,
+      )),
+      "A balance change alone must not re-toast",
+    );
+  };
+  await page.evaluate("window.fixtureCreditBalance(200)");
+  await openUsage();
+  await expectCurrentDetails(
+    "Remaining $2.00 credit → up to $1.00 model-price usage",
   );
   await capture(page, name + "-details");
   await close();
   await select("Fixture A");
   await page.wait(
-    `[...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes("1× model value") && t.textContent.includes("Full $10.00 plan credit buys up to $10.00 model-price usage"))`,
+    `[...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes("1× model value") && t.textContent.includes("Remaining $2.00 credit → up to $2.00 model-price usage"))`,
   );
   await select("Fixture B");
   assert.ok(
@@ -1653,11 +1672,73 @@ async function creditNoticeCheck(page, viewport, _theme, state, name) {
     )),
     "Returning to already-notified model must not duplicate notice",
   );
-  await page.evaluate("window.fixtureCreditMultiplier(0.6)");
+  await page.evaluate(
+    "window.fixtureCreditBalance(1700);window.fixtureCreditMultiplier(0.6)",
+  );
   await open();
   await close();
   await page.wait(
-    `[...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes("0.6× model value") && t.textContent.includes("Full $10.00 plan credit buys up to $6.00 model-price usage"))`,
+    `[...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes("0.6× model value") && t.textContent.includes("Remaining $17.00 credit → up to $10.20 model-price usage"))`,
+  );
+  await page.evaluate("window.fixtureCreditBalance(0)");
+  await openUsage();
+  await expectCurrentDetails(
+    "Remaining $0.00 credit → up to $0.00 model-price usage",
+  );
+  await close();
+
+  // A mismatched account or unavailable snapshot cannot show a balance quote.
+  await page.evaluate(
+    'window.fixtureCreditBalance(999);window.fixtureCreditAccount("another-account")',
+  );
+  await openUsage();
+  await delay(300);
+  assert.ok(
+    !(await page.evaluate(
+      `document.querySelector(${JSON.stringify(panel)}).textContent.includes("model-price usage")`,
+    )),
+    "Cross-account quote must stay hidden",
+  );
+  await close();
+  await page.evaluate(
+    'window.fixtureCreditAccount("fixture-credit-owner");window.fixtureCreditBalance(null)',
+  );
+  await openUsage();
+  await delay(300);
+  assert.ok(
+    !(await page.evaluate(
+      `document.querySelector(${JSON.stringify(panel)}).textContent.includes("model-price usage")`,
+    )),
+    "Unavailable quote must stay hidden",
+  );
+  await close();
+  // Renew the quote with the requested 3× example. Auth changes while a
+  // visible toast is active must dismiss the prior principal's notice.
+  await page.evaluate(
+    "window.fixtureCreditBalance(320);window.fixtureCreditMultiplier(3)",
+  );
+  await open();
+  await close();
+  await page.wait(
+    `[...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes("3× model value") && t.textContent.includes("Remaining $3.20 credit → up to $9.60 model-price usage"))`,
+  );
+  await page.evaluate('window.fixtureSwitchAuthAccount("second-credit-owner")');
+  await page.wait(
+    `![...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes("Remaining $3.20 credit"))`,
+    2000,
+  );
+  await page.evaluate(
+    'window.fixtureCreditAccount("second-credit-owner");window.fixtureCreditBalance(570)',
+  );
+  await open();
+  await close();
+  await page.wait(
+    `[...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes("Remaining $5.70 credit → up to $17.10 model-price usage"))`,
+  );
+  await page.evaluate("window.fixtureSwitchAuthAccount(null)");
+  await page.wait(
+    `![...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes("Remaining $5.70 credit"))`,
+    2000,
   );
   equal(
     await page.evaluate("window.fixtureCalls.filter(c=>c[0]==='send').length"),

@@ -1,11 +1,11 @@
 import { formatUsdCents } from "@/lib/format-usd";
 
 /** Account-specific, authoritative model credit values from /api/models.
- * These are not independent model wallets or current credit balances. */
+ * The balance is shared across models, not a separate per-model allowance. */
 export interface ModelCreditValues {
   accountId: string;
   planId: string;
-  creditGrantCents: number;
+  creditBalanceCents: number;
   dealsUpdatedAt: string;
   byModel: Record<string, number>;
 }
@@ -42,13 +42,13 @@ export function getModelCreditNotice(
   const multiplier = Object.hasOwn(values.byModel, modelId)
     ? values.byModel[modelId]
     : undefined;
-  const credit = values.creditGrantCents;
+  const credit = values.creditBalanceCents;
   if (
     typeof multiplier !== "number" ||
     !Number.isFinite(multiplier) ||
     multiplier < 0 ||
     !Number.isSafeInteger(credit) ||
-    credit <= 0 ||
+    credit < 0 ||
     multiplier > 20
   ) {
     return null;
@@ -60,7 +60,7 @@ export function getModelCreditNotice(
       planId: values.planId,
       modelId,
       multiplier,
-      fingerprint: JSON.stringify([values.planId, credit, multiplier]),
+      fingerprint: JSON.stringify([values.planId, multiplier]),
       title: `${label} · Free model usage`,
       description:
         "No model credit is charged for this model. Workspace and usage limits still apply.",
@@ -68,14 +68,20 @@ export function getModelCreditNotice(
     };
   }
   const modelWorth = credit * multiplier;
-  if (!Number.isFinite(modelWorth) || modelWorth < 0) return null;
-  // Round down to avoid advertising more usage than the full grant buys.
+  if (!Number.isSafeInteger(Math.floor(modelWorth)) || modelWorth < 0) {
+    return null;
+  }
+  // Round down to avoid advertising more usage than the remaining balance buys.
+  // A verified zero is zero, not an unknown or a positive sub-cent amount.
   const worth =
-    modelWorth < 1 ? "less than $0.01" : formatUsdCents(Math.floor(modelWorth));
+    modelWorth > 0 && modelWorth < 1
+      ? "less than $0.01"
+      : formatUsdCents(Math.floor(modelWorth));
   const face = formatUsdCents(credit);
   const factor = `${multiplier}×`;
-  const short = `Full ${face} plan credit buys up to ${worth} model-price usage`;
+  const short = `Remaining ${face} credit → up to ${worth} model-price usage`;
   const debit = 1 / multiplier;
+  if (!Number.isFinite(debit)) return null;
   const debitLabel = debit.toLocaleString("en-US", {
     maximumFractionDigits: 3,
   });
@@ -87,9 +93,9 @@ export function getModelCreditNotice(
     planId: values.planId,
     modelId,
     multiplier,
-    // Unrelated models' edits should not re-toast this model. A different
-    // plan or effective credit value is a different notice.
-    fingerprint: JSON.stringify([values.planId, credit, multiplier]),
+    // Spending or topping up the shared balance must not re-toast. A
+    // different plan or effective rate is a different notice.
+    fingerprint: JSON.stringify([values.planId, multiplier]),
     title: `${label} · ${factor} model value`,
     description: `${short} · ${debitCopy}. Shared balance and usage limits still apply.`,
     short,
@@ -177,4 +183,33 @@ export function claimModelCreditNotice(
   seen.set(notice.modelId, notice.fingerprint);
   writeSeen(storage, notice.accountId, seen);
   return true;
+}
+
+/** The fixed toast is shared by mounted selectors. Never dismiss another
+ * selector's replacement toast from stale cleanup, or another account's
+ * toast while observing a previous principal sign out. */
+export function createModelCreditToastOwnership(dismiss: () => void) {
+  let owner: { accountId: string; selector: symbol } | null = null;
+
+  function dismissOwned(
+    predicate: (current: NonNullable<typeof owner>) => boolean,
+  ) {
+    if (!owner || !predicate(owner)) return;
+    owner = null;
+    dismiss();
+  }
+
+  return {
+    claim(accountId: string, selector: symbol) {
+      owner = { accountId, selector };
+    },
+    accountTransition(previous: string | null, next: string | null) {
+      if (previous && previous !== next) {
+        dismissOwned((current) => current.accountId === previous);
+      }
+    },
+    unmount(selector: symbol) {
+      dismissOwned((current) => current.selector === selector);
+    },
+  };
 }
