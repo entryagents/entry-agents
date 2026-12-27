@@ -200,17 +200,23 @@ mock.module("@/lib/db/sessions", () => ({
     options: Record<string, unknown>,
   ) => {
     archivedCountCalls.push({ userId, options });
-    return 3;
+    return options.includeAllKinds ? 3 : 1;
   },
   getSessionsWithUnreadByUserId: async (
     userId: string,
     options: Record<string, unknown>,
   ) => {
     historyListCalls.push({ userId, options });
-    return [
+    const rows = [
+      {
+        id: "interactive-session",
+        kind: "interactive",
+        status: options.status === "active" ? "completed" : "archived",
+      },
       { id: "automation-session", kind: "automation" },
       { id: "review-session", kind: "pr_review" },
     ];
+    return options.includeAllKinds ? rows.slice(0, 2) : rows.slice(0, 1);
   },
   getUsedSessionTitles: async () => new Set<string>(),
 }));
@@ -304,7 +310,7 @@ describe("/api/sessions POST vercel project linking", () => {
     markedFixRuns.length = 0;
   });
 
-  test("includes automation and PR review in shared history with matching archive pagination", async () => {
+  test("excludes managed sessions from archived history and its pagination count", async () => {
     const { GET } = await routeModulePromise;
     historyListCalls.length = 0;
     archivedCountCalls.length = 0;
@@ -314,18 +320,16 @@ describe("/api/sessions POST vercel project linking", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       sessions: [
-        { id: "automation-session", kind: "automation" },
-        { id: "review-session", kind: "pr_review" },
+        { id: "interactive-session", kind: "interactive", status: "archived" },
       ],
-      archivedCount: 3,
-      pagination: { limit: 2, offset: 0, hasMore: true, nextOffset: 2 },
+      archivedCount: 1,
+      pagination: { limit: 2, offset: 0, hasMore: false, nextOffset: 1 },
     });
     expect(historyListCalls).toEqual([
       {
         userId: "user-1",
         options: {
           status: "archived",
-          includeAllKinds: true,
           excludeDesktop: true,
           limit: 2,
           offset: 0,
@@ -335,10 +339,48 @@ describe("/api/sessions POST vercel project linking", () => {
     expect(archivedCountCalls).toEqual([
       {
         userId: "user-1",
-        options: { includeAllKinds: true, excludeDesktop: true },
+        options: { excludeDesktop: true },
       },
     ]);
   });
+
+  for (const status of ["active", "all", null]) {
+    test(`normal history excludes managed runs for status=${status}`, async () => {
+      const { GET } = await routeModulePromise;
+      historyListCalls.length = 0;
+      archivedCountCalls.length = 0;
+      const response = await GET(
+        new Request(
+          `http://localhost/api/sessions${status ? `?status=${status}` : ""}`,
+        ),
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        sessions: [
+          {
+            id: "interactive-session",
+            kind: "interactive",
+            status: status === "active" ? "completed" : "archived",
+          },
+        ],
+        archivedCount: 1,
+      });
+      expect(historyListCalls).toEqual([
+        {
+          userId: "user-1",
+          options: {
+            ...(status === "active" ? { status } : {}),
+            excludeDesktop: true,
+          },
+        },
+      ]);
+      if (status === "active") {
+        expect(archivedCountCalls).toEqual([
+          { userId: "user-1", options: { excludeDesktop: true } },
+        ]);
+      }
+    });
+  }
 
   test("explicit Vercel project is validated against live repo matches before it is persisted", async () => {
     const { POST } = await routeModulePromise;

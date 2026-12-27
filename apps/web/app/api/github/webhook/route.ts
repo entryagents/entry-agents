@@ -660,7 +660,11 @@ async function handlePullRequestWebhook(
   let archivedSessions = 0;
 
   for (const sessionRecord of linkedSessions) {
-    // Only auto-archive on a *new* transition into closed/merged. Without
+    // Never archive an interactive workspace from a GitHub event. Closing
+    // or merging its PR is not an instruction to stop its workspace/chat.
+    // The explicit "Close and archive" action still archives via its PATCH.
+    // Keep the existing managed-run archival on a *new* transition into
+    // closed/merged. Without
     // this, a redelivered "closed" webhook (GitHub retries failed
     // deliveries, and delivery UI allows manual "Redeliver") for a PR
     // that's already recorded as closed/merged would silently flip an
@@ -673,6 +677,8 @@ async function handlePullRequestWebhook(
     const isNewClosure = sessionRecord.prStatus !== prStatus;
     const shouldArchive =
       action === "closed" &&
+      (sessionRecord.kind === "pr_review" ||
+        sessionRecord.kind === "automation") &&
       isNewClosure &&
       sessionRecord.status !== "archived";
 

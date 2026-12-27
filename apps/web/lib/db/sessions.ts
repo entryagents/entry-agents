@@ -364,13 +364,12 @@ export type SessionWithUnread = SessionSidebarFields & {
 type GetSessionsWithUnreadByUserIdOptions = {
   status?: "all" | "active" | "archived";
   excludeDesktop?: boolean;
-  includeAllKinds?: boolean;
   limit?: number;
   offset?: number;
 };
 
 /**
- * Returns sessions for a user, each annotated with a `hasUnread` flag
+ * Returns interactive sessions for a user, each annotated with a `hasUnread` flag
  * that is true when any chat in the session has unread assistant messages.
  *
  * The sidebar only needs lightweight fields, so we intentionally avoid
@@ -390,7 +389,7 @@ export async function getSessionsWithUnreadByUserId(
 
   const userScope = and(
     eq(sessions.userId, userId),
-    options?.includeAllKinds ? undefined : eq(sessions.kind, "interactive"),
+    eq(sessions.kind, "interactive"),
     options?.excludeDesktop ? notLike(sessions.id, "desktop-%") : undefined,
   );
 
@@ -481,10 +480,7 @@ export async function getStuckArchivedSessions(minStuckMs = 5 * 60 * 1000) {
 
 export async function getArchivedSessionCountByUserId(
   userId: string,
-  options?: Pick<
-    GetSessionsWithUnreadByUserIdOptions,
-    "includeAllKinds" | "excludeDesktop"
-  >,
+  options?: Pick<GetSessionsWithUnreadByUserIdOptions, "excludeDesktop">,
 ): Promise<number> {
   const [result] = await db
     .select({ count: sql<number>`COUNT(*)::int` })
@@ -492,7 +488,7 @@ export async function getArchivedSessionCountByUserId(
     .where(
       and(
         eq(sessions.userId, userId),
-        options?.includeAllKinds ? undefined : eq(sessions.kind, "interactive"),
+        eq(sessions.kind, "interactive"),
         options?.excludeDesktop ? notLike(sessions.id, "desktop-%") : undefined,
         eq(sessions.status, "archived"),
       ),

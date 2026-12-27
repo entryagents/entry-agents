@@ -67,6 +67,7 @@ import { useSidebar } from "@/components/ui/sidebar";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { useSession } from "@/hooks/use-session";
 import type { SessionWithUnread } from "@/hooks/use-sessions";
+import { filterInteractiveHistory } from "@/lib/sessions/interactive-history";
 import { signOut } from "@/lib/auth/actions";
 import type { Project } from "@/lib/db/schema";
 import type { Session as AuthSession } from "@/lib/session/types";
@@ -726,8 +727,17 @@ export function InboxSidebar({
         maximumFractionDigits: 2,
       })
     : "0.00";
-  const activeSessions = sessions;
-  const displayedSessions = showArchived ? archivedSessions : activeSessions;
+  const activeSessions = useMemo(
+    () => filterInteractiveHistory(sessions, "active"),
+    [sessions],
+  );
+  const displayedSessions = useMemo(
+    () =>
+      showArchived
+        ? filterInteractiveHistory(archivedSessions, "archived")
+        : activeSessions,
+    [showArchived, archivedSessions, activeSessions],
+  );
   const showLoadingSkeleton =
     (!showArchived && sessionsLoading && sessions.length === 0) ||
     (showArchived && archivedSessionsLoading && archivedSessions.length === 0);
