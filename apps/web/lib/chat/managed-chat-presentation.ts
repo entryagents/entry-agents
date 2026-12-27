@@ -233,17 +233,75 @@ export function projectManagedChatMessages(
   // original managed task. A later ordinary question containing JSON is not
   // eligible. On a live initial reply, preserve the original stream.
   const reply = messages[1];
-  if (
-    !reply ||
-    reply.role !== "assistant" ||
+  if (!reply || reply.role !== "assistant") return display;
+  const unsettled =
     (isStreaming && messages.length === 2) ||
-    reply.metadata?.turnError ||
-    reply.metadata?.windowExhausted ||
-    reply.metadata?.creditExhausted ||
-    reply.metadata?.turnSpendCapped ||
-    reply.metadata?.turnTimedOut
-  )
-    return display;
+    Boolean(
+      reply.metadata?.turnError ||
+      reply.metadata?.windowExhausted ||
+      reply.metadata?.creditExhausted ||
+      reply.metadata?.turnSpendCapped ||
+      reply.metadata?.turnTimedOut,
+    );
+
+  if (presentation.kind === "pr_review") {
+    // The entire submission step is an internal protocol. The model often
+    // narrates before emitting the tool call; once that call is known, hide
+    // the whole terminal segment, not just its raw input/output. Earlier
+    // discovery/progress remains normal chat.
+    const isSubmitPart = (part: (typeof reply.parts)[number]) =>
+      part.type === "tool-submit_pr_review" ||
+      (part.type === "dynamic-tool" && part.toolName === "submit_pr_review");
+    const submitIndex = reply.parts.findIndex(isSubmitPart);
+    if (submitIndex >= 0) {
+      const terminalStart = reply.parts.findLastIndex(
+        (part, index) => index < submitIndex && part.type === "step-start",
+      );
+      // A missing marker means there is no safe distinction between earlier
+      // and terminal prose; fail closed rather than display raw arguments.
+      const earlierParts =
+        terminalStart >= 0 ? reply.parts.slice(0, terminalStart) : [];
+      const publication = presentation.publication;
+      const confirmed =
+        publication?.status === "completed" &&
+        Boolean(publication.githubReviewId);
+
+      // Client assistant metadata and provider tool parts are not authority.
+      // Show no typed draft at all before the server-owned publication row;
+      // revalidate its stored fields before displaying them.
+      const storedBlock =
+        confirmed && publication?.summary && publication.verdict
+          ? "\x60\x60\x60json\n" +
+            JSON.stringify({
+              verdict: publication.verdict,
+              coverage:
+                publication.verdict === "approve" ? "complete" : "unverified",
+              summary: publication.summary,
+              findings: publication.findings,
+            }) +
+            "\n\x60\x60\x60"
+          : undefined;
+      const markdown = storedBlock
+        ? reviewMarkdown(storedBlock, presentation)
+        : undefined;
+      const fallback = confirmed
+        ? "Review posted to GitHub. Details unavailable."
+        : (!unsettled || (isStreaming && messages.length === 2)) &&
+            isReviewPublicationPending(publication)
+          ? "Submitting review for validation…"
+          : "Review submission was not published.";
+      display[1] = {
+        ...reply,
+        parts: [
+          ...earlierParts,
+          { type: "step-start" },
+          { type: "text", text: markdown ?? fallback },
+        ],
+      };
+      return display;
+    }
+  }
+  if (unsettled) return display;
   const terminal = extractReviewFinalText(reply.parts);
   if (!terminal) return display;
   // Current contract emits a single JSON block in the terminal text part.

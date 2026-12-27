@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { WebAgentUIMessage } from "@/app/types";
+import type { ReviewSubmission } from "@entry-agents/agent/review-submission";
 import {
   buildAutomationTaskEnvelope,
   buildReviewTaskEnvelope,
@@ -74,6 +75,99 @@ describe("managed root message presentation", () => {
     expect(text(shown[1])).toContain("Awaiting GitHub publication");
     expect(text(shown[1])).toContain("app.ts:12");
     expect(text(shown[1])).not.toContain("```json");
+    expect(source).toEqual(original);
+  });
+  test("typed terminal step hides all raw prose, reasoning and arguments; only an authoritative published row renders a review", () => {
+    const payload: ReviewSubmission = {
+      verdict: "approve",
+      confidence: 5,
+      coverage: "complete",
+      summary: "Untrusted provider approval summary.",
+      findings: [],
+    };
+    const source: WebAgentUIMessage[] = [
+      task,
+      {
+        id: "a",
+        role: "assistant",
+        metadata: { lastStepFinishReason: "tool-calls" },
+        parts: [
+          { type: "step-start" },
+          { type: "text", text: "Earlier ordinary discovery progress." },
+          { type: "step-start" },
+          {
+            type: "text",
+            text: "Same-step narration <think>not public</think>",
+          },
+          { type: "reasoning", text: "Private terminal reasoning" },
+          {
+            type: "tool-submit_pr_review",
+            toolCallId: "submit",
+            state: "output-available",
+            input: payload,
+            output: {
+              ok: true,
+              kind: "entry-pr-review-submission-v1",
+              payload,
+            },
+          },
+          {
+            type: "tool-github_read",
+            toolCallId: "sibling",
+            state: "output-available",
+            input: {},
+            output: { private: "Same-step sibling tool output" },
+          },
+        ] as WebAgentUIMessage["parts"],
+      },
+    ];
+    const original = structuredClone(source);
+    function expectHidden(shown: WebAgentUIMessage) {
+      const visible = JSON.stringify(shown);
+      expect(text(shown)).toContain("Earlier ordinary discovery progress.");
+      for (const hidden of [
+        payload.summary,
+        "Same-step narration",
+        "Private terminal reasoning",
+        "Same-step sibling tool output",
+        "entry-pr-review-submission-v1",
+      ])
+        expect(visible).not.toContain(hidden);
+    }
+    const pending = buildManagedChatPresentation(run, source);
+    for (const streaming of [false, true]) {
+      const shown = projectManagedChatMessages(source, pending, streaming)[1]!;
+      expect(text(shown)).toContain("Submitting review for validation");
+      expectHidden(shown);
+    }
+    const publication = {
+      runId: "run",
+      status: "completed" as const,
+      verdict: "comment" as const,
+      summary: "Verified server-owned review summary.",
+      findings: [],
+      githubReviewId: "987",
+    };
+    const confirmed = buildManagedChatPresentation(
+      { ...run, publication },
+      source,
+    );
+    const shown = projectManagedChatMessages(source, confirmed, false)[1]!;
+    expect(text(shown)).toContain(publication.summary);
+    expect(text(shown)).toContain("Comment posted to GitHub");
+    expect(text(shown)).not.toContain("Approved on GitHub");
+    expectHidden(shown);
+    const failed = buildManagedChatPresentation(
+      {
+        ...run,
+        publication: { ...publication, status: "failed", githubReviewId: null },
+      },
+      source,
+    );
+    const failedShown = projectManagedChatMessages(source, failed, false)[1]!;
+    expect(text(failedShown)).toContain("Review submission was not published");
+    expect(text(failedShown)).not.toContain("Approved on GitHub");
+    expectHidden(failedShown);
     expect(source).toEqual(original);
   });
   test("ordinary JSON and unmatched or edited task cannot activate managed presentation", () => {

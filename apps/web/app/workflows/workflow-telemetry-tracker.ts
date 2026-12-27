@@ -16,6 +16,7 @@ export type WorkflowStopCause =
   | "loop_guard"
   | "zero_progress"
   | "identical_tool_loop"
+  | "invalid_review_submission"
   | "sandbox_capacity_blocked"
   | "workspace_recovery_blocked"
   | "credit_exhausted"
@@ -32,6 +33,7 @@ export type TurnCompletionOutcome = "succeeded" | "waiting" | "incomplete";
 type TurnCompletionInput = {
   finalFinishReason?: string | null;
   terminalText: string;
+  verifiedReviewSubmission?: boolean;
   explicitCause?: WorkflowStopCause | null;
   wasAborted: boolean;
   wasTimedOut: boolean;
@@ -59,7 +61,11 @@ export function classifyTurnCompletion(
   }
   if (params.hasPendingInteraction) return "waiting";
   if (params.hasUnsettledToolExecution) return "incomplete";
-  return params.finalFinishReason === "stop" && params.terminalText.trim()
+  const terminalFinish =
+    params.finalFinishReason === "stop" ||
+    (params.finalFinishReason === "tool-calls" &&
+      params.verifiedReviewSubmission === true);
+  return terminalFinish && params.terminalText.trim()
     ? "succeeded"
     : "incomplete";
 }
@@ -137,6 +143,7 @@ export function resolveWorkflowStopCause(params: {
   hasPendingApproval?: boolean;
   finalFinishReason?: string | null;
   completionOutcome?: TurnCompletionOutcome;
+  verifiedReviewSubmission?: boolean;
 }): WorkflowStopCause {
   if (params.explicitCause) return params.explicitCause;
   if (params.wasAborted) return "aborted";
@@ -149,6 +156,12 @@ export function resolveWorkflowStopCause(params: {
   if (params.completionOutcome === "waiting") return "approval_waiting";
   if (params.completionOutcome === "incomplete") return "error";
   if (params.finalFinishReason === "stop") return "stop";
+  if (
+    params.finalFinishReason === "tool-calls" &&
+    params.completionOutcome === "succeeded" &&
+    params.verifiedReviewSubmission === true
+  )
+    return "completed";
   return "error";
 }
 

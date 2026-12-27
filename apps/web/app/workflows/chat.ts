@@ -21,6 +21,8 @@ import {
   shouldMeasureHistory,
 } from "@/lib/compact/continuation";
 import { extractReviewFinalText } from "@/lib/review/publishable-output";
+import { evaluatePrReviewSubmission } from "@/lib/review/review-submission";
+import type { ReviewSubmissionAttestation } from "@entry-agents/agent/review-submission";
 import { collectReviewCoverageEvidence } from "@/lib/review/coverage-evidence";
 import type {
   FinishReason,
@@ -393,6 +395,7 @@ type WorkflowAgentOptions = Omit<
   | "sandboxControl"
   | "automationMemory"
   | "preparedContextGuard"
+  | "onReviewSubmission"
 > & {
   github?: SerializableGithubContext;
   vercel?: SerializableVercelContext;
@@ -3160,6 +3163,13 @@ export async function runAgentWorkflow(options: Options) {
   const stepBudgetNotice =
     "This turn reached its step limit before finishing. Saved progress is available; send a follow-up to continue.";
   let managedTerminalStepAttempted = false;
+  const usesReviewSubmission = Boolean(
+    options.prReviewRunId && !options.isMentionCustomTask,
+  );
+  let verifiedReviewSubmissionText: string | null = null;
+  let invalidReviewSubmission = false;
+  const invalidReviewSubmissionNotice =
+    "The review submission was invalid. Nothing was posted to GitHub.";
   let continuedToNextSegment = false;
   let lostStreamOwnership = false;
   let totalUsage: LanguageModelUsage | undefined;
@@ -3828,7 +3838,10 @@ export async function runAgentWorkflow(options: Options) {
       const stepAgentOptions: WorkflowAgentOptions = withoutUndefined({
         ...agentOptions,
         ...(isManagedTerminalBudgetStep
-          ? { managedFinalStep: true, toolset: [] }
+          ? {
+              managedFinalStep: true,
+              toolset: usesReviewSubmission ? ["submit_pr_review"] : [],
+            }
           : {}),
         ...(Object.keys(stepSubagentHistory).length > 0
           ? { subagentMessageHistory: stepSubagentHistory }
@@ -3878,6 +3891,9 @@ export async function runAgentWorkflow(options: Options) {
 
       const toolResultsBeforeStep =
         countToolResultsInModelMessages(modelMessages);
+      const previousReviewSubmissionParts = usesReviewSubmission
+        ? pendingAssistantResponse.parts
+        : [];
 
       try {
         // COMPACT TELEMETRY SCOPE (2026-09-17): the sink wraps the model
@@ -4375,6 +4391,34 @@ export async function runAgentWorkflow(options: Options) {
         break;
       }
 
+      if (usesReviewSubmission) {
+        const submission = evaluatePrReviewSubmission({
+          parts: result.responseMessage?.parts ?? [],
+          previousParts: previousReviewSubmissionParts,
+          responseMessages: result.responseMessages,
+          attestations:
+            "reviewSubmissionAttestations" in result
+              ? result.reviewSubmissionAttestations
+              : [],
+          finishReason: result.finishReason,
+        });
+        if (submission.status !== "none") {
+          if (
+            submission.status === "accepted" &&
+            !shouldPauseForToolInteraction(pendingAssistantResponse.parts) &&
+            !hasUnsettledToolParts(pendingAssistantResponse.parts)
+          ) {
+            verifiedReviewSubmissionText = submission.text;
+          } else {
+            invalidReviewSubmission = true;
+            explicitStopCause = "invalid_review_submission";
+          }
+          // A terminal handoff is not another agent iteration. Stop before
+          // the ordinary tool continuation/step-budget checks.
+          break;
+        }
+      }
+
       const shouldContinue =
         result.finishReason === "tool-calls" &&
         !shouldPauseForToolInteraction(
@@ -4801,7 +4845,10 @@ export async function runAgentWorkflow(options: Options) {
     };
     completionOutcome = classifyTurnCompletion({
       ...turnCompletionInput,
-      terminalText: extractReviewFinalText(pendingAssistantResponse.parts),
+      terminalText:
+        verifiedReviewSubmissionText ??
+        extractReviewFinalText(pendingAssistantResponse.parts),
+      verifiedReviewSubmission: verifiedReviewSubmissionText !== null,
     });
     terminalStopCause = resolveWorkflowStopCause({
       ...turnCompletionInput,
@@ -4809,6 +4856,7 @@ export async function runAgentWorkflow(options: Options) {
         (part) => isToolUIPart(part) && part.state === "approval-requested",
       ),
       completionOutcome,
+      verifiedReviewSubmission: verifiedReviewSubmissionText !== null,
     });
     // The explicit budget stop is incomplete, not a successful turn.
     // Keep all saved progress/usage and provide a visible notice even when
@@ -4995,18 +5043,28 @@ export async function runAgentWorkflow(options: Options) {
     // usage metadata and any commit/PR data parts), clears activeStreamId,
     // and finalizes the chat status in one atomic transaction.
     // Retried by the Workflow engine on transient database outage.
-    const committed = exhaustedMaxSteps
-      ? await persistFinalAssistantMessage(
-          options.chatId,
-          pendingAssistantResponse,
-          workflowRunId,
-          "failed",
-        )
-      : await persistFinalAssistantMessage(
-          options.chatId,
-          pendingAssistantResponse,
-          workflowRunId,
-        );
+    if (invalidReviewSubmission) {
+      pendingAssistantResponse = {
+        ...pendingAssistantResponse,
+        metadata: {
+          ...pendingAssistantResponse.metadata,
+          turnError: invalidReviewSubmissionNotice,
+        },
+      };
+    }
+    const committed =
+      exhaustedMaxSteps || invalidReviewSubmission
+        ? await persistFinalAssistantMessage(
+            options.chatId,
+            pendingAssistantResponse,
+            workflowRunId,
+            "failed",
+          )
+        : await persistFinalAssistantMessage(
+            options.chatId,
+            pendingAssistantResponse,
+            workflowRunId,
+          );
     if (committed === false) {
       // The final write did not own this chat. Do not finish the new run,
       // drain its queue, publish its review, or reconcile its session status.
@@ -5015,6 +5073,14 @@ export async function runAgentWorkflow(options: Options) {
       return;
     }
     didPersistFinalCompletion = true;
+    if (invalidReviewSubmission) {
+      workflowStatus = "failed";
+      await sendStepBudgetNotice(
+        writable,
+        invalidReviewSubmissionNotice,
+        false,
+      ).catch(() => {});
+    }
     if (exhaustedMaxSteps) {
       workflowStatus = "failed";
       await sendStepBudgetNotice(
@@ -5068,12 +5134,14 @@ export async function runAgentWorkflow(options: Options) {
       finishReason: terminalStopCause,
     });
     const happyPathResult = await (
-      exhaustedMaxSteps
+      exhaustedMaxSteps || invalidReviewSubmission
         ? reconcileSessionStatusStep(
             options.sessionId,
             "failed",
             terminalTelemetry,
-            stepBudgetNotice,
+            invalidReviewSubmission
+              ? invalidReviewSubmissionNotice
+              : stepBudgetNotice,
           )
         : reconcileSessionStatusStep(
             options.sessionId,
@@ -5134,7 +5202,7 @@ export async function runAgentWorkflow(options: Options) {
 
     workflowStatus = wasAborted
       ? "aborted"
-      : exhaustedMaxSteps
+      : exhaustedMaxSteps || invalidReviewSubmission
         ? "failed"
         : "completed";
   } catch (error) {
@@ -5145,7 +5213,7 @@ export async function runAgentWorkflow(options: Options) {
       );
       workflowStatus = wasAborted
         ? "aborted"
-        : exhaustedMaxSteps
+        : exhaustedMaxSteps || invalidReviewSubmission
           ? "failed"
           : "completed";
     } else {
@@ -5304,7 +5372,11 @@ export async function runAgentWorkflow(options: Options) {
         // missing write; unexpected failures keep the existing retry policy.
         const terminalStateChanged =
           terminalState === "failed" &&
-          !(exhaustedMaxSteps && didPersistFinalCompletion && !caughtError);
+          !(
+            (exhaustedMaxSteps || invalidReviewSubmission) &&
+            didPersistFinalCompletion &&
+            !caughtError
+          );
         if (
           workflowStatus !== "aborted" &&
           (!didReconcileSessionStatus ||
@@ -5354,8 +5426,11 @@ export async function runAgentWorkflow(options: Options) {
               })();
           const failureReason =
             terminalState === "failed"
-              ? exhaustedMaxSteps && didPersistFinalCompletion
-                ? stepBudgetNotice
+              ? (exhaustedMaxSteps || invalidReviewSubmission) &&
+                didPersistFinalCompletion
+                ? invalidReviewSubmission
+                  ? invalidReviewSubmissionNotice
+                  : stepBudgetNotice
                 : extractSessionFailureReason(caughtError, workflowStatus)
               : undefined;
           const reconcileTask = !needsReconcile
@@ -5384,10 +5459,12 @@ export async function runAgentWorkflow(options: Options) {
             pendingAssistantResponse.metadata?.creditExhausted ||
             pendingAssistantResponse.metadata?.windowExhausted ||
             pendingAssistantResponse.metadata?.turnSpendCapped ||
-            (pendingAssistantResponse.metadata?.lastStepFinishReason &&
+            (verifiedReviewSubmissionText === null &&
+              pendingAssistantResponse.metadata?.lastStepFinishReason &&
               pendingAssistantResponse.metadata.lastStepFinishReason !== "stop")
               ? ""
-              : extractReviewFinalText(pendingAssistantResponse.parts);
+              : (verifiedReviewSubmissionText ??
+                extractReviewFinalText(pendingAssistantResponse.parts));
           const missingManagedRunResult = !assistantText.trim();
           const finalStatus: "completed" | "failed" | "aborted" =
             workflowStatus === "aborted"
@@ -5429,9 +5506,11 @@ export async function runAgentWorkflow(options: Options) {
                   ? {
                       errorMessage:
                         setupBlockedReason ??
-                        (exhaustedMaxSteps || managedTerminalStepAttempted
-                          ? "The run reached its execution step budget without a valid terminal result. Open the run chat for details."
-                          : "The run ended without a verified terminal result. Open the run chat for details."),
+                        (invalidReviewSubmission
+                          ? invalidReviewSubmissionNotice
+                          : exhaustedMaxSteps || managedTerminalStepAttempted
+                            ? "The run reached its execution step budget without a valid terminal result. Open the run chat for details."
+                            : "The run ended without a verified terminal result. Open the run chat for details."),
                     }
                   : {}),
               costUsd: pendingAssistantResponse.metadata?.totalMessageCost ?? 0,
@@ -5466,10 +5545,12 @@ export async function runAgentWorkflow(options: Options) {
             stepTimings,
             errorMessage: caughtError
               ? serializeErrorForDiagnostics(caughtError)
-              : exhaustedMaxSteps &&
+              : (exhaustedMaxSteps || invalidReviewSubmission) &&
                   didPersistFinalCompletion &&
                   workflowStatus === "failed"
-                ? stepBudgetNotice
+                ? invalidReviewSubmission
+                  ? invalidReviewSubmissionNotice
+                  : stepBudgetNotice
                 : undefined,
           },
         ),
@@ -5803,6 +5884,7 @@ const runAgentStep = async (
   let stepMetadataUnconfirmed = false;
   let inStreamErrorText: string | undefined;
   let rawTopLevelStreamError: unknown;
+  const reviewSubmissionAttestations: ReviewSubmissionAttestation[] = [];
   let responseMessage: WebAgentUIMessage | undefined;
   // Updated only by the live gate after an actual workspace tool request.
   let resolvedToolSandboxState: SandboxState | undefined;
@@ -7201,6 +7283,25 @@ const runAgentStep = async (
         };
         currentStreamOptions = {
           ...currentStreamOptions,
+          ...(agentOptions.unattendedPromptMode === "pr_review"
+            ? {
+                onReviewSubmission: (
+                  attestation: ReviewSubmissionAttestation,
+                ) => {
+                  // Two executions suffice to reject an ambiguous result; do not
+                  // retain repeated payloads beyond that.
+                  if (reviewSubmissionAttestations.length >= 2) return;
+                  if (
+                    stepSecretRedactor?.hasSecrets() &&
+                    JSON.stringify(
+                      stepSecretRedactor.redactUnknown(attestation),
+                    ) !== JSON.stringify(attestation)
+                  )
+                    return;
+                  reviewSubmissionAttestations.push(attestation);
+                },
+              }
+            : {}),
           preparedContextGuard: {
             expectedFingerprint: continuationCandidate?.fingerprint,
             candidateMessages,
@@ -8494,6 +8595,9 @@ const runAgentStep = async (
     return withoutUndefined({
       responseMessage,
       responseMessages: safeResponseMessages,
+      ...(reviewSubmissionAttestations.length > 0
+        ? { reviewSubmissionAttestations }
+        : {}),
       ...(resolvedToolSandboxState ? { resolvedToolSandboxState } : {}),
       ...(workspaceCapacityBlocked ? { workspaceCapacityBlocked } : {}),
       ...(workspaceRecoveryBlocked ? { workspaceRecoveryBlocked } : {}),

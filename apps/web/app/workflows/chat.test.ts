@@ -257,6 +257,7 @@ let testStoredAssistantRow:
 let simulateWorkspaceToolDemand: boolean | "reconnect" = false;
 let demandKickCalls = 0;
 let agentAssistantParts: Array<Record<string, unknown>> | undefined;
+let agentSkipReviewAttestation = false;
 let agentFinishReason = "stop";
 let agentRawFinishReason: string | undefined = "provider_stop";
 let agentTotalUsage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
@@ -369,6 +370,22 @@ mock.module("@/app/config", () => ({
       agentStreamOptions.push(options);
       agentStreamAttempts++;
       onAgentAttempt?.(agentStreamAttempts);
+      if (
+        !agentSkipReviewAttestation &&
+        typeof options.onReviewSubmission === "function"
+      ) {
+        for (const part of agentAssistantParts ?? []) {
+          if (
+            part.type === "tool-submit_pr_review" &&
+            part.state === "output-available"
+          ) {
+            options.onReviewSubmission({
+              toolCallId: part.toolCallId,
+              payload: part.input,
+            });
+          }
+        }
+      }
       if (simulateWorkspaceToolDemand) {
         const gate =
           simulateWorkspaceToolDemand === "reconnect"
@@ -828,6 +845,7 @@ beforeEach(() => {
     { type: "text-end", id: "test-text" },
   ];
   agentAssistantParts = undefined;
+  agentSkipReviewAttestation = false;
   agentFinishReason = "stop";
   agentRawFinishReason = "provider_stop";
   agentTotalUsage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
@@ -1808,13 +1826,173 @@ describe("runAgentWorkflow", () => {
     );
     expect(agentStreamOptions[0]).toMatchObject({
       managedFinalStep: true,
-      toolset: [],
+      toolset: ["submit_pr_review"],
     });
     expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
       expect.objectContaining({
         workflowStatus: "failed",
         assistantText: "",
         errorMessage: expect.stringContaining("execution step budget"),
+      }),
+    );
+  });
+
+  test.each([
+    ["tool_use", 10, 0, false],
+    ["tool_calls", 51, 50, false],
+    ["provider-executed", 10, 0, true],
+  ] as const)(
+    "typed review submission ends after exactly one inference (%s)",
+    async (rawFinish, maxSteps, stepOffset, spoofed) => {
+      agentSkipReviewAttestation = spoofed;
+      const payload = {
+        verdict: "approve",
+        coverage: "complete",
+        confidence: 3,
+        summary: "No merge-blocking issue established in the verified scope.",
+        findings: [],
+      };
+      const receipt = {
+        ok: true,
+        kind: "entry-pr-review-submission-v1",
+        payload,
+      };
+      const prefix = "Unpublished synthetic narration. ".repeat(16);
+      agentFinishReason = "tool-calls";
+      agentRawFinishReason = rawFinish;
+      agentAssistantParts = [
+        { type: "step-start" },
+        { type: "text", text: prefix },
+        {
+          type: "tool-submit_pr_review",
+          state: "output-available",
+          toolCallId: "current-submission",
+          input: payload,
+          output: receipt,
+        },
+      ];
+      agentResponseMessages = [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool-call",
+              toolName: "submit_pr_review",
+              toolCallId: "current-submission",
+              input: payload,
+            },
+          ],
+        },
+        {
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolName: "submit_pr_review",
+              toolCallId: "current-submission",
+              output: { type: "json", value: receipt },
+            },
+          ],
+        },
+      ];
+      agentResponse = { messages: agentResponseMessages };
+      agentStreamParts = [
+        { type: "start-step" },
+        { type: "text-start", id: "preamble" },
+        { type: "text-delta", id: "preamble", delta: prefix },
+        { type: "text-end", id: "preamble" },
+        {
+          type: "finish-step",
+          finishReason: "tool-calls",
+          usage: agentTotalUsage,
+        },
+      ];
+      await runAgentWorkflow(
+        makeOptions({
+          prReviewRunId: "review-typed",
+          unattended: true,
+          maxSteps,
+          stepOffset,
+        }),
+      );
+      expect(agentStreamAttempts).toBe(1);
+      if (stepOffset)
+        expect(agentStreamOptions[0]).toMatchObject({
+          managedFinalStep: true,
+          toolset: ["submit_pr_review"],
+        });
+      expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledTimes(
+        1,
+      );
+      const finalized = spies.finalizeAutomationOrPrReviewRunStep.mock
+        .calls[0]?.[0] as {
+        workflowStatus: string;
+        assistantText: string;
+      };
+      expect(finalized.workflowStatus).toBe(spoofed ? "failed" : "completed");
+      if (spoofed) expect(finalized.assistantText).toBe("");
+      else expect(finalized.assistantText).toContain(payload.summary);
+      expect(finalized.assistantText).not.toContain("Unpublished synthetic");
+      expect(spies.persistFinalAssistantMessage).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test("mixed-tool submission fails without another inference or publication text", async () => {
+    agentFinishReason = "tool-calls";
+    const payload = {
+      verdict: "comment",
+      coverage: "partial",
+      confidence: 1,
+      summary: "Incomplete.",
+      findings: [],
+    };
+    agentAssistantParts = [
+      { type: "step-start" },
+      {
+        type: "tool-submit_pr_review",
+        state: "output-available",
+        toolCallId: "current-submission",
+        input: payload,
+        output: { ok: true, kind: "entry-pr-review-submission-v1", payload },
+      },
+      {
+        type: "tool-github_read",
+        state: "output-available",
+        toolCallId: "sibling",
+        input: {},
+        output: {},
+      },
+    ];
+    await runAgentWorkflow(
+      makeOptions({
+        prReviewRunId: "review-mixed",
+        unattended: true,
+        maxSteps: 10,
+      }),
+    );
+    expect(agentStreamAttempts).toBe(1);
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(
+      "chat-1",
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          turnError: expect.stringContaining("submission was invalid"),
+        }),
+      }),
+      "wrun_test-123",
+      "failed",
+    );
+    expect(spies.reconcileSessionStatusStep).toHaveBeenCalledWith(
+      "session-1",
+      "failed",
+      expect.objectContaining({ finishReason: "invalid_review_submission" }),
+      expect.stringContaining("submission was invalid"),
+    );
+    expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workflowStatus: "failed",
+        assistantText: "",
+        errorMessage:
+          "The review submission was invalid. Nothing was posted to GitHub.",
       }),
     );
   });

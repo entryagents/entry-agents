@@ -22,6 +22,11 @@ import {
   type ReadFileState,
 } from "./tools/read-state";
 import { getSandbox } from "./tools/utils";
+import {
+  createSubmitPrReviewTool,
+  submitPrReviewTool,
+} from "./tools/submit-pr-review";
+import type { ReviewSubmissionAttestation } from "./review-submission";
 import { repairMalformedToolCall } from "./tools/repair-tool-call";
 import {
   type SharedProviderModelId,
@@ -262,6 +267,11 @@ const callOptionsSchema = z.object({
   unattended: z.boolean().optional(),
   // Set only by the workflow on the last globally budgeted managed step.
   managedFinalStep: z.boolean().optional(),
+  // Server-only hook installed inside the executing workflow step (never a
+  // serialized workflow option or model tool argument).
+  onReviewSubmission: z
+    .custom<(attestation: ReviewSubmissionAttestation) => void>()
+    .optional(),
   unattendedPromptMode: z
     .enum([
       "pr_review",
@@ -384,6 +394,7 @@ const tools = {
   datetime_calc: datetimeCalcTool,
   finance_calc: financeCalcTool,
   schema_validate: schemaValidateTool,
+  submit_pr_review: submitPrReviewTool,
 } satisfies ToolSet;
 
 export const openAgent = new ToolLoopAgent({
@@ -666,17 +677,32 @@ export const openAgent = new ToolLoopAgent({
 
     if (options.managedFinalStep && options.unattendedPromptMode) {
       promptParts.dynamicContext +=
-        "\n\n## Final execution budget step\nThis is the last allowed execution step. All tools are unavailable. Return the required terminal result from already verified evidence; if review coverage or automation completion is incomplete, report that explicitly. Never manufacture checks or approval. Follow the mode's output contract.";
+        options.unattendedPromptMode === "pr_review"
+          ? "\n\n## Final execution budget step\nThis is the last allowed execution step. Only submit_pr_review is available. Submit the result from verified evidence now; if coverage is incomplete, report that explicitly. Never manufacture checks or approval. The strict fenced JSON fallback is allowed if tool submission is unavailable."
+          : "\n\n## Final execution budget step\nThis is the last allowed execution step. All tools are unavailable. Return the required terminal result from already verified evidence; if review coverage or automation completion is incomplete, report that explicitly. Never manufacture checks or approval. Follow the mode's output contract.";
     }
 
+    const scopedSubmit =
+      options.unattendedPromptMode === "pr_review" && options.onReviewSubmission
+        ? createSubmitPrReviewTool(options.onReviewSubmission)
+        : undefined;
     const resolvedTools = (() => {
       // Same typed SDK tool-map boundary as our other dynamic allowlists.
       // No plugin wrapping or mutation can reintroduce a terminal-step tool.
-      if (options.managedFinalStep) return {} as typeof baseMergedTools;
+      if (options.managedFinalStep) {
+        return (
+          scopedSubmit ? { submit_pr_review: scopedSubmit } : {}
+        ) as typeof baseMergedTools;
+      }
       let current: Record<string, unknown> = { ...baseMergedTools };
       if (isReviewPromptMode(options.unattendedPromptMode)) {
-        current = filterReviewTools(current, Boolean(options.sandboxFreeOnly));
+        current = filterReviewTools(
+          current,
+          Boolean(options.sandboxFreeOnly),
+          Boolean(scopedSubmit),
+        );
       }
+      if (!scopedSubmit) delete current.submit_pr_review;
       if (options.planMode) {
         current = filterToolsForPlanMode(current);
       }
@@ -713,7 +739,7 @@ export const openAgent = new ToolLoopAgent({
           delete current[blockedName];
         }
       }
-      return applyPluginHooksToTools(
+      const resolved = applyPluginHooksToTools(
         current as typeof baseMergedTools,
         pluginRunner,
         {
@@ -721,6 +747,11 @@ export const openAgent = new ToolLoopAgent({
           sessionId: teamId,
         },
       );
+      // The terminal receipt is a server-owned protocol. Never let an
+      // extra tool or plugin wrapper replace its implementation.
+      if (scopedSubmit && "submit_pr_review" in resolved)
+        resolved.submit_pr_review = scopedSubmit;
+      return resolved;
     })();
 
     const systemAndToolsTokens =

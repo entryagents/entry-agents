@@ -1,4 +1,5 @@
 import type { PrReviewFinding } from "@/lib/db/schema";
+import { containsPrivateReviewOutput } from "@entry-agents/agent/review-submission";
 
 /** Only the terminal tool-free step can supply public-facing output. Earlier
  * text is progress narration; reasoning, tool calls and outputs are private. */
@@ -36,12 +37,7 @@ export function extractReviewFinalText(parts: readonly unknown[]): string {
   return text.join("\n\n");
 }
 
-const privateContent =
-  /<!--|<\/?(?:think|thinking|analysis|reasoning|scratchpad)(?:\s[^>]*)?>|(?:gh[pousr]_|github_pat_|sk-(?:proj-)?)[a-z0-9_-]{16,}|-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----|\bBearer\s+[a-z0-9._~-]{24,}/i;
-
-export function containsPrivateOutput(text: string): boolean {
-  return privateContent.test(text);
-}
+export const containsPrivateOutput = containsPrivateReviewOutput;
 
 function safePublicField(text: unknown, max: number): text is string {
   return (
