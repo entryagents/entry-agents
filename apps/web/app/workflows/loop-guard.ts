@@ -106,7 +106,7 @@ export class TurnLoopGuard {
     const allReadOnly = toolCalls.every((tc) =>
       READ_ONLY_TOOLS.has(tc.toolName),
     );
-    // A long sequence of different files/queries is useful exploration, not
+    // A long sequence of different files/queries can be useful exploration, not
     // proof of a loop. Count stale read-only steps only when every signature
     // has already appeared in the bounded window. The global step/time/spend
     // limits still bound novel exploration.
