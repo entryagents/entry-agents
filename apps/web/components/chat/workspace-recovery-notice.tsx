@@ -5,6 +5,7 @@ import { FeedbackDialog } from "@/components/feedback-dialog";
 import { chatNoticeActionClass } from "./chat-notice";
 import {
   getWorkspaceRecoveryReportPreset,
+  safeWorkspaceRecoveryChatPath,
   type WorkspaceRecoveryReportKind,
 } from "./workspace-recovery-policy";
 
@@ -19,6 +20,7 @@ export function WorkspaceRecoveryReportAction({
   const trigger = useRef<HTMLButtonElement>(null);
   const [opened, setOpened] = useState(false);
   const [open, setOpen] = useState(false);
+  const [reportPath, setReportPath] = useState<string | undefined>();
   return (
     <>
       <button
@@ -26,6 +28,11 @@ export function WorkspaceRecoveryReportAction({
         type="button"
         className={chatNoticeActionClass}
         onClick={() => {
+          // Read only the current path on explicit click, from the already
+          // owner-gated host. No origin, query string, hash or private data.
+          setReportPath(
+            safeWorkspaceRecoveryChatPath(window.location.pathname),
+          );
           setOpened(true);
           setOpen(true);
         }}
@@ -34,8 +41,9 @@ export function WorkspaceRecoveryReportAction({
       </button>
       {opened && (
         <FeedbackDialog
+          key={reportPath ?? "unknown-chat"}
           open={open}
-          preset={getWorkspaceRecoveryReportPreset(kind)}
+          preset={getWorkspaceRecoveryReportPreset(kind, reportPath)}
           onOpenChange={setOpen}
           onCloseAutoFocus={(event) => {
             if (trigger.current?.isConnected) {

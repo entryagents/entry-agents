@@ -25,11 +25,40 @@ const REPORT_PRESETS: Record<WorkspaceRecoveryReportKind, FeedbackDraft> = {
   },
 };
 
-/** No chat text, provider error, identifiers or other customer data are read. */
+/** Only the path of an already-authorized owner chat is useful to support.
+ * Do not parse a URL, decode characters, infer identifiers or retain query/hash
+ * material. Other routes and unrecognized identifiers have no context. */
+export function safeWorkspaceRecoveryChatPath(
+  pathname: unknown,
+): string | undefined {
+  if (typeof pathname !== "string" || pathname.length > 150) return undefined;
+  const parts = pathname.split("/");
+  const safeId = (value: string) =>
+    value.length >= 16 && value.length <= 64 && !/[^A-Za-z0-9_-]/.test(value);
+  if (parts[0] !== "") return undefined;
+  if (parts.length === 3 && parts[1] === "chats" && safeId(parts[2]))
+    return pathname;
+  if (
+    parts.length === 5 &&
+    parts[1] === "sessions" &&
+    safeId(parts[2]) &&
+    parts[3] === "chats" &&
+    safeId(parts[4])
+  )
+    return pathname;
+  return undefined;
+}
+
+/** No chat text, provider error, provider identifiers or credentials are read. */
 export function getWorkspaceRecoveryReportPreset(
   kind: WorkspaceRecoveryReportKind,
+  pathname?: string,
 ): FeedbackDraft {
-  return REPORT_PRESETS[kind];
+  const preset = REPORT_PRESETS[kind];
+  const chatPath = safeWorkspaceRecoveryChatPath(pathname);
+  return chatPath
+    ? { ...preset, message: `${preset.message}\n\nChat: ${chatPath}` }
+    : preset;
 }
 
 /** Exact persisted server signals only; never present an unverified reference

@@ -1042,12 +1042,17 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
       page.evaluate(
         `(()=>{const d=document.querySelector('[role=dialog]');return {title:d.querySelector('#feedback-subject-input').value,message:d.querySelector('textarea').value,selected:[...d.querySelectorAll('button[aria-pressed=true]')].map(b=>b.innerText.trim())}})()`,
       );
+    const chatPath = "/chats/fixtureChat0123456789";
+    const setChatLocation = () =>
+      page.evaluate(
+        `history.replaceState(null,"",${JSON.stringify(chatPath + "?token=fixture-only-query#fixture-only-fragment")})`,
+      );
     const setupDraft = {
       title: "Workspace setup needs recovery",
-      message:
-        "Previous workspace setup ended before recovery could be verified. No replacement workspace was started.",
+      message: `Previous workspace setup ended before recovery could be verified. No replacement workspace was started.\n\nChat: ${chatPath}`,
       selected: ["Bug report", "Neutral"],
     };
+    await setChatLocation();
     if (state === "recovery") {
       await activate(page, `${reports}[0]`);
       await page.wait("Boolean(document.querySelector('[role=dialog]'))");
@@ -1065,7 +1070,10 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
       );
       for (const [selector, value] of [
         ["#feedback-subject-input", "Edited fixture subject"],
-        ["#feedback-details-textarea", "Edited fixture details"],
+        [
+          "#feedback-details-textarea",
+          `Edited fixture details\n\nChat: ${chatPath}`,
+        ],
       ]) {
         await focus(page, selector);
         await page.evaluate(
@@ -1080,7 +1088,7 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
         );
       const edited = {
         title: "Edited fixture subject",
-        message: "Edited fixture details",
+        message: `Edited fixture details\n\nChat: ${chatPath}`,
         selected: ["General", "Needs work"],
       };
       equal(await draft(), edited);
@@ -1088,6 +1096,9 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
       await page.wait("!document.querySelector('[role=dialog]')");
       await page.wait(`document.activeElement===${reports}[0]`);
       equal(await page.evaluate(`${reportPosts}.length`), 0);
+      await page.evaluate(
+        `history.replaceState(null,"","/settings/usage?token=fixture-only-query#fixture-only-fragment")`,
+      );
       await activate(page, `${reports}[1]`);
       await page.wait("Boolean(document.querySelector('[role=dialog]'))");
       equal(
@@ -1098,10 +1109,11 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
             "The previous workspace belongs to a retired provider. File recovery is unverified.",
           selected: ["Bug report", "Neutral"],
         },
-        "No cross-notice draft",
+        "No cross-notice draft or unsafe path",
       );
       await press(page, "Escape");
       await page.wait("!document.querySelector('[role=dialog]')");
+      await setChatLocation();
       await activate(page, `${reports}[0]`);
       await page.wait("Boolean(document.querySelector('[role=dialog]'))");
       equal(await draft(), edited, "Same-notice draft retained");
@@ -1136,6 +1148,23 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
       await activate(page, `${reports}[0]`);
       await page.wait("Boolean(document.querySelector('[role=dialog]'))");
       equal(await draft(), setupDraft, "Known success resets the exact preset");
+      await press(page, "Escape");
+      await page.wait("!document.querySelector('[role=dialog]')");
+      const nestedPath =
+        "/sessions/fixtureSession0123456789/chats/fixtureOther0123456789";
+      await page.evaluate(
+        `history.replaceState(null,"",${JSON.stringify(nestedPath)})`,
+      );
+      await activate(page, `${reports}[0]`);
+      await page.wait("Boolean(document.querySelector('[role=dialog]'))");
+      equal(
+        await draft(),
+        {
+          ...setupDraft,
+          message: setupDraft.message.replace(chatPath, nestedPath),
+        },
+        "Recognized route change cannot reuse earlier chat context",
+      );
       await press(page, "Escape");
       await page.wait("!document.querySelector('[role=dialog]')");
       equal(
