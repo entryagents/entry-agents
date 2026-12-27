@@ -14,6 +14,7 @@ import {
   r2EnsureBucket,
   r2HeadObject,
   r2PresignUrl,
+  r2VerifyObjectDigest,
 } from "./r2-workspace";
 
 export const R2_SNAPSHOT_PREFIX = "r2:";
@@ -298,6 +299,13 @@ export async function verifyPreviousMachineArchive(params: {
     !key.includes("/verified/" + encodeURIComponent(params.machineId) + "/")
   )
     return false;
-  const head = await r2HeadObject(config, key);
-  return head.exists && head.bytes === params.bytes;
+  const sha = /#sha256=([a-f0-9]{64})$/.exec(params.snapshotUrl)?.[1];
+  if (!sha) return false;
+  try {
+    const head = await r2HeadObject(config, key);
+    if (!head.exists || head.bytes !== params.bytes) return false;
+    return await r2VerifyObjectDigest(config, key, params.bytes, sha);
+  } catch {
+    return false;
+  }
 }
