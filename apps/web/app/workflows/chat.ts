@@ -7841,7 +7841,7 @@ const runAgentStep = async (
               type: `tool-${part.toolName}`,
               toolCallId: part.toolCallId,
               state: "output-error",
-              input: "input" in part ? part.input : {},
+              input: "input" in part ? part.input : undefined,
               errorText: rawErr,
             } as unknown as WebAgentUIMessage["parts"][number]);
             maybeScheduleMidStepCheckpoint(true);

@@ -3276,6 +3276,7 @@ describe("runAgentWorkflow", () => {
         type: "tool-input-error",
         toolCallId: "fixture-read",
         toolName: "github_read",
+        input: { action: "invalid-fixture" },
         errorText: marker,
       },
       { type: "finish-step", finishReason: "other", usage: agentTotalUsage },
@@ -3334,6 +3335,184 @@ describe("runAgentWorkflow", () => {
     } finally {
       console.warn = oldWarn;
     }
+  });
+
+  [
+    { managed: true, inputEvent: "tool-input-available", input: undefined },
+    { managed: false, inputEvent: "tool-input-available", input: undefined },
+    { managed: true, inputEvent: "tool-input-error", input: undefined },
+    { managed: false, inputEvent: "tool-input-error", input: undefined },
+    {
+      managed: false,
+      inputEvent: "tool-input-available",
+      input: { action: "read" },
+    },
+    { managed: false, inputEvent: "tool-input-available", input: null },
+    {
+      managed: false,
+      inputEvent: "tool-input-error",
+      input: { action: "invalid-fixture" },
+    },
+  ].forEach((fixture) => {
+    test(`completed-step recovery preserves known inputs and rejects absent inputs (${fixture.managed}, ${fixture.inputEvent}, ${JSON.stringify(fixture.input)})`, async () => {
+      agentFinishReason = "tool-calls";
+      agentRawFinishReason = "tool_calls";
+      agentPostFinishFault = true;
+      agentResponseMessages = [];
+      agentResponse = { messages: agentResponseMessages };
+      agentAssistantParts = [
+        { type: "step-start" },
+        { type: "text", text: "Synthetic progress" },
+        {
+          type: "tool-github_read",
+          state: "output-error",
+          toolCallId: "fixture-ambiguous",
+          errorText: "Synthetic unknown effect",
+          ...(fixture.input !== undefined ? { input: fixture.input } : {}),
+        },
+      ];
+      agentStreamParts = [
+        { type: "start-step" },
+        { type: "text-start", id: "t" },
+        { type: "text-delta", id: "t", delta: "Synthetic progress" },
+        { type: "text-end", id: "t" },
+        {
+          type: fixture.inputEvent,
+          toolName: "github_read",
+          toolCallId: "fixture-ambiguous",
+          ...(fixture.input !== undefined ? { input: fixture.input } : {}),
+          ...(fixture.inputEvent === "tool-input-error"
+            ? { errorText: "Synthetic unknown effect" }
+            : {}),
+        },
+        ...(fixture.inputEvent === "tool-input-error"
+          ? []
+          : [
+              {
+                type: "tool-output-error",
+                toolCallId: "fixture-ambiguous",
+                errorText: "Synthetic unknown effect",
+              },
+            ]),
+        {
+          type: "finish-step",
+          finishReason: "tool-calls",
+          usage: agentTotalUsage,
+        },
+      ];
+      onAgentAttempt = (attempt) => {
+        if (attempt !== 2) return;
+        agentPostFinishFault = false;
+        agentFinishReason = "stop";
+        agentRawFinishReason = "stop";
+        agentAssistantParts = [
+          { type: "step-start" },
+          { type: "text", text: "Synthetic follow-up" },
+        ];
+        agentResponseMessages = [
+          { role: "assistant", content: "Synthetic follow-up" },
+        ];
+        agentResponse = { messages: agentResponseMessages };
+        agentStreamParts = [
+          { type: "start-step" },
+          { type: "text-start", id: "next" },
+          { type: "text-delta", id: "next", delta: "Synthetic follow-up" },
+          { type: "text-end", id: "next" },
+          { type: "finish-step", finishReason: "stop", usage: agentTotalUsage },
+        ];
+      };
+      const run = runAgentWorkflow(
+        makeOptions({
+          ...(fixture.managed
+            ? { prReviewRunId: "review-ambiguous", unattended: true }
+            : {}),
+          maxSteps: 10,
+        }),
+      );
+      if (fixture.input === undefined) {
+        await expect(run).rejects.toThrow();
+        expect(agentPostFinishFaults).toBe(1);
+        expect(agentStreamAttempts).toBe(1);
+        const persisted = spies.persistAssistantMessageInternal.mock.calls.map(
+          (args) => args[1],
+        );
+        expect(persisted).toContainEqual(
+          expect.objectContaining({
+            parts: expect.arrayContaining([
+              expect.objectContaining({
+                type: "tool-github_read",
+                state: "output-error",
+                toolCallId: "fixture-ambiguous",
+                errorText: "Synthetic unknown effect",
+              }),
+            ]),
+            metadata: expect.objectContaining({
+              totalMessageUsage: expect.objectContaining({
+                inputTokens: agentTotalUsage.inputTokens,
+              }),
+            }),
+          }),
+        );
+        // Both omitted and explicitly undefined are unknown; neither may
+        // become a fabricated object in the saved evidence.
+        const terminalParts = persisted
+          .flatMap(
+            (message) =>
+              (
+                message as {
+                  parts?: Array<{
+                    toolCallId?: string;
+                    state?: string;
+                    input?: unknown;
+                  }>;
+                }
+              )?.parts ?? [],
+          )
+          .filter(
+            (part) =>
+              part.toolCallId === "fixture-ambiguous" &&
+              part.state === "output-error",
+          );
+        expect(terminalParts.length).toBeGreaterThan(0);
+        expect(terminalParts.every((part) => part.input === undefined)).toBe(
+          true,
+        );
+        if (fixture.managed) {
+          expect(
+            spies.finalizeAutomationOrPrReviewRunStep,
+          ).toHaveBeenCalledWith(
+            expect.objectContaining({
+              workflowStatus: "failed",
+              assistantText: "",
+            }),
+          );
+        }
+        return;
+      }
+      await run;
+      expect(agentPostFinishFaults).toBe(1);
+      expect(agentStreamAttempts).toBe(2);
+      const messages = agentInputMessages as Array<{
+        role: string;
+        content: unknown;
+      }>;
+      const parts = messages.flatMap((message) =>
+        Array.isArray(message.content) ? message.content : [],
+      );
+      const call = parts.find(
+        (p) => p?.type === "tool-call" && p.toolCallId === "fixture-ambiguous",
+      );
+      expect(call).toMatchObject({
+        toolName: "github_read",
+        input: fixture.input,
+      });
+      expect(
+        parts.some(
+          (p) =>
+            p?.type === "tool-result" && p.toolCallId === "fixture-ambiguous",
+        ),
+      ).toBe(true);
+    });
   });
 
   test("persists raw finish reasons for each agent step in message metadata", async () => {
