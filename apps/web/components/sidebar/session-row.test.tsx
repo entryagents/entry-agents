@@ -13,7 +13,7 @@ const session: ComponentProps<typeof SessionRow>["session"] = {
   projectId: null,
   kind: "interactive",
   title,
-  status: "active",
+  status: "completed",
   repoOwner: "example",
   repoName: "example",
   branch: "main",
