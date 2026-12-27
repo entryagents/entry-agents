@@ -909,7 +909,7 @@ export const usageEvents = pgTable(
     source: text("source", { enum: ["web", "desktop"] })
       .notNull()
       .default("web"),
-    agentType: text("agent_type", { enum: ["main", "subagent"] })
+    agentType: text("agent_type", { enum: ["main", "subagent", "image"] })
       .notNull()
       .default("main"),
     provider: text("provider"),
@@ -2158,3 +2158,54 @@ export const reviewPostLeases = pgTable("review_post_leases", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   owner: text("owner").notNull(),
 });
+
+// One non-replayable image dispatch per stable workflow/tool identity.
+// A claimed operation can be ambiguous; never clear it to issue a second
+// provider call. A settled row is atomic with the exact usage debit.
+export const imageGenerationAttempts = pgTable(
+  "image_generation_attempts",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    sessionId: text("session_id").notNull(),
+    chatId: text("chat_id").notNull(),
+    workflowRunId: text("workflow_run_id").notNull(),
+    messageId: text("message_id").notNull(),
+    modelId: text("model_id").notNull(),
+    provider: text("provider").notNull(),
+    priceMicros: integer("price_micros").notNull(),
+    status: text("status", {
+      enum: ["claimed", "unknown", "verified", "settled"],
+    }).notNull(),
+    gatewayReceiptId: text("gateway_receipt_id"),
+    artifactKey: text("artifact_key"),
+    artifactSha256: text("artifact_sha256"),
+    artifactBytes: integer("artifact_bytes"),
+    artifactVerifiedAt: timestamp("artifact_verified_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    settledAt: timestamp("settled_at"),
+  },
+  (t) => [
+    index("image_attempts_owner_status_idx").on(t.userId, t.status),
+    index("image_attempts_run_idx").on(t.workflowRunId, t.messageId),
+    uniqueIndex("image_attempts_gateway_receipt_unique").on(t.gatewayReceiptId),
+    check("image_attempts_positive_price", sql`${t.priceMicros} > 0`),
+    check(
+      "image_attempts_artifact_shape",
+      sql`(
+      (${t.artifactKey} IS NULL AND ${t.artifactSha256} IS NULL AND ${t.artifactBytes} IS NULL AND ${t.artifactVerifiedAt} IS NULL) OR
+      (${t.status} IN ('verified','settled') AND ${t.artifactKey} IS NOT NULL AND ${t.artifactSha256} IS NOT NULL AND ${t.artifactBytes} IS NOT NULL AND ${t.artifactBytes} > 0 AND ${t.artifactBytes} <= 16777216)
+    )`,
+    ),
+    check(
+      "image_attempts_state_shape",
+      sql`(
+      (${t.status} IN ('claimed','unknown') AND ${t.gatewayReceiptId} IS NULL AND ${t.settledAt} IS NULL) OR
+      (${t.status} = 'verified' AND ${t.gatewayReceiptId} IS NOT NULL AND ${t.settledAt} IS NULL) OR
+      (${t.status} = 'settled' AND ${t.gatewayReceiptId} IS NOT NULL AND ${t.settledAt} IS NOT NULL AND ${t.artifactKey} IS NOT NULL AND ${t.artifactSha256} IS NOT NULL AND ${t.artifactBytes} IS NOT NULL AND ${t.artifactVerifiedAt} IS NOT NULL)
+    )`,
+    ),
+  ],
+);

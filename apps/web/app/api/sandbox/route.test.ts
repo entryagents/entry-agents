@@ -47,6 +47,9 @@ interface TestSessionRecord {
     sandboxId?: string;
   } | null;
   status?: string;
+  lifecycleState?: string | null;
+  sandboxProvisioningRunId?: string | null;
+  updatedAt?: Date;
   snapshotUrl?: string;
   snapshotCreatedAt?: Date;
   vercelProjectId: string | null;
@@ -134,7 +137,28 @@ function assertFixtureOwner(r: SandboxAdmissionReservation) {
 }
 const admissionWorkerKicks: Array<{ sessionId: string; queueId: string }> = [];
 let testPlan: import("@/lib/billing/plans").PlanId = "free";
+let testIsAdmin = true;
 
+let boundStatus: "running" | "completed" | "unknown" = "running";
+let boundObservations = 0;
+let admissionReads: Array<{ userId: string; sessionId: string }> = [];
+let queueOwners = new Map<string, string>();
+let onAdmissionRead: (() => void) | undefined;
+const realWorkflowApi = await import("workflow/api");
+mock.module("workflow/api", () => ({
+  ...realWorkflowApi,
+  getRun: () => ({
+    get returnValue() {
+      throw new Error("read-only status check must not hydrate payload");
+    },
+    get status() {
+      boundObservations++;
+      if (boundStatus === "unknown")
+        throw new Error("synthetic transport unavailable");
+      return boundStatus;
+    },
+  }),
+}));
 let sessionRecord: TestSessionRecord;
 let currentVercelAuthInfo: TestVercelAuthInfo | null;
 let currentDotenvContent: string;
@@ -247,7 +271,7 @@ mock.module("@/lib/db/client", () => ({
 }));
 mock.module("@/lib/db/users", () => ({
   ...realDbUsers,
-  isUserAdmin: async () => true,
+  isUserAdmin: async () => testIsAdmin,
 }));
 mock.module("@/lib/billing/credit-ledger", () => ({
   ...realCreditLedger,
@@ -426,9 +450,31 @@ mock.module("@/lib/db/sandbox-admissions", () => ({
     const row = queueRows.find((row) => row.id === r.id);
     if (row) row.status = "uncertain";
   },
-  getSandboxAdmissionBySessionId: async (input: { sessionId: string }) => {
-    const row = queueRows.find((r) => r.sessionId === input.sessionId);
-    return row ? { ...row, queueId: row.id, position: 1 } : null;
+  getSandboxAdmissionBySessionId: async (input: {
+    userId: string;
+    sessionId: string;
+  }) => {
+    admissionReads.push(input);
+    const valid = queueRows.filter(
+      (r) =>
+        (queueOwners.get(r.id) ?? "user-1") === input.userId &&
+        (r.status !== "waiting" || r.expiresAt.getTime() > Date.now()),
+    );
+    const row = valid.find((r) => r.sessionId === input.sessionId);
+    const admission = row
+      ? {
+          ...row,
+          queueId: row.id,
+          position:
+            row.status === "waiting"
+              ? valid.filter(
+                  (r) => r.status === "waiting" && r.sequence <= row.sequence,
+                ).length
+              : 0,
+        }
+      : null;
+    onAdmissionRead?.();
+    return admission;
   },
   cancelSandboxAdmission: async (input: {
     sessionId: string;
@@ -584,6 +630,11 @@ const routeModulePromise = import("./route");
 
 describe("/api/sandbox lifecycle kicks", () => {
   beforeEach(() => {
+    boundStatus = "running";
+    boundObservations = 0;
+    admissionReads = [];
+    queueOwners = new Map();
+    onAdmissionRead = undefined;
     revokedTokens.length = 0;
     kickCalls.length = 0;
     updateCalls.length = 0;
@@ -603,6 +654,7 @@ describe("/api/sandbox lifecycle kicks", () => {
     dispatchEvents.length = 0;
     admissionWorkerKicks.length = 0;
     testPlan = "free";
+    testIsAdmin = true;
     currentVercelAuthInfo = {
       token: "vercel-token",
       expiresAt: 1_700_000_000,
@@ -614,12 +666,222 @@ describe("/api/sandbox lifecycle kicks", () => {
       id: "session-1",
       userId: "user-1",
       lifecycleVersion: 3,
+      updatedAt: new Date(1000),
       sandboxState: { type: "boxd" },
       vercelProjectId: "project-1",
       vercelProjectName: "entry-agents-web",
       vercelTeamId: "team-1",
       globalSkillRefs: [],
     };
+  });
+
+  test("explicit workspace create cannot bypass a live or unverifiable provisioning claim", async () => {
+    const { POST } = await routeModulePromise;
+    sessionRecord.sandboxProvisioningRunId = "bound-run";
+    sessionRecord.lifecycleState = "provisioning";
+    for (const status of ["running", "unknown"] as const) {
+      boundStatus = status;
+      const response = await POST(
+        new Request("http://localhost/api/sandbox", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionId: sessionRecord.id }),
+        }),
+      );
+      expect(response.status).toBe(409);
+      expect(connectConfigs).toHaveLength(0);
+      expect(queueRows).toHaveLength(0);
+      expect(sessionRecord.sandboxProvisioningRunId).toBe("bound-run");
+    }
+    expect(boundObservations).toBe(2);
+  });
+
+  test("explicit workspace create retains terminal bound claim without allocation", async () => {
+    const { POST } = await routeModulePromise;
+    sessionRecord.sandboxProvisioningRunId = "bound-run";
+    sessionRecord.lifecycleState = "provisioning";
+    boundStatus = "completed";
+    const response = await POST(
+      new Request("http://localhost/api/sandbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: sessionRecord.id }),
+      }),
+    );
+    expect(response.status).toBe(409);
+    expect((await response.json()).code).toBe("WORKSPACE_RECOVERY_REQUIRED");
+    expect(boundObservations).toBe(1);
+    expect(sessionRecord.sandboxProvisioningRunId).toBe("bound-run");
+    expect(connectConfigs).toHaveLength(0);
+    expect(dispatchEvents).toHaveLength(0);
+    expect(queueRows).toHaveLength(0);
+    expect(admissionWorkerKicks).toHaveLength(0);
+  });
+
+  function liveQueuedClaim() {
+    sessionRecord.sandboxProvisioningRunId = "bound-run";
+    sessionRecord.lifecycleState = "provisioning";
+    boundStatus = "running";
+    const waiting: AdmissionQueueRow = {
+      id: "owned-queue",
+      sessionId: sessionRecord.id,
+      sequence: 2,
+      status: "waiting",
+      requestedVcpus: 1,
+      expiresAt: new Date(Date.now() + 60_000),
+    };
+    queueRows = [
+      {
+        ...waiting,
+        id: "earlier-queue",
+        sessionId: "earlier-chat",
+        sequence: 1,
+      },
+      waiting,
+    ];
+    return waiting;
+  }
+
+  async function retryQueue(queueId?: string) {
+    const { POST } = await routeModulePromise;
+    return POST(
+      new Request("http://localhost/api/sandbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: sessionRecord.id, queueId }),
+      }),
+    );
+  }
+
+  function expectNoQueueSideEffects() {
+    expect(connectConfigs).toHaveLength(0);
+    expect(dispatchEvents).toHaveLength(0);
+    expect(admissionWorkerKicks).toHaveLength(0);
+    expect(stopCalls).toHaveLength(0);
+    expect(updateCalls).toHaveLength(0);
+  }
+
+  test("live exact waiting queue returns truthful 202 and position without another worker or allocation", async () => {
+    liveQueuedClaim();
+    const before = structuredClone(queueRows);
+    for (const queueId of ["owned-queue", undefined]) {
+      const response = await retryQueue(queueId);
+      expect(response.status).toBe(202);
+      expect(await response.json()).toMatchObject({
+        status: "waiting",
+        code: "SANDBOX_CAPACITY_WAITING",
+        queueId: "owned-queue",
+        position: 2,
+      });
+    }
+    expect(admissionReads).toEqual([
+      { userId: "user-1", sessionId: sessionRecord.id },
+      { userId: "user-1", sessionId: sessionRecord.id },
+    ]);
+    expect(queueRows).toEqual(before);
+    expectNoQueueSideEffects();
+  });
+
+  test("missing, expired, mismatched, reserved, uncertain or foreign admission never synthesizes a waiting response", async () => {
+    for (const cause of [
+      "missing",
+      "expired",
+      "mismatch",
+      "reserved",
+      "uncertain",
+      "foreign",
+      "other-session",
+    ] as const) {
+      const waiting = liveQueuedClaim();
+      queueOwners.clear();
+      let requested = waiting.id;
+      if (cause === "missing") queueRows = [];
+      if (cause === "expired") waiting.expiresAt = new Date(0);
+      if (cause === "mismatch") requested = "earlier-queue";
+      if (cause === "reserved" || cause === "uncertain") waiting.status = cause;
+      if (cause === "foreign") queueOwners.set(waiting.id, "another-user");
+      if (cause === "other-session") waiting.sessionId = "another-session";
+      const before = structuredClone(queueRows);
+      expect((await retryQueue(requested)).status).toBe(409);
+      expect(queueRows).toEqual(before);
+      expectNoQueueSideEffects();
+    }
+  });
+
+  test("verified admin cannot use a different owner's Create or live queue; original owner-only mutation scope is retained", async () => {
+    const waiting = liveQueuedClaim();
+    sessionRecord.userId = "another-owner";
+    queueOwners.set(waiting.id, sessionRecord.userId);
+    // Exercise the real generic authorization helper: admin access to the
+    // session exists, but direct provisioning has a stricter owner contract.
+    const { requireOwnedSession } =
+      await import("@/app/api/sessions/_lib/session-context");
+    expect(
+      (
+        await requireOwnedSession({
+          userId: "user-1",
+          sessionId: sessionRecord.id,
+        })
+      ).ok,
+    ).toBe(true);
+    for (const queueId of [waiting.id, undefined]) {
+      const response = await retryQueue(queueId);
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: "Forbidden" });
+    }
+    expect(boundObservations).toBe(0);
+    expect(admissionReads).toHaveLength(0);
+    expectNoQueueSideEffects();
+    // A non-admin caller is still rejected by the generic ownership helper.
+    testIsAdmin = false;
+    expect(
+      (
+        await requireOwnedSession({
+          userId: "user-1",
+          sessionId: sessionRecord.id,
+        })
+      ).ok,
+    ).toBe(false);
+    expect((await retryQueue(waiting.id)).status).toBe(403);
+    expect(boundObservations).toBe(0);
+    expect(admissionReads).toHaveLength(0);
+    expectNoQueueSideEffects();
+  });
+
+  test("cross-owner admin cannot request fresh provisioning even without a claim", async () => {
+    sessionRecord.userId = "another-owner";
+    const response = await retryQueue();
+    expect(response.status).toBe(403);
+    expect(boundObservations).toBe(0);
+    expect(admissionReads).toHaveLength(0);
+    expectNoQueueSideEffects();
+  });
+
+  test("terminal and unknown bound claims retain even a matching waiting row and never inspect its queue", async () => {
+    const waiting = liveQueuedClaim();
+    for (const status of ["completed", "unknown"] as const) {
+      boundStatus = status;
+      expect((await retryQueue(waiting.id)).status).toBe(409);
+    }
+    expect(admissionReads).toHaveLength(0);
+    expect(queueRows).toContain(waiting);
+    expectNoQueueSideEffects();
+  });
+
+  test("a waiting row cannot report pending for a changed or archived workflow owner", async () => {
+    const changeOwner = (change: string) => () => {
+      if (change === "replacement")
+        sessionRecord.sandboxProvisioningRunId = "new-owner";
+      if (change === "archived") sessionRecord.status = "archived";
+      if (change === "active") sessionRecord.lifecycleState = "active";
+    };
+    for (const change of ["replacement", "archived", "active"] as const) {
+      sessionRecord.status = "running";
+      const waiting = liveQueuedClaim();
+      onAdmissionRead = changeOwner(change);
+      expect((await retryQueue(waiting.id)).status).toBe(409);
+      expectNoQueueSideEffects();
+    }
   });
 
   test("a new compatible chat attaches without restarting or restoring over an active workspace", async () => {

@@ -1,5 +1,6 @@
 // Opt-in local settings route contract. Uses the existing CDP driver.
 import assert from "node:assert/strict";
+import { assertSettingsNavigationLabel } from "./settings-heading-contract.mjs";
 import { createServer } from "node:http";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -118,6 +119,9 @@ try {
       assert.ok(data.calls.every((x) => x.method === "GET"));
       if (state === "denied")
         assert.ok(!data.calls.some((x) => x.url.startsWith("/api/admin/")));
+      if (!baseline && state === "ready") {
+        await assertSettingsNavigationLabel(page, v, "Admin");
+      }
       if (!baseline && state === "ready" && screen !== "sandboxes") {
         assert.ok(
           !data.buttons.some(

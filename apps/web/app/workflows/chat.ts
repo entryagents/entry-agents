@@ -92,9 +92,14 @@ import {
 
 import { getRun } from "workflow/api";
 import {
+  isGatewayImageGenerationEnabled,
+  isGatewayImageMigrationRequested,
+} from "@/lib/media/image-catalog";
+import {
   generateImageAsset,
   isImageGenerationConfigured,
 } from "@/lib/media/generate-image";
+import { sanitizeFailedImageToolHistory } from "@/lib/media/sanitize-image-history";
 import { assistantFileLinkPrompt } from "@/lib/assistant-file-links";
 import {
   addLanguageModelUsage,
@@ -637,6 +642,7 @@ const convertMessages = async (
     .map(dedupeMessageReasoning)
     .map(canonicalizeMessageParts)
     .map(sanitizeMessageToolInputs)
+    .map(sanitizeFailedImageToolHistory)
     .map((msg) => {
       if (msg.role !== "assistant" || !Array.isArray(msg.parts)) {
         return msg;
@@ -1069,23 +1075,26 @@ async function resolveChatModelRuntime(params: {
     }
   }
 
-  const [mainModelSelection, subagentModelSelection] = await Promise.all([
-    resolveChatModelSelection({
-      selectedModelId: effectiveRequestedModelId,
-      reasoningEffort: requestedReasoningEffort,
-      missingModelLabel: "Selected model",
-    }),
-    preferences?.defaultSubagentModelId
-      ? resolveChatModelSelection({
-          selectedModelId: sanitizeSelectedModelIdForSession(
-            preferences.defaultSubagentModelId,
-            params.authSession,
-            params.requestUrl,
-          ),
-          missingModelLabel: "Subagent model",
-        })
-      : Promise.resolve(undefined),
-  ]);
+  const [mainModelSelection, requestedSubagentModelSelection] =
+    await Promise.all([
+      resolveChatModelSelection({
+        selectedModelId: effectiveRequestedModelId,
+        reasoningEffort: requestedReasoningEffort,
+        missingModelLabel: "Selected model",
+      }),
+      preferences?.defaultSubagentModelId
+        ? resolveChatModelSelection({
+            selectedModelId: sanitizeSelectedModelIdForSession(
+              preferences.defaultSubagentModelId,
+              params.authSession,
+              params.requestUrl,
+            ),
+            missingModelLabel: "Subagent model",
+          })
+        : Promise.resolve(undefined),
+    ]);
+
+  let subagentModelSelection = requestedSubagentModelSelection;
 
   // Requested-model access is not proof of concrete provider eligibility:
   // disabled requests and Auto may resolve to another live gateway model.
@@ -1098,6 +1107,17 @@ async function resolveChatModelRuntime(params: {
       freeAllowedModelIds,
     );
     if (blocked) return blocked;
+    // An old/default child preference must not bypass the concrete Free
+    // gate. Omit it so the SDK falls back to the authorized main model.
+    if (
+      subagentModelSelection &&
+      evaluateResolvedFreeModelAccess(
+        subagentModelSelection.id,
+        freeAllowedModelIds,
+      )
+    ) {
+      subagentModelSelection = undefined;
+    }
   }
 
   const allowedTeamRoles = new Set([
@@ -1974,7 +1994,7 @@ async function reconnectSandboxStep(
     return {
       reconnected: false,
       reason: "no-resumable-workspace",
-      hint: "No paused or running workspace to reconnect to. Use the provision action instead.",
+      hint: "No paused or running workspace to reconnect to. Reconnect cannot create a workspace. A normal workspace command can request initial setup; do not repeatedly reconnect.",
     };
   }
 
@@ -1983,10 +2003,21 @@ async function reconnectSandboxStep(
   const { kickSandboxProvisioningWorkflow } =
     await import("@/lib/sandbox/provisioning-kick");
   const kick = await kickSandboxProvisioningWorkflow(sessionId);
+  const reason = "reason" in kick ? kick.reason : undefined;
+  const {
+    PROVISIONING_STATE_UNKNOWN_NOTICE,
+    PROVISIONING_RECOVERY_REQUIRED_NOTICE,
+  } = await import("@/lib/sandbox/provisioning-blockers");
   return withoutUndefined({
     kickStatus: kick.status,
     reconnected: kick.status === "active",
     started: Boolean(kick.runId),
+    reason,
+    ...(reason === "provisioning-status-unknown"
+      ? { hint: PROVISIONING_STATE_UNKNOWN_NOTICE }
+      : reason === "provisioning-recovery-required"
+        ? { hint: PROVISIONING_RECOVERY_REQUIRED_NOTICE }
+        : {}),
   });
 }
 
@@ -5659,6 +5690,7 @@ const runAgentStep = async (
   let subagentStepSeq = 0;
   let totalMessageCost: number | undefined;
   let subagentCostThisStep = 0;
+  let imageCostThisStep = 0;
   // Real-time subagent budget guard (framework SubagentBudgetGuard):
   // shares these same in-memory counters with the main model, so
   // subagent spend eats the same window/balance budgets mid-turn, AND
@@ -6012,6 +6044,50 @@ const runAgentStep = async (
       await prepareWorkspace.checkRetainedControl();
       return action();
     };
+    // Image calls are separate billable operations. Only the managed
+    // gateway can supply a verified receipt; no environment-key fallback.
+    const generationContext = isGatewayImageGenerationEnabled()
+      ? await import("@/lib/media/gateway-image-service")
+          .then(({ createGatewayImageContext }) =>
+            createGatewayImageContext(
+              { userId, sessionId, chatId, workflowRunId, messageId },
+              {
+                enforceCreditBlock,
+                maySpend: (micros) => {
+                  const cents = Math.ceil(micros / 10_000);
+                  return (
+                    !abortController.signal.aborted &&
+                    (!enforceCreditBlock || remainingBalanceCents >= cents) &&
+                    (remainingWindowBudgetCents === null ||
+                      remainingWindowBudgetCents >= cents) &&
+                    (totalMessageCost ?? 0) * 100 + cents <=
+                      effectiveMaxTurnSpendCents
+                  );
+                },
+                onSettled: (micros, balanceCents) => {
+                  const costUsd = micros / 1_000_000;
+                  const cents = Math.ceil(micros / 10_000);
+                  imageCostThisStep += costUsd;
+                  totalMessageCost = (totalMessageCost ?? 0) + costUsd;
+                  if (enforceCreditBlock) {
+                    remainingBalanceCents = Math.min(
+                      remainingBalanceCents - cents,
+                      balanceCents,
+                    );
+                    creditExhausted ||= remainingBalanceCents <= 0;
+                  }
+                  if (remainingWindowBudgetCents !== null) {
+                    remainingWindowBudgetCents -= cents;
+                    windowExhausted ||= remainingWindowBudgetCents <= 0;
+                  }
+                  turnSpendCapped ||=
+                    (totalMessageCost ?? 0) * 100 >= effectiveMaxTurnSpendCents;
+                },
+              },
+            ),
+          )
+          .catch(() => undefined)
+      : undefined;
     const fullAgentOptions: OpenAgentCallOptions = {
       ...restAgentOptions,
       // For resumed pre-upgrade turns, fill missing metadata from the locally
@@ -6491,9 +6567,11 @@ const runAgentStep = async (
               ),
           }
         : undefined,
-      generateImage: isImageGenerationConfigured()
-        ? { generate: generateImageAsset }
-        : undefined,
+      generateImage: isGatewayImageMigrationRequested()
+        ? generationContext
+        : isImageGenerationConfigured()
+          ? { generate: generateImageAsset }
+          : undefined,
       // Rebuilt here for the same reason as commitAndPush above --
       // functions can't cross the workflow-step boundary. Lets the
       // sandbox-lifecycle workflow (a different process, running near
@@ -8291,11 +8369,16 @@ const runAgentStep = async (
 
     const resolvedTotalCost =
       stepsCost !== undefined
-        ? (existingTotalMessageCost ?? 0) + stepsCost + subagentCostThisStep
+        ? (existingTotalMessageCost ?? 0) +
+          stepsCost +
+          subagentCostThisStep +
+          imageCostThisStep
         : totalMessageCost !== undefined
           ? totalMessageCost
-          : subagentCostThisStep > 0
-            ? (existingTotalMessageCost ?? 0) + subagentCostThisStep
+          : subagentCostThisStep + imageCostThisStep > 0
+            ? (existingTotalMessageCost ?? 0) +
+              subagentCostThisStep +
+              imageCostThisStep
             : undefined;
 
     if (resolvedTotalCost !== undefined) {

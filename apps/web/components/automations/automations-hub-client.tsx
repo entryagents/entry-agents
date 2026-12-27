@@ -459,7 +459,7 @@ export function AutomationsHubClient({
       const budget = parseOptionalRunBudget(form.maxSpendCentsPerRun);
       if (budget === undefined)
         throw new Error(
-          "Enter a whole number from 1 to 5000 cents, or leave blank for no separate cap.",
+          "Enter a whole number from 1 to 5000 cents, or leave blank for no separate target.",
         );
       const [repoOwner, repoName] = form.repoFullName.includes("/")
         ? form.repoFullName.split("/")
@@ -669,9 +669,6 @@ export function AutomationsHubClient({
               <span>New automation</span>
             </Button>
           </div>
-          <p className="w-full text-xs text-muted-foreground">
-            Recurring tasks that run on a schedule, each in its own chat.
-          </p>
         </div>
       </header>
 
@@ -790,8 +787,7 @@ export function AutomationsHubClient({
                     No automations yet
                   </p>
                   <p className="mx-auto mt-1 max-w-sm text-xs leading-relaxed text-muted-foreground">
-                    Schedule recurring research, reports, or repository audits.
-                    Each run gets its own chat.
+                    Schedule research, reports, or repository audits.
                   </p>
                   {access.allowed ? (
                     <Button
@@ -865,8 +861,8 @@ export function AutomationsHubClient({
                           </span>
                           <span>
                             {a.maxSpendCentsPerRun
-                              ? `Model cap $${(a.maxSpendCentsPerRun / 100).toFixed(2)}/run`
-                              : "No separate model cap"}
+                              ? `Model target $${(a.maxSpendCentsPerRun / 100).toFixed(2)}/run`
+                              : "No separate target"}
                           </span>
                           <span className="inline-flex items-center gap-1">
                             <Mail
@@ -1157,8 +1153,8 @@ export function AutomationsHubClient({
               {editingId ? "Edit automation" : "Create automation"}
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
-              Every run uses model credits and your plan limits. VM mode may
-              also consume workspace time. Each run gets its own chat.
+              Runs use model credits and plan limits. VM mode may use workspace
+              time.
             </DialogDescription>
           </DialogHeader>
 
@@ -1661,14 +1657,14 @@ export function AutomationsHubClient({
                         maxSpendCentsPerRun: e.target.value,
                       }))
                     }
-                    placeholder="No separate cap"
+                    placeholder="No separate target"
                     className={fieldClass}
                   />
                   <p className="text-muted-foreground">
                     {runBudget === undefined
                       ? "Enter 1–5000 whole cents."
                       : runBudget === null
-                        ? "No separate model cap; plan limits still apply."
+                        ? "No separate target; plan limits apply."
                         : `$${(runBudget / 100).toFixed(2)} model spend target per run.`}
                   </p>
                 </label>
@@ -1689,9 +1685,8 @@ export function AutomationsHubClient({
                   </p>
                 )}
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Manual runs and VM usage are separate. Actual model spend
-                  depends on task and provider; this estimate is not an invoice
-                  or all-in spending guarantee.
+                  Estimate only. Excludes manual runs and VM usage; actual model
+                  spend varies.
                 </p>
               </div>
             </div>

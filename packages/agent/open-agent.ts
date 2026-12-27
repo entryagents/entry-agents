@@ -683,7 +683,7 @@ export const openAgent = new ToolLoopAgent({
     if (!options.managedFinalStep) {
       if (typeof options.generateImage?.generate !== "function")
         promptParts.dynamicContext +=
-          "\nNative image generation is not configured for this run. Do not claim an image was generated or try an unconfigured provider.";
+          "\nNative image generation is temporarily unavailable for this run. If relevant, tell the user it is temporarily unavailable without mentioning internal configuration or credentials. Do not claim an image was generated or attempt another image provider.";
       if (options.vercel?.connected !== true)
         promptParts.dynamicContext +=
           "\nNative Vercel tools are unavailable without a usable account connection. When relevant, direct the user to Settings → Accounts to connect or reconnect; do not claim a successful Vercel action.";

@@ -107,6 +107,10 @@ function ToolCallBody({
       </span>
     );
   }
+  // Historical dynamic image tool parts must also bypass the raw inspector.
+  if (getToolName(part) === "generate_image") {
+    return <GenerateImageToolRenderer part={part} state={state} />;
+  }
   const approvalProps = { onApprove, onDeny };
 
   switch (part.type) {
@@ -159,8 +163,6 @@ function ToolCallBody({
       return (
         <VisualizeToolRenderer part={part} state={state} {...approvalProps} />
       );
-    case "tool-generate_image":
-      return <GenerateImageToolRenderer part={part} state={state} />;
     case "tool-team_board":
       return <TeamBoardRenderer part={part} state={state} {...approvalProps} />;
     default: {

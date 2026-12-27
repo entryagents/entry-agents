@@ -731,6 +731,26 @@ export function isFriendlyChatErrorText(text: string): boolean {
   return FRIENDLY_ERROR_NOTICES.has(trimmed);
 }
 
+/** Recover category from the exact safe display copy, rather than asking the
+ * raw-error classifier to reinterpret sanitized prose. Legacy exact notices
+ * keep their existing classifier; arbitrary text cannot become a status. */
+export function getFriendlyChatErrorCategory(
+  text: string,
+): ChatErrorCategory | null {
+  const trimmed = text.trim();
+  if (!isFriendlyChatErrorText(trimmed)) return null;
+  for (const category of Object.keys(
+    CATEGORY_MESSAGES,
+  ) as ChatErrorCategory[]) {
+    if (
+      CATEGORY_MESSAGES[category] === trimmed ||
+      REPEAT_CATEGORY_MESSAGES[category] === trimmed
+    )
+      return category;
+  }
+  return classifyChatError(trimmed);
+}
+
 /**
  * Formats `AI_InvalidToolInputError` / `AI_NoSuchToolError` into a concise,
  * secret-free, actionable validation hint for the model so it can self-correct

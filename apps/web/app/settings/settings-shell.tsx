@@ -177,6 +177,22 @@ function resolvePageTitle(
   return activeItem?.label ?? "Settings";
 }
 
+// These exact routes render their own visible page h1, including loading and
+// error states. Keep the sticky mobile bar a navigation label on those routes.
+// Billing, admin and unknown/nested routes retain their contextual title.
+const SETTINGS_ROUTES_WITH_PAGE_HEADING = new Set([
+  "/settings/profile",
+  "/settings/preferences",
+  "/settings/models",
+  "/settings/usage",
+  "/settings/accounts",
+  "/settings/connections",
+  "/settings/mcp-servers",
+  "/settings/secrets",
+  "/settings/plugins",
+  "/settings/skills",
+]);
+
 function SettingsLayout({
   children,
   pathname,
@@ -322,12 +338,14 @@ function SettingsLayout({
             <Menu className="size-4" strokeWidth={1.5} />
           </button>
           <span className="flex-1 truncate text-sm font-medium">
-            {resolvePageTitle(
-              pathname,
-              sidebarItems.find((item) =>
-                matchesPrefix(pathname, item.matchPrefixes),
-              ),
-            )}
+            {SETTINGS_ROUTES_WITH_PAGE_HEADING.has(pathname)
+              ? "Settings"
+              : resolvePageTitle(
+                  pathname,
+                  sidebarItems.find((item) =>
+                    matchesPrefix(pathname, item.matchPrefixes),
+                  ),
+                )}
           </span>
         </div>
         <div

@@ -1205,6 +1205,115 @@ describe("runAgentWorkflow", () => {
     ]);
   });
 
+  test("resolved Free subagent: allowed main cannot advertise outside-list saved subagent", async () => {
+    testBillingPlan = "free";
+    testFreeModelConfig = "fixture/free";
+    testChatRecord.modelId = "fixture/free";
+    testPreferences.defaultSubagentModelId = "fixture/paid";
+    await runAgentWorkflow(
+      makeOptions({
+        inputMessagesPersisted: true,
+        selectedModelId: undefined,
+        modelId: undefined,
+      }),
+    );
+    expect(agentStreamOptions[0]?.model).toMatchObject({ id: "fixture/free" });
+    // Intended invariant: absent subagent means actual SDK falls back to
+    // allowed main; explicit selection is allowed only when concrete allowed.
+    expect(agentStreamOptions[0]?.subagentModel).toBeUndefined();
+  });
+  test("resolved Free subagent: disabled allowed preference cannot resolve outside-list fallback", async () => {
+    testBillingPlan = "free";
+    testFreeModelConfig = "fixture/free,fixture/disabled-free";
+    testChatRecord.modelId = "fixture/free";
+    testPreferences.defaultSubagentModelId = "fixture/disabled-free";
+    testDisabledModels.add("fixture/disabled-free");
+    await runAgentWorkflow(
+      makeOptions({
+        inputMessagesPersisted: true,
+        selectedModelId: undefined,
+        modelId: undefined,
+      }),
+    );
+    expect(agentStreamOptions[0]?.model).toMatchObject({ id: "fixture/free" });
+    expect(agentStreamOptions[0]?.subagentModel).toBeUndefined();
+  });
+  test("resolved Free subagent: public role pin outside list falls back to allowed main", async () => {
+    testBillingPlan = "free";
+    testFreeModelConfig = "fixture/free";
+    testChatRecord.modelId = "fixture/free";
+    await runAgentWorkflow(
+      makeOptions({
+        inputMessagesPersisted: true,
+        selectedModelId: undefined,
+        modelId: undefined,
+        teamRoleModels: { executor: "fixture/paid" },
+      }),
+    );
+    expect(agentStreamOptions[0]?.model).toMatchObject({ id: "fixture/free" });
+    expect(agentStreamOptions[0]?.teamRoleModels).toEqual({
+      executor: "fixture/free",
+    });
+  });
+
+  test("resolved Free subagent: disabled allowed choice can keep an explicitly allowed concrete fallback", async () => {
+    testBillingPlan = "free";
+    testFreeModelConfig =
+      "fixture/free,fixture/disabled-free,gateway/latest-model";
+    testChatRecord.modelId = "fixture/free";
+    testPreferences.defaultSubagentModelId = "fixture/disabled-free";
+    testDisabledModels.add("fixture/disabled-free");
+    await runAgentWorkflow(
+      makeOptions({
+        inputMessagesPersisted: true,
+        selectedModelId: undefined,
+        modelId: undefined,
+      }),
+    );
+    expect(agentStreamOptions[0]?.model).toMatchObject({ id: "fixture/free" });
+    expect(agentStreamOptions[0]?.subagentModel).toMatchObject({
+      id: "gateway/latest-model",
+    });
+  });
+
+  test.each([
+    {
+      name: "allowed Free child",
+      plan: "free",
+      config: "fixture/free,fixture/paid",
+      admin: false,
+    },
+    {
+      name: "unrestricted Free child",
+      plan: "free",
+      config: "__all__",
+      admin: false,
+    },
+    { name: "paid child", plan: "pro", config: "__none__", admin: false },
+    { name: "admin child", plan: "free", config: "__none__", admin: true },
+  ] as const)(
+    "resolved Free subagent: $name stays selected",
+    async (fixture) => {
+      testBillingPlan = fixture.plan;
+      testFreeModelConfig = fixture.config;
+      testAdmin = fixture.admin;
+      testChatRecord.modelId = "fixture/free";
+      testPreferences.defaultSubagentModelId = "fixture/paid";
+      await runAgentWorkflow(
+        makeOptions({
+          inputMessagesPersisted: true,
+          selectedModelId: undefined,
+          modelId: undefined,
+        }),
+      );
+      expect(agentStreamOptions[0]?.model).toMatchObject({
+        id: "fixture/free",
+      });
+      expect(agentStreamOptions[0]?.subagentModel).toMatchObject({
+        id: "fixture/paid",
+      });
+    },
+  );
   test("resolved Free model: actual disabled-request resolver returns outside-list fallback but workflow must reject before inference", async () => {
     testBillingPlan = "free";
     testFreeModelConfig = "fixture/free";
@@ -4517,11 +4626,12 @@ describe("runAgentWorkflow", () => {
     expect(JSON.stringify(vercelToolResults)).not.toContain(testVercelToken);
   });
 
-  test("passes only real configured image callbacks and eligible Vercel capability into agent steps", async () => {
+  test("explicit legacy image configuration stays available until gateway migration is activated", async () => {
     const keys = [
       "IMAGE_GEN_API_URL",
       "IMAGE_GEN_API_KEY",
       "OPENAI_API_KEY",
+      "ENTRY_GATEWAY_IMAGE_GENERATION_ENABLED",
     ] as const;
     const previous = Object.fromEntries(
       keys.map((key) => [key, process.env[key]]),
@@ -4543,6 +4653,11 @@ describe("runAgentWorkflow", () => {
         generate: expect.any(Function),
       });
       expect(agentStreamOptions[0]?.vercel).toMatchObject({ connected: true });
+      // Explicit migration request fails closed while the shared billing gate is unwired.
+      process.env.ENTRY_GATEWAY_IMAGE_GENERATION_ENABLED = "true";
+      agentStreamOptions.length = 0;
+      await runAgentWorkflow(makeOptions());
+      expect(agentStreamOptions[0]?.generateImage).toBeUndefined();
     } finally {
       for (const key of keys) {
         if (previous[key] === undefined) delete process.env[key];

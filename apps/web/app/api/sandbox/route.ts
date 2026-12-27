@@ -10,9 +10,17 @@ import {
   requireOwnedSession,
 } from "@/app/api/sessions/_lib/session-context";
 import { checkBotProtection } from "@/lib/botid";
-import { updateSession } from "@/lib/db/sessions";
+import { getSessionById, updateSession } from "@/lib/db/sessions";
+import { getSandboxAdmissionBySessionId } from "@/lib/db/sandbox-admissions";
 import { checkRateLimit, rateLimitKey } from "@/lib/rate-limit";
 import { DEFAULT_SANDBOX_TIMEOUT_MS } from "@/lib/sandbox/config";
+import { observeProvisioningRun } from "@/lib/sandbox/provisioning-run-recovery";
+import { isVerifiedDemandWorkspace } from "@/lib/sandbox/workspace-demand-gate";
+import {
+  PROVISIONING_RECOVERY_REQUIRED_NOTICE,
+  PROVISIONING_STATE_UNKNOWN_NOTICE,
+  PROVISIONING_STILL_RUNNING_NOTICE,
+} from "@/lib/sandbox/provisioning-blockers";
 import { provisionSessionSandbox } from "@/lib/sandbox/provisioning";
 import { kickSandboxProvisioningWorkflow } from "@/lib/sandbox/provisioning-kick";
 import {
@@ -97,6 +105,12 @@ export async function POST(req: Request) {
   }
 
   const { sessionRecord } = sessionContext;
+  // requireOwnedSession also permits admins to inspect a session, but this
+  // mutation has always required the authenticated workspace owner:
+  // provisionSessionSandbox rejects a mismatching userId. Enforce that
+  // boundary before observing a bound workflow or returning queue metadata.
+  if (sessionRecord.userId !== session.user.id)
+    return Response.json({ error: "Forbidden" }, { status: 403 });
   const startTime = Date.now();
   const activeProviderId =
     (sessionRecord.sandboxState &&
@@ -105,6 +119,72 @@ export async function POST(req: Request) {
       : body.sandboxType) ?? DEFAULT_SANDBOX_PROVIDER;
 
   try {
+    if (
+      sessionRecord.sandboxProvisioningRunId &&
+      !isVerifiedDemandWorkspace(sessionRecord)
+    ) {
+      // An explicit Create is not authority to replace a bound claim.
+      // Even a completed workflow may have dispatched provider IO.
+      const boundRunId = sessionRecord.sandboxProvisioningRunId;
+      const outcome = await observeProvisioningRun(boundRunId);
+      if (outcome === "live") {
+        // A retry may merely ask for the status of its own existing queue.
+        // Preserve the original 202 contract, without provisioning or
+        // starting another worker. An omitted ID follows the original
+        // admission behavior of looking up the current session's request.
+        const admission = await getSandboxAdmissionBySessionId({
+          userId: session.user.id,
+          sessionId,
+        }).catch(() => null);
+        if (
+          admission?.status === "waiting" &&
+          (body.queueId === undefined || body.queueId === admission.queueId) &&
+          admission.expiresAt &&
+          admission.expiresAt.getTime() > Date.now() &&
+          Number.isSafeInteger(admission.position) &&
+          admission.position > 0
+        ) {
+          const latest = await getSessionById(sessionId).catch(() => null);
+          if (
+            latest?.userId === session.user.id &&
+            latest.sandboxProvisioningRunId === boundRunId &&
+            latest.status !== "archived" &&
+            latest.lifecycleState === "provisioning" &&
+            admission.expiresAt.getTime() > Date.now()
+          ) {
+            const waiting = new SandboxCapacityQueuedError(
+              admission.queueId,
+              admission.position,
+            );
+            return Response.json(
+              {
+                status: "waiting",
+                error: waiting.message,
+                code: waiting.code,
+                queueId: waiting.queueId,
+                position: waiting.position,
+              },
+              { status: 202 },
+            );
+          }
+        }
+      }
+      return Response.json(
+        {
+          error:
+            outcome === "live"
+              ? PROVISIONING_STILL_RUNNING_NOTICE
+              : outcome === "terminal"
+                ? PROVISIONING_RECOVERY_REQUIRED_NOTICE
+                : PROVISIONING_STATE_UNKNOWN_NOTICE,
+          code:
+            outcome === "live"
+              ? "WORKSPACE_SETUP_IN_PROGRESS"
+              : "WORKSPACE_RECOVERY_REQUIRED",
+        },
+        { status: 409 },
+      );
+    }
     const provisioned = await provisionSessionSandbox({
       sessionId,
       userId: session.user.id,

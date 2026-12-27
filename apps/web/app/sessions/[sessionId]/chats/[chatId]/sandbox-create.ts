@@ -15,9 +15,17 @@ type CreateSandboxErrorResponse = {
   actionUrl?: string;
 };
 
+type WorkspaceCreateStatus =
+  | "WORKSPACE_SETUP_IN_PROGRESS"
+  | "WORKSPACE_RECOVERY_REQUIRED"
+  | "SANDBOX_ADMISSION_RECOVERY_REQUIRED"
+  | "SANDBOX_ADMISSION_CANCELLED"
+  | "SANDBOX_CONCURRENCY_LIMIT_REACHED";
+
 export type SandboxCreateErrorDetails = {
   message: string;
   code?: string;
+  workspaceStatus?: WorkspaceCreateStatus;
   actionUrl?: string;
 };
 
@@ -25,6 +33,7 @@ class SandboxCreateRequestError extends Error {
   readonly reason?: string;
   readonly code?: string;
   readonly actionUrl?: string;
+  readonly workspaceStatus?: WorkspaceCreateStatus;
   readonly status: number;
   readonly responseBody?: string;
 
@@ -32,6 +41,7 @@ class SandboxCreateRequestError extends Error {
     message: string,
     options: {
       status: number;
+      workspaceStatus?: WorkspaceCreateStatus;
       reason?: string;
       code?: string;
       actionUrl?: string;
@@ -43,6 +53,7 @@ class SandboxCreateRequestError extends Error {
     this.reason = options.reason;
     this.code = options.code;
     this.actionUrl = options.actionUrl;
+    this.workspaceStatus = options.workspaceStatus;
     this.status = options.status;
     this.responseBody = options.responseBody;
   }
@@ -84,6 +95,9 @@ export function getSandboxCreateErrorDetails(
       message: error.message,
       actionUrl: error.actionUrl,
       ...(error.code ? { code: error.code } : {}),
+      ...(error.workspaceStatus
+        ? { workspaceStatus: error.workspaceStatus }
+        : {}),
     };
   }
 
@@ -139,6 +153,17 @@ export async function createSandbox(
       // The server uses 402 for account entitlements, not provider/network failures.
       code:
         response.status === 402 ? getOptionalString(payload?.code) : undefined,
+      // These status-only 409/429 responses are not entitlement failures.
+      ...(response.status === 409 &&
+      (payload?.code === "WORKSPACE_SETUP_IN_PROGRESS" ||
+        payload?.code === "WORKSPACE_RECOVERY_REQUIRED" ||
+        payload?.code === "SANDBOX_ADMISSION_RECOVERY_REQUIRED" ||
+        payload?.code === "SANDBOX_ADMISSION_CANCELLED")
+        ? { workspaceStatus: payload.code }
+        : response.status === 429 &&
+            payload?.code === "SANDBOX_CONCURRENCY_LIMIT_REACHED"
+          ? { workspaceStatus: payload.code }
+          : {}),
       actionUrl: getOptionalString(payload?.actionUrl),
       responseBody: rawBody || undefined,
     });

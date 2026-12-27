@@ -8,9 +8,16 @@ export type ProvisioningBlocker =
 export const RETAINED_LEGACY_WORKSPACE_NOTICE =
   "Retained legacy workspace requires verified recovery. Contact support to recover an existing verified workspace backup; no replacement VM was created and the original workspace reference was retained.";
 
+export const PROVISIONING_STATE_UNKNOWN_NOTICE =
+  "Workspace setup status could not be verified. No replacement workspace was started. Retry shortly.";
+export const PROVISIONING_RECOVERY_REQUIRED_NOTICE =
+  "Earlier workspace setup ended. Its reference is retained because recovery could not be verified. No replacement workspace was started. Contact support for recovery.";
+export const PROVISIONING_STILL_RUNNING_NOTICE =
+  "Workspace did not finish starting. Existing setup is retained; retry once it is ready.";
+
 export class WorkspaceDemandRecoveryError extends Error {
-  constructor() {
-    super(RETAINED_LEGACY_WORKSPACE_NOTICE);
+  constructor(message = RETAINED_LEGACY_WORKSPACE_NOTICE) {
+    super(message);
     this.name = "WorkspaceDemandRecoveryError";
   }
 }

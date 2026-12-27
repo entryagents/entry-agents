@@ -654,9 +654,6 @@ export function PreferencesSection() {
               <p className="text-sm font-medium text-foreground">
                 Default diff view
               </p>
-              <p className="text-xs text-muted-foreground">
-                How file changes are displayed in the workspace
-              </p>
             </div>
             <div
               role="radiogroup"
@@ -1106,10 +1103,7 @@ export function ModelPreferencesSection() {
               </span>
             </div>
             <p className="text-xs text-muted-foreground">
-              Skills now have a dedicated catalog where you can inspect{" "}
-              <code>SKILL.md</code> instructions and install GitHub skill packs
-              (such as <code>/unslop</code> and <code>/frontend-design</code>)
-              with one click.
+              Inspect skill instructions and install GitHub skill packs.
             </p>
           </div>
           <Button asChild variant="outline" size="sm" className="shrink-0">

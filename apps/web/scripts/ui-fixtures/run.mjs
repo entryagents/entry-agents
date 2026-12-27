@@ -598,6 +598,12 @@ async function hubGeometry(page) {
 }
 async function reviewCheck(page, viewport, theme, state, name) {
   await bodyContains(page, "PR reviews");
+  assert.ok(
+    !(await page.evaluate(
+      "document.body.innerText.includes('Review history and findings, with the complete agent conversation')",
+    )),
+    "Review history must not repeat the header explanation",
+  );
   const request = byText("header button", "Request review");
   if (state === "error") {
     await bodyContains(page, "Review history unavailable");
@@ -633,6 +639,7 @@ async function reviewCheck(page, viewport, theme, state, name) {
   if (state === "active") {
     await activate(page, request);
     await bodyContains(page, "Request a review");
+    await bodyContains(page, "Reviews use model credits");
     metrics.request = await dialogCheck(page, name + "-request");
     await activate(
       page,
@@ -716,6 +723,12 @@ async function reviewCheck(page, viewport, theme, state, name) {
 }
 async function automationCheck(page, viewport, theme, state, name) {
   await bodyContains(page, "Automations");
+  assert.ok(
+    !(await page.evaluate(
+      "document.body.innerText.includes('Recurring tasks that run on a schedule')",
+    )),
+    "Schedules must not repeat their purpose in a header paragraph",
+  );
   const newButton = byText("header button", "New automation");
   if (state === "error") {
     await activate(
@@ -740,6 +753,16 @@ async function automationCheck(page, viewport, theme, state, name) {
   await capture(page, name);
   if (state === "active") {
     await activate(page, newButton);
+    await bodyContains(page, "Runs use model credits");
+    await bodyContains(page, "VM mode may use workspace time");
+    await bodyContains(page, "$0.10 model spend target per run.");
+    await page.wait(
+      `document.querySelector('[role="dialog"] input[placeholder="No separate target"]')`,
+    );
+    assert.ok(
+      !(await page.evaluate("document.body.innerText.includes('Model cap')")),
+      "A model-spend target must not be labeled a guaranteed cap",
+    );
     metrics.create = await dialogCheck(page, name + "-create");
     await press(page, "Escape");
     await page.wait(
@@ -820,6 +843,135 @@ async function automationCheck(page, viewport, theme, state, name) {
       "Read-only fixture scenarios must not submit work",
     );
   return metrics;
+}
+
+async function chatNoticesCheck(page, viewport, theme, state, name) {
+  await page.wait("document.querySelector('#chat-notices-fixture')");
+  const text = () => page.evaluate("document.body.innerText");
+  const clickNoticeAction = async (label) => {
+    assert.ok(
+      await page.evaluate(
+        `(()=>{const button=[...document.querySelectorAll('[data-chat-notice] button')].find(b=>b.textContent.trim()===${JSON.stringify(label)});if(!button)return false;button.click();return true;})()`,
+      ),
+      "Missing notice action: " + label,
+    );
+  };
+  if (state === "reserved-live") {
+    await bodyContains(page, "Starting workspace");
+    await page.wait(
+      "document.querySelector('.sable-work-head[data-live]') && document.querySelector('.sable-work-head[data-live]').innerText.includes('Starting workspace')",
+    );
+    const line = await page.evaluate(
+      "document.querySelector('.sable-work-head[data-live]').innerText",
+    );
+    assert.ok(line.includes("3 steps") && /[0-9]+s/.test(line), line);
+    equal(
+      await page.evaluate(
+        "Boolean(document.querySelector('#fixture-composer-notices [data-chat-notice]'))",
+      ),
+      false,
+      "Ordinary active reservation must not create a second notice",
+    );
+    equal(
+      (await text()).split("Starting workspace").length - 1,
+      1,
+      "Only one workspace start status",
+    );
+  } else if (state === "reserved-idle") {
+    await bodyContains(page, "Starting workspace");
+    assert.ok(
+      await page.evaluate(
+        "!document.querySelector('#fixture-transcript').innerText.includes('Starting workspace')",
+      ),
+    );
+    const label = await page.evaluate(
+      "document.querySelector('#fixture-composer-notices [data-chat-notice]').getBoundingClientRect().height",
+    );
+    assert.ok(label <= 28, "Idle reservation label must stay compact");
+  } else if (state === "reserved-awaiting") {
+    await bodyContains(page, "Waiting for you");
+    await bodyContains(page, "Starting workspace");
+  } else if (state === "reserved-error") {
+    await bodyContains(page, "Workspace status could not be checked.");
+    await bodyContains(page, "Starting workspace");
+  } else if (state === "waiting") {
+    await bodyContains(page, "Queue position: 2");
+    await clickNoticeAction("Cancel");
+    await clickNoticeAction("Retry request");
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(x=>['cancel','retry-admission'].includes(x[0]))",
+      ),
+      [
+        ["cancel", true],
+        ["retry-admission", "fixture-admission"],
+      ],
+    );
+  } else if (state === "uncertain") {
+    await bodyContains(page, "Workspace needs verification");
+    assert.ok(!(await text()).includes("Retry request"));
+  } else if (["limits", "readonly-limits", "unowned-limits"].includes(state)) {
+    await bodyContains(page, "Partial answer survives.");
+    await bodyContains(page, "5-hour limit reached");
+    await bodyContains(page, "Workspace needs verification");
+    assert.ok(
+      !(await text()).includes("add $5 Extra Credits"),
+      "Synthetic server copy must not be duplicated in assistant prose",
+    );
+    equal(
+      await page.evaluate(
+        `document.querySelectorAll('[data-chat-notice] a[href="/settings/usage"]').length`,
+      ),
+      state === "limits" ? 2 : 0,
+    );
+    equal(
+      await page.evaluate(
+        `document.querySelectorAll('[data-chat-notice] a[href="/settings/billing"]').length`,
+      ),
+      0,
+    );
+  } else if (state === "transport") {
+    await bodyContains(page, "Retry");
+    assert.ok(!(await text()).includes("fixture-internal"));
+    await clickNoticeAction("Retry");
+    equal(
+      await page.evaluate("window.fixtureCalls.filter(x=>x[0]==='retry')"),
+      [["retry", true]],
+    );
+  } else if (state === "reconnecting") {
+    await bodyContains(page, "Reconnecting to live stream");
+  } else if (state === "gate") {
+    await bodyContains(page, "Use free model");
+    await clickNoticeAction("Use free model");
+    await clickNoticeAction("View options");
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(x=>['free-model','view-options'].includes(x[0]))",
+      ),
+      [
+        ["free-model", true],
+        ["view-options", true],
+      ],
+    );
+  }
+  assert.ok(
+    !(await text()).includes(
+      "Capacity is reserved. Entry is preparing the workspace.",
+    ),
+  );
+  const geometry = await page.evaluate(
+    `(()=>{const host=document.querySelector('#chat-notices-fixture').getBoundingClientRect(),notices=[...document.querySelectorAll('[data-chat-notice]')];return {overflow:document.documentElement.scrollWidth>innerWidth,contained:notices.every(e=>{let b=e.getBoundingClientRect();return b.left>=host.left&&b.right<=host.right&&e.scrollWidth<=e.clientWidth+2}),neutral:notices.every(e=>!/(text|bg|border)-(red|destructive)/.test(e.outerHTML)),actions:notices.flatMap(e=>[...e.querySelectorAll('button,a')].map(x=>{const b=x.getBoundingClientRect();return {width:b.width,height:b.height}}))}})()`,
+  );
+  assert.ok(
+    !geometry.overflow && geometry.contained && geometry.neutral,
+    JSON.stringify(geometry),
+  );
+  assert.ok(
+    geometry.actions.every((a) => a.width >= 24 && a.height >= 32),
+    JSON.stringify(geometry.actions),
+  );
+  await capture(page, name);
+  return geometry;
 }
 
 async function transcriptCheck(page, viewport, theme, state, name) {
@@ -1464,6 +1616,10 @@ async function workspaceExtraCheck(page, viewport, theme, state, name) {
       const metrics = await page.evaluate(
         `(()=>{const p=document.querySelector('#rail-pane-preview');return {enabled:[...p.querySelectorAll('button[aria-label]')].filter(x=>!x.disabled&&x.offsetWidth).map(x=>x.getAttribute('aria-label')),body:p.innerText,disabled:p.querySelector('input[aria-label="Browser route or address"]').disabled}})()`,
       );
+      assert.ok(metrics.body.includes("Start a workspace to browse"));
+      assert.ok(
+        !metrics.body.includes("A running workspace is required to browse."),
+      );
       geometry.offlineBrowser = metrics;
       await capture(page, name + "-offline-browser");
       assert.ok(
@@ -1598,6 +1754,15 @@ async function workspaceExtraCheck(page, viewport, theme, state, name) {
         await capture(page, name + "-browser");
       }
     }
+  } else if (state === "tasks-empty") {
+    await pick("tasks");
+    await bodyContains(page, "No tasks yet");
+    assert.ok(
+      !(await page.evaluate(
+        "document.body.innerText.includes('When the agent plans multi-step work')",
+      )),
+      "Empty tasks should not repeat their purpose",
+    );
   } else if (state === "tasks-long") {
     await pick("tasks");
     await bodyContains(page, "1 of 3 done");
@@ -1757,6 +1922,12 @@ async function workspaceExtraCheck(page, viewport, theme, state, name) {
       await bodyContains(page, "Loading changes…");
     } else if (state === "diff-clean") {
       await bodyContains(page, "The working tree is clean.");
+      assert.ok(
+        !(await page.evaluate(
+          "document.body.innerText.includes('All files are synchronized with your active branch')",
+        )),
+        "A clean local diff cannot attest remote synchronization",
+      );
     } else if (state === "diff-stale-empty") {
       await bodyContains(page, "No changes in last known diff");
       assert.ok(
@@ -2145,6 +2316,39 @@ try {
       }
     }
   }
+  for (const viewport of [
+    viewports[0],
+    {
+      name: "desktop1440",
+      width: 1440,
+      height: 900,
+      mobile: false,
+      panelWidth: "896px",
+    },
+  ])
+    for (const theme of ["light", "dark"])
+      for (const state of [
+        "reserved-live",
+        "reserved-idle",
+        "reserved-awaiting",
+        "reserved-error",
+        "waiting",
+        "uncertain",
+        "limits",
+        "readonly-limits",
+        "unowned-limits",
+        "transport",
+        "reconnecting",
+        "gate",
+      ])
+        await runCase(
+          origin,
+          "chat-notices",
+          viewport,
+          theme,
+          state,
+          chatNoticesCheck,
+        );
   for (const viewport of [viewports[0], viewports[2]])
     for (const theme of ["light", "dark"]) {
       for (const state of [
@@ -2192,6 +2396,7 @@ try {
         "terminal-ime",
         "browser-ime",
         "tasks-long",
+        "tasks-empty",
         "offline",
         "loading",
         "stale",
@@ -2208,6 +2413,7 @@ try {
             "terminal-ime",
             "browser-ime",
             "tasks-long",
+            "tasks-empty",
             "rail-key",
           ].includes(state) &&
           !(

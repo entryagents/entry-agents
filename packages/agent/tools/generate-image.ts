@@ -46,6 +46,8 @@ export interface GenerateImageToolOutput {
   aspectRatio: GenerateImageAspectRatio;
   model?: string | null;
   filePath?: string | null;
+  costUsd?: number;
+  size?: string;
   error?: string;
 }
 
@@ -61,11 +63,11 @@ function sanitizeFilename(raw: string | undefined, prompt: string): string {
 
 export const generateImageTool = tool({
   description:
-    "Generate a high-quality raster image (illustration, hero visual, icon, UI asset, or photo) from a text prompt and display it inline in the chat. No workspace is requested by default. Set saveToWorkspace=true only when the task needs a PNG file under .entry-images/ for use in code.",
+    "Generate a high-quality raster image (illustration, hero visual, icon, UI asset, or photo) from a text prompt and display it inline in the chat. No workspace is requested by default. Set saveToWorkspace=true only when the task needs a PNG file under .entry-images/ for use in code. Managed image generation may consume image credit. If generation fails, do not retry automatically.",
   inputSchema: generateImageInputSchema,
   execute: async (
     { prompt, aspectRatio, filename, saveToWorkspace },
-    { experimental_context },
+    { experimental_context, toolCallId, abortSignal },
   ): Promise<GenerateImageToolOutput> => {
     const ctx = experimental_context as AgentContext | undefined;
     if (!ctx?.generateImage) {
@@ -74,7 +76,7 @@ export const generateImageTool = tool({
         prompt,
         aspectRatio,
         error:
-          "Image generation is not configured on this server. Set IMAGE_GEN_API_URL + IMAGE_GEN_API_KEY or OPENAI_API_KEY to enable it.",
+          "Image generation is temporarily unavailable. Please try again later.",
       };
     }
 
@@ -83,6 +85,8 @@ export const generateImageTool = tool({
         prompt,
         aspectRatio,
         filename,
+        toolCallId,
+        signal: abortSignal,
       });
 
       let filePath: string | null = null;
@@ -119,16 +123,23 @@ export const generateImageTool = tool({
         aspectRatio,
         model: result.model ?? null,
         filePath,
+        ...(typeof result.size === "string" &&
+        /^[1-9][0-9]{0,3}x[1-9][0-9]{0,3}$/.test(result.size)
+          ? { size: result.size }
+          : {}),
+        ...(typeof result.costUsd === "number" &&
+        Number.isFinite(result.costUsd) &&
+        result.costUsd > 0
+          ? { costUsd: result.costUsd }
+          : {}),
       };
-    } catch (error) {
+    } catch {
       return {
         success: false,
         prompt,
         aspectRatio,
         error:
-          error instanceof Error
-            ? error.message
-            : "Image generation failed unexpectedly.",
+          "Image generation is temporarily unavailable. Please try again later.",
       };
     }
   },

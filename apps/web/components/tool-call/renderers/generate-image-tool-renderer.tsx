@@ -1,15 +1,10 @@
 "use client";
 
 import type { GenerateImageToolOutput } from "@entry-agents/agent";
-import {
-  AlertCircle,
-  Download,
-  ExternalLink,
-  ImageIcon,
-  Loader2,
-} from "lucide-react";
+import { Download, ExternalLink, ImageIcon, Loader2 } from "lucide-react";
 import type { WebAgentUIToolPart } from "@/app/types";
 import type { ToolRenderState } from "@/app/lib/render-tool";
+import { ChatNotice } from "@/components/chat/chat-notice";
 
 interface GenerateImageToolRendererProps {
   part: WebAgentUIToolPart;
@@ -53,19 +48,17 @@ export function GenerateImageToolRenderer({
   }
 
   if (!output?.success || !output.url) {
+    // Old persisted outputs may include provider configuration or credentials.
+    // Never display arbitrary tool error text, even for a historical chat.
     const errorMessage =
-      output?.error ||
-      (part.state === "output-error" && typeof part.errorText === "string"
-        ? part.errorText
-        : "Image generation failed.");
+      "Image generation is temporarily unavailable. Please try again later.";
     return (
-      <div className="my-2 rounded-xl border border-destructive/30 bg-destructive/5 p-3">
-        <div className="flex items-center gap-2 text-xs font-medium text-destructive">
-          <AlertCircle className="size-3.5 shrink-0" />
-          <span>Image generation failed</span>
-        </div>
-        <p className="mt-1 text-xs text-muted-foreground">{errorMessage}</p>
-      </div>
+      <ChatNotice
+        className="my-2"
+        kind="error"
+        title="Image generation failed"
+        detail={errorMessage}
+      />
     );
   }
 
@@ -86,8 +79,19 @@ export function GenerateImageToolRenderer({
             Generated image
           </span>
           <span className="shrink-0 text-muted-foreground/70">
-            {aspectRatio}
+            {output.size?.replace("x", "×") || aspectRatio}
           </span>
+          {typeof output.costUsd === "number" &&
+            Number.isFinite(output.costUsd) &&
+            output.costUsd > 0 && (
+              <span className="shrink-0 text-muted-foreground tabular-nums">
+                $
+                {output.costUsd
+                  .toFixed(6)
+                  .replace(/0+$/, "")
+                  .replace(/\.$/, "")}
+              </span>
+            )}
           {output.filePath ? (
             <span className="hidden truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground sm:inline">
               {output.filePath}

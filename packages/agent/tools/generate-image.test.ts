@@ -26,7 +26,9 @@ describe("generateImageTool", () => {
       prompt: "Minimalist cloud icon",
       aspectRatio: "1:1",
     });
-    expect("error" in result && result.error).toContain("not configured");
+    expect("error" in result && result.error).toContain(
+      "temporarily unavailable",
+    );
   });
 
   test("returns generated image metadata when host service succeeds", async () => {
@@ -78,7 +80,9 @@ describe("generateImageTool", () => {
         experimental_context: {
           generateImage: {
             generate: async () => {
-              throw new Error("Image model not enabled on gateway");
+              throw new Error(
+                "IMAGE_GEN_API_KEY=fixture-secret https://provider/private",
+              );
             },
           },
         },
@@ -89,7 +93,8 @@ describe("generateImageTool", () => {
       success: false,
       prompt: "Test error handling",
       aspectRatio: "1:1",
-      error: "Image model not enabled on gateway",
+      error:
+        "Image generation is temporarily unavailable. Please try again later.",
     });
   });
 });

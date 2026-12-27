@@ -128,6 +128,29 @@ ACTIONS:
         switch (input.action) {
           case "reconnect": {
             const res = await control.reconnect();
+            // Host acknowledgement is not proof of connection. Newer hosts
+            // explicitly report reconnected:false; preserve pending setup
+            // separately and never present that refusal as tool success.
+            if (res.reconnected === false) {
+              const pending =
+                res.kickStatus === "started" ||
+                res.kickStatus === "existing" ||
+                res.pending === true;
+              return {
+                ...res,
+                success: false,
+                action: input.action,
+                ...(pending ? { pending: true } : {}),
+                error: pending
+                  ? "Workspace reconnection is pending; no active connection has been confirmed."
+                  : typeof res.error === "string"
+                    ? res.error
+                    : typeof res.hint === "string"
+                      ? res.hint
+                      : "No active workspace connection was confirmed.",
+              };
+            }
+            // Older host adapters may omit reconnected; retain compatibility.
             return hostResult(res, input.action);
           }
           case "status":
