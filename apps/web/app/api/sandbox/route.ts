@@ -10,7 +10,8 @@ import {
   requireOwnedSession,
 } from "@/app/api/sessions/_lib/session-context";
 import { checkBotProtection } from "@/lib/botid";
-import { updateSession } from "@/lib/db/sessions";
+import { getSessionById, updateSession } from "@/lib/db/sessions";
+import { getSandboxAdmissionBySessionId } from "@/lib/db/sandbox-admissions";
 import { checkRateLimit, rateLimitKey } from "@/lib/rate-limit";
 import { DEFAULT_SANDBOX_TIMEOUT_MS } from "@/lib/sandbox/config";
 import { observeProvisioningRun } from "@/lib/sandbox/provisioning-run-recovery";
@@ -118,9 +119,50 @@ export async function POST(req: Request) {
     ) {
       // An explicit Create is not authority to replace a bound claim.
       // Even a completed workflow may have dispatched provider IO.
-      const outcome = await observeProvisioningRun(
-        sessionRecord.sandboxProvisioningRunId,
-      );
+      const boundRunId = sessionRecord.sandboxProvisioningRunId;
+      const outcome = await observeProvisioningRun(boundRunId);
+      if (outcome === "live" && sessionRecord.userId === session.user.id) {
+        // A retry may merely ask for the status of its own existing queue.
+        // Preserve the original 202 contract, without provisioning or
+        // starting another worker. An omitted ID follows the original
+        // admission behavior of looking up the current session's request.
+        const admission = await getSandboxAdmissionBySessionId({
+          userId: session.user.id,
+          sessionId,
+        }).catch(() => null);
+        if (
+          admission?.status === "waiting" &&
+          (body.queueId === undefined || body.queueId === admission.queueId) &&
+          admission.expiresAt &&
+          admission.expiresAt.getTime() > Date.now() &&
+          Number.isSafeInteger(admission.position) &&
+          admission.position > 0
+        ) {
+          const latest = await getSessionById(sessionId).catch(() => null);
+          if (
+            latest?.userId === session.user.id &&
+            latest.sandboxProvisioningRunId === boundRunId &&
+            latest.status !== "archived" &&
+            latest.lifecycleState === "provisioning" &&
+            admission.expiresAt.getTime() > Date.now()
+          ) {
+            const waiting = new SandboxCapacityQueuedError(
+              admission.queueId,
+              admission.position,
+            );
+            return Response.json(
+              {
+                status: "waiting",
+                error: waiting.message,
+                code: waiting.code,
+                queueId: waiting.queueId,
+                position: waiting.position,
+              },
+              { status: 202 },
+            );
+          }
+        }
+      }
       return Response.json(
         {
           error:
