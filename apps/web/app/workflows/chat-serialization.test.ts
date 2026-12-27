@@ -198,9 +198,20 @@ describe("closures never cross the workflow -> step boundary", () => {
 
   test("the closures are rebuilt inside runAgentStep", async () => {
     const source = await readChatSource();
-    // Rebuild happens from `controlContext`, the plain-data carrier.
-    expect(source).toContain("status: () => getSandboxStatusStep(");
-    expect(source).toContain("controlContext.sessionId");
+    // Rebuild happens inside the model step from `controlContext`, the plain-data carrier.
+    // Every rebuilt control is guarded before invoking a provider operation.
+    expect(source).toMatch(
+      /status:\s*\(\)\s*=>\s*guardedWorkspaceControl\(\(\)\s*=>\s*getSandboxStatusStep\(controlContext\.sessionId\)/u,
+    );
+    expect(source).toMatch(
+      /await prepareWorkspace\.checkRetainedControl\(\);\s*return action\(\);/u,
+    );
+    const controls = source.match(
+      /sandboxControl: controlContext\s*\? \{([\s\S]*?)\}\s*:\s*undefined,/u,
+    )?.[1];
+    expect(controls).toBeDefined();
+    const rebuilt = controls?.match(/\bguardedWorkspaceControl\(/gu) ?? [];
+    expect(rebuilt).toHaveLength(16);
   });
 });
 

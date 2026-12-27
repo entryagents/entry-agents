@@ -120,6 +120,7 @@ export type WebAgentMessageMetadata = {
     | "FREE_TIER_TEMPORARILY_DISABLED"
     | "SANDBOX_LIMIT_REACHED"
     | "SANDBOX_CAPACITY_UNAVAILABLE"
+    | "WORKSPACE_RECOVERY_REQUIRED"
     | "PER_SANDBOX_CONCURRENCY_REACHED";
   /**
    * True for synthetic compaction confirmation messages persisted after manual

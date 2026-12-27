@@ -14,8 +14,9 @@ type TestSessionRecord = {
     | "archived"
     | "failed";
   sandboxState: {
-    type: "modal";
-    volumeName: string;
+    type: "boxd" | "modal";
+    machineId?: string;
+    volumeName?: string;
     expiresAt?: number;
   } | null;
   lifecycleRunId: string | null;
@@ -69,6 +70,7 @@ const spies = {
   canOperateOnSandbox: mock(() => true),
 };
 
+const realUtils = await import("./utils");
 const sandboxLifecycleWorkflow = Symbol("sandboxLifecycleWorkflow");
 
 mock.module("workflow/api", () => ({
@@ -91,6 +93,7 @@ mock.module("./lifecycle", () => ({
 }));
 
 mock.module("./utils", () => ({
+  ...realUtils,
   canOperateOnSandbox: spies.canOperateOnSandbox,
 }));
 
@@ -113,8 +116,8 @@ describe("kickSandboxLifecycleWorkflow", () => {
       status: "running",
       lifecycleState: "active",
       sandboxState: {
-        type: "modal",
-        volumeName: "entry-workspace-session-1",
+        type: "boxd",
+        machineId: "entry-workspace-session-1",
       },
       lifecycleRunId: null,
     };
@@ -165,6 +168,29 @@ describe("kickSandboxLifecycleWorkflow", () => {
         : "standard",
     );
     expect(sessionRecord?.lifecycleRunId).not.toBeNull();
+  });
+
+  test("retired workspace never claims or starts a lifecycle run", async () => {
+    sessionRecord = {
+      ...sessionRecord!,
+      sandboxState: {
+        type: "modal",
+        volumeName: "retained-volume",
+        expiresAt: Date.now() + 600_000,
+      },
+    };
+    const { kickSandboxLifecycleWorkflow } = await lifecycleKickModulePromise;
+    kickSandboxLifecycleWorkflow({
+      sessionId: "session-1",
+      reason: "status-check-overdue",
+      scheduleBackgroundWork: (callback) => {
+        scheduledCallbacks.push(callback);
+      },
+    });
+    await scheduledCallbacks[0]?.();
+    expect(spies.claimSessionLifecycleRunId).not.toHaveBeenCalled();
+    expect(spies.start).not.toHaveBeenCalled();
+    expect(spies.evaluateSandboxLifecycle).not.toHaveBeenCalled();
   });
 
   test("releases the claimed lease and falls back inline when workflow start fails", async () => {

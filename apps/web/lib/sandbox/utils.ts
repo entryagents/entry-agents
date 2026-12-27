@@ -97,7 +97,11 @@ export function hasResumableSandboxState(state: unknown): boolean {
 }
 
 export function hasPausedSandboxState(state: unknown): boolean {
-  return hasResumableSandboxState(state) && !hasRuntimeSandboxState(state);
+  return (
+    !isRetiredSandboxState(state) &&
+    hasResumableSandboxState(state) &&
+    !hasRuntimeSandboxState(state)
+  );
 }
 
 /**
@@ -106,7 +110,7 @@ export function hasPausedSandboxState(state: unknown): boolean {
 export function isSandboxActive(
   state: SandboxState | null | undefined,
 ): state is SandboxState {
-  if (!state) return false;
+  if (!state || isRetiredSandboxState(state)) return false;
 
   const expiresAt = getSandboxExpiresAt(state);
   // boxd machines do not expose a hard expiry timestamp. Their machineId
@@ -204,6 +208,12 @@ export function isSandboxUnavailableError(message: string): boolean {
   );
 }
 
+export function isRetiredSandboxState(state: unknown): boolean {
+  if (!state || typeof state !== "object") return false;
+  const type = (state as { type?: unknown }).type;
+  return type === "modal" || type === "novita";
+}
+
 function hasRuntimeState(state: SandboxState): boolean {
   // Boxd exposes a durable machine id but no hard expiry timestamp. Its
   // connect() path probes the machine and wakes it when suspended/hibernated.
@@ -222,14 +232,14 @@ function hasRuntimeState(state: SandboxState): boolean {
 /**
  * Clear sandbox runtime state while preserving durable resume state when available.
  *
- * For Modal the "durable resume state" is the Volume: dropping it would
- * orphan the session's workspace, so it is carried through even on a hard
- * 404 (which would otherwise lose the resume handle).
+ * Retired providers have no verified cleanup adapter: preserve their full
+ * stored state, including runtime identifiers and any durable volume.
  */
 export function clearSandboxState(
   state: SandboxState | null | undefined,
 ): SandboxState | null {
   if (!state) return null;
+  if (isRetiredSandboxState(state)) return state;
 
   const source = (state as { source?: unknown }).source;
   const sourcePatch = source ? { source } : {};
@@ -250,13 +260,6 @@ export function clearSandboxState(
     } as SandboxState;
   }
 
-  // Modal's durable resume state is its Volume. A local sandbox has none,
-  // so it clears down to its bare discriminator.
-  const volumeName = getModalVolumeName(state);
-  if (volumeName) {
-    return { type: state.type, volumeName, ...sourcePatch } as SandboxState;
-  }
-
   return { type: state.type } as SandboxState;
 }
 
@@ -268,9 +271,7 @@ export function clearSandboxResumeState(
 ): SandboxState | null {
   if (!state) return null;
 
-  if (state.type === "modal") {
-    return clearSandboxState(state);
-  }
+  if (isRetiredSandboxState(state)) return state;
 
   if (state.type === "boxd") {
     const source = (state as { source?: unknown }).source;

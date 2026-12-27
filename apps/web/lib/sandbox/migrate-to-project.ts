@@ -14,7 +14,7 @@ import {
   type SessionRecord,
 } from "@/lib/db/sessions";
 import { isUserAdmin } from "@/lib/db/users";
-import { clearSandboxState } from "./utils";
+import { clearSandboxState, isRetiredSandboxState } from "./utils";
 
 /**
  * When a dedicated-VM user (Builder / Admin) moves a chat that already has its
@@ -36,7 +36,11 @@ export async function migrateSessionToProjectSandbox(params: {
   // Moving a folder is metadata-only for Boxd until a verified copy and
   // atomic writer fence exist. Native snapshot/stop here could interrupt
   // another live chat or overwrite the only recovery point.
-  if (params.session.sandboxState.type === "boxd") return;
+  if (
+    params.session.sandboxState.type === "boxd" ||
+    isRetiredSandboxState(params.session.sandboxState)
+  )
+    return;
 
   const [isAdmin, billingState, userSessions] = await Promise.all([
     isUserAdmin(params.session.userId).catch(() => false),

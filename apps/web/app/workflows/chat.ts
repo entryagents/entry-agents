@@ -3971,7 +3971,8 @@ export async function runAgentWorkflow(options: Options) {
       // with the reconstructed history and never try it again.
       pendingContinuationCandidate = undefined;
       lastPreparedContextFingerprint =
-        "preparedContextFingerprint" in result
+        "preparedContextFingerprint" in result &&
+        typeof result.preparedContextFingerprint === "string"
           ? result.preparedContextFingerprint
           : undefined;
       stepTimings.push(result.stepTiming);
@@ -4079,16 +4080,30 @@ export async function runAgentWorkflow(options: Options) {
         }
       }
 
+      const workspaceRecoveryNotice =
+        "workspaceRecoveryBlocked" in result
+          ? result.workspaceRecoveryBlocked
+          : undefined;
+      const workspaceCapacityNotice =
+        "workspaceCapacityBlocked" in result
+          ? result.workspaceCapacityBlocked
+          : undefined;
+      const workspaceStopNotice =
+        workspaceRecoveryNotice || workspaceCapacityNotice;
       if (
-        "workspaceCapacityBlocked" in result &&
-        result.workspaceCapacityBlocked &&
+        workspaceStopNotice &&
         !wasAborted &&
         !creditExhausted &&
         !windowExhausted &&
         !turnSpendCapped
       ) {
-        explicitStopCause = "sandbox_capacity_blocked";
-        const notice = result.workspaceCapacityBlocked;
+        explicitStopCause = workspaceRecoveryNotice
+          ? "workspace_recovery_blocked"
+          : "sandbox_capacity_blocked";
+        const code = workspaceRecoveryNotice
+          ? "WORKSPACE_RECOVERY_REQUIRED"
+          : "SANDBOX_CAPACITY_UNAVAILABLE";
+        const notice = workspaceStopNotice;
         const hasPriorParts = pendingAssistantResponse.parts.length > 0;
         pendingAssistantResponse = {
           ...pendingAssistantResponse,
@@ -4097,16 +4112,11 @@ export async function runAgentWorkflow(options: Options) {
             : [{ type: "text", text: notice }],
           metadata: {
             ...pendingAssistantResponse.metadata,
-            turnErrorCode: "SANDBOX_CAPACITY_UNAVAILABLE",
+            turnErrorCode: code,
             ...(hasPriorParts ? { turnError: notice } : {}),
           },
         };
-        await sendSetupBlockedNotice(
-          writable,
-          notice,
-          "SANDBOX_CAPACITY_UNAVAILABLE",
-          hasPriorParts,
-        );
+        await sendSetupBlockedNotice(writable, notice, code, hasPriorParts);
         await persistAssistantMessage(
           options.chatId,
           pendingAssistantResponse,
@@ -5797,6 +5807,7 @@ const runAgentStep = async (
   // Updated only by the live gate after an actual workspace tool request.
   let resolvedToolSandboxState: SandboxState | undefined;
   let workspaceCapacityBlocked: string | undefined;
+  let workspaceRecoveryBlocked: string | undefined;
   const streamedTextById = new Map<string, string>();
   const streamedTextOrder: string[] = [];
   const streamedReasoningById = new Map<string, string>();
@@ -6037,6 +6048,9 @@ const runAgentStep = async (
       onCapacityBlocked: (error) => {
         workspaceCapacityBlocked = error.message;
       },
+      onRetainedWorkspaceBlocked: (error) => {
+        workspaceRecoveryBlocked = error.message;
+      },
     });
     const beforeWorkspaceCommand = async () => {
       if (agentOptions.sandboxFreeOnly)
@@ -6046,6 +6060,12 @@ const runAgentStep = async (
       const result = await prepareWorkspace();
       resolvedToolSandboxState = result.sandboxState;
       return result;
+    };
+    const guardedWorkspaceControl = async <T>(
+      action: () => Promise<T>,
+    ): Promise<T> => {
+      await prepareWorkspace.checkRetainedControl();
+      return action();
     };
     const fullAgentOptions: OpenAgentCallOptions = {
       ...restAgentOptions,
@@ -6432,61 +6452,99 @@ const runAgentStep = async (
       // and nothing further is serialized.
       sandboxControl: controlContext
         ? {
-            status: () => getSandboxStatusStep(controlContext.sessionId),
-            provision: () => provisionSandboxStep(controlContext.sessionId),
-            reconnect: () => reconnectSandboxStep(controlContext.sessionId),
-            snapshot: () => snapshotSandboxStep(controlContext.sessionId),
-            delete: () => deleteSandboxStep(controlContext.sessionId),
+            status: () =>
+              guardedWorkspaceControl(() =>
+                getSandboxStatusStep(controlContext.sessionId),
+              ),
+            provision: () =>
+              guardedWorkspaceControl(() =>
+                provisionSandboxStep(controlContext.sessionId),
+              ),
+            reconnect: () =>
+              guardedWorkspaceControl(() =>
+                reconnectSandboxStep(controlContext.sessionId),
+              ),
+            snapshot: () =>
+              guardedWorkspaceControl(() =>
+                snapshotSandboxStep(controlContext.sessionId),
+              ),
+            delete: () =>
+              guardedWorkspaceControl(() =>
+                deleteSandboxStep(controlContext.sessionId),
+              ),
             serve: (opts) =>
-              serveSandboxStep({
-                sessionId: controlContext.sessionId,
-                port: opts?.port ?? null,
-              }),
+              guardedWorkspaceControl(() =>
+                serveSandboxStep({
+                  sessionId: controlContext.sessionId,
+                  port: opts?.port ?? null,
+                }),
+              ),
             stop_serve: (opts) =>
-              stopServeSandboxStep({
-                sessionId: controlContext.sessionId,
-                port: opts?.port ?? null,
-              }),
-            ps: () => listSandboxProcessesStep(controlContext.sessionId),
+              guardedWorkspaceControl(() =>
+                stopServeSandboxStep({
+                  sessionId: controlContext.sessionId,
+                  port: opts?.port ?? null,
+                }),
+              ),
+            ps: () =>
+              guardedWorkspaceControl(() =>
+                listSandboxProcessesStep(controlContext.sessionId),
+              ),
             kill_process: (opts) =>
-              killSandboxProcessStep({
-                sessionId: controlContext.sessionId,
-                processNameOrPid: opts?.processNameOrPid ?? null,
-                port: opts?.port ?? null,
-              }),
+              guardedWorkspaceControl(() =>
+                killSandboxProcessStep({
+                  sessionId: controlContext.sessionId,
+                  processNameOrPid: opts?.processNameOrPid ?? null,
+                  port: opts?.port ?? null,
+                }),
+              ),
             env_get: (opts) =>
-              getSandboxEnvStep({
-                sessionId: controlContext.sessionId,
-                key: opts?.key ?? null,
-              }),
+              guardedWorkspaceControl(() =>
+                getSandboxEnvStep({
+                  sessionId: controlContext.sessionId,
+                  key: opts?.key ?? null,
+                }),
+              ),
             env_set: (opts) =>
-              setSandboxEnvStep({
-                sessionId: controlContext.sessionId,
-                key: opts.key,
-                value: opts.value,
-              }),
+              guardedWorkspaceControl(() =>
+                setSandboxEnvStep({
+                  sessionId: controlContext.sessionId,
+                  key: opts.key,
+                  value: opts.value,
+                }),
+              ),
             checkpoint_create: (opts) =>
-              createSandboxCheckpointStep({
-                sessionId: controlContext.sessionId,
-                name: opts?.name ?? null,
-              }),
+              guardedWorkspaceControl(() =>
+                createSandboxCheckpointStep({
+                  sessionId: controlContext.sessionId,
+                  name: opts?.name ?? null,
+                }),
+              ),
             checkpoint_list: () =>
-              listSandboxCheckpointsStep(controlContext.sessionId),
+              guardedWorkspaceControl(() =>
+                listSandboxCheckpointsStep(controlContext.sessionId),
+              ),
             checkpoint_restore: (opts) =>
-              restoreSandboxCheckpointStep({
-                sessionId: controlContext.sessionId,
-                name: opts.name,
-              }),
+              guardedWorkspaceControl(() =>
+                restoreSandboxCheckpointStep({
+                  sessionId: controlContext.sessionId,
+                  name: opts.name,
+                }),
+              ),
             checkpoint_delete: (opts) =>
-              deleteSandboxCheckpointStep({
-                sessionId: controlContext.sessionId,
-                name: opts.name,
-              }),
+              guardedWorkspaceControl(() =>
+                deleteSandboxCheckpointStep({
+                  sessionId: controlContext.sessionId,
+                  name: opts.name,
+                }),
+              ),
             logs: (opts) =>
-              getSandboxLogsStep({
-                sessionId: controlContext.sessionId,
-                maxChars: opts?.maxChars ?? null,
-              }),
+              guardedWorkspaceControl(() =>
+                getSandboxLogsStep({
+                  sessionId: controlContext.sessionId,
+                  maxChars: opts?.maxChars ?? null,
+                }),
+              ),
           }
         : undefined,
       generateImage: {
@@ -8438,6 +8496,7 @@ const runAgentStep = async (
       responseMessages: safeResponseMessages,
       ...(resolvedToolSandboxState ? { resolvedToolSandboxState } : {}),
       ...(workspaceCapacityBlocked ? { workspaceCapacityBlocked } : {}),
+      ...(workspaceRecoveryBlocked ? { workspaceRecoveryBlocked } : {}),
       ...(preparedContextFingerprint ? { preparedContextFingerprint } : {}),
       ...(usedContinuationCandidate ? { usedContinuationCandidate: true } : {}),
       ...(injectedSteeringMessage ? { injectedSteeringMessage } : {}),
@@ -8651,12 +8710,13 @@ const runAgentStep = async (
       liveStepToolOrder,
       liveStepToolParts,
     });
-    if (workspaceCapacityBlocked) {
+    if (workspaceCapacityBlocked || workspaceRecoveryBlocked) {
       await Promise.allSettled(pendingDebits);
       return withoutUndefined({
         responseMessage: partialMessage,
         responseMessages: reconstructedPartial.messages,
-        workspaceCapacityBlocked,
+        ...(workspaceCapacityBlocked ? { workspaceCapacityBlocked } : {}),
+        ...(workspaceRecoveryBlocked ? { workspaceRecoveryBlocked } : {}),
         ...(resolvedToolSandboxState ? { resolvedToolSandboxState } : {}),
         finishReason: "error" as FinishReason,
         stepUsage: lastStepUsage,
@@ -8711,6 +8771,7 @@ const runAgentStep = async (
         responseMessages: safeReconstructedMessages,
         ...(resolvedToolSandboxState ? { resolvedToolSandboxState } : {}),
         ...(workspaceCapacityBlocked ? { workspaceCapacityBlocked } : {}),
+        ...(workspaceRecoveryBlocked ? { workspaceRecoveryBlocked } : {}),
         ...(injectedSteeringMessage ? { injectedSteeringMessage } : {}),
         finishReason: recoveredFinishReason,
         rawFinishReason: stepFinishReasons.at(-1)?.rawFinishReason,
