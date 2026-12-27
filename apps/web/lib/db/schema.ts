@@ -2209,3 +2209,43 @@ export const imageGenerationAttempts = pgTable(
     ),
   ],
 );
+
+// Image policy is independent of the language catalog and billing tiers.
+// Version is an optimistic compare-and-swap revision, not policy schema version.
+export const imageModelPolicies = pgTable(
+  "image_model_policies",
+  {
+    id: text("id").primaryKey(),
+    revision: integer("revision").notNull(),
+    policy: jsonb("policy").$type<unknown>().notNull(),
+    updatedBy: text("updated_by").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (t) => [
+    check("image_model_policy_singleton", sql`${t.id} = 'singleton'`),
+    check("image_model_policy_revision", sql`${t.revision} > 0`),
+    check(
+      "image_model_policy_object",
+      sql`jsonb_typeof(${t.policy}) = 'object'`,
+    ),
+  ],
+);
+
+export const userImageModelPreferences = pgTable(
+  "user_image_model_preferences",
+  {
+    userId: text("user_id")
+      .primaryKey()
+      .references(() => users.id, { onDelete: "cascade" }),
+    modelId: text("model_id"),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (t) => [
+    check(
+      "user_image_preference_model_shape",
+      sql`(${t.modelId} IS NULL OR ${t.modelId} ~ '^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}$')`,
+    ),
+  ],
+);
