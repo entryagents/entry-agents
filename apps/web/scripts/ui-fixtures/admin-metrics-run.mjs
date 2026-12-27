@@ -73,6 +73,17 @@ try {
       screens.map((screen) => ({ v, state: "ready", screen })),
     ),
     ...screens.map((screen) => ({ v: viewports[0], state: "error", screen })),
+    { v: viewports[0], screen: "gateway", state: "gateway-hang" },
+    ...viewports.flatMap((v) => [
+      { v, screen: "models", state: "policy-partial" },
+      { v, screen: "models", state: "policy-unset" },
+      { v, screen: "gateway", state: "gateway-partial" },
+      { v, screen: "gateway", state: "gateway-stale" },
+      { v, screen: "gateway", state: "gateway-invalid" },
+      { v, screen: "gateway", state: "gateway-db" },
+      { v, screen: "gateway", state: "gateway-zero" },
+      { v, screen: "sandboxes", state: "policy-partial" },
+    ]),
     ...[
       "loading",
       "empty",
@@ -88,15 +99,38 @@ try {
       { v, state: "legacy-tab", screen: "overview" },
     ]),
   ];
-  for (const { v, state, screen } of process.argv.includes("--chats-only")
-    ? scenarios.filter((x) => x.screen === "chats")
-    : process.argv.includes("--nav-only")
-      ? scenarios.filter(
-          (x) =>
-            x.state === "ready" ||
-            ["quick-jump", "nav-context", "legacy-tab"].includes(x.state),
-        )
-      : scenarios) {
+  for (const { v, state, screen } of process.argv.includes(
+    "--gateway-timeout-only",
+  )
+    ? scenarios.filter((x) => x.state === "gateway-hang")
+    : process.argv.includes("--chats-only")
+      ? scenarios.filter((x) => x.screen === "chats")
+      : process.argv.includes("--nav-only")
+        ? scenarios.filter(
+            (x) =>
+              x.state === "ready" ||
+              ["quick-jump", "nav-context", "legacy-tab"].includes(x.state),
+          )
+        : process.argv.includes("--gateway-source-only")
+          ? scenarios.filter((x) =>
+              ["gateway-db", "gateway-zero"].includes(x.state),
+            )
+          : process.argv.includes("--telemetry-only")
+            ? scenarios.filter(
+                (x) =>
+                  [
+                    "policy-partial",
+                    "policy-unset",
+                    "gateway-partial",
+                    "gateway-stale",
+                    "gateway-invalid",
+                  ].includes(x.state) ||
+                  (x.state === "error" &&
+                    ["gateway", "models", "overview", "sandboxes"].includes(
+                      x.screen,
+                    )),
+              )
+            : scenarios) {
     const page = await createPage(browser, origin, v);
     try {
       const query = new URLSearchParams({
@@ -113,6 +147,171 @@ try {
         'document.querySelector("main")?.innerText.includes("Admin")||document.querySelector("main")?.innerText.includes("404")',
       );
       await new Promise((resolve) => setTimeout(resolve, 350));
+      const pressButton = async (name) => {
+        await page.evaluate(
+          `[...document.querySelectorAll("main button")].find(b=>b.textContent.trim()===${JSON.stringify(name)}).focus()`,
+        );
+        await page.key("Enter");
+      };
+      if (screen === "gateway" && state === "gateway-hang") {
+        await page.wait(
+          'document.querySelector("main").innerText.includes("Partial update")&&document.querySelector("main").innerText.includes("health: unavailable")',
+          11000,
+        );
+        assert.ok(
+          /Upstream attempts\s+123/.test(
+            await page.evaluate('document.querySelector("main").innerText'),
+          ),
+        );
+        await page.evaluate("window.fixtureRecover()");
+        await pressButton("Refresh");
+        await page.wait(
+          'document.querySelector("main").innerText.includes("Connected")&&!document.querySelector("main").innerText.includes("health: unavailable")',
+        );
+      }
+      if (screen === "gateway" && state === "gateway-stale") {
+        await page.wait(
+          'document.querySelector("main").innerText.includes("Connected")',
+        );
+        await page.evaluate("window.fixtureGatewayPartial()");
+        await pressButton("Refresh");
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      if (
+        screen === "gateway" &&
+        ["gateway-db", "gateway-zero"].includes(state) &&
+        !baseline
+      ) {
+        const content = await page.evaluate(
+          'document.querySelector("main").innerText',
+        );
+        if (state === "gateway-db") {
+          assert.ok(
+            content.includes("Database aggregate: historical totals only"),
+          );
+          assert.ok(
+            content.includes("Partial update") &&
+              content.includes("health: unavailable") &&
+              content.includes("routes: unavailable") &&
+              content.includes("models: unavailable"),
+          );
+          assert.ok(
+            /Upstream attempts\s+123/.test(content) &&
+              content.includes("— in-flight · — streams"),
+          );
+          await page.evaluate(
+            '[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.includes("Providers & breakers")).focus()',
+          );
+          await page.key("Enter");
+          await page.wait(
+            'document.querySelector("main").innerText.includes("Circuit breaker status unavailable")',
+          );
+          assert.ok(
+            !(await page.evaluate(
+              'document.querySelector("main").innerText.includes("All circuits closed and healthy")',
+            )),
+          );
+        } else {
+          assert.ok(
+            content.includes("Connected") &&
+              /Upstream attempts\s+0/.test(content) &&
+              /Est. spend\s+\$0.00/.test(content) &&
+              content.includes("No attempts yet"),
+          );
+          assert.ok(
+            content.includes("0 in-flight · 0 streams") &&
+              !content.includes("Database aggregate"),
+          );
+        }
+      }
+      if (
+        screen === "models" &&
+        ["policy-partial", "policy-unset", "error"].includes(state)
+      ) {
+        const values = await page.evaluate(
+          `["Chat title model","Free tier model"].map(label=>{const el=document.querySelector('[aria-label="'+label+'"]');return {text:el.innerText,disabled:el.disabled}})`,
+        );
+        console.log("model selectors", JSON.stringify(values));
+        if (!baseline) {
+          assert.ok(
+            values.every((x) => x.disabled === (state !== "policy-unset")),
+          );
+          if (state === "policy-unset")
+            assert.ok(
+              values[0].text.includes("Default") &&
+                values[1].text.includes("None"),
+            );
+          else assert.ok(values.every((x) => x.text === "Unavailable"));
+          if (state === "policy-partial") {
+            await page.evaluate("window.fixtureRecover()");
+            await pressButton("Retry chat title model");
+            await pressButton("Retry free tier model");
+            await page.wait(
+              `["Chat title model","Free tier model"].every(label=>{const el=document.querySelector('[aria-label="'+label+'"]');return !el.disabled&&el.innerText.includes("fixture/model")})`,
+            );
+          }
+        }
+      }
+      if (
+        screen === "gateway" &&
+        [
+          "gateway-partial",
+          "gateway-stale",
+          "gateway-invalid",
+          "error",
+        ].includes(state)
+      ) {
+        const content = await page.evaluate(
+          'document.querySelector("main").innerText',
+        );
+        console.log("gateway", content.slice(0, 1300));
+        if (!baseline) {
+          if (state === "gateway-stale")
+            assert.ok(
+              content.includes("metrics: stale") &&
+                content.includes("routes: stale"),
+            );
+          else
+            assert.ok(
+              !content.includes("No attempts yet") &&
+                /Upstream attempts\s+—/.test(content) &&
+                /Est. spend\s+—/.test(content),
+            );
+          if (state === "error")
+            assert.ok(content.includes("All gateway endpoints failed"));
+          else if (state !== "gateway-stale")
+            assert.ok(
+              content.includes("metrics: unavailable") &&
+                content.includes("Partial update"),
+            );
+          await page.evaluate("window.fixtureRecover()");
+          await pressButton("Refresh");
+          await page.wait(
+            'document.querySelector("main").innerText.includes("Connected")&&!document.querySelector("main").innerText.includes("metrics: unavailable")',
+          );
+        }
+      }
+      if (screen === "sandboxes" && state === "policy-partial" && !baseline) {
+        await page.wait(
+          'document.querySelector("main").innerText.includes("Sandbox policy unavailable")',
+        );
+        assert.ok(
+          !(await page.evaluate(
+            'document.querySelector("main").innerText.includes("Save policy")',
+          )),
+        );
+        await page.evaluate("window.fixtureRecover()");
+        await pressButton("Retry policy");
+        await page.wait(
+          'document.querySelector("main").innerText.includes("Save policy")',
+        );
+      }
+      if (screen === "overview" && state === "error" && !baseline)
+        assert.ok(
+          (
+            await page.evaluate('document.querySelector("main").innerText')
+          ).includes("Telemetry unavailable"),
+        );
       if (
         screen === "chats" &&
         (state === "stale" ||

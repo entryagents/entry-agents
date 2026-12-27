@@ -39,14 +39,17 @@ export function SandboxPolicyControls() {
   const loadConfig = async () => {
     setLoading(true);
     setError(null);
+    setNotice(null);
     try {
       const res = await fetch("/api/admin/sandbox-policy", {
         cache: "no-store",
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = (await res.json()) as { config: SandboxPolicyConfig };
+      if (!json.config) throw new Error("Invalid sandbox policy response");
       setConfig(json.config);
     } catch (err) {
+      setConfig(null);
       setError(
         err instanceof Error ? err.message : "Failed to load sandbox policy",
       );
@@ -86,6 +89,24 @@ export function SandboxPolicyControls() {
     }
   };
 
+  if (!loading && !config) {
+    return (
+      <section className="rounded-xl border border-border bg-card p-5">
+        <div className="flex items-center justify-between gap-2 text-sm">
+          <p role="status" className="text-muted-foreground">
+            Sandbox policy unavailable
+          </p>
+          <button
+            type="button"
+            className="min-h-8 text-xs underline"
+            onClick={() => void loadConfig()}
+          >
+            Retry policy
+          </button>
+        </div>
+      </section>
+    );
+  }
   if (loading || !config) {
     return (
       <section className="rounded-xl border border-border bg-card p-5">

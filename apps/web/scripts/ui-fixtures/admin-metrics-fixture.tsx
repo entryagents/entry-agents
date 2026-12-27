@@ -30,6 +30,10 @@ const pages = {
 const Page = pages[screen as keyof typeof pages] ?? AdminChatsPage;
 let current = state;
 Object.assign(window, {
+  fixtureState: () => current,
+  fixtureGatewayPartial: () => {
+    current = "gateway-partial";
+  },
   fixtureRecover: () => {
     current = "ready";
   },
@@ -373,6 +377,68 @@ window.fetch = Object.assign(
       });
     if (url.pathname === "/api/settings/gateway-metrics") {
       const path = url.searchParams.get("path");
+      if (current === "gateway-hang" && path === "/health") {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            "abort",
+            () =>
+              reject(
+                new DOMException("Fixture observation aborted", "AbortError"),
+              ),
+            { once: true },
+          );
+        });
+      }
+      if (current === "gateway-db") {
+        if (path !== "/metrics")
+          return Response.json({ error: "Unavailable" }, { status: 502 });
+        return Response.json({
+          metricsSource: "database-snapshot",
+          global: bucket,
+          byProvider: { fixture: bucket },
+          byModel: { "fixture/model": bucket },
+          providers: ["fixture"],
+          daily: [],
+        });
+      }
+      if (current === "gateway-zero" && path === "/metrics") {
+        const zeroBucket = {
+          ...bucket,
+          requests: 0,
+          requests2xx: 0,
+          requests4xx: 0,
+          requests5xx: 0,
+          upstreamErrors: 0,
+          estimatedSpend: 0,
+          tokens: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            total: 0,
+          },
+          latency: { p50: 0, p95: 0, p99: 0, min: 0, max: 0, count: 0 },
+          ttft: { p50: 0, p95: 0, p99: 0, min: 0, max: 0, count: 0 },
+          statusBreakdown: {},
+        };
+        return Response.json({
+          activeRequests: 0,
+          activeStreams: 0,
+          global: zeroBucket,
+          byProvider: {},
+          byModel: {},
+          circuitBreakers: {},
+          providers: [],
+          daily: [],
+        });
+      }
+      if (
+        current === "gateway-partial" &&
+        ["/metrics", "/v1/debug/routes"].includes(path ?? "")
+      )
+        return Response.json({ error: "Fixture unavailable" }, { status: 503 });
+      if (current === "gateway-invalid" && path === "/metrics")
+        return new Response("invalid JSON");
       if (path === "/health")
         return Response.json({
           ok: true,
@@ -425,6 +491,11 @@ window.fetch = Object.assign(
     }
     if (url.pathname === "/api/admin/sandboxes")
       return Response.json({ count: 3, limit: 50 });
+    if (
+      url.pathname === "/api/admin/sandbox-policy" &&
+      current === "policy-partial"
+    )
+      return Response.json({ error: "Fixture unavailable" }, { status: 503 });
     if (url.pathname === "/api/admin/sandbox-policy")
       return Response.json({
         config: {

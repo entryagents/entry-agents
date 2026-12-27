@@ -112,7 +112,11 @@ function getSql(): postgres.Sql | null {
   const url = process.env.POSTGRES_URL || process.env.DATABASE_URL;
   if (!url) return null;
   if (!_sql) {
-    _sql = postgres(url, { max: 2, idle_timeout: 10 });
+    _sql = postgres(url, {
+      max: 2,
+      idle_timeout: 10,
+      connect_timeout: 3,
+    });
   }
   return _sql;
 }
@@ -122,41 +126,39 @@ export async function getMetricsSnapshotFromDb() {
   if (!sql) return null;
 
   try {
-    const [bucketRows, breakerRows, dailyRows] = await Promise.all([
-      sql<DbBucketRow[]>`SELECT * FROM gw_metrics_buckets`,
-      sql<
-        {
-          provider: string;
-          model: string;
-          state: string;
-          failures: number;
-          opened_at: string | number | null;
-        }[]
-      >`SELECT * FROM gw_circuit_breakers`,
-      sql<
-        {
-          day: string;
-          scope: string;
-          name: string;
-          requests: string | number;
-          requests_2xx: string | number;
-          requests_4xx: string | number;
-          requests_5xx: string | number;
-          upstream_errors: string | number;
-          fallbacks: string | number;
-          tokens_input: string | number;
-          tokens_output: string | number;
-          tokens_cache_read: string | number;
-          tokens_cache_write: string | number;
-          tokens_reasoning: string | number;
-          estimated_spend: number;
-        }[]
-      >`SELECT * FROM gw_metrics_daily ORDER BY day DESC LIMIT 50`,
-    ]);
+    // Neon may use transaction pooling: SET LOCAL applies to this
+    // transaction without relying on startup or persistent session state.
+    const [bucketRows, dailyRows] = await sql.begin(async (tx) => {
+      await tx`SET LOCAL statement_timeout = '3000ms'`;
+      return Promise.all([
+        tx<DbBucketRow[]>`SELECT * FROM gw_metrics_buckets`,
+        tx<
+          {
+            day: string;
+            scope: string;
+            name: string;
+            requests: string | number;
+            requests_2xx: string | number;
+            requests_4xx: string | number;
+            requests_5xx: string | number;
+            upstream_errors: string | number;
+            fallbacks: string | number;
+            tokens_input: string | number;
+            tokens_output: string | number;
+            tokens_cache_read: string | number;
+            tokens_cache_write: string | number;
+            tokens_reasoning: string | number;
+            estimated_spend: number;
+          }[]
+        >`SELECT * FROM gw_metrics_daily ORDER BY day DESC LIMIT 50`,
+      ]);
+    });
 
     const globalRow = bucketRows.find(
       (r) => r.scope === "global" && r.name === "_",
     );
+    // An empty/missing global row is not evidence of zero usage.
+    if (!globalRow) return null;
     const global = serializeBucket(globalRow);
 
     const byProvider: Record<string, ReturnType<typeof serializeBucket>> = {};
@@ -168,18 +170,6 @@ export async function getMetricsSnapshotFromDb() {
       } else if (r.scope === "model") {
         byModel[r.name] = serializeBucket(r);
       }
-    }
-
-    const circuitBreakers: Record<
-      string,
-      { state: string; failures: number; openedAt: number }
-    > = {};
-    for (const b of breakerRows) {
-      circuitBreakers[b.provider] = {
-        state: b.state,
-        failures: b.failures,
-        openedAt: b.opened_at ? Number(b.opened_at) : 0,
-      };
     }
 
     const daily = dailyRows.map((r) => ({
@@ -203,13 +193,10 @@ export async function getMetricsSnapshotFromDb() {
     }));
 
     return {
-      uptime: Math.floor(process.uptime()),
-      activeRequests: 0,
-      activeStreams: 0,
+      metricsSource: "database-snapshot" as const,
       global,
       byProvider,
       byModel,
-      circuitBreakers,
       providers: Object.keys(byProvider),
       modelCount: Object.keys(byModel).length,
       providerCount: Object.keys(byProvider).length,
@@ -220,73 +207,5 @@ export async function getMetricsSnapshotFromDb() {
   } catch (error) {
     console.error("[gateway-metrics] DB fallback failed:", error);
     return null;
-  }
-}
-
-export interface FallbackRoute {
-  id: string;
-  protocol: string;
-  provider: string;
-  priority: number;
-  enabled: boolean;
-  upstreamBaseURL?: string;
-  upstreamModel?: string;
-}
-
-export async function getFallbackRoutes(): Promise<FallbackRoute[]> {
-  const defaults: FallbackRoute[] = [
-    {
-      id: "step-5-preview",
-      protocol: "openai",
-      provider: "stepfun",
-      priority: 1,
-      enabled: true,
-      upstreamBaseURL: "https://api.stepfun.com/v1",
-      upstreamModel: "step-2-16k",
-    },
-    {
-      id: "glm-5.3-flash",
-      protocol: "openai",
-      provider: "zhipu",
-      priority: 1,
-      enabled: true,
-      upstreamBaseURL: "https://open.bigmodel.cn/api/paas/v4",
-      upstreamModel: "glm-4-flash",
-    },
-    {
-      id: "deepseek-v4.1-flash",
-      protocol: "openai",
-      provider: "deepseek",
-      priority: 1,
-      enabled: true,
-      upstreamBaseURL: "https://api.deepseek.com/v1",
-      upstreamModel: "deepseek-chat",
-    },
-  ];
-
-  const sql = getSql();
-  if (!sql) return defaults;
-
-  try {
-    const rows = await sql<{ name: string }[]>`
-      SELECT DISTINCT name FROM gw_metrics_buckets WHERE scope = 'model'
-    `;
-    if (!rows.length) return defaults;
-
-    const existingIds = new Set(defaults.map((d) => d.id));
-    for (const r of rows) {
-      if (!existingIds.has(r.name)) {
-        defaults.push({
-          id: r.name,
-          protocol: "openai",
-          provider: "gateway",
-          priority: 2,
-          enabled: true,
-        });
-      }
-    }
-    return defaults;
-  } catch {
-    return defaults;
   }
 }

@@ -51,8 +51,11 @@ import {
 export function GatewayDashboard() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [metrics, setMetrics] = useState<MetricsResponse | null>(null);
-  const [models, setModels] = useState<ModelInfo[]>([]);
-  const [routes, setRoutes] = useState<RouteInfo[]>([]);
+  const [models, setModels] = useState<ModelInfo[] | null>(null);
+  const [routeData, setRoutes] = useState<RouteInfo[] | null>(null);
+  const routes = useMemo(() => routeData ?? [], [routeData]);
+  const endpointUpdatedRef = useRef<Record<string, number>>({});
+  const [failedEndpoints, setFailedEndpoints] = useState<string[]>([]);
   const [status, setStatus] = useState<
     | "disconnected"
     | "connecting"
@@ -78,18 +81,37 @@ export function GatewayDashboard() {
     setIsRefreshing(true);
 
     try {
+      // A stalled endpoint must not hold every other observation or keep
+      // the refresh lock occupied forever (including a stalled proxy/DB).
+      const signal = AbortSignal.timeout(8000);
       const results = await Promise.allSettled([
         fetch("/api/settings/gateway-metrics?path=/health", {
           cache: "no-store",
+          signal,
+        }).then(async (response) => {
+          if (!response.ok) throw new Error("Unavailable");
+          return response.json();
         }),
         fetch("/api/settings/gateway-metrics?path=/metrics&daily=global", {
           cache: "no-store",
+          signal,
+        }).then(async (response) => {
+          if (!response.ok) throw new Error("Unavailable");
+          return response.json();
         }),
         fetch("/api/settings/gateway-metrics?path=/v1/models", {
           cache: "no-store",
+          signal,
+        }).then(async (response) => {
+          if (!response.ok) throw new Error("Unavailable");
+          return response.json();
         }),
         fetch("/api/settings/gateway-metrics?path=/v1/debug/routes", {
           cache: "no-store",
+          signal,
+        }).then(async (response) => {
+          if (!response.ok) throw new Error("Unavailable");
+          return response.json();
         }),
       ]);
 
@@ -102,30 +124,56 @@ export function GatewayDashboard() {
 
       const failedEndpoints: string[] = [];
 
-      if (healthRes.status === "fulfilled" && healthRes.value.ok) {
-        healthData = await healthRes.value.json();
+      if (
+        healthRes.status === "fulfilled" &&
+        typeof healthRes.value?.activeRequests === "number"
+      ) {
+        healthData = healthRes.value;
       } else {
         failedEndpoints.push("health");
       }
 
-      if (metricsRes.status === "fulfilled" && metricsRes.value.ok) {
-        metricsData = await metricsRes.value.json();
+      if (
+        metricsRes.status === "fulfilled" &&
+        typeof metricsRes.value?.global?.requests === "number"
+      ) {
+        metricsData = metricsRes.value;
       } else {
         failedEndpoints.push("metrics");
       }
 
-      if (modelsRes.status === "fulfilled" && modelsRes.value.ok) {
-        modelsData = await modelsRes.value.json();
+      if (
+        modelsRes.status === "fulfilled" &&
+        Array.isArray(modelsRes.value?.data)
+      ) {
+        modelsData = modelsRes.value;
       } else {
         failedEndpoints.push("models");
       }
 
-      if (routesRes.status === "fulfilled" && routesRes.value.ok) {
-        routesData = await routesRes.value.json();
+      if (
+        routesRes.status === "fulfilled" &&
+        Array.isArray(routesRes.value?.routes)
+      ) {
+        routesData = routesRes.value;
       } else {
         failedEndpoints.push("routes");
       }
 
+      const updated = Date.now();
+      for (const name of ["health", "metrics", "models", "routes"]) {
+        if (!failedEndpoints.includes(name))
+          endpointUpdatedRef.current[name] = updated;
+      }
+      setFailedEndpoints(failedEndpoints);
+      const failedMessage = failedEndpoints
+        .map((name) => {
+          const previous = endpointUpdatedRef.current[name];
+          return previous
+            ? `${name}: stale (last received ${new Date(previous).toLocaleTimeString()})`
+            : `${name}: unavailable`;
+        })
+        .join(" · ");
       if (failedEndpoints.length === 4) {
         consecutiveFailuresRef.current += 1;
         if (lastGoodUpdateRef.current > 0) {
@@ -137,11 +185,7 @@ export function GatewayDashboard() {
               ? "Disconnected — retrying"
               : "Reconnecting",
           );
-          setStaleMessage(
-            `Connection issue — showing data from ${new Date(
-              lastGoodUpdateRef.current,
-            ).toLocaleTimeString()}`,
-          );
+          setStaleMessage(failedMessage);
         } else {
           setStatus("error");
           setStatusText("Error");
@@ -164,12 +208,13 @@ export function GatewayDashboard() {
       setStatusText("Connected");
       setErrorMessage(null);
 
-      if (failedEndpoints.length > 0) {
-        setStaleMessage(
-          `Partial update: ${failedEndpoints.join(", ")} failed — other panels show data from ${new Date(
-            lastGoodUpdateRef.current,
-          ).toLocaleTimeString()}`,
-        );
+      if (
+        failedEndpoints.length > 0 ||
+        metricsData?.metricsSource === "database-snapshot"
+      ) {
+        setStatus("stale");
+        setStatusText("Partial update");
+        setStaleMessage(failedMessage || null);
       } else {
         setStaleMessage(null);
       }
@@ -217,6 +262,10 @@ export function GatewayDashboard() {
     return () => clearInterval(checkStale);
   }, []);
 
+  const databaseSnapshot = metrics?.metricsSource === "database-snapshot";
+  const hasBreakerData = Boolean(
+    health?.circuitBreakers || (!databaseSnapshot && metrics?.circuitBreakers),
+  );
   const g = metrics?.global;
   const requests = g?.requests || 0;
   const upstreamErrors = g?.upstreamErrors || 0;
@@ -224,10 +273,20 @@ export function GatewayDashboard() {
   const cacheRead = g?.tokens?.cacheRead || 0;
   const cacheWrite = g?.tokens?.cacheWrite || 0;
   const estimatedSpend = g?.estimatedSpend || 0;
-  const activeRequests = metrics?.activeRequests ?? health?.activeRequests ?? 0;
-  const activeStreams = metrics?.activeStreams ?? 0;
-  const latency = g?.latency;
-  const ttft = g?.ttft;
+  const activeRequests =
+    (!failedEndpoints.includes("metrics")
+      ? metrics?.activeRequests
+      : undefined) ??
+    health?.activeRequests ??
+    metrics?.activeRequests;
+  const activeStreams =
+    (!failedEndpoints.includes("metrics")
+      ? metrics?.activeStreams
+      : undefined) ??
+    health?.activeStreams ??
+    metrics?.activeStreams;
+  const latency = g?.latency?.count ? g.latency : undefined;
+  const ttft = g?.ttft?.count ? g.ttft : undefined;
   const statusBreakdown = g?.statusBreakdown || {};
   const errorRate = requests > 0 ? (upstreamErrors / requests) * 100 : 0;
 
@@ -257,11 +316,21 @@ export function GatewayDashboard() {
     }
     if (health?.circuitBreakers) {
       for (const [k, v] of Object.entries(health.circuitBreakers)) {
-        if (!states[k]) states[k] = { state: v };
+        if (
+          !states[k] ||
+          (!failedEndpoints.includes("health") &&
+            (failedEndpoints.includes("metrics") || databaseSnapshot))
+        )
+          states[k] = { ...states[k], state: v };
       }
     }
     return states;
-  }, [metrics?.circuitBreakers, health?.circuitBreakers]);
+  }, [
+    metrics?.circuitBreakers,
+    health?.circuitBreakers,
+    failedEndpoints,
+    databaseSnapshot,
+  ]);
 
   const cacheRows = useMemo<CacheModelRow[]>(() => {
     const byModelCache = metrics?.byModel || {};
@@ -309,11 +378,15 @@ export function GatewayDashboard() {
       .toReversed();
   }, [metrics?.daily]);
 
+  const unavailable =
+    isRefreshing && !lastGoodTime ? "Loading…" : "Unavailable";
+  const displayCount = (value: number | undefined) =>
+    value === undefined ? "—" : formatNumber(value);
   const statCards = [
     {
       label: "Upstream attempts",
-      value: formatNumber(requests),
-      sublabel: `${formatNumber(activeRequests)} in-flight · ${formatNumber(activeStreams)} streams`,
+      value: g ? formatNumber(requests) : "—",
+      sublabel: `${displayCount(activeRequests)} in-flight · ${displayCount(activeStreams)} streams`,
       icon: Activity,
       isError: false,
     },
@@ -322,31 +395,37 @@ export function GatewayDashboard() {
       value: latency ? formatLatency(latency.avg ?? latency.p50) : "—",
       sublabel: latency
         ? `p50 ${formatLatency(latency.p50)} · p95 ${formatLatency(latency.p95)}`
-        : "No records yet",
+        : g
+          ? "No records yet"
+          : unavailable,
       icon: Clock,
       isError: false,
     },
     {
       label: "Upstream errors",
-      value: formatNumber(upstreamErrors),
+      value: g ? formatNumber(upstreamErrors) : "—",
       sublabel:
-        requests > 0
+        g && requests > 0
           ? `${errorRate.toFixed(1)}% of attempts`
-          : "No attempts yet",
+          : g
+            ? "No attempts yet"
+            : unavailable,
       icon: AlertTriangle,
       isError: upstreamErrors > 0,
     },
     {
       label: "Total tokens",
-      value: formatNumber(tokensTotal),
-      sublabel: `${formatNumber(cacheRead)} read · ${formatNumber(cacheWrite)} write`,
+      value: g ? formatNumber(tokensTotal) : "—",
+      sublabel: g
+        ? `${formatNumber(cacheRead)} read · ${formatNumber(cacheWrite)} write`
+        : unavailable,
       icon: TrendingUp,
       isError: false,
     },
     {
       label: "Est. spend",
-      value: formatMoney(estimatedSpend),
-      sublabel: "Estimated · all-time",
+      value: g ? formatMoney(estimatedSpend) : "—",
+      sublabel: g ? "Estimated · all-time" : unavailable,
       icon: DollarSign,
       isError: false,
     },
@@ -377,7 +456,7 @@ export function GatewayDashboard() {
             </span>
           ) : lastGoodTime ? (
             <span className="font-mono text-xs tabular-nums text-muted-foreground">
-              Updated {lastGoodTime.toLocaleTimeString()}
+              Last response {lastGoodTime.toLocaleTimeString()}
             </span>
           ) : null}
 
@@ -468,6 +547,12 @@ export function GatewayDashboard() {
       </div>
 
       {/* Banners */}
+      {databaseSnapshot && (
+        <p role="status" className="text-xs text-muted-foreground">
+          Database aggregate: historical totals only. Live gateway metrics
+          unavailable.
+        </p>
+      )}
       {staleMessage && (
         <div className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3 text-xs text-amber-700 dark:text-amber-400">
           <Clock className="size-4 shrink-0" strokeWidth={1.5} />
@@ -528,24 +613,34 @@ export function GatewayDashboard() {
             Traffic &amp; history
           </TabsTrigger>
           <TabsTrigger value="providers" className="text-xs">
-            Providers &amp; breakers ({formatNumber(providerNames.length)})
+            Providers &amp; breakers (
+            {metrics ? formatNumber(providerNames.length) : "—"})
           </TabsTrigger>
           <TabsTrigger value="cache" className="text-xs">
             Cache &amp; latency
           </TabsTrigger>
           <TabsTrigger value="routes" className="text-xs">
-            Routes &amp; models ({formatNumber(routes.length)})
+            Routes &amp; models ({routeData ? formatNumber(routes.length) : "—"}
+            )
           </TabsTrigger>
         </TabsList>
 
         {/* Tab 1: Traffic & History */}
         <TabsContent value="traffic" className="space-y-4">
-          <GatewayDailyTrafficChart dailyRows={dailyRows} />
+          {metrics ? (
+            <GatewayDailyTrafficChart dailyRows={dailyRows} />
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Traffic metrics {unavailable.toLowerCase()}
+            </p>
+          )}
 
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <GatewayLatencyChart latency={latency} ttft={ttft} />
-            <GatewayStatusChart statusBreakdown={statusBreakdown} />
-          </div>
+          {metrics && (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <GatewayLatencyChart latency={latency} ttft={ttft} />
+              <GatewayStatusChart statusBreakdown={statusBreakdown} />
+            </div>
+          )}
 
           {Array.isArray(metrics?.daily) && (
             <div className="overflow-hidden rounded-xl border border-border bg-card">
@@ -648,9 +743,11 @@ export function GatewayDashboard() {
                 </h3>
               </div>
               <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                {formatNumber(
-                  metrics?.providers?.length || providerNames.length,
-                )}{" "}
+                {metrics
+                  ? formatNumber(
+                      metrics.providers?.length ?? providerNames.length,
+                    )
+                  : "—"}{" "}
                 providers
               </span>
             </div>
@@ -658,7 +755,9 @@ export function GatewayDashboard() {
             <div className="overflow-x-auto">
               {providerNames.length === 0 ? (
                 <div className="p-6 text-center text-xs text-muted-foreground">
-                  No provider data yet
+                  {metrics
+                    ? "No provider data yet"
+                    : `Provider metrics ${unavailable.toLowerCase()}`}
                 </div>
               ) : (
                 <Table>
@@ -713,9 +812,18 @@ export function GatewayDashboard() {
                           k.startsWith(`${name}:`),
                       );
 
-                      const worst = worstBreakerState(
-                        matchingKeys.map((k) => cbStates[k]?.state || "closed"),
-                      );
+                      const worst =
+                        matchingKeys.length ||
+                        (hasBreakerData &&
+                          !failedEndpoints.includes("health") &&
+                          !failedEndpoints.includes("metrics") &&
+                          !databaseSnapshot)
+                          ? worstBreakerState(
+                              matchingKeys.map(
+                                (k) => cbStates[k]?.state || "closed",
+                              ),
+                            )
+                          : "unknown";
                       const isStaleOpen =
                         worst === "open" &&
                         matchingKeys.some((k) => {
@@ -825,15 +933,26 @@ export function GatewayDashboard() {
                 </h3>
               </div>
               <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                {formatNumber(breakerEntries.length)} breakers
+                {hasBreakerData ? formatNumber(breakerEntries.length) : "—"}{" "}
+                breakers
               </span>
             </div>
 
             <div className="p-4">
-              {breakerEntries.length === 0 ? (
+              {!hasBreakerData ? (
+                <p className="text-xs text-muted-foreground">
+                  Circuit breaker status {unavailable.toLowerCase()}
+                </p>
+              ) : breakerEntries.length === 0 ? (
                 <div className="flex items-center gap-2 text-xs text-emerald-600 dark:text-emerald-400">
                   <CheckCircle2 className="size-4" strokeWidth={1.5} />
-                  <span>All circuits closed and healthy</span>
+                  <span>
+                    {databaseSnapshot ||
+                    failedEndpoints.includes("health") ||
+                    failedEndpoints.includes("metrics")
+                      ? "No open circuits in available data"
+                      : "All circuits closed and healthy"}
+                  </span>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
@@ -887,13 +1006,21 @@ export function GatewayDashboard() {
 
         {/* Tab 3: Cache & Latency */}
         <TabsContent value="cache" className="space-y-4">
-          <GatewayCacheHitChart
-            cacheRows={cacheRows}
-            avgCachePct={avgCachePct}
-            totalCacheRead={totalCacheRead}
-            totalCacheDenom={totalCacheDenom}
-          />
-          <GatewayLatencyChart latency={latency} ttft={ttft} />
+          {metrics ? (
+            <>
+              <GatewayCacheHitChart
+                cacheRows={cacheRows}
+                avgCachePct={avgCachePct}
+                totalCacheRead={totalCacheRead}
+                totalCacheDenom={totalCacheDenom}
+              />
+              <GatewayLatencyChart latency={latency} ttft={ttft} />
+            </>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Cache metrics {unavailable.toLowerCase()}
+            </p>
+          )}
         </TabsContent>
 
         {/* Tab 4: Routes & Models */}
@@ -910,7 +1037,7 @@ export function GatewayDashboard() {
                 </h3>
               </div>
               <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                {formatNumber(routes.length)} route
+                {routeData ? formatNumber(routes.length) : "—"} route
                 {routes.length === 1 ? "" : "s"}
               </span>
             </div>
@@ -918,7 +1045,9 @@ export function GatewayDashboard() {
             <div className="overflow-x-auto">
               {routes.length === 0 ? (
                 <div className="p-6 text-center text-xs text-muted-foreground">
-                  No routes configured
+                  {routeData
+                    ? "No routes configured"
+                    : `Routes ${unavailable.toLowerCase()}`}
                 </div>
               ) : (
                 <Table>
@@ -1002,15 +1131,17 @@ export function GatewayDashboard() {
                 </h3>
               </div>
               <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                {formatNumber(models.length)} model
-                {models.length === 1 ? "" : "s"}
+                {models ? formatNumber(models.length) : "—"} model
+                {models?.length === 1 ? "" : "s"}
               </span>
             </div>
 
             <div className="p-4">
-              {models.length === 0 ? (
+              {!models?.length ? (
                 <div className="py-4 text-center text-xs text-muted-foreground">
-                  No models available
+                  {models
+                    ? "No models available"
+                    : `Models ${unavailable.toLowerCase()}`}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">

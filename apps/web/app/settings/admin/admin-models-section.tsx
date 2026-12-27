@@ -158,16 +158,20 @@ export function AdminModelsSection() {
   const [data, setData] = useState<AdminModelCatalogRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pendingIds, setPendingIds] = useState<Set<string>>(new Set());
-  const [titleModelId, setTitleModelState] = useState<string | null>(null);
+  const [titleModelId, setTitleModelState] = useState<string | null>();
+  const [titleLoadError, setTitleLoadError] = useState(false);
+  const [titleAttempt, setTitleAttempt] = useState(0);
   const [titlePending, setTitlePending] = useState(false);
-  const [freeTierModelId, setFreeTierModelState] = useState<string | null>(
-    null,
-  );
+  const [freeTierModelId, setFreeTierModelState] = useState<string | null>();
+  const [freeTierLoadError, setFreeTierLoadError] = useState(false);
+  const [freeTierAttempt, setFreeTierAttempt] = useState(0);
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [freeTierPending, setFreeTierPending] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
 
+    setError(null);
     getAdminModelCatalog()
       .then((rows) => {
         if (!cancelled) setData(rows);
@@ -176,22 +180,41 @@ export function AdminModelsSection() {
         if (!cancelled) setError("Failed to load model catalog.");
       });
 
+    return () => {
+      cancelled = true;
+    };
+  }, [catalogAttempt]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setTitleLoadError(false);
     getAdminFreeTierGateStatus()
       .then((settings) => {
         if (!cancelled) setTitleModelState(settings.titleModelId);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setTitleLoadError(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [titleAttempt]);
 
+  useEffect(() => {
+    let cancelled = false;
+    setFreeTierLoadError(false);
     getAdminFreeTierModel()
       .then((modelId) => {
         if (!cancelled) setFreeTierModelState(modelId);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setFreeTierLoadError(true);
+      });
 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [freeTierAttempt]);
 
   const grouped = useMemo(() => {
     if (!data) return [];
@@ -241,6 +264,7 @@ export function AdminModelsSection() {
   }
 
   async function handleTitleModelChange(next: string) {
+    if (titleModelId === undefined || titlePending || !data) return;
     const value = next === "__default__" ? null : next;
     const previous = titleModelId;
     setTitleModelState(value);
@@ -265,6 +289,7 @@ export function AdminModelsSection() {
   }
 
   async function handleFreeTierModelChange(next: string) {
+    if (freeTierModelId === undefined || freeTierPending || !data) return;
     const value = next === "__none__" ? null : next;
     const previous = freeTierModelId;
     setFreeTierModelState(value);
@@ -311,12 +336,16 @@ export function AdminModelsSection() {
             </p>
           </div>
           <Select
-            value={titleModelId ?? "__default__"}
+            value={
+              titleModelId === undefined ? "" : (titleModelId ?? "__default__")
+            }
             onValueChange={handleTitleModelChange}
-            disabled={titlePending || !data}
+            disabled={titlePending || !data || titleModelId === undefined}
           >
             <SelectTrigger className="w-60" aria-label="Chat title model">
-              <SelectValue placeholder="Select a model" />
+              <SelectValue
+                placeholder={titleLoadError ? "Unavailable" : "Loading…"}
+              />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="__default__">
@@ -329,6 +358,15 @@ export function AdminModelsSection() {
               ))}
             </SelectContent>
           </Select>
+          {titleLoadError && (
+            <button
+              type="button"
+              className="min-h-8 text-xs underline"
+              onClick={() => setTitleAttempt((n) => n + 1)}
+            >
+              Retry chat title model
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-border/60 p-3">
@@ -341,12 +379,18 @@ export function AdminModelsSection() {
             </p>
           </div>
           <Select
-            value={freeTierModelId ?? "__none__"}
+            value={
+              freeTierModelId === undefined
+                ? ""
+                : (freeTierModelId ?? "__none__")
+            }
             onValueChange={handleFreeTierModelChange}
-            disabled={freeTierPending || !data}
+            disabled={freeTierPending || !data || freeTierModelId === undefined}
           >
             <SelectTrigger className="w-60" aria-label="Free tier model">
-              <SelectValue placeholder="Select a model" />
+              <SelectValue
+                placeholder={freeTierLoadError ? "Unavailable" : "Loading…"}
+              />
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="__none__">
@@ -360,12 +404,28 @@ export function AdminModelsSection() {
               ))}
             </SelectContent>
           </Select>
+          {freeTierLoadError && (
+            <button
+              type="button"
+              className="min-h-8 text-xs underline"
+              onClick={() => setFreeTierAttempt((n) => n + 1)}
+            >
+              Retry free tier model
+            </button>
+          )}
         </div>
 
         {error ? (
           <div className="flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
             <AlertTriangle className="h-4 w-4" />
             {error}
+            <button
+              type="button"
+              className="ml-auto min-h-8 text-xs underline"
+              onClick={() => setCatalogAttempt((n) => n + 1)}
+            >
+              Retry catalog
+            </button>
           </div>
         ) : data ? (
           grouped.length === 0 ? (

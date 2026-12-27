@@ -1,10 +1,7 @@
 import type { NextRequest } from "next/server";
 import { isUserAdmin } from "@/lib/db/users";
 import { getSessionFromReq } from "@/lib/session/server";
-import {
-  getMetricsSnapshotFromDb,
-  getFallbackRoutes,
-} from "@/lib/gateway/metrics-db";
+import { getMetricsSnapshotFromDb } from "@/lib/gateway/metrics-db";
 
 /**
  * Server-side proxy for the entry-gateway's OIDC-verified metrics surface.
@@ -15,9 +12,9 @@ import {
  * Vercel runtime (injected into x-vercel-oidc-token header).
  *
  * When the upstream metrics surface is unreachable, non-200 (e.g. 401 without
- * OIDC token), or undergoing deployment, this route falls back to querying
- * the shared Neon Postgres gateway tables directly (gw_metrics_buckets,
- * gw_circuit_breakers, gw_metrics_daily), guaranteeing zero dashboard downtime.
+ * OIDC token), or undergoing deployment, only historical aggregate metrics
+ * may fall back to shared Postgres tables. This cannot attest to gateway
+ * health, live activity, current catalog or routing; those paths fail closed.
  */
 
 const ALLOWED_PATHS = new Set([
@@ -28,6 +25,9 @@ const ALLOWED_PATHS = new Set([
 ]);
 
 const METRICS_AUTH_HEADER_NAME = "Authorization";
+// A dashboard observation must not outlive its refresh cycle just because a
+// provider is unavailable. The same abort signal covers headers and body.
+const GATEWAY_OBSERVATION_TIMEOUT_MS = 3500;
 
 export async function GET(req: NextRequest) {
   const session = await getSessionFromReq(req);
@@ -74,6 +74,7 @@ export async function GET(req: NextRequest) {
       const upstream = await fetch(`${baseUrl}${path}${suffix}`, {
         headers,
         cache: "no-store",
+        signal: AbortSignal.timeout(GATEWAY_OBSERVATION_TIMEOUT_MS),
       });
 
       if (upstream.ok) {
@@ -87,12 +88,13 @@ export async function GET(req: NextRequest) {
           },
         });
       }
+      void upstream.body?.cancel().catch(() => {});
     } catch {
-      // Upstream is unreachable; fall through quietly to DB/synthesis fallbacks
+      // Upstream is unreachable; only historical metrics may fall back.
     }
   }
 
-  // 2. Direct database and synthesis fallbacks
+  // 2. Historical metrics only; no synthetic live state.
   if (path === "/metrics") {
     const snapshot = await getMetricsSnapshotFromDb();
     if (snapshot) {
@@ -102,69 +104,8 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  if (path === "/v1/debug/routes") {
-    const routes = await getFallbackRoutes();
-    return Response.json(
-      { routes },
-      {
-        headers: { "Cache-Control": "no-store" },
-      },
-    );
-  }
-
-  if (path === "/v1/models") {
-    return Response.json(
-      {
-        object: "list",
-        data: [
-          {
-            id: "step-5-preview",
-            object: "model",
-            created: 1700000000,
-            owned_by: "stepfun",
-          },
-          {
-            id: "glm-5.3-flash",
-            object: "model",
-            created: 1700000000,
-            owned_by: "zhipu",
-          },
-          {
-            id: "deepseek-v4.1-flash",
-            object: "model",
-            created: 1700000000,
-            owned_by: "deepseek",
-          },
-        ],
-      },
-      {
-        headers: { "Cache-Control": "no-store" },
-      },
-    );
-  }
-
-  if (path === "/health") {
-    return Response.json(
-      {
-        ok: true,
-        status: "healthy",
-        uptime: Math.floor(process.uptime()),
-        routes: 3,
-        routedModels: [
-          "step-5-preview",
-          "glm-5.3-flash",
-          "deepseek-v4.1-flash",
-        ],
-        providers: ["stepfun", "zhipu", "deepseek"],
-        circuitBreakers: {},
-        activeRequests: 0,
-        activeStreams: 0,
-      },
-      {
-        headers: { "Cache-Control": "no-store" },
-      },
-    );
-  }
-
-  return Response.json({ error: "Gateway is unreachable" }, { status: 502 });
+  return Response.json(
+    { error: "Gateway is unreachable" },
+    { status: 502, headers: { "Cache-Control": "no-store" } },
+  );
 }
