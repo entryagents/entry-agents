@@ -108,7 +108,12 @@ export function SessionsIndexShell() {
   const { mutate: globalMutate } = useSWRConfig();
   const { createSession } = useSessionsShell();
   const { sessions } = useSessions({ enabled: true, includeArchived: false });
-  const { projects, createProject, createRepoProject } = useProjects({
+  const {
+    projects,
+    loading: projectMetadataLoading,
+    createProject,
+    createRepoProject,
+  } = useProjects({
     enabled: true,
   });
   const { preferences } = useUserPreferences();
@@ -620,6 +625,8 @@ export function SessionsIndexShell() {
                 <NewChatBranchPicker
                   owner={selectedTarget.repoOwner}
                   repo={selectedTarget.repoName}
+                  knownDefaultBranch={selectedTarget.defaultBranch}
+                  metadataPending={projectMetadataLoading}
                   selectedBranch={selectedBranch}
                   isNewBranch={isNewBranch}
                   onChange={({ branch, isNewBranch: nextNew }) => {

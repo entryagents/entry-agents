@@ -49,6 +49,13 @@ const project: Project = {
   createdAt: new Date("2026-01-01T00:00:00Z"),
   updatedAt: new Date("2026-01-01T00:00:00Z"),
 };
+const secondProject: Project = {
+  ...project,
+  id: "fixture-second",
+  name: "second-repo",
+  repoName: "second-repo",
+  defaultBranch: "release",
+};
 const json = (data: unknown, status = 200) =>
   Promise.resolve(
     new Response(JSON.stringify(data), {
@@ -71,7 +78,13 @@ export function installPublicFixture(state: string, record: RecordCall) {
       );
       const method =
         init?.method ?? (input instanceof Request ? input.method : "GET");
-      record("public-request", { path: url.pathname, method });
+      record("public-request", {
+        path: url.pathname,
+        method,
+        limit: url.searchParams.get("limit"),
+        query: url.searchParams.get("query"),
+        repo: url.searchParams.get("repo"),
+      });
       if (url.origin !== location.origin || method !== "GET")
         return json(
           { error: "Fixture blocks external and mutation requests" },
@@ -90,6 +103,38 @@ export function installPublicFixture(state: string, record: RecordCall) {
         );
       if (url.pathname === "/api/github/branches") {
         branchAttempts++;
+        if (state === "branch-bounded") {
+          if (url.searchParams.get("repo") === "second-repo")
+            return json({
+              branches: ["release"],
+              defaultBranch: "release",
+              incomplete: false,
+            });
+          const query = url.searchParams.get("query");
+          if (query === "slow")
+            return new Promise<Response>((resolve) =>
+              setTimeout(
+                () =>
+                  void json({
+                    branches: ["slow/old-repo"],
+                    defaultBranch: "wrong-old",
+                    incomplete: false,
+                  }).then(resolve),
+                1000,
+              ),
+            );
+          if (query)
+            return json({
+              branches: query === "remote" ? ["remote/beyond-cap"] : [],
+              defaultBranch: "trunk",
+              incomplete: false,
+            });
+          return json({
+            branches: ["trunk", "feature/local-substring"],
+            defaultBranch: "trunk",
+            incomplete: true,
+          });
+        }
         if (state === "branch-error" && branchAttempts === 1)
           return json({ error: "Fixture unavailable" }, 503);
         if (state === "branch-loading") return new Promise<Response>(() => {});
@@ -100,10 +145,25 @@ export function installPublicFixture(state: string, record: RecordCall) {
             "feature/very-long-branch-name-for-the-branch-picker",
           ],
           defaultBranch: "develop",
+          incomplete: false,
         });
       }
       if (url.pathname === "/api/projects")
-        return json({ projects: state === "new-empty" ? [] : [project] });
+        return json({
+          projects:
+            state === "new-empty"
+              ? []
+              : state === "branch-bounded"
+                ? [project, secondProject]
+                : [
+                    {
+                      ...project,
+                      ...(state === "branch-error" || state === "branch-loading"
+                        ? { defaultBranch: null }
+                        : {}),
+                    },
+                  ],
+        });
       if (url.pathname === "/api/sessions")
         return json({ sessions: [], archivedCount: 0 });
       if (url.pathname === "/api/billing/me")

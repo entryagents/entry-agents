@@ -385,6 +385,7 @@ export async function fetchGitHubBranches(
 
   const allBranches: string[] = [];
   let page = 1;
+  let incomplete = false;
   const perPage = normalizedLimit ?? 100;
   const maxPages = normalizedLimit ? 1 : 50;
 
@@ -396,19 +397,26 @@ export async function fetchGitHubBranches(
 
     if (!branches) {
       if (page === 1) return null;
+      incomplete = true;
       break;
     }
     if (branches.length === 0) break;
 
     allBranches.push(...branches.map((b) => b.name));
     if (normalizedLimit && allBranches.length >= normalizedLimit) {
+      incomplete = true;
       break;
     }
     if (branches.length < perPage) break;
+    if (page === maxPages) incomplete = true;
     page++;
   }
 
-  if (normalizedLimit && !allBranches.includes(defaultBranch)) {
+  if (
+    normalizedLimit &&
+    allBranches.length > 0 &&
+    !allBranches.includes(defaultBranch)
+  ) {
     allBranches.push(defaultBranch);
   }
 
@@ -423,5 +431,7 @@ export async function fetchGitHubBranches(
       ? allBranches.slice(0, normalizedLimit)
       : allBranches,
     defaultBranch,
+    incomplete:
+      incomplete || !!(normalizedLimit && allBranches.length > normalizedLimit),
   };
 }

@@ -127,6 +127,7 @@ async function fetchMatchingBranches(
 ): Promise<{
   branches: string[];
   defaultBranch: string;
+  incomplete: boolean;
 } | null> {
   const normalizedLimit = normalizeGitHubLimit(limit);
   const response = await fetch(
@@ -136,10 +137,6 @@ async function fetchMatchingBranches(
       cache: "no-store",
     },
   );
-
-  if (response.status === 404) {
-    return { branches: [], defaultBranch };
-  }
 
   if (!response.ok) {
     return null;
@@ -156,6 +153,9 @@ async function fetchMatchingBranches(
   return {
     branches: normalizedLimit ? branches.slice(0, normalizedLimit) : branches,
     defaultBranch,
+    incomplete:
+      !!(normalizedLimit && branches.length > normalizedLimit) ||
+      /rel="next"/.test(response.headers.get("link") ?? ""),
   };
 }
 
@@ -167,6 +167,7 @@ async function fetchPublicGitHubBranches(
 ): Promise<{
   branches: string[];
   defaultBranch: string;
+  incomplete: boolean;
 } | null> {
   const repoInfo = await fetchGitHubRepoInfo(owner, repo);
   if (!repoInfo) {
@@ -180,6 +181,7 @@ async function fetchPublicGitHubBranches(
 
   const normalizedLimit = normalizeGitHubLimit(limit);
   const branches: string[] = [];
+  let incomplete = false;
 
   const perPage = normalizedLimit ?? 100;
   const maxPages = normalizedLimit ? 1 : 10;
@@ -196,6 +198,7 @@ async function fetchPublicGitHubBranches(
       if (page === 1) {
         return null;
       }
+      incomplete = true;
       break;
     }
 
@@ -205,6 +208,7 @@ async function fetchPublicGitHubBranches(
       if (page === 1) {
         return null;
       }
+      incomplete = true;
       break;
     }
     if (pageBranches.length === 0) {
@@ -216,15 +220,21 @@ async function fetchPublicGitHubBranches(
     }
 
     if (normalizedLimit && branches.length >= normalizedLimit) {
+      incomplete = true;
       break;
     }
 
     if (pageBranches.length < perPage) {
       break;
     }
+    if (page === maxPages) incomplete = true;
   }
 
-  if (normalizedLimit && !branches.includes(defaultBranch)) {
+  if (
+    normalizedLimit &&
+    branches.length > 0 &&
+    !branches.includes(defaultBranch)
+  ) {
     branches.push(defaultBranch);
   }
 
@@ -233,6 +243,8 @@ async function fetchPublicGitHubBranches(
   return {
     branches: normalizedLimit ? branches.slice(0, normalizedLimit) : branches,
     defaultBranch,
+    incomplete:
+      incomplete || !!(normalizedLimit && branches.length > normalizedLimit),
   };
 }
 
@@ -245,6 +257,7 @@ async function fetchAuthenticatedGitHubBranchMatches(
 ): Promise<{
   branches: string[];
   defaultBranch: string;
+  incomplete: boolean;
 } | null> {
   const repoInfo = await fetchGitHubRepoInfo(owner, repo, token);
   if (!repoInfo) {
