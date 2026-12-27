@@ -586,6 +586,69 @@ describe("active context measurement provenance", () => {
       measuredModelName: "Model A",
     });
   });
+  test("explicit unknown or invalid windows do not invent a measured ratio", () => {
+    const missing = receipt("missing", "missing", 51_000);
+    const unknown = deriveContextWindowBreakdown([missing], "missing", opts);
+    expect(unknown.max).toBe(0);
+    expect(unknown.total).toBe(51_000);
+    expect(unknown.provenance).toEqual({
+      kind: "estimate",
+      reason: "unknown-window",
+      measuredModelName: "missing",
+    });
+    const override = deriveContextWindowBreakdown(
+      [missing],
+      "missing",
+      opts,
+      128_000,
+    );
+    expect(override.max).toBe(128_000);
+    expect(override.provenance).toEqual({
+      kind: "measured",
+      modelId: "missing",
+    });
+    for (const invalid of [0, -1, NaN, Infinity]) {
+      const result = deriveContextWindowBreakdown(
+        [receipt("bad", "b", 51_000)],
+        "b",
+        [a, { ...b, contextWindow: invalid }],
+        invalid,
+      );
+      expect(result.max).toBe(0);
+      expect(result.provenance.kind).toBe("estimate");
+    }
+    const fallback = deriveContextWindowBreakdown(
+      [receipt("known", "b", 51_000)],
+      "b",
+      opts,
+      Infinity,
+    );
+    expect(fallback.max).toBe(128_000);
+    expect(fallback.provenance).toEqual({ kind: "measured", modelId: "b" });
+  });
+  test("a legacy fallback step lacking a producing model ID is not attributed to the current message model", () => {
+    const legacy = makeAssistantMessage("legacy", {
+      modelId: "b",
+      lastStepUsage: usage(0),
+      stepBreakdown: [
+        { stepNumber: 1, finishReason: "tool-calls", usage: usage(110_000) },
+        { stepNumber: 2, modelId: "b", finishReason: "error", usage: usage(0) },
+      ],
+    });
+    const result = deriveContextWindowBreakdown([legacy], "b", opts);
+    expect(result.total).toBe(110_000);
+    expect(result.provenance).toEqual({
+      kind: "estimate",
+      reason: "unknown-model",
+    });
+    expect(
+      deriveContextWindowBreakdown(
+        [receipt("direct-only", "b", 51_000)],
+        "b",
+        opts,
+      ).provenance,
+    ).toEqual({ kind: "measured", modelId: "b" });
+  });
   test("Auto uses actual step catalog window only; unknown catalog has no invented denominator", () => {
     const auto = makeAssistantMessage("auto", {
       modelId: "auto",

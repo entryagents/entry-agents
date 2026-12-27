@@ -7,7 +7,7 @@ import {
 } from "@/lib/chat/usage-extract";
 import type { ModelOption } from "@/lib/model-options";
 import { isPartialCacheWriteReceipt } from "@entry-agents/agent/cache-usage";
-import { DEFAULT_CONTEXT_LIMIT, estimateModelUsageCost } from "@/lib/models";
+import { estimateModelUsageCost } from "@/lib/models";
 
 /**
  * Context categories in steps of monochrome ivory, brightest first —
@@ -67,7 +67,7 @@ export type ContextUsageProvenance =
   | { kind: "measured"; modelId: string }
   | {
       kind: "estimate";
-      reason: "model-changed" | "auto-route";
+      reason: "model-changed" | "auto-route" | "unknown-window";
       measuredModelName: string;
     }
   | { kind: "estimate"; reason: "unknown-model" | "compaction" };
@@ -77,6 +77,8 @@ export function contextEstimateDescription(
 ): string | null {
   if (provenance.kind !== "estimate") return null;
   if (provenance.reason === "compaction") return "Estimated after compaction.";
+  if (provenance.reason === "unknown-window")
+    return `Last measured on ${provenance.measuredModelName}. The selected model’s context limit is unavailable.`;
   if (provenance.reason === "auto-route")
     return `Last measured on ${provenance.measuredModelName}. Auto may route to a different model.`;
   if (provenance.reason === "model-changed")
@@ -259,7 +261,8 @@ export function deriveContextWindowBreakdown(
       latestUsageIsCompaction = Boolean(meta.isCompactionNotice);
       // The step receipt carries the producing model, unlike message-level
       // modelId which can advance on a failed or fallback attempt. When both
-      // direct and step receipts exist but disagree, do not invent provenance.
+      // direct and step receipts exist but disagree, or a legacy step has no
+      // own model ID, do not inherit a potentially newer message model ID.
       const stepUsage = lastMeasuredStep?.usage;
       const matchingStep =
         !directUsage ||
@@ -268,7 +271,7 @@ export function deriveContextWindowBreakdown(
       latestUsageModelId = !latestUsageIsCompaction
         ? lastMeasuredStep
           ? matchingStep
-            ? (lastMeasuredStep.modelId ?? meta.modelId)
+            ? lastMeasuredStep.modelId
             : undefined
           : meta.modelId
         : undefined;
@@ -395,6 +398,16 @@ export function deriveContextWindowBreakdown(
   // Auto has no single context limit. Only use the last actual routed model's
   // known catalog window for a display estimate; never invent one.
   const windowOption = isAuto ? measuredModel : activeOption;
+  function validWindow(value: number | null | undefined): number | undefined {
+    return typeof value === "number" && Number.isFinite(value) && value > 0
+      ? value
+      : undefined;
+  }
+  const max = isAuto
+    ? (validWindow(windowOption?.contextWindow) ?? 0)
+    : (validWindow(contextLimitOverride) ??
+      validWindow(activeOption?.contextWindow) ??
+      0);
   const provenance: ContextUsageProvenance =
     latestTotal <= 0
       ? { kind: "awaiting" }
@@ -408,26 +421,19 @@ export function deriveContextWindowBreakdown(
                 reason: "auto-route",
                 measuredModelName: measuredModel?.label ?? receiptModelId,
               }
-            : receiptModelId === effectiveModelId
-              ? { kind: "measured", modelId: receiptModelId }
-              : {
+            : receiptModelId !== effectiveModelId
+              ? {
                   kind: "estimate",
                   reason: "model-changed",
                   measuredModelName: measuredModel?.label ?? receiptModelId,
-                };
-  const routedLimit = windowOption?.contextWindow;
-  const max = isAuto
-    ? typeof routedLimit === "number" &&
-      Number.isFinite(routedLimit) &&
-      routedLimit > 0
-      ? routedLimit
-      : 0
-    : ((typeof contextLimitOverride === "number" && contextLimitOverride > 0
-        ? contextLimitOverride
-        : undefined) ??
-      activeOption?.contextWindow ??
-      DEFAULT_CONTEXT_LIMIT);
-
+                }
+              : max <= 0
+                ? {
+                    kind: "estimate",
+                    reason: "unknown-window",
+                    measuredModelName: measuredModel?.label ?? receiptModelId,
+                  }
+                : { kind: "measured", modelId: receiptModelId };
   const thresholdRatio =
     typeof compactionThresholdOverride === "number" &&
     compactionThresholdOverride > 0 &&

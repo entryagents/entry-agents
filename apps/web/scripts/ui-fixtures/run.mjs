@@ -1293,6 +1293,19 @@ async function contextSwitchCheck(page, viewport, theme, state, name) {
     assert.ok(compact.includes("Estimated after compaction."), compact);
     await capture(page, name + "-compaction-estimate");
     await dismiss();
+    await select("Fixture no limit");
+    await page.evaluate("window.fixtureReceiptNoLimit()");
+    await open();
+    equal(await label(), "Context window unavailable");
+    const unknownExplicit = await detail();
+    assert.ok(
+      unknownExplicit.includes("Last receipt: 28.0k tokens") &&
+        unknownExplicit.includes("Last measured on Fixture no limit") &&
+        unknownExplicit.includes("context limit is unavailable"),
+      unknownExplicit,
+    );
+    await capture(page, name + "-explicit-unknown");
+    await dismiss();
   }
   const height = await page.evaluate(
     "document.querySelector('.sable-cmp-card').getBoundingClientRect().height",

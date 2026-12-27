@@ -75,7 +75,13 @@ const switchB: ModelOption = {
   provider: "openai",
   contextWindow: 128_000,
 };
-const switchOptions = [switchA, switchB];
+const switchUnknown: ModelOption = {
+  id: "fixture-no-limit",
+  label: "Fixture no limit",
+  shortLabel: "Fixture no limit",
+  provider: "fixture",
+};
+const switchOptions = [switchA, switchB, switchUnknown];
 function receipt(
   id: string,
   modelId: string,
@@ -177,6 +183,11 @@ function ComposerBody() {
         setSwitchMessages((prev) => [
           ...prev,
           receipt("unknown", "fixture-unlisted", 40_000),
+        ]),
+      fixtureReceiptNoLimit: () =>
+        setSwitchMessages((prev) => [
+          ...prev,
+          receipt("explicit-no-limit", "fixture-no-limit", 28_000),
         ]),
       fixtureReceiptNoIdentity: () =>
         setSwitchMessages((prev) => [
