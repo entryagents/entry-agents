@@ -20,6 +20,7 @@ type FakeSession = {
   // trips TS's literal-narrowing on object property reads across awaited
   // calls -- this is a test fixture, not the real session record.
   status: string;
+  kind: "interactive" | "pr_review" | "automation";
   prNumber: number | null;
   prStatus: string | null;
   repoOwner: string;
@@ -223,6 +224,7 @@ describe("POST /api/github/webhook (pull_request)", () => {
     linkedSessions = [
       {
         id: "session-1",
+        kind: "pr_review",
         status: "running",
         prNumber: 42,
         prStatus: "open",
@@ -241,6 +243,53 @@ describe("POST /api/github/webhook (pull_request)", () => {
     expect(archiveSessionCalls).toHaveLength(1);
     expect(linkedSessions[0].status).toBe("archived");
   });
+
+  test.each([false, true])(
+    "closing a PR (merged=%s) does not unexpectedly archive an interactive workspace",
+    async (merged) => {
+      linkedSessions.push({
+        ...linkedSessions[0],
+        id: "interactive-session",
+        kind: "interactive",
+      });
+      linkedSessions.push({
+        ...linkedSessions[0],
+        id: "automation-session",
+        kind: "automation",
+      });
+      const res = await postPullRequestEvent(closedPayload(merged));
+      const body = (await res.json()) as {
+        archivedSessions: number;
+        updatedSessions: number;
+      };
+
+      expect(res.status).toBe(200);
+      expect(body.archivedSessions).toBe(2);
+      expect(body.updatedSessions).toBe(3);
+      expect(archiveSessionCalls.map((call) => call.id)).toEqual([
+        "session-1",
+        "automation-session",
+      ]);
+      const prStatus = merged ? "merged" : "closed";
+      expect(linkedSessions).toEqual([
+        expect.objectContaining({
+          kind: "pr_review",
+          status: "archived",
+          prStatus,
+        }),
+        expect.objectContaining({
+          kind: "interactive",
+          status: "running",
+          prStatus,
+        }),
+        expect.objectContaining({
+          kind: "automation",
+          status: "archived",
+          prStatus,
+        }),
+      ]);
+    },
+  );
 
   test("does not re-archive on a redelivered closed-PR event after the user unarchived", async () => {
     // First delivery: closes + archives normally.

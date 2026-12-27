@@ -33,6 +33,7 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 import type { SessionWithUnread } from "@/hooks/use-sessions";
+import { filterInteractiveHistory } from "@/lib/sessions/interactive-history";
 
 const MAX_PALETTE_SESSIONS = 10;
 
@@ -100,7 +101,12 @@ export function CommandPalette({
           sessions?: SessionWithUnread[];
         } | null;
         if (Array.isArray(data?.sessions)) {
-          setSessions(data.sessions.slice(0, MAX_PALETTE_SESSIONS));
+          setSessions(
+            filterInteractiveHistory(data.sessions, "active").slice(
+              0,
+              MAX_PALETTE_SESSIONS,
+            ),
+          );
         }
       })
       .catch(() => {

@@ -24,10 +24,8 @@ async function GitHubLayoutContent({ children }: GitHubLayoutProps) {
     getSessionsWithUnreadByUserId(session.user.id, {
       status: "active",
       excludeDesktop: true,
-      includeAllKinds: true,
     }),
     getArchivedSessionCountByUserId(session.user.id, {
-      includeAllKinds: true,
       excludeDesktop: true,
     }),
   ]);

@@ -161,13 +161,11 @@ export async function GET(req: Request) {
     const [sessions, archivedCount] = await Promise.all([
       getSessionsWithUnreadByUserId(session.user.id, {
         status: "archived",
-        includeAllKinds: true,
         excludeDesktop: true,
         limit,
         offset,
       }),
       getArchivedSessionCountByUserId(session.user.id, {
-        includeAllKinds: true,
         excludeDesktop: true,
       }),
     ]);
@@ -188,11 +186,9 @@ export async function GET(req: Request) {
     const [sessions, archivedCount] = await Promise.all([
       getSessionsWithUnreadByUserId(session.user.id, {
         status: "active",
-        includeAllKinds: true,
         excludeDesktop: true,
       }),
       getArchivedSessionCountByUserId(session.user.id, {
-        includeAllKinds: true,
         excludeDesktop: true,
       }),
     ]);
@@ -201,10 +197,14 @@ export async function GET(req: Request) {
   }
 
   const sessions = await getSessionsWithUnreadByUserId(session.user.id, {
-    includeAllKinds: true,
     excludeDesktop: true,
   });
-  return Response.json({ sessions });
+  // The client shares this cache with the active-list request. Preserve
+  // the archived count even when another consumer fetched the full list.
+  return Response.json({
+    sessions,
+    archivedCount: sessions.filter((item) => item.status === "archived").length,
+  });
 }
 
 export async function POST(req: Request) {

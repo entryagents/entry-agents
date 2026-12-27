@@ -32,9 +32,12 @@ mock.module("@/lib/db/sessions", () => ({
 }));
 mock.module("@/lib/db/projects", () => ({ getProjectById: async () => null }));
 mock.module("@/lib/db/users", () => ({ isUserAdmin: async () => false }));
-mock.module("@/lib/sandbox/archive-session", () => ({
-  archiveSession: mock(async () => ({ session: sessionRecord })),
-}));
+const archiveSession = mock(
+  async (_id: string, options: { update: Record<string, unknown> }) => ({
+    session: { ...sessionRecord, ...options.update },
+  }),
+);
+mock.module("@/lib/sandbox/archive-session", () => ({ archiveSession }));
 const { PATCH, DELETE } = await import("./route");
 function patch(body: Record<string, unknown>) {
   return PATCH(
@@ -126,6 +129,24 @@ describe("session policy fields", () => {
       { params: Promise.resolve({ sessionId: "session" }) },
     );
     expect(res.status).toBe(200);
+  });
+
+  test("user can still explicitly archive their interactive PR workspace", async () => {
+    sessionRecord = {
+      ...sessionRecord,
+      kind: "interactive",
+      readOnlyGithub: false,
+      status: "running",
+      prStatus: "merged",
+    };
+    const response = await patch({ status: "archived" });
+    expect(response.status).toBe(200);
+    expect(archiveSession).toHaveBeenCalledWith("session", {
+      currentSession: sessionRecord,
+      update: { status: "archived" },
+      logPrefix: "[Sessions]",
+    });
+    expect((await response.json()).session.status).toBe("archived");
   });
 
   test("normal interactive session title updates continue", async () => {

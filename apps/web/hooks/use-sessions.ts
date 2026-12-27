@@ -1,12 +1,13 @@
 "use client";
 
 import type { SandboxType } from "@/components/sandbox-selector-compact";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { toast } from "sonner";
 import useSWR, { useSWRConfig } from "swr";
 import type { Chat, Session } from "@/lib/db/schema";
 import type { VercelProjectSelection } from "@/lib/vercel/types";
 import { fetcher } from "@/lib/swr";
+import { filterInteractiveHistory } from "@/lib/sessions/interactive-history";
 
 export type SessionWithUnread = Pick<
   Session,
@@ -141,7 +142,14 @@ export function useSessions(options?: {
     void mutate((current) => current ?? initialData, { revalidate: false });
   }, [enabled, initialData, mutate]);
 
-  const sessions = data?.sessions ?? [];
+  const sessions = useMemo(
+    () =>
+      filterInteractiveHistory(
+        data?.sessions ?? [],
+        includeArchived ? "all" : "active",
+      ),
+    [data?.sessions, includeArchived],
+  );
   const archivedCount = data?.archivedCount ?? 0;
 
   const createSession = useCallback(
