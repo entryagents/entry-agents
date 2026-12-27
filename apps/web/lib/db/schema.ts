@@ -1075,6 +1075,8 @@ export const creditLots = pgTable(
       table.userId,
       table.expiresAt,
     ),
+    // Composite owner FK target for the staged shared hold allocations.
+    uniqueIndex("credit_lots_id_owner_idx").on(table.id, table.userId),
   ],
 );
 
@@ -2246,6 +2248,108 @@ export const userImageModelPreferences = pgTable(
     check(
       "user_image_preference_model_shape",
       sql`(${t.modelId} IS NULL OR ${t.modelId} ~ '^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}$')`,
+    ),
+  ],
+);
+
+// Shared account credit holds foundation, deliberately not activated by any
+// runtime producer. Owner + lot identity remain immutable for exact settlement.
+export const creditOperationHolds = pgTable(
+  "credit_operation_holds",
+  {
+    id: text("id").primaryKey(),
+    owner: text("owner")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    attempt: text("attempt").notNull(),
+    producer: text("producer", {
+      enum: ["language", "image", "sandbox", "compaction", "other"],
+    }).notNull(),
+    model: text("model").notNull(),
+    tariff: text("tariff").notNull(),
+    maximumMicros: integer("maximum_micros").notNull(),
+    state: text("state", {
+      enum: [
+        "held",
+        "dispatched",
+        "unknown",
+        "settled",
+        "blocked",
+        "cancelled",
+      ],
+    }).notNull(),
+    receiptKey: text("receipt_key"),
+    receiptDigest: text("receipt_digest"),
+    billedMicros: integer("billed_micros"),
+    chargedCents: integer("charged_cents"),
+    balanceAfter: integer("balance_after"),
+    blockedReason: text("blocked_reason"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+    dispatchedAt: timestamp("dispatched_at"),
+    receiptRecordedAt: timestamp("receipt_recorded_at"),
+    settledAt: timestamp("settled_at"),
+  },
+  (t) => [
+    uniqueIndex("credit_operation_holds_owner_attempt_idx").on(
+      t.owner,
+      t.attempt,
+    ),
+    uniqueIndex("credit_operation_holds_id_owner_idx").on(t.id, t.owner),
+    uniqueIndex("credit_operation_holds_receipt_key_idx").on(t.receiptKey),
+    index("credit_operation_holds_owner_state_idx").on(t.owner, t.state),
+    check("credit_operation_holds_max_positive", sql`${t.maximumMicros}>0`),
+    check(
+      "credit_operation_holds_identity_shape",
+      sql`${t.id} ~ '^[a-f0-9]{64}$' AND ${t.tariff} ~ '^[a-f0-9]{64}$' AND length(${t.attempt}) BETWEEN 1 AND 192 AND length(${t.model}) BETWEEN 1 AND 192 AND ${t.producer} IN ('language','image','sandbox','compaction','other')`,
+    ),
+    check(
+      "credit_operation_holds_dispatch_shape",
+      sql`((${t.state} IN ('held','cancelled') AND ${t.dispatchedAt} IS NULL) OR (${t.state} IN ('dispatched','unknown','settled','blocked') AND ${t.dispatchedAt} IS NOT NULL))`,
+    ),
+    check(
+      "credit_operation_holds_receipt_shape",
+      sql`((${t.state} IN ('settled','blocked') AND ${t.receiptKey} IS NOT NULL AND ${t.receiptKey} ~ '^[a-f0-9]{64}$' AND ${t.receiptDigest} IS NOT NULL AND ${t.receiptDigest} ~ '^[a-f0-9]{64}$' AND ${t.billedMicros} IS NOT NULL AND ${t.billedMicros}>=0 AND ${t.receiptRecordedAt} IS NOT NULL) OR (${t.state} NOT IN ('settled','blocked') AND ${t.receiptKey} IS NULL AND ${t.receiptDigest} IS NULL AND ${t.billedMicros} IS NULL AND ${t.receiptRecordedAt} IS NULL))`,
+    ),
+    check(
+      "credit_operation_holds_terminal_shape",
+      sql`((${t.state}='settled' AND ${t.chargedCents} IS NOT NULL AND ${t.chargedCents}>=0 AND ${t.balanceAfter} IS NOT NULL AND ${t.billedMicros}<=${t.maximumMicros} AND ${t.settledAt} IS NOT NULL AND ${t.blockedReason} IS NULL) OR (${t.state}='blocked' AND ${t.chargedCents} IS NULL AND ${t.balanceAfter} IS NULL AND ${t.settledAt} IS NULL AND ${t.blockedReason} IS NOT NULL) OR (${t.state} NOT IN ('settled','blocked') AND ${t.chargedCents} IS NULL AND ${t.balanceAfter} IS NULL AND ${t.settledAt} IS NULL AND ${t.blockedReason} IS NULL))`,
+    ),
+  ],
+);
+
+export const creditOperationHoldLots = pgTable(
+  "credit_operation_hold_lots",
+  {
+    holdId: text("hold_id").notNull(),
+    owner: text("owner").notNull(),
+    lotId: text("lot_id").notNull(),
+    sequence: integer("sequence").notNull(),
+    reservedCents: integer("reserved_cents").notNull(),
+    expiresAt: timestamp("expires_at").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.holdId, t.sequence] }),
+    uniqueIndex("credit_operation_hold_lots_identity_idx").on(
+      t.holdId,
+      t.lotId,
+    ),
+    index("credit_operation_hold_lots_owner_lot_idx").on(t.owner, t.lotId),
+    foreignKey({
+      columns: [t.holdId, t.owner],
+      foreignColumns: [creditOperationHolds.id, creditOperationHolds.owner],
+      name: "credit_operation_hold_lots_hold_owner_fk",
+    }).onDelete("cascade"),
+    // Never redirect an allocation to another user's lot or silently delete
+    // original attribution. Owner deletion cascades through its hold rows.
+    foreignKey({
+      columns: [t.lotId, t.owner],
+      foreignColumns: [creditLots.id, creditLots.userId],
+      name: "credit_operation_hold_lots_lot_owner_fk",
+    }),
+    check(
+      "credit_operation_hold_lots_positive",
+      sql`${t.sequence}>=0 AND ${t.sequence}<256 AND ${t.reservedCents}>0`,
     ),
   ],
 );
