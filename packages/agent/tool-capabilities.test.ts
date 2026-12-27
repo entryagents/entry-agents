@@ -3,6 +3,7 @@ import { openAgent } from "./open-agent";
 
 const originalFetch = globalThis.fetch;
 const requests: string[][] = [];
+const messages: string[] = [];
 const model = {
   id: "fixture/model",
   gatewayProtocols: ["openai-chat"],
@@ -27,14 +28,17 @@ const vercel = {
 };
 beforeEach(() => {
   requests.length = 0;
+  messages.length = 0;
   globalThis.fetch = Object.assign(
     async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       if (String(input) !== "https://fixture.invalid/v1/chat/completions")
         throw new Error("Blocked external request");
       const body = JSON.parse(String(init?.body)) as {
         tools?: Array<{ function: { name: string } }>;
+        messages?: unknown;
       };
       requests.push(body.tools?.map((tool) => tool.function.name) ?? []);
+      messages.push(JSON.stringify(body.messages ?? []));
       return Response.json({
         id: "fixture-completion",
         model: "fixture/model",
@@ -66,6 +70,12 @@ test("provider receives no native Vercel/image tool when host context unavailabl
   expect(requests[0]).not.toContain("generate_image");
   expect(requests[0]).not.toContain("vercel_cli");
   expect(requests[0]).not.toContain("vercel_api");
+  expect(messages[0]).toContain(
+    "Native image generation is temporarily unavailable",
+  );
+  expect(messages[0]).not.toContain(
+    "Native image generation is not configured",
+  );
 });
 test("connected Vercel and configured image tools remain declared", async () => {
   await openAgent.generate({
@@ -107,7 +117,7 @@ test("direct execution still fails closed without capability context", async () 
   const cliResult = await vercelCliTool().execute!({ args: "whoami" }, context);
   expect(imageResult).toMatchObject({
     success: false,
-    error: expect.stringContaining("not configured"),
+    error: expect.stringContaining("temporarily unavailable"),
   });
   expect(apiResult).toMatchObject({
     success: false,
