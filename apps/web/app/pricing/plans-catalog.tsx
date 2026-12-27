@@ -477,7 +477,7 @@ export function PlansCatalog({
             Unable to verify your account. Checkout is paused.
             <button
               type="button"
-              className="ml-2 underline"
+              className="ml-2 inline-flex min-h-8 items-center rounded-sm underline focus-visible:outline-2 focus-visible:outline-ring"
               onClick={() => {
                 setAuthError(false);
                 setMe(undefined);

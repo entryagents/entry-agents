@@ -1,0 +1,377 @@
+// Opt-in local settings route contract. Uses the existing CDP driver.
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { launchChrome, createPage } from "./chromium.mjs";
+const baseline = process.argv.includes("--baseline");
+const input = process.argv.find((item) => item.startsWith("--input="));
+const output = process.argv.find((item) => item.startsWith("--output="));
+const artifact = output ? resolve(output.slice(9)) : null;
+if (artifact) await mkdir(artifact, { recursive: true });
+const tmp = await mkdtemp(join(tmpdir(), "entry-settings-fixture-"));
+const work = input ? resolve(input.slice(8)) : tmp;
+const webRoot = resolve(import.meta.dirname, "../..");
+let browser, server;
+const report = [];
+const viewports = [
+  { width: 320, height: 720, mobile: true },
+  { width: 375, height: 812, mobile: true },
+  { width: 1440, height: 900, mobile: false },
+];
+const routes = ["billing", "accounts", "pricing", "upgrade", "callback"];
+const mime = {
+  "index.html": "text/html",
+  "global.css": "text/css",
+  "billing-accounts-fixture.js": "text/javascript",
+};
+try {
+  if (!input) {
+    const build = spawnSync(
+      process.env.BUN || "bun",
+      [join(import.meta.dirname, "billing-accounts-build.mjs"), work],
+      { cwd: webRoot, stdio: "inherit" },
+    );
+    if (build.status !== 0) throw new Error("Settings fixture build failed");
+  }
+  server = createServer(async (req, res) => {
+    const path =
+      new URL(req.url, "http://localhost").pathname.slice(1) || "index.html";
+    if (!Object.hasOwn(mime, path) || req.method !== "GET") {
+      res.writeHead(404).end();
+      return;
+    }
+    try {
+      res.writeHead(200, {
+        "Content-Type": mime[path],
+        "Cache-Control": "no-store",
+        "Content-Security-Policy":
+          "connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'",
+      });
+      res.end(await readFile(join(work, path)));
+    } catch {
+      res.end();
+    }
+  });
+  await new Promise((resolve, reject) =>
+    server.listen(0, "127.0.0.1", resolve).on("error", reject),
+  );
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  browser = await launchChrome(join(tmp, "profile"));
+  const scenarios = [
+    ...viewports.flatMap((v) =>
+      routes.map((screen) => ({
+        v,
+        screen,
+        state: screen === "callback" ? "callback-pending" : "active",
+        currency: v.mobile ? "NGN" : "USD",
+      })),
+    ),
+    ...[
+      "zero",
+      "free",
+      "loading",
+      "error",
+      "stale",
+      "topup-link",
+      "topup-invalid",
+      "topup-free",
+    ].map((state) => ({
+      v: viewports[0],
+      screen: "billing",
+      state,
+      currency: "NGN",
+    })),
+    ...["empty", "expired", "loading", "error", "stale"].map((state) => ({
+      v: viewports[0],
+      screen: "accounts",
+      state,
+      currency: "USD",
+    })),
+    ...["zero", "free", "heavy"].map((state) => ({
+      v: viewports[0],
+      screen: "upgrade",
+      state,
+      currency: "USD",
+    })),
+    ...[
+      "callback-uncredited",
+      "callback-failed",
+      "callback-error",
+      "callback-success",
+    ].map((state) => ({
+      v: viewports[0],
+      screen: "callback",
+      state,
+      currency: "NGN",
+    })),
+    ...viewports
+      .slice(1)
+      .map((v) => ({
+        v,
+        screen: "billing",
+        state: "topup-link",
+        currency: v.mobile ? "NGN" : "USD",
+      })),
+    { v: viewports[0], screen: "pricing", state: "free", currency: "USD" },
+    { v: viewports[0], screen: "pricing", state: "error", currency: "USD" },
+  ];
+  for (const { v, screen, state, currency } of scenarios) {
+    const page = await createPage(browser, origin, v);
+    try {
+      const query = new URLSearchParams({
+        screen,
+        state,
+        currency,
+        theme: v.mobile ? "light" : "dark",
+        checkout_id: "fixture-id",
+      });
+      if (state === "topup-link" || state === "topup-free")
+        query.set("topup", "500");
+      if (state === "topup-invalid") query.set("topup", "999");
+      await page.navigate("/index.html?" + query);
+      await page.wait(
+        'document.querySelector("h1,[role=dialog]")||document.body.innerText.includes("Loading")',
+      );
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      if (state === "stale") {
+        await page.evaluate(
+          screen === "accounts"
+            ? 'window.fixtureRefresh("error","/api/auth/accounts")'
+            : 'window.fixtureRefresh("error","/api/billing/me")',
+        );
+        if (screen === "accounts")
+          await page.evaluate(
+            'window.fixtureRefresh("error","/api/settings/sessions")',
+          );
+      }
+      const data = await page.evaluate(
+        `(()=>{const main=document.querySelector("main")||document.body,dialog=document.querySelector('[role=dialog]'),region=dialog||main;return {text:region.innerText,bodyOverflow:document.documentElement.scrollWidth>innerWidth,mainOverflow:main.scrollWidth>main.clientWidth,dialogOverflow:dialog?dialog.scrollWidth>dialog.clientWidth:false,buttons:[...region.querySelectorAll("button,a,select")].filter(e=>e.getClientRects().length).map(e=>({text:e.textContent.trim(),label:e.getAttribute("aria-label"),disabled:Boolean(e.disabled),height:Math.round(e.getBoundingClientRect().height),href:e.getAttribute("href")})),calls:window.fixtureCalls};})()`,
+      );
+      assert.equal(page.errors.length, 0, page.errors.join(" "));
+      assert.equal(page.blockedOrigins.length, 0);
+      assert.ok(data.calls.every((x) => x.method === "GET"));
+      if (artifact)
+        await writeFile(
+          join(artifact, `${screen}-${v.width}-${state}-${currency}.png`),
+          await page.screenshot(),
+        );
+      if (!baseline) {
+        assert.ok(
+          !data.bodyOverflow && !data.mainOverflow && !data.dialogOverflow,
+          JSON.stringify({ screen, state, data }),
+        );
+        if (screen === "accounts" && (state === "error" || state === "stale"))
+          assert.ok(
+            !data.buttons.some(
+              (x) =>
+                [
+                  "Connect",
+                  "Reconnect",
+                  "Disconnect",
+                  "Revoke other sessions",
+                ].includes(x.text) && !x.disabled,
+            ),
+          );
+        if (screen === "accounts") {
+          if (state === "active") {
+            assert.equal(
+              data.calls.filter((x) => x.url === "/api/auth/accounts").length,
+              1,
+            );
+            assert.ok(
+              data.buttons.some(
+                (x) => x.text === "Revoke other sessions" && !x.disabled,
+              ),
+            );
+            assert.equal(
+              data.buttons.filter((x) => x.text === "Disconnect" && !x.disabled)
+                .length,
+              2,
+            );
+          }
+          if (state === "empty")
+            assert.equal(
+              data.buttons.filter((x) => x.text === "Connect" && !x.disabled)
+                .length,
+              3,
+            );
+          if (state === "error" || state === "stale") {
+            assert.ok(
+              data.text.includes(
+                state === "stale"
+                  ? "Could not refresh Vercel and Google connections."
+                  : "Vercel and Google connection status is unavailable.",
+              ),
+            );
+            assert.ok(
+              data.text.includes(
+                state === "stale"
+                  ? "Could not refresh active sessions."
+                  : "Could not load active sessions.",
+              ),
+            );
+            const retry = async (text) => {
+              await page.evaluate(
+                `window.fixtureRecover();[...document.querySelectorAll("main [role=alert]")].find(e=>e.textContent.includes(${JSON.stringify(text)})).querySelector("button").focus()`,
+              );
+              await page.key("Enter");
+            };
+            await retry("Vercel and Google");
+            await page.wait(
+              '[...document.querySelectorAll("main button")].filter(b=>b.textContent.trim()==="Disconnect"&&!b.disabled).length===2',
+            );
+            await retry("active sessions");
+            await page.wait(
+              '[...document.querySelectorAll("main button")].some(b=>b.textContent.trim()==="Revoke other sessions"&&!b.disabled)',
+            );
+          }
+        }
+        if (screen === "billing" && state === "topup-link") {
+          assert.ok(data.text.includes("Select top-up amount"));
+          assert.equal(
+            data.buttons.find((x) => x.label === "Checkout currency").disabled,
+            false,
+          );
+          assert.equal(
+            data.buttons.filter((x) => x.text.startsWith("+$")).length,
+            4,
+          );
+          assert.ok(
+            await page.evaluate(
+              `(()=>{const r=document.querySelector("#billing-topup-picker").getBoundingClientRect();return r.top>=-1&&r.bottom<=innerHeight+1})()`,
+            ),
+          );
+          // Closing a deep-linked picker is an explicit UI action and should stay closed.
+          await page.evaluate(
+            '[...document.querySelectorAll("main button")].find(b=>b.textContent.trim()==="Add credit").focus()',
+          );
+          await page.key("Enter");
+          await page.wait('!document.querySelector("#billing-topup-picker")');
+        }
+        if (screen === "billing" && state === "stale")
+          assert.ok(
+            data.buttons.some((x) => x.text === "Add credit" && x.disabled),
+          );
+        if (screen === "pricing" && state === "error") {
+          assert.ok(data.text.includes("Checkout is paused"));
+          assert.equal(
+            data.buttons.filter(
+              (x) =>
+                /^Get (Sprint|Builder|Scale) pass$/.test(x.text) && x.disabled,
+            ).length,
+            3,
+          );
+          assert.ok(data.buttons.find((x) => x.text === "Retry").height >= 24);
+        }
+        if (screen === "callback") {
+          const label = {
+            "callback-pending": "Payment not yet confirmed",
+            "callback-uncredited": "Payment not yet confirmed",
+            "callback-failed": "Checkout failed",
+            "callback-error": "Payment issue",
+            "callback-success": "Credit top-up successful",
+          }[state];
+          assert.ok(data.text.includes(label));
+          if (state !== "callback-success")
+            assert.ok(
+              !data.text.includes("Credit top-up successful") &&
+                /do not pay again/i.test(data.text),
+            );
+          else
+            assert.ok(
+              data.text.includes("Added $5.00") && data.text.includes("$8.00"),
+            );
+        }
+        if (
+          screen === "billing" &&
+          (state === "topup-invalid" || state === "topup-free")
+        )
+          assert.ok(!data.text.includes("Select top-up amount"));
+      }
+      if (screen === "billing" && state === "active") {
+        await page.evaluate(
+          '[...document.querySelectorAll("main button")].find(b=>b.textContent.trim()==="Add credit").focus()',
+        );
+        await page.key("Enter");
+        await page.wait('document.querySelector("main select")');
+        assert.equal(
+          await page.evaluate('document.querySelector("main select").value'),
+          currency,
+        );
+        assert.equal(
+          await page.evaluate(
+            '[...document.querySelectorAll("main button")].filter(b=>b.textContent.trim().startsWith("+$")).length',
+          ),
+          4,
+        );
+        if (artifact)
+          await writeFile(
+            join(artifact, `billing-picker-${v.width}-${currency}.png`),
+            await page.screenshot(),
+          );
+      }
+      if (
+        screen === "upgrade" &&
+        (state === "active" || state === "free" || state === "heavy")
+      ) {
+        await page.evaluate(
+          '[...document.querySelectorAll("[role=dialog] button")].find(b=>b.textContent.trim()==="1 month").focus()',
+        );
+        await page.key("Enter");
+        await page.wait(
+          '[...document.querySelectorAll("[role=dialog] button")].some(b=>b.textContent.trim()==="1 month"&&b.getAttribute("aria-pressed")==="true")',
+        );
+        assert.ok(
+          (
+            await page.evaluate(
+              'document.querySelector("[role=dialog]").innerText',
+            )
+          ).includes("One UTC calendar month"),
+        );
+        await page.key("Escape");
+        await page.wait('!document.querySelector("[role=dialog]")');
+      }
+      assert.ok(
+        (await page.evaluate("window.fixtureCalls")).every(
+          (x) => x.method === "GET",
+        ),
+      );
+      report.push({ width: v.width, screen, state, currency, ...data });
+      console.log(
+        JSON.stringify({
+          width: v.width,
+          screen,
+          state,
+          currency,
+          overflow:
+            data.bodyOverflow || data.mainOverflow || data.dialogOverflow,
+          buttons: data.buttons.filter((x) =>
+            [
+              "Connect",
+              "Reconnect",
+              "Disconnect",
+              "Revoke other sessions",
+              "Add credit",
+              "Retry",
+            ].includes(x.text),
+          ),
+          text: data.text.slice(0, 400),
+        }),
+      );
+    } finally {
+      await page.close();
+    }
+  }
+  if (artifact)
+    await writeFile(
+      join(artifact, "report.json"),
+      JSON.stringify(report, null, 2),
+    );
+} finally {
+  await browser?.close();
+  if (server) await new Promise((resolve) => server.close(resolve));
+  await rm(tmp, { recursive: true, force: true });
+}

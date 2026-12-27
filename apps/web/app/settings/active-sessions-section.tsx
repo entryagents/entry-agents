@@ -83,16 +83,17 @@ function formatTimestamp(iso: string): string {
 
 export function ActiveSessionsSection() {
   const router = useRouter();
-  const { data, error, isLoading, mutate } = useSWR<SessionsResponse>(
-    "/api/settings/sessions",
-    fetcher,
-  );
+  const { data, error, isLoading, isValidating, mutate } =
+    useSWR<SessionsResponse>("/api/settings/sessions", fetcher);
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
-  const sessions = data?.sessions ?? [];
+  const hasSessionList = Array.isArray(data?.sessions);
+  const verified = hasSessionList && !error && !isLoading;
+  const sessions = verified && data ? data.sessions : [];
   const otherSessionsCount = sessions.filter((s) => !s.isCurrent).length;
 
   async function handleRevoke(sessionId: string) {
+    if (!verified || revokingId !== null) return;
     setRevokingId(sessionId);
     try {
       const res = await fetch(
@@ -164,10 +165,26 @@ export function ActiveSessionsSection() {
             <Skeleton className="h-12 w-full rounded-lg" />
             <Skeleton className="h-12 w-full rounded-lg" />
           </div>
-        ) : error ? (
-          <p className="px-5 py-4 text-xs text-muted-foreground">
-            Could not load active sessions
-          </p>
+        ) : !verified ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 text-xs text-muted-foreground"
+          >
+            <p className="min-w-0 flex-1">
+              {hasSessionList
+                ? "Could not refresh active sessions."
+                : "Could not load active sessions."}
+            </p>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isValidating}
+              onClick={() => void mutate().catch(() => {})}
+            >
+              {isValidating ? "Refreshing…" : "Retry"}
+            </Button>
+          </div>
         ) : sessions.length === 0 ? (
           <p className="px-5 py-4 text-xs text-muted-foreground">
             No active sessions found

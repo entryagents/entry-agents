@@ -2,7 +2,8 @@
 
 import { ExternalLink, Info, Loader2, Plus } from "lucide-react";
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import { EntryMark } from "@/components/entry-mark";
 import {
@@ -17,6 +18,10 @@ import {
   resolveTopupNairaPrice,
 } from "@/lib/billing/plans";
 import { formatUsdCents } from "@/lib/format-usd";
+import {
+  BILLING_TOPUP_AMOUNTS_CENTS,
+  readTopupPickerIntent,
+} from "./topup-picker-intent";
 
 const PLAN_PRICE_CENTS: Record<string, number> = {
   free: 0,
@@ -50,6 +55,8 @@ export default function SettingsBillingPage() {
     mutate: refreshBilling,
   } = useBillingMe();
   const { session } = useSession();
+  const searchParams = useSearchParams();
+  const requestedTopup = readTopupPickerIntent(searchParams);
   const [isCheckingOut, setIsCheckingOut] = useState<number | null>(null);
   const [showTopupPicker, setShowTopupPicker] = useState(false);
   const [topupCurrency, setTopupCurrency] = useState<"NGN" | "USD" | null>(
@@ -57,8 +64,36 @@ export default function SettingsBillingPage() {
   );
   const [savingPreference, setSavingPreference] = useState(false);
   const checkoutInFlight = useRef(false);
+  const handledTopupIntent = useRef<number | null>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
   const isNgn = billing?.detectedCurrency === "NGN";
   const selectedTopupCurrency = topupCurrency ?? (isNgn ? "NGN" : "USD");
+
+  useEffect(() => {
+    if (requestedTopup === null) {
+      handledTopupIntent.current = null;
+      return;
+    }
+    if (
+      !billing ||
+      billingError ||
+      billing.plan === "free" ||
+      handledTopupIntent.current === requestedTopup
+    )
+      return;
+    handledTopupIntent.current = requestedTopup;
+    setShowTopupPicker(true);
+  }, [billing, billingError, requestedTopup]);
+
+  useEffect(() => {
+    if (
+      showTopupPicker &&
+      requestedTopup !== null &&
+      handledTopupIntent.current === requestedTopup
+    ) {
+      pickerRef.current?.scrollIntoView({ block: "nearest" });
+    }
+  }, [showTopupPicker, requestedTopup]);
 
   const handleTopup = async (amountCents: number) => {
     if (checkoutInFlight.current || billingError || !billing) return;
@@ -502,6 +537,9 @@ export default function SettingsBillingPage() {
                 type="button"
                 size="sm"
                 variant="outline"
+                aria-expanded={showTopupPicker}
+                aria-controls="billing-topup-picker"
+                disabled={Boolean(billingError) && !showTopupPicker}
                 onClick={() => setShowTopupPicker((prev) => !prev)}
                 className="cursor-pointer rounded-lg"
               >
@@ -521,8 +559,12 @@ export default function SettingsBillingPage() {
           </div>
         </div>
 
-        {showTopupPicker ? (
-          <div className="mt-4 flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-muted/30 p-3">
+        {isPaidPlan && showTopupPicker ? (
+          <div
+            id="billing-topup-picker"
+            ref={pickerRef}
+            className="mt-4 flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-muted/30 p-3"
+          >
             <span className="mr-1 text-xs font-medium text-muted-foreground">
               Select top-up amount
             </span>
@@ -531,7 +573,7 @@ export default function SettingsBillingPage() {
               <select
                 aria-label="Checkout currency"
                 value={selectedTopupCurrency}
-                disabled={isCheckingOut !== null}
+                disabled={isCheckingOut !== null || Boolean(billingError)}
                 onChange={(event) =>
                   setTopupCurrency(event.target.value === "NGN" ? "NGN" : "USD")
                 }
@@ -541,7 +583,7 @@ export default function SettingsBillingPage() {
                 <option value="NGN">NGN (₦)</option>
               </select>
             </label>
-            {[500, 1000, 2500, 5000].map((amount) => {
+            {BILLING_TOPUP_AMOUNTS_CENTS.map((amount) => {
               const ngnApprox = resolveTopupNairaPrice(amount);
               return (
                 <Button

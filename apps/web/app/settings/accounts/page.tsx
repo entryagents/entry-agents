@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
+import { ProviderAccountsGate } from "../_components/provider-accounts-gate";
 import { AccountsSection, AccountsSectionSkeleton } from "../accounts-section";
 import { ActiveSessionsSection } from "../active-sessions-section";
 import { ProviderConnectionsSection } from "../provider-connections-section";
@@ -28,10 +29,12 @@ export default function AccountsPage() {
           Sign-in &amp; deployments
         </h2>
         <div className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border/70 bg-card">
-          <Suspense fallback={<VercelSectionSkeleton />}>
-            <VercelSection />
-          </Suspense>
-          <ProviderConnectionsSection />
+          <ProviderAccountsGate>
+            <Suspense fallback={<VercelSectionSkeleton />}>
+              <VercelSection />
+            </Suspense>
+            <ProviderConnectionsSection />
+          </ProviderAccountsGate>
         </div>
       </section>
 
