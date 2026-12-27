@@ -196,7 +196,25 @@ describe("/api/models authoritative gateway catalog", () => {
       creditBalanceCents: 0,
     });
     expect(exhausted.creditGate).toMatchObject({ blocked: true, kind: "paid" });
-    for (const invalidBalance of [-1, 1.5, NaN, Infinity]) {
+    // Actual ledger balance may be negative after a final settled debit.
+    // It is exhausted, not a temporary billing error or a negative quote.
+    for (const [plan, kind] of [
+      ["builder_monthly", "paid"],
+      ["free", "free"],
+    ] as const) {
+      billingState.plan = plan;
+      billingState.creditBalanceCents = -25;
+      const exhaustedNegative = await (await getModelsResponse()).json();
+      expect(exhaustedNegative.modelCreditValues).toMatchObject({
+        creditBalanceCents: 0,
+      });
+      expect(exhaustedNegative.creditGate).toMatchObject({
+        blocked: true,
+        kind,
+      });
+      expect(billingState.creditBalanceCents).toBe(-25);
+    }
+    for (const invalidBalance of [1.5, NaN, Infinity]) {
       billingState.creditBalanceCents = invalidBalance;
       const invalid = await (await getModelsResponse()).json();
       expect(invalid.modelCreditValues).toBeNull();

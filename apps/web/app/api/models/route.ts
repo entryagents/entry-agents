@@ -63,8 +63,7 @@ export async function GET(req: Request) {
       );
       if (
         !billingState ||
-        !Number.isSafeInteger(billingState.creditBalanceCents) ||
-        billingState.creditBalanceCents < 0
+        !Number.isSafeInteger(billingState.creditBalanceCents)
       ) {
         // A missing billing row or failed lookup is not evidence of a Free
         // plan or exhausted balance. The composer presents a retry, never an offer.
@@ -74,7 +73,10 @@ export async function GET(req: Request) {
           kind: null,
         };
       } else {
-        creditBalanceCents = billingState.creditBalanceCents;
+        // A settled debit can exceed the previous balance. Preserve the
+        // existing exhausted-credit gate, but there is no spendable credit
+        // below zero. Never modify the ledger just to display the quote.
+        creditBalanceCents = Math.max(0, billingState.creditBalanceCents);
         const plan = getPlanDefinition(billingState.plan);
         const effectiveModelAccess = freeModelConfig.allowAll
           ? "all"
