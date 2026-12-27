@@ -2290,22 +2290,37 @@ describe("runAgentWorkflow", () => {
   );
 
   test.each([
-    ["typed-review", "typed", false],
-    ["mention", "Synthetic mention reply", false],
-    ["mention", '```json\n{"reply":"Synthetic mention reply"}\n```', true],
-    ["mention", '```json\n{"reply":"<think>private</think>"}\n```', false],
-    ["automation", "Outcome: Completed\nSynthetic completion", true],
-    ["automation", "## No changes\nSynthetic check", true],
-    ["automation", "Synthetic progress only", false],
-    ["automation", "Outcome: Completed", false],
-    ["automation", "Outcome: Completed\nOutcome: Blocked\nSynthetic", false],
-    ["automation", "Outcome: Completed\n<think>private</think>", false],
-    ["automation", "Outcome: Partial\nSynthetic partial", false],
-    ["automation", "Outcome: Blocked\nSynthetic blocker", false],
+    ["typed-review", "typed", false, false],
+    ["mention", "Synthetic mention reply", false, false],
+    [
+      "mention",
+      '```json\n{"reply":"Synthetic mention reply"}\n```',
+      true,
+      false,
+    ],
+    [
+      "mention",
+      '```json\n{"reply":"<think>private</think>"}\n```',
+      false,
+      false,
+    ],
+    ["automation", "Outcome: Completed\nSynthetic completion", true, false],
+    ["automation", "## No changes\nSynthetic check", true, false],
+    ["automation", "Synthetic progress only", false, false],
+    ["automation", "Outcome: Completed", false, false],
+    [
+      "automation",
+      "Outcome: Completed\nOutcome: Blocked\nSynthetic",
+      false,
+      false,
+    ],
+    ["automation", "Outcome: Completed\n<think>private</think>", false, false],
+    ["automation", "Outcome: Partial\nSynthetic partial", false, false],
+    ["automation", "Outcome: Blocked\nSynthetic blocker", false, false],
     ["automation", "Outcome: Partial\nSynthetic CAS loser", false, true],
   ] as const)(
     "managed terminal contract: %s %s",
-    async (kind, fixtureText, expectedSuccess, loseOwnership = false) => {
+    async (kind, fixtureText, expectedSuccess, loseOwnership) => {
       if (loseOwnership)
         spies.persistFinalAssistantMessage.mockResolvedValueOnce(false);
       const text =
