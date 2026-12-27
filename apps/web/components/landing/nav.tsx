@@ -3,7 +3,8 @@
 import { Menu, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { isImeComposing } from "@/lib/ime-keyboard";
 import { Button } from "@/components/ui/button";
 import { UserAvatarDropdown } from "@/components/user-avatar-dropdown";
 import { useSession } from "@/hooks/use-session";
@@ -25,6 +26,7 @@ export function LandingNav({
   const [scrolled, setScrolled] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const { isAuthenticated, loading } = useSession();
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
 
   const signInHref =
     pathname && pathname !== "/" && pathname !== "/login"
@@ -41,6 +43,18 @@ export function LandingNav({
   return (
     <nav
       aria-label="Primary navigation"
+      onKeyDown={(event) => {
+        if (
+          !mobileMenuOpen ||
+          event.defaultPrevented ||
+          event.key !== "Escape" ||
+          isImeComposing(event.nativeEvent)
+        )
+          return;
+        event.preventDefault();
+        setMobileMenuOpen(false);
+        menuButtonRef.current?.focus();
+      }}
       className={`fixed left-0 right-0 top-0 z-50 border-b transition-[border-color,background-color] duration-150 ${
         scrolled || mobileMenuOpen
           ? "border-(--l-border) bg-(--l-bg)/90 backdrop-blur-md"
@@ -63,6 +77,7 @@ export function LandingNav({
                 <Link
                   key={link.href}
                   href={link.href}
+                  aria-current={active ? "page" : undefined}
                   className={`transition-colors duration-150 ${
                     active ? "font-medium text-(--l-fg)" : "hover:text-(--l-fg)"
                   }`}
@@ -96,7 +111,9 @@ export function LandingNav({
           <button
             type="button"
             aria-label={mobileMenuOpen ? "Close menu" : "Open menu"}
+            ref={menuButtonRef}
             aria-expanded={mobileMenuOpen}
+            aria-controls={mobileMenuOpen ? "landing-mobile-menu" : undefined}
             onClick={() => setMobileMenuOpen((prev) => !prev)}
             className="inline-flex size-8 cursor-pointer items-center justify-center rounded-lg border border-(--l-border) bg-(--l-surface)/80 text-(--l-fg-2) backdrop-blur-sm transition-colors hover:text-(--l-fg) md:hidden"
           >
@@ -110,12 +127,16 @@ export function LandingNav({
       </div>
 
       {mobileMenuOpen && (
-        <div className="border-t border-(--l-border) bg-(--l-bg) px-4 py-3 md:hidden">
+        <div
+          id="landing-mobile-menu"
+          className="border-t border-(--l-border) bg-(--l-bg) px-4 py-3 md:hidden"
+        >
           <div className="flex flex-col gap-1">
             {NAV_LINKS.map((link) => (
               <Link
                 key={link.href}
                 href={link.href}
+                aria-current={pathname === link.href ? "page" : undefined}
                 onClick={() => setMobileMenuOpen(false)}
                 className="rounded-lg px-3 py-2 text-sm text-(--l-fg-2) transition-colors hover:bg-(--l-surface-3) hover:text-(--l-fg)"
               >

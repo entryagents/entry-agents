@@ -1,4 +1,5 @@
 import { installWorkspaceRemainingFixture } from "./workspace-remaining-fixture";
+import { installPublicFixture } from "./public-ui-fixture";
 import { TranscriptFixture } from "./transcript-fixture";
 import { ChatNoticesFixture } from "./chat-notices-fixture";
 import { useState, useEffect } from "react";
@@ -529,8 +530,12 @@ const RemainingFixture =
   surface === "workspace-extra"
     ? installWorkspaceRemainingFixture(state, width, reviewProps, record)
     : null;
+const PublicFixture =
+  surface === "public-ui" ? installPublicFixture(state, record) : null;
 createRoot(root).render(
-  RemainingFixture ? (
+  PublicFixture ? (
+    <PublicFixture />
+  ) : RemainingFixture ? (
     <AppRouterContext.Provider value={router}>
       <PathnameContext.Provider value="/fixture">
         <Providers>

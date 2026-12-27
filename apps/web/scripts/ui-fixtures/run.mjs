@@ -69,6 +69,24 @@ async function startServer() {
     // A whitelist: never serve source files, environment files, or any API.
     const path =
       new URL(req.url, "http://localhost").pathname.slice(1) || "index.html";
+    // Serve only the two existing public cloud images used by landing/login,
+    // including Next's optimizer URL (fixture returns original image bytes).
+    const url = new URL(req.url, "http://localhost");
+    const imagePath =
+      path === "_next/image" ? url.searchParams.get("url") : "/" + path;
+    if (
+      req.method === "GET" &&
+      ["/images/hero-cloud-dark.jpg", "/images/hero-cloud-light.jpg"].includes(
+        imagePath,
+      )
+    ) {
+      res.writeHead(200, {
+        "Content-Type": "image/jpeg",
+        "Cache-Control": "no-store",
+      });
+      res.end(await readFile(join(webRoot, "public", imagePath)));
+      return;
+    }
     if (!Object.hasOwn(mime, path) || req.method !== "GET") {
       res.writeHead(404).end();
       return;
@@ -1960,6 +1978,273 @@ async function workspaceExtraCheck(page, viewport, theme, state, name) {
   return geometry;
 }
 
+const publicViewports = [
+  viewports[0],
+  viewports[1],
+  {
+    name: "desktop1440",
+    width: 1440,
+    height: 900,
+    mobile: false,
+    panelWidth: "100%",
+  },
+];
+async function publicCheck(page, viewport, theme, state, name) {
+  await page.wait("document.querySelector('h1')");
+  await delay(300);
+  await capture(page, name + "-initial");
+  const metrics = await page.evaluate(
+    `(()=>({width:innerWidth,clientWidth:document.documentElement.clientWidth,scrollWidth:document.documentElement.scrollWidth,heading:document.querySelector('h1').innerText}))()`,
+  );
+  assert.ok(
+    metrics.scrollWidth <= metrics.clientWidth,
+    "No document overflow: " + JSON.stringify(metrics),
+  );
+  if (state.startsWith("landing")) {
+    await bodyContains(page, "The agent keeps shipping.");
+    await bodyContains(page, "1 vCPU / 4 GB");
+    await bodyContains(page, "4 vCPU / 16 GB");
+    await bodyContains(page, state === "landing-ngn" ? "₦2,000" : "$1.50");
+    await bodyContains(page, "No model calls or credits used");
+    await bodyContains(page, "No account required");
+    await bodyContains(page, "subject to your plan and available credits");
+    await bodyContains(page, "Example workflows");
+    await page.wait(
+      "document.querySelector('[aria-label=\"Connected tools and integrations\"]')?.innerText.includes('Example run')",
+    );
+    if (!viewport.mobile) {
+      const chapter =
+        "[...document.querySelectorAll('button')].find(b=>b.querySelector('h2')?.innerText.includes('Keep working'))";
+      await page.evaluate(`(${chapter}).click()`);
+    }
+    await bodyContains(page, "Example · cloud handoff");
+    assert.ok(
+      await page.evaluate(
+        "!document.body.innerText.includes('tests verified offline')&&!document.body.innerText.includes('persist every edit')",
+      ),
+      "Illustrative metrics must not imply measured results or absolute durability",
+    );
+    if (viewport.mobile) {
+      await focus(page, '[aria-label="Open menu"]');
+      await press(page, "Enter");
+      await page.wait("document.querySelector('[aria-label=\"Close menu\"]')");
+      await capture(page, name + "-menu");
+      assert.ok(
+        await page.evaluate(
+          `document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",isComposing:true,bubbles:true,cancelable:true}))`,
+        ),
+      );
+      await page.wait("document.querySelector('[aria-label=\"Close menu\"]')");
+      await press(page, "Escape");
+      await page.wait("document.querySelector('[aria-label=\"Open menu\"]')");
+      await page.wait(
+        "document.activeElement.getAttribute('aria-label')==='Open menu'",
+      );
+    }
+  } else if (state.startsWith("login")) {
+    await bodyContains(
+      page,
+      state === "login-pricing"
+        ? "Sign in to choose a pass"
+        : "Sign in to Entry",
+    );
+    const buttons = await page.evaluate(
+      `[...document.querySelectorAll('button')].filter(b=>b.innerText.startsWith("Sign in with")).map(b=>({text:b.innerText,h:b.getBoundingClientRect().height,w:b.getBoundingClientRect().width}))`,
+    );
+    equal(buttons.length, 3);
+    assert.ok(
+      buttons.every((b) => b.h >= 40 && b.w <= viewport.width),
+      "Sign-in choices must fit",
+    );
+  } else if (state.startsWith("onboard")) {
+    await bodyContains(page, "Entry Account");
+    await bodyContains(page, "Connect GitHub (optional)");
+    assert.ok(
+      await page.evaluate(
+        "!document.getElementById('onboarding-step-1').textContent.includes('separate, optional step')",
+      ),
+      "The account step must not repeat the optional GitHub heading",
+    );
+    await page.wait("document.body.innerText.includes('Continue')");
+    const hidden =
+      state === "onboard-install" ? "Install GitHub App" : "Connect GitHub";
+    const hiddenFocus = await page.evaluate(
+      `(()=>{const e=[...document.querySelectorAll('button,a')].find(e=>e.innerText.trim()===${JSON.stringify(hidden)}&&e.closest('[class~="grid-rows-[0fr]"]'));if(!e)return false;e.focus();return document.activeElement===e})()`,
+    );
+    equal(hiddenFocus, false, "Collapsed step must be unreachable by keyboard");
+    const continueStep =
+      "[...document.querySelectorAll('button')].find(e=>e.innerText.trim()==='Continue')";
+    const avatar = await page.evaluate(
+      `document.querySelector('[id="onboarding-step-1"] .rounded-full').getBoundingClientRect().width`,
+    );
+    equal(avatar, 32, "Account avatar must not shrink");
+    await page.evaluate(`(${continueStep}).focus()`);
+    await press(page, "Enter");
+    await page.wait(
+      "document.activeElement.getAttribute('aria-controls')==='onboarding-step-2'",
+    );
+    await delay(350);
+    await capture(page, name + "-github");
+    await bodyContains(
+      page,
+      state === "onboard-install"
+        ? "Install the GitHub App for repository access."
+        : "Clone repositories, open PRs and push code.",
+    );
+    const after = await page.evaluate(
+      `(()=>{const e=${continueStep};if(!e)return false;e.focus();return document.activeElement===e})()`,
+    );
+    equal(
+      after,
+      false,
+      "Previous collapsed Continue must not remain focusable",
+    );
+    assert.ok(
+      await page.evaluate("document.documentElement.scrollWidth<=innerWidth"),
+    );
+  } else if (state.startsWith("branch")) {
+    const trigger =
+      "document.querySelector('[aria-label^=\"Select Git branch\"]')";
+    await page.wait(trigger);
+    if (state === "branch-default")
+      await page.wait(
+        "window.fixtureCalls.some(c=>c[0]==='public-request'&&c[1].path==='/api/github/branches')",
+      );
+    await delay(200);
+    const label = await page.evaluate(`${trigger}.innerText`);
+    assert.ok(
+      label.includes(state === "branch-default" ? "develop" : "Default"),
+      "Branch picker must not guess main: " + label,
+    );
+    await activate(page, trigger);
+    await page.wait(
+      "document.querySelector('[placeholder=\"Search branches...\"]')",
+    );
+    await capture(page, name + "-branch");
+    if (state === "branch-default") {
+      await focus(page, '[placeholder="Search branches..."]');
+      await page.send("Input.insertText", { text: "impossible-fixture-query" });
+      await bodyContains(page, "No matching branches");
+      await press(page, "Escape");
+      await page.wait(
+        "!document.querySelector('[placeholder=\"Search branches...\"]')",
+      );
+      await activate(page, trigger);
+      await page.wait(
+        "document.querySelector('[placeholder=\"Search branches...\"]')",
+      );
+      await activate(
+        page,
+        "[...document.querySelectorAll('button')].find(b=>b.innerText.trim()==='main')",
+      );
+      await page.wait(`${trigger}.innerText.includes("main")`);
+      await page.wait(
+        "!document.querySelector('[placeholder=\"Search branches...\"]')",
+      );
+      await page.wait(
+        "document.activeElement.getAttribute('aria-label')?.startsWith('Select Git branch')",
+      );
+      await focus(page, ".sable-cmp-card textarea");
+      await page.send("Input.insertText", { text: "Explicit branch fixture" });
+      await press(page, "Enter");
+      await page.wait(
+        "window.fixtureCalls.some(c=>c[0]==='create-session'&&c[1].branch==='main')",
+      );
+    } else if (state === "branch-error") {
+      await bodyContains(page, "Branches unavailable");
+      await activate(
+        page,
+        "[...document.querySelectorAll('button')].find(b=>b.innerText.trim()==='Retry')",
+      );
+      await page.wait(`${trigger}.innerText.includes("develop")`);
+    } else {
+      await bodyContains(page, "Loading branches...");
+      await press(page, "Escape");
+      await page.wait(
+        "!document.querySelector('[placeholder=\"Search branches...\"]')",
+      );
+      await page.wait(
+        "document.activeElement.getAttribute('aria-label')?.startsWith('Select Git branch')",
+      );
+      await focus(page, ".sable-cmp-card textarea");
+      await page.send("Input.insertText", { text: "Default branch fixture" });
+      await press(page, "Enter");
+      await page.wait(
+        "window.fixtureCalls.some(c=>c[0]==='create-session'&&!Object.hasOwn(c[1],'branch'))",
+      );
+    }
+  } else {
+    await bodyContains(page, "What do you want to build?");
+    await page.wait("document.querySelector('.sable-cmp-card textarea')");
+    const createCount = await page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='create-session').length",
+    );
+    equal(createCount, 0, "Empty chat must not create a session");
+    await focus(page, '[data-sidebar="trigger"]');
+    await press(page, "Enter");
+    await bodyContains(page, "No chats yet");
+    await delay(350);
+    await capture(page, name + "-sidebar");
+    if (viewport.mobile) {
+      await press(page, "Escape");
+      await page.wait(
+        "!document.querySelector('[data-slot=sidebar][data-mobile=true]')",
+      );
+      await page.wait(
+        "document.activeElement.matches('[data-sidebar=trigger]')",
+      );
+      await focus(page, '[data-sidebar="trigger"]');
+      await press(page, "Enter");
+      await bodyContains(page, "No chats yet");
+      await page.wait(
+        "document.querySelector('[data-slot=sidebar][data-mobile=true] > button')",
+      );
+      const closeSize = await page.evaluate(
+        `document.querySelector('[data-slot=sidebar][data-mobile=true] > button').getBoundingClientRect().width`,
+      );
+      assert.ok(closeSize >= 24, "Mobile Close action must be touchable");
+      await activate(
+        page,
+        "document.querySelector('[data-slot=sidebar][data-mobile=true] > button')",
+      );
+      await page.wait(
+        "!document.querySelector('[data-slot=sidebar][data-mobile=true]')",
+      );
+      await page.wait(
+        "document.activeElement.matches('[data-sidebar=trigger]')",
+      );
+      await press(page, "Enter");
+      await bodyContains(page, "No chats yet");
+      await activate(
+        page,
+        "[...document.querySelectorAll('button')].find(b=>b.innerText.trim()==='New chat')",
+      );
+      await page.wait(
+        "!document.querySelector('[data-slot=sidebar][data-mobile=true]')",
+      );
+    } else {
+      await activate(
+        page,
+        "[...document.querySelectorAll('button')].find(b=>b.innerText.trim()==='New chat')",
+      );
+    }
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='create-session').length",
+      ),
+      0,
+      "Sidebar New chat must remain lazy",
+    );
+    await focus(page, ".sable-cmp-card textarea");
+    await page.send("Input.insertText", { text: "Fixture prompt" });
+    await press(page, "Enter");
+    await page.wait(
+      "window.fixtureCalls.filter(c=>c[0]==='create-session').length===1",
+    );
+  }
+  return metrics;
+}
+
 try {
   const built = spawnSync(
     process.env.BUN ?? "bun",
@@ -2183,6 +2468,21 @@ try {
         );
       }
     }
+  for (const viewport of publicViewports)
+    for (const theme of ["light", "dark"])
+      for (const state of [
+        "landing",
+        "landing-ngn",
+        "login",
+        "login-pricing",
+        "onboard",
+        "onboard-install",
+        "branch-default",
+        "branch-error",
+        "branch-loading",
+        "new-empty",
+      ])
+        await runCase(origin, "public-ui", viewport, theme, state, publicCheck);
   const passed = report.filter((item) => item.passed).length;
   console.log(
     `UI fixture contracts: ${passed}/${report.length} passed${mutateSpacing ? " (spacing mutation injected)" : ""}`,

@@ -95,10 +95,10 @@ export function SignedOutHero({
                 </h1>
 
                 <p className="mt-4 max-w-[54ch] text-pretty text-base leading-relaxed text-(--l-fg-2) sm:mt-5 sm:text-[17px]">
-                  Isolated Ubuntu VMs (1 vCPU / 4 GB default, up to 4 vCPU / 16
-                  GB on Scale) that survive closed tabs and dropped connections,
-                  with direct GitHub PRs and live HTTPS previews. One-time
-                  passes from {startingPrice} — no forced monthly subscription.
+                  Isolated Ubuntu workspaces (1 vCPU / 4 GB default, up to 4
+                  vCPU / 16 GB on Scale), with GitHub PRs and HTTPS previews.
+                  One-time passes from {startingPrice}; no monthly subscription
+                  required.
                 </p>
 
                 <div className="mt-6 flex flex-wrap items-center gap-3 sm:mt-7">
@@ -134,7 +134,7 @@ export function SignedOutHero({
                   className="min-w-0 will-change-transform"
                 >
                   <p className="mb-2 text-xs font-medium text-(--l-fg-2)">
-                    Interactive sample workspace · No account, model calls or
+                    Sample workspace · No account required · No model calls or
                     credits used
                   </p>
                   <AppMockup />
@@ -160,7 +160,7 @@ export function SignedOutHero({
                     </h2>
                     <p className="mt-3 text-pretty text-base leading-relaxed text-(--l-fg-2)">
                       Start free with starter credit and an isolated Ubuntu
-                      workspace in seconds.
+                      workspace.
                     </p>
                   </div>
 

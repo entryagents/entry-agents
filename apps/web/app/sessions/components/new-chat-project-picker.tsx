@@ -143,7 +143,8 @@ export function NewChatProjectPicker({
           <button
             type="button"
             className="inline-flex h-8 max-w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-sm font-medium text-muted-foreground transition-colors duration-150 hover:bg-foreground/[0.05] hover:text-foreground"
-            aria-label="Select project for new chat"
+            aria-label={`Select project for new chat: ${triggerLabel}`}
+            title={triggerLabel}
           >
             {target.kind === "folder" ? (
               <Folder className="size-4 shrink-0" strokeWidth={1.5} />
@@ -180,6 +181,7 @@ export function NewChatProjectPicker({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
+                aria-label="Filter projects"
                 placeholder="Filter projects..."
                 className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground/70 outline-none"
               />
@@ -344,21 +346,25 @@ export function NewChatBranchPicker({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
 
-  const { data, isLoading } = useSWR<{ branches?: string[] }>(
+  const { data, error, isLoading, mutate } = useSWR<{
+    branches?: string[];
+    defaultBranch?: string;
+  }>(
     owner && repo
       ? `/api/github/branches?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}`
       : null,
-    (url: string) => fetcher<{ branches?: string[] }>(url),
+    (url: string) =>
+      fetcher<{ branches?: string[]; defaultBranch?: string }>(url),
     { revalidateOnFocus: false },
   );
 
   const branches = useMemo(() => data?.branches ?? [], [data?.branches]);
-  const defaultBranch = branches.includes("main")
-    ? "main"
-    : (branches[0] ?? "main");
+  // A missing explicit branch means the server clones the repository default.
+  // Never infer that branch from a conventional name or list order.
+  const defaultBranch = error ? null : (data?.defaultBranch ?? null);
   const displayLabel = isNewBranch
     ? "New branch"
-    : (selectedBranch ?? defaultBranch);
+    : (selectedBranch ?? defaultBranch ?? "Default branch");
 
   const filteredBranches = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -378,7 +384,8 @@ export function NewChatBranchPicker({
         <button
           type="button"
           className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-xs text-muted-foreground transition-colors duration-150 hover:bg-foreground/[0.05] hover:text-foreground"
-          aria-label="Select Git branch"
+          aria-label={`Select Git branch: ${displayLabel}`}
+          title={displayLabel}
         >
           <GitBranch className="size-3.5 shrink-0" strokeWidth={1.5} />
           <span className="max-w-44 truncate font-mono text-[12px]">
@@ -405,6 +412,7 @@ export function NewChatBranchPicker({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            aria-label="Search branches"
             placeholder="Search branches..."
             className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-muted-foreground/70 outline-none"
           />
@@ -434,6 +442,20 @@ export function NewChatBranchPicker({
             <div className="flex items-center gap-2 px-2 py-2 text-xs text-muted-foreground">
               <Loader2 className="size-3.5 animate-spin" />
               <span>Loading branches...</span>
+            </div>
+          ) : error ? (
+            <div
+              className="flex items-center justify-between gap-2 px-2 py-2 text-xs text-muted-foreground"
+              role="status"
+            >
+              <span>Branches unavailable</span>
+              <button
+                type="button"
+                className="min-h-6 shrink-0 underline underline-offset-2"
+                onClick={() => void mutate()}
+              >
+                Retry
+              </button>
             </div>
           ) : filteredBranches.length > 0 ? (
             <div className="my-1 border-t border-border/60 pt-1">
@@ -468,7 +490,7 @@ export function NewChatBranchPicker({
             </div>
           ) : (
             <div className="px-2 py-2 text-xs text-muted-foreground">
-              Default branch ({defaultBranch})
+              {query.trim() ? "No matching branches" : "No branches found"}
             </div>
           )}
         </div>

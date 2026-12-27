@@ -34,22 +34,22 @@ const STORY_CHAPTERS: readonly {
   {
     id: "vm",
     icon: Terminal,
-    title: "An Ubuntu machine for coding projects",
-    body: "Each project boots an isolated Linux environment with its own filesystem, background dev servers, real git branches, and live HTTPS port previews. Idle machines suspend automatically when you step away.",
+    title: "An Ubuntu machine for your projects",
+    body: "Use an isolated Linux workspace with its own files, dev servers, Git branches and live HTTPS previews. Idle machines suspend automatically.",
     metric: "ubuntu-24.04 · 1 vCPU · 4 GiB default",
   },
   {
     id: "continuity",
     icon: Server,
-    title: "Runs that keep working after you close the tab",
-    body: "Agent turns execute on durable server checkpoints instead of a fragile browser socket. Shut your laptop on the train or switch to your phone — Entry can keep running tests and bring the results back when you return.",
-    metric: "18 / 18 tests verified offline",
+    title: "Keep working after you close the tab",
+    body: "Agent runs can continue in the cloud after you disconnect, subject to your plan and available credits. Return on any device to check progress.",
+    metric: "Durable cloud runs",
   },
   {
     id: "waves",
     icon: GitBranch,
-    title: "Solo speed for small fixes. Parallel waves for big builds.",
-    body: "Targeted changes finish straight through in one fast pass. Broad features lock shared contracts first and fan out disjoint file edits across parallel builders inside the same thread.",
+    title: "Direct fixes or parallel builds",
+    body: "Handle small fixes directly or split larger changes across parallel builders with coordinated file edits.",
     metric: "Disjoint file locks · coordinated edits",
   },
 ];
@@ -78,7 +78,7 @@ const CONTINUITY_PHASES = [
     id: "server",
     icon: Server,
     title: "Cloud workflow keeps executing",
-    detail: "Server checkpoints persist every edit, test pass, and commit",
+    detail: "Server checkpoints track workflow progress",
     badge: "18 / 18 green",
     progress: 72,
   },
@@ -86,7 +86,7 @@ const CONTINUITY_PHASES = [
     id: "mobile",
     icon: Smartphone,
     title: "Reconciled when you return",
-    detail: "Open from desktop or phone to inspect PR #324 (+248 -19)",
+    detail: "Open from desktop or phone to inspect the result",
     badge: "Synced",
     progress: 100,
   },
@@ -175,6 +175,9 @@ export function LandingFeatures() {
     <section aria-label="Core workspace capabilities">
       <div className="mx-auto max-w-[1280px] px-4 sm:px-6 lg:px-10">
         <div className="border-t border-(--l-border) py-16 sm:py-24">
+          <p className="mb-4 text-xs font-medium text-(--l-fg-2)">
+            Example workflows
+          </p>
           <div className="grid items-start gap-8 lg:grid-cols-12 lg:gap-12">
             {/* Left column: scroll-tracked & clickable narrative chapters */}
             <div className="min-w-0 space-y-6 lg:col-span-5 lg:space-y-8">
@@ -488,7 +491,7 @@ function ContinuityStagePanel() {
             className="size-3.5 text-(--l-panel-fg-3)"
             strokeWidth={1.5}
           />
-          <span>Server-checkpointed handoff</span>
+          <span>Example · cloud handoff</span>
         </span>
         <button
           type="button"
