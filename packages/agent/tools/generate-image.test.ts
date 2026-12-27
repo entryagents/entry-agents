@@ -1,3 +1,4 @@
+import { asSchema } from "ai";
 import { describe, expect, test } from "bun:test";
 import { generateImageTool } from "./generate-image";
 
@@ -91,4 +92,122 @@ describe("generateImageTool", () => {
       error: "Image model not enabled on gateway",
     });
   });
+});
+
+const tile = {
+  url: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=",
+  mimeType: "image/png",
+  base64:
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=",
+};
+
+// Exercise the actual AI SDK schema default before invoking the real tool.
+async function parseImageInput(input: Record<string, unknown>) {
+  const parsed = await asSchema(generateImageTool.inputSchema).validate!(input);
+  if (!parsed.success) throw parsed.error;
+  return parsed.value;
+}
+
+test.each([{}, { saveToWorkspace: false }, { filename: "tile.png" }])(
+  "inline-only image input %j never demands a sandbox",
+  async (input) => {
+    let workspaceDemands = 0;
+    let generations = 0;
+    const parsed = await parseImageInput({ prompt: "Color tile", ...input });
+    const result = await exec(parsed, {
+      toolCallId: "inline",
+      messages: [],
+      experimental_context: {
+        model: "fixture",
+        generateImage: {
+          generate: async () => {
+            generations++;
+            return tile;
+          },
+        },
+        sandboxLifecycleHooks: {
+          beforeCommand: async () => {
+            workspaceDemands++;
+            throw new Error("Fixture workspace unavailable");
+          },
+        },
+      },
+    });
+    expect(result).toMatchObject({
+      success: true,
+      url: tile.url,
+      filePath: null,
+    });
+    expect(generations).toBe(1);
+    expect(workspaceDemands).toBe(0);
+    expect(parsed.saveToWorkspace).toBe(false);
+  },
+);
+
+test("explicit workspace save writes only to the intended path and preserves inline output", async () => {
+  const writes: { path: string; bytes: string }[] = [];
+  const result = await exec(
+    await parseImageInput({
+      prompt: "Color tile",
+      filename: "tile.png",
+      saveToWorkspace: true,
+    }),
+    {
+      toolCallId: "save",
+      messages: [],
+      experimental_context: {
+        model: "fixture",
+        generateImage: { generate: async () => tile },
+        sandbox: {
+          workingDirectory: "/fixture",
+          stat: () => ({}),
+          writeFileBuffer: async (path: string, bytes: Buffer) => {
+            writes.push({ path, bytes: bytes.toString("base64") });
+          },
+        },
+      },
+    },
+  );
+  expect(result).toMatchObject({
+    success: true,
+    url: tile.url,
+    filePath: ".entry-images/tile.png",
+  });
+  expect(writes).toEqual([
+    { path: "/fixture/.entry-images/tile.png", bytes: tile.base64 },
+  ]);
+});
+
+test("explicit workspace save may demand a workspace, but failure still returns the one generated image", async () => {
+  let workspaceDemands = 0;
+  let generations = 0;
+  const result = await exec(
+    await parseImageInput({ prompt: "Color tile", saveToWorkspace: true }),
+    {
+      toolCallId: "save-failed",
+      messages: [],
+      experimental_context: {
+        model: "fixture",
+        generateImage: {
+          generate: async () => {
+            generations++;
+            return tile;
+          },
+        },
+        sandboxLifecycleHooks: {
+          beforeCommand: async () => {
+            workspaceDemands++;
+            throw new Error("Fixture workspace unavailable");
+          },
+        },
+      },
+    },
+  );
+  expect(result).toMatchObject({
+    success: true,
+    url: tile.url,
+    filePath: null,
+  });
+  expect(workspaceDemands).toBe(1);
+  expect(generations).toBe(1);
 });

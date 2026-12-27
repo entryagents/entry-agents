@@ -1012,6 +1012,56 @@ describe("automation terminal publication", () => {
     expect(automationFailedEmails).toBe(1);
     expect(automationCompletedEmails).toBe(0);
   });
+  test.each(["Partial", "Blocked"] as const)(
+    "committed reported %s preserves finalizer summary without success email",
+    async (kind) => {
+      const { finalizeAutomationOrPrReviewRun } = await finalizePromise;
+      const assistantText = `**Outcome: ${kind}**\n\nSynthetic limited evidence.`;
+      await finalizeAutomationOrPrReviewRun({
+        ...input,
+        workflowStatus: "failed",
+        assistantText,
+        automationReportedFailure: true,
+      });
+      expect(automationFinalized[0]).toMatchObject({
+        status: "failed",
+        summary: assistantText,
+        errorMessage: `${kind}: Synthetic limited evidence.`,
+      });
+      expect(automationFailedEmails).toBe(1);
+      expect(automationCompletedEmails).toBe(0);
+    },
+  );
+
+  test.each([
+    ["failed", "Outcome: Completed\nVerified", undefined],
+    ["failed", "Outcome: Partial\n<think>private</think>", undefined],
+    ["failed", "Outcome: Blocked\nMissing access", "Runtime error"],
+    ["aborted", "Outcome: Blocked\nMissing access", undefined],
+  ] as const)(
+    "report flag cannot override runtime or malformed terminal result (%s %s)",
+    async (workflowStatus, assistantText, errorMessage) => {
+      const { finalizeAutomationOrPrReviewRun } = await finalizePromise;
+      await finalizeAutomationOrPrReviewRun({
+        ...input,
+        workflowStatus,
+        assistantText,
+        automationReportedFailure: true,
+        ...(errorMessage !== undefined ? { errorMessage } : {}),
+      });
+      expect(automationFinalized[0]).toMatchObject({
+        status: workflowStatus === "aborted" ? "cancelled" : "failed",
+        summary: null,
+        errorMessage:
+          errorMessage ??
+          (workflowStatus === "aborted"
+            ? null
+            : "Automation execution failed."),
+      });
+      expect(automationCompletedEmails).toBe(0);
+    },
+  );
+
   test("verified result notifies once, lost CAS never notifies", async () => {
     const { finalizeAutomationOrPrReviewRun } = await finalizePromise;
     const result = {

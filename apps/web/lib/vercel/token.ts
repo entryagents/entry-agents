@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { auth } from "@/lib/auth/config";
 import { db } from "@/lib/db/client";
 import { accounts } from "@/lib/db/schema";
@@ -19,6 +19,10 @@ async function getVercelAccount(userId: string) {
       updatedAt: accounts.updatedAt,
       accessTokenExpiresAt: accounts.accessTokenExpiresAt,
       refreshTokenExpiresAt: accounts.refreshTokenExpiresAt,
+      // Presence bits only: never retrieve/decrypt the credentials to decide
+      // whether a tool may be advertised.
+      hasAccessToken: sql<boolean>`coalesce(length(${accounts.accessToken}), 0) > 0`,
+      hasRefreshToken: sql<boolean>`coalesce(length(${accounts.refreshToken}), 0) > 0`,
     })
     .from(accounts)
     .where(and(eq(accounts.userId, userId), eq(accounts.providerId, "vercel")))
@@ -92,16 +96,39 @@ async function loadVercelAuthInfo(
 /**
  * Cheap existence check for whether this user has a linked Vercel
  * account -- a single indexed row lookup, no live token fetch/refresh.
- * Used by runAgentWorkflow (see app/workflows/chat.ts) to decide whether
- * to surface the vercel_cli tool's `connected` flag to the agent,
- * mirroring how `github.hasRepo` is derived from plain session columns
- * rather than a live GitHub API call.
+ * This is a link-status check, not credential or tool eligibility.
+ * Native agent tools instead use canAttemptVercelToolAuth.
  */
 export async function hasVercelAccountLinked(userId: string): Promise<boolean> {
   try {
     return (await getVercelAccount(userId)) !== null;
   } catch (error) {
     console.error("Error checking Vercel account link:", error);
+    return false;
+  }
+}
+
+/**
+ * Cheap, conservative eligibility check for advertising native tools.
+ * A linked database row alone doesn't establish even the possibility of
+ * authenticating. Missing/known-expired credentials must fail closed.
+ * Unknown expiry remains attemptable; actual token validity is checked
+ * immediately before execution by the existing bounded OAuth broker.
+ */
+export async function canAttemptVercelToolAuth(
+  userId: string,
+): Promise<boolean> {
+  try {
+    const row = await getVercelAccount(userId);
+    if (!row) return false;
+    const now = Date.now();
+    const notKnownExpired = (expiresAt: Date | null) =>
+      expiresAt === null || expiresAt.getTime() > now;
+    return (
+      (row.hasAccessToken && notKnownExpired(row.accessTokenExpiresAt)) ||
+      (row.hasRefreshToken && notKnownExpired(row.refreshTokenExpiresAt))
+    );
+  } catch {
     return false;
   }
 }

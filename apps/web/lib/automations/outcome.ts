@@ -17,7 +17,20 @@ export function classifyAutomationOutcome(
   workflowStatus: WorkflowStatus,
   terminalText: string,
   runtimeError?: string,
+  automationReportedFailure = false,
 ): AutomationOutcome {
+  // A committed, explicitly reported failure may preserve its own valid
+  // Partial/Blocked summary; runtime failures/cancellation still dominate.
+  // Re-parse the terminal contract rather than trusting the flag as a receipt.
+  if (
+    workflowStatus === "failed" &&
+    automationReportedFailure &&
+    runtimeError === undefined
+  ) {
+    const reported = classifyAutomationOutcome("completed", terminalText);
+    if (reported.status === "failed" && reported.summary !== null)
+      return reported;
+  }
   if (workflowStatus !== "completed") {
     return {
       status: workflowStatus === "aborted" ? "cancelled" : "failed",
