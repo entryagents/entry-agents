@@ -68,6 +68,7 @@ import {
   getLatestTodos,
 } from "@/components/pinned-todo-panel";
 import { QueuedPromptsPanel } from "@/components/queued-prompts-panel";
+import { formatQueuedBlockNotice } from "@/lib/chat/queue-failure-notice";
 import { ReviewBar } from "@/components/review/review-bar";
 import { ReviewFixDraftDialog } from "@/components/github/review-fix-draft-dialog";
 import {
@@ -2157,7 +2158,7 @@ export function SessionChatContent({
             }>;
           } | null,
         ) => {
-          if (cancelled || !data?.queued?.length) return;
+          if (cancelled || !data || !Array.isArray(data.queued)) return;
           setQueuedBlockReason(data.blockedReason ?? null);
           setQueuedMessages(
             data.queued.map((item) => ({
@@ -4526,12 +4527,17 @@ export function SessionChatContent({
                             }}
                             disabled={Boolean(composerGate) || isArchived}
                           />
-                          {queuedMessages.length > 0 && queuedBlockReason ? (
+                          {queuedBlockReason &&
+                          !isChatInFlight &&
+                          !hasPendingResponse ? (
                             <p
                               role="status"
                               className="px-2 py-1 text-xs text-muted-foreground"
                             >
-                              Queued prompts saved. {queuedBlockReason}
+                              {formatQueuedBlockNotice(
+                                queuedBlockReason,
+                                queuedMessages.length,
+                              )}
                             </p>
                           ) : null}
                           <QueuedPromptsPanel

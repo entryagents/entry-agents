@@ -3,7 +3,8 @@ import {
   managedFeatureForSessionKind,
   managedFeatureDeniedResponse,
 } from "@/lib/billing/managed-feature-access";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
+import { SAVED_PROMPT_FAILURE_NOTICE } from "@/lib/chat/queue-failure-notice";
 import { db } from "@/lib/db/client";
 import { chats, chatMessages, chatSteeringInbox } from "@/lib/db/schema";
 import {
@@ -143,10 +144,29 @@ export async function GET(_req: Request, context: RouteContext) {
     feature && queued.length > 0 && !hasActiveStream
       ? await getUserManagedFeatureAccess(auth.userId, feature)
       : null;
+  let blockedReason = access && !access.allowed ? access.reason : undefined;
+  if (
+    !blockedReason &&
+    !hasActiveStream &&
+    auth.chat.status === "failed" &&
+    queued.length === 0
+  ) {
+    // A queue head is persisted before workflow launch. If launch and retry
+    // restoration both fail, the failed chat and latest user row remain
+    // durable. Reconstruct only the observable failure, not its cause.
+    const [latest] = await db
+      .select({ role: chatMessages.role })
+      .from(chatMessages)
+      .where(eq(chatMessages.chatId, auth.chatId))
+      .orderBy(desc(chatMessages.createdAt), desc(chatMessages.id))
+      .limit(1)
+      .catch(() => []);
+    if (latest?.role === "user") blockedReason = SAVED_PROMPT_FAILURE_NOTICE;
+  }
   return Response.json({
     queued,
     hasActiveStream,
-    ...(access && !access.allowed ? { blockedReason: access.reason } : {}),
+    ...(blockedReason ? { blockedReason } : {}),
   });
 }
 
