@@ -174,7 +174,34 @@ describe("session policy fields", () => {
     expect((await res.json()).error).toContain("Archive it instead");
   });
 
+  test("retired volume deletion reports a typed recovery conflict without removing the reference", async () => {
+    sessionRecord = {
+      ...sessionRecord,
+      kind: "interactive",
+      readOnlyGithub: false,
+      status: "archived",
+      sandboxState: { type: "modal", volumeName: "retired-volume" },
+    };
+    deleteSession.mockImplementationOnce(async () => false);
+    const res = await DELETE(
+      new Request("http://localhost/api/sessions/session", {
+        method: "DELETE",
+      }),
+      { params: Promise.resolve({ sessionId: "session" }) },
+    );
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      code: "RETAINED_LEGACY_WORKSPACE",
+      error: expect.stringContaining("verified recovery or cleanup"),
+    });
+    expect(sessionRecord.sandboxState).toEqual({
+      type: "modal",
+      volumeName: "retired-volume",
+    });
+  });
+
   test("ordinary deletion succeeds after the database confirms safe row removal", async () => {
+    sessionRecord = { ...sessionRecord, sandboxState: null };
     const res = await DELETE(
       new Request("http://localhost/api/sessions/session", {
         method: "DELETE",

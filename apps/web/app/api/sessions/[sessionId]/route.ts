@@ -284,6 +284,19 @@ export async function DELETE(
   }
 
   if (!(await deleteSession(sessionId))) {
+    // The locked database predicate is authoritative, including when the
+    // workspace changed since the initial access check. This notice is
+    // only specific when the already-authorized row has a legacy handle.
+    if (hasRetainedLegacyWorkspace(existingSession.sandboxState)) {
+      return Response.json(
+        {
+          code: "RETAINED_LEGACY_WORKSPACE",
+          error:
+            "This chat has a retained workspace from a retired provider. Contact support for verified recovery or cleanup before permanently deleting it. The workspace reference was retained.",
+        },
+        { status: 409 },
+      );
+    }
     return Response.json(
       {
         error:
