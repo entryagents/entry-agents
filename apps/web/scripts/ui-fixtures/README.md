@@ -1,0 +1,35 @@
+# Real component UI contracts (opt-in)
+
+Run from the repository root after the normal frozen workspace install (Node 24, Bun, Chrome/Chromium already installed):
+
+```sh
+node apps/web/scripts/ui-fixtures/run.mjs
+node apps/web/scripts/ui-fixtures/run.mjs --output=/tmp/entry-ui-report
+```
+
+Set `UI_FIXTURE_CHROME=/absolute/path/to/chromium` if the executable is not on PATH. `BUN=/absolute/path/to/bun` can select the local Bun executable. In an **isolated development container only**, `UI_FIXTURE_CHROME_NO_SANDBOX=1` is available when Chromium cannot launch with its OS sandbox. This is not recommended on a general-purpose machine. For a focused local rerun use `--match=workspace-mobile320-light-commit` (a substring of the case name); the result reports only the selected cases.
+
+The harness does **not** install or download a browser, use a production account, call models, start sandboxes, or deploy. It bundles the actual shipped React components with Bun, compiles app globals with the existing Tailwind/PostCSS plugin, uses a disposable Chromium profile and loopback-only static fixture server, mocks the fabricated API responses, and replaces the specific Next server-action imports with fail-closed stubs. Browser requests outside the loopback fixture origin are blocked. No app credentials are needed. No new runtime/browser package or test server route is added.
+
+## What is actually asserted
+
+| Surface | Cases and contracts |
+| --- | --- |
+| ChatComposer | 320px/375px touch layouts and 390px desktop split, light/dark, idle/busy/stop/gated. Single-line card 84–90px, toolbar 38–44px, buttons ≥24px, no overflow/clipped badges, readable inert gated draft, long selected model accessible, near-limit 95% context, Tab order, Enter/Escape popovers and focus return, mock queue/stop callbacks. |
+| Historical workspace | Real File Summary **Review** button → shared GitPanel context → actual WorkspaceReviewTab, same widths/themes, recorded-only/mixed commit/loading. First file starts within 70–95px (baseline ~82px), version/status one compact bar, controls ≥24px, exact historical long path, truthful provenance, no Open action for deleted file, exact current file callback, keyboard All and v2 selection with focus restored. |
+| Version picker extreme | v1234 / 1,000 files at 320px with compact provenance; full selected version and count remain accessible and no overflow. |
+
+These are **quantitative browser DOM and interaction tests**, not pixel-diff screenshot goldens. Optional PNGs and JSON report aid inspection; they are not assertions. Fonts use system fallbacks instead of fetching hosted fonts, so the contract has small tolerances and visual screenshots aren't a production pixel match. The harness tests the real component boundaries and the actual File Summary review interaction, not a signed-in end-to-end Next deployment, a live stream, or a real GitHub commit request. Normal Bun SSR/model/versioning tests remain separate and should continue running in CI. This opt-in browser command requires an existing local browser; it is not advertised as an automatic CI test.
+
+When a geometry assertion fails, inspect the optional screenshot and compare against the approved baseline. Do not simply loosen the tolerance to conceal a layout regression.
+
+## Negative control (the test must catch bad spacing)
+
+```sh
+node apps/web/scripts/ui-fixtures/run.mjs --match=composer-mobile320-light-idle --mutate=spacing
+node apps/web/scripts/ui-fixtures/run.mjs --match=workspace-mobile320-light-recorded --mutate=spacing
+```
+
+Both commands should exit nonzero with a geometry failure. Only the disposable fixture document gets the injected stylesheet; production CSS is never edited. This distinguishes real layout detection from an inventory/snapshot that only records class names.
+
+A future continuity fixture should simulate a server accepting a queued message, dropping the acknowledgement, then remounting/reloading the composer before retry. The current retry identity is held in a React ref; this harness does not claim to fix duplicate submission across reload and must not simulate automatic resend without a durable idempotency contract.
