@@ -1,3 +1,4 @@
+import { installManagedFixture } from "./managed-fixture";
 import type { UIMessage } from "ai";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
@@ -407,8 +408,18 @@ const router = {
 };
 const root = document.querySelector("#root");
 if (!root) throw new Error("Missing fixture root");
+const ManagedFixture =
+  surface === "review" || surface === "automation"
+    ? installManagedFixture(state, record)
+    : null;
 createRoot(root).render(
-  surface === "composer" ? (
+  ManagedFixture ? (
+    <AppRouterContext.Provider value={router}>
+      <PathnameContext.Provider value="/fixture">
+        <ManagedFixture surface={surface} />
+      </PathnameContext.Provider>
+    </AppRouterContext.Provider>
+  ) : surface === "composer" ? (
     <ComposerFixture />
   ) : (
     <AppRouterContext.Provider value={router}>

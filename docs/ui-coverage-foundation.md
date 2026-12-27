@@ -28,6 +28,10 @@ bun test apps/web/scripts/ui-coverage.test.ts
 
 Review the generated diff before committing. The generator formats its output using the existing project formatter. The normal `pnpm test:isolated` command discovers the test automatically. Do not run a database migration or launch a paid model to validate this gate.
 
+## Opt-in browser component evidence
+
+The [real component fixture harness](../apps/web/scripts/ui-fixtures/README.md) now covers the compact composer and model-selector context, historical workspace/version picker, PR review hub and automation hub. These are partial component-level DOM, geometry and interaction contracts, with fabricated data, explicit local browser setup and optional screenshots. They do not certify every registered route or shell, authenticated production behavior, server authorization, or all accessibility states. The source registry deliberately retains its inventory-only contract until an explicit independently checked per-state evidence schema is introduced.
+
 ## Next stages
 
 Add repeatable real-component fixtures per route family, including light/dark, 320/375/768/1440, a 390px desktop split, short landscape, keyboard/touch/IME, reduced motion, long titles and paths, stale/offline/denied/error/pending/empty cases. Each fixture must prove the actual required interactions and report the states it exercises. Record measured geometry, overflow and focus before applying density or semantic token changes. Before claiming coverage, retain exact rendered evidence and independent review. Preserve the existing architecture, UI identity and billing/runtime behavior until the applicable stage is independently proven.

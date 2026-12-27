@@ -504,6 +504,306 @@ async function extremeCheck(page, _viewport, _theme, _state, name) {
   return metrics;
 }
 
+const hubViewports = [320, 375, 390, 768, 1440].map((width) => ({
+  name: `width${width}`,
+  width,
+  height: width < 768 ? 640 : 900,
+  mobile: width < 768,
+  panelWidth: "100%",
+}));
+const byText = (selector, label) =>
+  `[...document.querySelectorAll(${JSON.stringify(selector)})].find(el=>el.textContent.trim()===${JSON.stringify(label)})`;
+async function activate(page, expression) {
+  await page.wait(`Boolean(${expression})`);
+  await page.evaluate(
+    `(${expression}).scrollIntoView({block:"nearest"});(${expression}).focus()`,
+  );
+  await press(page, "Enter");
+}
+async function bodyContains(page, text) {
+  await page.wait(`document.body.innerText.includes(${JSON.stringify(text)})`);
+}
+async function dialogCheck(page, name) {
+  await page.wait(
+    "document.querySelector('[role=dialog] .managed-dialog-footer')",
+  );
+  await delay(250);
+  const measure = () =>
+    page.evaluate(`(() => {
+    const dialog=document.querySelector('[role=dialog]'), body=dialog.querySelector('.managed-dialog-body'), footer=dialog.querySelector('.managed-dialog-footer');
+    const d=dialog.getBoundingClientRect(), f=footer.getBoundingClientRect();
+    return {left:d.left,right:d.right,top:d.top,bottom:d.bottom,footerTop:f.top,footerBottom:f.bottom,bodyWidth:body.clientWidth,bodyScrollWidth:body.scrollWidth,bodyHeight:body.clientHeight,bodyScrollHeight:body.scrollHeight,scrollTop:body.scrollTop};
+  })()`);
+  const initial = await measure();
+  assert.ok(
+    initial.left >= 0 &&
+      initial.right <= (await page.evaluate("innerWidth")) &&
+      initial.top >= 0 &&
+      initial.bottom <= (await page.evaluate("innerHeight")) + 1,
+    "Dialog within viewport",
+  );
+  assert.ok(
+    initial.footerBottom <= initial.bottom + 1 &&
+      initial.footerTop >= initial.top,
+    "Sticky footer visible",
+  );
+  assert.ok(
+    initial.bodyScrollWidth <= initial.bodyWidth + 1,
+    "Dialog body no horizontal overflow",
+  );
+  await capture(page, name);
+  await page.evaluate(
+    "document.querySelector('[role=dialog] .managed-dialog-body').scrollTop=100000",
+  );
+  const scrolled = await measure();
+  if (initial.bodyScrollHeight > initial.bodyHeight + 1)
+    assert.ok(scrolled.scrollTop > 0, "Overflowing dialog body really scrolls");
+  equal(
+    scrolled.footerTop,
+    initial.footerTop,
+    "Footer stays fixed as form scrolls",
+  );
+  return initial;
+}
+async function hubGeometry(page) {
+  const metrics = await page.evaluate(`(() => {
+    const root=document.querySelector('#root'), accessible=[...root.querySelectorAll('button.managed-hub-action,a.managed-hub-action')].filter(el=>el.getBoundingClientRect().height);
+    return {overflow:document.documentElement.scrollWidth>innerWidth,clipped:[...root.querySelectorAll('h1,h2,button.managed-hub-action,a.managed-hub-action')].filter(el=>{const r=el.getBoundingClientRect();return r.left<0||r.right>innerWidth+1}).map(el=>el.textContent.trim()),targets:accessible.map(el=>{const r=el.getBoundingClientRect();return {label:el.getAttribute('aria-label')||el.textContent.trim(),width:r.width,height:r.height}})};
+  })()`);
+  equal(metrics.overflow, false, "No page overflow");
+  equal(metrics.clipped, [], "No clipped headings or actions");
+  assert.ok(
+    metrics.targets.every((t) => t.width >= 24 && t.height >= 24),
+    "Minimum action targets",
+  );
+  return metrics;
+}
+async function reviewCheck(page, viewport, theme, state, name) {
+  await bodyContains(page, "PR reviews");
+  const request = byText("header button", "Request review");
+  if (state === "error") {
+    await bodyContains(page, "Review history unavailable");
+    assert.ok(
+      !(await page.evaluate(
+        "document.body.innerText.includes('No reviews recorded yet')",
+      )),
+    );
+  } else if (state === "empty") {
+    await bodyContains(page, "No reviews recorded yet");
+  } else {
+    await bodyContains(page, "Fix a long pull request title");
+    assert.ok(
+      await page.evaluate(
+        "document.querySelector('a[href=\"/chats/fixture-review-chat\"]')!==null",
+      ),
+    );
+    const top = await page.evaluate(
+      "document.querySelector('[aria-label=\"Review history\"] h2').getBoundingClientRect().top",
+    );
+    if (state === "active")
+      assert.ok(
+        top < viewport.height / 2,
+        "Mobile history first, not below request form",
+      );
+    assert.ok(await page.evaluate("!document.querySelector('[role=dialog]')"));
+  }
+  await page.wait(
+    `(${request}) && (${request}).disabled===${state === "denied"}`,
+  );
+  const metrics = await hubGeometry(page);
+  await capture(page, name);
+  if (state === "active") {
+    await activate(page, request);
+    await bodyContains(page, "Request a review");
+    metrics.request = await dialogCheck(page, name + "-request");
+    await activate(
+      page,
+      byText("[role=dialog] button", "Enter a PR number instead"),
+    );
+    await page.wait(
+      "document.querySelector('[role=dialog] input[placeholder=\"e.g. 600\"]')",
+    );
+    await press(page, "Escape");
+    await page.wait(
+      `!document.querySelector('[role=dialog]') && document.activeElement===${request}`,
+    );
+    await activate(
+      page,
+      "document.querySelector('[aria-label=\"Review settings\"]')",
+    );
+    metrics.settings = await dialogCheck(page, name + "-settings");
+    await press(page, "Escape");
+    await page.wait(
+      "document.activeElement.getAttribute('aria-label')==='Review settings'",
+    );
+  } else if (state === "denied") {
+    await activate(
+      page,
+      "document.querySelector('[aria-label=\"Review settings\"]')",
+    );
+    metrics.settings = await dialogCheck(page, name + "-settings");
+    const save = byText("[role=dialog] button", "Save settings");
+    assert.ok(await page.evaluate(`(${save}).disabled`));
+    for (const field of ["enabled", "triggerOnMention"]) {
+      await activate(
+        page,
+        `document.querySelector('#review-setting-${field}')`,
+      );
+      await page.wait(
+        `document.querySelector('#review-setting-${field}').getAttribute('aria-checked')==='false'`,
+      );
+    }
+    assert.ok(
+      await page.evaluate(`!(${save}).disabled`),
+      "Safe disable remains possible",
+    );
+    await activate(page, save);
+    await bodyContains(page, "Review settings saved");
+    await press(page, "Escape");
+    await page.wait("!document.querySelector('[role=dialog]')");
+    await activate(page, byText("button", "Stop"));
+    await bodyContains(page, "Cancelled");
+    const calls = await page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='managed-mutation').map(c=>c[1])",
+    );
+    equal(
+      calls.map((x) => x.path),
+      ["/api/github/pr-reviews/config", "/api/github/pr-reviews/review2/stop"],
+      "Only safe mocked changes",
+    );
+    equal(calls[0].body.enabled, false, "Auto-review disabled");
+    equal(calls[0].body.triggerOnMention, false, "Mention trigger disabled");
+  } else if (state === "stale") {
+    await page.evaluate("window.fixtureFailRefresh()");
+    await activate(
+      page,
+      "document.querySelector('[aria-label=\"Refresh reviews\"]')",
+    );
+    await bodyContains(page, "Showing the last loaded reviews.");
+    assert.ok(
+      await page.evaluate(
+        "document.querySelector('a[href=\"/chats/fixture-review-chat\"]')!==null",
+      ),
+    );
+  }
+  if (state !== "denied")
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='managed-mutation').length",
+      ),
+      0,
+      "Read-only fixture scenarios must not submit work",
+    );
+  return metrics;
+}
+async function automationCheck(page, viewport, theme, state, name) {
+  await bodyContains(page, "Automations");
+  const newButton = byText("header button", "New automation");
+  if (state === "error") {
+    await activate(
+      page,
+      "document.querySelector('[aria-label=\"Refresh automations\"]')",
+    );
+    await bodyContains(page, "No current results are available");
+    assert.ok(
+      !(await page.evaluate(
+        "document.body.innerText.includes('No automations yet')",
+      )),
+    );
+  } else if (state === "empty") {
+    await bodyContains(page, "No automations yet");
+  } else
+    await bodyContains(
+      page,
+      "Repository maintenance and production incident follow-up",
+    );
+  equal(await page.evaluate(`(${newButton}).disabled`), state === "denied");
+  const metrics = await hubGeometry(page);
+  await capture(page, name);
+  if (state === "active") {
+    await activate(page, newButton);
+    metrics.create = await dialogCheck(page, name + "-create");
+    await press(page, "Escape");
+    await page.wait(
+      `!document.querySelector('[role=dialog]') && document.activeElement===${newButton}`,
+    );
+  } else if (state === "denied") {
+    assert.ok(
+      await page.evaluate(`(${byText("button", "Run now")}).disabled`),
+      "Denied plan cannot Run now",
+    );
+    const menu =
+      "document.querySelector('[aria-label^=\"Actions for Repository maintenance\"]')";
+    await activate(page, menu);
+    await page.wait("document.querySelector('[role=menu]')");
+    const pause = byText("[role=menuitem]", "Pause");
+    assert.ok(await page.evaluate(`!(${pause}).hasAttribute('data-disabled')`));
+    await activate(page, pause);
+    await page.wait("!document.querySelector('[role=menu]')");
+    await bodyContains(page, "Paused");
+    await page.wait(
+      "document.querySelector('[aria-label^=\"Actions for Repository maintenance\"]')",
+    );
+    await activate(page, menu);
+    const resume = byText("[role=menuitem]", "Resume");
+    await page.wait(`(${resume})?.hasAttribute('data-disabled')`);
+    for (const label of ["Edit automation", "Delete automation"])
+      assert.ok(
+        await page.evaluate(
+          `!(${byText("[role=menuitem]", label)}).hasAttribute('data-disabled')`,
+        ),
+        "Paused schedule remains manageable",
+      );
+    await press(page, "Escape");
+  } else if (state === "stale") {
+    await page.evaluate("window.fixtureFailRefresh()");
+    await activate(
+      page,
+      "document.querySelector('[aria-label=\"Refresh automations\"]')",
+    );
+    await bodyContains(
+      page,
+      "Showing the last loaded schedules and run history.",
+    );
+  }
+  await activate(
+    page,
+    "[...document.querySelectorAll('button[aria-pressed]')].find(b=>b.textContent.startsWith('Run history'))",
+  );
+  if (state === "active" || state === "denied" || state === "stale") {
+    await bodyContains(page, "The automation checked several items.");
+    assert.ok(
+      await page.evaluate(
+        "document.querySelector('a[href=\"/chats/fixture-automation-chat\"]')!==null",
+      ),
+    );
+    await hubGeometry(page);
+    await capture(page, name + "-history");
+    if (state === "denied") {
+      await activate(page, byText("button", "Stop"));
+      await bodyContains(page, "Cancelled");
+      const calls = await page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='managed-mutation').map(c=>c[1])",
+      );
+      equal(
+        calls.map((x) => x.path),
+        ["/api/automations/a1", "/api/automations/a2/runs/r2/stop"],
+        "Only safe pause/stop mocked changes",
+      );
+      equal(calls[0].body.status, "paused", "Pause mutation only");
+    }
+  } else if (state === "empty") await bodyContains(page, "No runs yet");
+  if (state !== "denied")
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='managed-mutation').length",
+      ),
+      0,
+      "Read-only fixture scenarios must not submit work",
+    );
+  return metrics;
+}
+
 try {
   const built = spawnSync(
     process.env.BUN ?? "bun",
@@ -586,6 +886,30 @@ try {
     "recorded",
     extremeCheck,
   );
+  for (const viewport of hubViewports) {
+    for (const [surface, check] of [
+      ["review", reviewCheck],
+      ["automation", automationCheck],
+    ]) {
+      for (const state of ["active", "denied", "empty", "error", "stale"]) {
+        // Heavy form and permission interactions at every width; the other
+        // states run at the narrowest mobile and largest desktop.
+        if (
+          !["active", "denied"].includes(state) &&
+          ![320, 1440].includes(viewport.width)
+        )
+          continue;
+        await runCase(
+          origin,
+          surface,
+          viewport,
+          viewport.width === 375 || viewport.width === 1440 ? "dark" : "light",
+          state,
+          check,
+        );
+      }
+    }
+  }
   const passed = report.filter((item) => item.passed).length;
   console.log(
     `UI fixture contracts: ${passed}/${report.length} passed${mutateSpacing ? " (spacing mutation injected)" : ""}`,
