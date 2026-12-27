@@ -1,4 +1,5 @@
 import { expect, mock, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -123,7 +124,76 @@ test.skipIf(!testPort)(
         shadowEnabled: false,
       });
       expect(legacy.kind).toBe("accepted");
+      // Real terminal writer must also work with the shadow flag absent before
+      // either journal migration exists. The dynamic adapter controls actual
+      // database transactions below; no production data or workflow calls.
+      let terminalDb: Pick<DrizzleClient, "transaction"> = A;
+      const terminalProxy = new Proxy(A, {
+        get(target, key) {
+          if (key === "transaction")
+            return terminalDb.transaction.bind(terminalDb);
+          const value = Reflect.get(target, key, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      mock.module("server-only", () => ({}));
+      mock.module("@/lib/db/client", () => ({ db: terminalProxy }));
+      const { upsertChatMessageAndClearActiveStream: settle } =
+        await import("./sessions");
+      const savedFlag = process.env.ENTRY_CONTINUITY_SHADOW_USER_ID;
+      delete process.env.ENTRY_CONTINUITY_SHADOW_USER_ID;
+      try {
+        await observer`insert into chats (id,session_id,title,status,active_stream_id) values ('legacy-terminal','fixture-session','Legacy terminal','running','legacy-run')`;
+        const legacyFinal = await settle(
+          {
+            id: "legacy-assistant",
+            chatId: "legacy-terminal",
+            role: "assistant",
+            parts: [{ type: "text", text: "Legacy synthetic answer" }],
+          },
+          "legacy-run",
+          { finalizeStatus: "completed" },
+        );
+        expect(legacyFinal).toMatchObject({ chatFinalized: true });
+        expect(legacyFinal).not.toHaveProperty("continuityReceipt");
+      } finally {
+        if (savedFlag !== undefined)
+          process.env.ENTRY_CONTINUITY_SHADOW_USER_ID = savedFlag;
+      }
       await migration("0103_chat_continuity_shadow.sql");
+      // A genuine shape from the previous migration: populated shadow queue
+      // and receipt, before the terminal kind/fields/index exist.
+      const priorPayload = {
+        text: "Prompt prior-id",
+        nested: { a: 1, b: [2, 3] },
+      };
+      const priorHash = createHash("sha256")
+        .update(
+          JSON.stringify({
+            kind: "queue_prompt_accepted",
+            modelId: null,
+            payload: { nested: { a: 1, b: [2, 3] }, text: "Prompt prior-id" },
+            reasoningEffort: null,
+            text: "Prompt prior-id",
+            version: 1,
+          }),
+        )
+        .digest("hex");
+      await observer`insert into chats (id,session_id,title,queued_prompts) values ('prior-shadow','fixture-session','Prior shadow',${observer.json([{ id: "prior-id", text: "Prompt prior-id", payload: priorPayload, modelId: null, reasoningEffort: null, createdAt: "2026-01-01T00:00:00.000Z" }])})`;
+      await observer`insert into chat_continuity_heads (chat_id,last_sequence) values ('prior-shadow',1)`;
+      await observer`insert into chat_continuity_events (chat_id,sequence,tenant_id,version,kind,command_id,payload_hash,queue_after_count) values ('prior-shadow',1,'fixture-user',1,'queue_prompt_accepted','prior-id',${priorHash},1)`;
+      await migration("0104_assistant_terminal_continuity.sql");
+      // A second invocation is harmless for legacy migration reconciliation.
+      await migration("0104_assistant_terminal_continuity.sql");
+      expect(
+        receipt(
+          await admitQueuedPrompt(A, {
+            ...command("prior-id"),
+            chatId: "prior-shadow",
+          }),
+        ),
+      ).toEqual({ commandId: "prior-id", sequence: "1", queueAfterCount: 1 });
+
       const pids = await Promise.all(
         [a, b, observer].map(
           (client) => client<{ pid: number }[]>`select pg_backend_pid() as pid`,
@@ -290,7 +360,7 @@ test.skipIf(!testPort)(
           tenant_id: string;
           payload_hash: string;
         }[]
-      >`select sequence::text as seq,command_id,tenant_id,payload_hash from chat_continuity_events order by sequence`;
+      >`select sequence::text as seq,command_id,tenant_id,payload_hash from chat_continuity_events where chat_id='fixture-chat' order by sequence`;
       expect(
         rows.map((row) => [row.seq, row.command_id, row.tenant_id]),
       ).toEqual([
@@ -335,6 +405,296 @@ test.skipIf(!testPort)(
           sessionId: "no-longer-owned",
         }),
       ).toEqual({ kind: "not_found" });
+      // Competing distinct producers share the same chat row/head, including
+      // when a client-supplied queue ID equals the workflow run ID.
+      await observer`insert into chats (id,session_id,title,status,active_stream_id,assistant_checkpoint_revision,active_assistant_identity) values ('terminal-race','fixture-session','Terminal race','running','same-id',7,${observer.json({ workflowRunId: "same-id", assistantMessageId: "stable-answer" })})`;
+      const stableParts = [{ type: "text", text: "Stable synthetic answer" }];
+      await observer`insert into chat_messages (id,chat_id,role,parts) values ('stable-answer','terminal-race','assistant',${observer.json(stableParts)})`;
+      const finalMessage = {
+        id: "stable-answer",
+        chatId: "terminal-race",
+        role: "assistant" as const,
+        parts: stableParts,
+      };
+      const terminalSnapshot = async () => {
+        const [row] = await observer<
+          {
+            ids: string[];
+            sequence: string;
+            status: string;
+            revision: number;
+            stream: string | null;
+            answer: unknown;
+          }[]
+        >`select coalesce((select jsonb_agg(item->>'id' order by n) from jsonb_array_elements(coalesce(c.queued_prompts,'[]'::jsonb)) with ordinality q(item,n)),'[]'::jsonb) as ids, coalesce(h.last_sequence,0)::text as sequence,c.status,c.assistant_checkpoint_revision as revision,c.active_stream_id as stream,(select parts from chat_messages where chat_id=c.id and id='stable-answer') as answer from chats c left join chat_continuity_heads h on c.id=h.chat_id where c.id='terminal-race'`;
+        return row;
+      };
+      const flagBeforeTerminal = process.env.ENTRY_CONTINUITY_SHADOW_USER_ID;
+      process.env.ENTRY_CONTINUITY_SHADOW_USER_ID = "fixture-user";
+      try {
+        // Flag configured for another tenant never journals their settlement.
+        await observer`insert into sessions (id,user_id,title) values ('other-session','other-user','Other')`;
+        await observer`insert into chats (id,session_id,title,status,active_stream_id) values ('other-terminal','other-session','Other','running','other-run')`;
+        expect(
+          await settle(
+            {
+              id: "other-assistant",
+              chatId: "other-terminal",
+              role: "assistant",
+              parts: [{ type: "text", text: "Other synthetic answer" }],
+            },
+            "other-run",
+            { finalizeStatus: "completed" },
+          ),
+        ).toMatchObject({ chatFinalized: true });
+        // An old pinned/legacy settlement replay never fabricates a new event.
+        expect(
+          await settle(
+            {
+              id: "legacy-assistant",
+              chatId: "legacy-terminal",
+              role: "assistant",
+              parts: [{ type: "text", text: "Stale legacy replay" }],
+            },
+            "legacy-run",
+            { finalizeStatus: "completed" },
+          ),
+        ).toMatchObject({ chatFinalized: true });
+        const [unshadowed] = await observer<
+          { heads: number; events: number }[]
+        >`select (select count(*)::int from chat_continuity_heads where chat_id in ('other-terminal','legacy-terminal')) as heads,(select count(*)::int from chat_continuity_events where chat_id in ('other-terminal','legacy-terminal')) as events`;
+        expect(unshadowed).toEqual({ heads: 0, events: 0 });
+        const qHeld = promiseGate(),
+          qRelease = promiseGate(),
+          tHeld = promiseGate(),
+          tRelease = promiseGate();
+        gates.push(qRelease, tRelease);
+        const q = admitQueuedPrompt(
+          controlledDb(A, async () => {
+            qHeld.release();
+            await qRelease.promise;
+          }),
+          { ...command("same-id"), chatId: "terminal-race" },
+        );
+        pending.push(q);
+        void q.catch(() => {});
+        await Promise.race([
+          qHeld.promise,
+          q.then(() => {
+            throw new Error("Queue did not hold");
+          }),
+        ]);
+        terminalDb = controlledDb(B, async () => {
+          tHeld.release();
+          await tRelease.promise;
+        });
+        const t = settle(finalMessage, "same-id", {
+          finalizeStatus: "completed",
+        });
+        pending.push(t);
+        void t.catch(() => {});
+        await blockedOnChat();
+        expect(await terminalSnapshot()).toEqual({
+          ids: [],
+          sequence: "0",
+          status: "running",
+          revision: 7,
+          stream: "same-id",
+          answer: stableParts,
+        });
+        qRelease.release();
+        expect(receipt(await q).sequence).toBe("1");
+        await Promise.race([
+          tHeld.promise,
+          t.then(() => {
+            throw new Error("Terminal did not hold");
+          }),
+        ]);
+        expect(await terminalSnapshot()).toEqual({
+          ids: ["same-id"],
+          sequence: "1",
+          status: "running",
+          revision: 7,
+          stream: "same-id",
+          answer: stableParts,
+        });
+        tRelease.release();
+        const final = await t;
+        expect(final).toMatchObject({ chatFinalized: true });
+        expect(final).not.toHaveProperty("continuityReceipt");
+        expect(await terminalSnapshot()).toEqual({
+          ids: ["same-id"],
+          sequence: "2",
+          status: "completed",
+          revision: 7,
+          stream: null,
+          answer: stableParts,
+        });
+        terminalDb = A;
+        const terminalEvents = await observer<
+          {
+            seq: string;
+            kind: string;
+            id: string;
+            terminal: string | null;
+            revision: number | null;
+            assistant: string | null;
+            queue_count: number | null;
+            payload_hash: string;
+          }[]
+        >`select sequence::text as seq,kind,command_id as id,terminal_status as terminal,applied_checkpoint_revision as revision,assistant_message_id as assistant,queue_after_count as queue_count,payload_hash from chat_continuity_events where chat_id='terminal-race' order by sequence`;
+        expect(
+          terminalEvents.map(({ payload_hash: _, ...event }) => event),
+        ).toEqual([
+          {
+            seq: "1",
+            kind: "queue_prompt_accepted",
+            id: "same-id",
+            terminal: null,
+            revision: null,
+            assistant: null,
+            queue_count: 1,
+          },
+          {
+            seq: "2",
+            kind: "assistant_terminal_settled",
+            id: "same-id",
+            terminal: "completed",
+            revision: 7,
+            assistant: "stable-answer",
+            queue_count: null,
+          },
+        ]);
+        const terminalMetadataHash = createHash("sha256")
+          .update(
+            JSON.stringify({
+              version: 1,
+              kind: "assistant_terminal_settled",
+              workflowRunId: "same-id",
+              assistantMessageId: "stable-answer",
+              terminalStatus: "completed",
+              appliedCheckpointRevision: 7,
+            }),
+          )
+          .digest("hex");
+        expect(terminalEvents[1]?.payload_hash).toBe(terminalMetadataHash);
+        const replay = await settle(
+          {
+            ...finalMessage,
+            parts: [{ type: "text", text: "Stale synthetic payload" }],
+          },
+          "same-id",
+          { finalizeStatus: "completed" },
+        );
+        expect(replay).toMatchObject({
+          chatFinalized: true,
+          message: { parts: stableParts },
+        });
+        expect(
+          await settle(finalMessage, "same-id", { finalizeStatus: "failed" }),
+        ).toEqual({ status: "conflict" });
+        expect(await terminalSnapshot()).toEqual({
+          ids: ["same-id"],
+          sequence: "2",
+          status: "completed",
+          revision: 7,
+          stream: null,
+          answer: stableParts,
+        });
+        // Reverse competitor order; aborted assistant finalization must roll
+        // back text, status, head and event, and queue uses the next sequence.
+        await observer`update chats set status='running',active_stream_id='failure-run',active_assistant_identity=${observer.json({ workflowRunId: "failure-run", assistantMessageId: "stable-answer" })} where id='terminal-race'`;
+        const rollbackHeld = promiseGate(),
+          rollbackRelease = promiseGate();
+        gates.push(rollbackRelease);
+        terminalDb = controlledDb(A, async () => {
+          rollbackHeld.release();
+          await rollbackRelease.promise;
+          throw new Error("terminal rollback fixture");
+        });
+        const failedAttempt = settle(
+          {
+            ...finalMessage,
+            parts: [{ type: "text", text: "Changed but rolled back" }],
+          },
+          "failure-run",
+          { finalizeStatus: "failed" },
+        );
+        pending.push(failedAttempt);
+        void failedAttempt.catch(() => {});
+        await Promise.race([
+          rollbackHeld.promise,
+          failedAttempt.then(() => {
+            throw new Error("Rollback terminal did not hold");
+          }),
+        ]);
+        const qAfter = admitQueuedPrompt(B, {
+          ...command("after-rollback"),
+          chatId: "terminal-race",
+        });
+        pending.push(qAfter);
+        void qAfter.catch(() => {});
+        await blockedOnChat();
+        expect(await terminalSnapshot()).toEqual({
+          ids: ["same-id"],
+          sequence: "2",
+          status: "running",
+          revision: 7,
+          stream: "failure-run",
+          answer: stableParts,
+        });
+        rollbackRelease.release();
+        await expect(failedAttempt).rejects.toThrow(
+          "terminal rollback fixture",
+        );
+        expect(receipt(await qAfter).sequence).toBe("3");
+        expect(await terminalSnapshot()).toEqual({
+          ids: ["same-id", "after-rollback"],
+          sequence: "3",
+          status: "running",
+          revision: 7,
+          stream: "failure-run",
+          answer: stableParts,
+        });
+        terminalDb = A;
+        expect(
+          await settle(finalMessage, "old-run", { finalizeStatus: "failed" }),
+        ).toEqual({ status: "conflict" });
+        expect(
+          await settle(finalMessage, "failure-run", {
+            finalizeStatus: "failed",
+            unconfirmedFailureNotice: "Synthetic confirmed failure notice",
+          }),
+        ).toMatchObject({ chatFinalized: true });
+        const [failedEvent] = await observer<
+          { seq: string; terminal: string; revision: number }[]
+        >`select sequence::text as seq,terminal_status as terminal,applied_checkpoint_revision as revision from chat_continuity_events where chat_id='terminal-race' and command_id='failure-run'`;
+        expect(failedEvent).toEqual({
+          seq: "4",
+          terminal: "failed",
+          revision: 8,
+        });
+        expect(await terminalSnapshot()).toMatchObject({
+          sequence: "4",
+          status: "failed",
+          stream: null,
+          revision: 8,
+        });
+        const [count] = await observer<
+          { count: number }[]
+        >`select count(*)::int as count from chat_continuity_events where chat_id='terminal-race'`;
+        expect(count).toEqual({ count: 4 });
+        // Invalid terminal event metadata rejects at the DB, including nulls
+        // which plain SQL CHECK comparisons would otherwise treat as unknown.
+        await expect(
+          observer`insert into chat_continuity_events (chat_id,sequence,tenant_id,version,kind,command_id,payload_hash,terminal_status,assistant_message_id) values ('terminal-race',99,'fixture-user',1,'assistant_terminal_settled','malformed',${"0".repeat(64)},'failed','stable-answer')`.execute(),
+        ).rejects.toThrow();
+      } finally {
+        terminalDb = A;
+        if (flagBeforeTerminal === undefined)
+          delete process.env.ENTRY_CONTINUITY_SHADOW_USER_ID;
+        else process.env.ENTRY_CONTINUITY_SHADOW_USER_ID = flagBeforeTerminal;
+      }
       // Actual public HTTP write path uses the same transaction. Keep the
       // chat marked running so this fixture cannot attempt a model workflow.
       await observer`insert into chats (id,session_id,title,status) values ('route-chat','fixture-session','Route','running')`;

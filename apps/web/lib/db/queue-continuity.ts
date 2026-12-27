@@ -1,18 +1,18 @@
 import { createHash } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { QueuedPrompt } from "@/lib/chat/queue-mutations";
 import type { DrizzleClient } from "./client-impl";
+import { chats, chatMessages, sessions, chatContinuityEvents } from "./schema";
+
 import {
-  chats,
-  chatMessages,
-  sessions,
-  chatContinuityEvents,
-  chatContinuityHeads,
-} from "./schema";
+  appendContinuityEvent,
+  continuityPilotUserId,
+  isBoundedContinuityId,
+  CONTINUITY_EVENT_VERSION as VERSION,
+  QUEUE_ACCEPTED_KIND as KIND,
+} from "./continuity-journal";
 
 export const MAX_QUEUED_PROMPTS = 20;
-const VERSION = 1;
-const KIND = "queue_prompt_accepted";
 
 export type QueueAdmissionReceipt = {
   commandId: string;
@@ -45,7 +45,7 @@ export function normalizeQueuedPrompts(value: unknown): QueuedPrompt[] {
 
 /** Single explicit rollout account, off if absent; no global enable switch. */
 export function queueContinuityShadowEnabled(userId: string): boolean {
-  const enabledUser = process.env.ENTRY_CONTINUITY_SHADOW_USER_ID;
+  const enabledUser = continuityPilotUserId();
   return !!enabledUser && enabledUser === userId;
 }
 
@@ -144,13 +144,7 @@ export async function admitQueuedPrompt(
   // Old clients without stable IDs retain legacy behavior; never advertise
   // idempotency evidence for commands that cannot identify a retry.
   const shadow = input.shadowEnabled && input.clientSuppliedId;
-  if (
-    shadow &&
-    (!prompt.id ||
-      Buffer.byteLength(prompt.id) > 256 ||
-      prompt.id.includes("\0"))
-  )
-    return { kind: "invalid" };
+  if (shadow && !isBoundedContinuityId(prompt.id)) return { kind: "invalid" };
   const hash = shadow ? payloadHash(prompt) : undefined;
   if (shadow && !hash) return { kind: "invalid" };
   return db.transaction(async (tx) => {
@@ -184,6 +178,7 @@ export async function admitQueuedPrompt(
         .where(
           and(
             eq(chatContinuityEvents.chatId, chatId),
+            eq(chatContinuityEvents.kind, KIND),
             eq(chatContinuityEvents.commandId, prompt.id),
           ),
         )
@@ -193,7 +188,8 @@ export async function admitQueuedPrompt(
           prior.tenantId !== userId ||
           prior.version !== VERSION ||
           prior.kind !== KIND ||
-          prior.payloadHash !== hash
+          prior.payloadHash !== hash ||
+          prior.queueAfterCount === null
         )
           return { kind: "conflict" };
         return {
@@ -234,18 +230,8 @@ export async function admitQueuedPrompt(
     if (!shadow || !hash) return { kind: "accepted", queued: next };
     // The row lock prevents two same-chat transactions from allocating in
     // inverse commit order. Both head and append roll back with the queue.
-    const [head] = await tx
-      .insert(chatContinuityHeads)
-      .values({ chatId, lastSequence: sql<bigint>`1` })
-      .onConflictDoUpdate({
-        target: chatContinuityHeads.chatId,
-        set: { lastSequence: sql`${chatContinuityHeads.lastSequence} + 1` },
-      })
-      .returning({ sequence: chatContinuityHeads.lastSequence });
-    if (!head) throw new Error("Queue journal head was not allocated");
-    await tx.insert(chatContinuityEvents).values({
+    const sequence = await appendContinuityEvent(tx, {
       chatId,
-      sequence: head.sequence,
       tenantId: userId,
       version: VERSION,
       kind: KIND,
@@ -258,7 +244,7 @@ export async function admitQueuedPrompt(
       queued: next,
       receipt: {
         commandId: prompt.id,
-        sequence: head.sequence.toString(),
+        sequence,
         queueAfterCount: next.length,
       },
     };

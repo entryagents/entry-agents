@@ -541,18 +541,25 @@ export const chatContinuityEvents = pgTable(
     sequence: bigint("sequence", { mode: "bigint" }).notNull(),
     tenantId: text("tenant_id").notNull(),
     version: integer("version").notNull(),
-    kind: text("kind", { enum: ["queue_prompt_accepted"] }).notNull(),
+    kind: text("kind", {
+      enum: ["queue_prompt_accepted", "assistant_terminal_settled"],
+    }).notNull(),
     commandId: text("command_id").notNull(),
     payloadHash: text("payload_hash").notNull(),
     // Count of the legacy queue projection immediately after this admission;
     // not a claim that other queue mutations have been journaled yet.
-    queueAfterCount: integer("queue_after_count").notNull(),
+    queueAfterCount: integer("queue_after_count"),
+    // Terminal-only evidence: command_id identifies the settled workflow run.
+    assistantMessageId: text("assistant_message_id"),
+    terminalStatus: text("terminal_status", { enum: ["completed", "failed"] }),
+    appliedCheckpointRevision: integer("applied_checkpoint_revision"),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.chatId, table.sequence] }),
-    uniqueIndex("chat_continuity_command_idx").on(
+    uniqueIndex("chat_continuity_kind_command_idx").on(
       table.chatId,
+      table.kind,
       table.commandId,
     ),
     check(
@@ -560,8 +567,12 @@ export const chatContinuityEvents = pgTable(
       sql`${table.sequence} > 0`,
     ),
     check(
-      "chat_continuity_event_v1_kind",
-      sql`${table.version} = 1 and ${table.kind} = 'queue_prompt_accepted'`,
+      "chat_continuity_event_v1_shape",
+      sql`${table.version} = 1 and (
+      (${table.kind} = 'queue_prompt_accepted' and ${table.queueAfterCount} is not null and ${table.queueAfterCount} between 1 and 20 and ${table.assistantMessageId} is null and ${table.terminalStatus} is null and ${table.appliedCheckpointRevision} is null)
+      or
+      (${table.kind} = 'assistant_terminal_settled' and ${table.queueAfterCount} is null and ${table.assistantMessageId} is not null and octet_length(${table.assistantMessageId}) between 1 and 256 and ${table.terminalStatus} is not null and ${table.terminalStatus} in ('completed', 'failed') and ${table.appliedCheckpointRevision} is not null and ${table.appliedCheckpointRevision} >= 0)
+    )`,
     ),
     check(
       "chat_continuity_event_command_bound",
@@ -570,10 +581,6 @@ export const chatContinuityEvents = pgTable(
     check(
       "chat_continuity_event_hash_format",
       sql`${table.payloadHash} ~ '^[0-9a-f]{64}$'`,
-    ),
-    check(
-      "chat_continuity_event_queue_count",
-      sql`${table.queueAfterCount} between 1 and 20`,
     ),
   ],
 );
