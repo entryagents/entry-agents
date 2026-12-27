@@ -3,19 +3,11 @@ import { migrate } from "drizzle-orm/postgres-js/migrator";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import postgres from "postgres";
 import { shouldApplyBuildMigrations } from "./migration-environment-policy.ts";
+import { shouldIgnoreLegacyMigrationError } from "./legacy-migration-reconciliation-policy.ts";
 
 const MIGRATIONS_FOLDER = "./lib/db/migrations";
 const MIGRATIONS_SCHEMA = "drizzle";
 const MIGRATIONS_TABLE = "__drizzle_migrations";
-
-const LEGACY_IGNORABLE_ERROR_CODES = new Set([
-  "42P01", // undefined_table
-  "42P06", // duplicate_schema
-  "42P07", // duplicate_table / duplicate_relation
-  "42701", // duplicate_column
-  "42703", // undefined_column
-  "42710", // duplicate_object
-]);
 
 type MigrationFile = {
   sql: string[];
@@ -82,11 +74,6 @@ function getErrorMessage(error: unknown): string {
   return "Unknown database error";
 }
 
-function isIgnorableLegacyError(error: unknown): boolean {
-  const code = getErrorCode(error);
-  return code ? LEGACY_IGNORABLE_ERROR_CODES.has(code) : false;
-}
-
 async function ensureMigrationsTable(): Promise<void> {
   await client.unsafe(`CREATE SCHEMA IF NOT EXISTS "${MIGRATIONS_SCHEMA}"`);
   await client.unsafe(`
@@ -139,7 +126,9 @@ async function reconcileLegacySchema(): Promise<void> {
       try {
         await client.unsafe(sql);
       } catch (error) {
-        if (isIgnorableLegacyError(error)) {
+        if (
+          shouldIgnoreLegacyMigrationError(getErrorCode(error), migration.sql)
+        ) {
           console.log(
             `Skipping already-applied statement (${getErrorCode(error)}): ${getErrorMessage(error)}`,
           );
