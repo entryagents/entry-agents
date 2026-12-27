@@ -2,6 +2,7 @@
 
 import { connectSandbox } from "@entry-agents/sandbox";
 import { getSessionById } from "@/lib/db/sessions";
+import { acquireWorkspaceOperation } from "@/lib/sandbox/workspace-operation-lease";
 import { isSandboxActive } from "@/lib/sandbox/utils";
 import { getServerSession } from "@/lib/session/get-server-session";
 
@@ -170,83 +171,95 @@ export async function discardChanges(params: {
     new Set([filePath, oldPath].filter(isNonEmptyString)),
   );
 
-  const sandbox = await connectSandbox(sessionRecord.sandboxState);
-  const cwd = sandbox.workingDirectory;
+  // Discard changes both the working tree and Git index. Use the same
+  // durable writer lease as file edits and branch changes, and checkpoint
+  // even if a command partially mutates the workspace before failing.
+  const release = await acquireWorkspaceOperation(sessionRecord, "git-discard");
+  try {
+    const sandbox = await connectSandbox(sessionRecord.sandboxState);
+    const cwd = sandbox.workingDirectory;
 
-  // verify git repo
-  const repoResult = await sandbox.exec(
-    "git rev-parse --show-toplevel",
-    cwd,
-    10000,
-  );
-  if (!repoResult.success) {
-    throw new Error("Sandbox working directory is not a git repository");
-  }
-
-  const hasHeadResult = await sandbox.exec(
-    "git rev-parse --verify HEAD",
-    cwd,
-    10000,
-  );
-  const hasHead = hasHeadResult.success;
-
-  if (filePath) {
-    for (const targetPath of targetPaths) {
-      const statusCheck = await ensurePathHasUncommittedChanges({
-        cwd,
-        path: targetPath,
-        sandbox,
-      });
-      if (!statusCheck.ok) {
-        throw new Error(statusCheck.error);
-      }
-
-      const result = await discardPathChanges({
-        cwd,
-        path: targetPath,
-        hasHead,
-        sandbox,
-      });
-      if (!result.ok) {
-        throw new Error(result.error);
-      }
-    }
-  } else if (hasHead) {
-    const resetResult = await sandbox.exec("git reset --hard HEAD", cwd, 30000);
-    if (!resetResult.success) {
-      throw new Error(toGitErrorMessage(resetResult));
-    }
-  } else {
-    const clearIndexResult = await sandbox.exec(
-      "git rm -rf --cached .",
+    // verify git repo
+    const repoResult = await sandbox.exec(
+      "git rev-parse --show-toplevel",
       cwd,
-      30000,
+      10000,
     );
-    const clearIndexError = toGitErrorMessage(clearIndexResult);
-    if (!clearIndexResult.success && !isPathspecError(clearIndexError)) {
-      throw new Error(clearIndexError);
+    if (!repoResult.success) {
+      throw new Error("Sandbox working directory is not a git repository");
     }
-  }
 
-  if (!filePath) {
-    const cleanResult = await sandbox.exec("git clean -fd", cwd, 30000);
-    if (!cleanResult.success) {
-      throw new Error(toGitErrorMessage(cleanResult));
+    const hasHeadResult = await sandbox.exec(
+      "git rev-parse --verify HEAD",
+      cwd,
+      10000,
+    );
+    const hasHead = hasHeadResult.success;
+
+    if (filePath) {
+      for (const targetPath of targetPaths) {
+        const statusCheck = await ensurePathHasUncommittedChanges({
+          cwd,
+          path: targetPath,
+          sandbox,
+        });
+        if (!statusCheck.ok) {
+          throw new Error(statusCheck.error);
+        }
+
+        const result = await discardPathChanges({
+          cwd,
+          path: targetPath,
+          hasHead,
+          sandbox,
+        });
+        if (!result.ok) {
+          throw new Error(result.error);
+        }
+      }
+    } else if (hasHead) {
+      const resetResult = await sandbox.exec(
+        "git reset --hard HEAD",
+        cwd,
+        30000,
+      );
+      if (!resetResult.success) {
+        throw new Error(toGitErrorMessage(resetResult));
+      }
+    } else {
+      const clearIndexResult = await sandbox.exec(
+        "git rm -rf --cached .",
+        cwd,
+        30000,
+      );
+      const clearIndexError = toGitErrorMessage(clearIndexResult);
+      if (!clearIndexResult.success && !isPathspecError(clearIndexError)) {
+        throw new Error(clearIndexError);
+      }
     }
-  }
 
-  const statusCommand = filePath
-    ? `git status --porcelain -- ${targetPaths
-        .map((p) => shellQuote(p))
-        .join(" ")}`
-    : "git status --porcelain";
-  const statusResult = await sandbox.exec(statusCommand, cwd, 10000);
-  if (!statusResult.success) {
-    throw new Error(toGitErrorMessage(statusResult));
-  }
+    if (!filePath) {
+      const cleanResult = await sandbox.exec("git clean -fd", cwd, 30000);
+      if (!cleanResult.success) {
+        throw new Error(toGitErrorMessage(cleanResult));
+      }
+    }
 
-  return {
-    discarded: true,
-    hasUncommittedChanges: statusResult.stdout.trim().length > 0,
-  };
+    const statusCommand = filePath
+      ? `git status --porcelain -- ${targetPaths
+          .map((p) => shellQuote(p))
+          .join(" ")}`
+      : "git status --porcelain";
+    const statusResult = await sandbox.exec(statusCommand, cwd, 10000);
+    if (!statusResult.success) {
+      throw new Error(toGitErrorMessage(statusResult));
+    }
+
+    return {
+      discarded: true,
+      hasUncommittedChanges: statusResult.stdout.trim().length > 0,
+    };
+  } finally {
+    await release();
+  }
 }
