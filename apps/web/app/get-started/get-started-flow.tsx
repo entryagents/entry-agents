@@ -73,7 +73,7 @@ export function GetStartedFlow() {
 
   const steps: { id: StepId; title: string }[] = [
     { id: 1, title: "Entry Account" },
-    { id: 2, title: "Connect GitHub" },
+    { id: 2, title: "Connect GitHub (optional)" },
   ];
 
   return (
@@ -212,10 +212,6 @@ function EntryAccountStep({
 
   return (
     <div className="space-y-3">
-      <p className="text-xs text-zinc-400">
-        This account signs you in to Entry. Connecting GitHub repositories is a
-        separate, optional step.
-      </p>
       <div className="flex items-center justify-between rounded-lg border border-white/10 px-3 py-2.5">
         <div className="flex min-w-0 items-center gap-3">
           {session?.user?.avatar ? (
@@ -352,7 +348,7 @@ function GitHubConnectStep({
     return (
       <div className="space-y-3">
         <p className="text-xs text-zinc-400">
-          GitHub account linked. Install the GitHub App to grant repo access.
+          Install the GitHub App for repository access.
         </p>
         <div className="flex flex-wrap items-center gap-3">
           <Button
@@ -383,8 +379,8 @@ function GitHubConnectStep({
     <div className="space-y-3">
       <p className="text-xs text-zinc-400">
         {forceReconnect
-          ? "Reconnect your GitHub account to restore repository and installation access."
-          : "Connect your GitHub account to clone repos, create PRs, and push code."}
+          ? "Reconnect to restore repository access."
+          : "Clone repositories, open PRs and push code."}
       </p>
       <Button
         variant="outline"
@@ -429,7 +425,7 @@ function GitHubConnectStep({
           onClick={onComplete}
           className="h-auto min-h-8 whitespace-normal px-0 text-left text-zinc-400 hover:bg-transparent hover:text-zinc-300"
         >
-          Skip for now &ndash; connect GitHub later from Settings
+          Skip for now · connect later in Settings
         </Button>
       </div>
     </div>

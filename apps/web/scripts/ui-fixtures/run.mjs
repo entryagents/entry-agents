@@ -2000,8 +2000,27 @@ async function publicCheck(page, viewport, theme, state, name) {
     metrics.scrollWidth <= metrics.clientWidth,
     "No document overflow: " + JSON.stringify(metrics),
   );
-  if (state === "landing") {
+  if (state.startsWith("landing")) {
     await bodyContains(page, "The agent keeps shipping.");
+    await bodyContains(page, "1 vCPU / 4 GB");
+    await bodyContains(page, "4 vCPU / 16 GB");
+    await bodyContains(page, state === "landing-ngn" ? "₦2,000" : "$1.50");
+    await bodyContains(page, "No model calls or credits used");
+    await bodyContains(page, "No account required");
+    await bodyContains(page, "subject to your plan and available credits");
+    await bodyContains(page, "Example workflows");
+    if (!viewport.mobile) {
+      const chapter =
+        "[...document.querySelectorAll('button')].find(b=>b.querySelector('h2')?.innerText.includes('Keep working'))";
+      await page.evaluate(`(${chapter}).click()`);
+    }
+    await bodyContains(page, "Example · cloud handoff");
+    assert.ok(
+      await page.evaluate(
+        "!document.body.innerText.includes('tests verified offline')&&!document.body.innerText.includes('persist every edit')",
+      ),
+      "Illustrative metrics must not imply measured results or absolute durability",
+    );
     if (viewport.mobile) {
       await focus(page, '[aria-label="Open menu"]');
       await press(page, "Enter");
@@ -2036,6 +2055,13 @@ async function publicCheck(page, viewport, theme, state, name) {
     );
   } else if (state.startsWith("onboard")) {
     await bodyContains(page, "Entry Account");
+    await bodyContains(page, "Connect GitHub (optional)");
+    assert.ok(
+      await page.evaluate(
+        "!document.getElementById('onboarding-step-1').textContent.includes('separate, optional step')",
+      ),
+      "The account step must not repeat the optional GitHub heading",
+    );
     await page.wait("document.body.innerText.includes('Continue')");
     const hidden =
       state === "onboard-install" ? "Install GitHub App" : "Connect GitHub";
@@ -2056,6 +2082,12 @@ async function publicCheck(page, viewport, theme, state, name) {
     );
     await delay(350);
     await capture(page, name + "-github");
+    await bodyContains(
+      page,
+      state === "onboard-install"
+        ? "Install the GitHub App for repository access."
+        : "Clone repositories, open PRs and push code.",
+    );
     const after = await page.evaluate(
       `(()=>{const e=${continueStep};if(!e)return false;e.focus();return document.activeElement===e})()`,
     );
@@ -2437,6 +2469,7 @@ try {
     for (const theme of ["light", "dark"])
       for (const state of [
         "landing",
+        "landing-ngn",
         "login",
         "login-pricing",
         "onboard",

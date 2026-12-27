@@ -60,7 +60,7 @@ const json = (data: unknown, status = 200) =>
 // All auth, API and session writes stay in this disposable fixture. Any
 // unknown endpoint fails closed; no request is delegated to window.fetch.
 export function installPublicFixture(state: string, record: RecordCall) {
-  const publicPage = state === "landing" || state.startsWith("login");
+  const publicPage = state.startsWith("landing") || state.startsWith("login");
   const onboard = state.startsWith("onboard");
   let branchAttempts = 0;
   window.fetch = Object.assign(
@@ -163,7 +163,7 @@ export function installPublicFixture(state: string, record: RecordCall) {
       [],
     );
     const pathname = publicPage
-      ? state === "landing"
+      ? state.startsWith("landing")
         ? "/"
         : "/login"
       : onboard
@@ -181,8 +181,10 @@ export function installPublicFixture(state: string, record: RecordCall) {
                   revalidateOnFocus: false,
                 }}
               >
-                {state === "landing" ? (
-                  <SignedOutHero />
+                {state.startsWith("landing") ? (
+                  <SignedOutHero
+                    currency={state === "landing-ngn" ? "NGN" : "USD"}
+                  />
                 ) : publicPage ? (
                   <LoginShell
                     callbackUrl={
