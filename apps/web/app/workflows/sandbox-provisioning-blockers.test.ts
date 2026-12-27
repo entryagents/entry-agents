@@ -38,6 +38,28 @@ const state = {
   onSleep: null as (() => void) | null,
   recoveryRequired: false,
 };
+let concurrentStart = false;
+let workerWins = false;
+let workerProvisionEntered: (() => void) | null = null;
+let releaseWorkerProvision: (() => void) | null = null;
+let workerProvisionGate: Promise<void> | null = null;
+let runLive = false;
+let claimCalls = 0;
+let workerClaimEntered: (() => void) | null = null;
+let releaseWorkerClaim: (() => void) | null = null;
+let workerClaimGate: Promise<void> | null = null;
+let workerRun: Promise<
+  Awaited<ReturnType<typeof sandboxProvisioningWorkflow>>
+> | null = null;
+let replaceOnClaim = false;
+let archiveOnClaim = false;
+let migrateOnClaim = false;
+let cancelledQueues: Array<{
+  userId: string;
+  sessionId: string;
+  queueId: string;
+}> = [];
+
 function update(patch: Partial<FixtureRow>) {
   state.row = {
     ...state.row,
@@ -70,6 +92,18 @@ mock.module("@/lib/db/sessions", () => ({
     run: string,
     expected?: Date,
   ) => {
+    claimCalls++;
+    if (concurrentStart && !workerWins && claimCalls === 1) {
+      workerClaimEntered?.();
+      await workerClaimGate;
+    }
+    if (replaceOnClaim) {
+      replaceOnClaim = false;
+      update({
+        sandboxProvisioningRunId: "other-run",
+        lifecycleState: "provisioning",
+      });
+    }
     if (
       state.row.sandboxProvisioningRunId ||
       (expected && expected.getTime() !== state.row.updatedAt.getTime())
@@ -80,6 +114,12 @@ mock.module("@/lib/db/sessions", () => ({
       lifecycleState: "provisioning",
       lifecycleError: null,
     });
+    if (concurrentStart && !workerWins && claimCalls === 2) {
+      if (archiveOnClaim)
+        update({ status: "archived", lifecycleState: "archived" });
+      if (migrateOnClaim) update({ lifecycleState: "migrating" });
+      releaseWorkerClaim?.();
+    }
     return true;
   },
   clearSessionSandboxProvisioningRunIdIfOwned: async (
@@ -127,7 +167,12 @@ mock.module("@/lib/db/sandbox-admissions", () => ({
           expiresAt: new Date(100000),
         }
       : null,
-  cancelSandboxAdmission: async () => {
+  cancelSandboxAdmission: async (input: {
+    userId: string;
+    sessionId: string;
+    queueId: string;
+  }) => {
+    cancelledQueues.push(input);
     const existed = state.queueExists;
     state.queueExists = false;
     return existed;
@@ -137,6 +182,10 @@ mock.module("@/lib/sandbox/provisioning", () => ({
   SessionArchivedDuringProvisioningError: class extends Error {},
   provisionSessionSandbox: async (input: { expectedQueueId?: string }) => {
     state.attempts++;
+    if (workerWins) {
+      workerProvisionEntered?.();
+      await workerProvisionGate;
+    }
     if (state.queueMode) {
       state.expectedQueueIds.push(input.expectedQueueId);
       if (state.recoveryRequired)
@@ -176,11 +225,43 @@ const { sandboxProvisioningWorkflow } = await import("./sandbox-provisioning");
 mock.module("workflow/api", () => ({
   start: async (_workflow: unknown, args: [string, string | null, boolean]) => {
     state.starts++;
+    if (concurrentStart && workerWins) {
+      runLive = true;
+      const entered = new Promise<void>((resolve) => {
+        workerProvisionEntered = resolve;
+      });
+      workerProvisionGate = new Promise<void>((resolve) => {
+        releaseWorkerProvision = resolve;
+      });
+      // Worker owns the row before caller receives runId. Pause actual
+      // provisioning so a second kick sees and reuses the same live owner.
+      workerRun = sandboxProvisioningWorkflow(args[0], args[1], args[2]);
+      await entered;
+      return { runId: "run-1" };
+    }
+    if (concurrentStart) {
+      runLive = true;
+      const entered = new Promise<void>((resolve) => {
+        workerClaimEntered = resolve;
+      });
+      workerClaimGate = new Promise<void>((resolve) => {
+        releaseWorkerClaim = resolve;
+      });
+      // Actual worker reads the unclaimed row, then pauses immediately before
+      // its compare-and-set. The caller receives the run ID and claims it.
+      workerRun = sandboxProvisioningWorkflow(args[0], args[1], args[2]);
+      await entered;
+      return { runId: "run-1" };
+    }
     // Fast workflow finishes before the caller receives start() result.
     await sandboxProvisioningWorkflow(args[0], args[1], args[2]);
     return { runId: "run-1" };
   },
-  getRun: () => ({ exists: true, status: "completed", cancel: () => {} }),
+  getRun: () => ({
+    exists: true,
+    status: runLive ? "running" : "completed",
+    cancel: () => {},
+  }),
 }));
 const { kickSandboxProvisioningWorkflow } =
   await import("@/lib/sandbox/provisioning-kick");
@@ -211,9 +292,109 @@ beforeEach(() => {
   state.expectedQueueIds = [];
   state.onSleep = null;
   state.recoveryRequired = false;
+  concurrentStart = false;
+  workerWins = false;
+  workerProvisionEntered = null;
+  releaseWorkerProvision = null;
+  workerProvisionGate = null;
+  runLive = false;
+  claimCalls = 0;
+  workerClaimEntered = null;
+  releaseWorkerClaim = null;
+  workerClaimGate = null;
+  workerRun = null;
+  replaceOnClaim = false;
+  archiveOnClaim = false;
+  migrateOnClaim = false;
+  cancelledQueues = [];
 });
 
 describe("sandbox provisioning terminal workflow behavior", () => {
+  test("actual caller winning the same-run claim cannot strand the worker before provisioning", async () => {
+    state.error = "";
+    concurrentStart = true;
+    const kick = await kickSandboxProvisioningWorkflow("session-1");
+    expect(kick).toEqual({ status: "started", runId: "run-1" });
+    if (!workerRun) throw new Error("Worker did not reach claim boundary");
+    const result = await workerRun;
+    expect(result).toMatchObject({ skipped: false });
+    expect(state.attempts).toBe(1);
+    expect(state.row.lifecycleState).toBe("active");
+    expect(state.row.sandboxProvisioningRunId).toBeNull();
+  });
+
+  test("worker winning same-run claim is acknowledged by caller and additional kick reuses live run", async () => {
+    state.error = "";
+    concurrentStart = true;
+    workerWins = true;
+    expect(await kickSandboxProvisioningWorkflow("session-1")).toEqual({
+      status: "started",
+      runId: "run-1",
+    });
+    expect(state.row.sandboxProvisioningRunId).toBe("run-1");
+    expect(await kickSandboxProvisioningWorkflow("session-1")).toEqual({
+      status: "existing",
+      runId: "run-1",
+    });
+    expect(state.starts).toBe(1);
+    expect(state.attempts).toBe(1);
+    if (!workerRun || !releaseWorkerProvision)
+      throw new Error("Worker did not reach provisioning boundary");
+    releaseWorkerProvision();
+    expect(await workerRun).toMatchObject({ skipped: false });
+    expect(state.row.sandboxProvisioningRunId).toBeNull();
+    expect(state.row.lifecycleState).toBe("active");
+    expect(state.attempts).toBe(1);
+  });
+
+  test("same-run claim race with concurrent archive cancels only its exact waiting queue", async () => {
+    state.error = "";
+    state.queueExists = true;
+    concurrentStart = true;
+    archiveOnClaim = true;
+    expect(
+      await kickSandboxProvisioningWorkflow("session-1", "queue-4"),
+    ).toEqual({ status: "started", runId: "run-1" });
+    if (!workerRun) throw new Error("Worker did not run");
+    expect(await workerRun).toEqual({
+      skipped: true,
+      reason: "session-archived",
+    });
+    expect(state.attempts).toBe(0);
+    expect(cancelledQueues).toEqual([
+      { userId: "owner", sessionId: "session-1", queueId: "queue-4" },
+    ]);
+    expect(state.queueExists).toBe(false);
+    expect(state.row.sandboxProvisioningRunId).toBeNull();
+    expect(state.row.status).toBe("archived");
+  });
+
+  test("same-run lifecycle changed to migration never consumes or clears uncertain waiting queue", async () => {
+    state.error = "";
+    state.queueExists = true;
+    concurrentStart = true;
+    migrateOnClaim = true;
+    await kickSandboxProvisioningWorkflow("session-1", "queue-4");
+    if (!workerRun) throw new Error("Worker did not run");
+    expect(await workerRun).toEqual({ skipped: true, reason: "run-replaced" });
+    expect(state.attempts).toBe(0);
+    expect(cancelledQueues).toEqual([]);
+    expect(state.queueExists).toBe(true);
+    expect(state.row.sandboxProvisioningRunId).toBe("run-1");
+    expect(state.row.lifecycleState).toBe("migrating");
+  });
+
+  test("failed worker CAS with a different owner remains fenced", async () => {
+    state.error = "";
+    replaceOnClaim = true;
+    expect(await sandboxProvisioningWorkflow("session-1")).toEqual({
+      skipped: true,
+      reason: "run-replaced",
+    });
+    expect(state.attempts).toBe(0);
+    expect(state.row.sandboxProvisioningRunId).toBe("other-run");
+  });
+
   test("known GitHub blocker completes once and repeated delivery does not acquire a claim", async () => {
     expect(await sandboxProvisioningWorkflow("session-1")).toEqual({
       skipped: true,

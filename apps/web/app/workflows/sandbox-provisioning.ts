@@ -98,7 +98,32 @@ async function runProvisioning(
       session.updatedAt,
     );
     if (!claimed) {
-      return { skipped: true, reason: "run-replaced" };
+      // start() can return while this worker is still claiming. The caller
+      // and worker claim the exact same run ID. Losing that CAS does not mean
+      // another run won: a same-run claim is valid ownership and must proceed.
+      const latest = await getSessionById(sessionId);
+      if (!latest || latest.sandboxProvisioningRunId !== runId)
+        return { skipped: true, reason: "run-replaced" };
+      if (latest.status === "archived") {
+        // The archive may have won after our original read. As in the
+        // archived branch above, cancel only this worker's exact waiting
+        // queue (the admission helper does not remove reserved/uncertain IO).
+        if (expectedQueueId) {
+          const { cancelSandboxAdmission } =
+            await import("@/lib/db/sandbox-admissions");
+          await cancelSandboxAdmission({
+            userId: latest.userId,
+            sessionId,
+            queueId: expectedQueueId,
+          });
+        }
+        await clearSessionSandboxProvisioningRunIdIfOwned(sessionId, runId);
+        return { skipped: true, reason: "session-archived" };
+      }
+      // A changed lifecycle is not authority to consume or abandon a queue.
+      // Retain ownership evidence, and do not dispatch from this stale step.
+      if (latest.lifecycleState !== "provisioning")
+        return { skipped: true, reason: "run-replaced" };
     }
   } else if (session.sandboxProvisioningRunId !== runId) {
     return { skipped: true, reason: "run-replaced" };
