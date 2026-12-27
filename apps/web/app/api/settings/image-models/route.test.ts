@@ -63,6 +63,7 @@ test("auth required and plan-scoped response is private", async () => {
 });
 test("valid explicit choice writes only authenticated owner, never accepts language or withheld model", async () => {
   userId = "owner";
+  value.runtimeEnabled = true;
   expect((await patch({ modelId: "text-model" })).status).toBe(403);
   expect((await patch({ modelId: 42 })).status).toBe(400);
   expect((await patch({})).status).toBe(400);
@@ -73,7 +74,12 @@ test("valid explicit choice writes only authenticated owner, never accepts langu
 });
 test("unavailable catalog or tier cannot introduce a selection; clearing remains available", async () => {
   userId = "owner";
-  value = { ...value, catalogAvailable: false, eligibleModels: [] };
+  value = {
+    ...value,
+    runtimeEnabled: true,
+    catalogAvailable: false,
+    eligibleModels: [],
+  };
   expect((await patch({ modelId: model.id })).status).toBe(503);
   expect((await patch({ modelId: null })).status).toBe(200);
   value = {
@@ -84,5 +90,13 @@ test("unavailable catalog or tier cannot introduce a selection; clearing remains
     reason: "tier-disabled",
   };
   expect((await patch({ modelId: model.id })).status).toBe(403);
+  expect(writes).toEqual([{ userId: "owner", modelId: null }]);
+});
+
+test("paused gateway cannot save a preference that would displace working legacy generation", async () => {
+  userId = "owner";
+  expect((await patch({ modelId: model.id })).status).toBe(503);
+  expect(writes).toEqual([]);
+  expect((await patch({ modelId: null })).status).toBe(200);
   expect(writes).toEqual([{ userId: "owner", modelId: null }]);
 });

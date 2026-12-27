@@ -56,12 +56,18 @@ export async function PATCH(req: Request) {
     );
   try {
     // Clearing a stale preference is intentionally allowed during a
-    // catalog outage. Any non-null selection must be currently entitled.
+    // catalog outage or pause. Any non-null selection must be currently entitled
+    // and executable, so staging cannot disable a working legacy provider.
     if (modelId !== null) {
       const settings = await resolveUserImageModelSettings(userId);
       if (!settings.catalogAvailable)
         return Response.json(
           { error: "Image catalog unavailable." },
+          { status: 503, headers },
+        );
+      if (!settings.runtimeEnabled)
+        return Response.json(
+          { error: "Gateway image generation paused." },
           { status: 503, headers },
         );
       if (!settings.eligibleModels.some((model) => model.id === modelId))

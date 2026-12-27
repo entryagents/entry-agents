@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -52,6 +52,7 @@ try {
       ["admin", "outage"],
       ["admin", "stale"],
       ["user", "ready"],
+      ["user", "active"],
       ["user", "denied"],
       ["user", "outage"],
       ["user", "stale"],
@@ -86,6 +87,19 @@ try {
             `[...document.querySelectorAll("main button")].find(b=>b.textContent.trim()===${JSON.stringify(name)}).click()`,
           );
         };
+        if (state === "ready" && process.env.IMAGE_POLICY_SCREENSHOTS_DIR) {
+          await mkdir(process.env.IMAGE_POLICY_SCREENSHOTS_DIR, {
+            recursive: true,
+          });
+          if (screen === "admin") await textClick("Builder");
+          await writeFile(
+            join(
+              process.env.IMAGE_POLICY_SCREENSHOTS_DIR,
+              `${screen}-${viewport.width}.png`,
+            ),
+            await page.screenshot(),
+          );
+        }
         if (screen === "admin") {
           assert.ok(text.includes("Paused for billing safety"));
           if (state === "ready") {
@@ -138,11 +152,27 @@ try {
           }
         } else {
           assert.ok(
-            text.includes("Direct mode paused.") &&
-              text.includes("existing credit balance"),
+            text.includes(
+              state === "active"
+                ? "Agent-generated images"
+                : "Gateway image generation paused.",
+            ) && text.includes("existing credit balance"),
           );
           if (state === "ready") {
             assert.ok(text.includes("$0.01992–$0.107"));
+            assert.ok(
+              await page.evaluate(
+                '[...document.querySelectorAll("main button")].find(b=>b.textContent.includes("GPT Image 2.6 Flare")).disabled',
+              ),
+            );
+            await page.evaluate(
+              '[...document.querySelectorAll("main button")].find(b=>b.textContent.includes("GPT Image 2.6 Flare")).click()',
+            );
+            assert.equal(
+              await page.evaluate("window.fixtureImageCalls.length"),
+              0,
+            );
+          } else if (state === "active") {
             await page.evaluate(
               '[...document.querySelectorAll("main button")].find(b=>b.textContent.includes("GPT Image 2.6 Flare")).click()',
             );

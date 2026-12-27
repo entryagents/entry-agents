@@ -67,7 +67,7 @@ const user = {
   resolvedModelId: state === "ready" ? models[1]!.id : null,
   selection: state === "stale" ? "unavailable" : "default",
   reason: state === "denied" ? "tier-disabled" : null,
-  runtimeEnabled: false,
+  runtimeEnabled: state === "active",
   catalogAvailable: state !== "outage",
 };
 const calls: Array<Record<string, unknown>> = [];
@@ -91,7 +91,8 @@ globalThis.fetch = Object.assign(
       calls.push({ method: "PATCH", modelId });
       if (
         modelId !== null &&
-        !user.eligibleModels.some((model) => model.id === modelId)
+        (!user.runtimeEnabled ||
+          !user.eligibleModels.some((model) => model.id === modelId))
       )
         return Response.json({ error: "Unavailable" }, { status: 403 });
       user.preferredModelId = modelId;

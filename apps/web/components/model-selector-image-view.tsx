@@ -22,7 +22,12 @@ export function ModelSelectorImageView({ onBack }: { onBack: () => void }) {
     back.current?.focus({ preventScroll: true });
   }, []);
   const select = async (modelId: string | null) => {
-    if (pending || (data && data.preferredModelId === modelId)) return;
+    if (
+      pending ||
+      (data && data.preferredModelId === modelId) ||
+      (modelId !== null && !data?.runtimeEnabled)
+    )
+      return;
     setPending(true);
     try {
       const res = await fetch(ENDPOINT, {
@@ -56,8 +61,9 @@ export function ModelSelectorImageView({ onBack }: { onBack: () => void }) {
         models
       </button>
       <p className="px-1.5 pb-2 text-xs text-muted-foreground">
-        Agent-generated images.{" "}
-        {!data?.runtimeEnabled ? "Direct mode paused." : "Billed per image."}
+        {data?.runtimeEnabled
+          ? "Agent-generated images · billed per image."
+          : "Gateway image generation paused."}
       </p>
       {isLoading && !data ? (
         <p className="px-1.5 py-3 text-xs text-muted-foreground">Loading…</p>
@@ -78,7 +84,10 @@ export function ModelSelectorImageView({ onBack }: { onBack: () => void }) {
           )}
           {data?.selection === "unavailable" && selected && (
             <p className="px-1.5 pb-2 text-xs text-muted-foreground">
-              Saved model unavailable. Choose another or use plan default.
+              Saved model unavailable.{" "}
+              {data.runtimeEnabled
+                ? "Choose another or use plan default."
+                : "Use plan default to clear."}
             </p>
           )}
           {!unavailable && data?.reason && (
@@ -117,7 +126,7 @@ export function ModelSelectorImageView({ onBack }: { onBack: () => void }) {
               <button
                 key={model.id}
                 type="button"
-                disabled={pending || unavailable}
+                disabled={pending || unavailable || !data?.runtimeEnabled}
                 aria-pressed={selected === model.id}
                 onClick={() => void select(model.id)}
                 className={cn(

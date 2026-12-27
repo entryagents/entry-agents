@@ -19,8 +19,9 @@ stale preferences remain possible during catalog outages; expansion requires
 a live eligible model.
 
 The existing model selector has a separate Image models preference page.
-Choosing a model saves a user-owned preference for image tools without changing
-the language model. A stale or disallowed personal model never silently switches
+Once gateway generation is active, choosing a model saves a user-owned preference for image tools without changing
+the language model. While paused, model listings are informational and new
+personal choices are disabled (clearing remains available). A stale or disallowed personal model never silently switches
 to an admin default or another paid provider. Only a user without a personal
 choice inherits an eligible tier default. Free plan access requires explicit
 policy plus the existing Free capacity and credit gates. Agent tools may specify
