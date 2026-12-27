@@ -215,7 +215,11 @@ mock.module("@/lib/db/sessions", () => ({
 }));
 function activeSetupConflict(review: Row, anyHead: boolean) {
   return run &&
-    ["queued", "running"].includes(String(run.status)) &&
+    (["queued", "running"].includes(String(run.status)) ||
+      (anyHead &&
+        run.status === "completed" &&
+        String(run.headSha).toLowerCase() ===
+          String(review.headSha).toLowerCase())) &&
     run.headSha !== "issue" &&
     run.userId === review.userId &&
     String(run.repoOwner).toLowerCase() ===
@@ -1537,4 +1541,18 @@ test("bounded repeated stop CAS conflicts preserve active review and do not call
   expect(stopCASAttempts).toEqual(["active", "active", "active"]);
   expect(cancelledWorkflowIds).toEqual([]);
   expect(run?.status).toBe("running");
+});
+
+test("automatic receipt rechecks a completed same-head manual review that commits during setup", async () => {
+  beforeAutomaticSetup = async () => {
+    expect((await triggerPrReviewRun(manualRequest)).triggered).toBe(true);
+    if (!run) throw new Error("missing fixture run");
+    run.status = "completed";
+  };
+  expect(await (await event()).json()).toMatchObject({ reviewsTriggered: 0 });
+  expect(startCount).toBe(1);
+  expect(intents.get(sha)).toMatchObject({
+    state: "discarded",
+    claimToken: null,
+  });
 });

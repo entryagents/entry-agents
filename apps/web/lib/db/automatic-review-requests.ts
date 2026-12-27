@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, inArray, lt, isNull, or } from "drizzle-orm";
 import { db } from "./client";
 import {
-  findActiveReviewForAdmission,
+  findReviewAdmissionConflict,
   insertReviewSetup,
   lockReviewAdmissionScope,
   type ReviewSetup,
@@ -180,7 +180,7 @@ export async function createClaimedPrReviewSetup(
     // A manual or mention may have committed a queued review after the
     // webhook's preliminary checks. Recheck while holding the shared scope
     // lock before allocating a session or crossing the external start marker.
-    const active = await findActiveReviewForAdmission(tx, review, "any_head");
+    const active = await findReviewAdmissionConflict(tx, review, "automatic");
     if (active) {
       const sameHead =
         active.headSha.toLowerCase() === review.headSha.toLowerCase();
@@ -192,7 +192,9 @@ export async function createClaimedPrReviewSetup(
           hookToken: null,
           reviewRunId: null,
           reason: sameHead
-            ? "This head already has an active review."
+            ? active.status === "completed"
+              ? "This head already has a completed review."
+              : "This head already has an active review."
             : "Another review is active; automatic review remains pending.",
           updatedAt: new Date(),
         })

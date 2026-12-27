@@ -927,7 +927,9 @@ async function triggerPrReviewRunInternal(
       triggered: false,
       ...(automaticClaim ? {} : { code: "REVIEW_ALREADY_RUNNING" as const }),
       reason: setup.sameHead
-        ? "A review is already running for this exact commit."
+        ? setup.run.status === "completed"
+          ? "This exact commit already has a completed review."
+          : "A review is already running for this exact commit."
         : DEFERRED_PR_REVIEW_REASON,
       runId: setup.run.id,
       ...(setup.run.chatId ? { chatId: setup.run.chatId } : {}),

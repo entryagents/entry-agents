@@ -15,6 +15,7 @@ let claims: Map<string, Row>;
 let locks: Map<string, Promise<void>>;
 let lockKeys: string[];
 let activeQueries: { sql: string; params: unknown[] }[];
+let joinQueries: { sql: string; params: unknown[] }[];
 let failInsertTable: string | null;
 let sequence: number;
 
@@ -40,46 +41,79 @@ mock.module("@/lib/db/client", () => ({
           await previous;
         },
         select: () => ({
-          from: (table: Table) => ({
-            where: (condition: SQL) => {
-              const query = dialect.sqlToQuery(condition);
-              if (getTableName(table) === "automatic_pr_review_requests") {
+          from: (table: Table) => {
+            const chain = {
+              leftJoin: (_table: Table, condition: SQL) => {
+                joinQueries.push(dialect.sqlToQuery(condition));
+                return chain;
+              },
+              where: (condition: SQL) => {
+                const query = dialect.sqlToQuery(condition);
+                if (getTableName(table) === "automatic_pr_review_requests") {
+                  return {
+                    for: async (mode: string) => {
+                      expect(mode).toBe("update");
+                      const claim = claims.get(String(query.params[0]));
+                      return claim &&
+                        claim.state === "claimed" &&
+                        claim.claimToken === query.params[2]
+                        ? [claim]
+                        : [];
+                    },
+                  };
+                }
+                activeQueries.push(query);
                 return {
-                  for: async (mode: string) => {
-                    expect(mode).toBe("update");
-                    const claim = claims.get(String(query.params[0]));
-                    return claim &&
-                      claim.state === "claimed" &&
-                      claim.claimToken === query.params[2]
-                      ? [claim]
-                      : [];
-                  },
+                  orderBy: () => ({
+                    limit: async () => {
+                      const [userId, owner, repo, pr, ...rest] = query.params;
+                      const head = rest.at(-1);
+                      const automatic = rest.includes("completed");
+                      return rows
+                        .filter(
+                          (row) =>
+                            row.userId === userId &&
+                            String(row.repoOwner).toLowerCase() === owner &&
+                            String(row.repoName).toLowerCase() === repo &&
+                            row.prNumber === pr &&
+                            ((["queued", "running"].includes(
+                              String(row.status),
+                            ) &&
+                              row.headSha !== "issue" &&
+                              (automatic ||
+                                String(row.headSha).toLowerCase() === head)) ||
+                              (automatic &&
+                                row.status === "completed" &&
+                                String(row.headSha).toLowerCase() === head)),
+                        )
+                        .slice(-1)
+                        .map((row) => {
+                          const session = artifacts.find(
+                            (artifact) =>
+                              artifact.table === "sessions" &&
+                              artifact.id === row.sessionId &&
+                              artifact.userId === row.userId &&
+                              artifact.kind === "pr_review",
+                          );
+                          const chat = artifacts.find(
+                            (artifact) =>
+                              artifact.table === "chats" &&
+                              artifact.id === row.chatId &&
+                              artifact.sessionId === session?.id,
+                          );
+                          return {
+                            ...row,
+                            sessionId: session?.id ?? null,
+                            chatId: chat?.id ?? null,
+                          };
+                        });
+                    },
+                  }),
                 };
-              }
-              activeQueries.push(query);
-              return {
-                orderBy: () => ({
-                  limit: async () => {
-                    const [userId, owner, repo, pr, ...rest] = query.params;
-                    const head = rest.at(-1);
-                    return rows
-                      .filter(
-                        (row) =>
-                          row.userId === userId &&
-                          String(row.repoOwner).toLowerCase() === owner &&
-                          String(row.repoName).toLowerCase() === repo &&
-                          row.prNumber === pr &&
-                          ["queued", "running"].includes(String(row.status)) &&
-                          row.headSha !== "issue" &&
-                          (head === "issue" ||
-                            String(row.headSha).toLowerCase() === head),
-                      )
-                      .slice(-1);
-                  },
-                }),
-              };
-            },
-          }),
+              },
+            };
+            return chain;
+          },
         }),
         insert: (table: Table) => ({
           values: (row: Row) => {
@@ -192,6 +226,7 @@ beforeEach(() => {
   locks = new Map();
   lockKeys = [];
   activeQueries = [];
+  joinQueries = [];
   failInsertTable = null;
   sequence = 0;
 });
@@ -320,5 +355,47 @@ test("failed atomic setup leaves no active reservation or partial artifacts; ter
   expect(rows).toHaveLength(0);
   expect(artifacts).toHaveLength(0);
   failInsertTable = null;
+  expect((await createStandalonePrReviewSetup(fixture())).kind).toBe("created");
+});
+
+test("malformed legacy review link still blocks duplicate but omits unowned session and chat IDs", async () => {
+  await createStandalonePrReviewSetup(fixture());
+  const session = artifacts.find((artifact) => artifact.table === "sessions");
+  if (!session) throw new Error("missing fixture session");
+  session.userId = "different-payer";
+  expect(await createStandalonePrReviewSetup(fixture())).toMatchObject({
+    kind: "active",
+    run: { id: rows[0]?.id, chatId: null, sessionId: null },
+  });
+  expect(rows).toHaveLength(1);
+  expect(
+    joinQueries.some((query) =>
+      query.sql.includes('"sessions"."user_id" = "pr_review_runs"."user_id"'),
+    ),
+  ).toBe(true);
+  expect(
+    joinQueries.some((query) =>
+      query.sql.includes('"chats"."session_id" = "sessions"."id"'),
+    ),
+  ).toBe(true);
+});
+
+test("automatic setup rechecks completed same-head manual run inside lock and discards receipt; manual terminal rerun remains allowed", async () => {
+  await createStandalonePrReviewSetup(fixture());
+  if (!rows[0]) throw new Error("missing fixture review");
+  rows[0].status = "completed";
+  const auto = fixture({ triggerType: "pr_opened" });
+  const { id, token } = claimed(auto);
+  expect(await createClaimedPrReviewSetup(id, token, auto)).toMatchObject({
+    kind: "active",
+    sameHead: true,
+    run: { status: "completed" },
+  });
+  expect(claims.get(id)).toMatchObject({
+    state: "discarded",
+    claimToken: null,
+    reviewRunId: null,
+  });
+  expect(rows).toHaveLength(1);
   expect((await createStandalonePrReviewSetup(fixture())).kind).toBe("created");
 });

@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import {
   automaticScopeKey,
@@ -40,30 +40,51 @@ export async function lockReviewAdmissionScope(
   );
 }
 
-export async function findActiveReviewForAdmission(
+export async function findReviewAdmissionConflict(
   tx: ReviewAdmissionTx,
   scope: AutomaticReviewScope & { headSha: string },
-  mode: "same_head" | "any_head",
+  mode: "same_head" | "automatic",
 ) {
+  const active = and(
+    inArray(prReviewRuns.status, ["queued", "running"]),
+    ne(prReviewRuns.headSha, "issue"),
+  );
+  const sameHead = sql`lower(${prReviewRuns.headSha}) = ${scope.headSha.toLowerCase()}`;
+  const completedHead = and(eq(prReviewRuns.status, "completed"), sameHead);
+  // Automatic's preliminary lookup skips completed heads. Recheck at the
+  // shared lock in case a manual/mention completed meanwhile. Manual still
+  // intentionally permits reruns after terminal review.
   const [row] = await tx
     .select({
       id: prReviewRuns.id,
-      chatId: prReviewRuns.chatId,
-      sessionId: prReviewRuns.sessionId,
+      status: prReviewRuns.status,
+      // Do not expose malformed legacy cross-payer or unlinked chat IDs.
+      chatId: chats.id,
+      sessionId: sessions.id,
       headSha: prReviewRuns.headSha,
     })
     .from(prReviewRuns)
+    .leftJoin(
+      sessions,
+      and(
+        eq(sessions.id, prReviewRuns.sessionId),
+        eq(sessions.userId, prReviewRuns.userId),
+        eq(sessions.kind, "pr_review"),
+      ),
+    )
+    .leftJoin(
+      chats,
+      and(eq(chats.id, prReviewRuns.chatId), eq(chats.sessionId, sessions.id)),
+    )
     .where(
       and(
         eq(prReviewRuns.userId, scope.userId),
         sql`lower(${prReviewRuns.repoOwner}) = ${scope.repoOwner.toLowerCase()}`,
         sql`lower(${prReviewRuns.repoName}) = ${scope.repoName.toLowerCase()}`,
         eq(prReviewRuns.prNumber, scope.prNumber),
-        inArray(prReviewRuns.status, ["queued", "running"]),
-        ne(prReviewRuns.headSha, "issue"),
         mode === "same_head"
-          ? sql`lower(${prReviewRuns.headSha}) = ${scope.headSha.toLowerCase()}`
-          : undefined,
+          ? and(active, sameHead)
+          : or(active, completedHead),
       ),
     )
     .orderBy(desc(prReviewRuns.createdAt))
@@ -127,7 +148,7 @@ export async function createStandalonePrReviewSetup(setup: ReviewSetup) {
   return db.transaction(async (tx) => {
     await lockReviewAdmissionScope(tx, setup.review);
     if (setup.review.triggerType === "manual") {
-      const active = await findActiveReviewForAdmission(
+      const active = await findReviewAdmissionConflict(
         tx,
         setup.review,
         "same_head",
