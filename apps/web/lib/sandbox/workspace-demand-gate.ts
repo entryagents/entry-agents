@@ -4,7 +4,7 @@ import { isSandboxCapacityQueuedMessage } from "./admission-errors";
 import { isSandboxActive } from "./utils";
 import {
   hasRetainedLegacyWorkspace,
-  RETAINED_LEGACY_WORKSPACE_NOTICE,
+  WorkspaceDemandRecoveryError,
 } from "./provisioning-blockers";
 
 type WorkspaceRow = {
@@ -27,13 +27,6 @@ export class WorkspaceDemandCapacityError extends Error {
       "Cloud workspace capacity is currently unavailable. This workspace operation did not start. Retry after another workspace finishes or your requested workspace is ready. Existing workspaces and completed chat output are retained.",
     );
     this.name = "WorkspaceDemandCapacityError";
-  }
-}
-
-export class WorkspaceDemandRecoveryError extends Error {
-  constructor() {
-    super(RETAINED_LEGACY_WORKSPACE_NOTICE);
-    this.name = "WorkspaceDemandRecoveryError";
   }
 }
 
