@@ -144,6 +144,10 @@ export function WorkspaceReviewTab({
   diffFiles,
   diffSummary: _diffSummary,
   diffRefreshing = false,
+  diffLoading = false,
+  diffError = null,
+  diffIsStale = false,
+  diffCachedAt = null,
   refreshDiff,
   gitStatus,
   gitStatusLoading: _gitStatusLoading = false,
@@ -601,6 +605,21 @@ export function WorkspaceReviewTab({
             </span>
           )}
 
+          {!activeVersion &&
+            diffIsStale &&
+            diffFiles !== null &&
+            uncommittedFiles.length > 0 && (
+              <span
+                className="rail-bar-meta shrink-0"
+                title={
+                  diffCachedAt && Number.isFinite(diffCachedAt.getTime())
+                    ? `Last known changes · ${diffCachedAt.toLocaleString()}`
+                    : "Last known changes; refresh to verify"
+                }
+              >
+                Last known
+              </span>
+            )}
           {uncommittedFiles.length > 0 && (
             <span className="rail-bar-meta ch-totals num">
               {totalAdds > 0 && (
@@ -740,7 +759,8 @@ export function WorkspaceReviewTab({
 
       {/* Main Diff Accordions Scroll Area */}
       <div ref={scrollContainerRef} className="rail-scroll scroll">
-        {diffRefreshing && uncommittedFiles.length === 0 ? (
+        {(diffRefreshing || (!activeVersion && diffLoading)) &&
+        uncommittedFiles.length === 0 ? (
           <div className="rail-loading">
             <Loader2
               size={16}
@@ -803,6 +823,26 @@ export function WorkspaceReviewTab({
                 <span>Show all changes</span>
               </button>
             </div>
+          </div>
+        ) : uncommittedFiles.length === 0 && (diffError || diffIsStale) ? (
+          <div className="rail-empty">
+            <p className="rail-empty-title">
+              {diffIsStale && diffFiles !== null
+                ? "No changes in last known diff"
+                : "Changes unavailable"}
+            </p>
+            <p>Could not verify current workspace changes.</p>
+            {hasSandbox && refreshDiff && (
+              <button
+                type="button"
+                className="sable-btn-sm"
+                onClick={() => void refreshDiff()}
+                disabled={diffRefreshing}
+              >
+                <RefreshCw size={12.5} strokeWidth={1.7} aria-hidden />
+                <span>Refresh changes</span>
+              </button>
+            )}
           </div>
         ) : uncommittedFiles.length === 0 ? (
           <div className="rail-empty">

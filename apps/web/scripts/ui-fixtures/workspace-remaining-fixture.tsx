@@ -205,6 +205,24 @@ export function installWorkspaceRemainingFixture(
       messages: todosMessages,
       contextMessages: [],
       hasSandbox: canRun,
+      diffIsStale:
+        state === "offline" ||
+        state === "diff-stale" ||
+        state === "diff-stale-empty",
+      diffCachedAt:
+        state === "offline" || state === "diff-stale"
+          ? new Date("2026-01-01T00:00:00Z")
+          : null,
+      diffError: state === "diff-error" ? "Fixture refresh unavailable" : null,
+      diffLoading: state === "diff-loading",
+      diffFiles:
+        state === "diff-clean" || state === "diff-stale-empty"
+          ? []
+          : state === "diff-error" || state === "diff-loading"
+            ? null
+            : props.diffFiles,
+      hasDiff: state !== "diff-error" && state !== "diff-loading",
+
       files: state === "loading" || state === "offline" ? [] : files,
       filesLoading: state === "loading",
       devServer,

@@ -129,6 +129,10 @@ export type GitPanelProps = {
     totalDeletions: number;
   } | null;
   diffRefreshing: boolean;
+  diffLoading?: boolean;
+  diffError?: string | null;
+  diffIsStale?: boolean;
+  diffCachedAt?: Date | null;
 
   // Actions
   onCreateRepoClick: () => void;

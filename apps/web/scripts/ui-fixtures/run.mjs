@@ -1466,6 +1466,14 @@ async function workspaceExtraCheck(page, viewport, theme, state, name) {
       );
       await pick("files");
       await bodyContains(page, "Workspace not active yet.");
+      await pick("review");
+      await bodyContains(page, "live-only.ts");
+      await capture(page, name + "-offline-review");
+      assert.ok(
+        await page.evaluate("document.body.innerText.includes('Last known')"),
+        "Retained offline diff must not pretend to be live",
+      );
+
       equal(
         await page.evaluate(
           "window.fixtureCalls.filter(c=>c[0]==='workspace-request'&&c[1].method==='POST'&&(c[1].path.endsWith('/terminal')||c[1].path.endsWith('/agent-browser'))).length",
@@ -1711,6 +1719,40 @@ async function workspaceExtraCheck(page, viewport, theme, state, name) {
     await page.wait(
       "document.activeElement.matches('[data-file-tab-index=\"1\"][aria-selected=true]')",
     );
+  } else if (
+    state === "diff-error" ||
+    state === "diff-loading" ||
+    state === "diff-stale" ||
+    state === "diff-clean" ||
+    state === "diff-stale-empty"
+  ) {
+    await pick("review");
+    await capture(page, name + "-diff-state");
+    if (state === "diff-error") {
+      assert.ok(
+        await page.evaluate(
+          "document.body.innerText.includes('Changes unavailable')&&!document.body.innerText.includes('working tree is clean')",
+        ),
+        "Failed live diff cannot claim a clean tree",
+      );
+    } else if (state === "diff-loading") {
+      await bodyContains(page, "Loading changes…");
+    } else if (state === "diff-clean") {
+      await bodyContains(page, "The working tree is clean.");
+    } else if (state === "diff-stale-empty") {
+      await bodyContains(page, "No changes in last known diff");
+      assert.ok(
+        !(await page.evaluate(
+          "document.body.innerText.includes('working tree is clean')",
+        )),
+      );
+    } else {
+      await bodyContains(page, "live-only.ts");
+      assert.ok(
+        await page.evaluate("document.body.innerText.includes('Last known')"),
+        "Retained stale diff must be labeled",
+      );
+    }
   } else if (state === "current") {
     await pick("review");
     await page.wait("document.body.innerText.includes('live-only.ts')");
@@ -1892,6 +1934,11 @@ try {
         "loading",
         "stale",
         "current",
+        "diff-error",
+        "diff-loading",
+        "diff-stale",
+        "diff-clean",
+        "diff-stale-empty",
       ]) {
         if (
           ![
@@ -1901,7 +1948,11 @@ try {
             "tasks-long",
             "rail-key",
           ].includes(state) &&
-          !(viewport.name === "mobile320" || viewport.name === "desktop1440")
+          !(
+            viewport.name === "mobile320" ||
+            viewport.name === "desktop1440" ||
+            (state.startsWith("diff-") && viewport.name === "split390")
+          )
         )
           continue;
         await runCase(
