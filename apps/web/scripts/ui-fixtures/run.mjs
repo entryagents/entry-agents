@@ -2102,6 +2102,134 @@ async function publicCheck(page, viewport, theme, state, name) {
     assert.ok(
       await page.evaluate("document.documentElement.scrollWidth<=innerWidth"),
     );
+  } else if (state === "feedback") {
+    const feedback =
+      "[...document.querySelectorAll('[role=dialog]')].find(e=>e.querySelector('h2')?.innerText==='Send feedback')";
+    const button = (label) =>
+      `[...(${feedback}).querySelectorAll('button')].find(b=>b.innerText.trim()===${JSON.stringify(label)})`;
+    const openFeedback = async () => {
+      await focus(page, '[aria-label="Open profile menu"]');
+      await press(page, "Enter");
+      await activate(
+        page,
+        "[...document.querySelectorAll('button')].find(b=>b.innerText.trim()==='Feedback')",
+      );
+      await page.wait(`Boolean(${feedback})`);
+      await delay(250);
+    };
+    await focus(page, '[data-sidebar="trigger"]');
+    await press(page, "Enter");
+    await page.wait(
+      "document.querySelector('[aria-label=\"Open profile menu\"]')",
+    );
+    await openFeedback();
+    await capture(page, name + "-feedback");
+    const geometry = await page.evaluate(
+      `(()=>{const d=${feedback},r=d.getBoundingClientRect(),footer=d.querySelector('[data-slot=dialog-footer]').getBoundingClientRect(),body=d.querySelector('form > div'),controls=[...d.querySelectorAll('button[aria-pressed]')].map(b=>b.getBoundingClientRect());return {top:r.top,bottom:r.bottom,left:r.left,right:r.right,height:innerHeight,width:innerWidth,footerTop:footer.top,footerBottom:footer.bottom,formScroll:body.scrollHeight>body.clientHeight,selectionControls:controls.length,targetFits:controls.every(c=>c.width>=24&&c.height>=24&&c.left>=r.left&&c.right<=r.right),focusInside:d.contains(document.activeElement)}})()`,
+    );
+    assert.ok(
+      geometry.top >= 0 &&
+        geometry.bottom <= geometry.height &&
+        geometry.left >= 0 &&
+        geometry.right <= geometry.width &&
+        geometry.footerTop >= geometry.top &&
+        geometry.footerBottom <= geometry.bottom,
+      "Feedback dialog and footer must remain within the viewport: " +
+        JSON.stringify(geometry),
+    );
+    equal(
+      geometry.selectionControls,
+      7,
+      "All seven choices expose pressed state",
+    );
+    assert.ok(geometry.targetFits, "All choice targets fit");
+    assert.ok(geometry.focusInside, "Feedback owns focus");
+    if (viewport.height <= 480)
+      assert.ok(geometry.formScroll, "Short viewport scrolls form, not footer");
+    await activate(page, button("Bug report"));
+    await activate(page, button("Needs work"));
+    equal(
+      await page.evaluate(
+        `[...(${feedback}).querySelectorAll('button[aria-pressed=true]')].map(b=>b.innerText.trim())`,
+      ),
+      ["Bug report", "Needs work"],
+    );
+    await focus(page, "#feedback-subject-input");
+    await page.send("Input.insertText", { text: "Fixture subject" });
+    await focus(page, "#feedback-details-textarea");
+    await page.send("Input.insertText", {
+      text: "Fixture feedback; no real submission.",
+    });
+    await activate(page, button("Send feedback"));
+    await page.wait(
+      "window.fixtureCalls.filter(c=>c[0]==='feedback-submit').length===1",
+    );
+    await page.wait(`!(${button("Send feedback")}).disabled`);
+    await page.wait(
+      `(${feedback}).querySelector('[role=alert]')?.innerText==='Could not send feedback. Try again.'`,
+    );
+    assert.ok(
+      await page.evaluate(
+        `(()=>{const d=${feedback},alert=d.querySelector('[role=alert]').getBoundingClientRect(),footer=d.querySelector('[data-slot=dialog-footer]').getBoundingClientRect();return alert.top>=d.getBoundingClientRect().top&&alert.bottom<=footer.top&&footer.bottom<=innerHeight})()`,
+      ),
+      "Inline retry error must not obscure Send action",
+    );
+
+    equal(
+      await page.evaluate(
+        "document.querySelector('#feedback-details-textarea').value",
+      ),
+      "Fixture feedback; no real submission.",
+      "Failed request retains draft",
+    );
+    equal(
+      await page.evaluate(
+        "document.querySelector('#feedback-subject-input').value",
+      ),
+      "Fixture subject",
+      "Failed request retains title",
+    );
+    await capture(page, name + "-retry");
+    await activate(page, button("Send feedback"));
+    await page.wait(`!(${feedback})`);
+    await page.wait(
+      "document.activeElement.getAttribute('aria-label')==='Open profile menu'",
+    );
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='feedback-submit').map(c=>c[1])",
+      ),
+      Array.from({ length: 2 }, () => ({
+        category: "bug",
+        sentiment: "bad",
+        title: "Fixture subject",
+        message: "Fixture feedback; no real submission.",
+      })),
+      "Only the two expected mocked requests",
+    );
+    await openFeedback();
+    equal(
+      await page.evaluate(
+        "document.querySelector('#feedback-details-textarea').value",
+      ),
+      "",
+      "Successful submit clears draft",
+    );
+    await press(page, "Escape");
+    await page.wait(`!(${feedback})`);
+    await page.wait(
+      "document.activeElement.getAttribute('aria-label')==='Open profile menu'",
+    );
+    if (viewport.mobile) {
+      await press(page, "Escape");
+      await page.wait(
+        "!document.querySelector('[data-slot=sidebar][data-mobile=true]')",
+      );
+      await page.wait(
+        "document.activeElement.matches('[data-sidebar=trigger]')",
+      );
+    }
+    return { ...metrics, feedback: geometry };
   } else if (state.startsWith("branch")) {
     const trigger =
       "document.querySelector('[aria-label^=\"Select Git branch\"]')";
@@ -2483,6 +2611,32 @@ try {
         "new-empty",
       ])
         await runCase(origin, "public-ui", viewport, theme, state, publicCheck);
+  for (const viewport of [
+    {
+      name: "short320",
+      width: 320,
+      height: 480,
+      mobile: true,
+      panelWidth: "100%",
+    },
+    {
+      name: "landscape",
+      width: 667,
+      height: 375,
+      mobile: true,
+      panelWidth: "100%",
+    },
+    ...publicViewports,
+  ])
+    for (const theme of ["light", "dark"])
+      await runCase(
+        origin,
+        "public-ui",
+        viewport,
+        theme,
+        "feedback",
+        publicCheck,
+      );
   const passed = report.filter((item) => item.passed).length;
   console.log(
     `UI fixture contracts: ${passed}/${report.length} passed${mutateSpacing ? " (spacing mutation injected)" : ""}`,

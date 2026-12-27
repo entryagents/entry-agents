@@ -235,6 +235,8 @@ export function InboxSidebar({
   const [showAllChats, setShowAllChats] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const profileTriggerRef = useRef<HTMLButtonElement>(null);
+  const openingFeedbackRef = useRef(false);
   const { theme, setTheme } = useTheme();
   const { data: billingData } = useBillingMe();
   const creditDisplay = billingData
@@ -790,6 +792,7 @@ export function InboxSidebar({
                         ? "bg-muted text-foreground"
                         : "hover:bg-muted/60 text-foreground"
                     }`}
+                    ref={profileTriggerRef}
                     aria-label="Open profile menu"
                   >
                     <Avatar className="h-6 w-6 shrink-0 border border-border/60">
@@ -813,6 +816,9 @@ export function InboxSidebar({
                   side="top"
                   align="start"
                   sideOffset={8}
+                  onCloseAutoFocus={(event) => {
+                    if (openingFeedbackRef.current) event.preventDefault();
+                  }}
                   className="w-[244px] overflow-hidden rounded-2xl border border-border bg-popover p-0 text-popover-foreground shadow-xl"
                 >
                   {/* User Identity Header */}
@@ -881,8 +887,9 @@ export function InboxSidebar({
                     <button
                       type="button"
                       onClick={() => {
+                        // Keep the mobile sheet mounted while its nested dialog is open.
+                        openingFeedbackRef.current = true;
                         setProfileMenuOpen(false);
-                        if (isMobile) setOpenMobile(false);
                         setFeedbackOpen(true);
                       }}
                       className="flex w-full items-center justify-between px-3.5 py-2 text-[13px] text-foreground transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-muted/60 cursor-pointer"
@@ -964,7 +971,18 @@ export function InboxSidebar({
         ) : null}
       </div>
 
-      <FeedbackDialog open={feedbackOpen} onOpenChange={setFeedbackOpen} />
+      <FeedbackDialog
+        open={feedbackOpen}
+        onOpenChange={setFeedbackOpen}
+        onCloseAutoFocus={(event) => {
+          openingFeedbackRef.current = false;
+          const trigger = profileTriggerRef.current;
+          if (trigger?.isConnected) {
+            event.preventDefault();
+            trigger.focus();
+          }
+        }}
+      />
 
       <GitHubImportDialog
         open={importGithubOpen}

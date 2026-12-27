@@ -63,6 +63,7 @@ export function installPublicFixture(state: string, record: RecordCall) {
   const publicPage = state.startsWith("landing") || state.startsWith("login");
   const onboard = state.startsWith("onboard");
   let branchAttempts = 0;
+  let feedbackAttempts = 0;
   window.fetch = Object.assign(
     (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(
@@ -72,6 +73,19 @@ export function installPublicFixture(state: string, record: RecordCall) {
       const method =
         init?.method ?? (input instanceof Request ? input.method : "GET");
       record("public-request", { path: url.pathname, method });
+      if (
+        state === "feedback" &&
+        url.origin === location.origin &&
+        url.pathname === "/api/feedback" &&
+        method === "POST" &&
+        typeof init?.body === "string"
+      ) {
+        record("feedback-submit", JSON.parse(init.body));
+        feedbackAttempts++;
+        return feedbackAttempts === 1
+          ? json({ error: "Fixture unavailable" }, 503)
+          : json({ success: true });
+      }
       if (url.origin !== location.origin || method !== "GET")
         return json(
           { error: "Fixture blocks external and mutation requests" },
