@@ -870,13 +870,6 @@ export function WorkspaceReviewTab({
                   ? "The working tree is clean."
                   : "No local changes"}
             </p>
-            <p>
-              {!hasSandbox
-                ? "File edits and diffs will appear here once the agent modifies files in a sandbox."
-                : hasRepo
-                  ? "All files are synchronized with your active branch."
-                  : "No modified or uncommitted files in this sandbox."}
-            </p>
             {(hasSandbox && refreshDiff) || (!hasRepo && onCreateRepoClick) ? (
               <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                 {hasSandbox && refreshDiff && (

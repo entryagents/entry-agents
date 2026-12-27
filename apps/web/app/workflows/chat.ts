@@ -92,9 +92,14 @@ import {
 
 import { getRun } from "workflow/api";
 import {
+  isGatewayImageGenerationEnabled,
+  isGatewayImageMigrationRequested,
+} from "@/lib/media/image-catalog";
+import {
   generateImageAsset,
   isImageGenerationConfigured,
 } from "@/lib/media/generate-image";
+import { sanitizeFailedImageToolHistory } from "@/lib/media/sanitize-image-history";
 import { assistantFileLinkPrompt } from "@/lib/assistant-file-links";
 import {
   addLanguageModelUsage,
@@ -637,6 +642,7 @@ const convertMessages = async (
     .map(dedupeMessageReasoning)
     .map(canonicalizeMessageParts)
     .map(sanitizeMessageToolInputs)
+    .map(sanitizeFailedImageToolHistory)
     .map((msg) => {
       if (msg.role !== "assistant" || !Array.isArray(msg.parts)) {
         return msg;
@@ -5684,6 +5690,7 @@ const runAgentStep = async (
   let subagentStepSeq = 0;
   let totalMessageCost: number | undefined;
   let subagentCostThisStep = 0;
+  let imageCostThisStep = 0;
   // Real-time subagent budget guard (framework SubagentBudgetGuard):
   // shares these same in-memory counters with the main model, so
   // subagent spend eats the same window/balance budgets mid-turn, AND
@@ -6037,6 +6044,50 @@ const runAgentStep = async (
       await prepareWorkspace.checkRetainedControl();
       return action();
     };
+    // Image calls are separate billable operations. Only the managed
+    // gateway can supply a verified receipt; no environment-key fallback.
+    const generationContext = isGatewayImageGenerationEnabled()
+      ? await import("@/lib/media/gateway-image-service")
+          .then(({ createGatewayImageContext }) =>
+            createGatewayImageContext(
+              { userId, sessionId, chatId, workflowRunId, messageId },
+              {
+                enforceCreditBlock,
+                maySpend: (micros) => {
+                  const cents = Math.ceil(micros / 10_000);
+                  return (
+                    !abortController.signal.aborted &&
+                    (!enforceCreditBlock || remainingBalanceCents >= cents) &&
+                    (remainingWindowBudgetCents === null ||
+                      remainingWindowBudgetCents >= cents) &&
+                    (totalMessageCost ?? 0) * 100 + cents <=
+                      effectiveMaxTurnSpendCents
+                  );
+                },
+                onSettled: (micros, balanceCents) => {
+                  const costUsd = micros / 1_000_000;
+                  const cents = Math.ceil(micros / 10_000);
+                  imageCostThisStep += costUsd;
+                  totalMessageCost = (totalMessageCost ?? 0) + costUsd;
+                  if (enforceCreditBlock) {
+                    remainingBalanceCents = Math.min(
+                      remainingBalanceCents - cents,
+                      balanceCents,
+                    );
+                    creditExhausted ||= remainingBalanceCents <= 0;
+                  }
+                  if (remainingWindowBudgetCents !== null) {
+                    remainingWindowBudgetCents -= cents;
+                    windowExhausted ||= remainingWindowBudgetCents <= 0;
+                  }
+                  turnSpendCapped ||=
+                    (totalMessageCost ?? 0) * 100 >= effectiveMaxTurnSpendCents;
+                },
+              },
+            ),
+          )
+          .catch(() => undefined)
+      : undefined;
     const fullAgentOptions: OpenAgentCallOptions = {
       ...restAgentOptions,
       // For resumed pre-upgrade turns, fill missing metadata from the locally
@@ -6516,9 +6567,11 @@ const runAgentStep = async (
               ),
           }
         : undefined,
-      generateImage: isImageGenerationConfigured()
-        ? { generate: generateImageAsset }
-        : undefined,
+      generateImage: isGatewayImageMigrationRequested()
+        ? generationContext
+        : isImageGenerationConfigured()
+          ? { generate: generateImageAsset }
+          : undefined,
       // Rebuilt here for the same reason as commitAndPush above --
       // functions can't cross the workflow-step boundary. Lets the
       // sandbox-lifecycle workflow (a different process, running near
@@ -8316,11 +8369,16 @@ const runAgentStep = async (
 
     const resolvedTotalCost =
       stepsCost !== undefined
-        ? (existingTotalMessageCost ?? 0) + stepsCost + subagentCostThisStep
+        ? (existingTotalMessageCost ?? 0) +
+          stepsCost +
+          subagentCostThisStep +
+          imageCostThisStep
         : totalMessageCost !== undefined
           ? totalMessageCost
-          : subagentCostThisStep > 0
-            ? (existingTotalMessageCost ?? 0) + subagentCostThisStep
+          : subagentCostThisStep + imageCostThisStep > 0
+            ? (existingTotalMessageCost ?? 0) +
+              subagentCostThisStep +
+              imageCostThisStep
             : undefined;
 
     if (resolvedTotalCost !== undefined) {

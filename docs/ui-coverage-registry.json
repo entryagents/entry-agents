@@ -29,7 +29,7 @@
   "counts": {
     "pages": 54,
     "routeFiles": 74,
-    "componentFiles": 347,
+    "componentFiles": 348,
     "modalHosts": 69,
     "renderers": 23,
     "railTabs": 8
@@ -380,6 +380,7 @@
         "app/settings/admin/admin-auto-mode-section.tsx",
         "app/settings/admin/admin-compaction-section.tsx",
         "app/settings/admin/admin-free-tier-gate-section.tsx",
+        "app/settings/admin/admin-image-model-section.tsx",
         "app/settings/admin/admin-model-health-section.tsx",
         "app/settings/admin/admin-models-section.tsx",
         "app/settings/admin/admin-platform-stats-section.tsx",

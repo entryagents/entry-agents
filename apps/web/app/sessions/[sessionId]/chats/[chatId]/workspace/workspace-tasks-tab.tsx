@@ -21,10 +21,6 @@ export function WorkspaceTasksTab({ messages }: WorkspaceTasksTabProps) {
         <div className="rail-empty">
           <ListChecks size={22} strokeWidth={1.3} aria-hidden="true" />
           <p className="rail-empty-title">No tasks yet</p>
-          <p>
-            When the agent plans multi-step work, live task progress appears
-            here.
-          </p>
         </div>
       </div>
     );
