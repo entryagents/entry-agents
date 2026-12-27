@@ -1,6 +1,13 @@
 "use client";
 
 import { isImeComposing } from "@/lib/ime-keyboard";
+import { formatTokens } from "@entry-agents/shared";
+import { formatPercentDisplay } from "@/app/sessions/[sessionId]/chats/[chatId]/workspace/context-usage-model";
+import {
+  ContextRingIcon,
+  ModelSelectorContextView,
+  type ModelSelectorContextInfo,
+} from "@/components/model-selector-context-view";
 
 import {
   CheckIcon,
@@ -11,7 +18,7 @@ import {
   Lock,
   Route,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import { ModelSelectorUsageView } from "@/components/model-selector-usage-view";
 import { ProviderIcon } from "@/components/provider-icons";
@@ -59,13 +66,15 @@ interface ModelSelectorCompactProps {
   reasoningEffort?: string | null;
   defaultReasoningEffort?: string | null;
   onReasoningEffortChange?: (effort: string) => void;
+  contextInfo?: ModelSelectorContextInfo | null;
   autoModeEnabled?: boolean;
 }
 
 type SelectorView =
   | { kind: "models" }
   | { kind: "effort"; model: ModelOption }
-  | { kind: "usage" };
+  | { kind: "usage" }
+  | { kind: "context" };
 
 export function ModelSelectorCompact({
   value,
@@ -81,6 +90,7 @@ export function ModelSelectorCompact({
   reasoningEffort,
   defaultReasoningEffort,
   onReasoningEffortChange,
+  contextInfo,
   autoModeEnabled: autoModeEnabledProp,
 }: ModelSelectorCompactProps) {
   const { data: modelsApiMeta } = useSWR<{ autoModeEnabled?: boolean }>(
@@ -101,6 +111,13 @@ export function ModelSelectorCompact({
   );
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<SelectorView>({ kind: "models" });
+  const contextRowRef = useRef<HTMLButtonElement>(null);
+  const contextBackRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (view.kind === "context")
+      contextBackRef.current?.focus({ preventScroll: true });
+  }, [view.kind]);
   const [lockedModel, setLockedModel] = useState<ModelOption | null>(null);
   const [optimisticModelId, setOptimisticModelId] = useState(value);
 
@@ -218,9 +235,12 @@ export function ModelSelectorCompact({
 
   const triggerButton = (
     <button
+      ref={triggerRef}
       type="button"
       disabled={disabled}
       onClick={isMobile ? () => setOpen(true) : undefined}
+      aria-haspopup={isMobile ? "dialog" : undefined}
+      aria-expanded={isMobile ? open : undefined}
       data-composer-model=""
       aria-label={`Change model: ${displayText}${selectedEffortLabel ? `, ${selectedEffortLabel} reasoning` : ""}`}
       aria-keyshortcuts="Meta+Alt+/"
@@ -263,7 +283,19 @@ export function ModelSelectorCompact({
   );
 
   const panelBody =
-    view.kind === "usage" ? (
+    view.kind === "context" && contextInfo ? (
+      <ModelSelectorContextView
+        info={contextInfo}
+        backRef={contextBackRef}
+        onBack={() => {
+          setView({ kind: "models" });
+          window.requestAnimationFrame(() =>
+            contextRowRef.current?.focus({ preventScroll: true }),
+          );
+        }}
+        onClose={() => handleOpenChange(false)}
+      />
+    ) : view.kind === "usage" ? (
       <ModelSelectorUsageView onBack={() => setView({ kind: "models" })} />
     ) : view.kind === "effort" ? (
       <div className="p-3 sm:p-2">
@@ -433,6 +465,40 @@ export function ModelSelectorCompact({
           </CommandList>
         </Command>
         <div className="border-t border-border/60">
+          {contextInfo !== undefined ? (
+            <button
+              ref={contextRowRef}
+              type="button"
+              disabled={!contextInfo}
+              aria-label={
+                contextInfo?.currentUsageAvailable
+                  ? `Context ${formatPercentDisplay(contextInfo.pct)}% used${contextInfo.warn ? ", near limit" : ""}, ${formatTokens(contextInfo.usedTokens)} of ${formatTokens(contextInfo.maxTokens)} tokens`
+                  : contextInfo
+                    ? "Context, awaiting usage"
+                    : "Context unavailable"
+              }
+              onClick={() => setView({ kind: "context" })}
+              className="flex w-full min-w-0 items-center gap-2.5 px-4 py-3 text-left text-sm font-medium text-foreground transition-colors hover:bg-muted/50 cursor-pointer disabled:opacity-60 disabled:cursor-default sm:px-3 sm:py-2 sm:text-xs"
+            >
+              <ContextRingIcon
+                pct={contextInfo?.pct ?? 0}
+                warn={contextInfo?.warn}
+                className="size-4 sm:size-3.5"
+              />
+              <span className="flex-1">Context</span>
+              <span className="truncate font-mono text-xs font-normal text-muted-foreground tabular-nums sm:text-[11px]">
+                {contextInfo?.currentUsageAvailable
+                  ? `${formatTokens(contextInfo.usedTokens)} / ${formatTokens(contextInfo.maxTokens)} · ${formatPercentDisplay(contextInfo.pct)}%`
+                  : contextInfo
+                    ? "Awaiting usage"
+                    : "Unavailable"}
+              </span>
+              <ChevronRight
+                className="size-4 shrink-0 text-muted-foreground sm:size-3.5"
+                strokeWidth={1.6}
+              />
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => setView({ kind: "usage" })}
@@ -458,7 +524,13 @@ export function ModelSelectorCompact({
         <>
           {triggerButton}
           <Drawer open={open} onOpenChange={handleOpenChange}>
-            <DrawerContent className="max-h-[70vh] rounded-t-2xl pb-safe">
+            <DrawerContent
+              className="max-h-[70vh] rounded-t-2xl pb-safe"
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                triggerRef.current?.focus({ preventScroll: true });
+              }}
+            >
               <DrawerTitle className="sr-only">Model and usage</DrawerTitle>
               {view.kind === "models" ? (
                 <div className="px-4 pt-2 pb-1 text-xs font-medium text-muted-foreground">
@@ -473,11 +545,12 @@ export function ModelSelectorCompact({
         <Popover open={open} onOpenChange={handleOpenChange}>
           <PopoverTrigger asChild>{triggerButton}</PopoverTrigger>
           <PopoverContent
-            className="w-72 overflow-hidden rounded-xl border-border/80 p-0 shadow-md"
+            className="w-72 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto rounded-xl border-border/80 p-0 shadow-md"
             align="start"
             onCloseAutoFocus={(event) => {
               event.preventDefault();
-              onCloseAutoFocus?.();
+              if (onCloseAutoFocus) onCloseAutoFocus();
+              else triggerRef.current?.focus({ preventScroll: true });
             }}
           >
             {panelBody}

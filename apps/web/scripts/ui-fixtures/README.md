@@ -15,7 +15,7 @@ The harness does **not** install or download a browser, use a production account
 
 | Surface | Cases and contracts |
 | --- | --- |
-| ChatComposer | 320px/375px touch layouts and 390px desktop split, light/dark, idle/busy/stop/gated. Single-line card 84–90px, toolbar 38–44px, buttons ≥24px, no overflow/clipped badges, readable inert gated draft, long selected model accessible, near-limit 95% context, Tab order, Enter/Escape popovers and focus return, mock queue/stop callbacks. |
+| ChatComposer | 320px/375px touch layouts and 390px desktop split, light/dark, idle/busy/stop/gated. Single-line card 84–90px, toolbar 38–44px, buttons ≥24px, no overflow/clipped badges, readable inert gated draft, long selected model accessible, near-limit 95% context in the real model selector, no duplicate mobile ring, desktop direct workspace-context action, keyboard Back and focus return, reported/unknown cache writes, awaiting usage, compaction allowed only when idle and available (pending/busy/compacting disabled), mock compact/queue/stop callbacks. |
 | Historical workspace | Real File Summary **Review** button → shared GitPanel context → actual WorkspaceReviewTab, same widths/themes, recorded-only/mixed commit/loading. First file starts within 70–95px (baseline ~82px), version/status one compact bar, controls ≥24px, exact historical long path, truthful provenance, no Open action for deleted file, exact current file callback, keyboard All and v2 selection with focus restored. |
 | Version picker extreme | v1234 / 1,000 files at 320px with compact provenance; full selected version and count remain accessible and no overflow. |
 

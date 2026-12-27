@@ -113,6 +113,7 @@ import {
 } from "@/components/ui/dialog";
 
 import { ContextUsageHeaderButton } from "@/components/context-usage-header-button";
+import { useModelSelectorContextInfo } from "@/components/model-selector-context-view";
 import {
   Tooltip,
   TooltipContent,
@@ -3916,6 +3917,26 @@ export function SessionChatContent({
     [archiveSession, router, updateSessionPullRequest],
   );
 
+  const contextBusy =
+    isChatInFlight ||
+    hasPendingResponse ||
+    hasPendingQuestion ||
+    hasPendingCredentials;
+  const canCompactContext = !isArchived && !isArchivedReview && !composerGate;
+  const compactFromContext = useCallback(() => {
+    if (!canCompactContext || contextBusy) return;
+    void handleCompactConversation();
+  }, [canCompactContext, contextBusy, handleCompactConversation]);
+  const composerContextInfo = useModelSelectorContextInfo({
+    messages: renderMessages,
+    modelId: chatInfo.modelId ?? "",
+    modelOptions,
+    contextLimit,
+    onCompact: canCompactContext ? compactFromContext : undefined,
+    isCompacting,
+    isBusy: contextBusy,
+  });
+
   // Default matches turn-versions.ts; the real workspace cwd comes from the
   // active sandbox provider (boxd uses /home/boxd/workspace).
   const sandboxCwd =
@@ -3931,7 +3952,7 @@ export function SessionChatContent({
         devServer={devServer}
         messages={messages}
         contextMessages={renderMessages}
-        contextIsBusy={isChatInFlight}
+        contextIsBusy={contextBusy}
         hasRepo={hasRepo}
         hasExistingPr={hasExistingPr}
         existingPrUrl={existingPrUrl}
@@ -3993,7 +4014,9 @@ export function SessionChatContent({
           openSubagentTab(subagentId, title, subagentType)
         }
         onStopRun={handleStopStream}
-        onCompactConversation={() => void handleCompactConversation()}
+        onCompactConversation={
+          canCompactContext ? compactFromContext : undefined
+        }
         isCompacting={isCompacting}
         onMentionInChat={(mentionText) => {
           composerRef.current?.appendMention(mentionText);
@@ -4381,15 +4404,11 @@ export function SessionChatContent({
                       chatId={chatInfo.id}
                       sentPrompts={sentPrompts}
                       onRunShellCommand={handleRunShellCommand}
+                      contextInfo={composerContextInfo}
                       contextUsageSlot={
-                        !isArchived && !composerGate ? (
+                        !isMobileViewport && !isArchived && !composerGate ? (
                           <ContextUsageHeaderButton
-                            variant={isMobileViewport ? "popover" : "panel"}
-                            onCompactConversation={() =>
-                              void handleCompactConversation()
-                            }
-                            isCompacting={isCompacting}
-                            isBusy={isChatInFlight || hasPendingResponse}
+                            variant="panel"
                             messages={renderMessages}
                             modelId={chatInfo.modelId ?? ""}
                             modelOptions={modelOptions}

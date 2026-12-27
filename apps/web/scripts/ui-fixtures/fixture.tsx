@@ -18,6 +18,8 @@ import {
 import { VersionSwitcherDropdown } from "@/app/sessions/[sessionId]/chats/[chatId]/workspace/version-switcher-dropdown";
 import { ConversationFileSummaryPanel } from "@/components/chat/conversation-file-summary-panel";
 import { ContextUsageHeaderButton } from "@/components/context-usage-header-button";
+import { useModelSelectorContextInfo } from "@/components/model-selector-context-view";
+import { useIsMobile } from "@/hooks/use-mobile";
 import type { DiffFile } from "@/lib/diff/compute-diff";
 import type { ModelOption } from "@/lib/model-options";
 import "@/app/sessions/[sessionId]/chats/[chatId]/workspace/rail.css";
@@ -69,19 +71,29 @@ const contextMessages: WebAgentUIMessage[] = [
         totalTokens: 95_000,
         cachedInputTokens: 0,
         inputTokenDetails: {
-          noCacheTokens: 89_000,
+          noCacheTokens: state === "unknown-cache" ? 89_000 : 87_000,
           cacheReadTokens: 0,
-          cacheWriteTokens: 0,
+          cacheWriteTokens: state === "unknown-cache" ? undefined : 2_000,
         },
         outputTokenDetails: { textTokens: 6_000, reasoningTokens: 0 },
+        raw:
+          state === "unknown-cache"
+            ? undefined
+            : {
+                prompt_tokens: 89_000,
+                completion_tokens: 6_000,
+                total_tokens: 95_000,
+                prompt_tokens_details: {
+                  cached_tokens: 0,
+                  cache_write_tokens: 2_000,
+                },
+              },
       },
     },
   },
 ];
 
 function ComposerFixture() {
-  const busy = state === "busy" || state === "stop";
-  const gated = state === "gate";
   return (
     <SWRConfig
       value={{
@@ -91,84 +103,104 @@ function ComposerFixture() {
         revalidateOnReconnect: false,
       }}
     >
-      <main style={{ width, maxWidth: "100%", margin: "0 auto", padding: 8 }}>
-        <ChatComposer
-          isArchived={false}
-          isChatInFlight={busy}
-          hasPendingResponse={busy}
-          composerGate={gated ? { reason: "Usage window reached" } : null}
-          modelId={model.id}
-          reasoningEffort="high"
-          modelOptions={[model]}
-          modelOptionsLoading={false}
-          isFreeTierLocked={false}
-          freePlanModelId={null}
-          freeTierAllowedModelIds={[]}
-          onModelChange={noop}
-          onReasoningEffortChange={noop}
-          onUpgradeRequired={noop}
-          permissionMode={busy ? "fullAccess" : "ask"}
-          isTogglingPermissionMode={false}
-          onPermissionModeChange={(v) => record("permission", v)}
-          files={[]}
-          filesLoading={false}
-          skills={[]}
-          skillsLoading={false}
-          pendingQuestions={[]}
-          hasPendingQuestion={false}
-          onSubmitQuestionAnswers={noop}
-          onCancelQuestion={noop}
-          queuedCount={5}
-          inboxUnreadCount={2}
-          isSendingInbox={false}
-          onSubmitMessage={(v) => {
-            record("send", v);
-            return true;
-          }}
-          onEnqueueMessage={(v) => {
-            record("queue", v);
-            return true;
-          }}
-          onSendInboxMessage={async (v) => {
-            record("inbox", v);
-            return true;
-          }}
-          onStopStream={() => record("stop")}
-          initialDraftText={
-            state === "stop"
-              ? ""
-              : gated
-                ? "A draft must remain legible"
-                : busy
+      <ComposerBody />
+    </SWRConfig>
+  );
+}
+
+function ComposerBody() {
+  const busy = state === "busy" || state === "stop";
+  const pending = state === "pending";
+  const gated = state === "gate";
+  const mobile = useIsMobile();
+  const context = state === "awaiting" ? [] : contextMessages;
+  const contextInfo = useModelSelectorContextInfo({
+    messages: context,
+    modelId: model.id,
+    modelOptions: [model],
+    onCompact: gated ? undefined : () => record("compact"),
+    isCompacting: state === "compacting",
+    isBusy: busy || pending,
+  });
+  return (
+    <main style={{ width, maxWidth: "100%", margin: "0 auto", padding: 8 }}>
+      <ChatComposer
+        isArchived={false}
+        isChatInFlight={busy}
+        hasPendingResponse={busy || pending}
+        composerGate={gated ? { reason: "Usage window reached" } : null}
+        modelId={model.id}
+        reasoningEffort="high"
+        modelOptions={[model]}
+        modelOptionsLoading={false}
+        isFreeTierLocked={false}
+        freePlanModelId={null}
+        freeTierAllowedModelIds={[]}
+        onModelChange={noop}
+        onReasoningEffortChange={noop}
+        onUpgradeRequired={noop}
+        permissionMode={busy ? "fullAccess" : "ask"}
+        isTogglingPermissionMode={false}
+        onPermissionModeChange={(v) => record("permission", v)}
+        files={[]}
+        filesLoading={false}
+        skills={[]}
+        skillsLoading={false}
+        pendingQuestions={[]}
+        hasPendingQuestion={false}
+        onSubmitQuestionAnswers={noop}
+        onCancelQuestion={noop}
+        queuedCount={5}
+        inboxUnreadCount={2}
+        isSendingInbox={false}
+        onSubmitMessage={(v) => {
+          record("send", v);
+          return true;
+        }}
+        onEnqueueMessage={(v) => {
+          record("queue", v);
+          return true;
+        }}
+        onSendInboxMessage={async (v) => {
+          record("inbox", v);
+          return true;
+        }}
+        onStopStream={() => record("stop")}
+        initialDraftText={
+          state === "stop"
+            ? ""
+            : gated
+              ? "A draft must remain legible"
+              : busy
+                ? "A draft to queue"
+                : pending
                   ? "A draft to queue"
                   : "Continue working on the current task"
-          }
-          contextUsageSlot={
-            gated ? null : (
-              <ContextUsageHeaderButton
-                variant={innerWidth < 900 ? "popover" : "panel"}
-                messages={contextMessages}
-                modelId={model.id}
-                modelOptions={[model]}
-                onOpenContextPanel={() => record("context")}
-                onCompactConversation={() => record("compact")}
-                isBusy={busy}
-              />
-            )
-          }
-          overlaySlot={
-            gated ? (
-              <div
-                role="status"
-                className="border-b border-border px-4 py-3 text-xs"
-              >
-                Usage window reached · Review options
-              </div>
-            ) : null
-          }
-        />
-      </main>
-    </SWRConfig>
+        }
+        contextInfo={contextInfo}
+        contextUsageSlot={
+          gated || mobile ? null : (
+            <ContextUsageHeaderButton
+              variant="panel"
+              messages={context}
+              modelId={model.id}
+              modelOptions={[model]}
+              onOpenContextPanel={() => record("context")}
+            />
+          )
+        }
+        overlaySlot={
+          gated ? (
+            <div
+              role="status"
+              className="border-b border-border px-4 py-3 text-xs"
+            >
+              Usage window reached · Review options
+            </div>
+          ) : null
+        }
+      />
+    </main>
   );
 }
 

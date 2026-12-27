@@ -160,7 +160,7 @@ async function composerCheck(page, viewport, theme, state, name) {
   await page.wait(
     "document.querySelector('.composer-controls') && document.querySelector('.sable-cmp-card textarea')",
   );
-  if (state !== "gate")
+  if (state !== "gate" && state !== "awaiting" && !viewport.mobile)
     await page.wait("document.querySelector('[data-composer-context]')");
   await delay(100);
   const metrics = await page.evaluate(`(() => {
@@ -198,16 +198,17 @@ async function composerCheck(page, viewport, theme, state, name) {
       ),
       "Truncated model has exact accessible name",
     );
-    assert.ok(
+    equal(
       metrics.buttons.some((b) => b.label === "Context 95% used, near limit"),
-      "Near-limit context accessible",
+      !viewport.mobile && state !== "awaiting",
+      "Desktop keeps direct context access; mobile uses selector without duplicate ring",
     );
     assert.ok(
       metrics.buttons.some((b) => b.label === "Attach files"),
       "Attachment target retained",
     );
     const action =
-      state === "busy"
+      state === "busy" || state === "pending"
         ? "Queue message"
         : state === "stop"
           ? "Stop response"
@@ -220,34 +221,127 @@ async function composerCheck(page, viewport, theme, state, name) {
       assert.ok(metrics.buttons.some((b) => b.label === "Send to agent inbox"));
   }
   await capture(page, name);
-  if (state === "busy") {
+  if (state !== "gate" && state !== "stop") {
     await focus(page, '[aria-label="Attach files"]');
     await press(page, "Tab");
     await page.wait(
       "document.activeElement.hasAttribute('data-composer-model')",
     );
-    await press(page, "Tab");
-    await page.wait(
-      "document.activeElement.hasAttribute('data-composer-context')",
-    );
-    await press(page, "Enter");
-    if (viewport.mobile) {
-      await page.wait(
-        "document.querySelector('[data-slot=popover-content]')?.textContent.includes('95%')",
-      );
-      equal(
-        await page.evaluate(
-          "[...document.querySelectorAll('[data-slot=popover-content] button')].find(b=>b.textContent.includes('Compact conversation')).disabled",
-        ),
-        true,
-        "Busy cannot compact",
-      );
-      await press(page, "Escape");
+    if (!viewport.mobile && state !== "awaiting") {
+      await press(page, "Tab");
       await page.wait(
         "document.activeElement.hasAttribute('data-composer-context')",
       );
-    } else
+      await press(page, "Enter");
       await page.wait("window.fixtureCalls.some(([kind])=>kind==='context')");
+      await focus(page, "[data-composer-model]");
+    }
+    await press(page, "Enter");
+    const panel = viewport.mobile
+      ? "[data-slot=drawer-content]"
+      : "[data-slot=popover-content]";
+    const row = panel + ' button[aria-label^="Context"]';
+    await page.wait(`document.querySelector(${JSON.stringify(row)})`);
+    const rowLabel = await page.evaluate(
+      `document.querySelector(${JSON.stringify(row)}).getAttribute('aria-label')`,
+    );
+    if (state === "awaiting") equal(rowLabel, "Context, awaiting usage");
+    else
+      assert.ok(
+        rowLabel.includes("95% used, near limit") &&
+          rowLabel.includes("95") &&
+          rowLabel.includes("100"),
+        "Selector context row reports used/max and percentage",
+      );
+    await capture(page, name + "-model-selector");
+    await focus(page, row);
+    await press(page, "Enter");
+    await page.wait(
+      "document.querySelector('[aria-label=\"Back to model selection\"]')",
+    );
+    await page.wait(
+      "document.activeElement.getAttribute('aria-label')==='Back to model selection'",
+    );
+    const detailText = await page.evaluate(
+      `document.querySelector(${JSON.stringify(panel)}).textContent`,
+    );
+    if (state === "awaiting") {
+      assert.ok(
+        detailText.includes("Awaiting context usage") &&
+          detailText.includes("No recorded token usage yet") &&
+          !detailText.includes("0%"),
+        "Absent context evidence remains unavailable",
+      );
+    } else {
+      for (const expected of [
+        "95%",
+        "Free space",
+        "Autocompact buffer",
+        "Total input",
+        "Cache read",
+        "Cache write",
+        "Output",
+        "Reasoning",
+        "Cache hit",
+        "Compactions",
+        "Cost",
+      ]) {
+        assert.ok(
+          detailText.includes(expected),
+          `Missing context detail ${expected}`,
+        );
+      }
+      if (state === "unknown-cache")
+        assert.ok(
+          await page.evaluate(
+            "!!document.querySelector('[title=\"Cache-write details unavailable\"]')",
+          ),
+        );
+      else
+        assert.ok(
+          await page.evaluate(
+            "!!document.querySelector('[title=\"2,000 provider-reported prompt cache-write tokens\"]')",
+          ),
+          "Reported cache write retained",
+        );
+    }
+    const compactDisabled = await page.evaluate(
+      `[...document.querySelectorAll(${JSON.stringify(panel + " button")})].find(b=>b.textContent.includes('Compact conversation')||b.textContent.includes('Compacting')).disabled`,
+    );
+    equal(
+      compactDisabled,
+      ["busy", "pending", "compacting", "awaiting"].includes(state),
+      "Context compaction admission",
+    );
+    await capture(page, name + "-context");
+    await press(page, "Enter"); // focused Back
+    await page.wait(`document.activeElement.matches(${JSON.stringify(row)})`);
+    await press(page, "Enter");
+    await page.wait(
+      "document.querySelector('[aria-label=\"Back to model selection\"]')",
+    );
+    if (state === "idle" || state === "unknown-cache") {
+      await page.evaluate(
+        `[...document.querySelectorAll(${JSON.stringify(panel + " button")})].find(b=>b.textContent.includes('Compact conversation')).click()`,
+      );
+      await page.wait("window.fixtureCalls.some(([kind])=>kind==='compact')");
+    } else {
+      await press(page, "Escape");
+      equal(
+        await page.evaluate(
+          "window.fixtureCalls.some(([kind])=>kind==='compact')",
+        ),
+        false,
+      );
+    }
+    await page.wait(`!document.querySelector(${JSON.stringify(panel)})`);
+    await page.wait(
+      viewport.mobile
+        ? "document.activeElement.hasAttribute('data-composer-model')"
+        : "document.activeElement.tagName==='TEXTAREA'",
+    );
+  }
+  if (state === "busy") {
     await focus(page, "[data-composer-permission]");
     await press(page, "Enter");
     await page.wait(
@@ -453,6 +547,24 @@ try {
         );
       }
     }
+  for (const state of ["pending", "compacting", "awaiting", "unknown-cache"]) {
+    await runCase(
+      origin,
+      "composer",
+      viewports[0],
+      "light",
+      state,
+      composerCheck,
+    );
+    await runCase(
+      origin,
+      "composer",
+      viewports[2],
+      "dark",
+      state,
+      composerCheck,
+    );
+  }
   for (const viewport of viewports)
     for (const theme of ["light", "dark"]) {
       for (const state of ["recorded", "commit", "loading"]) {
