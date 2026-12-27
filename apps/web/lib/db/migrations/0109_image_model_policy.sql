@@ -20,7 +20,35 @@ BEGIN
       RAISE EXCEPTION 'Image policy 0109 existing relation is not an ordinary table; refusing reconciliation';
     END IF;
     LOCK TABLE public.image_model_policies, public.user_image_model_preferences IN ACCESS EXCLUSIVE MODE;
-    original_search_path := pg_catalog.current_setting('search_path');
+  ELSE
+  IF pg_catalog.to_regclass('public.users') IS NULL THEN
+    RAISE EXCEPTION 'Image policy 0109 prerequisite users relation missing; refusing reconciliation';
+  END IF;
+CREATE TABLE "public"."image_model_policies" (
+	"id" text PRIMARY KEY NOT NULL,
+	"revision" integer NOT NULL,
+	"policy" jsonb NOT NULL,
+	"updated_by" text,
+	"updated_at" timestamp DEFAULT now() NOT NULL,
+	CONSTRAINT "image_model_policy_singleton" CHECK ("image_model_policies"."id" = 'singleton'),
+	CONSTRAINT "image_model_policy_revision" CHECK ("image_model_policies"."revision" > 0),
+	CONSTRAINT "image_model_policy_object" CHECK (jsonb_typeof("image_model_policies"."policy") = 'object')
+);
+
+
+CREATE TABLE "public"."user_image_model_preferences" (
+	"user_id" text PRIMARY KEY NOT NULL,
+	"model_id" text,
+	"updated_at" timestamp DEFAULT now() NOT NULL,
+	CONSTRAINT "user_image_preference_model_shape" CHECK (("user_image_model_preferences"."model_id" IS NULL OR "user_image_model_preferences"."model_id" ~ '^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}$'))
+);
+
+
+ALTER TABLE "public"."image_model_policies" ADD CONSTRAINT "image_model_policies_updated_by_users_id_fk" FOREIGN KEY ("updated_by") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;
+
+ALTER TABLE "public"."user_image_model_preferences" ADD CONSTRAINT "user_image_model_preferences_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;
+  END IF;
+  original_search_path := pg_catalog.current_setting('search_path');
     PERFORM pg_catalog.set_config('search_path', 'pg_catalog, public', true);
     -- Exact fresh PostgreSQL 17 structure, incl. defaults, nullability,
     -- FK/PK/check constraints, indexes, triggers and RLS/policies.
@@ -51,32 +79,11 @@ BEGIN
     IF actual_digest IS DISTINCT FROM '8e6eba8478391e817abcb2199867eaf831b09f151c40b644d6999a512646c3ec' THEN
       RAISE EXCEPTION 'Image policy 0109 existing schema does not match completed shape; refusing reconciliation';
     END IF;
-    RETURN;
-  END IF;
-  IF pg_catalog.to_regclass('public.users') IS NULL THEN
-    RAISE EXCEPTION 'Image policy 0109 prerequisite users relation missing; refusing reconciliation';
-  END IF;
-CREATE TABLE "public"."image_model_policies" (
-	"id" text PRIMARY KEY NOT NULL,
-	"revision" integer NOT NULL,
-	"policy" jsonb NOT NULL,
-	"updated_by" text,
-	"updated_at" timestamp DEFAULT now() NOT NULL,
-	CONSTRAINT "image_model_policy_singleton" CHECK ("image_model_policies"."id" = 'singleton'),
-	CONSTRAINT "image_model_policy_revision" CHECK ("image_model_policies"."revision" > 0),
-	CONSTRAINT "image_model_policy_object" CHECK (jsonb_typeof("image_model_policies"."policy") = 'object')
-);
-
-
-CREATE TABLE "public"."user_image_model_preferences" (
-	"user_id" text PRIMARY KEY NOT NULL,
-	"model_id" text,
-	"updated_at" timestamp DEFAULT now() NOT NULL,
-	CONSTRAINT "user_image_preference_model_shape" CHECK (("user_image_model_preferences"."model_id" IS NULL OR "user_image_model_preferences"."model_id" ~ '^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}$'))
-);
-
-
-ALTER TABLE "public"."image_model_policies" ADD CONSTRAINT "image_model_policies_updated_by_users_id_fk" FOREIGN KEY ("updated_by") REFERENCES "public"."users"("id") ON DELETE set null ON UPDATE no action;
-
-ALTER TABLE "public"."user_image_model_preferences" ADD CONSTRAINT "user_image_model_preferences_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;
+EXCEPTION
+  WHEN SQLSTATE '42P01' OR SQLSTATE '42P06' OR SQLSTATE '42P07' OR
+       SQLSTATE '42701' OR SQLSTATE '42703' OR SQLSTATE '42710' THEN
+    -- The legacy reconciler skips these codes for old non-atomic statements.
+    -- An atomic block rollback is not applied DDL; fail closed with P0001.
+    RAISE EXCEPTION 'Image policy 0109 unexpected DDL conflict; refusing reconciliation'
+      USING ERRCODE = 'P0001';
 END $$;
