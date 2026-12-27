@@ -2,7 +2,16 @@
 
 import { Folder, Loader2, X } from "lucide-react";
 import dynamic from "next/dynamic";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import type { FileSuggestion } from "@/app/api/sessions/[sessionId]/files/route";
 import { FileTypeIcon } from "@/components/file-type-icons";
 import { WorkspaceFileTree } from "@/components/workspace/workspace-file-tree";
@@ -58,6 +67,18 @@ export function WorkspaceFilesTab({
     clearFocusedWorkspaceFile,
   } = useGitPanel();
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const tabListRef = useRef<HTMLDivElement>(null);
+  const hostRef = useRef<HTMLDivElement>(null);
+  const panelId = useId();
+
+  useLayoutEffect(() => {
+    const active = tabListRef.current?.querySelector<HTMLElement>(
+      '[role="tab"][aria-selected="true"]',
+    );
+    if (!active) return;
+    const item = selectedFile === null ? active : active.parentElement;
+    item?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [selectedFile, openFiles]);
 
   const openFileInTab = useCallback(
     (filePath: string) => {
@@ -83,6 +104,16 @@ export function WorkspaceFilesTab({
       if (focusedWorkspaceFile === filePath) {
         clearFocusedWorkspaceFile();
       }
+      requestAnimationFrame(() => {
+        const target =
+          tabListRef.current?.querySelector<HTMLElement>(
+            '[role="tab"][aria-selected="true"]',
+          ) ??
+          hostRef.current?.querySelector<HTMLElement>(
+            '[aria-label="Filter workspace files"]',
+          );
+        target?.focus();
+      });
     },
     [clearFocusedWorkspaceFile, focusedWorkspaceFile, setOpenFiles],
   );
@@ -106,17 +137,52 @@ export function WorkspaceFilesTab({
     clearFocusedWorkspaceFile();
   }, [clearFocusedWorkspaceFile]);
 
+  const tabPaths = [null, ...openFiles];
+  const selectionIndex = Math.max(0, tabPaths.indexOf(selectedFile));
+  const handleFileTabKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (
+      event.defaultPrevented ||
+      !(event.target instanceof HTMLElement) ||
+      event.target.getAttribute("role") !== "tab"
+    )
+      return;
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const current = Number(event.target.dataset.fileTabIndex ?? selectionIndex);
+    const count = tabPaths.length;
+    const index =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? count - 1
+          : (current + (event.key === "ArrowRight" ? 1 : -1) + count) % count;
+    const next = tabPaths[index];
+    if (next === null) handleBackToTree();
+    else setSelectedFile(next);
+    requestAnimationFrame(() =>
+      tabListRef.current
+        ?.querySelector<HTMLElement>(`[data-file-tab-index="${index}"]`)
+        ?.focus(),
+    );
+  };
+
   return (
-    <div className="rail-col fl">
+    <div className="rail-col fl" ref={hostRef}>
       {openFiles.length > 0 && (
         <div
           className="flex h-9 shrink-0 items-center gap-0.5 overflow-x-auto border-b border-[var(--line)] bg-[var(--sheet)] px-2 [scrollbar-width:none]"
           role="tablist"
           aria-label="Open workspace files"
+          ref={tabListRef}
+          onKeyDown={handleFileTabKeyDown}
         >
           <button
             type="button"
             role="tab"
+            id={`${panelId}-tab-0`}
+            data-file-tab-index={0}
+            aria-controls={panelId}
+            tabIndex={selectedFile === null ? 0 : -1}
             aria-selected={selectedFile === null}
             onClick={handleBackToTree}
             className={cn(
@@ -130,14 +196,12 @@ export function WorkspaceFilesTab({
             <span>Files</span>
           </button>
 
-          {openFiles.map((filePath) => {
+          {openFiles.map((filePath, index) => {
             const fileName = filePath.split("/").pop() ?? filePath;
             const isActive = selectedFile === filePath;
             return (
               <div
                 key={filePath}
-                role="tab"
-                aria-selected={isActive}
                 className={cn(
                   "group inline-flex h-7 shrink-0 items-center rounded-md text-xs font-medium transition-colors duration-150",
                   isActive
@@ -147,6 +211,13 @@ export function WorkspaceFilesTab({
               >
                 <button
                   type="button"
+                  role="tab"
+                  id={`${panelId}-tab-${index + 1}`}
+                  data-file-tab-index={index + 1}
+                  aria-controls={panelId}
+                  aria-selected={isActive}
+                  tabIndex={isActive ? 0 : -1}
+                  aria-label={filePath}
                   onClick={() => setSelectedFile(filePath)}
                   title={filePath}
                   className="inline-flex h-full items-center gap-1.5 pl-2 pr-1 cursor-pointer"
@@ -163,9 +234,10 @@ export function WorkspaceFilesTab({
                     e.stopPropagation();
                     closeFileTab(filePath);
                   }}
+                  tabIndex={isActive ? 0 : -1}
                   aria-label={`Close ${fileName}`}
                   title={`Close ${fileName}`}
-                  className="mr-1 inline-flex h-4 w-4 items-center justify-center rounded text-[var(--text-3)] transition-colors duration-150 hover:bg-[var(--fill-3)] hover:text-[var(--text)] cursor-pointer"
+                  className="mr-1 inline-flex size-6 items-center justify-center rounded text-[var(--text-3)] transition-colors duration-150 hover:bg-[var(--fill-3)] hover:text-[var(--text)] cursor-pointer"
                 >
                   <X size={11} strokeWidth={1.8} aria-hidden="true" />
                 </button>
@@ -175,33 +247,42 @@ export function WorkspaceFilesTab({
         </div>
       )}
 
-      {selectedFile ? (
-        <div className="rail-col min-h-0 flex-1">
-          <WorkspaceFileTab
-            key={selectedFile}
-            sessionId={sessionId}
-            filePath={selectedFile}
-            status={diffStatusByPath.get(selectedFile)}
-            onBack={handleBackToTree}
-            onOpenDiff={onOpenDiff}
-            onMentionInChat={onMentionInChat}
-          />
-        </div>
-      ) : (
-        <div className="rail-col min-h-0 flex-1">
-          <WorkspaceFileTree
-            files={files ?? []}
-            filesLoading={filesLoading}
-            hasSandbox={hasSandbox}
-            diffFiles={diffFiles}
-            activeFilePath={selectedFile}
-            onOpenFile={openFileInTab}
-            onRefresh={refreshFiles}
-            onMentionInChat={onMentionInChat}
-            className="h-full"
-          />
-        </div>
-      )}
+      <div
+        id={panelId}
+        role={openFiles.length > 0 ? "tabpanel" : undefined}
+        aria-labelledby={
+          openFiles.length > 0 ? `${panelId}-tab-${selectionIndex}` : undefined
+        }
+        className="rail-col min-h-0 flex-1"
+      >
+        {selectedFile ? (
+          <div className="rail-col min-h-0 flex-1">
+            <WorkspaceFileTab
+              key={selectedFile}
+              sessionId={sessionId}
+              filePath={selectedFile}
+              status={diffStatusByPath.get(selectedFile)}
+              onBack={handleBackToTree}
+              onOpenDiff={onOpenDiff}
+              onMentionInChat={onMentionInChat}
+            />
+          </div>
+        ) : (
+          <div className="rail-col min-h-0 flex-1">
+            <WorkspaceFileTree
+              files={files ?? []}
+              filesLoading={filesLoading}
+              hasSandbox={hasSandbox}
+              diffFiles={diffFiles}
+              activeFilePath={selectedFile}
+              onOpenFile={openFileInTab}
+              onRefresh={refreshFiles}
+              onMentionInChat={onMentionInChat}
+              className="h-full"
+            />
+          </div>
+        )}
+      </div>
     </div>
   );
 }

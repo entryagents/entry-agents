@@ -168,11 +168,13 @@ export function WorkspaceFileTab({
         {onMentionInChat && (
           <button
             type="button"
-            className="sable-btn-sm"
+            className="sable-btn-sm fp-mention"
+            aria-label="Mention in chat"
+            title="Mention in chat"
             onClick={() => onMentionInChat(`@${filePath} `)}
           >
             <AtSign size={14} strokeWidth={1.6} aria-hidden="true" />
-            <span>Mention in chat</span>
+            <span className="fp-mention-label">Mention in chat</span>
           </button>
         )}
 
@@ -198,6 +200,7 @@ export function WorkspaceFileTab({
               type="button"
               className="seg-item"
               data-active={mdView === "rendered" || undefined}
+              aria-pressed={mdView === "rendered"}
               onClick={() => setMdView("rendered")}
             >
               Preview
@@ -206,6 +209,7 @@ export function WorkspaceFileTab({
               type="button"
               className="seg-item"
               data-active={mdView === "source" || undefined}
+              aria-pressed={mdView === "source"}
               onClick={() => setMdView("source")}
             >
               Source

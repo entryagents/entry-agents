@@ -1329,6 +1329,412 @@ async function contextSwitchCheck(page, viewport, theme, state, name) {
   };
 }
 
+const extraWorkViewports = [
+  viewports[0],
+  viewports[1],
+  viewports[2],
+  {
+    name: "desktop1440",
+    width: 1440,
+    height: 900,
+    mobile: false,
+    panelWidth: "100%",
+  },
+];
+async function workspaceExtraCheck(page, viewport, theme, state, name) {
+  const labels = {
+    review: "Changes",
+    files: "Files",
+    preview: "Browser",
+    terminal: "Terminal",
+    deploy: "Deploy",
+    tasks: "Tasks",
+    context: "Context",
+    agents: "Agents",
+  };
+  await page.wait("document.querySelector('.rail-head [role=tab]')");
+  await delay(250);
+  const pick = async (id) => {
+    const tab = `document.querySelector('.rail-tablist [data-tab="${id}"]')`;
+    if (await page.evaluate(`Boolean(${tab})`)) await activate(page, tab);
+    else {
+      await activate(page, "document.querySelector('.rail-more')");
+      const item = `[...document.querySelectorAll('[role=menuitem]')].find(e=>e.innerText.startsWith(${JSON.stringify(labels[id])}))`;
+      await activate(page, item);
+    }
+    await page.wait(`document.querySelector('#rail-pane-${id}[data-active]')`);
+    await delay(250);
+  };
+  const geometry = await page.evaluate(
+    `(()=>{const rail=document.querySelector('.sable-rail'),head=rail.querySelector('.rail-head'),r=rail.getBoundingClientRect();return {width:r.width,headHeight:head.getBoundingClientRect().height,headOverflow:head.scrollWidth>head.clientWidth,overflow:document.documentElement.scrollWidth>innerWidth}})()`,
+  );
+  equal(geometry.overflow, false, "No document overflow");
+  equal(geometry.headOverflow, false, "No rail header overflow");
+  await capture(page, name + "-rail");
+  if (state === "rail-key") {
+    const current =
+      "document.querySelector('.rail-tablist [aria-selected=true]')";
+    await page.evaluate(`(${current}).focus()`);
+    await page.send("Input.dispatchKeyEvent", {
+      type: "rawKeyDown",
+      key: "End",
+      code: "End",
+      windowsVirtualKeyCode: 35,
+      nativeVirtualKeyCode: 35,
+    });
+    await page.wait("document.querySelector('#rail-pane-agents[data-active]')");
+    await page.wait("document.activeElement.matches('.rail-more')");
+    await press(page, "Home");
+    await page.wait("document.querySelector('#rail-pane-review[data-active]')");
+  } else if (state === "terminal-ime") {
+    await pick("terminal");
+    const input =
+      "document.querySelector('[aria-label=\"Terminal command input\"]')";
+    await page.wait(input);
+    await page.evaluate(`(${input}).focus()`);
+    await page.send("Input.insertText", { text: "echo fixture-only" });
+    await page.wait(`(${input}).value==='echo fixture-only'`);
+    const allowed = await page.evaluate(
+      `(${input}).dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true,cancelable:true}))`,
+    );
+    await delay(250);
+    const commands = await page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='workspace-request'&&c[1].path.endsWith('/terminal')&&c[1].method==='POST')",
+    );
+    assert.ok(
+      allowed && commands.length === 0,
+      "IME confirmation must not invoke terminal: " +
+        JSON.stringify({ allowed, commands }),
+    );
+    for (const key of ["Enter", "ArrowUp", "ArrowDown", "Tab"]) {
+      assert.ok(
+        await page.evaluate(
+          `(${input}).dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(key)},isComposing:false,keyCode:229,bubbles:true,cancelable:true}))`,
+        ),
+      );
+    }
+    await press(page, "Enter");
+    await bodyContains(page, "Local mock output");
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(c=>c[0]==='workspace-request'&&c[1].path.endsWith('/terminal')&&c[1].method==='POST').length",
+      ),
+      1,
+    );
+    await capture(page, name + "-terminal");
+    const terminal = await page.evaluate(
+      `(()=>{const screen=document.querySelector('.tm-screen'),cmd=document.querySelector('.tm-cmd-raw'),title=document.querySelector('.tm-chrome-bar .rail-bar-title');return {screenWidth:screen.clientWidth,scrollWidth:screen.scrollWidth,cmdColor:getComputedStyle(cmd).color,cmdBg:getComputedStyle(cmd).backgroundColor,titleColor:getComputedStyle(title).color,inputWidth:document.querySelector('.tm-live-input').getBoundingClientRect().width,miniTargetWidths:[...document.querySelectorAll('.tm-mini-btn')].map(b=>b.getBoundingClientRect().width)}})()`,
+    );
+    geometry.terminal = terminal;
+    assert.ok(
+      terminal.cmdBg === "rgba(0, 0, 0, 0)" &&
+        terminal.screenWidth + 1 >= terminal.scrollWidth &&
+        terminal.titleColor === "rgb(201, 209, 217)" &&
+        terminal.inputWidth >= 64 &&
+        terminal.miniTargetWidths.every((w) => w >= 24),
+      "Terminal must retain readable dark colors and contained output: " +
+        JSON.stringify(terminal),
+    );
+  } else if (
+    state === "browser-ime" ||
+    state === "stale" ||
+    state === "offline"
+  ) {
+    await pick("preview");
+    if (state === "offline") {
+      await bodyContains(page, "Offline");
+      const metrics = await page.evaluate(
+        `(()=>{const p=document.querySelector('#rail-pane-preview');return {enabled:[...p.querySelectorAll('button[aria-label]')].filter(x=>!x.disabled&&x.offsetWidth).map(x=>x.getAttribute('aria-label')),body:p.innerText,disabled:p.querySelector('input[aria-label="Browser route or address"]').disabled}})()`,
+      );
+      geometry.offlineBrowser = metrics;
+      await capture(page, name + "-offline-browser");
+      assert.ok(
+        metrics.disabled &&
+          !metrics.body.includes("Browser ready") &&
+          metrics.enabled.filter((x) =>
+            ["Back", "Forward", "Reload"].includes(x),
+          ).length === 0,
+        "Offline controls must be honest: " + JSON.stringify(metrics),
+      );
+      await pick("terminal");
+      await bodyContains(page, "Sandbox offline");
+      await bodyContains(page, "Retained previous terminal output");
+      assert.ok(
+        await page.evaluate(
+          "document.querySelector('[aria-label=\"Terminal command input\"]').disabled",
+        ),
+      );
+      await pick("files");
+      await bodyContains(page, "Workspace not active yet.");
+      equal(
+        await page.evaluate(
+          "window.fixtureCalls.filter(c=>c[0]==='workspace-request'&&c[1].method==='POST'&&(c[1].path.endsWith('/terminal')||c[1].path.endsWith('/agent-browser'))).length",
+        ),
+        0,
+        "Offline workspace issues no commands",
+      );
+    } else {
+      await page.wait(
+        "document.querySelector('[aria-label=\"Browser viewport\"] img')",
+      );
+      await bodyContains(page, "Live");
+      if (state === "stale") {
+        await page.evaluate("window.fixtureBrowserFail()");
+        await bodyContains(page, "Last known frame · not live");
+        assert.ok(
+          await page.evaluate(
+            "Boolean(document.querySelector('[aria-label=\"Browser viewport\"] img'))",
+          ),
+        );
+        await capture(page, name + "-stale");
+      } else {
+        const viewportButton =
+          "document.querySelector('[aria-label=\"Browser viewport\"]')";
+        await page.evaluate(`(${viewportButton}).focus()`);
+        const allowed = await page.evaluate(
+          `(${viewportButton}).dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:false,keyCode:229,bubbles:true,cancelable:true}))`,
+        );
+        await delay(250);
+        const commands = await page.evaluate(
+          "window.fixtureCalls.filter(c=>c[0]==='workspace-request'&&c[1].body?.op==='press')",
+        );
+        assert.ok(
+          allowed && commands.length === 0,
+          "IME boundary must not send remote key: " +
+            JSON.stringify({ allowed, commands }),
+        );
+        await page.evaluate(
+          `(${viewportButton}).dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',isComposing:true,bubbles:true,cancelable:true}))`,
+        );
+        assert.ok(
+          await page.evaluate(`document.activeElement===${viewportButton}`),
+          "Composing Escape must not blur remote viewport",
+        );
+        await press(page, "Enter");
+        await page.wait(
+          "window.fixtureCalls.filter(c=>c[0]==='workspace-request'&&c[1].body?.op==='press').length===1",
+        );
+        if (viewport.name === "mobile320" && theme === "light") {
+          const countOps = () =>
+            page.evaluate(
+              "window.fixtureCalls.filter(c=>c[0]==='workspace-request'&&['scroll','click','dblclick'].includes(c[1].body?.op)).length",
+            );
+          const before = await countOps();
+          const point = await page.evaluate(
+            `(()=>{const r=document.querySelector('[aria-label="Browser viewport"] img').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`,
+          );
+          const touch = (type, points) =>
+            page.send("Input.dispatchTouchEvent", {
+              type,
+              touchPoints: points.map((p, id) => ({ ...p, id })),
+            });
+          await touch("touchStart", [point]);
+          await touch("touchMove", [{ x: point.x, y: point.y - 40 }]);
+          await touch("touchCancel", []);
+          await delay(250);
+          equal(
+            await countOps(),
+            before,
+            "Cancelled touch sends no remote pointer op",
+          );
+          await touch("touchStart", [
+            { x: point.x - 20, y: point.y },
+            { x: point.x + 20, y: point.y },
+          ]);
+          await touch("touchMove", [
+            { x: point.x - 35, y: point.y - 30 },
+            { x: point.x + 35, y: point.y - 30 },
+          ]);
+          await touch("touchEnd", []);
+          await delay(250);
+          equal(
+            await countOps(),
+            before,
+            "Multi-touch sends no remote pointer op",
+          );
+          await touch("touchStart", [{ x: point.x, y: point.y + 35 }]);
+          await touch("touchMove", [{ x: point.x, y: point.y - 35 }]);
+          await touch("touchEnd", []);
+          await page.wait(
+            `window.fixtureCalls.filter(c=>c[0]==='workspace-request'&&['scroll','click','dblclick'].includes(c[1].body?.op)).length===${before + 1}`,
+          );
+          const last = await page.evaluate(
+            "window.fixtureCalls.filter(c=>c[0]==='workspace-request'&&['scroll','click','dblclick'].includes(c[1].body?.op)).at(-1)[1].body.op",
+          );
+          equal(last, "scroll", "Single swipe sends precisely one scroll");
+          await delay(250);
+          equal(
+            await countOps(),
+            before + 1,
+            "No synthetic click after scrolling",
+          );
+        }
+        await capture(page, name + "-browser");
+      }
+    }
+  } else if (state === "tasks-long") {
+    await pick("tasks");
+    await bodyContains(page, "1 of 3 done");
+    const metrics = await page.evaluate(
+      `(()=>{const li=document.querySelector('.tk-item[data-status=in_progress]'),txt=li.querySelector('.tk-text'),range=document.createRange();range.selectNodeContents(txt);const bounds=li.getBoundingClientRect();return {inside:[...range.getClientRects()].every(r=>r.right<=bounds.right+1&&r.left>=bounds.left),width:txt.clientWidth,scrollWidth:txt.scrollWidth,text:li.textContent}})()`,
+    );
+    geometry.taskText = metrics;
+    await capture(page, name + "-tasks");
+    assert.ok(
+      metrics.text.includes("In progress:"),
+      "Per-task status is available to assistive technology",
+    );
+    assert.ok(
+      metrics.inside && metrics.scrollWidth <= metrics.width + 1,
+      "Long task label must remain readable: " + JSON.stringify(metrics),
+    );
+  } else if (state === "files-key" || state === "loading") {
+    await pick("files");
+    if (state === "loading") {
+      await bodyContains(page, "Reading the folder");
+      await capture(page, name + "-loading");
+      return geometry;
+    }
+    const treeRow = '[data-key="README.md"]',
+      mention = treeRow + ' button[aria-label^="Mention"]';
+    await page.wait(`document.querySelector(${JSON.stringify(treeRow)})`);
+    await focus(page, treeRow);
+    await focus(page, mention);
+    await press(page, "Enter");
+    const mentions = await page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='mention')",
+    );
+    assert.equal(
+      mentions.length,
+      1,
+      "Nested mention keyboard action must not open file",
+    );
+    equal(mentions[0][1], "@README.md");
+    const mentionPoint = await page.evaluate(
+      `(()=>{const el=document.querySelector(${JSON.stringify(mention)});const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`,
+    );
+    await page.send("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      button: "left",
+      clickCount: 1,
+      ...mentionPoint,
+    });
+    await page.send("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      button: "left",
+      clickCount: 1,
+      ...mentionPoint,
+    });
+    await page.wait(
+      "window.fixtureCalls.filter(c=>c[0]==='mention').length===2",
+    );
+    await focus(page, treeRow);
+    await press(page, "Tab");
+    await page.wait(
+      `document.activeElement.matches(${JSON.stringify(mention)})`,
+    );
+    await focus(page, treeRow);
+    await press(page, "Enter");
+    await page.wait("document.querySelector('.fp-head')");
+    const tab = await page.evaluate(
+      `(()=>{const t=document.querySelector('[aria-label="Open workspace files"] [aria-selected=true]'),c=document.querySelector('[aria-label="Close README.md"]');const bar=document.querySelector('.fp-actions'),b=bar.getBoundingClientRect();return {tag:t.tagName,closeWidth:c.getBoundingClientRect().width,closeHeight:c.getBoundingClientRect().height,barWidth:bar.clientWidth,barScrollWidth:bar.scrollWidth,barInside:[...bar.querySelectorAll('button,.fp-size')].every(e=>{const q=e.getBoundingClientRect();return q.right<=b.right+1})}})()`,
+    );
+    geometry.fileTab = tab;
+    equal(
+      tab.tag,
+      "BUTTON",
+      "Selected file tab is the actual keyboard target: " + JSON.stringify(tab),
+    );
+    assert.ok(
+      tab.closeWidth >= 24 && tab.closeHeight >= 24,
+      "Close file has 24px effective target: " + JSON.stringify(tab),
+    );
+    assert.ok(
+      tab.barInside && tab.barScrollWidth <= tab.barWidth + 1,
+      "File action row contained: " + JSON.stringify(tab),
+    );
+    await capture(page, name + "-files");
+    await activate(
+      page,
+      "document.querySelector('[aria-label=\"Back to files\"]')",
+    );
+    const filter =
+      "document.querySelector('[aria-label=\"Filter workspace files\"]')";
+    await page.wait(filter);
+    await page.evaluate(`(${filter}).focus()`);
+    await page.send("Input.insertText", { text: "very-long-file-name" });
+    const longRow =
+      "[...document.querySelectorAll('[role=treeitem]')].find(r=>r.getAttribute('data-key').endsWith('.md')&&r.innerText.includes('very-long-file-name'))";
+    await activate(page, longRow);
+    await page.wait(
+      "document.querySelector('.fp-actions [aria-label=\"View mode\"]')",
+    );
+    const preview = await page.evaluate(
+      `(()=>{const bar=document.querySelector('.fp-actions'),r=bar.getBoundingClientRect();return {width:bar.clientWidth,scrollWidth:bar.scrollWidth,buttons:[...bar.querySelectorAll('button')].every(b=>{const q=b.getBoundingClientRect();return q.left>=r.left&&q.right<=r.right+1})}})()`,
+    );
+    geometry.filePreview = preview;
+    assert.ok(
+      preview.scrollWidth <= preview.width + 1 && preview.buttons,
+      "File preview controls remain inside rail: " + JSON.stringify(preview),
+    );
+    await capture(page, name + "-long-file");
+    const list = '[aria-label="Open workspace files"]';
+    const activeTab = list + " [role=tab][aria-selected=true]";
+    const activeClose = await page.evaluate(
+      `(()=>{const l=document.querySelector(${JSON.stringify(list)}).getBoundingClientRect(),t=document.querySelector(${JSON.stringify(activeTab)}),c=t.parentElement.querySelector('button[aria-label^="Close"]').getBoundingClientRect();return c.right<=l.right+1&&c.left>=l.left})()`,
+    );
+    assert.ok(
+      activeClose,
+      "Active file close remains visible in the scrollable tab strip",
+    );
+    await focus(page, activeTab);
+    await press(page, "Home");
+    await page.wait(
+      "document.activeElement.matches('[data-file-tab-index=\"0\"][aria-selected=true]')",
+    );
+    await page.send("Input.dispatchKeyEvent", {
+      type: "rawKeyDown",
+      key: "End",
+      code: "End",
+      windowsVirtualKeyCode: 35,
+      nativeVirtualKeyCode: 35,
+    });
+    await page.wait(
+      "document.activeElement.matches('[data-file-tab-index=\"2\"][aria-selected=true]')",
+    );
+    await press(page, "Tab");
+    await page.wait(
+      "document.activeElement.getAttribute('aria-label')?.startsWith('Close very-long-file-name')",
+    );
+    await press(page, "Enter");
+    await page.wait("!document.querySelector('[data-file-tab-index=\"2\"]')");
+    await page.wait(
+      "document.activeElement.matches('[data-file-tab-index=\"1\"][aria-selected=true]')",
+    );
+  } else if (state === "current") {
+    await pick("review");
+    await page.wait("document.body.innerText.includes('live-only.ts')");
+    await capture(page, name + "-current-review");
+    const row =
+      "document.querySelector('.ch-item[data-diff-file-path=\"src/current/live-only.ts\"] .ch-row')";
+    await activate(page, row);
+    await page.wait(
+      "document.querySelector('.ch-item[data-diff-file-path=\"src/current/live-only.ts\"] .ch-diff')",
+    );
+    await activate(
+      page,
+      "document.querySelector('[aria-label=\"Open live-only.ts\"]')",
+    );
+    await page.wait(
+      "document.querySelector('#rail-pane-files[data-active] [role=tab][aria-selected=true][aria-label=\"src/current/live-only.ts\"]')",
+    );
+    await page.wait(
+      "window.fixtureCalls.some(c=>c[0]==='workspace-request'&&c[1].path.endsWith('/files/content'))",
+    );
+  }
+  return geometry;
+}
+
 try {
   const built = spawnSync(
     process.env.BUN ?? "bun",
@@ -1474,6 +1880,40 @@ try {
         "switch-model",
         contextSwitchCheck,
       );
+  for (const viewport of extraWorkViewports)
+    for (const theme of ["light", "dark"]) {
+      for (const state of [
+        "rail-key",
+        "files-key",
+        "terminal-ime",
+        "browser-ime",
+        "tasks-long",
+        "offline",
+        "loading",
+        "stale",
+        "current",
+      ]) {
+        if (
+          ![
+            "files-key",
+            "terminal-ime",
+            "browser-ime",
+            "tasks-long",
+            "rail-key",
+          ].includes(state) &&
+          !(viewport.name === "mobile320" || viewport.name === "desktop1440")
+        )
+          continue;
+        await runCase(
+          origin,
+          "workspace-extra",
+          viewport,
+          theme,
+          state,
+          workspaceExtraCheck,
+        );
+      }
+    }
   const passed = report.filter((item) => item.passed).length;
   console.log(
     `UI fixture contracts: ${passed}/${report.length} passed${mutateSpacing ? " (spacing mutation injected)" : ""}`,

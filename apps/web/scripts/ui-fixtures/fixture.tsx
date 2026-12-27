@@ -1,3 +1,4 @@
+import { installWorkspaceRemainingFixture } from "./workspace-remaining-fixture";
 import { TranscriptFixture } from "./transcript-fixture";
 import { useState, useEffect } from "react";
 import { installManagedFixture } from "./managed-fixture";
@@ -523,8 +524,24 @@ const ManagedFixture =
   surface === "review" || surface === "automation"
     ? installManagedFixture(state, record)
     : null;
+const RemainingFixture =
+  surface === "workspace-extra"
+    ? installWorkspaceRemainingFixture(state, width, reviewProps, record)
+    : null;
 createRoot(root).render(
-  surface === "transcript" || surface === "sidebar-row" ? (
+  RemainingFixture ? (
+    <AppRouterContext.Provider value={router}>
+      <PathnameContext.Provider value="/fixture">
+        <Providers>
+          <GitPanelProvider>
+            <ReviewProvider sessionId="fixture-session">
+              <RemainingFixture />
+            </ReviewProvider>
+          </GitPanelProvider>
+        </Providers>
+      </PathnameContext.Provider>
+    </AppRouterContext.Provider>
+  ) : surface === "transcript" || surface === "sidebar-row" ? (
     <AppRouterContext.Provider value={router}>
       <PathnameContext.Provider value="/fixture">
         <Providers>

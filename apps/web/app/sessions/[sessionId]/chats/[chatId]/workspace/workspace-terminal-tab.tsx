@@ -1,5 +1,7 @@
 "use client";
 
+import { isImeComposing } from "@/lib/ime-keyboard";
+
 import {
   Check,
   ChevronDown,
@@ -445,6 +447,7 @@ export function WorkspaceTerminalTab({
   );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposing(e.nativeEvent)) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
       e.preventDefault();
       handleClear();
@@ -666,7 +669,7 @@ export function WorkspaceTerminalTab({
         aria-label="Terminal output"
         onMouseUp={handleOutputMouseUp}
       >
-        {logs.length === 0 ? (
+        {logs.length === 0 || !canRun ? (
           <div className="tm-banner">
             {canRun ? (
               <>
@@ -710,7 +713,9 @@ export function WorkspaceTerminalTab({
                   <span className="tm-ps1" aria-hidden="true">
                     <span className="tm-ps1-host">entry@boxd</span>
                     <span className="tm-ps1-sep">:</span>
-                    <span className="tm-ps1-path">{entryPath}</span>
+                    <span className="tm-ps1-path" title={entryPath}>
+                      {entryPath}
+                    </span>
                     <span className="tm-ps1-sigil">$</span>
                   </span>
                   <code className="tm-cmd-raw">{log.command}</code>
@@ -801,7 +806,9 @@ export function WorkspaceTerminalTab({
             <span className="tm-ps1" aria-hidden="true">
               <span className="tm-ps1-host">entry@boxd</span>
               <span className="tm-ps1-sep">:</span>
-              <span className="tm-ps1-path">{promptPath}</span>
+              <span className="tm-ps1-path" title={promptPath}>
+                {promptPath}
+              </span>
               <span className="tm-ps1-sigil">$</span>
             </span>
             <input

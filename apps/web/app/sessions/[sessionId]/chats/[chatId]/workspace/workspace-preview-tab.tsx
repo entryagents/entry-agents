@@ -200,24 +200,27 @@ export function WorkspacePreviewTab({
           <button
             type="button"
             onClick={() => browserRef.current?.nav("back")}
+            disabled={!canRun}
             aria-label="Back"
-            className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-muted/60 hover:text-foreground"
+            className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-muted/60 hover:text-foreground disabled:opacity-40 disabled:cursor-default"
           >
             <ArrowLeft className="size-3.5" strokeWidth={1.6} />
           </button>
           <button
             type="button"
             onClick={() => browserRef.current?.nav("forward")}
+            disabled={!canRun}
             aria-label="Forward"
-            className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-muted/60 hover:text-foreground"
+            className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-muted/60 hover:text-foreground disabled:opacity-40 disabled:cursor-default"
           >
             <ArrowRight className="size-3.5" strokeWidth={1.6} />
           </button>
           <button
             type="button"
             onClick={() => browserRef.current?.nav("reload")}
+            disabled={!canRun}
             aria-label="Reload"
-            className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-muted/60 hover:text-foreground"
+            className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-muted/60 hover:text-foreground disabled:opacity-40 disabled:cursor-default"
           >
             {busy ? (
               <Loader2 className="size-3.5 animate-spin" />
@@ -271,10 +274,11 @@ export function WorkspacePreviewTab({
                 key={id}
                 type="button"
                 onClick={() => handleSelectDevice(id)}
+                disabled={!canRun}
                 aria-label={label}
                 aria-pressed={active}
                 title={label}
-                className={`inline-flex size-6 items-center justify-center rounded-sm transition-colors duration-150 ${
+                className={`inline-flex size-6 items-center justify-center rounded-sm transition-colors duration-150 disabled:opacity-40 disabled:cursor-default ${
                   active
                     ? "bg-background text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground"

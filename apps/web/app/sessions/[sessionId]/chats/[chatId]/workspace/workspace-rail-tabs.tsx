@@ -222,7 +222,8 @@ export function WorkspaceRailTabs({
     );
   }, [tab, labels, fit, counts, isPreviewLive]);
 
-  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+  const onKey = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.defaultPrevented) return;
     if (
       e.key !== "ArrowRight" &&
       e.key !== "ArrowLeft" &&
@@ -307,6 +308,7 @@ export function WorkspaceRailTabs({
           <button
             type="button"
             className="rail-tab rail-more"
+            onKeyDown={onKey}
             data-tab={inRow ? "more" : current.id}
             data-on={!inRow || undefined}
             aria-label={inRow ? "More tabs" : `${current.label}, more tabs`}
