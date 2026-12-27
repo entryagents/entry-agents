@@ -21,7 +21,13 @@ import {
   shouldMeasureHistory,
 } from "@/lib/compact/continuation";
 import { extractReviewFinalText } from "@/lib/review/publishable-output";
-import { evaluatePrReviewSubmission } from "@/lib/review/review-submission";
+import {
+  evaluatePrReviewSubmission,
+  readReviewSubmissionDiagnosticCode,
+  reviewSubmissionDiagnosticCode,
+  type ReviewSubmissionDiagnostic,
+  type ReviewSubmissionDiagnosticCode,
+} from "@/lib/review/review-submission";
 import type { ReviewSubmissionAttestation } from "@entry-agents/agent/review-submission";
 import { collectReviewCoverageEvidence } from "@/lib/review/coverage-evidence";
 import type {
@@ -3168,6 +3174,7 @@ export async function runAgentWorkflow(options: Options) {
   );
   let verifiedReviewSubmissionText: string | null = null;
   let invalidReviewSubmission = false;
+  let reviewSubmissionDiagnostic: ReviewSubmissionDiagnostic | undefined;
   const invalidReviewSubmissionNotice =
     "The review submission was invalid. Nothing was posted to GitHub.";
   let continuedToNextSegment = false;
@@ -4403,15 +4410,41 @@ export async function runAgentWorkflow(options: Options) {
           finishReason: result.finishReason,
         });
         if (submission.status !== "none") {
+          const pendingInteraction =
+            submission.status === "accepted" &&
+            shouldPauseForToolInteraction(pendingAssistantResponse.parts);
+          const unsettledTools =
+            submission.status === "accepted" &&
+            !pendingInteraction &&
+            hasUnsettledToolParts(pendingAssistantResponse.parts);
           if (
             submission.status === "accepted" &&
-            !shouldPauseForToolInteraction(pendingAssistantResponse.parts) &&
-            !hasUnsettledToolParts(pendingAssistantResponse.parts)
+            !pendingInteraction &&
+            !unsettledTools
           ) {
             verifiedReviewSubmissionText = submission.text;
           } else {
             invalidReviewSubmission = true;
             explicitStopCause = "invalid_review_submission";
+            const before =
+              "reviewSubmissionPreflight" in result
+                ? result.reviewSubmissionPreflight
+                : undefined;
+            reviewSubmissionDiagnostic = {
+              beforeBoundary: readReviewSubmissionDiagnosticCode(before),
+              afterBoundary:
+                submission.status === "invalid"
+                  ? submission.reason
+                  : pendingInteraction
+                    ? "pending_interaction"
+                    : "unsettled_tool",
+              metadataReconstructed:
+                "reviewSubmissionMetadataReconstructed" in result &&
+                typeof result.reviewSubmissionMetadataReconstructed ===
+                  "boolean"
+                  ? result.reviewSubmissionMetadataReconstructed
+                  : null,
+            };
           }
           // A terminal handoff is not another agent iteration. Stop before
           // the ordinary tool continuation/step-budget checks.
@@ -5049,6 +5082,7 @@ export async function runAgentWorkflow(options: Options) {
         metadata: {
           ...pendingAssistantResponse.metadata,
           turnError: invalidReviewSubmissionNotice,
+          ...(reviewSubmissionDiagnostic ? { reviewSubmissionDiagnostic } : {}),
         },
       };
     }
@@ -8212,6 +8246,7 @@ const runAgentStep = async (
     let rawSteps: Awaited<typeof result.steps> = [];
 
     let rawStepUsageIncludesExisting = false;
+    let reviewSubmissionMetadataReconstructed = false;
     try {
       const resolved = await settleStreamMetadata(
         () =>
@@ -8252,6 +8287,7 @@ const runAgentStep = async (
         liveStepToolParts,
       });
       response = { messages: reconstructed.messages };
+      reviewSubmissionMetadataReconstructed = true;
       // A dropped metadata stream does not prove that an initiated tool
       // completed. An incomplete tool cannot be silently downgraded to a
       // successful stop or automatically replayed.
@@ -8592,9 +8628,34 @@ const runAgentStep = async (
 
     creditExhausted ||= stopMonitor.reason === "credit";
     windowExhausted ||= stopMonitor.reason === "window";
+    // Diagnostic only: compare the exact execution-side projection with the
+    // workflow-side verification after the durable codec. Neither this label
+    // nor a successful preflight is authorized to publish a review.
+    let reviewSubmissionPreflight: ReviewSubmissionDiagnosticCode | undefined;
+    if (agentOptions.unattendedPromptMode === "pr_review") {
+      try {
+        const preflight = evaluatePrReviewSubmission({
+          parts: responseMessage.parts,
+          previousParts:
+            priorUi?.role === "assistant" && priorUi.id === responseMessage.id
+              ? priorUi.parts
+              : [],
+          responseMessages: safeResponseMessages,
+          attestations: reviewSubmissionAttestations,
+          finishReason,
+        });
+        reviewSubmissionPreflight = reviewSubmissionDiagnosticCode(preflight);
+      } catch {
+        // Additional observation cannot interrupt the existing execution path.
+        reviewSubmissionPreflight = "unavailable";
+      }
+    }
     return withoutUndefined({
       responseMessage,
       responseMessages: safeResponseMessages,
+      ...(reviewSubmissionPreflight !== undefined
+        ? { reviewSubmissionPreflight, reviewSubmissionMetadataReconstructed }
+        : {}),
       ...(reviewSubmissionAttestations.length > 0
         ? { reviewSubmissionAttestations }
         : {}),

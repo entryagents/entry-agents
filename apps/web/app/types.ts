@@ -7,6 +7,7 @@ import type {
   UIMessage,
 } from "ai";
 import type { webAgent } from "./config";
+import type { ReviewSubmissionDiagnostic } from "@/lib/review/review-submission";
 
 export type WebAgent = typeof webAgent;
 export type WebAgentCallOptions = Parameters<
@@ -110,6 +111,8 @@ export type WebAgentMessageMetadata = {
    * and subsequent recovery steps are never split by an inline error string.
    */
   turnError?: string;
+  /** Fixed, non-content diagnostic for a rejected managed PR review. */
+  reviewSubmissionDiagnostic?: ReviewSubmissionDiagnostic;
   /** Setup admission stop reason; temporary concurrency is not a hard credit gate. */
   turnErrorCode?:
     | "SETUP_BLOCKED"
