@@ -86,7 +86,7 @@ const fakeToolkit = {
 const calls: Array<{ url: string; method: string }> = [];
 const navigation: string[] = [];
 Object.assign(window, { fixtureCalls: calls, fixtureNavigation: navigation });
-window.fetch = async (input, init) => {
+const fixtureFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const raw = String(input);
   const method = init?.method ?? "GET";
   const path = raw.split("?")[0]!;
@@ -149,6 +149,7 @@ window.fetch = async (input, init) => {
       );
   }
 };
+window.fetch = Object.assign(fixtureFetch, { preconnect: () => {} });
 const pages = {
   "/settings/connections": ConnectionsPage,
   "/settings/mcp-servers": McpServersPage,
