@@ -1551,7 +1551,7 @@ async function sidebarRowCheck(page, viewport, theme, state, name) {
   return metrics;
 }
 
-async function creditNoticeCheck(page, viewport, _theme, _state, name) {
+async function creditNoticeCheck(page, viewport, _theme, state, name) {
   const trigger = "[data-composer-model]";
   const panel = viewport.mobile
     ? "[data-slot=drawer-content]"
@@ -1581,6 +1581,17 @@ async function creditNoticeCheck(page, viewport, _theme, _state, name) {
     const option = `[...document.querySelectorAll(${JSON.stringify(panel + " [role=option]")})].find(el=>el.textContent.includes(${JSON.stringify(label)}))`;
     await page.wait(option);
     await page.evaluate(`(${option}).click()`);
+    if (state === "credit-notice-effort" && label === "Fixture B") {
+      const effort = `[...document.querySelectorAll(${JSON.stringify(panel + " button")})].find(el=>el.textContent.trim()==="High")`;
+      await page.wait(effort);
+      // Opening the effort submenu is not yet a committed model selection.
+      assert.ok(
+        !(await page.evaluate(
+          `[...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes("0.5× model value"))`,
+        )),
+      );
+      await page.evaluate(`(${effort}).click()`);
+    }
     await page.wait(`!document.querySelector(${JSON.stringify(panel)})`);
     await page.wait(
       `document.querySelector(${JSON.stringify(trigger)}).getAttribute("aria-label").includes(${JSON.stringify(label)})`,
@@ -3218,14 +3229,15 @@ try {
       );
   for (const viewport of [viewports[0], viewports[2]])
     for (const theme of ["light", "dark"])
-      await runCase(
-        origin,
-        "credit-notice",
-        viewport,
-        theme,
-        "credit-notice",
-        creditNoticeCheck,
-      );
+      for (const state of ["credit-notice", "credit-notice-effort"])
+        await runCase(
+          origin,
+          "credit-notice",
+          viewport,
+          theme,
+          state,
+          creditNoticeCheck,
+        );
   const passed = report.filter((item) => item.passed).length;
   console.log(
     `UI fixture contracts: ${passed}/${report.length} passed${mutateSpacing ? " (spacing mutation injected)" : ""}`,
