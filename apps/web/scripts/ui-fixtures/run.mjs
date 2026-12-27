@@ -1603,8 +1603,8 @@ async function workspaceExtraCheck(page, viewport, theme, state, name) {
       await capture(page, name + "-loading");
       return geometry;
     }
-    const treeRow = '[data-key="README.md"]',
-      mention = treeRow + ' button[aria-label^="Mention"]';
+    const treeRow = '[data-key="README.md"]';
+    const mention = treeRow + ' button[aria-label^="Mention"]';
     await page.wait(`document.querySelector(${JSON.stringify(treeRow)})`);
     await focus(page, treeRow);
     await focus(page, mention);
@@ -1759,6 +1759,10 @@ async function workspaceExtraCheck(page, viewport, theme, state, name) {
     await capture(page, name + "-current-review");
     const row =
       "document.querySelector('.ch-item[data-diff-file-path=\"src/current/live-only.ts\"] .ch-row')";
+    // A small diff auto-expands on initial load. Verify collapse then expand.
+    await page.wait(`${row}.getAttribute('aria-expanded')==='true'`);
+    await activate(page, row);
+    await page.wait(`${row}.getAttribute('aria-expanded')==='false'`);
     await activate(page, row);
     await page.wait(
       "document.querySelector('.ch-item[data-diff-file-path=\"src/current/live-only.ts\"] .ch-diff')",
