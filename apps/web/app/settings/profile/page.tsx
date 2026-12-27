@@ -4,9 +4,11 @@ import { useMemo } from "react";
 import Image from "next/image";
 import useSWR from "swr";
 import { ContributionChart } from "@/components/contribution-chart";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useSession } from "@/hooks/use-session";
 import { fetcher } from "@/lib/swr";
+import { deriveUsagePresentation } from "@/lib/usage/presentation";
 
 interface DailyUsageRow {
   date: string;
@@ -54,7 +56,7 @@ function ProfileSidebar({
   totalPrompts,
   isUsageLoading,
 }: {
-  totalPrompts: number;
+  totalPrompts: number | null;
   isUsageLoading: boolean;
 }) {
   const { session, loading } = useSession();
@@ -112,7 +114,11 @@ function ProfileSidebar({
             <Skeleton className="h-4 w-12" />
           ) : (
             <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
-              {totalPrompts.toLocaleString()}
+              {totalPrompts === null ? (
+                <span aria-label="Unavailable">—</span>
+              ) : (
+                totalPrompts.toLocaleString()
+              )}
             </span>
           )}
         </div>
@@ -122,13 +128,22 @@ function ProfileSidebar({
 }
 
 export default function ProfilePage() {
-  const { data, isLoading } = useSWR<UsageResponse>("/api/usage", fetcher);
+  const { data, isLoading, error, mutate, isValidating } =
+    useSWR<UsageResponse>("/api/usage", fetcher);
+  const hasUsage = Array.isArray(data?.usage);
+  const { unavailable, stale, activityUnavailable } = deriveUsagePresentation({
+    hasSelectedData: hasUsage,
+    loadingSelected: isLoading,
+    selectedError: Boolean(error),
+    hasFullData: hasUsage,
+    loadingFull: isLoading,
+  });
 
   const { chartData, totalPrompts } = useMemo(() => {
-    const rows = data?.usage ?? [];
-    const total = rows.reduce((sum, r) => sum + r.messageCount, 0);
+    const rows = Array.isArray(data?.usage) ? data.usage : null;
+    const total = rows?.reduce((sum, r) => sum + r.messageCount, 0) ?? null;
     return {
-      chartData: mergeDays(rows),
+      chartData: mergeDays(rows ?? []),
       totalPrompts: total,
     };
   }, [data]);
@@ -136,11 +151,32 @@ export default function ProfilePage() {
   return (
     <>
       <h1 className="text-2xl font-semibold tracking-tight">Profile</h1>
+      {(unavailable || stale) && (
+        <div
+          role={unavailable ? "alert" : "status"}
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2 text-sm"
+        >
+          <p className="min-w-0 flex-1">
+            {unavailable
+              ? "Usage data is unavailable"
+              : "Showing previously loaded usage"}
+          </p>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={isValidating}
+            onClick={() => void mutate().catch(() => {})}
+          >
+            {isValidating ? "Refreshing…" : "Retry"}
+          </Button>
+        </div>
+      )}
       <div className="flex flex-col gap-8 lg:flex-row lg:gap-10">
         <div className="w-full shrink-0 lg:w-60">
           <ProfileSidebar
             totalPrompts={totalPrompts}
-            isUsageLoading={isLoading}
+            isUsageLoading={isLoading && !hasUsage}
           />
         </div>
 
@@ -153,8 +189,12 @@ export default function ProfilePage() {
               Last 12 months
             </span>
           </div>
-          {isLoading ? (
+          {isLoading && !hasUsage ? (
             <Skeleton className="h-[96px] w-full rounded-md" />
+          ) : activityUnavailable ? (
+            <p className="text-xs text-muted-foreground">
+              Activity is unavailable.
+            </p>
           ) : (
             <ContributionChart data={chartData} />
           )}

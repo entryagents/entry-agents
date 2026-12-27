@@ -70,10 +70,20 @@ try {
     { v: viewports[0], path: "models", state: "save-error" },
     { v: viewports[0], path: "models", state: "stale-draft" },
     { v: viewports[0], path: "preferences", state: "stale-draft" },
+    ...viewports.slice(1).flatMap((v) =>
+      ["loading", "error", "empty"].map((state) => ({
+        v,
+        path: "profile",
+        state,
+      })),
+    ),
+    ...viewports.map((v) => ({ v, path: "profile", state: "stale-usage" })),
   ];
   for (const { v, path, state } of process.argv.includes("--stale-only")
     ? scenarios.filter((x) => x.state === "stale-draft")
-    : scenarios) {
+    : process.argv.includes("--profile-only")
+      ? scenarios.filter((x) => x.path === "profile")
+      : scenarios) {
     const page = await createPage(browser, origin, v);
     try {
       const query = new URLSearchParams({
@@ -87,6 +97,14 @@ try {
       );
       // Loading fixture intentionally never resolves feature APIs, auth does.
       await new Promise((resolve) => setTimeout(resolve, 250));
+      if (path === "profile" && state === "stale-usage") {
+        await page.wait(
+          'document.querySelector("main").innerText.includes("123")',
+        );
+        await page.evaluate(
+          'window.fixtureRevalidate("error",undefined,"/api/usage")',
+        );
+      }
       const data = await page.evaluate(
         `(()=>{const main=document.querySelector("main"),slider=main.querySelector('input[type=range]');return {text:main.innerText,bodyOverflow:document.documentElement.scrollWidth>innerWidth,mainOverflow:main.scrollWidth>main.clientWidth,slider:slider?{value:slider.value,disabled:slider.disabled,height:slider.offsetHeight}:null,enabledSwitches:[...main.querySelectorAll('[role=switch]')].filter(x=>!x.disabled).length,enabledComboboxes:[...main.querySelectorAll('[role=combobox]')].filter(x=>!x.disabled).length,calls:window.fixtureCalls,overflowNodes:[...main.querySelectorAll("*")].filter(e=>e.getBoundingClientRect().right>main.getBoundingClientRect().right+1).slice(0,8).map(e=>({tag:e.tagName,classes:e.className?.baseVal??e.className,width:e.offsetWidth}))};})()`,
       );
@@ -98,6 +116,42 @@ try {
           await page.screenshot(),
         );
       if (!baseline) {
+        if (path === "profile") {
+          if (state === "ready" || state === "stale-usage")
+            assert.ok(/Total prompts\s+123/.test(data.text));
+          if (state === "empty") assert.ok(/Total prompts\s+0/.test(data.text));
+          if (state === "loading")
+            assert.ok(
+              !/Total prompts\s+0/.test(data.text) &&
+                !data.text.includes("unavailable"),
+            );
+          if (state === "error") {
+            assert.ok(
+              /Total prompts\s+—/.test(data.text),
+              "unknown usage must not be zero",
+            );
+            assert.ok(data.text.includes("Usage data is unavailable"));
+            assert.ok(!data.text.includes("Less\nMore"));
+          }
+          if (state === "stale-usage") {
+            assert.ok(data.text.includes("Showing previously loaded usage"));
+            assert.ok(data.text.includes("Less\nMore"));
+          }
+          if (state === "error" || state === "stale-usage") {
+            await page.evaluate(
+              `window.fixtureRecover();[...document.querySelectorAll("main button")].find(b=>b.textContent.trim()==="Retry").focus()`,
+            );
+            await page.key("Enter");
+            await page.wait(
+              '/Total prompts\\s+123/.test(document.querySelector("main").innerText)&&!document.querySelector("main").innerText.includes("unavailable")&&!document.querySelector("main").innerText.includes("Showing previously loaded usage")',
+            );
+            assert.ok(
+              (await page.evaluate("window.fixtureCalls")).every(
+                (x) => x.method === "GET",
+              ),
+            );
+          }
+        }
         if (path === "models" && state === "ready")
           assert.equal(data.slider.value, "73");
         if (
@@ -114,7 +168,7 @@ try {
       }
       assert.ok(data.calls.every((x) => x.method === "GET"));
       if (!baseline) {
-        // Every actual rendered route and state except the known Profile error copy issue must reflow.
+        // Every actual rendered route and state must reflow.
         assert.ok(
           !data.bodyOverflow && !data.mainOverflow,
           JSON.stringify({ path, state, nodes: data.overflowNodes }),

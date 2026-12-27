@@ -152,12 +152,16 @@ function RevalidationControl() {
   const { mutate } = useSWRConfig();
   useEffect(() => {
     Object.assign(window, {
-      fixtureRevalidate: async (nextState: string, threshold?: number) => {
+      fixtureRevalidate: async (
+        nextState: string,
+        threshold?: number,
+        path = "/api/settings/preferences",
+      ) => {
         currentState = nextState;
         if (typeof threshold === "number")
           prefs.compactionThreshold = threshold;
         try {
-          await mutate("/api/settings/preferences");
+          await mutate(path);
         } catch {
           /* fixture injects a failed GET */
         }
