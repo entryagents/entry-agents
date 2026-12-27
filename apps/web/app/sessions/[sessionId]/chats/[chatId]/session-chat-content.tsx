@@ -4384,7 +4384,12 @@ export function SessionChatContent({
                       contextUsageSlot={
                         !isArchived && !composerGate ? (
                           <ContextUsageHeaderButton
-                            variant="panel"
+                            variant={isMobileViewport ? "popover" : "panel"}
+                            onCompactConversation={() =>
+                              void handleCompactConversation()
+                            }
+                            isCompacting={isCompacting}
+                            isBusy={isChatInFlight || hasPendingResponse}
                             messages={renderMessages}
                             modelId={chatInfo.modelId ?? ""}
                             modelOptions={modelOptions}

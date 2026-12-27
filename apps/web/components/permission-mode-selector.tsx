@@ -86,6 +86,7 @@ export function PermissionModeSelector({
             <button
               type="button"
               disabled={disabled}
+              data-composer-permission=""
               aria-label={
                 planMode
                   ? "Mode: Plan (read-only)"
@@ -97,7 +98,9 @@ export function PermissionModeSelector({
               )}
             >
               <Icon className="size-4 shrink-0" strokeWidth={1.5} />
-              <span>{planMode ? "Plan" : LABELS[value]}</span>
+              <span data-composer-permission-label="">
+                {planMode ? "Plan" : LABELS[value]}
+              </span>
             </button>
           </PopoverTrigger>
         </TooltipTrigger>
