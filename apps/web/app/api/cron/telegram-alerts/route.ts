@@ -98,9 +98,11 @@ export async function GET(req: Request) {
   }
 
   let expiredSnapshotsDeleted = 0;
+  let legacySnapshotCleanupDisabled: boolean | null = null;
   try {
     const reaped = await reapExpiredBoxdSnapshots();
     expiredSnapshotsDeleted = reaped.deletedNames.length;
+    legacySnapshotCleanupDisabled = reaped.legacyCleanupDisabled;
     if (expiredSnapshotsDeleted > 0) {
       console.log(
         `[cron/telegram-alerts] Reaped ${expiredSnapshotsDeleted} expired Boxd snapshot(s): ${reaped.deletedNames.join(", ")}`,
@@ -120,11 +122,17 @@ export async function GET(req: Request) {
       overdueAutomationsRekicked,
       automaticReviewsReconciled,
       expiredSnapshotsDeleted,
+      legacySnapshotCleanupDisabled,
     });
   } catch (err) {
     console.error("[cron/telegram-alerts] failed:", err);
     return NextResponse.json(
-      { ok: false, stuckSessionsRekicked, expiredSnapshotsDeleted },
+      {
+        ok: false,
+        stuckSessionsRekicked,
+        expiredSnapshotsDeleted,
+        legacySnapshotCleanupDisabled,
+      },
       { status: 500 },
     );
   }
