@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   GitPullRequest,
   MessageSquare,
+  Plus,
   RefreshCw,
   Settings,
   Square,
@@ -15,6 +16,24 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Switch } from "@/components/ui/switch";
+import {
+  ManagedHubNotice,
+  ManagedRunStatus,
+} from "@/components/managed/managed-hub-ui";
+import {
+  canEditReviewToggle,
+  canRequestReview,
+  canSaveReviewSettings,
+  formatManagedDuration,
+} from "@/components/managed/managed-hub-model";
 import { useModelOptions } from "@/hooks/use-model-options";
 import { canDraftReviewFix } from "@/lib/review/fix-draft";
 import {
@@ -54,14 +73,6 @@ type PanelProps = {
 function isActiveReview(run: ReviewHistoryRun): boolean {
   return run.status === "queued" || run.status === "running";
 }
-function statusTone(status: string): string {
-  if (status === "completed") return "text-emerald-700 dark:text-emerald-400";
-  if (status === "failed" || status === "skipped_insufficient_credits")
-    return "text-destructive";
-  if (status === "queued" || status === "running")
-    return "text-amber-700 dark:text-amber-400";
-  return "text-muted-foreground";
-}
 function formatTime(value: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime())
@@ -74,7 +85,7 @@ function formatTime(value: string) {
       });
 }
 const control =
-  "h-10 min-w-0 rounded-lg border border-border bg-background px-3 text-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring";
+  "min-h-10 min-w-0 rounded-lg border border-border bg-background px-3 text-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring";
 
 function ReviewSettings({
   owner,
@@ -82,12 +93,14 @@ function ReviewSettings({
   config,
   onSaved,
   canEnable,
+  onClose,
 }: {
   owner: string;
   repo: string;
   config: RepoReviewConfigDto;
   onSaved: (c: RepoReviewConfigDto) => void;
   canEnable: boolean;
+  onClose: () => void;
 }) {
   const [draft, setDraft] = useState(config);
   const [ignorePatterns, setIgnorePatterns] = useState(
@@ -99,6 +112,15 @@ function ReviewSettings({
   const { modelOptions, loading } = useModelOptions();
 
   async function save() {
+    if (
+      !canSaveReviewSettings(
+        canEnable,
+        draft.enabled,
+        draft.triggerOnMention,
+        saving,
+      )
+    )
+      return;
     setSaving(true);
     setNotice(null);
     setError(null);
@@ -150,109 +172,138 @@ function ReviewSettings({
     },
   ] as const;
   return (
-    <div className="space-y-4">
-      {!config.id ? (
-        <p className="text-xs leading-relaxed text-muted-foreground">
-          No personal settings saved. Installed repositories may use automatic
-          installation defaults. Save explicit settings to choose repository
-          behavior.
-        </p>
-      ) : null}
-      {error ? (
-        <p role="alert" className="text-sm text-destructive">
-          {error}
-        </p>
-      ) : null}
-      {notice ? (
-        <p role="status" className="text-sm text-muted-foreground">
-          {notice}
-        </p>
-      ) : null}
-      <fieldset disabled={saving} className="space-y-3">
-        <div className="grid gap-2 sm:grid-cols-2">
-          {toggles.map((toggle) => (
-            <label
-              key={toggle.field}
-              className="flex min-h-10 items-center gap-2 rounded-lg border p-2.5 text-xs"
-            >
-              <input
-                type="checkbox"
-                checked={draft[toggle.field]}
-                disabled={
-                  !canEnable &&
-                  (toggle.field === "enabled" ||
-                    toggle.field === "triggerOnMention") &&
-                  !draft[toggle.field]
-                }
-                onChange={(e) =>
-                  setDraft((prev) => ({
-                    ...prev,
-                    [toggle.field]: e.target.checked,
-                  }))
-                }
-                className="size-4 shrink-0 accent-foreground"
-              />
-              <span>{toggle.label}</span>
-            </label>
-          ))}
-        </div>
-        <label className="block space-y-1.5 text-xs">
-          <span className="font-medium">Review model</span>
-          <select
-            className={`${control} w-full`}
-            value={draft.modelId ?? ""}
-            onChange={(e) =>
-              setDraft((prev) => ({ ...prev, modelId: e.target.value || null }))
-            }
-          >
-            <option value="">Use account default</option>
-            {draft.modelId &&
-            !modelOptions.some((model) => model.id === draft.modelId) ? (
-              <option value={draft.modelId}>{draft.modelId} (saved)</option>
-            ) : null}
-            {modelOptions.map((model) => (
-              <option value={model.id} key={model.id}>
-                {model.label}
-              </option>
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="managed-dialog-body space-y-4 px-5 py-4">
+        {!config.id ? (
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            No personal settings saved. Installed repositories may use automatic
+            installation defaults. Save explicit settings to choose repository
+            behavior.
+          </p>
+        ) : null}
+        {!canEnable ? (
+          <ManagedHubNotice title="Review triggers are restricted">
+            You can turn off automatic reviews and comment triggers, then save.
+            New review triggers are unavailable until access is restored.
+          </ManagedHubNotice>
+        ) : null}
+        <fieldset disabled={saving} className="space-y-3">
+          <div className="divide-y divide-border rounded-lg border">
+            {toggles.map((toggle) => (
+              <label
+                key={toggle.field}
+                htmlFor={`review-setting-${toggle.field}`}
+                className="flex min-h-12 items-center justify-between gap-3 px-3 py-2 text-sm"
+              >
+                <span className="min-w-0">{toggle.label}</span>
+                <Switch
+                  id={`review-setting-${toggle.field}`}
+                  checked={draft[toggle.field]}
+                  disabled={
+                    saving ||
+                    !canEditReviewToggle(
+                      canEnable,
+                      toggle.field,
+                      draft[toggle.field],
+                    )
+                  }
+                  onCheckedChange={(checked) =>
+                    setDraft((prev) => ({ ...prev, [toggle.field]: checked }))
+                  }
+                />
+              </label>
             ))}
-          </select>
-          {loading ? (
-            <span className="text-muted-foreground">Loading models…</span>
-          ) : null}
-        </label>
-        <label className="block space-y-1.5 text-xs">
-          <span className="font-medium">Custom review rules</span>
-          <textarea
-            className="w-full rounded-lg border bg-background px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ring"
-            rows={4}
-            value={draft.customRules ?? ""}
-            onChange={(e) =>
-              setDraft((prev) => ({ ...prev, customRules: e.target.value }))
-            }
-            placeholder="Flag missing authorization checks, review migrations…"
-          />
-        </label>
-        <label className="block space-y-1.5 text-xs">
-          <span className="font-medium">
-            Ignore path patterns (comma-separated)
-          </span>
-          <input
-            className={`${control} w-full`}
-            value={ignorePatterns}
-            onChange={(e) => setIgnorePatterns(e.target.value)}
-            placeholder="*.lock, dist/*, docs/*"
-          />
-        </label>
+          </div>
+          <label className="block space-y-1.5 text-xs">
+            <span className="font-medium">Review model</span>
+            <select
+              className={`${control} w-full`}
+              value={draft.modelId ?? ""}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  modelId: e.target.value || null,
+                }))
+              }
+            >
+              <option value="">Use account default</option>
+              {draft.modelId &&
+              !modelOptions.some((model) => model.id === draft.modelId) ? (
+                <option value={draft.modelId}>{draft.modelId} (saved)</option>
+              ) : null}
+              {modelOptions.map((model) => (
+                <option value={model.id} key={model.id}>
+                  {model.label}
+                </option>
+              ))}
+            </select>
+            {loading ? (
+              <span className="text-muted-foreground">Loading models…</span>
+            ) : null}
+          </label>
+          <label className="block space-y-1.5 text-xs">
+            <span className="font-medium">Custom review rules</span>
+            <textarea
+              className="w-full rounded-lg border bg-background px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ring"
+              rows={4}
+              value={draft.customRules ?? ""}
+              onChange={(e) =>
+                setDraft((prev) => ({ ...prev, customRules: e.target.value }))
+              }
+              placeholder="Flag missing authorization checks, review migrations…"
+            />
+          </label>
+          <label className="block space-y-1.5 text-xs">
+            <span className="font-medium">
+              Ignore path patterns (comma-separated)
+            </span>
+            <input
+              className={`${control} w-full`}
+              value={ignorePatterns}
+              onChange={(e) => setIgnorePatterns(e.target.value)}
+              placeholder="*.lock, dist/*, docs/*"
+            />
+          </label>
+        </fieldset>
+      </div>
+      <div className="managed-dialog-footer flex flex-wrap justify-end gap-2">
+        {error ? (
+          <p
+            role="alert"
+            className="w-full break-words text-xs text-destructive"
+          >
+            {error}
+          </p>
+        ) : null}
+        {notice ? (
+          <p role="status" className="w-full text-xs text-muted-foreground">
+            {notice}
+          </p>
+        ) : null}
+        <Button
+          variant="outline"
+          className="managed-hub-action"
+          onClick={onClose}
+          disabled={saving}
+        >
+          Close
+        </Button>
         <Button
           type="button"
+          className="managed-hub-action"
           onClick={() => void save()}
           disabled={
-            saving || (!canEnable && (draft.enabled || draft.triggerOnMention))
+            !canSaveReviewSettings(
+              canEnable,
+              draft.enabled,
+              draft.triggerOnMention,
+              saving,
+            )
           }
         >
           {saving ? "Saving…" : "Save settings"}
         </Button>
-      </fieldset>
+      </div>
     </div>
   );
 }
@@ -275,15 +326,11 @@ function ReviewRunCard({
     canDraftReviewFix(run) && revision !== "closed" && revision !== "stale";
   const chatHref = run.chatId ? buildReviewChatHref(run.chatId) : null;
   return (
-    <article className="min-w-0 space-y-3 p-4 sm:p-5">
+    <article className="min-w-0 space-y-2.5 px-3 py-4 sm:px-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-            <span
-              className={`font-medium capitalize ${statusTone(run.status)}`}
-            >
-              {run.status.replaceAll("_", " ")}
-            </span>
+            <ManagedRunStatus status={run.status} />
             <span className="text-xs text-muted-foreground">
               {formatTime(run.createdAt)}
             </span>
@@ -302,14 +349,19 @@ function ReviewRunCard({
             {Number.isFinite(Number(run.costUsd)) ? (
               <span>Model cost ${Number(run.costUsd).toFixed(4)}</span>
             ) : null}
-            {run.durationMs !== null ? (
-              <span>{Math.round(run.durationMs / 60000)} min</span>
+            {formatManagedDuration(run.durationMs) ? (
+              <span>{formatManagedDuration(run.durationMs)}</span>
             ) : null}
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
           {chatHref ? (
-            <Button asChild size="sm" className="min-h-9 gap-1.5">
+            <Button
+              asChild
+              variant="outline"
+              size="sm"
+              className="managed-hub-action gap-1.5"
+            >
               <Link href={chatHref}>
                 <MessageSquare className="size-4" strokeWidth={1.5} /> Open
                 review chat
@@ -321,6 +373,7 @@ function ReviewRunCard({
               type="button"
               size="sm"
               variant="outline"
+              className="managed-hub-action text-destructive"
               disabled={stopping}
               onClick={onStop}
             >
@@ -363,7 +416,9 @@ function ReviewRunCard({
         ) : null}
       </div>
       {run.errorMessage ? (
-        <p className="break-words text-sm text-destructive">
+        <p
+          className={`break-words text-sm ${run.status === "skipped_insufficient_credits" ? "text-muted-foreground" : "text-destructive"}`}
+        >
           {run.errorMessage}
         </p>
       ) : null}
@@ -380,6 +435,7 @@ function ReviewRunCard({
             type="button"
             variant="ghost"
             size="sm"
+            className="managed-hub-action"
             aria-expanded={expanded}
             onClick={() => setExpanded((prev) => !prev)}
           >
@@ -387,7 +443,12 @@ function ReviewRunCard({
           </Button>
         ) : null}
         {chatHref && canFix ? (
-          <Button asChild variant="outline" size="sm">
+          <Button
+            asChild
+            variant="outline"
+            size="sm"
+            className="managed-hub-action"
+          >
             <Link
               href={`${chatHref}?fixPrReviewRunId=${encodeURIComponent(run.id)}`}
             >
@@ -428,7 +489,7 @@ function ReviewRunCard({
               ) : null}
               {chatHref && canFix ? (
                 <Link
-                  className="inline-flex min-h-8 items-center gap-1 text-xs font-medium underline"
+                  className="managed-hub-action inline-flex items-center gap-1 text-xs font-medium underline"
                   href={`${chatHref}?fixPrReviewRunId=${encodeURIComponent(run.id)}&findingIndex=${index}`}
                 >
                   Prepare this fix <ArrowUpRight className="size-3.5" />
@@ -457,6 +518,11 @@ export function GitHubPrReviewsPanel({
     selectedPrNumber ? String(selectedPrNumber) : "",
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [requestOpen, setRequestOpen] = useState(false);
+  const requestTrigger = useRef<HTMLButtonElement>(null);
+  const requestReturnFocus = useRef<HTMLElement | null>(null);
+  const settingsTrigger = useRef<HTMLButtonElement>(null);
+  const [manualMode, setManualMode] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [triggering, setTriggering] = useState(false);
@@ -529,15 +595,35 @@ export function GitHubPrReviewsPanel({
   );
   const manualNumber = parseReviewPrNumber(manualPr);
   const currentManualPr = pullRequests.find((pr) => pr.number === manualNumber);
-  const canStart = Boolean(
-    configData?.access.allowed &&
-    manualNumber &&
-    !triggering &&
-    (!currentManualPr ||
-      currentManualPr.state === "open" ||
-      currentManualPr.state === "draft") &&
-    !runs.some((run) => run.prNumber === manualNumber && isActiveReview(run)),
-  );
+  const canStart = canRequestReview({
+    allowed: configData?.access.allowed === true,
+    prNumber: manualNumber,
+    triggering,
+    prState: currentManualPr?.state,
+    hasActiveRun: runs.some(
+      (run) => run.prNumber === manualNumber && isActiveReview(run),
+    ),
+  });
+
+  const openRequest = () => {
+    if (!configData?.access.allowed) return;
+    requestReturnFocus.current =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : requestTrigger.current;
+    setManualMode(
+      openPrs.length === 0 ||
+        Boolean(
+          manualPr && !openPrs.some((pr) => String(pr.number) === manualPr),
+        ),
+    );
+    setActionError(null);
+    setRequestOpen(true);
+  };
+  const refreshReviews = () => {
+    void refreshHistory();
+    void refreshConfig();
+  };
 
   async function loadOlder() {
     if (!nextCursor || olderLoading) return;
@@ -612,6 +698,7 @@ export function GitHubPrReviewsPanel({
         throw new Error(result?.error ?? "Could not start the review.");
       setPendingChatId(result?.chatId ?? null);
       setMessage(`Review requested for PR #${manualNumber}`);
+      setRequestOpen(false);
       onSelectPrNumber(manualNumber);
       await refreshHistory();
     } catch (err) {
@@ -650,68 +737,106 @@ export function GitHubPrReviewsPanel({
 
   return (
     <div className="space-y-5">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="space-y-1">
-          <h1 className="text-xl font-medium text-foreground">
+      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4">
+        <div className="min-w-0 space-y-1">
+          <h1 className="text-xl font-semibold tracking-tight text-foreground">
             PR reviews{selectedPrNumber ? ` · #${selectedPrNumber}` : ""}
           </h1>
           <p className="max-w-lg text-sm text-muted-foreground">
-            Open the actual review chat for the complete agent conversation.
-            Archived workspaces remain in history.
+            Review history and findings, with the complete agent conversation in
+            each chat.
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
-            variant="outline"
+            variant="ghost"
             size="sm"
-            onClick={() => {
-              setOlder(null);
-              void refreshHistory();
-            }}
+            className="managed-hub-action px-2 sm:px-3"
+            data-icon-button
+            onClick={refreshReviews}
+            aria-label="Refresh reviews"
+            title="Refresh reviews"
           >
-            <RefreshCw className="mr-1.5 size-4" /> Refresh
+            <RefreshCw className="size-4" strokeWidth={1.5} />
+            <span className="hidden sm:inline">Refresh</span>
           </Button>
           <Button
             variant="outline"
             size="sm"
-            aria-expanded={settingsOpen}
-            onClick={() => setSettingsOpen((prev) => !prev)}
+            className="managed-hub-action px-2 sm:px-3"
+            data-icon-button
+            ref={settingsTrigger}
+            aria-label="Review settings"
+            title="Review settings"
+            onClick={() => setSettingsOpen(true)}
           >
-            <Settings className="mr-1.5 size-4" /> Settings
+            <Settings className="size-4" strokeWidth={1.5} />{" "}
+            <span className="hidden sm:inline">Settings</span>
+          </Button>
+          <Button
+            size="sm"
+            className="managed-hub-action"
+            disabled={!configData?.access.allowed}
+            ref={requestTrigger}
+            onClick={openRequest}
+          >
+            <Plus className="size-4" strokeWidth={1.5} /> Request review
           </Button>
         </div>
       </header>
 
       {configData && !configData.access.allowed ? (
-        <div
-          role="status"
-          className="rounded-lg border bg-muted/20 p-3 text-sm text-muted-foreground"
+        <ManagedHubNotice
+          title={
+            configData.access.code === "PLAN_UPGRADE_REQUIRED"
+              ? "Review requests are limited to paid plans"
+              : "Review access is unavailable"
+          }
+          action={
+            configData.access.code === "PLAN_UPGRADE_REQUIRED" ? (
+              <Button asChild variant="outline" className="managed-hub-action">
+                <Link href="/pricing">View plans</Link>
+              </Button>
+            ) : (
+              <Button
+                variant="outline"
+                className="managed-hub-action"
+                onClick={refreshReviews}
+              >
+                Retry
+              </Button>
+            )
+          }
         >
-          {configData.access.reason}{" "}
-          {configData.access.code === "PLAN_UPGRADE_REQUIRED" ? (
-            <Link className="font-medium underline" href="/pricing">
-              View plans
-            </Link>
-          ) : null}
-        </div>
+          {configData.access.reason}
+        </ManagedHubNotice>
+      ) : configError ? (
+        <ManagedHubNotice
+          error
+          title="Review access could not refresh"
+          action={
+            <Button
+              variant="outline"
+              className="managed-hub-action"
+              onClick={refreshReviews}
+            >
+              Retry
+            </Button>
+          }
+        >
+          Existing review chats and findings remain available.
+        </ManagedHubNotice>
       ) : null}
       {!liveMetadataAvailable ? (
-        <div
-          role="status"
-          className="rounded-lg border bg-muted/20 p-3 text-sm text-muted-foreground"
-        >
-          Live GitHub metadata is temporarily unavailable. Saved review chats
-          are still accessible; new reviews and fix drafts verify GitHub access
-          before proceeding.
-        </div>
+        <ManagedHubNotice title="Live GitHub data unavailable">
+          Saved review chats are still accessible. New reviews and fix drafts
+          verify GitHub access before proceeding.
+        </ManagedHubNotice>
       ) : null}
-      {actionError ? (
-        <p
-          role="alert"
-          className="rounded-lg border border-destructive/30 p-3 text-sm text-destructive"
-        >
+      {actionError && !requestOpen ? (
+        <ManagedHubNotice error title="Review action could not complete">
           {actionError}
-        </p>
+        </ManagedHubNotice>
       ) : null}
       {message ? (
         <div
@@ -730,33 +855,59 @@ export function GitHubPrReviewsPanel({
         </div>
       ) : null}
 
-      {settingsOpen ? (
-        <section aria-label="Review settings" className="rounded-lg border p-4">
-          <h2 className="mb-3 font-medium">Repository review settings</h2>
+      <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
+        <DialogContent
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            settingsTrigger.current?.focus();
+          }}
+          className="managed-dialog flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden rounded-xl p-0 sm:max-w-xl"
+        >
+          <DialogHeader className="shrink-0 border-b border-border px-5 py-4 pr-12 text-left">
+            <DialogTitle>Repository review settings</DialogTitle>
+            <DialogDescription>
+              Control how reviews are triggered, what they check, and which
+              model they use.
+            </DialogDescription>
+          </DialogHeader>
           {configData?.config ? (
             <ReviewSettings
               owner={owner}
               repo={repo}
               config={configData.config}
               canEnable={configData.access.allowed}
+              onClose={() => setSettingsOpen(false)}
               onSaved={(config) =>
                 void refreshConfig({ ...configData, config })
               }
             />
           ) : (
-            <p
-              role={configError ? "alert" : "status"}
-              className="text-sm text-muted-foreground"
-            >
-              {configError
-                ? "Settings unavailable. Refresh to retry."
-                : "Loading settings…"}
-            </p>
+            <div className="managed-dialog-body p-5">
+              <ManagedHubNotice
+                error={Boolean(configError)}
+                title={
+                  configError ? "Settings unavailable" : "Loading settings…"
+                }
+                action={
+                  configError ? (
+                    <Button
+                      variant="outline"
+                      className="managed-hub-action"
+                      onClick={() => void refreshConfig()}
+                    >
+                      Retry
+                    </Button>
+                  ) : undefined
+                }
+              >
+                {configError ? "Refresh to retry." : null}
+              </ManagedHubNotice>
+            </div>
           )}
-        </section>
-      ) : null}
+        </DialogContent>
+      </Dialog>
 
-      <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(240px,280px)]">
+      <div className="min-w-0">
         <section aria-label="Review history" className="min-w-0 space-y-3">
           <form
             className="flex flex-wrap items-end gap-2"
@@ -781,14 +932,18 @@ export function GitHubPrReviewsPanel({
                 onChange={(e) => setFilterInput(e.target.value)}
               />
             </label>
-            <Button type="submit" variant="outline" className="min-h-10">
+            <Button
+              type="submit"
+              variant="outline"
+              className="managed-hub-action min-h-10"
+            >
               Filter
             </Button>
             {selectedPrNumber ? (
               <Button
                 type="button"
                 variant="ghost"
-                className="min-h-10"
+                className="managed-hub-action min-h-10"
                 onClick={() => {
                   setFilterInput("");
                   onSelectPrNumber(null);
@@ -799,15 +954,27 @@ export function GitHubPrReviewsPanel({
             ) : null}
           </form>
           {historyError ? (
-            <p
-              role="alert"
-              className="rounded-lg border border-destructive/30 p-3 text-sm text-destructive"
+            <ManagedHubNotice
+              error
+              title={
+                runs.length
+                  ? "Review history could not refresh"
+                  : "Review history unavailable"
+              }
+              action={
+                <Button
+                  variant="outline"
+                  className="managed-hub-action"
+                  onClick={() => void refreshHistory()}
+                >
+                  Retry
+                </Button>
+              }
             >
-              Review history could not refresh.{" "}
               {runs.length
                 ? "Showing the last loaded reviews."
-                : "Try refreshing."}
-            </p>
+                : "No history is shown until the request succeeds."}
+            </ManagedHubNotice>
           ) : null}
           {isLoading && !runs.length ? (
             <p
@@ -828,9 +995,19 @@ export function GitHubPrReviewsPanel({
                   : "No reviews recorded yet"}
               </p>
               <p className="text-sm text-muted-foreground">
-                You can request a review for an open PR. Automatic draft reviews
-                require the draft setting to be enabled.
+                {configData?.access.allowed
+                  ? "Request a review for an open or draft PR."
+                  : "Your review history will appear here when available."}
               </p>
+              {configData?.access.allowed ? (
+                <Button
+                  className="managed-hub-action"
+                  size="sm"
+                  onClick={openRequest}
+                >
+                  Request review
+                </Button>
+              ) : null}
             </div>
           ) : (
             groups.map(([number, group]) => (
@@ -852,10 +1029,10 @@ export function GitHubPrReviewsPanel({
                     <button
                       type="button"
                       onClick={() => onSelectPrNumber(number)}
-                      className="text-xs underline"
+                      aria-label={`View all reviews for ${group[0]?.headSha === "issue" ? "issue" : "PR"} #${number}`}
+                      className="managed-hub-action inline-flex items-center text-xs font-medium underline underline-offset-4"
                     >
-                      All reviews for this{" "}
-                      {group[0]?.headSha === "issue" ? "issue" : "PR"}
+                      View all reviews
                     </button>
                   ) : null}
                 </div>
@@ -890,77 +1067,147 @@ export function GitHubPrReviewsPanel({
             </p>
           ) : null}
         </section>
-
-        <aside
-          aria-label="Request review"
-          className="order-first space-y-3 rounded-xl border p-4 lg:order-last"
-        >
-          <h2 className="font-medium">Request a review</h2>
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            Reviews use your model credits. Optional sandbox checks also use
-            workspace time.
-          </p>
-          <label className="block space-y-1 text-xs font-medium">
-            Pull request number
-            <input
-              className={`${control} w-full`}
-              inputMode="numeric"
-              value={manualPr}
-              onChange={(e) => setManualPr(e.target.value)}
-              placeholder="e.g. 600"
-            />
-          </label>
-          {openPrs.length > 0 ? (
-            <label className="block space-y-1 text-xs font-medium">
-              Choose open or draft PR
-              <select
-                className={`${control} w-full`}
-                value={
-                  openPrs.some((pr) => String(pr.number) === manualPr)
-                    ? manualPr
-                    : ""
-                }
-                onChange={(e) => setManualPr(e.target.value)}
-              >
-                <option value="">Select PR</option>
-                {openPrs.map((pr) => (
-                  <option value={String(pr.number)} key={pr.number}>
-                    #{pr.number} · {pr.title}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : null}
-          {currentManualPr?.state === "draft" &&
-          !configData?.config.autoReviewDrafts ? (
-            <p className="text-xs text-muted-foreground">
-              Draft reviews are not automatic with the current settings. You can
-              request one explicitly.
-            </p>
-          ) : null}
-          {currentManualPr?.state === "closed" ||
-          currentManualPr?.state === "merged" ? (
-            <p className="text-xs text-muted-foreground">
-              This PR is closed. Its previous review chats remain available.
-            </p>
-          ) : null}
-          <Button
-            className="min-h-10 w-full"
-            disabled={!canStart}
-            onClick={() => void startReview()}
-          >
-            {triggering
-              ? "Starting…"
-              : manualNumber
-                ? `Review PR #${manualNumber}`
-                : "Review PR"}
-          </Button>
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            Or mention <code>@entry-agents</code> in an authorized GitHub PR
-            comment.
-          </p>
-        </aside>
       </div>
+
+      <Dialog
+        open={requestOpen}
+        onOpenChange={(open) => {
+          if (!triggering) setRequestOpen(open);
+        }}
+      >
+        <DialogContent
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            const target = requestReturnFocus.current;
+            if (target?.isConnected) target.focus();
+            else requestTrigger.current?.focus();
+          }}
+          className="managed-dialog flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden rounded-xl p-0 sm:max-w-md"
+        >
+          <DialogHeader className="shrink-0 border-b border-border px-5 py-4 pr-12 text-left">
+            <DialogTitle>Request a review</DialogTitle>
+            <DialogDescription>
+              Reviews use model credits; optional sandbox checks also use
+              workspace time.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="flex min-h-0 flex-1 flex-col"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void startReview();
+            }}
+          >
+            <div className="managed-dialog-body space-y-4 px-5 py-4">
+              {configData?.access.allowed !== true ? (
+                <ManagedHubNotice title="Review access is unavailable">
+                  {configData && !configData.access.allowed
+                    ? configData.access.reason
+                    : "Refresh to verify your access before requesting a review."}
+                </ManagedHubNotice>
+              ) : null}
+              {manualMode || openPrs.length === 0 ? (
+                <label className="block space-y-1.5 text-sm font-medium">
+                  Pull request number
+                  <input
+                    className={`${control} w-full`}
+                    inputMode="numeric"
+                    value={manualPr}
+                    onChange={(e) => setManualPr(e.target.value)}
+                    placeholder="e.g. 600"
+                    disabled={triggering}
+                  />
+                </label>
+              ) : (
+                <label className="block space-y-1.5 text-sm font-medium">
+                  Pull request
+                  <select
+                    className={`${control} w-full`}
+                    value={
+                      openPrs.some((pr) => String(pr.number) === manualPr)
+                        ? manualPr
+                        : ""
+                    }
+                    onChange={(e) => setManualPr(e.target.value)}
+                    disabled={triggering}
+                  >
+                    <option value="">Select an open or draft PR</option>
+                    {openPrs.map((pr) => (
+                      <option value={String(pr.number)} key={pr.number}>
+                        #{pr.number} · {pr.title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {openPrs.length > 0 ? (
+                <button
+                  type="button"
+                  className="managed-hub-action text-xs font-medium text-muted-foreground underline underline-offset-4 hover:text-foreground"
+                  disabled={triggering}
+                  onClick={() => setManualMode((prev) => !prev)}
+                >
+                  {manualMode
+                    ? "Choose from open pull requests"
+                    : "Enter a PR number instead"}
+                </button>
+              ) : null}
+              {currentManualPr?.state === "draft" &&
+              !configData?.config.autoReviewDrafts ? (
+                <p className="text-xs text-muted-foreground">
+                  Draft reviews are not automatic with the current settings. You
+                  can request one explicitly.
+                </p>
+              ) : null}
+              {currentManualPr?.state === "closed" ||
+              currentManualPr?.state === "merged" ? (
+                <p className="text-xs text-muted-foreground">
+                  This PR is closed. Its previous review chats remain available.
+                </p>
+              ) : null}
+              {manualNumber &&
+              runs.some(
+                (run) => run.prNumber === manualNumber && isActiveReview(run),
+              ) ? (
+                <p className="text-xs text-muted-foreground">
+                  A review is already running for this pull request.
+                </p>
+              ) : null}
+              {actionError ? (
+                <ManagedHubNotice error title="Could not request review">
+                  {actionError}
+                </ManagedHubNotice>
+              ) : null}
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                Or mention <code>@entry-agents</code> in an authorized GitHub PR
+                comment.
+              </p>
+            </div>
+            <div className="managed-dialog-footer flex flex-wrap justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                className="managed-hub-action"
+                onClick={() => setRequestOpen(false)}
+                disabled={triggering}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                className="managed-hub-action"
+                disabled={!canStart}
+              >
+                {triggering
+                  ? "Starting…"
+                  : manualNumber
+                    ? `Review PR #${manualNumber}`
+                    : "Request review"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
