@@ -8,7 +8,7 @@ import type { UIMessage } from "ai";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { createRoot } from "react-dom/client";
-import { SWRConfig } from "swr";
+import { SWRConfig, useSWRConfig } from "swr";
 import type { WebAgentUIMessage } from "@/app/types";
 import { Providers } from "@/app/providers";
 import { ChatComposer } from "@/app/sessions/[sessionId]/chats/[chatId]/components/chat-composer";
@@ -162,6 +162,16 @@ function ComposerFixture() {
 }
 
 function ComposerBody() {
+  const { mutate } = useSWRConfig();
+  useEffect(() => {
+    if (!state.startsWith("credit-notice")) return;
+    Object.assign(window, {
+      fixtureSwitchAuthAccount: async (account: string | null) => {
+        fixtureAuthAccount = account;
+        await mutate("/api/auth/info");
+      },
+    });
+  }, [mutate]);
   const busy = state === "busy" || state === "stop";
   const pending = state === "pending";
   const gated = state === "gate";
@@ -394,8 +404,10 @@ const commitFiles: DiffFile[] = [
 let fixtureCreditMultiplier = 0.5;
 let fixtureCreditBalance: number | null = 320;
 let fixtureCreditAccount = "fixture-credit-owner";
+let fixtureAuthAccount: string | null = "fixture-credit-owner";
 if (state.startsWith("credit-notice")) {
   localStorage.removeItem("entry:model-credit-notice:v1:fixture-credit-owner");
+  localStorage.removeItem("entry:model-credit-notice:v1:second-credit-owner");
   Object.assign(window, {
     fixtureCreditMultiplier: (multiplier: number) => {
       fixtureCreditMultiplier = multiplier;
@@ -424,7 +436,9 @@ window.fetch = Object.assign(
     record("fetch", url.pathname);
     if (state.startsWith("credit-notice")) {
       if (url.pathname === "/api/auth/info") {
-        return Response.json({ user: { id: "fixture-credit-owner" } });
+        return Response.json({
+          user: fixtureAuthAccount ? { id: fixtureAuthAccount } : undefined,
+        });
       }
       if (url.pathname === "/api/models") {
         return Response.json({

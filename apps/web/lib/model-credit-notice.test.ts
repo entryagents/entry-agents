@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   claimModelCreditNotice,
+  createModelCreditToastOwnership,
   getModelCreditNotice,
   type ModelCreditValues,
 } from "./model-credit-notice";
@@ -56,6 +57,9 @@ describe("authoritative model credit notices", () => {
       );
     }
     expect(notice({}, "flash")?.short).toContain("$30.00");
+    expect(notice({ creditBalanceCents: 320 }, "flash")?.short).toBe(
+      "Remaining $3.20 credit → up to $9.60 model-price usage",
+    );
   });
 
   test("no fabricated quote on absent, mismatched, standard, free or invalid values", () => {
@@ -177,5 +181,36 @@ describe("authoritative model credit notices", () => {
         getItem: () => "{",
       }),
     ).toBe(true);
+  });
+});
+
+describe("model credit toast ownership", () => {
+  test("account transition and sign-out dismiss only prior principal; stale selector cleanup cannot dismiss replacement", () => {
+    let dismissed = 0;
+    const ownership = createModelCreditToastOwnership(() => {
+      dismissed += 1;
+    });
+    const first = Symbol("first");
+    const second = Symbol("second");
+    const replacement = Symbol("replacement");
+    ownership.claim("account-a", first);
+    ownership.accountTransition("account-a", "account-a");
+    expect(dismissed).toBe(0);
+    ownership.accountTransition("account-a", "account-b");
+    expect(dismissed).toBe(1);
+    ownership.claim("account-b", second);
+    ownership.accountTransition("account-a", null);
+    ownership.unmount(first);
+    expect(dismissed).toBe(1);
+    ownership.claim("account-b", replacement);
+    ownership.unmount(second);
+    expect(dismissed).toBe(1);
+    ownership.accountTransition("account-b", null);
+    expect(dismissed).toBe(2);
+    ownership.unmount(replacement);
+    expect(dismissed).toBe(2);
+    ownership.claim("account-c", first);
+    ownership.unmount(first);
+    expect(dismissed).toBe(3);
   });
 });

@@ -184,3 +184,32 @@ export function claimModelCreditNotice(
   writeSeen(storage, notice.accountId, seen);
   return true;
 }
+
+/** The fixed toast is shared by mounted selectors. Never dismiss another
+ * selector's replacement toast from stale cleanup, or another account's
+ * toast while observing a previous principal sign out. */
+export function createModelCreditToastOwnership(dismiss: () => void) {
+  let owner: { accountId: string; selector: symbol } | null = null;
+
+  function dismissOwned(
+    predicate: (current: NonNullable<typeof owner>) => boolean,
+  ) {
+    if (!owner || !predicate(owner)) return;
+    owner = null;
+    dismiss();
+  }
+
+  return {
+    claim(accountId: string, selector: symbol) {
+      owner = { accountId, selector };
+    },
+    accountTransition(previous: string | null, next: string | null) {
+      if (previous && previous !== next) {
+        dismissOwned((current) => current.accountId === previous);
+      }
+    },
+    unmount(selector: symbol) {
+      dismissOwned((current) => current.selector === selector);
+    },
+  };
+}

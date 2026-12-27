@@ -1712,6 +1712,34 @@ async function creditNoticeCheck(page, viewport, _theme, state, name) {
     "Unavailable quote must stay hidden",
   );
   await close();
+  // Renew the quote with the requested 3× example. Auth changes while a
+  // visible toast is active must dismiss the prior principal's notice.
+  await page.evaluate(
+    "window.fixtureCreditBalance(320);window.fixtureCreditMultiplier(3)",
+  );
+  await open();
+  await close();
+  await page.wait(
+    `[...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes("3× model value") && t.textContent.includes("Remaining $3.20 credit → up to $9.60 model-price usage"))`,
+  );
+  await page.evaluate('window.fixtureSwitchAuthAccount("second-credit-owner")');
+  await page.wait(
+    `![...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes("Remaining $3.20 credit"))`,
+    2000,
+  );
+  await page.evaluate(
+    'window.fixtureCreditAccount("second-credit-owner");window.fixtureCreditBalance(570)',
+  );
+  await open();
+  await close();
+  await page.wait(
+    `[...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes("Remaining $5.70 credit → up to $17.10 model-price usage"))`,
+  );
+  await page.evaluate("window.fixtureSwitchAuthAccount(null)");
+  await page.wait(
+    `![...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes("Remaining $5.70 credit"))`,
+    2000,
+  );
   equal(
     await page.evaluate("window.fixtureCalls.filter(c=>c[0]==='send').length"),
     0,
