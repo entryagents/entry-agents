@@ -1155,6 +1155,91 @@ test.skipIf(!testPort)(
           process.env.ENTRY_CONTINUITY_SHADOW_USER_ID =
             beforeMaterializationFlag;
       }
+      // Design counterexample, not a new production writer: moving the
+      // existing direct ingress queued marker into the message transaction
+      // would hide startup from the unchanged Stop handler until commit.
+      await observer`insert into chats (id,session_id,title,status) values ('hypothetical-direct','fixture-session','Hypothetical direct','idle')`;
+      mock.module("@/app/api/chat/_lib/chat-context", () => ({
+        requireAuthenticatedUser: async () => ({
+          ok: true,
+          userId: "fixture-user",
+        }),
+        requireOwnedChatById: async ({ chatId }: { chatId: string }) => {
+          const [actual] = await observer<
+            {
+              status: string;
+              activeStreamId: string | null;
+              sessionId: string;
+            }[]
+          >`select status,active_stream_id as "activeStreamId",session_id as "sessionId" from chats where id=${chatId}`;
+          return { ok: true, chat: actual };
+        },
+      }));
+      mock.module("@/lib/automations/runner", () => ({
+        markLinkedRunCancelledForChat: async () => {},
+      }));
+      mock.module("workflow/api", () => ({
+        getRun: () => {
+          throw new Error("No real workflow");
+        },
+      }));
+      const { POST: stop } = await import("@/app/api/chat/[chatId]/stop/route");
+      const stopRequest = () =>
+        stop(
+          new Request(
+            "https://fixture.invalid/api/chat/hypothetical-direct/stop",
+            {
+              method: "POST",
+              body: JSON.stringify({ expectedWorkflowRunId: null }),
+            },
+          ),
+          { params: Promise.resolve({ chatId: "hypothetical-direct" }) },
+        );
+      const hypotheticalSnapshot = async () => {
+        const [row] = await observer<
+          { status: string; messages: number }[]
+        >`select status,(select count(*)::int from chat_messages where chat_id=c.id) as messages from chats c where id='hypothetical-direct'`;
+        return row;
+      };
+      const stopHeld = promiseGate(),
+        stopRelease = promiseGate();
+      gates.push(stopRelease);
+      const hypotheticalInsert = a.begin(async (tx) => {
+        // The hypothetical approach uses one locked transaction for these
+        // two writes; the journal append would share this transaction too.
+        await tx`update chats set status='queued',run_status_updated_at=now() where id='hypothetical-direct' and active_stream_id is null`;
+        await tx`insert into chat_messages (id,chat_id,role,parts) values ('hypothetical-user','hypothetical-direct','user','[{"type":"text","text":"Synthetic prompt"}]'::jsonb)`;
+        stopHeld.release();
+        await stopRelease.promise;
+      });
+      pending.push(hypotheticalInsert);
+      void hypotheticalInsert.catch(() => {});
+      await Promise.race([
+        stopHeld.promise,
+        hypotheticalInsert.then(() => {
+          throw new Error("Hypothetical direct insert did not hold");
+        }),
+      ]);
+      expect(await hypotheticalSnapshot()).toEqual({
+        status: "idle",
+        messages: 0,
+      });
+      const missedStop = await stopRequest();
+      expect(missedStop.status).toBe(200);
+      expect(await missedStop.json()).toEqual({ success: true });
+      stopRelease.release();
+      await hypotheticalInsert;
+      expect(await hypotheticalSnapshot()).toEqual({
+        status: "queued",
+        messages: 1,
+      });
+      // Positive control: same actual route cancels once the queued marker
+      // is committed and visible. Do not claim cancellation if it saw idle.
+      expect((await stopRequest()).status).toBe(200);
+      expect(await hypotheticalSnapshot()).toEqual({
+        status: "cancelled",
+        messages: 1,
+      });
       // Actual public HTTP write path uses the same transaction. Keep the
       // chat marked running so this fixture cannot attempt a model workflow.
       await observer`insert into chats (id,session_id,title,status) values ('route-chat','fixture-session','Route','running')`;
