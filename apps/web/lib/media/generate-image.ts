@@ -1,3 +1,4 @@
+import { crc32 } from "node:zlib";
 import type {
   GenerateImageAspectRatio,
   GenerateImageToolResult,
@@ -127,7 +128,7 @@ function decodePng(value: unknown): Buffer | null {
     bytes.length < 33 ||
     !bytes.subarray(0, 8).equals(PNG_SIGNATURE) ||
     bytes.readUInt32BE(8) !== 13 ||
-    bytes.toString("ascii", 12, 16) !== "IHDR"
+    bytes.toString("latin1", 12, 16) !== "IHDR"
   )
     return null;
   const width = bytes.readUInt32BE(16);
@@ -140,7 +141,40 @@ function decodePng(value: unknown): Buffer | null {
     width * height > MAX_IMAGE_PIXELS
   )
     return null;
-  return bytes;
+  // Validate complete chunk framing and integrity, not just the signature
+  // and IHDR. This is deliberately not a full pixel decoder or inflate.
+  let hasImageData = false;
+  let inIdat = false;
+  let pastIdat = false;
+  for (let offset = PNG_SIGNATURE.length; offset < bytes.length; ) {
+    if (bytes.length - offset < 12) return null;
+    const length = bytes.readUInt32BE(offset);
+    if (length > bytes.length - offset - 12) return null;
+    const type = bytes.toString("latin1", offset + 4, offset + 8);
+    if (!/^[A-Za-z]{4}$/.test(type)) return null;
+    const crcOffset = offset + 8 + length;
+    if (
+      crc32(bytes.subarray(offset + 4, crcOffset)) !==
+      bytes.readUInt32BE(crcOffset)
+    )
+      return null;
+    if (type === "IHDR" && offset !== PNG_SIGNATURE.length) return null;
+    if (type === "IDAT") {
+      if (pastIdat) return null;
+      inIdat = true;
+      hasImageData ||= length > 0;
+    } else if (inIdat) {
+      pastIdat = true;
+      inIdat = false;
+    }
+    if (type === "IEND") {
+      return length === 0 && hasImageData && crcOffset + 4 === bytes.length
+        ? bytes
+        : null;
+    }
+    offset = crcOffset + 4;
+  }
+  return null;
 }
 
 function trustedPublicBlobUrl(value: unknown): string | null {
@@ -294,10 +328,9 @@ export async function generateImageAsset(params: {
   return {
     url: publicUrl,
     mimeType: "image/png",
-    revisedPrompt:
-      typeof first.revised_prompt === "string"
-        ? first.revised_prompt.slice(0, 2000)
-        : null,
+    // Untrusted provider prose can echo request credentials or instructions.
+    // The original prompt remains in the tool call; do not republish it.
+    revisedPrompt: null,
     model: provider.model,
     base64,
   };

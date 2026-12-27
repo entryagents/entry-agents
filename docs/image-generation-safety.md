@@ -13,7 +13,12 @@ browser. This avoids private-host, redirects and DNS-rebinding exposure
 until a pinned image-fetch transport is implemented. A provider URL
 accompanying valid PNG bytes is ignored. Response and decoded image sizes
 are bounded (16 MiB decoded PNG, nonzero dimensions up to 4096 per side and
-16 Mi pixels); malformed/non-PNG bytes are rejected.
+16 Mi pixels). The PNG signature, chunk boundaries, CRCs, first/unique
+IHDR, consecutive IDAT chunks with nonempty aggregate image data, and
+terminal IEND are validated before publication. This is a structural check, not complete
+pixel decoding or validation of the compressed image stream. Provider
+`revised_prompt` prose is not returned to the agent (the original tool
+prompt remains).
 A trusted Vercel public Blob response URL may be used after uploading those
 validated bytes through the configured Blob account; otherwise the tool
 returns a PNG data URL. No fallback provider is called.

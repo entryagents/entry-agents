@@ -1,3 +1,4 @@
+import { crc32, deflateSync } from "node:zlib";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import {
   generateImageAsset,
@@ -19,7 +20,7 @@ const requests: { url: string; authorization: string | null; body: unknown }[] =
   [];
 let failRoute = false;
 const png =
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+xN1sAAAAASUVORK5CYII=";
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=";
 const fakeSecret = "fixture-signed-url-never-return";
 let providerResponse: Response | undefined;
 let transportFailure = false;
@@ -270,6 +271,7 @@ test.each([
     const bytes = Buffer.from(png, "base64");
     bytes.writeUInt32BE(width, 16);
     bytes.writeUInt32BE(height, 20);
+    bytes.writeUInt32BE(crc32(bytes.subarray(12, 29)), 29);
     providerResponse = Response.json({
       data: [{ b64_json: bytes.toString("base64") }],
     });
@@ -279,3 +281,125 @@ test.each([
     expect(requests).toHaveLength(1);
   },
 );
+
+// Build real CRC-framed PNG chunks, not synthetic headers accepted as images.
+function pngChunk(type: string, data: Buffer = Buffer.alloc(0)): Buffer {
+  const chunk = Buffer.alloc(12 + data.length);
+  chunk.writeUInt32BE(data.length);
+  chunk.write(type, 4, 4, "ascii");
+  data.copy(chunk, 8);
+  chunk.writeUInt32BE(
+    crc32(chunk.subarray(4, 8 + data.length)),
+    8 + data.length,
+  );
+  return chunk;
+}
+const validPng = Buffer.from(png, "base64");
+const pngHeader = validPng.subarray(0, 33);
+const pngData = validPng.subarray(33, -12);
+const pngEnd = validPng.subarray(-12);
+const malformedPngCases = [
+  ["header only", pngHeader],
+  ["no terminal IEND", validPng.subarray(0, -12)],
+  ["no IDAT", Buffer.concat([pngHeader, pngEnd])],
+  ["empty IDAT", Buffer.concat([pngHeader, pngChunk("IDAT"), pngEnd])],
+  [
+    "duplicate IHDR",
+    Buffer.concat([pngHeader, pngHeader.subarray(8), pngData, pngEnd]),
+  ],
+  ["trailing bytes", Buffer.concat([validPng, Buffer.from("extra")])],
+  [
+    "separated IDAT",
+    Buffer.concat([
+      pngHeader,
+      pngData,
+      pngChunk("tEXt", Buffer.from("Note\0split")),
+      pngData,
+      pngEnd,
+    ]),
+  ],
+  ["truncated CRC", validPng.subarray(0, -1)],
+  [
+    "nonempty IEND",
+    Buffer.concat([pngHeader, pngData, pngChunk("IEND", Buffer.from([1]))]),
+  ],
+  [
+    "out-of-bounds chunk length",
+    (() => {
+      const bytes = Buffer.from(validPng);
+      bytes.writeUInt32BE(0xffffffff, 33);
+      return bytes;
+    })(),
+  ],
+  [
+    "invalid IDAT CRC",
+    (() => {
+      const bytes = Buffer.from(validPng);
+      const crcByte = bytes.length - 13;
+      bytes.writeUInt8(bytes.readUInt8(crcByte) ^ 1, crcByte);
+      return bytes;
+    })(),
+  ],
+] as const;
+
+test.each(malformedPngCases)(
+  "rejects malformed PNG frame: %s",
+  async (_name, bytes) => {
+    setDedicatedProvider();
+    process.env.BLOB_READ_WRITE_TOKEN = "fixture-blob";
+    providerResponse = Response.json({
+      data: [{ b64_json: bytes.toString("base64") }],
+    });
+    await expect(generateImageAsset(request)).rejects.toThrow(
+      "invalid or oversized PNG",
+    );
+    expect(requests).toHaveLength(1);
+  },
+);
+
+test("accepts valid PNG with ancillary and split IDAT chunks", async () => {
+  setDedicatedProvider();
+  const compressed = deflateSync(Buffer.alloc(5));
+  const bytes = Buffer.concat([
+    pngHeader,
+    pngChunk("tEXt", Buffer.from("Comment\0synthetic fixture")),
+    pngChunk("IDAT", compressed.subarray(0, 5)),
+    pngChunk("IDAT"),
+    pngChunk("IDAT", compressed.subarray(5)),
+    pngEnd,
+  ]);
+  const base64 = bytes.toString("base64");
+  providerResponse = Response.json({ data: [{ b64_json: base64 }] });
+  expect((await generateImageAsset(request)).base64).toBe(base64);
+  expect(requests).toHaveLength(1);
+});
+
+test("provider revised prompt is never surfaced to the agent", async () => {
+  setDedicatedProvider();
+  providerResponse = Response.json({
+    data: [
+      {
+        b64_json: png,
+        revised_prompt: `Provider echoed ${process.env.IMAGE_GEN_API_KEY}`,
+      },
+    ],
+  });
+  const result = await generateImageAsset(request);
+  expect(result.revisedPrompt).toBeNull();
+  expect(JSON.stringify(result)).not.toContain("fixture-dedicated");
+  expect(requests[0]?.body).toMatchObject({ prompt: request.prompt });
+});
+
+test("decoded size beyond 16 MiB is rejected even within the base64 length cap", async () => {
+  setDedicatedProvider();
+  process.env.BLOB_READ_WRITE_TOKEN = "fixture-blob";
+  const bytes = Buffer.alloc(16 * 1024 * 1024 + 1);
+  validPng.copy(bytes);
+  providerResponse = Response.json({
+    data: [{ b64_json: bytes.toString("base64") }],
+  });
+  await expect(generateImageAsset(request)).rejects.toThrow(
+    "invalid or oversized PNG",
+  );
+  expect(requests).toHaveLength(1);
+});
