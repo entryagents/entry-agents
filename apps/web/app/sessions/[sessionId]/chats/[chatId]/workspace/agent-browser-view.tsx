@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -15,6 +16,7 @@ import {
   canPollPreview,
   chunkBrowserText,
   createPreviewCommandLane,
+  createBrowserTouchTracker,
   mapContainedViewportPoint,
 } from "@/lib/preview/browser-view-state";
 
@@ -104,7 +106,8 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
       null,
     );
     const wheelTimerRef = useRef<number | null>(null);
-    const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+    const touchTracker = useRef(createBrowserTouchTracker());
+    const browserHintId = useId();
 
     const setBusyState = useCallback((next: boolean) => {
       if (!mountedRef.current) return;
@@ -368,16 +371,14 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
     };
 
     const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
-      if (touchMovedRef.current) {
-        touchMovedRef.current = false;
-        return;
-      }
+      if (touchTracker.current.shouldSuppressClick(Date.now())) return;
       const point = toViewportPoint(e.clientX, e.clientY);
       if (point) void runAction({ op: "click", ...point });
       e.currentTarget.focus();
     };
 
     const handleDoubleClick = (e: React.MouseEvent<HTMLButtonElement>) => {
+      if (touchTracker.current.shouldSuppressClick(Date.now())) return;
       const point = toViewportPoint(e.clientX, e.clientY);
       if (point) void runAction({ op: "dblclick", ...point });
     };
@@ -414,41 +415,27 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
       }, 150);
     };
 
-    const touchMovedRef = useRef(false);
-
     const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-      const touch = e.touches[0];
-      if (!touch) return;
-      touchMovedRef.current = false;
-      touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+      touchTracker.current.start(e.touches, Date.now());
     };
 
     const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
-      const start = touchStartRef.current;
-      const touch = e.touches[0];
-      if (!start || !touch) return;
-      if (Math.abs(start.y - touch.clientY) > 10) {
-        touchMovedRef.current = true;
-      }
+      touchTracker.current.move(e.touches, Date.now());
     };
 
     const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
-      const start = touchStartRef.current;
-      touchStartRef.current = null;
-      const touch = e.changedTouches[0];
-      if (!start || !touch) return;
-      const dy = start.y - touch.clientY;
-      if (Math.abs(dy) < 16) return;
-      touchMovedRef.current = true;
-      const point = toViewportPoint(touch.clientX, touch.clientY);
-      if (point) {
-        void runAction({
-          op: "scroll",
-          x: point.x,
-          y: point.y,
-          dy: Math.max(-1600, Math.min(1600, dy * 2.4)),
-        });
-      }
+      const gesture = touchTracker.current.end(
+        e.touches.length,
+        e.changedTouches,
+        Date.now(),
+      );
+      if (!gesture) return;
+      const point = toViewportPoint(gesture.clientX, gesture.clientY);
+      if (point) void runAction({ op: "scroll", ...point, dy: gesture.dy });
+    };
+
+    const handleTouchCancel = () => {
+      touchTracker.current.cancel(Date.now());
     };
 
     const handleKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
@@ -541,6 +528,7 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
           onTouchStart={handleTouchStart}
           onTouchMove={handleTouchMove}
           onTouchEnd={handleTouchEnd}
+          onTouchCancel={handleTouchCancel}
         >
           {image ? (
             <button
@@ -551,6 +539,7 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
                   : ""
               }`}
               aria-label="Browser viewport"
+              aria-describedby={browserHintId}
               disabled={!canRun}
               onClick={handleClick}
               onDoubleClick={handleDoubleClick}
@@ -589,7 +578,7 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
                   onClick={() =>
                     void runAction({ op: "open", url: devServerUrl })
                   }
-                  className="rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+                  className="browser-text-control min-h-9 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
                 >
                   Open local app
                 </button>
@@ -599,46 +588,55 @@ export const AgentBrowserView = forwardRef<AgentBrowserHandle, Props>(
         </div>
 
         {image ? (
-          <form
-            onSubmit={sendDraftText}
-            className="flex shrink-0 items-center gap-2 border-t border-border px-2 py-1.5"
-          >
-            <input
-              aria-label="Type text in remote browser"
-              placeholder="Tap a field above, then type or paste here"
-              value={draftText}
-              onChange={(e) => setDraftText(e.target.value)}
-              onCompositionStart={() => setComposing(true)}
-              onCompositionEnd={() => setComposing(false)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") e.currentTarget.blur();
-              }}
-              disabled={inputPending || !canRun}
-              maxLength={2000}
-              className="min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-base sm:text-xs"
-            />
-            <button
-              type="submit"
-              disabled={
-                !draftText ||
-                composing ||
-                inputPending ||
-                !canRun ||
-                frameStatus !== "live"
-              }
-              className="min-h-9 rounded-md border border-border px-3 text-xs disabled:opacity-50"
+          <div className="shrink-0 border-t border-border">
+            <p
+              id={browserHintId}
+              className="px-3 pt-2 text-[11px] leading-relaxed text-muted-foreground"
             >
-              Send text
-            </button>
-            <button
-              type="button"
-              disabled={!canRun || inputPending || frameStatus !== "live"}
-              onClick={() => void runAction({ op: "press", key: "Enter" })}
-              className="min-h-9 rounded-md border border-border px-3 text-xs disabled:opacity-50"
+              Click or tap a field, swipe or scroll to move, then type below.
+              Press Esc to leave keyboard control.
+            </p>
+            <form
+              onSubmit={sendDraftText}
+              className="flex flex-wrap items-center gap-2 px-2 py-1.5"
             >
-              Enter
-            </button>
-          </form>
+              <input
+                aria-label="Type text in remote browser"
+                placeholder="Type or paste text"
+                value={draftText}
+                onChange={(e) => setDraftText(e.target.value)}
+                onCompositionStart={() => setComposing(true)}
+                onCompositionEnd={() => setComposing(false)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") e.currentTarget.blur();
+                }}
+                disabled={inputPending || !canRun}
+                maxLength={2000}
+                className="browser-text-control min-h-9 min-w-[8rem] flex-1 rounded-md border border-border bg-background px-2 py-1 text-base sm:text-xs"
+              />
+              <button
+                type="submit"
+                disabled={
+                  !draftText ||
+                  composing ||
+                  inputPending ||
+                  !canRun ||
+                  frameStatus !== "live"
+                }
+                className="browser-text-control min-h-9 rounded-md border border-border px-3 text-xs disabled:opacity-50"
+              >
+                Send text
+              </button>
+              <button
+                type="button"
+                disabled={!canRun || inputPending || frameStatus !== "live"}
+                onClick={() => void runAction({ op: "press", key: "Enter" })}
+                className="browser-text-control min-h-9 rounded-md border border-border px-3 text-xs disabled:opacity-50"
+              >
+                Enter
+              </button>
+            </form>
+          </div>
         ) : null}
 
         {inputNotice ? (

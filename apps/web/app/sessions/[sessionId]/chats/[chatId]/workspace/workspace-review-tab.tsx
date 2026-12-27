@@ -672,12 +672,24 @@ export function WorkspaceReviewTab({
       ) : null}
 
       {activeVersion ? (
-        <div className="border-b border-border/60 px-3 py-2 text-[11px] text-muted-foreground">
-          {commitKey && hasRepo && historicalCommit?.key !== commitKey
-            ? "Loading the recorded GitHub commit…"
-            : uncommittedFiles.some((file) => file.historySource === "commit")
-              ? "GitHub commit-level changes may include earlier edits; recorded edits are from this turn. Not the live working tree."
-              : "Recorded edits from this turn. Exact historical Git diff is unavailable without a captured snapshot."}
+        <div
+          role="status"
+          className="space-y-0.5 border-b border-border/60 px-3 py-2 text-xs text-muted-foreground"
+        >
+          <p className="font-medium text-foreground">
+            {commitKey && hasRepo && historicalCommit?.key !== commitKey
+              ? "Loading recorded commit"
+              : uncommittedFiles.some((file) => file.historySource === "commit")
+                ? "Recorded commit and turn edits"
+                : "Recorded turn edits"}
+          </p>
+          <p className="leading-relaxed">
+            {commitKey && hasRepo && historicalCommit?.key !== commitKey
+              ? "Showing recorded turn information while GitHub commit data is fetched."
+              : uncommittedFiles.some((file) => file.historySource === "commit")
+                ? "The GitHub commit may include earlier edits. This historical view is not the live working tree."
+                : "Exact historical Git diff is unavailable without a captured snapshot. This is recorded information, not the live working tree."}
+          </p>
         </div>
       ) : null}
 
@@ -696,13 +708,13 @@ export function WorkspaceReviewTab({
         ) : uncommittedFiles.length === 0 && activeVersion !== null ? (
           <div className="rail-empty">
             <p className="rail-empty-title">
-              No remaining uncommitted diffs in Version{" "}
+              No historical diff available for Version{" "}
               {activeVersion.versionNumber}
             </p>
             <p>
-              The files changed in Version {activeVersion.versionNumber} were
-              already committed, discarded, or have no current diff against
-              HEAD.
+              {activeVersion.fileList.length > 0
+                ? "The recorded file list is still available. Open a file to view its current workspace content, not its historical contents."
+                : "No recorded file paths are available for this version."}
             </p>
             {activeVersion.fileList.length > 0 ? (
               <div className="mt-2 flex w-full max-w-xs flex-col gap-1 text-left">
@@ -716,7 +728,7 @@ export function WorkspaceReviewTab({
                   return deleted ? (
                     <span
                       key={filePath}
-                      className="truncate rounded-md border border-border/70 bg-muted/20 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground line-through"
+                      className="break-all rounded-md border border-border/70 bg-muted/20 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground line-through"
                       title={`${filePath} (deleted)`}
                     >
                       {filePath}
@@ -726,7 +738,8 @@ export function WorkspaceReviewTab({
                       key={filePath}
                       type="button"
                       onClick={() => onOpenFile?.(filePath)}
-                      className="truncate rounded-md border border-border/70 bg-muted/40 px-2.5 py-1.5 font-mono text-[11px] text-foreground transition-colors hover:bg-muted"
+                      aria-label={`Open current workspace file ${filePath}`}
+                      className="break-all rounded-md border border-border/70 bg-background px-2.5 py-2 text-left font-mono text-[11px] text-foreground transition-colors hover:bg-muted"
                       title={filePath}
                     >
                       {filePath}
