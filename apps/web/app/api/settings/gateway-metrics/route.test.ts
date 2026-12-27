@@ -27,9 +27,10 @@ mock.module("@/lib/db/users", () => ({ isUserAdmin: async () => admin }));
 mock.module("postgres", () => ({
   default: (_url: string, options: unknown) => {
     databaseOptions = options;
-    return async (parts: TemplateStringsArray) => {
+    const query = async (parts: TemplateStringsArray) => {
       const sql = parts.join("");
       queries.push(sql);
+      if (sql.includes("SET LOCAL statement_timeout")) return [];
       if (sql.includes("gw_metrics_buckets")) return rows;
       if (
         sql.includes("gw_circuit_breakers") ||
@@ -38,6 +39,10 @@ mock.module("postgres", () => ({
         return [];
       throw new Error("Unexpected fixture query");
     };
+    return Object.assign(query, {
+      begin: async (callback: (tx: typeof query) => Promise<unknown>) =>
+        callback(query),
+    });
   },
 }));
 const { GET } = await import("./route");
@@ -153,10 +158,10 @@ test("a slow gateway cannot keep the health request waiting for an unbounded ups
 test("database fallback must contain authoritative global aggregate, not fabricate zero", async () => {
   const response = await GET(request("/metrics"));
   expect(response.status).toBe(502);
-  expect(queries).toHaveLength(2);
+  expect(queries).toHaveLength(3);
+  expect(queries[0]).toBe("SET LOCAL statement_timeout = '3000ms'");
   expect(databaseOptions).toMatchObject({
     connect_timeout: 3,
-    connection: { statement_timeout: 3000 },
   });
 });
 test("database aggregate retains confirmed zero but cannot claim live active requests or uptime", async () => {

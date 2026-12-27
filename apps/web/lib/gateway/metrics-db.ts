@@ -116,7 +116,6 @@ function getSql(): postgres.Sql | null {
       max: 2,
       idle_timeout: 10,
       connect_timeout: 3,
-      connection: { statement_timeout: 3000 },
     });
   }
   return _sql;
@@ -127,28 +126,33 @@ export async function getMetricsSnapshotFromDb() {
   if (!sql) return null;
 
   try {
-    const [bucketRows, dailyRows] = await Promise.all([
-      sql<DbBucketRow[]>`SELECT * FROM gw_metrics_buckets`,
-      sql<
-        {
-          day: string;
-          scope: string;
-          name: string;
-          requests: string | number;
-          requests_2xx: string | number;
-          requests_4xx: string | number;
-          requests_5xx: string | number;
-          upstream_errors: string | number;
-          fallbacks: string | number;
-          tokens_input: string | number;
-          tokens_output: string | number;
-          tokens_cache_read: string | number;
-          tokens_cache_write: string | number;
-          tokens_reasoning: string | number;
-          estimated_spend: number;
-        }[]
-      >`SELECT * FROM gw_metrics_daily ORDER BY day DESC LIMIT 50`,
-    ]);
+    // Neon may use transaction pooling: SET LOCAL applies to this
+    // transaction without relying on startup or persistent session state.
+    const [bucketRows, dailyRows] = await sql.begin(async (tx) => {
+      await tx`SET LOCAL statement_timeout = '3000ms'`;
+      return Promise.all([
+        tx<DbBucketRow[]>`SELECT * FROM gw_metrics_buckets`,
+        tx<
+          {
+            day: string;
+            scope: string;
+            name: string;
+            requests: string | number;
+            requests_2xx: string | number;
+            requests_4xx: string | number;
+            requests_5xx: string | number;
+            upstream_errors: string | number;
+            fallbacks: string | number;
+            tokens_input: string | number;
+            tokens_output: string | number;
+            tokens_cache_read: string | number;
+            tokens_cache_write: string | number;
+            tokens_reasoning: string | number;
+            estimated_spend: number;
+          }[]
+        >`SELECT * FROM gw_metrics_daily ORDER BY day DESC LIMIT 50`,
+      ]);
+    });
 
     const globalRow = bucketRows.find(
       (r) => r.scope === "global" && r.name === "_",
