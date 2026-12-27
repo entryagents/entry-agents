@@ -1,0 +1,466 @@
+// Work on a copy in the job directory. Add bespoke sequences in custom().
+const fs = require("node:fs");
+const path = require("node:path");
+// Direct draw.cjs invocations enforce the same local asset boundary as film.py.
+function safeAsset(ref) {
+  if (typeof ref !== "string" || !ref.startsWith("assets/")) throw Error("Use a local file inside assets/");
+  const cwd = fs.realpathSync(".");
+  const root = fs.realpathSync("assets");
+  const target = fs.realpathSync(ref);
+  const inside = (base, candidate) => {
+    const rel = path.relative(base, candidate);
+    return rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel);
+  };
+  if (!inside(cwd, root) || !inside(root, target) || !fs.statSync(target).isFile()) {
+    throw Error("Only local files inside the job assets directory are accepted");
+  }
+  return target;
+}
+const videoFormats = { ".mp4": "mov", ".mov": "mov", ".m4v": "mov", ".mkv": "matroska", ".webm": "matroska", ".avi": "avi", ".ts": "mpegts" };
+function clipInput(ref) {
+  const source = safeAsset(ref);
+  const format = videoFormats[path.extname(source).toLowerCase()];
+  if (!format) throw Error("Use a supported self-contained video file, not a playlist or manifest");
+  return [
+    "-protocol_whitelist", "file", "-format_whitelist", format, "-f", format,
+    ...(format === "mov" ? ["-enable_drefs", "0", "-use_absolute_path", "0"] : []),
+    "-i", source,
+  ];
+}
+function rasterBytes(ref) {
+  const source = safeAsset(ref);
+  const bytes = fs.readFileSync(source);
+  const ext = path.extname(source).toLowerCase();
+  const png = bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  const jpeg = bytes.subarray(0, 3).equals(Buffer.from([255, 216, 255]));
+  const webp = bytes.subarray(0, 4).toString("ascii") === "RIFF" && bytes.subarray(8, 12).toString("ascii") === "WEBP";
+  if (!((ext === ".png" && png) || ([".jpg", ".jpeg"].includes(ext) && jpeg) || (ext === ".webp" && webp))) {
+    throw Error("Use a real local PNG, JPEG or WebP; rasterize trusted vector artwork first");
+  }
+  return bytes;
+}
+const { createCanvas, GlobalFonts, loadImage } = require("@napi-rs/canvas");
+const film = JSON.parse(fs.readFileSync("film.json", "utf8"));
+const [W, H] = { "9:16": [1080, 1920], "16:9": [1920, 1080], "1:1": [1080, 1080] }[film.ratio];
+const side = Math.min(W, H),
+  fps = 30,
+  wide = W > H;
+const images = new Map();
+let c;
+for (const [name, file] of Object.entries(film.fonts || {})) {
+  const font = safeAsset(file);
+  if (![".ttf", ".otf", ".woff", ".woff2"].includes(path.extname(font).toLowerCase()) ||
+      !GlobalFonts.registerFromPath(font, name)) throw Error("Use a supported local font");
+}
+const clamp = (x) => Math.min(1, Math.max(0, x));
+const ease = (x) => 1 - (1 - clamp(x)) ** 4;
+function box(x, y, w, h, color, r = 0) {
+  c.fillStyle = color;
+  c.beginPath();
+  c.roundRect(x, y, w, h, r);
+  c.fill();
+}
+function layer(x, y, angle, fn) {
+  c.save();
+  c.translate(x, y);
+  c.rotate(angle);
+  fn();
+  c.restore();
+}
+function text(s, x, y, z, col, max, align = "left", face = "Headline") {
+  if (!s) return;
+  if (s.includes("\n")) throw Error("Use one lines[] item for each headline line");
+  c.font = film.fonts?.[face] ? z + "px " + face : "bold " + z + "px sans-serif";
+  c.textAlign = align;
+  c.fillStyle = col;
+  const raw = c.measureText(s).width;
+  if (raw > max) {
+    const adjusted = Math.floor((z * max) / raw);
+    if (adjusted < side * 0.033) throw Error("Shorten copy for mobile: " + s);
+    c.font = film.fonts?.[face] ? adjusted + "px " + face : "bold " + adjusted + "px sans-serif";
+  }
+  c.fillText(s, x, y, max);
+}
+function image(ref, x, y, w, h, cover = false) {
+  const im = images.get(ref);
+  const scale = (cover ? Math.max : Math.min)(w / im.width, h / im.height);
+  c.save();
+  c.beginPath();
+  c.rect(x, y, w, h);
+  c.clip();
+  c.drawImage(
+    im,
+    x + (w - im.width * scale) / 2,
+    y + (h - im.height * scale) / 2,
+    im.width * scale,
+    im.height * scale,
+  );
+  c.restore();
+}
+let total = 0;
+for (const s of film.scenes) {
+  s.start = total;
+  total += Math.round(s.seconds * fps);
+  s.end = total;
+}
+function pulse(t) {
+  const marks = film.beats || [];
+  const prior = marks.length ? marks.findLast((v) => v <= t) : null;
+  const phase = marks.length ? (prior == null ? 20 : t - prior) : t % (60 / film.bpm);
+  return Math.exp(-12 * phase);
+}
+function custom({ scene, t, elapsed, index, ctx, width, height, accent, paper, dark }) {
+  // Replace with original choreography. Inputs are global seconds, local seconds,
+  // section number and a Canvas 2D context. Use elapsed time, never wall-clock time.
+  return require("./scene.cjs")({
+    c: ctx,
+    t,
+    elapsed,
+    index,
+    s: scene,
+    W: width,
+    H: height,
+    film,
+    box,
+    ease,
+    clamp,
+    text,
+    layer,
+  });
+}
+// Read only the requested interval into memory, one complete RGBA frame at a time.
+const { spawn } = require("node:child_process");
+const { ImageData } = require("@napi-rs/canvas");
+let plate = null;
+async function* clipFrames(scene, first, count) {
+  const start = (scene.in || 0) + (first - scene.start) / fps;
+  const scale =
+    scene.fit === "cover"
+      ? "scale=" + W + ":" + H + ":force_original_aspect_ratio=increase,crop=" + W + ":" + H
+      : "scale=" +
+        W +
+        ":" +
+        H +
+        ":force_original_aspect_ratio=decrease,pad=" +
+        W +
+        ":" +
+        H +
+        ":(ow-iw)/2:(oh-ih)/2";
+  const dec = spawn(
+    "ffmpeg",
+    [
+      "-loglevel",
+      "error",
+      "-nostdin",
+      "-ss",
+      String(start),
+      ...clipInput(scene.clip),
+      "-map",
+      "0:v:0",
+      "-an",
+      "-vf",
+      "fps=30:start_time=0," + scale + ",setsar=1,tpad=stop_mode=clone:stop_duration=0.1",
+      "-frames:v",
+      String(count),
+      "-pix_fmt",
+      "rgba",
+      "-threads",
+      "2",
+      "-f",
+      "rawvideo",
+      "pipe:1",
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  const complete = new Promise((resolve) => {
+    dec.once("error", () => resolve(1));
+    dec.once("close", resolve);
+  });
+  const surface = createCanvas(W, H),
+    dc = surface.getContext("2d");
+  const data = new ImageData(W, H),
+    buf = Buffer.from(data.data.buffer, data.data.byteOffset, data.data.byteLength);
+  let used = 0,
+    frames = 0;
+  try {
+    for await (const part of dec.stdout) {
+      let i = 0;
+      while (i < part.length) {
+        let n = Math.min(buf.length - used, part.length - i);
+        part.copy(buf, used, i, i + n);
+        used += n;
+        i += n;
+        if (used === buf.length) {
+          dc.putImageData(data, 0, 0);
+          frames++;
+          used = 0;
+          yield surface;
+        }
+      }
+    }
+    if ((await complete) !== 0 || used || frames !== count) throw Error("Clip decode incomplete");
+  } finally {
+    if (dec.exitCode == null) dec.kill();
+  }
+}
+function captions(t) {
+  const cue = (film.captions || []).find((cue) => t >= cue.start && t < cue.end);
+  if (!cue || film.burnCaptions === false) return;
+  const lines = cue.text.split("\n");
+  const sz = side * 0.049,
+    gap = sz * 1.26,
+    x = W * 0.5;
+  c.save();
+  c.font = film.fonts?.Body ? sz + "px Body" : "bold " + sz + "px sans-serif";
+  let width = Math.max(...lines.map((s) => c.measureText(s).width));
+  if (width > W * 0.84) throw Error("Wrap the caption for this ratio: " + cue.text);
+  const y = H * 0.855 - gap * (lines.length - 1);
+  box(
+    x - width / 2 - sz * 0.44,
+    y - sz * 1.03,
+    width + sz * 0.88,
+    lines.length * gap + sz * 0.25,
+    "#07080ce0",
+    sz * 0.19,
+  );
+  lines.forEach((line, i) => text(line, x, y + gap * i, sz, "#fff", width + 1, "center", "Body"));
+  c.restore();
+}
+function filmFrame(i) {
+  draw(i);
+  captions(i / fps);
+}
+
+function draw(frame) {
+  const index = film.scenes.findIndex((s) => frame < s.end);
+  const s = film.scenes[index],
+    t = frame / fps,
+    elapsed = (frame - s.start) / fps;
+  const { dark, paper, accent } = film,
+    on = s.invert ? dark : paper,
+    key = s.invert ? dark : accent;
+  const edge = Math.round(W * 0.08),
+    width = W - edge * 2,
+    top = H * 0.118;
+  const hasImage = s.kind === "screen",
+    ending = s.kind === "end",
+    proof = s.kind === "proof",
+    photo = s.kind === "photo";
+  const cap = wide && (proof || hasImage) ? width * 0.47 : width;
+  box(0, 0, W, H, s.invert ? accent : dark);
+  if (s.kind === "clip") {
+    c.drawImage(plate, 0, 0, W, H);
+    if (s.label) {
+      const y = H * 0.695;
+      box(edge, y, Math.min(width, side * 0.83), side * 0.102, "#090b0eef", 9);
+      box(edge, y, side * 0.009, side * 0.102, accent);
+      text(
+        s.label,
+        edge + side * 0.034,
+        y + side * 0.068,
+        side * 0.049,
+        paper,
+        Math.min(width, side * 0.83) - side * 0.066,
+        "left",
+        "Body",
+      );
+    }
+  } else if (s.kind === "custom") {
+    c.save();
+    custom({ scene: s, t, elapsed, index, ctx: c, width: W, height: H, accent, paper, dark });
+    c.restore();
+  } else {
+    if (photo) {
+      image(s.image, 0, 0, W, H, true);
+      const g = c.createLinearGradient(0, 0, 0, H);
+      g.addColorStop(0, "#00000070");
+      g.addColorStop(0.32, "#00000000");
+      g.addColorStop(0.87, "#000000e6");
+      box(0, 0, W, H, g);
+    }
+    if (s.kicker)
+      text(s.kicker, edge, top, side * 0.044, photo ? paper : on, width * 0.68, "left", "Body");
+    if (!ending) {
+      const lineGap = Math.min(
+        cap * 0.16,
+        (H * (proof || hasImage ? 0.25 : 0.45)) / s.lines.length,
+        side * 0.18,
+      );
+      const baseline = photo
+        ? H * 0.745 - (s.lines.length - 1) * lineGap
+        : wide || (!proof && !hasImage)
+          ? H * 0.52 + 0.28 * lineGap - ((s.lines.length - 1) * lineGap) / 2
+          : top + lineGap + side * 0.05;
+      s.lines.forEach((line, i) => {
+        const u = ease((elapsed - i * 0.11) / 0.32);
+        if (!u) return;
+        c.save();
+        c.globalAlpha = u;
+        text(
+          line,
+          edge + (1 - u) * side * 0.38,
+          baseline + i * lineGap,
+          lineGap * 0.98,
+          i === s.lines.length - 1 ? key : photo ? paper : on,
+          cap,
+        );
+        c.restore();
+      });
+      if (!photo && !(proof || hasImage)) {
+        const y = baseline + (s.lines.length - 1) * lineGap + 0.078 * side;
+        for (let i = 0; i < 9; i++) {
+          let h = (8 + 44 * pulse(t + i * 0.037)) * ease(elapsed / 0.24);
+          box(edge + i * side * 0.048, y - h / 2, side * 0.029, h, key, 7);
+        }
+      }
+      if (s.detail)
+        text(s.detail, edge, H * 0.852, side * 0.053, photo ? paper : on, width, "left", "Body");
+    } else {
+      const u = ease(elapsed / 0.29),
+        logo = film.logo;
+      if (logo)
+        image(logo, W * 0.5 - side * 0.18, H * 0.268 - side * 0.124, side * 0.36, side * 0.248);
+      text(s.lines[0], W / 2, H * 0.505 + (1 - u) * 84, side * 0.152, on, width, "center");
+      text(s.detail, W / 2, H * 0.609, side * 0.061, on, width, "center", "Body");
+      const ctaW = Math.min(width, side * 0.824);
+      if (s.cta) {
+        layer(W / 2, H * 0.76 + (1 - ease((elapsed - 0.29) / 0.28)) * H, 0, () => {
+          box(-ctaW / 2, -side * 0.071, ctaW, side * 0.142, key, side * 0.072);
+          text(
+            s.cta,
+            0,
+            side * 0.02,
+            side * 0.058,
+            s.invert ? paper : dark,
+            ctaW - side * 0.1,
+            "center",
+          );
+        });
+      }
+    }
+    if (proof || hasImage) {
+      const x = wide ? W / 2 + width * 0.045 : edge,
+        w = wide ? width * 0.455 : width,
+        h = H * (wide ? 0.48 : 0.34);
+      const y = H * (wide ? 0.256 : 0.429) + (1 - ease((elapsed - 0.18) / 0.35)) * H;
+      if (hasImage) {
+        box(x - 8, y - 8, w + 16, h + 16, "#80808030", 30);
+        image(s.image, x, y, w, h);
+      } else {
+        if (!s.rows?.length || s.rows.length > 4)
+          throw Error("Show one to four short evidence rows");
+        box(x, y, w, h, s.invert ? dark : "#ffffff15", 0.041 * side);
+        const gap = h / (s.rows.length + 1);
+        s.rows.forEach((row, i) => {
+          let u = ease((elapsed - 0.37 - i * 0.18) / 0.27);
+          c.save();
+          c.globalAlpha = u;
+          text(
+            row,
+            x + 0.047 * side,
+            y + gap * (i + 1) + side * 0.017,
+            side * 0.057,
+            i === s.rows.length - 1 ? accent : paper,
+            w - 0.094 * side,
+            "left",
+            "Mono",
+          );
+          c.restore();
+        });
+      }
+    }
+  }
+  if (s.demo) {
+    box(W - edge - 154, H * 0.118 - 48, 154, 65, dark, 18);
+    text("DEMO", W - edge - 77, H * 0.118, 39, paper, 129, "center");
+  }
+}
+function proofDirectory() {
+  const directory = path.join(fs.realpathSync("."), "proof");
+  let info;
+  try { info = fs.lstatSync(directory); }
+  catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    fs.mkdirSync(directory);
+    info = fs.lstatSync(directory);
+  }
+  if (!info.isDirectory() || info.isSymbolicLink()) throw Error("Unsafe generated proof directory");
+  return directory;
+}
+function proofFile(directory, index) {
+  const target = path.join(directory, String(index + 1).padStart(3, "0") + ".jpg");
+  try {
+    const info = fs.lstatSync(target);
+    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1) throw Error("Unsafe generated proof file");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  return target;
+}
+function publishProof(directory, index, bytes) {
+  const freshDir = fs.mkdtempSync(path.join(directory, ".proof-"));
+  const fresh = path.join(freshDir, "frame.jpg");
+  try {
+    fs.writeFileSync(fresh, bytes, { flag: "wx" });
+    fs.renameSync(fresh, proofFile(proofDirectory(), index));
+  } finally {
+    if (fs.existsSync(fresh)) fs.unlinkSync(fresh);
+    fs.rmdirSync(freshDir);
+  }
+}
+async function main() {
+  for (const ref of new Set([film.logo, ...film.scenes.map((s) => s.image)].filter(Boolean))) {
+    images.set(ref, await loadImage(rasterBytes(ref)));
+  }
+  if (process.argv[2] === "proof") {
+    const directory = proofDirectory();
+    for (let i = 0; i < film.scenes.length; i++) proofFile(directory, i);
+    const scale = 360 / side,
+      view = createCanvas(Math.round(W * scale), Math.round(H * scale));
+    c = view.getContext("2d");
+    c.scale(scale, scale);
+    for (const [i, s] of film.scenes.entries()) {
+      const index = Math.min(s.end - 1, s.start + Math.floor((s.end - s.start) * 0.7));
+      if (s.kind === "clip") {
+        for await (const val of clipFrames(s, index, 1)) plate = val;
+      }
+      filmFrame(index);
+      let q = 90,
+        b;
+      do {
+        b = view.toBuffer("image/jpeg", q);
+        q -= 8;
+      } while (b.length > 30000 && q > 1);
+      if (b.length > 30000) throw Error("Downscale this proof for Entry read");
+      publishProof(directory, i, b);
+    }
+  } else {
+    const surface = createCanvas(W, H);
+    c = surface.getContext("2d");
+    const start = Number(process.argv[3]),
+      end = Number(process.argv[4]);
+    if (!(start >= 0 && start < end && end <= total)) throw Error("Invalid frame interval");
+    function emit(i) {
+      filmFrame(i);
+      const buf = surface.data();
+      let offset = 0;
+      while (offset < buf.length) offset += fs.writeSync(1, buf, offset, buf.length - offset);
+    }
+    for (const s of film.scenes) {
+      let i = Math.max(start, s.start),
+        to = Math.min(end, s.end);
+      if (to <= i) continue;
+      if (s.kind === "clip") {
+        for await (const val of clipFrames(s, i, to - i)) {
+          plate = val;
+          emit(i++);
+        }
+        plate = null;
+      } else for (; i < to; i++) emit(i);
+    }
+  }
+}
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

@@ -1,0 +1,44 @@
+{
+  "title": "Echo",
+  "ratio": "16:9",
+  "dark": "#101529",
+  "paper": "#fff6df",
+  "accent": "#aaffdf",
+  "music": null,
+  "musicDb": 0,
+  "fx": [],
+  "voice": [],
+  "duck": true,
+  "fonts": {},
+  "logo": null,
+  "bpm": 96,
+  "beats": [],
+  "burnCaptions": true,
+  "captions": [],
+  "scenes": [
+    {
+      "kind": "custom",
+      "seconds": 5,
+      "lines": [
+        "A clap crosses",
+        "the valley."
+      ]
+    },
+    {
+      "kind": "custom",
+      "seconds": 4,
+      "lines": [
+        "The cliff reflects",
+        "the sound."
+      ]
+    },
+    {
+      "kind": "custom",
+      "seconds": 4.5,
+      "lines": [
+        "You hear it again.",
+        "An echo."
+      ]
+    }
+  ]
+}
