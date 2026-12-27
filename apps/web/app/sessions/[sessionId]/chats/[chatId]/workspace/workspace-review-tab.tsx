@@ -580,7 +580,17 @@ export function WorkspaceReviewTab({
     <div className="rail-col">
       {/* Sable 1:1 Changes Bar */}
       <div className="ch-bar flex-wrap">
-        <div className="flex items-center gap-2 min-w-0 flex-1">
+        <div
+          className={cn(
+            "flex items-center gap-2 min-w-0 max-w-full",
+            !activeVersion &&
+              diffIsStale &&
+              diffFiles !== null &&
+              uncommittedFiles.length > 0
+              ? "flex-auto"
+              : "flex-1",
+          )}
+        >
           {hasRepo ? (
             <span className="rail-bar-title ch-branch truncate">
               <GitBranch size={14} strokeWidth={1.6} aria-hidden="true" />
@@ -611,6 +621,7 @@ export function WorkspaceReviewTab({
             uncommittedFiles.length > 0 && (
               <span
                 className="rail-bar-meta shrink-0"
+                data-last-known=""
                 title={
                   diffCachedAt && Number.isFinite(diffCachedAt.getTime())
                     ? `Last known changes · ${diffCachedAt.toLocaleString()}`

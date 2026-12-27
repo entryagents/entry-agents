@@ -1752,6 +1752,14 @@ async function workspaceExtraCheck(page, viewport, theme, state, name) {
         await page.evaluate("document.body.innerText.includes('Last known')"),
         "Retained stale diff must be labeled",
       );
+      const statusGeometry = await page.evaluate(
+        `(()=>{const bar=document.querySelector('.ch-bar'),node=bar.querySelector('[data-last-known]'),label=node.getBoundingClientRect(),group=node.parentElement,actions=bar.querySelector('.rail-bar-actions').getBoundingClientRect(),host=bar.getBoundingClientRect();return {contained:label.left>=host.left&&label.right<=host.right,overlap:[...group.children].some(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.left<actions.right&&r.right>actions.left&&r.top<actions.bottom&&r.bottom>actions.top}),actionContained:actions.right<=host.right}})()`,
+      );
+      equal(
+        statusGeometry,
+        { contained: true, overlap: false, actionContained: true },
+        "Last known status and actions must never overlap",
+      );
     }
   } else if (state === "current") {
     await pick("review");
