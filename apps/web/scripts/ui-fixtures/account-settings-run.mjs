@@ -68,8 +68,12 @@ try {
       routes.map((path) => ({ v: viewports[0], path, state })),
     ),
     { v: viewports[0], path: "models", state: "save-error" },
+    { v: viewports[0], path: "models", state: "stale-draft" },
+    { v: viewports[0], path: "preferences", state: "stale-draft" },
   ];
-  for (const { v, path, state } of scenarios) {
+  for (const { v, path, state } of process.argv.includes("--stale-only")
+    ? scenarios.filter((x) => x.state === "stale-draft")
+    : scenarios) {
     const page = await createPage(browser, origin, v);
     try {
       const query = new URLSearchParams({
@@ -133,6 +137,100 @@ try {
               (x) => x.method === "GET",
             ),
           );
+        }
+        if (state === "stale-draft") {
+          const patches = () =>
+            page.evaluate('window.fixtureCalls.filter(x=>x.method==="PATCH")');
+          if (path === "models") {
+            await page.evaluate(
+              'document.querySelector("main input[type=range]").focus()',
+            );
+            await page.key("ArrowDown");
+            await page.wait(
+              'document.querySelector("main input[type=range]").value==="72"',
+            );
+            // Actual model popover can escape an inert wrapper; it must unmount.
+            await page.evaluate(
+              '[...document.querySelectorAll("main button")].find(b=>b.textContent.trim()==="Fixture model").focus()',
+            );
+            await page.key("Enter");
+            await page.wait(
+              'Boolean(document.querySelector("[data-radix-popper-content-wrapper]"))',
+            );
+          }
+          await page.evaluate('window.fixtureRevalidate("error")');
+          await page.wait(
+            'document.querySelector("main [role=alert]")?.textContent.includes("unavailable")',
+          );
+          // While stale, no visible/focusable edit controls are permitted.
+          const blocked = await page.evaluate(
+            `(()=>{const main=document.querySelector("main");return [...main.querySelectorAll('input,button,[role=switch]')].filter(e=>!e.disabled&&e.getClientRects().length&&(e.matches("input,[role=switch],[role=combobox]")||(e.textContent.trim()!=="Retry"&&e.textContent.trim()!==""))).map(e=>e.textContent.trim())})()`,
+          );
+          assert.deepEqual(blocked, []);
+          assert.equal((await patches()).length, 0);
+          if (path === "models") {
+            await page.wait(
+              '!document.querySelector("[data-radix-popper-content-wrapper]")',
+            );
+            assert.ok(
+              await page.evaluate(
+                'Boolean(document.querySelector("[data-preferences-content][hidden][inert]"))',
+              ),
+            );
+          }
+          if (artifact)
+            await writeFile(
+              join(artifact, `${path}-320-stale-blocked.png`),
+              await page.screenshot(),
+            );
+          await page.evaluate(
+            `window.fixtureRecover();[...document.querySelectorAll("main button")].find(b=>b.textContent.trim()==="Retry").focus()`,
+          );
+          await page.key("Enter");
+          if (path === "models") {
+            await page.wait(
+              'document.querySelector("main input[type=range]")?.getClientRects().length>0',
+            );
+            assert.equal(
+              await page.evaluate(
+                'document.querySelector("main input[type=range]").value',
+              ),
+              "72",
+              "unsaved draft survives failed revalidation",
+            );
+            assert.equal((await patches()).length, 0);
+            await page.evaluate(
+              '[...document.querySelectorAll("main button")].find(b=>b.textContent.trim()==="Save").focus()',
+            );
+            await page.key("Enter");
+            await page.wait(
+              '[...document.querySelectorAll("main [role=status]")].some(e=>e.textContent.trim()==="Saved")',
+            );
+            assert.deepEqual(await patches(), [
+              {
+                url: "/api/settings/preferences",
+                method: "PATCH",
+                body: { compactionThreshold: 72 },
+              },
+            ]);
+            await page.evaluate('window.fixtureRevalidate("ready",84)');
+            await page.wait(
+              'document.querySelector("main input[type=range]").value==="84"',
+            );
+            assert.equal(
+              await page.evaluate(
+                '[...document.querySelectorAll("main [role=status]")].some(e=>e.textContent.trim()==="Saved")',
+              ),
+              false,
+              "different authoritative value cannot carry prior Saved label",
+            );
+            assert.equal((await patches()).length, 1);
+          } else {
+            await page.wait(
+              '[...document.querySelectorAll("main [role=switch]")].filter(e=>e.getClientRects().length&&!e.disabled).length===7',
+            );
+            assert.equal((await patches()).length, 0);
+          }
         }
         if (path === "models" && state === "save-error") {
           const patchCalls = () =>

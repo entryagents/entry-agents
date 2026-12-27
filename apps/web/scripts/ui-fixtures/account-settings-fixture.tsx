@@ -1,6 +1,6 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { SWRConfig } from "swr";
+import { SWRConfig, useSWRConfig } from "swr";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 import {
   PathnameContext,
@@ -89,59 +89,83 @@ Object.assign(window, {
     currentState = "ready";
   },
 });
-window.fetch = async (input, init) => {
-  const path = String(input).split("?")[0]!;
-  const method = init?.method ?? "GET";
-  const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-  calls.push({ url: path, method, body });
-  if (path === "/api/auth/info")
-    return Response.json({
-      user: {
-        id: "fixture",
-        username: "fixture-long-username",
-        name: "Fixture Long Account Name",
-        email: "fixture-long-email-address@fixture.invalid",
-      },
-      isAdmin: false,
-    });
-  if (method !== "GET") {
-    if (
-      path === "/api/settings/preferences" &&
-      method === "PATCH" &&
-      Object.keys(body ?? {}).length === 1 &&
-      typeof body.compactionThreshold === "number"
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      if (currentState === "save-error")
-        return Response.json({ error: "Fixture unavailable" }, { status: 503 });
-      prefs.compactionThreshold = body.compactionThreshold;
-      sessionStorage.setItem(
-        "fixture-confirmed-threshold",
-        String(prefs.compactionThreshold),
+window.fetch = Object.assign(
+  async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input).split("?")[0]!;
+    const method = init?.method ?? "GET";
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+    calls.push({ url: path, method, body });
+    if (path === "/api/auth/info")
+      return Response.json({
+        user: {
+          id: "fixture",
+          username: "fixture-long-username",
+          name: "Fixture Long Account Name",
+          email: "fixture-long-email-address@fixture.invalid",
+        },
+        isAdmin: false,
+      });
+    if (method !== "GET") {
+      if (
+        path === "/api/settings/preferences" &&
+        method === "PATCH" &&
+        Object.keys(body ?? {}).length === 1 &&
+        typeof body.compactionThreshold === "number"
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        if (currentState === "save-error")
+          return Response.json(
+            { error: "Fixture unavailable" },
+            { status: 503 },
+          );
+        prefs.compactionThreshold = body.compactionThreshold;
+        sessionStorage.setItem(
+          "fixture-confirmed-threshold",
+          String(prefs.compactionThreshold),
+        );
+        return Response.json({ preferences: prefs });
+      }
+      return Response.json(
+        { error: "Fixture blocks mutations" },
+        { status: 403 },
       );
-      return Response.json({ preferences: prefs });
     }
-    return Response.json(
-      { error: "Fixture blocks mutations" },
-      { status: 403 },
-    );
-  }
-  if (currentState === "loading") return new Promise<Response>(() => {});
-  if (currentState === "error")
-    return Response.json({ error: "Fixture unavailable" }, { status: 503 });
-  if (path === "/api/settings/preferences")
-    return Response.json({ preferences: prefs });
-  if (path === "/api/models" || path === "/api/models/costs")
-    return Response.json({ models: ready ? [model] : [] });
-  if (path === "/api/usage") return Response.json(usage);
-  return Response.json({ error: "Unmocked endpoint" }, { status: 404 });
-};
+    if (currentState === "loading") return new Promise<Response>(() => {});
+    if (currentState === "error")
+      return Response.json({ error: "Fixture unavailable" }, { status: 503 });
+    if (path === "/api/settings/preferences")
+      return Response.json({ preferences: prefs });
+    if (path === "/api/models" || path === "/api/models/costs")
+      return Response.json({ models: ready ? [model] : [] });
+    if (path === "/api/usage") return Response.json(usage);
+    return Response.json({ error: "Unmocked endpoint" }, { status: 404 });
+  },
+  { preconnect: () => {} },
+);
 const pages = {
   "/settings/profile": ProfilePage,
   "/settings/preferences": PreferencesPage,
   "/settings/models": ModelsPage,
   "/settings/usage": UsagePage,
 };
+function RevalidationControl() {
+  const { mutate } = useSWRConfig();
+  useEffect(() => {
+    Object.assign(window, {
+      fixtureRevalidate: async (nextState: string, threshold?: number) => {
+        currentState = nextState;
+        if (typeof threshold === "number")
+          prefs.compactionThreshold = threshold;
+        try {
+          await mutate("/api/settings/preferences");
+        } catch {
+          /* fixture injects a failed GET */
+        }
+      },
+    });
+  }, [mutate]);
+  return null;
+}
 function Fixture() {
   const [path, setPath] = useState(initialPath);
   const changePath = (href: string) => {
@@ -160,6 +184,7 @@ function Fixture() {
         shouldRetryOnError: false,
       }}
     >
+      <RevalidationControl />
       <AppRouterContext.Provider
         value={{
           push: changePath,

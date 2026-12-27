@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useUserPreferences } from "@/hooks/use-user-preferences";
 
@@ -19,11 +19,24 @@ export function CompactionThresholdSlider() {
   const [draft, setDraft] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
-  const [notice, setNotice] = useState<"saved" | "failed" | null>(null);
+  const [notice, setNotice] = useState<
+    { kind: "saved"; threshold: number } | { kind: "failed" } | null
+  >(null);
   const confirmed = preferences?.compactionThreshold;
   const available = !loading && !error && validThreshold(confirmed);
   const percent = draft ?? (validThreshold(confirmed) ? confirmed : null);
   const dirty = available && percent !== confirmed;
+  const showSaved =
+    notice?.kind === "saved" &&
+    available &&
+    !dirty &&
+    notice.threshold === confirmed;
+  const showFailed = notice?.kind === "failed";
+
+  useEffect(() => {
+    if (available && notice?.kind === "saved" && notice.threshold !== confirmed)
+      setNotice(null);
+  }, [available, confirmed, notice]);
 
   const change = (next: number) => {
     if (!available || saving || !validThreshold(next)) return;
@@ -41,9 +54,9 @@ export function CompactionThresholdSlider() {
       if (result.compactionThreshold !== percent)
         throw new Error("Threshold was not confirmed");
       setDraft(null);
-      setNotice("saved");
+      setNotice({ kind: "saved", threshold: percent });
     } catch {
-      setNotice("failed");
+      setNotice({ kind: "failed" });
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -93,15 +106,15 @@ export function CompactionThresholdSlider() {
               <span>{MAX_PCT}%</span>
             </div>
           </div>
-          {(dirty || notice) && (
+          {(dirty || showSaved || showFailed) && (
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p
-                role={notice === "failed" ? "alert" : "status"}
+                role={showFailed ? "alert" : "status"}
                 className="text-xs text-muted-foreground"
               >
-                {notice === "failed"
+                {showFailed
                   ? "Could not save. Your change is not confirmed."
-                  : notice === "saved"
+                  : showSaved
                     ? "Saved"
                     : "Unsaved change"}
               </p>
@@ -113,11 +126,7 @@ export function CompactionThresholdSlider() {
                   onClick={persist}
                   disabled={saving}
                 >
-                  {saving
-                    ? "Saving…"
-                    : notice === "failed"
-                      ? "Retry save"
-                      : "Save"}
+                  {saving ? "Saving…" : showFailed ? "Retry save" : "Save"}
                 </Button>
               )}
             </div>

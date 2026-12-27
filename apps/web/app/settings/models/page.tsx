@@ -18,11 +18,8 @@ export default function ModelsPage() {
         </p>
       </div>
 
-      <PreferencesLoadGate>
-        <div className="space-y-8">
-          <ModelPreferencesSection />
-          <CompactionThresholdSlider />
-        </div>
+      <PreferencesLoadGate preserveDraft={<CompactionThresholdSlider />}>
+        <ModelPreferencesSection />
       </PreferencesLoadGate>
     </div>
   );
