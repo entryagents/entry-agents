@@ -7,7 +7,9 @@ import type { EmailPreferences } from "@/lib/email/preferences";
 import type { GlobalSkillRef } from "@/lib/skills/global-skill-refs";
 import {
   boolean,
+  bigint,
   bigserial,
+  check,
   index,
   integer,
   numeric,
@@ -512,6 +514,68 @@ export const chats = pgTable(
     updatedAt: timestamp("updated_at").defaultNow().notNull(),
   },
   (table) => [index("chats_session_id_idx").on(table.sessionId)],
+);
+
+// Phase 1 shadow journal: one lazy, transactionally advanced head per chat.
+// Separate tables intentionally do not add a required field to legacy chat
+// reads, allowing old pinned workflow code to settle unchanged.
+export const chatContinuityHeads = pgTable(
+  "chat_continuity_heads",
+  {
+    chatId: text("chat_id")
+      .primaryKey()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    lastSequence: bigint("last_sequence", { mode: "bigint" }).notNull(),
+  },
+  (table) => [
+    check("chat_continuity_head_positive", sql`${table.lastSequence} > 0`),
+  ],
+);
+
+export const chatContinuityEvents = pgTable(
+  "chat_continuity_events",
+  {
+    chatId: text("chat_id")
+      .notNull()
+      .references(() => chats.id, { onDelete: "cascade" }),
+    sequence: bigint("sequence", { mode: "bigint" }).notNull(),
+    tenantId: text("tenant_id").notNull(),
+    version: integer("version").notNull(),
+    kind: text("kind", { enum: ["queue_prompt_accepted"] }).notNull(),
+    commandId: text("command_id").notNull(),
+    payloadHash: text("payload_hash").notNull(),
+    // Count of the legacy queue projection immediately after this admission;
+    // not a claim that other queue mutations have been journaled yet.
+    queueAfterCount: integer("queue_after_count").notNull(),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.chatId, table.sequence] }),
+    uniqueIndex("chat_continuity_command_idx").on(
+      table.chatId,
+      table.commandId,
+    ),
+    check(
+      "chat_continuity_event_sequence_positive",
+      sql`${table.sequence} > 0`,
+    ),
+    check(
+      "chat_continuity_event_v1_kind",
+      sql`${table.version} = 1 and ${table.kind} = 'queue_prompt_accepted'`,
+    ),
+    check(
+      "chat_continuity_event_command_bound",
+      sql`octet_length(${table.commandId}) between 1 and 256`,
+    ),
+    check(
+      "chat_continuity_event_hash_format",
+      sql`${table.payloadHash} ~ '^[0-9a-f]{64}$'`,
+    ),
+    check(
+      "chat_continuity_event_queue_count",
+      sql`${table.queueAfterCount} between 1 and 20`,
+    ),
+  ],
 );
 
 export const shares = pgTable(
