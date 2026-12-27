@@ -2192,6 +2192,299 @@ describe("runAgentWorkflow", () => {
     });
   });
 
+  test.each(["review", "automation", "interactive"] as const)(
+    "managed missing-terminal settlement: tool error with aggregate stop (%s)",
+    async (kind) => {
+      const progress = "Synthetic progress retained.";
+      const terminalTool = {
+        type: "tool-github_read",
+        state: "output-error",
+        toolCallId: "fixture-read",
+        errorText: "Synthetic tool error",
+      };
+      agentFinishReason = "stop";
+      agentRawFinishReason = undefined;
+      agentAssistantParts = [
+        { type: "step-start" },
+        { type: "text", text: progress },
+        terminalTool,
+      ];
+      agentResponseMessages = [{ role: "assistant", content: progress }];
+      agentResponse = { messages: agentResponseMessages };
+      agentStreamParts = [
+        { type: "start-step" },
+        { type: "text-start", id: "p" },
+        { type: "text-delta", id: "p", delta: progress },
+        { type: "text-end", id: "p" },
+        {
+          type: "tool-input-error",
+          toolCallId: "fixture-read",
+          toolName: "github_read",
+          errorText: "Synthetic tool error",
+        },
+        { type: "finish-step", finishReason: "other", usage: agentTotalUsage },
+      ];
+      await runAgentWorkflow(
+        makeOptions({
+          maxSteps: 10,
+          ...(kind === "review"
+            ? { prReviewRunId: "review-missing-terminal", unattended: true }
+            : kind === "automation"
+              ? {
+                  automationRunId: "automation-missing-terminal",
+                  automationId: "automation-fixture",
+                  unattended: true,
+                }
+              : {}),
+        }),
+      );
+      const notice =
+        "The run ended without a verified terminal result. Open the run chat for details.";
+      expect(agentStreamAttempts).toBe(1);
+      const call = spies.persistFinalAssistantMessage.mock.calls.at(-1);
+      const persisted = call?.[1] as WebAgentUIMessage;
+      expect(persisted.parts).toContainEqual(
+        expect.objectContaining({ type: "text", text: progress }),
+      );
+      expect(persisted.parts).toContainEqual(
+        expect.objectContaining(terminalTool),
+      );
+      if (kind === "interactive") {
+        expect(call?.[3]).toBeUndefined();
+        expect(persisted.metadata?.turnError).not.toBe(notice);
+        expect(
+          spies.finalizeAutomationOrPrReviewRunStep,
+        ).not.toHaveBeenCalled();
+      } else {
+        expect(call?.[3]).toBe("failed");
+        expect(persisted.metadata?.turnError).toBe(notice);
+        expect(spies.reconcileSessionStatusStep).toHaveBeenCalledWith(
+          "session-1",
+          "failed",
+          expect.objectContaining({ finishReason: "error" }),
+          notice,
+        );
+        expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledTimes(
+          1,
+        );
+        expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workflowStatus: "failed",
+            assistantText: "",
+            errorMessage: notice,
+          }),
+        );
+        const usage = spies.recordWorkflowUsage.mock.calls as unknown[][];
+        expect(usage.at(-1)?.[5]).toMatchObject({
+          status: "failed",
+          errorMessage: notice,
+        });
+        expect(writtenChunks).toContainEqual(
+          expect.objectContaining({
+            type: "message-metadata",
+            messageMetadata: expect.objectContaining({ turnError: notice }),
+          }),
+        );
+      }
+    },
+  );
+
+  test.each(["typed-review", "mention", "automation"] as const)(
+    "managed missing-terminal settlement: text-only stop (%s)",
+    async (kind) => {
+      const text =
+        kind === "typed-review"
+          ? "```json\n" +
+            JSON.stringify({
+              verdict: "comment",
+              coverage: "partial",
+              summary: "Synthetic review without typed receipt",
+              findings: [],
+              confidence: 2,
+            }) +
+            "\n```"
+          : kind === "automation"
+            ? "Outcome: Completed\nSynthetic completion"
+            : "Synthetic mention reply";
+      agentFinishReason = "stop";
+      agentAssistantParts = [{ type: "step-start" }, { type: "text", text }];
+      agentResponseMessages = [{ role: "assistant", content: text }];
+      agentResponse = { messages: agentResponseMessages };
+      agentStreamParts = [
+        { type: "start-step" },
+        { type: "text-start", id: "p" },
+        { type: "text-delta", id: "p", delta: text },
+        { type: "text-end", id: "p" },
+        { type: "finish-step", finishReason: "stop", usage: agentTotalUsage },
+      ];
+      await runAgentWorkflow(
+        makeOptions({
+          maxSteps: 10,
+          unattended: true,
+          ...(kind === "automation"
+            ? {
+                automationRunId: "automation-valid",
+                automationId: "automation-fixture",
+              }
+            : {
+                prReviewRunId: "review-text",
+                ...(kind === "mention" ? { isMentionCustomTask: true } : {}),
+              }),
+        }),
+      );
+      expect(agentStreamAttempts).toBe(1);
+      const call = spies.persistFinalAssistantMessage.mock.calls.at(-1);
+      const notice =
+        "The run ended without a verified terminal result. Open the run chat for details.";
+      if (kind === "typed-review") {
+        expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workflowStatus: "failed",
+            assistantText: "",
+            errorMessage: notice,
+          }),
+        );
+        expect(call?.[3]).toBe("failed");
+        expect(call?.[1]).toMatchObject({
+          metadata: { turnError: notice },
+          parts: expect.arrayContaining([
+            expect.objectContaining({ type: "text", text }),
+          ]),
+        });
+      } else {
+        expect(call?.[3]).toBeUndefined();
+        expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workflowStatus: "completed",
+            assistantText: text,
+          }),
+        );
+      }
+    },
+  );
+
+  test("managed missing-terminal settlement: ownership conflict cannot publish or reconcile a successor", async () => {
+    spies.persistFinalAssistantMessage.mockResolvedValueOnce(false);
+    await runAgentWorkflow(
+      makeOptions({
+        prReviewRunId: "review-lost-owner",
+        unattended: true,
+        maxSteps: 10,
+      }),
+    );
+    expect(agentStreamAttempts).toBe(1);
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(
+      "chat-1",
+      expect.objectContaining({
+        metadata: expect.objectContaining({
+          turnError: expect.stringContaining(
+            "without a verified terminal result",
+          ),
+        }),
+      }),
+      "wrun_test-123",
+      "failed",
+    );
+    expect(spies.finalizeAutomationOrPrReviewRunStep).not.toHaveBeenCalled();
+    expect(spies.reconcileSessionStatusStep).not.toHaveBeenCalled();
+    const usage = spies.recordWorkflowUsage.mock.calls as unknown[][];
+    expect(usage.at(-1)?.[5]).toMatchObject({ status: "aborted" });
+  });
+
+  test("managed missing-terminal settlement: reconciliation retry retains exact terminal failure", async () => {
+    spies.reconcileSessionStatusStep.mockResolvedValueOnce({
+      reconciled: false,
+      telemetryPersisted: false,
+    });
+    await runAgentWorkflow(
+      makeOptions({
+        prReviewRunId: "review-missing-reconcile",
+        unattended: true,
+        maxSteps: 10,
+      }),
+    );
+    const notice =
+      "The run ended without a verified terminal result. Open the run chat for details.";
+    expect(agentStreamAttempts).toBe(1);
+    expect(spies.reconcileSessionStatusStep).toHaveBeenCalledTimes(2);
+    expect(spies.reconcileSessionStatusStep.mock.calls[0]).toEqual([
+      "session-1",
+      "failed",
+      expect.objectContaining({ finishReason: "error" }),
+      notice,
+    ]);
+    expect(spies.reconcileSessionStatusStep.mock.calls[1]).toEqual([
+      "session-1",
+      "failed",
+      undefined,
+      notice,
+    ]);
+    expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledTimes(1);
+    expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workflowStatus: "failed",
+        assistantText: "",
+        errorMessage: notice,
+      }),
+    );
+  });
+
+  test("managed missing-terminal settlement: tool-only partial response keeps evidence and a visible notice", async () => {
+    agentFinishReason = "stop";
+    agentRawFinishReason = undefined;
+    const terminalTool = {
+      type: "tool-github_read",
+      state: "output-error",
+      toolCallId: "fixture-read",
+      errorText: "Synthetic tool error",
+    };
+    agentAssistantParts = [{ type: "step-start" }, terminalTool];
+    agentResponseMessages = [];
+    agentResponse = { messages: agentResponseMessages };
+    agentStreamParts = [
+      { type: "start-step" },
+      {
+        type: "tool-input-error",
+        toolCallId: "fixture-read",
+        toolName: "github_read",
+        errorText: "Synthetic tool error",
+      },
+      { type: "finish-step", finishReason: "other", usage: agentTotalUsage },
+    ];
+    await runAgentWorkflow(
+      makeOptions({
+        prReviewRunId: "review-tool-only",
+        unattended: true,
+        maxSteps: 10,
+      }),
+    );
+    const notice =
+      "The run ended without a verified terminal result. Open the run chat for details.";
+    expect(agentStreamAttempts).toBe(1);
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(
+      "chat-1",
+      expect.objectContaining({
+        metadata: expect.objectContaining({ turnError: notice }),
+        parts: expect.arrayContaining([
+          expect.objectContaining(terminalTool),
+          { type: "text", text: notice },
+        ]),
+      }),
+      "wrun_test-123",
+      "failed",
+    );
+    expect(writtenChunks).toContainEqual(
+      expect.objectContaining({ type: "text-delta", delta: notice }),
+    );
+    expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workflowStatus: "failed",
+        assistantText: "",
+        errorMessage: notice,
+      }),
+    );
+  });
+
   test("managed review at a spent budget cannot publish text from a tool step", async () => {
     agentFinishReason = "tool-calls";
     agentRawFinishReason = "provider_tool_use";

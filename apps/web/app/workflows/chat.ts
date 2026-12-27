@@ -2908,6 +2908,30 @@ async function performAgentVercelApiRequest(params: {
   }
 }
 
+/** Only verified terminal output may reach a managed finalizer. Current typed
+ * reviews require a local typed receipt; legacy text parsing remains in the
+ * existing finalizer for older pinned workflows and custom mentions. */
+function selectManagedTerminalText(params: {
+  completionOutcome: TurnCompletionOutcome;
+  reply: WebAgentUIMessage;
+  usesReviewSubmission: boolean;
+  verifiedReviewSubmissionText: string | null;
+}): string {
+  if (
+    params.completionOutcome !== "succeeded" ||
+    params.reply.metadata?.creditExhausted ||
+    params.reply.metadata?.windowExhausted ||
+    params.reply.metadata?.turnSpendCapped ||
+    (params.verifiedReviewSubmissionText === null &&
+      params.reply.metadata?.lastStepFinishReason &&
+      params.reply.metadata.lastStepFinishReason !== "stop")
+  )
+    return "";
+  if (params.usesReviewSubmission)
+    return params.verifiedReviewSubmissionText ?? "";
+  return extractReviewFinalText(params.reply.parts);
+}
+
 export async function runAgentWorkflow(options: Options) {
   "use workflow";
 
@@ -3059,6 +3083,8 @@ export async function runAgentWorkflow(options: Options) {
   let reviewSubmissionDiagnostic: ReviewSubmissionDiagnostic | undefined;
   const invalidReviewSubmissionNotice =
     "The review submission was invalid. Nothing was posted to GitHub.";
+  let managedMissingTerminalNotice: string | undefined;
+  let knownTerminalFailureNotice: string | undefined;
   let continuedToNextSegment = false;
   let lostStreamOwnership = false;
   let totalUsage: LanguageModelUsage | undefined;
@@ -4761,13 +4787,40 @@ export async function runAgentWorkflow(options: Options) {
         pendingAssistantResponse.parts,
       ),
     };
+    const isManagedAutomatedRun = Boolean(
+      options.automationRunId || options.prReviewRunId,
+    );
     completionOutcome = classifyTurnCompletion({
       ...turnCompletionInput,
-      terminalText:
-        verifiedReviewSubmissionText ??
-        extractReviewFinalText(pendingAssistantResponse.parts),
+      terminalText: usesReviewSubmission
+        ? (verifiedReviewSubmissionText ?? "")
+        : extractReviewFinalText(pendingAssistantResponse.parts),
       verifiedReviewSubmission: verifiedReviewSubmissionText !== null,
     });
+    if (
+      isManagedAutomatedRun &&
+      !invalidReviewSubmission &&
+      !exhaustedMaxSteps &&
+      !selectManagedTerminalText({
+        completionOutcome,
+        reply: pendingAssistantResponse,
+        usesReviewSubmission,
+        verifiedReviewSubmissionText,
+      }).trim()
+    ) {
+      // The managed finalizer already refuses missing output. Persist the same
+      // terminal truth in the chat/workflow, instead of completing while the
+      // managed job fails or passing unverified typed review text to it.
+      managedMissingTerminalNotice = managedTerminalStepAttempted
+        ? "The run reached its execution step budget without a valid terminal result. Open the run chat for details."
+        : "The run ended without a verified terminal result. Open the run chat for details.";
+      if (completionOutcome === "succeeded") completionOutcome = "incomplete";
+    }
+    knownTerminalFailureNotice = invalidReviewSubmission
+      ? invalidReviewSubmissionNotice
+      : exhaustedMaxSteps
+        ? stepBudgetNotice
+        : managedMissingTerminalNotice;
     terminalStopCause = resolveWorkflowStopCause({
       ...turnCompletionInput,
       hasPendingApproval: pendingAssistantResponse.parts.some(
@@ -4798,14 +4851,31 @@ export async function runAgentWorkflow(options: Options) {
       };
     }
 
+    const managedMissingNoticeNeedsText = Boolean(
+      managedMissingTerminalNotice &&
+      !extractPlainText(pendingAssistantResponse.parts).trim(),
+    );
+    if (managedMissingTerminalNotice) {
+      pendingAssistantResponse = {
+        ...pendingAssistantResponse,
+        parts: managedMissingNoticeNeedsText
+          ? [
+              ...pendingAssistantResponse.parts,
+              { type: "text", text: managedMissingTerminalNotice },
+            ]
+          : pendingAssistantResponse.parts,
+        metadata: {
+          ...pendingAssistantResponse.metadata,
+          turnError: managedMissingTerminalNotice,
+        },
+      };
+    }
+
     const finishedNaturally = completionOutcome === "succeeded";
 
     const finalTurnDurationMs =
       pendingAssistantResponse.metadata?.turnDurationMs ??
       Math.max(0, Date.now() - originTurnStartedAt);
-    const isManagedAutomatedRun = Boolean(
-      options.automationRunId || options.prReviewRunId,
-    );
     if (
       !isManagedAutomatedRun &&
       finishedNaturally &&
@@ -4971,19 +5041,18 @@ export async function runAgentWorkflow(options: Options) {
         },
       };
     }
-    const committed =
-      exhaustedMaxSteps || invalidReviewSubmission
-        ? await persistFinalAssistantMessage(
-            options.chatId,
-            pendingAssistantResponse,
-            workflowRunId,
-            "failed",
-          )
-        : await persistFinalAssistantMessage(
-            options.chatId,
-            pendingAssistantResponse,
-            workflowRunId,
-          );
+    const committed = knownTerminalFailureNotice
+      ? await persistFinalAssistantMessage(
+          options.chatId,
+          pendingAssistantResponse,
+          workflowRunId,
+          "failed",
+        )
+      : await persistFinalAssistantMessage(
+          options.chatId,
+          pendingAssistantResponse,
+          workflowRunId,
+        );
     if (committed === false) {
       // The final write did not own this chat. Do not finish the new run,
       // drain its queue, publish its review, or reconcile its session status.
@@ -5006,6 +5075,15 @@ export async function runAgentWorkflow(options: Options) {
         writable,
         stepBudgetNotice,
         budgetNoticeNeedsText,
+      ).catch(() => {});
+    }
+
+    if (managedMissingTerminalNotice) {
+      workflowStatus = "failed";
+      await sendStepBudgetNotice(
+        writable,
+        managedMissingTerminalNotice,
+        managedMissingNoticeNeedsText,
       ).catch(() => {});
     }
 
@@ -5053,14 +5131,12 @@ export async function runAgentWorkflow(options: Options) {
       finishReason: terminalStopCause,
     });
     const happyPathResult = await (
-      exhaustedMaxSteps || invalidReviewSubmission
+      knownTerminalFailureNotice
         ? reconcileSessionStatusStep(
             options.sessionId,
             "failed",
             terminalTelemetry,
-            invalidReviewSubmission
-              ? invalidReviewSubmissionNotice
-              : stepBudgetNotice,
+            knownTerminalFailureNotice,
           )
         : reconcileSessionStatusStep(
             options.sessionId,
@@ -5121,7 +5197,7 @@ export async function runAgentWorkflow(options: Options) {
 
     workflowStatus = wasAborted
       ? "aborted"
-      : exhaustedMaxSteps || invalidReviewSubmission
+      : knownTerminalFailureNotice
         ? "failed"
         : "completed";
   } catch (error) {
@@ -5132,7 +5208,7 @@ export async function runAgentWorkflow(options: Options) {
       );
       workflowStatus = wasAborted
         ? "aborted"
-        : exhaustedMaxSteps || invalidReviewSubmission
+        : knownTerminalFailureNotice
           ? "failed"
           : "completed";
     } else {
@@ -5292,7 +5368,7 @@ export async function runAgentWorkflow(options: Options) {
         const terminalStateChanged =
           terminalState === "failed" &&
           !(
-            (exhaustedMaxSteps || invalidReviewSubmission) &&
+            knownTerminalFailureNotice &&
             didPersistFinalCompletion &&
             !caughtError
           );
@@ -5345,11 +5421,8 @@ export async function runAgentWorkflow(options: Options) {
               })();
           const failureReason =
             terminalState === "failed"
-              ? (exhaustedMaxSteps || invalidReviewSubmission) &&
-                didPersistFinalCompletion
-                ? invalidReviewSubmission
-                  ? invalidReviewSubmissionNotice
-                  : stepBudgetNotice
+              ? knownTerminalFailureNotice && didPersistFinalCompletion
+                ? knownTerminalFailureNotice
                 : extractSessionFailureReason(caughtError, workflowStatus)
               : undefined;
           const reconcileTask = !needsReconcile
@@ -5373,17 +5446,12 @@ export async function runAgentWorkflow(options: Options) {
         if (options.automationRunId || options.prReviewRunId) {
           // Both unattended job types report only the terminal tool-free
           // result, never earlier progress or an unfinished tool step.
-          const assistantText =
-            completionOutcome !== "succeeded" ||
-            pendingAssistantResponse.metadata?.creditExhausted ||
-            pendingAssistantResponse.metadata?.windowExhausted ||
-            pendingAssistantResponse.metadata?.turnSpendCapped ||
-            (verifiedReviewSubmissionText === null &&
-              pendingAssistantResponse.metadata?.lastStepFinishReason &&
-              pendingAssistantResponse.metadata.lastStepFinishReason !== "stop")
-              ? ""
-              : (verifiedReviewSubmissionText ??
-                extractReviewFinalText(pendingAssistantResponse.parts));
+          const assistantText = selectManagedTerminalText({
+            completionOutcome,
+            reply: pendingAssistantResponse,
+            usesReviewSubmission,
+            verifiedReviewSubmissionText,
+          });
           const missingManagedRunResult = !assistantText.trim();
           const finalStatus: "completed" | "failed" | "aborted" =
             workflowStatus === "aborted"
@@ -5425,6 +5493,7 @@ export async function runAgentWorkflow(options: Options) {
                   ? {
                       errorMessage:
                         setupBlockedReason ??
+                        managedMissingTerminalNotice ??
                         (invalidReviewSubmission
                           ? invalidReviewSubmissionNotice
                           : exhaustedMaxSteps || managedTerminalStepAttempted
@@ -5464,12 +5533,10 @@ export async function runAgentWorkflow(options: Options) {
             stepTimings,
             errorMessage: caughtError
               ? serializeErrorForDiagnostics(caughtError)
-              : (exhaustedMaxSteps || invalidReviewSubmission) &&
+              : knownTerminalFailureNotice &&
                   didPersistFinalCompletion &&
                   workflowStatus === "failed"
-                ? invalidReviewSubmission
-                  ? invalidReviewSubmissionNotice
-                  : stepBudgetNotice
+                ? knownTerminalFailureNotice
                 : undefined,
           },
         ),
