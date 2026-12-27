@@ -59,6 +59,11 @@ export function AdminImageModelSection() {
     }
   };
 
+  const catalogUnavailable = error || settings?.catalogAvailable === false;
+  const paused = Boolean(settings && !settings.enabled);
+  const noEligibleModels = Boolean(
+    settings?.catalogAvailable && !settings.models.length,
+  );
   const selected = settings?.models.find(
     (model) => model.id === settings.modelId,
   );
@@ -66,10 +71,7 @@ export function AdminImageModelSection() {
     <Card>
       <CardHeader className="pb-3">
         <CardTitle>Image generation</CardTitle>
-        <CardDescription>
-          Default gateway image model for chats. Each managed generation uses
-          the configured per-image tariff.
-        </CardDescription>
+        <CardDescription>Gateway default · billed per image.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -105,36 +107,28 @@ export function AdminImageModelSection() {
             </SelectContent>
           </Select>
         </div>
-        {(error || settings?.catalogAvailable === false) && (
-          <button
-            type="button"
-            className="min-h-9 text-xs underline"
-            onClick={() => setAttempt((n) => n + 1)}
-          >
-            Retry catalog
-          </button>
-        )}
-        {settings?.catalogAvailable === false && (
-          <p className="text-xs text-muted-foreground">
-            The image catalog is currently unavailable. You can still disable
-            the default.
-          </p>
-        )}
-        {settings && !settings.enabled && (
-          <p className="text-xs text-muted-foreground">
-            Gateway image generation is paused. You can configure a model before
-            activating customer access.
-          </p>
-        )}
-        {settings?.catalogAvailable && !settings.models.length && (
-          <p className="text-xs text-muted-foreground">
-            No eligible image models are available on the gateway.
-          </p>
+        {(catalogUnavailable || paused || noEligibleModels) && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            {paused && <span>Paused until billing is ready.</span>}
+            {catalogUnavailable ? (
+              <>
+                <span>Catalog unavailable.</span>
+                <button
+                  type="button"
+                  className="min-h-9 underline"
+                  onClick={() => setAttempt((n) => n + 1)}
+                >
+                  Retry
+                </button>
+              </>
+            ) : noEligibleModels ? (
+              <span>No eligible models.</span>
+            ) : null}
+          </div>
         )}
         {selected && (
           <p className="text-xs text-muted-foreground">
-            {selected.provider} · ${selected.costMicros / 1_000_000} retail per
-            image ·{" "}
+            {selected.provider} ·{" "}
             {selected.quality
               ? `${selected.quality} quality`
               : "Provider default quality"}{" "}
