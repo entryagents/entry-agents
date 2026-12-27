@@ -3881,6 +3881,7 @@ describe("runAgentWorkflow", () => {
         stepNumber: number;
         durationMs: number;
         finishReason?: string;
+        phaseTiming?: import("@/lib/chat/agent-phase-timing").AgentPhaseTiming;
       }>;
     };
 
@@ -3888,6 +3889,21 @@ describe("runAgentWorkflow", () => {
     expect(workflowRun.status).toBe("failed");
     expect(workflowRun.totalDurationMs).toBeGreaterThanOrEqual(0);
     expect(workflowRun.stepTimings).toHaveLength(2);
+    for (const timing of workflowRun.stepTimings) {
+      const phases = timing.phaseTiming!;
+      expect(phases.version).toBe(1);
+      expect(phases.phases.catalog).toBeDefined();
+      expect(phases.phases.model_open).toBeDefined();
+      expect(phases.phases.stream_and_tools).toBeDefined();
+      expect(phases.phases.persist_result).toBeDefined();
+      expect(phases.phases.cleanup_dependencies).toBeDefined();
+      expect(
+        Object.values(phases.phases).reduce(
+          (sum, value) => sum + (value ?? 0),
+          0,
+        ),
+      ).toBe(phases.wallMs);
+    }
     expect(workflowRun.stepTimings).toEqual([
       expect.objectContaining({
         stepNumber: 1,

@@ -1,0 +1,1 @@
+ALTER TABLE "workflow_run_telemetry" ADD COLUMN "phase_timing_json" jsonb;

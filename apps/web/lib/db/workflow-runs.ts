@@ -17,6 +17,7 @@ export type WorkflowRunStepTiming = {
   durationMs: number;
   finishReason?: string;
   rawFinishReason?: string;
+  phaseTiming?: import("@/lib/chat/agent-phase-timing").AgentPhaseTiming;
 };
 
 export async function recordWorkflowRun(data: {

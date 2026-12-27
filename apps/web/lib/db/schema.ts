@@ -1712,6 +1712,10 @@ export const workflowRunTelemetry = pgTable(
       .$type<Record<string, number>>()
       .notNull()
       .default({}),
+    phaseTimingJson:
+      jsonb("phase_timing_json").$type<
+        import("@/lib/chat/agent-phase-timing").AggregateAgentPhaseTiming
+      >(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
   },
   (table) => [
