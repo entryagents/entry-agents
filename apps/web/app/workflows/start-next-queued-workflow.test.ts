@@ -53,45 +53,54 @@ const spies = {
 };
 
 mock.module("server-only", () => ({}));
+mock.module("@/lib/billing/managed-feature-access-server", () => ({
+  getUserManagedFeatureAccess: async () => ({ allowed: true }),
+}));
 
 mock.module("@/lib/db/client", () => ({
   db: {
     transaction: async (
       runTx: (tx: {
-        select: () => {
-          from: () => {
-            where: () => {
-              limit: () => {
-                for: () => Promise<
-                  Array<{ queuedPrompts: QueuedItem[] | null }>
-                >;
-              };
-            };
-          };
-        };
-        insert: () => {
-          values: (message: { id: string }) => {
-            onConflictDoNothing: () => {
-              returning: () => Promise<Array<{ id: string }>>;
-            };
-          };
-        };
-        update: () => {
-          set: (patch: { queuedPrompts: QueuedItem[] | null }) => {
-            where: () => Promise<void>;
-          };
-        };
+        select: (fields: Record<string, unknown>) => unknown;
+        insert: () => unknown;
+        update: () => unknown;
       }) => Promise<unknown>,
     ) =>
       runTx({
-        select: () => ({
-          from: () => ({
-            where: () => ({
-              limit: () => ({
-                for: async () => [{ queuedPrompts }],
-              }),
-            }),
-          }),
+        select: (fields) => ({
+          from: () => {
+            const chain = {
+              innerJoin: () => chain,
+              where: () => chain,
+              limit: () => chain,
+              for: async (lock: string) => {
+                if ("plan" in fields) {
+                  expect(lock).toBe("share");
+                  return [
+                    {
+                      plan: "builder_monthly",
+                      billingCycleAnchor: null,
+                      isAdmin: false,
+                    },
+                  ];
+                }
+                expect(lock).toBe("update");
+                return [
+                  {
+                    queuedPrompts,
+                    activeStreamId: chatRow?.activeStreamId,
+                    status: chatRow?.status,
+                    sessionId: sessionRecord.id,
+                    sessionStatus: sessionRecord.status,
+                    ownerId: sessionRecord.userId,
+                    kind: sessionRecord.kind,
+                    readOnlyGithub: sessionRecord.readOnlyGithub,
+                  },
+                ];
+              },
+            };
+            return chain;
+          },
         }),
         insert: () => ({
           values: (message: { id: string }) => ({
