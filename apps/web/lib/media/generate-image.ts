@@ -87,7 +87,7 @@ async function readImagePayload(response: Response): Promise<unknown> {
     )
       throw new Error("Image provider response exceeds the size limit.");
     while (true) {
-      let part: ReadableStreamReadResult<Uint8Array>;
+      let part: Awaited<ReturnType<typeof reader.read>>;
       try {
         part = await reader.read();
       } catch {

@@ -28,7 +28,7 @@ const vercel = {
 beforeEach(() => {
   requests.length = 0;
   globalThis.fetch = Object.assign(
-    async (input: RequestInfo | URL, init?: RequestInit) => {
+    async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       if (String(input) !== "https://fixture.invalid/v1/chat/completions")
         throw new Error("Blocked external request");
       const body = JSON.parse(String(init?.body)) as {
