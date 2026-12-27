@@ -1272,5 +1272,10 @@ try {
     );
   if (browser) await browser.close();
   if (server) await new Promise((resolve) => server.close(resolve));
-  await rm(work, { recursive: true, force: true });
+  await rm(work, {
+    recursive: true,
+    force: true,
+    maxRetries: 3,
+    retryDelay: 100,
+  });
 }
