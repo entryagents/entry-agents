@@ -174,5 +174,13 @@ export function configuredGenerateImageTool(qualities?: readonly string[]) {
           ),
       })
     : generateImageInputSchema.omit({ quality: true });
-  return { ...generateImageTool, inputSchema };
+  return {
+    ...generateImageTool,
+    description:
+      generateImageTool.description +
+      (available.length
+        ? " Only the listed qualities are supported. Never replace an explicitly requested unavailable quality with another setting."
+        : " The configured image model has no adjustable quality. If the user requests a particular quality, explain it is unavailable instead of generating with the default."),
+    inputSchema: inputSchema.strict(),
+  };
 }
