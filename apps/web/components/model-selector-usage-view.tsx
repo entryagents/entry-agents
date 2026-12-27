@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useBillingMe } from "@/components/sidebar-billing-widget";
 import { formatUsdCents } from "@/lib/format-usd";
 import { cn } from "@/lib/utils";
+import type { ModelCreditNotice } from "@/lib/model-credit-notice";
 
 function getUsageWindowPercent(usedCents: number, limitCents: number): number {
   if (limitCents <= 0) return 0;
@@ -39,7 +40,13 @@ function formatResetCountdown(
     : `Fixed ${fallbackWindow} window`;
 }
 
-export function ModelSelectorUsageView({ onBack }: { onBack: () => void }) {
+export function ModelSelectorUsageView({
+  onBack,
+  modelCreditNotice,
+}: {
+  onBack: () => void;
+  modelCreditNotice?: ModelCreditNotice | null;
+}) {
   const { data, isLoading } = useBillingMe();
 
   const windows = data?.usageWindows ?? null;
@@ -110,6 +117,15 @@ export function ModelSelectorUsageView({ onBack }: { onBack: () => void }) {
       </div>
 
       <div className="mt-2 space-y-2.5 px-2 pb-1 text-xs">
+        {modelCreditNotice ? (
+          <p className="border-b border-border/60 pb-2 leading-relaxed text-muted-foreground">
+            <span className="font-medium text-foreground">
+              {modelCreditNotice.title}
+            </span>
+            <br />
+            {modelCreditNotice.short}.
+          </p>
+        ) : null}
         {isLoading && !data ? (
           <div className="py-3 text-center text-muted-foreground">
             Loading usage

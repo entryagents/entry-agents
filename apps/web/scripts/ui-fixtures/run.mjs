@@ -1551,6 +1551,118 @@ async function sidebarRowCheck(page, viewport, theme, state, name) {
   return metrics;
 }
 
+async function creditNoticeCheck(page, viewport, _theme, _state, name) {
+  const trigger = "[data-composer-model]";
+  const panel = viewport.mobile
+    ? "[data-slot=drawer-content]"
+    : "[data-slot=popover-content]";
+  const toast = "[data-sonner-toast]";
+  const open = async () => {
+    await focus(page, trigger);
+    await press(page, "Enter");
+    await page.wait(
+      `document.querySelector(${JSON.stringify(panel + " [cmdk-list]")})`,
+    );
+  };
+  const waitReturnFocus = async () => {
+    await page.wait(
+      viewport.mobile
+        ? "document.activeElement.matches('[data-composer-model]')"
+        : "document.activeElement.matches('.sable-cmp-card textarea')",
+    );
+  };
+  const close = async () => {
+    await press(page, "Escape");
+    await page.wait(`!document.querySelector(${JSON.stringify(panel)})`);
+    await waitReturnFocus();
+  };
+  const select = async (label) => {
+    await open();
+    const option = `[...document.querySelectorAll(${JSON.stringify(panel + " [role=option]")})].find(el=>el.textContent.includes(${JSON.stringify(label)}))`;
+    await page.wait(option);
+    await page.evaluate(`(${option}).click()`);
+    await page.wait(`!document.querySelector(${JSON.stringify(panel)})`);
+    await page.wait(
+      `document.querySelector(${JSON.stringify(trigger)}).getAttribute("aria-label").includes(${JSON.stringify(label)})`,
+    );
+    await waitReturnFocus();
+  };
+  // No inference or account/credit request on notice; existing /api/models
+  // and /api/auth/info fixture snapshots are the only source of the quote.
+  const initialHeight = await page.evaluate(
+    "document.querySelector('.sable-cmp-card').getBoundingClientRect().height",
+  );
+  assert.equal(
+    await page.evaluate(
+      `document.querySelectorAll(${JSON.stringify(toast)}).length`,
+    ),
+    0,
+    "Initial standard model does not interrupt hydration",
+  );
+  await select("Fixture B");
+  await page.wait(
+    `[...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes("0.5× model value") && t.textContent.includes("Full $10.00 plan credit buys up to $5.00 model-price usage"))`,
+  );
+  await delay(400);
+  const position = await page.evaluate(
+    `(()=>{const e=document.querySelector(${JSON.stringify(toast)}),b=e.getBoundingClientRect();return {top:b.top,bottom:b.bottom,left:b.left,right:b.right,width:innerWidth,height:innerHeight}})()`,
+  );
+  assert.ok(
+    position.top >= -1 &&
+      position.left >= -1 &&
+      position.right <= position.width + 1 &&
+      position.bottom <= position.height + 1,
+    JSON.stringify(position),
+  );
+  equal(
+    await page.evaluate(
+      "document.querySelector('.sable-cmp-card').getBoundingClientRect().height",
+    ),
+    initialHeight,
+    "Toast must not alter composer height",
+  );
+  await capture(page, name + "-first");
+  await open();
+  const usage = `[...document.querySelectorAll(${JSON.stringify(panel + " button")})].find(b=>b.textContent.trim()==="View usage")`;
+  await page.wait(usage);
+  await page.evaluate(`(${usage}).click()`);
+  await page.wait(
+    `document.querySelector(${JSON.stringify(panel)}).textContent.includes("Full $10.00 plan credit buys up to $5.00 model-price usage")`,
+  );
+  await capture(page, name + "-details");
+  await close();
+  await select("Fixture A");
+  await page.wait(
+    `[...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes("1× model value") && t.textContent.includes("Full $10.00 plan credit buys up to $10.00 model-price usage"))`,
+  );
+  await select("Fixture B");
+  assert.ok(
+    !(await page.evaluate(
+      `[...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes("0.5× model value"))`,
+    )),
+    "Returning to already-notified model must not duplicate notice",
+  );
+  await page.evaluate("window.fixtureCreditMultiplier(0.6)");
+  await open();
+  await close();
+  await page.wait(
+    `[...document.querySelectorAll(${JSON.stringify(toast)})].some(t=>t.textContent.includes("0.6× model value") && t.textContent.includes("Full $10.00 plan credit buys up to $6.00 model-price usage"))`,
+  );
+  equal(
+    await page.evaluate("window.fixtureCalls.filter(c=>c[0]==='send').length"),
+    0,
+    "No inference or automatic send",
+  );
+  equal(
+    await page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='fetch' && c[1]==='/api/billing/plans').length",
+    ),
+    0,
+    "No extra pricing endpoint traffic",
+  );
+  return { initialHeight, position };
+}
+
 async function contextSwitchCheck(page, viewport, theme, state, name) {
   const trigger = "[data-composer-model]";
   const panel = viewport.mobile
@@ -3103,6 +3215,16 @@ try {
         theme,
         "text-selector",
         textSelectorCheck,
+      );
+  for (const viewport of [viewports[0], viewports[2]])
+    for (const theme of ["light", "dark"])
+      await runCase(
+        origin,
+        "credit-notice",
+        viewport,
+        theme,
+        "credit-notice",
+        creditNoticeCheck,
       );
   const passed = report.filter((item) => item.passed).length;
   console.log(

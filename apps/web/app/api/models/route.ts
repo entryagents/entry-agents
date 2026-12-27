@@ -10,6 +10,9 @@ import {
 import { isUserAdmin } from "@/lib/db/users";
 import { getUserBillingState } from "@/lib/billing/credit-ledger";
 import { getPlanDefinition } from "@/lib/billing/plans";
+import { resolveModelDealRule } from "@/lib/billing/model-deals";
+import { getModelDealsConfig } from "@/lib/billing/model-deals-store";
+import type { ModelCreditValues } from "@/lib/model-credit-notice";
 import {
   checkPlanRateLimit,
   getClientIp,
@@ -107,9 +110,31 @@ export async function GET(req: Request) {
         ? { enabled: false, reason: freeTierGate.reason }
         : null;
 
+    const availableModels = filterModelsForSession(models, session, req.url);
+    let modelCreditValues: ModelCreditValues | null = null;
+    if (session?.user?.id && userPlan) {
+      const config = await getModelDealsConfig().catch(() => null);
+      if (config) {
+        const plan = getPlanDefinition(userPlan.id);
+        modelCreditValues = {
+          accountId: session.user.id,
+          planId: plan.id,
+          creditGrantCents: plan.creditGrantCents,
+          dealsUpdatedAt: config.updatedAt,
+          byModel: Object.fromEntries(
+            availableModels.map((model) => [
+              model.id,
+              resolveModelDealRule(model.id, plan.id, config).stretchMultiplier,
+            ]),
+          ),
+        };
+      }
+    }
+
     return Response.json(
       {
-        models: filterModelsForSession(models, session, req.url),
+        models: availableModels,
+        modelCreditValues,
         freeTierGate: effectiveFreeTierGate,
         creditGate,
         userPlan,

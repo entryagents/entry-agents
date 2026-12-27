@@ -23,6 +23,13 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
+import { toast } from "sonner";
+import { useSession } from "@/hooks/use-session";
+import {
+  claimModelCreditNotice,
+  getModelCreditNotice,
+  type ModelCreditValues,
+} from "@/lib/model-credit-notice";
 import { ModelSelectorUsageView } from "@/components/model-selector-usage-view";
 import { ProviderIcon } from "@/components/provider-icons";
 import { Button } from "@/components/ui/button";
@@ -96,10 +103,28 @@ export function ModelSelectorCompact({
   contextInfo,
   autoModeEnabled: autoModeEnabledProp,
 }: ModelSelectorCompactProps) {
-  const { data: modelsApiMeta } = useSWR<{ autoModeEnabled?: boolean }>(
-    "/api/models",
-    fetcher,
+  const {
+    data: modelsApiMeta,
+    error: modelsApiError,
+    isValidating: modelPricesRefreshing,
+    mutate: refreshModels,
+  } = useSWR<{
+    autoModeEnabled?: boolean;
+    modelCreditValues?: ModelCreditValues | null;
+  }>("/api/models", fetcher);
+  const { session, loading: sessionLoading } = useSession();
+  const accountId = sessionLoading ? undefined : session?.user?.id;
+  const seenCreditNotices = useRef(new Map<string, string>());
+  const activeCreditRate = useRef<{ key: string; fingerprint: string } | null>(
+    null,
   );
+  const deliberateSelection = useRef<string | null>(null);
+  const [selectionRevision, setSelectionRevision] = useState(0);
+
+  function noteDeliberateSelection(modelId: string) {
+    deliberateSelection.current = modelId;
+    setSelectionRevision((revision) => revision + 1);
+  }
   const autoModeEnabled =
     autoModeEnabledProp ?? modelsApiMeta?.autoModeEnabled ?? true;
   const isMobile = useIsMobile();
@@ -114,6 +139,12 @@ export function ModelSelectorCompact({
   );
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<SelectorView>({ kind: "models" });
+  // Rates may be edited by an administrator while the tab stays open.
+  // Refresh the existing shared model request once per opening, not per row
+  // hover, keystroke, or model. Normal focus/reconnect behavior remains SWR.
+  useEffect(() => {
+    if (open && accountId) void refreshModels().catch(() => {});
+  }, [open, accountId, refreshModels]);
   const contextRowRef = useRef<HTMLButtonElement>(null);
   const contextBackRef = useRef<HTMLButtonElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -157,6 +188,7 @@ export function ModelSelectorCompact({
   }, [disabled]);
 
   const handleSelect = (modelId: string) => {
+    noteDeliberateSelection(modelId);
     setOptimisticModelId(modelId);
     onChange(modelId);
     setOpen(false);
@@ -204,6 +236,77 @@ export function ModelSelectorCompact({
     isFreeTierLocked &&
     Boolean(optimisticModelId) &&
     !unlockedModelIds.has(optimisticModelId);
+
+  const modelCreditValues =
+    !modelsApiError && !modelPricesRefreshing
+      ? modelsApiMeta?.modelCreditValues
+      : null;
+  const modelCreditNotice = useMemo(
+    () =>
+      !disabled && !isSelectedModelLocked && selectedOption
+        ? getModelCreditNotice(
+            modelCreditValues,
+            accountId,
+            selectedOption.id,
+            selectedOption.shortLabel,
+          )
+        : null,
+    [
+      accountId,
+      disabled,
+      isSelectedModelLocked,
+      modelCreditValues,
+      selectedOption,
+    ],
+  );
+
+  useEffect(() => {
+    if (!selectedOption || disabled || isSelectedModelLocked || !accountId)
+      return;
+    if (modelCreditValues?.accountId !== accountId) return;
+    let storage: Storage | null = null;
+    try {
+      storage = window.localStorage;
+    } catch {
+      // Browsers can disable persistent storage.
+    }
+    if (!modelCreditNotice) return;
+    const key = JSON.stringify([accountId, selectedOption.id]);
+    const previous = activeCreditRate.current;
+    const observedChange =
+      previous?.key === key &&
+      previous.fingerprint !== modelCreditNotice.fingerprint;
+    activeCreditRate.current = {
+      key,
+      fingerprint: modelCreditNotice.fingerprint,
+    };
+    const deliberate = deliberateSelection.current === selectedOption.id;
+    if (deliberate) deliberateSelection.current = null;
+    if (
+      claimModelCreditNotice(
+        modelCreditNotice,
+        seenCreditNotices.current,
+        storage,
+        deliberate,
+        observedChange,
+      )
+    ) {
+      toast.message(modelCreditNotice.title, {
+        id: "entry-model-credit-notice",
+        description: modelCreditNotice.description,
+        duration: 6500,
+        position: "top-center",
+      });
+    }
+  }, [
+    accountId,
+    disabled,
+    isSelectedModelLocked,
+    modelCreditNotice,
+    modelCreditValues,
+    selectedOption,
+    selectionRevision,
+  ]);
 
   const displayText = isAutoSelected
     ? "Auto"
@@ -299,7 +402,10 @@ export function ModelSelectorCompact({
         onClose={() => handleOpenChange(false)}
       />
     ) : view.kind === "usage" ? (
-      <ModelSelectorUsageView onBack={() => setView({ kind: "models" })} />
+      <ModelSelectorUsageView
+        onBack={() => setView({ kind: "models" })}
+        modelCreditNotice={modelCreditNotice}
+      />
     ) : view.kind === "effort" ? (
       <div className="p-3 sm:p-2">
         <button
@@ -329,6 +435,7 @@ export function ModelSelectorCompact({
                 key={level.value}
                 type="button"
                 onClick={() => {
+                  noteDeliberateSelection(view.model.id);
                   if (!isCurrentModel) {
                     setOptimisticModelId(view.model.id);
                     onChange(view.model.id);
