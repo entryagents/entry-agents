@@ -4467,7 +4467,7 @@ export async function runAgentWorkflow(options: Options) {
             MAX_CONSECUTIVE_IDENTICAL_TOOL_CALLS
           ) {
             console.warn(
-              `[chat-workflow] Consecutive identical tool call loop detected (${consecutiveIdenticalToolCount}x: ${currentSignature}) for chat ${options.chatId}. Breaking loop to prevent runaway token spend.`,
+              `[chat-workflow] Consecutive identical tool call loop detected (${consecutiveIdenticalToolCount}x) for chat ${options.chatId}. Breaking loop to prevent runaway token spend.`,
             );
             explicitStopCause = "identical_tool_loop";
             break;

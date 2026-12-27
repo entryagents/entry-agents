@@ -20,6 +20,69 @@ describe("TurnLoopGuard", () => {
     ).toBe("break");
   });
 
+  test("distinct read-only exploration is not a repeated loop", () => {
+    const guard = new TurnLoopGuard();
+    for (let i = 0; i < 60; i++) {
+      const signature = normalizeToolCallSignature("read", {
+        path: `file-${i}.ts`,
+      });
+      expect(guard.recordStep([{ toolName: "read", signature }]).action).toBe(
+        "continue",
+      );
+    }
+  });
+
+  test("cyclic read-only exploration still warns and stops without novel inputs", () => {
+    const guard = new TurnLoopGuard();
+    const read = (index: number) => ({
+      toolName: "read",
+      signature: normalizeToolCallSignature("read", {
+        path: `file-${index}.ts`,
+      }),
+    });
+    for (let i = 0; i < 12; i++) {
+      expect(guard.recordStep([read(i)]).action).toBe("continue");
+    }
+    for (let i = 0; i < 11; i++) {
+      expect(guard.recordStep([read(i)]).action).toBe("continue");
+    }
+    expect(guard.recordStep([read(11)]).action).toBe("warn");
+    expect(guard.recordStep([read(0)]).action).toBe("continue");
+    expect(guard.recordStep([read(1)]).action).toBe("continue");
+    expect(guard.recordStep([read(2)]).action).toBe("break");
+  });
+
+  test("novel read resets the stale read-only streak", () => {
+    const guard = new TurnLoopGuard();
+    const read = (index: number) => ({
+      toolName: "read",
+      signature: normalizeToolCallSignature("read", {
+        path: `file-${index}.ts`,
+      }),
+    });
+    for (let i = 0; i < 12; i++) guard.recordStep([read(i)]);
+    for (let i = 0; i < 11; i++) guard.recordStep([read(i)]);
+    expect(guard.recordStep([read(12)]).action).toBe("continue");
+    expect(guard.recordStep([read(11)]).action).toBe("continue");
+  });
+
+  test("guard notices do not disclose tool arguments", () => {
+    const guard = new TurnLoopGuard();
+    const signature = normalizeToolCallSignature("bash", {
+      command: "example-command-and-private-value",
+    });
+    const tool = { toolName: "bash", signature };
+    guard.recordStep([tool]);
+    guard.recordStep([tool]);
+    const warning = guard.recordStep([tool]);
+    const stopped = guard.recordStep([tool]);
+    expect(warning.action).toBe("warn");
+    expect(stopped.action).toBe("break");
+    expect(JSON.stringify([warning, stopped])).not.toContain(
+      "example-command-and-private-value",
+    );
+  });
+
   test("decays old calls across a multi-hour run so periodic pnpm test never falsely breaks", () => {
     const guard = new TurnLoopGuard();
     const testSig = normalizeToolCallSignature("bash", {
