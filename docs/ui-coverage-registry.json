@@ -1403,7 +1403,7 @@
         },
         {
           "sourceFile": "components/ui/sidebar.tsx",
-          "markers": ["Sheet", "SheetContent"]
+          "markers": ["Sheet", "SheetContent", "role=dialog"]
         }
       ]
     },
