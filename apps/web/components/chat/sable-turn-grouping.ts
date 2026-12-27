@@ -659,11 +659,17 @@ export function resolveTurnStopNotice(
   });
 
   switch (code) {
-    case "FREE_DAILY_LIMIT_REACHED":
+    case "FREE_DAILY_LIMIT_REACHED": {
+      const dailyCount = source?.match(
+        /^Daily free limit reached \((\d{1,4}) messages per day\)\. Upgrade to Plus or Builder to continue chatting\.$/,
+      )?.[1];
       return expected({
-        text: "Daily message limit reached",
+        text: dailyCount
+          ? `Daily limit reached (${dailyCount}/day)`
+          : "Daily message limit reached",
         action: "billing",
       });
+    }
     case "PLAN_WINDOW_LIMIT_REACHED":
       return expected({
         text: source?.startsWith("You've hit your 5-hour")
@@ -686,7 +692,16 @@ export function resolveTurnStopNotice(
         action: "billing",
       });
     case "FREE_TIER_TEMPORARILY_DISABLED":
-      return expected({ text: "Free access temporarily unavailable" });
+      return expected({
+        text: "Free access temporarily unavailable",
+        // The gate reason is intentionally set by an administrator. Keep
+        // that exact custom reason; omit only the redundant server default.
+        ...(source &&
+        source !==
+          "We're at capacity right now -- please check back in a little while."
+          ? { detail: source }
+          : {}),
+      });
     case "SANDBOX_LIMIT_REACHED": {
       const count = source?.match(
         /^Concurrent chat limit reached \((\d{1,4}) concurrent sandboxes? on /,

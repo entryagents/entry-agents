@@ -433,6 +433,49 @@ describe("shared stop-notice presentation", () => {
       ).toMatchObject({ text, detail, isHardError: false });
     }
   });
+  test("preserves a custom admin capacity reason and parses only the exact daily allowance copy", () => {
+    const standard = resolveTurnStopNotice(
+      {
+        turnErrorCode: "FREE_TIER_TEMPORARILY_DISABLED",
+        turnError:
+          "We're at capacity right now -- please check back in a little while.",
+      },
+      false,
+    );
+    expect(standard).toEqual({
+      text: "Free access temporarily unavailable",
+      isHardError: false,
+    });
+    const reason = "Scheduled maintenance until 18:00 UTC.";
+    const custom = resolveTurnStopNotice(
+      { turnErrorCode: "FREE_TIER_TEMPORARILY_DISABLED", turnError: reason },
+      false,
+    );
+    expect(custom).toEqual({
+      text: "Free access temporarily unavailable",
+      detail: reason,
+      isHardError: false,
+    });
+    expect(
+      resolveTurnStopNotice(
+        {
+          turnErrorCode: "FREE_DAILY_LIMIT_REACHED",
+          turnError:
+            "Daily free limit reached (5 messages per day). Upgrade to Plus or Builder to continue chatting.",
+        },
+        false,
+      ),
+    ).toMatchObject({ text: "Daily limit reached (5/day)", action: "billing" });
+    expect(
+      resolveTurnStopNotice(
+        {
+          turnErrorCode: "FREE_DAILY_LIMIT_REACHED",
+          turnError: "Internal 12345 messages per day.",
+        },
+        false,
+      ),
+    ).toMatchObject({ text: "Daily message limit reached", action: "billing" });
+  });
   test("only trusted account metadata offers billing or usage options", () => {
     for (const code of [
       "SANDBOX_CAPACITY_UNAVAILABLE",
