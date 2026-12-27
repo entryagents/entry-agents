@@ -1,6 +1,6 @@
 import { createRoot } from "react-dom/client";
 import { AdminImageModelSection } from "@/app/settings/admin/admin-image-model-section";
-import { ModelSelectorImageView } from "@/components/model-selector-image-view";
+import { ImageModelPreference } from "@/components/image-model-preference";
 import { safeImageModelPolicy } from "@/lib/media/image-model-policy";
 import { SWRConfig } from "swr";
 
@@ -63,11 +63,26 @@ const user = {
   eligibleModels: state === "denied" || state === "outage" ? [] : models,
   defaultModelId:
     state === "denied" || state === "outage" ? null : models[1]!.id,
-  preferredModelId: state === "stale" ? "removed-model" : null,
-  resolvedModelId: state === "ready" ? models[1]!.id : null,
-  selection: state === "stale" ? "unavailable" : "default",
+  preferredModelId:
+    state === "stale" || state === "paused-stale"
+      ? "removed-model"
+      : state === "saved"
+        ? models[0]!.id
+        : null,
+  resolvedModelId:
+    state === "saved"
+      ? models[0]!.id
+      : state === "active"
+        ? models[1]!.id
+        : null,
+  selection:
+    state === "stale" || state === "paused-stale"
+      ? "unavailable"
+      : state === "saved"
+        ? "selected"
+        : "default",
   reason: state === "denied" ? "tier-disabled" : null,
-  runtimeEnabled: state === "active",
+  runtimeEnabled: !["ready", "paused-stale"].includes(state),
   catalogAvailable: state !== "outage",
 };
 const calls: Array<Record<string, unknown>> = [];
@@ -75,6 +90,7 @@ Object.assign(window, {
   fixtureImageAdmin: admin,
   fixtureImageUser: user,
   fixtureImageCalls: calls,
+  fixtureImageReads: 0,
 });
 globalThis.fetch = Object.assign(
   async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -100,6 +116,11 @@ globalThis.fetch = Object.assign(
       user.selection = modelId ? "selected" : "default";
       return Response.json({ modelId });
     }
+    Object.assign(window, {
+      fixtureImageReads: Number(Reflect.get(window, "fixtureImageReads")) + 1,
+    });
+    if (state === "request-error")
+      return Response.json({ error: "Fixture unavailable" }, { status: 503 });
     return Response.json(user);
   },
   { preconnect: () => {} },
@@ -112,10 +133,8 @@ createRoot(document.querySelector("#root")!).render(
       {screen === "admin" ? (
         <AdminImageModelSection />
       ) : (
-        <div className="w-full max-w-72 rounded-xl border">
-          <ModelSelectorImageView
-            onBack={() => calls.push({ method: "BACK" })}
-          />
+        <div className="grid w-full max-w-sm">
+          <ImageModelPreference />
         </div>
       )}
     </main>

@@ -29,8 +29,8 @@
   "counts": {
     "pages": 54,
     "routeFiles": 74,
-    "componentFiles": 349,
-    "modalHosts": 69,
+    "componentFiles": 350,
+    "modalHosts": 70,
     "renderers": 23,
     "railTabs": 8
   },
@@ -936,6 +936,7 @@
         "components/chat/turn-stop-notice.tsx",
         "components/chat/user-message-again.tsx",
         "components/chat/user-message-rewind.tsx",
+        "components/chat/workspace-recovery-notice.tsx",
         "components/client-telemetry-beacon.tsx",
         "components/close-pr-dialog.tsx",
         "components/cloud-backdrop.tsx",
@@ -961,6 +962,7 @@
         "components/github-reconnect-gate.tsx",
         "components/home-skeleton.tsx",
         "components/image-attachments-preview.tsx",
+        "components/image-model-preference.tsx",
         "components/inline-question-input.tsx",
         "components/merge-check-runs.tsx",
         "components/merge-pr-dialog-actions.tsx",
@@ -970,7 +972,6 @@
         "components/model-combobox.tsx",
         "components/model-selector-compact.tsx",
         "components/model-selector-context-view.tsx",
-        "components/model-selector-image-view.tsx",
         "components/model-selector-usage-view.tsx",
         "components/new-session-dialog.tsx",
         "components/permission-mode-selector.tsx",
@@ -1071,6 +1072,7 @@
         "components/billing/upgrade-limit-modal.tsx",
         "components/branch-picker-dialog.tsx",
         "components/chat/conversation-find-bar.tsx",
+        "components/chat/workspace-recovery-notice.tsx",
         "components/close-pr-dialog.tsx",
         "components/command-palette.tsx",
         "components/commit-dialog.tsx",
@@ -1256,6 +1258,10 @@
         {
           "sourceFile": "components/chat/conversation-find-bar.tsx",
           "markers": ["role=dialog"]
+        },
+        {
+          "sourceFile": "components/chat/workspace-recovery-notice.tsx",
+          "markers": ["FeedbackDialog"]
         },
         {
           "sourceFile": "components/close-pr-dialog.tsx",

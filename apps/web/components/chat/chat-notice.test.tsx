@@ -12,6 +12,12 @@ import { SableTurnView } from "./sable-turn-view";
 import { SandboxAdmissionNotice } from "@/components/sandbox/sandbox-admission-notice";
 import { SandboxCreateErrorBanner } from "@/app/sessions/[sessionId]/chats/[chatId]/sandbox-create-error-banner";
 
+import {
+  PROVISIONING_RECOVERY_REQUIRED_NOTICE,
+  PROVISIONING_STATE_UNKNOWN_NOTICE,
+  RETAINED_LEGACY_WORKSPACE_NOTICE,
+} from "@/lib/sandbox/provisioning-blockers";
+
 const noop = () => {};
 const checkNeutral = (html: string) => {
   expect(html).not.toMatch(
@@ -197,6 +203,57 @@ describe("compact chat notice presentation", () => {
     );
     expect(capped).toContain("View options");
     checkNeutral(capped);
+  });
+
+  test("only exact support-required states offer a manual report, never recovery or allocation", () => {
+    for (const turnError of [
+      PROVISIONING_RECOVERY_REQUIRED_NOTICE,
+      RETAINED_LEGACY_WORKSPACE_NOTICE,
+    ]) {
+      const notice = resolveTurnStopNotice(
+        { turnErrorCode: "WORKSPACE_RECOVERY_REQUIRED", turnError },
+        false,
+      )!;
+      expect(notice.action).toBe("report");
+      const own = renderToStaticMarkup(
+        <TurnStopNoticeRow notice={notice} showAction />,
+      );
+      const shared = renderToStaticMarkup(
+        <TurnStopNoticeRow notice={notice} />,
+      );
+      const banner = renderToStaticMarkup(
+        <SandboxCreateErrorBanner
+          error={{
+            message: turnError,
+            workspaceStatus: "WORKSPACE_RECOVERY_REQUIRED",
+          }}
+          onDismiss={noop}
+        />,
+      );
+      for (const html of [own, banner]) {
+        expect(html).toContain("Report issue");
+        expect(html).not.toContain("Retry request");
+        expect(html).not.toContain("Send feedback");
+        expect(html).not.toContain("Files saved");
+        checkNeutral(html);
+      }
+      expect(shared).not.toContain("Report issue");
+      expect(shared).not.toContain("Send feedback");
+    }
+    for (const turnError of [
+      PROVISIONING_STATE_UNKNOWN_NOTICE,
+      "Unverified failure",
+      `${PROVISIONING_RECOVERY_REQUIRED_NOTICE} extra`,
+    ]) {
+      const notice = resolveTurnStopNotice(
+        { turnErrorCode: "WORKSPACE_RECOVERY_REQUIRED", turnError },
+        false,
+      )!;
+      expect(notice.action).toBeUndefined();
+      expect(
+        renderToStaticMarkup(<TurnStopNoticeRow notice={notice} showAction />),
+      ).not.toContain("Report issue");
+    }
   });
 
   test("workspace failures never print arbitrary raw provider errors", () => {

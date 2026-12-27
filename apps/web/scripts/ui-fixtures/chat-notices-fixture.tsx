@@ -9,6 +9,11 @@ import { SandboxAdmissionNotice } from "@/components/sandbox/sandbox-admission-n
 import { resolveChatWorkspaceAdmissionPresentation } from "@/components/sandbox/workspace-admission-presentation";
 import type { WorkspaceAdmission } from "@/components/sandbox/sandbox-admission-client";
 
+import {
+  PROVISIONING_RECOVERY_REQUIRED_NOTICE,
+  RETAINED_LEGACY_WORKSPACE_NOTICE,
+} from "@/lib/sandbox/provisioning-blockers";
+
 const reserved: WorkspaceAdmission = {
   queueId: "fixture-admission",
   status: "reserved",
@@ -120,9 +125,32 @@ export function ChatNoticesFixture({
           metadata: { turnErrorCode: "WORKSPACE_RECOVERY_REQUIRED" },
         },
       ]
-    : active
-      ? [user, { id: "fixture-agent", role: "assistant", parts: toolParts }]
-      : [user];
+    : ["recovery", "readonly-recovery"].includes(state)
+      ? [
+          user,
+          {
+            id: "fixture-recovery",
+            role: "assistant",
+            parts: [
+              { type: "text", text: "Partial answer survives." },
+              ...toolParts,
+            ],
+            metadata: {
+              turnErrorCode: "WORKSPACE_RECOVERY_REQUIRED",
+              turnError: PROVISIONING_RECOVERY_REQUIRED_NOTICE,
+            },
+          },
+          { ...user, id: "fixture-recovery-user-two" },
+          {
+            id: "fixture-legacy-recovery",
+            role: "assistant",
+            parts: [{ type: "text", text: RETAINED_LEGACY_WORKSPACE_NOTICE }],
+            metadata: { turnErrorCode: "WORKSPACE_RECOVERY_REQUIRED" },
+          },
+        ]
+      : active
+        ? [user, { id: "fixture-agent", role: "assistant", parts: toolParts }]
+        : [user];
   return (
     <main
       id="chat-notices-fixture"
@@ -132,7 +160,7 @@ export function ChatNoticesFixture({
       <div id="fixture-transcript" className="flex-1 overflow-y-auto px-3 py-3">
         <ChatMessageFeed
           messages={turns}
-          readOnly={state === "readonly-limits"}
+          readOnly={state.startsWith("readonly-")}
           showStopNoticeAction={state !== "unowned-limits"}
           isStreaming={active}
           lastSendTimestamp={Date.now() - 22_000}

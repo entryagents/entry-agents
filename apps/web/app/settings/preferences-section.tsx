@@ -34,6 +34,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { ModelCombobox } from "@/components/model-combobox";
+import { ImageModelPreference } from "@/components/image-model-preference";
 import { useModelOptions } from "@/hooks/use-model-options";
 import { useSession } from "@/hooks/use-session";
 import {
@@ -1005,7 +1006,11 @@ export function PreferencesSection() {
   );
 }
 
-export function ModelPreferencesSection() {
+export function ModelPreferencesSection({
+  showImageModelPreference = false,
+}: {
+  showImageModelPreference?: boolean;
+}) {
   const state = usePreferencesSectionState();
 
   if (state.loading) {
@@ -1077,6 +1082,7 @@ export function ModelPreferencesSection() {
               /executor, /reviewer, /design).
             </p>
           </div>
+          {showImageModelPreference && <ImageModelPreference />}
         </div>
 
         <EnabledModelsSection

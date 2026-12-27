@@ -174,6 +174,86 @@ async function press(page, key) {
   // below verify the result; this permits the lifecycle animation to finish.
   await delay(175);
 }
+async function textSelectorCheck(page, viewport, _theme, _state, name) {
+  await focus(page, "[data-composer-model]");
+  await press(page, "Enter");
+  const panel = viewport.mobile
+    ? "[data-slot=drawer-content]"
+    : "[data-slot=popover-content]";
+  const context = panel + ' button[aria-label^="Context"]';
+  await page.wait(`document.querySelector(${JSON.stringify(context)})`);
+  await delay(300);
+  const geometry = await page.evaluate(
+    `(()=>{const p=document.querySelector(${JSON.stringify(panel)}),r=p.getBoundingClientRect(),row=p.querySelector('button[aria-label^="Context"]'),footer=row.parentElement,f=footer.getBoundingClientRect(),list=p.querySelector('[cmdk-list]');return {height:r.height,width:r.width,top:r.top,bottom:r.bottom,left:r.left,right:r.right,viewportW:innerWidth,viewportH:innerHeight,footerHeight:f.height,footerRows:[...footer.querySelectorAll('button')].map(b=>b.innerText.trim()),listHeight:list.getBoundingClientRect().height,text:p.innerText,context:row.getAttribute('aria-label')}})()`,
+  );
+  await capture(page, name + "-model");
+  assert.ok(
+    !geometry.text.includes("Image models") && geometry.footerRows.length === 2,
+    "Text selector has only Context and View usage: " +
+      JSON.stringify(geometry),
+  );
+  assert.ok(
+    geometry.footerRows[0].startsWith("Context") &&
+      geometry.footerRows[1] === "View usage",
+  );
+  assert.ok(geometry.context.includes("95% used, near limit"));
+  between(
+    geometry.height,
+    viewport.mobile ? 228 : 131,
+    viewport.mobile ? 233 : 136,
+    "Prior compact text-selector height",
+  );
+  between(
+    geometry.footerHeight,
+    viewport.mobile ? 88 : 64,
+    viewport.mobile ? 90 : 66,
+    "Only two compact footer rows",
+  );
+  assert.ok(
+    geometry.text.includes("Auto") &&
+      geometry.text.includes("Smart route") &&
+      geometry.text.includes("A very long model name") &&
+      geometry.text.includes("High"),
+    "Text model controls retained",
+  );
+
+  assert.ok(
+    geometry.left >= -1 &&
+      geometry.right <= geometry.viewportW + 1 &&
+      geometry.top >= -1 &&
+      geometry.bottom <= geometry.viewportH + 1,
+    "Selector stays within viewport",
+  );
+  await focus(page, context);
+  await press(page, "Enter");
+  await page.wait(
+    "document.activeElement.getAttribute('aria-label')==='Back to model selection'",
+  );
+  await bodyContains(page, "Cache write");
+  await press(page, "Enter");
+  await page.wait(`document.activeElement.matches(${JSON.stringify(context)})`);
+  await activate(
+    page,
+    `[...document.querySelectorAll(${JSON.stringify(panel + " button")})].find(b=>b.innerText.trim()==='View usage')`,
+  );
+  await bodyContains(page, "Usage");
+  await activate(
+    page,
+    `[...document.querySelectorAll(${JSON.stringify(panel + " button")})].find(b=>b.innerText.trim()==='Usage')`,
+  );
+  await page.wait(`document.querySelector(${JSON.stringify(context)})`);
+  await press(page, "Escape");
+  await page.wait(`!document.querySelector(${JSON.stringify(panel)})`);
+  // The pre-existing desktop close callback returns to the composer draft.
+  // The mobile drawer returns to its own model trigger.
+  await page.wait(
+    viewport.mobile
+      ? "document.activeElement.hasAttribute('data-composer-model')"
+      : "document.activeElement.matches('.sable-cmp-card textarea')",
+  );
+  return geometry;
+}
+
 async function composerCheck(page, viewport, theme, state, name) {
   await page.wait(
     "document.querySelector('.composer-controls') && document.querySelector('.sable-cmp-card textarea')",
@@ -929,6 +1009,52 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
         `document.querySelectorAll('[data-chat-notice] a[href="/settings/billing"]').length`,
       ),
       0,
+    );
+  } else if (["recovery", "readonly-recovery"].includes(state)) {
+    await bodyContains(page, "Partial answer survives.");
+    await bodyContains(page, "Workspace setup needs recovery");
+    await bodyContains(
+      page,
+      "Previous setup ended; no replacement was started.",
+    );
+    await bodyContains(page, "Previous workspace needs recovery");
+    await bodyContains(
+      page,
+      "Old provider retired. File recovery is unverified.",
+    );
+    assert.ok(
+      !(await text()).includes(
+        "Original workspace reference retained. Contact support.",
+      ),
+    );
+    assert.ok(!(await text()).includes("Retry request"));
+    const reports =
+      "[...document.querySelectorAll('[data-chat-notice] button')].filter(b=>b.innerText.trim()==='Report issue')";
+    equal(
+      await page.evaluate(`${reports}.length`),
+      state === "recovery" ? 2 : 0,
+    );
+    if (state === "recovery") {
+      await activate(page, `${reports}[0]`);
+      await page.wait("Boolean(document.querySelector('[role=dialog]'))");
+      await bodyContains(page, "Send feedback");
+      const dialog = await page.evaluate(
+        `(()=>{const d=document.querySelector('[role=dialog]'),r=d.getBoundingClientRect();return {fits:r.left>=0&&r.top>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,empty:d.querySelector('textarea').value==='',containsFocus:d.contains(document.activeElement)}})()`,
+      );
+      assert.ok(
+        dialog.fits && dialog.empty && dialog.containsFocus,
+        JSON.stringify(dialog),
+      );
+      await press(page, "Escape");
+      await page.wait("!document.querySelector('[role=dialog]')");
+      await page.wait(`document.activeElement===${reports}[0]`);
+    }
+    equal(
+      await page.evaluate(
+        "window.fixtureCalls.filter(x=>x[0]==='fetch'&&(x[1]==='/api/feedback'||x[1].startsWith('/api/sandbox'))).length",
+      ),
+      0,
+      "Opening or dismissing the report must not submit feedback or touch a workspace",
     );
   } else if (state === "transport") {
     await bodyContains(page, "Retry");
@@ -2674,6 +2800,8 @@ try {
         "limits",
         "readonly-limits",
         "unowned-limits",
+        "recovery",
+        "readonly-recovery",
         "transport",
         "reconnecting",
         "gate",
@@ -2827,6 +2955,25 @@ try {
       state,
       publicCheck,
     );
+  for (const viewport of [
+    ...viewports,
+    {
+      name: "desktop1440",
+      width: 1440,
+      height: 900,
+      mobile: false,
+      panelWidth: "100%",
+    },
+  ])
+    for (const theme of ["light", "dark"])
+      await runCase(
+        origin,
+        "composer",
+        viewport,
+        theme,
+        "text-selector",
+        textSelectorCheck,
+      );
   const passed = report.filter((item) => item.passed).length;
   console.log(
     `UI fixture contracts: ${passed}/${report.length} passed${mutateSpacing ? " (spacing mutation injected)" : ""}`,

@@ -84,7 +84,9 @@ try {
     ? scenarios.filter((x) => x.state === "stale-draft")
     : process.argv.includes("--profile-only")
       ? scenarios.filter((x) => x.path === "profile")
-      : scenarios) {
+      : process.argv.includes("--models-only")
+        ? scenarios.filter((x) => x.path === "models")
+        : scenarios) {
     const page = await createPage(browser, origin, v);
     try {
       const query = new URLSearchParams({
@@ -162,6 +164,20 @@ try {
               ),
             );
           }
+        }
+        if (path === "models") {
+          assert.equal(
+            await page.evaluate(
+              'Boolean(document.querySelector("#preferred-image-model"))',
+            ),
+            false,
+            "Hard-off runtime adds no image setting",
+          );
+          assert.equal(
+            data.calls.some((x) => x.url === "/api/settings/image-models"),
+            false,
+            "Hard-off settings never request the image catalog",
+          );
         }
         if (path === "models" && state === "ready") {
           assert.equal(data.slider.value, "73");

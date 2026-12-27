@@ -5,7 +5,8 @@ import {
 } from "@/components/chat/chat-notice";
 import type { SandboxCreateErrorDetails } from "./sandbox-create";
 import { isSafeHttpUrl, sanitizeInternalRedirect } from "@/lib/redirect-safety";
-import { PROVISIONING_STATE_UNKNOWN_NOTICE } from "@/lib/sandbox/provisioning-blockers";
+import { resolveWorkspaceRecoveryNotice } from "@/components/chat/workspace-recovery-policy";
+import { WorkspaceRecoveryReportAction } from "@/components/chat/workspace-recovery-notice";
 
 function isSafeActionUrl(url: string): boolean {
   if (sanitizeInternalRedirect(url, "") === url) {
@@ -25,17 +26,10 @@ function resolveWorkspaceNotice(
     case "WORKSPACE_SETUP_IN_PROGRESS":
       return { text: "Workspace still starting", kind: "status" as const };
     case "WORKSPACE_RECOVERY_REQUIRED":
-      return error.message === PROVISIONING_STATE_UNKNOWN_NOTICE
-        ? {
-            text: "Workspace status unverified",
-            detail: "Retry shortly.",
-            kind: "status" as const,
-          }
-        : {
-            text: "Workspace needs recovery",
-            detail: "Contact support.",
-            kind: "status" as const,
-          };
+      return {
+        ...resolveWorkspaceRecoveryNotice(error.message),
+        kind: "status" as const,
+      };
     case "SANDBOX_ADMISSION_RECOVERY_REQUIRED":
       return {
         text: "Workspace allocation unverified",
@@ -100,8 +94,13 @@ export function SandboxCreateErrorBanner({
       onDismiss={onDismiss}
       dismissLabel="Dismiss workspace notice"
       action={
-        onViewOptions || actionUrl ? (
+        ("action" in notice && notice.action === "report") ||
+        onViewOptions ||
+        actionUrl ? (
           <>
+            {"action" in notice && notice.action === "report" && (
+              <WorkspaceRecoveryReportAction />
+            )}
             {onViewOptions && (
               <button
                 type="button"
