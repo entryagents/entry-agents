@@ -3,7 +3,7 @@ import {
   managedFeatureForSessionKind,
   managedFeatureDeniedResponse,
 } from "@/lib/billing/managed-feature-access";
-import { and, desc, eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { SAVED_PROMPT_FAILURE_NOTICE } from "@/lib/chat/queue-failure-notice";
 import { db } from "@/lib/db/client";
 import { chats, chatMessages, chatSteeringInbox } from "@/lib/db/schema";
@@ -13,6 +13,12 @@ import {
   type QueuedPrompt,
 } from "@/lib/chat/queue-mutations";
 import { getChatById } from "@/lib/db/sessions";
+import {
+  admitQueuedPrompt,
+  MAX_QUEUED_PROMPTS,
+  normalizeQueuedPrompts as normalize,
+  queueContinuityShadowEnabled,
+} from "@/lib/db/queue-continuity";
 import {
   type ChatRecord,
   requireAuthenticatedUser,
@@ -29,29 +35,9 @@ import {
  * without depending on client connectivity.
  */
 
-const MAX_QUEUED_PROMPTS = 20;
 const MAX_TEXT_LENGTH = 8_000;
 
-/** Result of the POST enqueue — the full flag must be read under the lock. */
-type QueuePostOutcome = {
-  full: boolean;
-  queued: QueuedPrompt[];
-};
-
 type RouteContext = { params: Promise<{ chatId: string }> };
-
-function normalize(value: unknown): QueuedPrompt[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter(
-    (item): item is QueuedPrompt =>
-      !!item &&
-      typeof item === "object" &&
-      typeof (item as QueuedPrompt).id === "string" &&
-      typeof (item as QueuedPrompt).text === "string" &&
-      !!(item as QueuedPrompt).payload &&
-      typeof (item as QueuedPrompt).payload === "object",
-  );
-}
 
 async function readQueue(chatId: string): Promise<QueuedPrompt[]> {
   const rows = await db
@@ -242,62 +228,46 @@ export async function POST(req: Request, context: RouteContext) {
     );
   }
 
-  const outcome = await withQueuedPrompts(
-    auth.chatId,
-    async (
-      queued,
-      tx,
-    ): Promise<{ next: QueuedPrompt[]; result: QueuePostOutcome }> => {
-      // An acknowledgement may have been lost after the queue worker already
-      // persisted this exact user message. Do not re-enqueue it.
-      if (typeof body.id === "string" && body.id) {
-        if (queued.some((item) => item.id === body.id))
-          return { next: queued, result: { full: false, queued } };
-        const [consumed] = await tx
-          .select({ id: chatMessages.id })
-          .from(chatMessages)
-          .where(
-            and(
-              eq(chatMessages.id, body.id),
-              eq(chatMessages.chatId, auth.chatId),
-              eq(chatMessages.role, "user"),
-            ),
-          )
-          .limit(1);
-        if (consumed) return { next: queued, result: { full: false, queued } };
-      }
-      if (queued.length >= MAX_QUEUED_PROMPTS) {
-        return { next: queued, result: { full: true, queued } };
-      }
-
-      const prompt: QueuedPrompt = {
-        id:
-          typeof body.id === "string" && body.id
-            ? body.id
-            : crypto.randomUUID(),
-        text,
-        payload: body.payload,
-        modelId: typeof body.modelId === "string" ? body.modelId : null,
-        reasoningEffort:
-          typeof body.reasoningEffort === "string" && body.reasoningEffort
-            ? body.reasoningEffort
-            : null,
-        createdAt: new Date().toISOString(),
-      };
-
-      const next = queued.some((item) => item.id === prompt.id)
-        ? queued
-        : [...queued, prompt];
-
-      return { next, result: { full: false, queued: next } };
-    },
-  );
-
-  if (outcome.full) {
+  const clientSuppliedId = typeof body.id === "string" && !!body.id;
+  const prompt: QueuedPrompt = {
+    id: clientSuppliedId ? (body.id as string) : crypto.randomUUID(),
+    text,
+    payload: body.payload,
+    modelId: typeof body.modelId === "string" ? body.modelId : null,
+    reasoningEffort:
+      typeof body.reasoningEffort === "string" && body.reasoningEffort
+        ? body.reasoningEffort
+        : null,
+    createdAt: new Date().toISOString(),
+  };
+  const outcome = await admitQueuedPrompt(db, {
+    chatId: auth.chatId,
+    userId: auth.userId,
+    sessionId: auth.sessionRecord.id,
+    prompt,
+    clientSuppliedId,
+    shadowEnabled: queueContinuityShadowEnabled(auth.userId),
+  });
+  if (outcome.kind === "full") {
     return Response.json(
       { error: `Queue is full (${MAX_QUEUED_PROMPTS} messages)` },
       { status: 409 },
     );
+  }
+  if (outcome.kind === "conflict") {
+    return Response.json(
+      { error: "Queued prompt ID was already used for a different request" },
+      { status: 409 },
+    );
+  }
+  if (outcome.kind === "invalid") {
+    return Response.json(
+      { error: "Queued prompt ID or payload exceeds admission limits" },
+      { status: 400 },
+    );
+  }
+  if (outcome.kind === "not_found") {
+    return Response.json({ error: "Chat not found" }, { status: 404 });
   }
 
   let queued = outcome.queued;
