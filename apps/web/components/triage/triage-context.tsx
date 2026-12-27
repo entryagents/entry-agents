@@ -1,5 +1,7 @@
 "use client";
 
+import { isImeComposing } from "@/lib/ime-keyboard";
+
 import {
   createContext,
   type ReactNode,
@@ -55,6 +57,7 @@ export function TriageProvider({ children }: { children: ReactNode }) {
   // Global Ctrl+I / Cmd+I shortcut to toggle the Triage Deck.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeComposing(e)) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
         if (e.key.toLowerCase() === "i") {
           e.preventDefault();

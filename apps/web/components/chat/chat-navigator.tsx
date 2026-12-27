@@ -1,5 +1,7 @@
 "use client";
 
+import { isImeComposing } from "@/lib/ime-keyboard";
+
 import "./navigator.css";
 import {
   memo,
@@ -271,6 +273,7 @@ export const ChatNavigator = memo(function ChatNavigator({
   // Alt+Up / Alt+Down stepping between user messages.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeComposing(e)) return;
       if (!e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
       if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
       const sc = scrollerRef.current;

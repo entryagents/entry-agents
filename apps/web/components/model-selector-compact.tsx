@@ -1,5 +1,7 @@
 "use client";
 
+import { isImeComposing } from "@/lib/ime-keyboard";
+
 import {
   CheckIcon,
   ChevronDown,
@@ -117,6 +119,7 @@ export function ModelSelectorCompact({
     if (disabled) return;
 
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (isImeComposing(event)) return;
       const isModelShortcut =
         event.metaKey &&
         event.altKey &&

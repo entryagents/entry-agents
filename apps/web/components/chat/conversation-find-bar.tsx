@@ -1,5 +1,7 @@
 "use client";
 
+import { isImeComposing } from "@/lib/ime-keyboard";
+
 import "./find.css";
 import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
 import {
@@ -228,6 +230,7 @@ export function ConversationFindBar({
   // Intercept Cmd/Ctrl+F globally for the active chat pane.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeComposing(e)) return;
       if (
         (e.metaKey || e.ctrlKey) &&
         !e.altKey &&

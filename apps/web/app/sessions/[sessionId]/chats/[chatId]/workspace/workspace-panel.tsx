@@ -1,5 +1,7 @@
 "use client";
 
+import { isImeComposing } from "@/lib/ime-keyboard";
+
 import "./rail.css";
 import { Loader2, PanelRight, X } from "lucide-react";
 import dynamic from "next/dynamic";
@@ -216,6 +218,7 @@ export function WorkspacePanel({
   // Global Alt+1..7 and Cmd/Ctrl+P shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isImeComposing(e)) return;
       if (e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
         const n = Number(e.key);
         if (n >= 1 && n <= RAIL_TABS.length) {
