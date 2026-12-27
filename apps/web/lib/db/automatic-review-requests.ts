@@ -15,6 +15,7 @@ import {
 } from "./schema";
 import {
   AUTOMATIC_REVIEW_BILLING_RETRY_REASON,
+  AUTOMATIC_REVIEW_STALE_RETRY_REASON,
   automaticRequestId,
   automaticScopeKey,
   type AutomaticReviewRequest,
@@ -316,7 +317,11 @@ export async function discardUnstartedAutomaticReview(
 export async function requeueUnstartedAutomaticReview(
   id: string,
   claimToken: string,
-): Promise<boolean> {
+  staleBefore?: Date,
+): Promise<AutomaticPrReviewRequestRow | null> {
+  const reason = staleBefore
+    ? AUTOMATIC_REVIEW_STALE_RETRY_REASON
+    : AUTOMATIC_REVIEW_BILLING_RETRY_REASON;
   return db.transaction(async (tx) => {
     const [claim] = await tx
       .select()
@@ -326,16 +331,17 @@ export async function requeueUnstartedAutomaticReview(
           eq(requests.id, id),
           eq(requests.state, "claimed"),
           eq(requests.claimToken, claimToken),
+          staleBefore ? lt(requests.updatedAt, staleBefore) : undefined,
         ),
       )
       .for("update");
-    if (!claim) return false;
+    if (!claim) return null;
     if (claim.reviewRunId) {
       const [review] = await tx
         .update(prReviewRuns)
         .set({
           status: "failed",
-          errorMessage: AUTOMATIC_REVIEW_BILLING_RETRY_REASON,
+          errorMessage: reason,
           completedAt: new Date(),
         })
         .where(
@@ -387,7 +393,7 @@ export async function requeueUnstartedAutomaticReview(
         claimToken: null,
         hookToken: null,
         reviewRunId: null,
-        reason: AUTOMATIC_REVIEW_BILLING_RETRY_REASON,
+        reason,
         updatedAt: new Date(),
       })
       .where(
@@ -395,11 +401,12 @@ export async function requeueUnstartedAutomaticReview(
           eq(requests.id, id),
           eq(requests.state, "claimed"),
           eq(requests.claimToken, claimToken),
+          staleBefore ? lt(requests.updatedAt, staleBefore) : undefined,
         ),
       )
-      .returning({ id: requests.id });
+      .returning();
     if (!requeued) throw new Error("Unstarted automatic review claim changed");
-    return true;
+    return requeued;
   });
 }
 

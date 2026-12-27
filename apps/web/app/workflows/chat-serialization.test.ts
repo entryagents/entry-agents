@@ -255,10 +255,10 @@ describe("durable execution workflow hygiene", () => {
     ).text();
     const dequeue = postFinish.slice(
       postFinish.indexOf(
-        "export async function dequeueNextQueuedUserMessageInternal",
+        "export async function dequeueQueuedPromptWithAdmission",
       ),
       postFinish.indexOf(
-        "export async function dequeueNextQueuedUserMessageStep",
+        "export async function dequeueNextQueuedUserMessageInternal",
       ),
     );
     expect(dequeue).toContain("db.transaction");
@@ -266,6 +266,12 @@ describe("durable execution workflow hygiene", () => {
       dequeue.indexOf(".update(chats)"),
     );
     expect(dequeue).not.toContain("persistUserMessage");
+    expect(dequeue.indexOf('.for("share")')).toBeLessThan(
+      dequeue.indexOf('.for("update", { of: chats })'),
+    );
+    expect(dequeue.indexOf("evaluateManagedFeatureAccess({")).toBeLessThan(
+      dequeue.indexOf(".insert(chatMessages)"),
+    );
   });
 
   test("Vercel durable workflow transport has request cancellation disabled while chat HTTP cancellation stays scoped", async () => {

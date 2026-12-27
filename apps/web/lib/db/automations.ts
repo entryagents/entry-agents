@@ -1,7 +1,10 @@
 import { and, desc, eq, inArray, lt, ne, or, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { db } from "./client";
-import { AUTOMATIC_REVIEW_BILLING_RETRY_REASON } from "@/lib/review/automatic-request";
+import {
+  AUTOMATIC_REVIEW_BILLING_RETRY_REASON,
+  AUTOMATIC_REVIEW_STALE_RETRY_REASON,
+} from "@/lib/review/automatic-request";
 import { managedFeatureCandidateFilter } from "./managed-feature-candidate-filter";
 import {
   automationMemory,
@@ -562,6 +565,7 @@ export async function findExistingPrReviewRunForSha(params: {
           inArray(prReviewRuns.triggerType, ["pr_opened", "pr_synchronize"]),
           sql`${prReviewRuns.errorMessage} IS DISTINCT FROM ${DEFERRED_PR_REVIEW_REASON}`,
           sql`${prReviewRuns.errorMessage} IS DISTINCT FROM ${AUTOMATIC_REVIEW_BILLING_RETRY_REASON}`,
+          sql`${prReviewRuns.errorMessage} IS DISTINCT FROM ${AUTOMATIC_REVIEW_STALE_RETRY_REASON}`,
         ),
       ),
     ),

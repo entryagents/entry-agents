@@ -480,11 +480,44 @@ async function reconcileAutomaticReviewReceipt(
     };
   }
   if (receipt.state === "claimed" && receipt.claimToken) {
-    await discardUnstartedAutomaticReview(
+    const staleBefore = new Date(Date.now() - 10 * 60_000);
+    if (receipt.updatedAt.getTime() >= staleBefore.getTime())
+      return { triggered: false, reason: "Automatic review already claimed." };
+    // An explicitly stopped staged review cannot be retried.
+    if (receipt.reviewRunId) {
+      const review = await getPrReviewRunById(receipt.reviewRunId);
+      if (
+        review?.userId === receipt.userId &&
+        review.status === "cancelled" &&
+        !review.workflowRunId
+      ) {
+        await discardUnstartedAutomaticReview(
+          receipt.id,
+          receipt.claimToken,
+          staleBefore,
+        );
+        return {
+          triggered: false,
+          reason: "Cancelled automatic review will not restart.",
+        };
+      }
+    }
+    // CAS requeue only while still claimed, stale and provably unstarted.
+    // A concurrent owner crossing the starting marker wins, never retries.
+    const recovered = await requeueUnstartedAutomaticReview(
       receipt.id,
       receipt.claimToken,
-      new Date(Date.now() - 10 * 60_000),
-    );
+      staleBefore,
+    ).catch(() => null);
+    if (recovered) return reconcileAutomaticReviewReceipt(recovered);
+    console.warn("[auto-review] Stale claim could not be safely requeued", {
+      requestId: receipt.id,
+    });
+    return {
+      triggered: false,
+      reason:
+        "Stale automatic claim requires reconciliation; no duplicate start.",
+    };
   }
   if (receipt.state !== "pending")
     return { triggered: false, reason: "Automatic review already claimed." };
@@ -691,9 +724,9 @@ async function settleUnavailableAutomaticReview(
 ): Promise<string> {
   const requeued = claim.claimToken
     ? await requeueUnstartedAutomaticReview(claim.id, claim.claimToken).catch(
-        () => false,
+        () => null,
       )
-    : false;
+    : null;
   if (requeued) return reason;
   console.warn(
     "[auto-review] Could not confirm unpaid claim requeue; reconciliation needed",

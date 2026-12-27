@@ -343,7 +343,7 @@ export async function POST(req: Request, context: RouteContext) {
       });
       started = startedRun.started;
       blockedReason = startedRun.blockedReason;
-      if (started) {
+      if (started || blockedReason) {
         queued = await readQueue(auth.chatId).catch(() => outcome.queued);
       }
     } catch {

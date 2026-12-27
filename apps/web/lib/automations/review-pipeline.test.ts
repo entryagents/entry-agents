@@ -178,6 +178,7 @@ mock.module("@/lib/db/automatic-review-requests", () => ({
     const row = {
       id,
       payload,
+      userId: payload.userId,
       state: "pending",
       createdAt: new Date(),
       updatedAt: new Date(),
@@ -203,6 +204,7 @@ mock.module("@/lib/db/automatic-review-requests", () => ({
       return undefined;
     Object.assign(row, {
       state: "claimed",
+      updatedAt: new Date(),
       claimToken: "claim-" + id,
       hookToken: "hook-" + id,
     });
@@ -260,20 +262,42 @@ mock.module("@/lib/db/automatic-review-requests", () => ({
     Object.assign(row, { state, reason });
     return row;
   },
-  discardUnstartedAutomaticReview: async (id: string, _claim: string) => {
+  discardUnstartedAutomaticReview: async (
+    id: string,
+    token: string,
+    staleBefore?: Date,
+  ) => {
     const row = intents.get(id);
-    if (row?.state === "claimed") {
+    if (
+      row?.state === "claimed" &&
+      row.claimToken === token &&
+      (!staleBefore || (row.updatedAt as Date) < staleBefore)
+    ) {
       row.state = "discarded";
       if (row.reviewRunId && run?.id === row.reviewRunId)
         run = { ...run, status: "failed" };
     }
     return row;
   },
-  requeueUnstartedAutomaticReview: async (id: string, token: string) => {
+  requeueUnstartedAutomaticReview: async (
+    id: string,
+    token: string,
+    staleBefore?: Date,
+  ) => {
     if (failRequeue) throw new Error("fixture DB outage");
     const row = intents.get(id);
-    if (!row || row.state !== "claimed" || row.claimToken !== token)
-      return false;
+    if (
+      !row ||
+      row.state !== "claimed" ||
+      row.claimToken !== token ||
+      (staleBefore && (row.updatedAt as Date) >= staleBefore)
+    )
+      return null;
+    if (
+      row.reviewRunId &&
+      (run?.status !== "queued" || run?.workflowRunId || chat?.activeStreamId)
+    )
+      throw new Error("Unstarted review ownership changed");
     if (row.reviewRunId && run?.id === row.reviewRunId) {
       run = { ...run, status: "failed" };
       requeuedReviewRuns.push(run);
@@ -285,8 +309,9 @@ mock.module("@/lib/db/automatic-review-requests", () => ({
       claimToken: null,
       hookToken: null,
       reviewRunId: null,
+      updatedAt: new Date(),
     });
-    return true;
+    return row;
   },
   touchAutomaticReviewRequest: async (id: string) => {
     touched.add(id);
@@ -1170,4 +1195,40 @@ test("DB failure while requeueing retains claimed receipt and cannot start a pai
   expect(intents.get(sha)?.state).toBe("claimed");
   expect(startCount).toBe(0);
   expect(requeuedReviewRuns).toHaveLength(0);
+  failRequeue = false;
+  // A fresh claim cannot be stolen.
+  expect(await reconcileDeferredAutomaticReviews()).toBe(0);
+  expect(intents.get(sha)?.state).toBe("claimed");
+  const receipt = intents.get(sha)!;
+  receipt.updatedAt = new Date(Date.now() - 11 * 60_000);
+  expect(await reconcileDeferredAutomaticReviews()).toBe(1);
+  expect(await reconcileDeferredAutomaticReviews()).toBe(0);
+  expect(startCount).toBe(1);
+});
+
+test("stale explicitly cancelled staged review is discarded, never restarted", async () => {
+  unavailableReads.add(5);
+  failRequeue = true;
+  await event();
+  failRequeue = false;
+  if (!run) throw new Error("missing fixture review");
+  Object.assign(run, { status: "cancelled" });
+  intents.get(sha)!.updatedAt = new Date(Date.now() - 11 * 60_000);
+  expect(await reconcileDeferredAutomaticReviews()).toBe(0);
+  expect(intents.get(sha)?.state).toBe("discarded");
+  expect(startCount).toBe(0);
+});
+
+test("stale starting receipt remains ambiguous and cannot be requeued", async () => {
+  unavailableReads.add(5);
+  failRequeue = true;
+  await event();
+  failRequeue = false;
+  Object.assign(intents.get(sha)!, {
+    state: "starting",
+    updatedAt: new Date(Date.now() - 11 * 60_000),
+  });
+  expect(await reconcileDeferredAutomaticReviews()).toBe(0);
+  expect(intents.get(sha)?.state).toBe("starting");
+  expect(startCount).toBe(0);
 });

@@ -1321,31 +1321,122 @@ export function normalizeStoredChatMessage(row: {
   } as WebAgentUIMessage;
 }
 
-export async function dequeueNextQueuedUserMessageInternal(
-  chatId: string,
-): Promise<DequeuedUserPrompt | null> {
-  "use step";
+type QueuedPromptAdmission = {
+  dequeued: DequeuedUserPrompt | null;
+  blockedReason?: string;
+};
 
+/** Admission, exact user-message persistence and queue consumption commit
+ * together. A managed feature's billed owner row stays locked until commit;
+ * unavailable billing or a denied plan never mutates the queue. */
+export async function dequeueQueuedPromptWithAdmission(
+  chatId: string,
+  expected?: {
+    sessionId: string;
+    userId: string;
+    kind: string;
+    allowFromCancelled?: boolean;
+  },
+): Promise<QueuedPromptAdmission> {
+  let verifyingBilling = false;
+  const unavailable =
+    "Plan verification is temporarily unavailable. Try again shortly.";
   try {
     const { and, eq } = await import("drizzle-orm");
     const { db } = await import("@/lib/db/client");
-    const { chats, chatMessages } = await import("@/lib/db/schema");
+    const { chats, chatMessages, sessions, users } =
+      await import("@/lib/db/schema");
+    const { evaluateManagedFeatureAccess, managedFeatureForSessionKind } =
+      await import("@/lib/billing/managed-feature-access");
 
     const popped = await db.transaction(async (tx) => {
+      // Match the repository's user -> session/chat lock ordering (not
+      // chat -> user, which would deadlock session deletion/provisioning).
+      // Legacy callers without the owned-session snapshot discover it first.
+      const candidate = expected
+        ? {
+            sessionId: expected.sessionId,
+            ownerId: expected.userId,
+            kind: expected.kind,
+          }
+        : (
+            await tx
+              .select({
+                sessionId: sessions.id,
+                ownerId: sessions.userId,
+                kind: sessions.kind,
+              })
+              .from(chats)
+              .innerJoin(sessions, eq(sessions.id, chats.sessionId))
+              .where(eq(chats.id, chatId))
+              .limit(1)
+          )[0];
+      if (!candidate) return { dequeued: null };
+      const feature = managedFeatureForSessionKind(candidate.kind);
+      if (feature) {
+        verifyingBilling = true;
+        // Lock the authoritative owner row before chat lock so a downgrade,
+        // renewal, or admin change cannot cross the durable dequeue commit.
+        const [billing] = await tx
+          .select({
+            plan: users.plan,
+            billingCycleAnchor: users.billingCycleAnchor,
+            isAdmin: users.isAdmin,
+          })
+          .from(users)
+          .where(eq(users.id, candidate.ownerId))
+          .limit(1)
+          .for("share");
+        verifyingBilling = false;
+        if (!billing) return { dequeued: null, blockedReason: unavailable };
+        const access = evaluateManagedFeatureAccess({
+          feature,
+          plan: billing.plan,
+          billingCycleAnchor: billing.billingCycleAnchor,
+          isAdmin: billing.isAdmin,
+        });
+        if (!access.allowed)
+          return { dequeued: null, blockedReason: access.reason };
+      }
+
       // Row lock across read+pop+write: concurrent queue POSTs/DELETEs (and
       // other dequeue steps) take the same lock, so a prompt enqueued while
       // this step runs cannot be lost or double-executed.
       const rows = await tx
-        .select({ queuedPrompts: chats.queuedPrompts })
+        .select({
+          queuedPrompts: chats.queuedPrompts,
+          activeStreamId: chats.activeStreamId,
+          status: chats.status,
+          sessionId: sessions.id,
+          sessionStatus: sessions.status,
+          ownerId: sessions.userId,
+          kind: sessions.kind,
+          readOnlyGithub: sessions.readOnlyGithub,
+        })
         .from(chats)
+        .innerJoin(sessions, eq(sessions.id, chats.sessionId))
         .where(eq(chats.id, chatId))
         .limit(1)
-        .for("update");
+        .for("update", { of: chats });
 
-      const rawQueue = rows[0]?.queuedPrompts;
-      if (!Array.isArray(rawQueue) || rawQueue.length === 0) {
-        return null;
+      const row = rows[0];
+      if (
+        !row ||
+        row.sessionId !== candidate.sessionId ||
+        row.ownerId !== candidate.ownerId ||
+        row.kind !== candidate.kind ||
+        row.sessionStatus === "archived" ||
+        row.kind === "pr_review" ||
+        row.readOnlyGithub ||
+        (expected &&
+          (row.activeStreamId !== null ||
+            (!expected.allowFromCancelled && row.status === "cancelled")))
+      ) {
+        return { dequeued: null };
       }
+      const rawQueue = row.queuedPrompts;
+      if (!Array.isArray(rawQueue) || rawQueue.length === 0)
+        return { dequeued: null };
 
       const [first, ...rest] = rawQueue as Array<{
         id?: unknown;
@@ -1361,7 +1452,7 @@ export async function dequeueNextQueuedUserMessageInternal(
         typeof first.id !== "string" ||
         typeof first.text !== "string"
       ) {
-        return null;
+        return { dequeued: null };
       }
 
       const payload =
@@ -1398,7 +1489,7 @@ export async function dequeueNextQueuedUserMessageInternal(
       }
 
       if (parts.length === 0) {
-        return null;
+        return { dequeued: null };
       }
 
       const userMessage: WebAgentUIMessage = {
@@ -1451,24 +1542,32 @@ export async function dequeueNextQueuedUserMessageInternal(
           : null;
 
       return {
-        message: userMessage,
-        rawItem: first,
-        ...(queuedModelId ? { modelId: queuedModelId } : {}),
-        ...(queuedReasoningEffort
-          ? { reasoningEffort: queuedReasoningEffort }
-          : {}),
+        dequeued: withoutUndefined({
+          message: userMessage,
+          rawItem: first,
+          ...(queuedModelId ? { modelId: queuedModelId } : {}),
+          ...(queuedReasoningEffort
+            ? { reasoningEffort: queuedReasoningEffort }
+            : {}),
+        }),
       };
     });
 
-    if (!popped) {
-      return null;
-    }
-
     return withoutUndefined(popped);
   } catch (error) {
+    if (verifyingBilling) return { dequeued: null, blockedReason: unavailable };
     console.error("[workflow] Failed to dequeue next queued prompt:", error);
     throw error;
   }
+}
+
+// Preserve the original durable step return shape for replaying callers.
+export async function dequeueNextQueuedUserMessageInternal(
+  chatId: string,
+): Promise<DequeuedUserPrompt | null> {
+  "use step";
+  const result = await dequeueQueuedPromptWithAdmission(chatId);
+  return result.dequeued;
 }
 
 export async function dequeueNextQueuedUserMessageStep(
@@ -1501,33 +1600,31 @@ async function restoreQueuedPromptToFront(
   const { eq } = await import("drizzle-orm");
   const { db } = await import("@/lib/db/client");
   const { chats } = await import("@/lib/db/schema");
-  await db
-    .transaction(async (tx) => {
-      const rows = await tx
-        .select({ queuedPrompts: chats.queuedPrompts })
-        .from(chats)
-        .where(eq(chats.id, chatId))
-        .limit(1)
-        .for("update");
-      const current = Array.isArray(rows[0]?.queuedPrompts)
-        ? (rows[0].queuedPrompts as unknown[])
-        : [];
-      const alreadyPresent =
-        rawId !== null &&
-        current.some(
-          (item) =>
-            item &&
-            typeof item === "object" &&
-            "id" in item &&
-            (item as { id?: unknown }).id === rawId,
-        );
-      if (alreadyPresent) return;
-      await tx
-        .update(chats)
-        .set({ queuedPrompts: [rawItem, ...current] })
-        .where(eq(chats.id, chatId));
-    })
-    .catch(() => {});
+  await db.transaction(async (tx) => {
+    const rows = await tx
+      .select({ queuedPrompts: chats.queuedPrompts })
+      .from(chats)
+      .where(eq(chats.id, chatId))
+      .limit(1)
+      .for("update");
+    const current = Array.isArray(rows[0]?.queuedPrompts)
+      ? (rows[0].queuedPrompts as unknown[])
+      : [];
+    const alreadyPresent =
+      rawId !== null &&
+      current.some(
+        (item) =>
+          item &&
+          typeof item === "object" &&
+          "id" in item &&
+          (item as { id?: unknown }).id === rawId,
+      );
+    if (alreadyPresent) return;
+    await tx
+      .update(chats)
+      .set({ queuedPrompts: [rawItem, ...current] })
+      .where(eq(chats.id, chatId));
+  });
 }
 
 type StartNextQueuedWorkflowResult = {
@@ -1586,17 +1683,20 @@ export async function startNextQueuedWorkflowInternal(
       params.chatId,
     );
 
-    if (feature) {
-      // Recheck immediately before the durable pop after asynchronous setup.
-      const { getUserManagedFeatureAccess } =
-        await import("@/lib/billing/managed-feature-access-server");
-      const access = await getUserManagedFeatureAccess(params.userId, feature);
-      if (!access.allowed)
-        return { started: false, blockedReason: access.reason };
-    }
-    const dequeued = await dequeueNextQueuedUserMessageInternal(params.chatId);
+    const admission = await dequeueQueuedPromptWithAdmission(params.chatId, {
+      sessionId: params.sessionId,
+      userId: params.userId,
+      kind: session.kind,
+      allowFromCancelled: params.allowFromCancelled,
+    });
+    const dequeued = admission.dequeued;
     if (!dequeued) {
-      return { started: false };
+      return {
+        started: false,
+        ...(admission.blockedReason
+          ? { blockedReason: admission.blockedReason }
+          : {}),
+      };
     }
 
     await setChatRunStatus(params.chatId, "queued", {
@@ -1615,21 +1715,9 @@ export async function startNextQueuedWorkflowInternal(
       const { start, getRun } = await import("workflow/api");
       const { runAgentWorkflow } = await import("./chat");
 
-      if (feature) {
-        const { getUserManagedFeatureAccess } =
-          await import("@/lib/billing/managed-feature-access-server");
-        const access = await getUserManagedFeatureAccess(
-          params.userId,
-          feature,
-        );
-        if (!access.allowed) {
-          await restoreQueuedPromptToFront(params.chatId, dequeued.rawItem);
-          await setChatRunStatus(params.chatId, chat.status, {
-            onlyIfActiveStreamId: null,
-          }).catch(() => {});
-          return { started: false, blockedReason: access.reason };
-        }
-      }
+      // Managed eligibility was admitted atomically with the saved user
+      // message. A later plan change is handled by the workflow's fresh
+      // inference gate, which preserves that message and emits its notice.
       const nextRun = await start(
         runAgentWorkflow,
         [
@@ -1699,11 +1787,22 @@ export async function startNextQueuedWorkflowInternal(
           // Best-effort cleanup so an unclaimed run cannot execute twice on retry.
         }
       }
-      // Restore the popped item to the front of queuedPrompts on workflow start failure.
-      await restoreQueuedPromptToFront(params.chatId, dequeued.rawItem);
+      // Restore on workflow launch failure (not entitlement denial). If
+      // even this fails, the exact user message is already durable; report
+      // that instead of silently pretending its queue item was restored.
+      let restoreFailed = false;
+      try {
+        await restoreQueuedPromptToFront(params.chatId, dequeued.rawItem);
+      } catch (restoreError) {
+        restoreFailed = true;
+        console.error(
+          "[workflow] Could not restore saved prompt to queue:",
+          restoreError,
+        );
+      }
       await setChatRunStatus(
         params.chatId,
-        params.rethrowOnStartError ? "completed" : "failed",
+        restoreFailed || !params.rethrowOnStartError ? "failed" : "completed",
         {
           onlyIfActiveStreamId: null,
         },
@@ -1712,6 +1811,13 @@ export async function startNextQueuedWorkflowInternal(
         `[workflow] Failed to start next queued workflow for chat ${params.chatId}:`,
         error,
       );
+      if (restoreFailed) {
+        return {
+          started: false,
+          blockedReason:
+            "Your prompt is saved in the chat. Automatic queue retry could not be confirmed; reopen the chat to retry.",
+        };
+      }
       if (params.rethrowOnStartError) {
         throw error;
       }
