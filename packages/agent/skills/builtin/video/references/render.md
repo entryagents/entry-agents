@@ -34,9 +34,13 @@ For real recordings, trim to exact actions, redact sensitive material first and 
 
 ```bash
 python3 "$SK/scripts/film.py" proof "$JOB"
+# Optional fast early motion review, not a replacement for the master:
+python3 "$SK/scripts/film.py" draft "$JOB" > "$JOB/draft.log" 2>&1
 python3 "$SK/scripts/film.py" render "$JOB" > "$JOB/render.log" 2>&1
 tail -n 12 "$JOB/render.log"
 ```
+
+The explicit draft draws at 360p short-side, keeping the master design coordinate space and 30 fps, and encodes only the opening 30 seconds (or full film if shorter). It saves `draft/preview.mp4` and `draft/report.json`; the report identifies whether the output is an excerpt and the full planned duration. Draft cuts live in `.draft-cuts` and never overwrite `output/master.mp4` or master cuts. It is a rough motion review, not final-quality or full-length verification. Use proof frames for all scenes; custom code that reads physical canvas pixels may require checking at full resolution. An old/custom draw.cjs must explicitly support the draft capability; preserve your existing job rather than replacing its drawing code blindly. Skip draft entirely when the full render is short and already clearly specified. Final render stays unchanged.
 
 Use `--silent` for an expressly silent cut or a clearly identified visual proof. It requires null music, no effects, no voice and no enabled clip audio. The renderer rejects missing, too-short or silent requested audio. Long jobs run detached. Wait for successful completion. Resume interrupted renders with the same command. Completed eight-second sections are reused for unchanged inputs. A change to the project drawing files, plan or assets invalidates the cache. Move .cuts aside after updating dependencies. Do not run concurrent encoders against the same job.
 

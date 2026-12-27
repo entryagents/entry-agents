@@ -100,3 +100,33 @@ unchanged. The direct Node renderer separately refuses didactic proof
 directory and file links. These checks cover static pre-existing path
 manipulation; they are not a sandbox for malicious executable scene code or
 concurrent directory replacement by another process.
+
+## Direct rough preview performance
+
+The opt-in `draft` command renders 360p short-side at the same 30 fps and
+logical design coordinates, for at most the opening 30 seconds. It does not
+require the 1080p master or its two-pass preview encode. The draft is a
+separate verified MP4 under `draft/`, not a replacement for the master.
+Unchanged cuts are cached separately under `.draft-cuts/`.
+
+Local measurement on one CPU affinity (taskset -c 0, AMD EPYC 9V74,
+Node 24.24.0, Canvas 0.1.100, FFmpeg 7.1.6) with the same fresh,
+13.5-second/405-frame synthetic silent Echo template:
+
+| Command | Wall time | Verified result |
+| --- | ---: | --- |
+| `draft --silent` | 8.566 s | 640×360, 405 frames, 1,018,268 bytes |
+| `render --silent` | 44.606 s | 1920×1080 master, 405 frames, 3,009,994 bytes; 960×540 preview, 2,105,974 bytes |
+
+This is 5.21× faster to an early rough-playback file on this fixture, not a
+5.21× improvement in master rendering, model inference, sandbox startup, or
+end-to-end video production. At equal duration and frame rate, 360p writes
+one ninth as many raw RGBA bytes as 1080p. Actual runtime depends on scene
+complexity, live footage, audio, CPU, and dependency readiness. The benchmark
+made no AI model/media-provider calls and used no customer material.
+
+A fresh current skill/job supports the new command. Previously copied or
+customized drawing templates are deliberately preserved: the runner checks
+for an explicit draft capability before encoding, and reports a clear
+failure when the job does not support it. Do not overwrite a customer's
+existing drawing code to upgrade it.

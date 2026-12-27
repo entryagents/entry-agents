@@ -1,4 +1,10 @@
 // Work on a copy in the job directory. Add bespoke sequences in custom().
+// A separate capability handshake prevents a stale copied template from
+// emitting 1080p RGBA bytes into a 360p encoder.
+if (process.argv[2] === "draft-capability") {
+  process.stdout.write("entry-video-draft-v1\n");
+  return;
+}
 const fs = require("node:fs");
 const path = require("node:path");
 // Direct draw.cjs invocations enforce the same local asset boundary as film.py.
@@ -132,19 +138,19 @@ function custom({ scene, t, elapsed, index, ctx, width, height, accent, paper, d
 const { spawn } = require("node:child_process");
 const { ImageData } = require("@napi-rs/canvas");
 let plate = null;
-async function* clipFrames(scene, first, count) {
+async function* clipFrames(scene, first, count, rasterW = W, rasterH = H) {
   const start = (scene.in || 0) + (first - scene.start) / fps;
   const scale =
     scene.fit === "cover"
-      ? "scale=" + W + ":" + H + ":force_original_aspect_ratio=increase,crop=" + W + ":" + H
+      ? "scale=" + rasterW + ":" + rasterH + ":force_original_aspect_ratio=increase,crop=" + rasterW + ":" + rasterH
       : "scale=" +
-        W +
+        rasterW +
         ":" +
-        H +
+        rasterH +
         ":force_original_aspect_ratio=decrease,pad=" +
-        W +
+        rasterW +
         ":" +
-        H +
+        rasterH +
         ":(ow-iw)/2:(oh-ih)/2";
   const dec = spawn(
     "ffmpeg",
@@ -176,9 +182,9 @@ async function* clipFrames(scene, first, count) {
     dec.once("error", () => resolve(1));
     dec.once("close", resolve);
   });
-  const surface = createCanvas(W, H),
+  const surface = createCanvas(rasterW, rasterH),
     dc = surface.getContext("2d");
-  const data = new ImageData(W, H),
+  const data = new ImageData(rasterW, rasterH),
     buf = Buffer.from(data.data.buffer, data.data.byteOffset, data.data.byteLength);
   let used = 0,
     frames = 0;
@@ -435,8 +441,13 @@ async function main() {
       publishProof(directory, i, b);
     }
   } else {
-    const surface = createCanvas(W, H);
+    const mode = process.argv[2];
+    if (mode !== "render" && mode !== "draft") throw Error("Use proof, draft or render");
+    const rasterW = mode === "draft" ? W / 3 : W;
+    const rasterH = mode === "draft" ? H / 3 : H;
+    const surface = createCanvas(rasterW, rasterH);
     c = surface.getContext("2d");
+    c.scale(rasterW / W, rasterH / H);
     const start = Number(process.argv[3]),
       end = Number(process.argv[4]);
     if (!(start >= 0 && start < end && end <= total)) throw Error("Invalid frame interval");
@@ -451,7 +462,7 @@ async function main() {
         to = Math.min(end, s.end);
       if (to <= i) continue;
       if (s.kind === "clip") {
-        for await (const val of clipFrames(s, i, to - i)) {
+        for await (const val of clipFrames(s, i, to - i, rasterW, rasterH)) {
           plate = val;
           emit(i++);
         }

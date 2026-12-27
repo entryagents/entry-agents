@@ -615,7 +615,47 @@ test.skipIf(!nativeModules)(
       runFilm("init");
       symlinkSync(resolve(nativeModules), join(fixture, "node_modules"), "dir");
       runFilm("proof");
+      runFilm("draft", "--silent");
+      const draftPath = join(fixture, "draft", "preview.mp4");
+      const draftReport = JSON.parse(
+        readFileSync(join(fixture, "draft", "report.json"), "utf8"),
+      );
+      expect(draftReport).toMatchObject({
+        profile: "draft-360p30",
+        master: false,
+        excerpt: false,
+        source_seconds: 13.5,
+        preview: { frames: 405, dimensions: [640, 360], seconds: 13.5 },
+      });
+      expect(readFileSync(draftPath).length).toBeLessThan(3_100_000);
+      const draftBytes = readFileSync(draftPath);
       runFilm("render", "--silent");
+      expect(readFileSync(draftPath)).toEqual(draftBytes);
+      const masterPath = join(fixture, "output", "master.mp4");
+      const masterBytes = readFileSync(masterPath);
+      expect(runFilm("draft", "--silent")).toContain("reusing");
+      expect(readFileSync(masterPath)).toEqual(masterBytes);
+      expect(readFileSync(draftPath)).toEqual(draftBytes);
+      // A copied template from an older workspace may ignore the draft
+      // command. Reject it before encoding and preserve both outputs.
+      const drawPath = join(fixture, "draw.cjs");
+      const currentDrawing = readFileSync(drawPath, "utf8");
+      writeFileSync(
+        drawPath,
+        currentDrawing.replace("entry-video-draft-v1", "old-template"),
+      );
+      const staleDraft = spawnSync(
+        pythonPath,
+        [runner, "draft", fixture, "--silent"],
+        { encoding: "utf8" },
+      );
+      expect(staleDraft.status).not.toBe(0);
+      expect(staleDraft.stderr).toContain(
+        "Draft needs the current drawing template",
+      );
+      expect(readFileSync(masterPath)).toEqual(masterBytes);
+      expect(readFileSync(draftPath)).toEqual(draftBytes);
+      writeFileSync(drawPath, currentDrawing);
       for (const [name, width, height] of [
         ["master.mp4", 1920, 1080],
         ["preview.mp4", 960, 540],

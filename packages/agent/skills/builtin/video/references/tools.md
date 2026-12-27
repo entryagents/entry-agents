@@ -27,13 +27,14 @@ Use self-contained local files: MP4/MOV/M4V, MKV/WebM, AVI or MPEG-TS for video;
 Set SK to the absolute trusted path supplied by the running skill and JOB to a short, fresh workspace-relative directory. Shell variables are not persistent across Entry calls. Use the concrete paths in later calls or set both variables again. Keep user prose out of shell commands.
 
 ```bash
-python3 "$SK/scripts/film.py" init "$JOB"
-python3 "$SK/scripts/film.py" preflight "$JOB"
+python3 "$SK/scripts/film.py" init "$JOB" &&
+python3 "$SK/scripts/film.py" preflight "$JOB" &&
 (cd "$JOB" && pnpm install --ignore-workspace --ignore-scripts)
-python3 "$SK/scripts/film.py" doctor "$JOB"
+# Run doctor after replacing the example with the actual plan, or use proof
+# / draft / render, which already perform the same checks.
 ```
 
-Keep the generated lockfile for repeatable rebuilds. In a monorepo isolate the job from parent workspace dependency installation using pnpm's ignore-workspace option or a separate approved job root. Never add Canvas to the app merely to render media. For production provision the packages in a worker image or private cache. The Ubuntu image needs libx264, AAC encoder, scalable fonts and fontconfig. Entry’s general workspace bootstrap attempts Node 22 but is best-effort and does not guarantee FFmpeg or ffprobe. The pinned Canvas 0.1.100 starter was verified with native Node 22.15.0 and FFmpeg 7.1.6. Check their versions before installing the job dependency; if missing, use an approved task-local runtime/package installation from a trusted distribution or stop with the exact unavailable dependency. Do not download and execute a random static FFmpeg build or install system-wide packages as a fallback. Do not change the project package manifest or upgrade system tools for unrelated work. Respect resource budgets and headroom. Review executable templates before use, especially in repositories with project-level skills that can shadow a global name.
+Keep the generated lockfile for repeatable rebuilds. Do not reinstall if the job's pinned dependency is already working. Keep the shot list, assets, design and timings in one job and batch edits and validation. A successful detached job is not a reason to ask the model to recompute its work: wait for the completion event, or inspect one short log tail with sensible increasing intervals (for example 15, 30, 60 seconds). Keep full logs on disk; return only actionable failures or a concise status. Never start a second render just because one is still running. In a monorepo isolate the job from parent workspace dependency installation using pnpm's ignore-workspace option or a separate approved job root. Never add Canvas to the app merely to render media. For production provision the packages in a worker image or private cache. The Ubuntu image needs libx264, AAC encoder, scalable fonts and fontconfig. Entry’s general workspace bootstrap attempts Node 22 but is best-effort and does not guarantee FFmpeg or ffprobe. The pinned Canvas 0.1.100 starter was verified with native Node 22.15.0 and FFmpeg 7.1.6. Check their versions before installing the job dependency; if missing, use an approved task-local runtime/package installation from a trusted distribution or stop with the exact unavailable dependency. Do not download and execute a random static FFmpeg build or install system-wide packages as a fallback. Do not change the project package manifest or upgrade system tools for unrelated work. Respect resource budgets and headroom. Review executable templates before use, especially in repositories with project-level skills that can shadow a global name.
 
 ## Checks and evidence
 
