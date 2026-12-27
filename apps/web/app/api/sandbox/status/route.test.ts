@@ -19,9 +19,10 @@ let sessionRecord: {
   id: string;
   userId: string;
   sandboxState: {
-    type: "boxd";
-    machineId: string;
-    machineName: string;
+    type: "boxd" | "modal";
+    machineId?: string;
+    machineName?: string;
+    volumeName?: string;
     expiresAt: number;
   };
   lifecycleState: "active" | "failed";
@@ -103,6 +104,24 @@ describe("/api/sandbox/status lifecycle safety net", () => {
       lastActivityAt: new Date(Date.now() - 5_000),
       updatedAt: new Date(Date.now() - 5_000),
     };
+  });
+
+  test("retired Modal volume is not reported active or mistaken for a snapshot", async () => {
+    const { GET } = await routeModulePromise;
+    sessionRecord.sandboxState = {
+      type: "modal",
+      volumeName: "legacy-volume",
+      expiresAt: Date.now() + 600_000,
+    };
+    const response = await GET(
+      new Request("http://localhost/api/sandbox/status?sessionId=session-1"),
+    );
+    const payload = await response.json();
+    expect(payload.status).toBe("no_sandbox");
+    expect(payload.hasSnapshot).toBe(false);
+    expect(payload.workspaceBackup.verification).toBe("none");
+    expect(kickCalls).toHaveLength(0);
+    expect(updateCalls).toHaveLength(0);
   });
 
   test("kicks overdue lifecycle immediately", async () => {

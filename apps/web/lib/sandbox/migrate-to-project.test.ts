@@ -39,3 +39,24 @@ test("moving a Boxd workspace folder never connects, snapshots, stops or replace
   expect(billing).not.toHaveBeenCalled();
   expect(users).not.toHaveBeenCalled();
 });
+
+test.each([
+  { type: "modal", sandboxId: "retired-modal", volumeName: "vol" },
+  { type: "novita", sandboxId: "retired-novita" },
+])(
+  "moving a retired workspace folder preserves reference without provider calls (%o)",
+  async (sandboxState) => {
+    await migrateSessionToProjectSandbox({
+      session: {
+        id: "session",
+        userId: "owner",
+        sandboxState,
+      } as unknown as SessionRecord,
+      targetProjectId: "new-folder",
+    });
+    expect(connect).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+    expect(billing).not.toHaveBeenCalled();
+    expect(users).not.toHaveBeenCalled();
+  },
+);

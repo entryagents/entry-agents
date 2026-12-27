@@ -15,6 +15,7 @@ import {
   hasResumableSandboxState,
   hasRuntimeSandboxState,
   isSandboxUnavailableError,
+  isRetiredSandboxState,
 } from "@/lib/sandbox/utils";
 
 export type ReconnectStatus =
@@ -77,6 +78,15 @@ export async function GET(req: Request): Promise<Response> {
   }
 
   const { sessionRecord } = sessionContext;
+  // Retired provider references cannot be connected or called snapshots.
+  // Do not mutate the persisted disk identity or lifecycle in a status probe.
+  if (isRetiredSandboxState(sessionRecord.sandboxState)) {
+    return Response.json({
+      status: "no_sandbox",
+      hasSnapshot: !!sessionRecord.snapshotUrl,
+      lifecycle: buildLifecyclePayload(sessionRecord),
+    } satisfies ReconnectResponse);
+  }
   const hasPausedState =
     !hasRuntimeSandboxState(sessionRecord.sandboxState) &&
     (hasPausedSandboxState(sessionRecord.sandboxState) ||

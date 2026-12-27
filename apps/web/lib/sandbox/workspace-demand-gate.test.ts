@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   createWorkspaceDemandGate,
   WorkspaceDemandCapacityError,
+  isVerifiedDemandWorkspace,
 } from "./workspace-demand-gate";
 import type { SandboxState } from "@entry-agents/sandbox";
 
@@ -26,6 +27,7 @@ function fixture() {
     touched: 0,
     sleeps: 0,
     capacityStops: 0,
+    recoveryStops: 0,
     cancelled: false,
     onKick: () => {},
     onSleep: () => {},
@@ -49,6 +51,9 @@ function fixture() {
     now: () => now,
     checkCancelled: () => {
       if (state.cancelled) throw new Error("cancelled");
+    },
+    onRetainedWorkspaceBlocked: () => {
+      state.recoveryStops++;
     },
     onCapacityBlocked: () => {
       state.capacityStops++;
@@ -120,6 +125,50 @@ describe("first real sandbox-tool demand", () => {
     expect(state.kicked).toBe(1);
     expect(state.touched).toBe(0);
     expect(state.capacityStops).toBe(1);
+  });
+  test("retired Modal volume is preserved and blocked without a kick or repeated notice", async () => {
+    for (const expiresAt of [undefined, Date.now() + 600_000]) {
+      const { state, before } = fixture();
+      const retained = {
+        type: "modal" as const,
+        volumeName: "legacy-volume",
+        expiresAt,
+      };
+      state.row.sandboxState = retained;
+      state.row.lifecycleState = "active";
+      expect(isVerifiedDemandWorkspace(state.row)).toBe(false);
+      const result = await Promise.allSettled([before(), before(), before()]);
+      expect(
+        result.every(
+          (r) =>
+            r.status === "rejected" &&
+            r.reason.name === "WorkspaceDemandRecoveryError",
+        ),
+      ).toBe(true);
+      await expect(before()).rejects.toThrow("Retained legacy workspace");
+      expect(state.kicked).toBe(0);
+      expect(state.touched).toBe(0);
+      expect(state.recoveryStops).toBe(1);
+      expect(state.capacityStops).toBe(0);
+      expect(state.row.sandboxState).toEqual(retained);
+    }
+  });
+  test("explicit lifecycle control shares the retained recovery latch without provisioning a new workspace", async () => {
+    const { state, before } = fixture();
+    state.row.sandboxState = { type: "novita", sandboxId: "retired-id" };
+    await expect(before.checkRetainedControl()).rejects.toThrow(
+      "Retained legacy workspace",
+    );
+    await expect(before()).rejects.toThrow("Retained legacy workspace");
+    expect(state.kicked).toBe(0);
+    expect(state.recoveryStops).toBe(1);
+    expect(state.capacityStops).toBe(0);
+  });
+  test("explicit lifecycle control for an empty workspace never implicitly provisions", async () => {
+    const { state, before } = fixture();
+    await before.checkRetainedControl();
+    expect(state.kicked).toBe(0);
+    expect(state.recoveryStops).toBe(0);
   });
   test("cancellation during start prevents any further attempt", async () => {
     const { state, before } = fixture();

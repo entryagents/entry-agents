@@ -19,6 +19,7 @@ import {
   canOperateOnSandbox,
   clearSandboxState,
   getModalVolumeName,
+  isRetiredSandboxState,
 } from "./utils";
 
 export type SandboxLifecycleState =
@@ -284,6 +285,8 @@ export async function evaluateSandboxLifecycle(
   }
 
   const sandboxState = session.sandboxState;
+  if (isRetiredSandboxState(sandboxState))
+    return { action: "skipped", reason: "retired-workspace-retained" };
   if (!canOperateOnSandbox(sandboxState)) {
     return { action: "skipped", reason: "sandbox-not-operable" };
   }
@@ -381,7 +384,11 @@ export async function evaluateSandboxLifecycle(
           }
         >();
         for (const s of userSessions) {
-          if (!canOperateOnSandbox(s.sandboxState)) continue;
+          if (
+            isRetiredSandboxState(s.sandboxState) ||
+            !canOperateOnSandbox(s.sandboxState)
+          )
+            continue;
           const handle = getSandboxRuntimeHandle(s.sandboxState) ?? s.id;
           const activityMs =
             s.lastActivityAt?.getTime() ?? s.updatedAt?.getTime() ?? 0;

@@ -42,6 +42,34 @@ describe("planUpgradeSandboxReconciliation", () => {
     expect(plan.refreshTimeoutSessionIds).toEqual(["s-winner"]);
   });
 
+  test("retired provider references are not detached or refreshed on plan upgrade", () => {
+    const now = Date.now();
+    const legacyStates: SandboxState[] = [
+      { type: "novita", sandboxId: "retained-id" },
+      { type: "modal", sandboxId: "modal-id", volumeName: "retained-volume" },
+      { type: "modal", volumeName: "volume-only" },
+    ];
+    const rows = legacyStates.flatMap((sandboxState, i) => [
+      {
+        id: "old-" + i,
+        status: "active",
+        sandboxState,
+        projectId: "a",
+        hibernateAfter: new Date(now + 1000),
+      },
+      {
+        id: "new-" + i,
+        status: "active",
+        sandboxState,
+        projectId: "b",
+        hibernateAfter: new Date(now + 1000),
+      },
+    ]);
+    expect(planUpgradeSandboxReconciliation(rows, now)).toEqual({
+      detachSessionIds: [],
+      refreshTimeoutSessionIds: [],
+    });
+  });
   test("no-ops when each session already has a dedicated sandbox with paid timeouts", () => {
     const now = new Date("2026-11-18T12:00:00Z");
     const plan = planUpgradeSandboxReconciliation(

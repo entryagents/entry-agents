@@ -15,9 +15,11 @@ interface TestSessionRecord {
     | "archived"
     | "failed";
   sandboxState: {
-    type: "modal";
-    sandboxId: string;
-    volumeName: string;
+    type: "boxd" | "modal" | "novita";
+    machineId?: string;
+    machineName?: string;
+    sandboxId?: string;
+    volumeName?: string;
     expiresAt: number;
   };
   hibernateAfter: Date | null;
@@ -44,6 +46,7 @@ const spies = {
     stop: stopSpy,
   })),
   stop: stopSpy,
+  cleanupBoxdWorkspace: mock(async (_sessionId: string) => true),
   verifyRunState: mock(async () => "alive" as const),
 };
 
@@ -52,6 +55,10 @@ mock.module("@/lib/db/sessions", () => ({
   getSessionById: spies.getSessionById,
   updateSession: spies.updateSession,
   compareAndSetChatActiveStreamId: spies.compareAndSetChatActiveStreamId,
+}));
+
+mock.module("@/lib/sandbox/verified-boxd-cleanup", () => ({
+  cleanupBoxdWorkspace: spies.cleanupBoxdWorkspace,
 }));
 
 mock.module("@/lib/workflow-run-recovery", () => ({
@@ -73,9 +80,9 @@ function makeDueSession(): TestSessionRecord {
     status: "running",
     lifecycleState: "active",
     sandboxState: {
-      type: "modal",
-      sandboxId: "sb_session-1",
-      volumeName: "entry-workspace-session-1",
+      type: "boxd",
+      machineId: "machine-session-1",
+      machineName: "entry-workspace-session-1",
       expiresAt: nowMs + 8 * 60_000,
     },
     hibernateAfter: new Date(nowMs - 1_000),
@@ -107,104 +114,58 @@ describe("evaluateSandboxLifecycle", () => {
     expect(spies.stop).not.toHaveBeenCalled();
   });
 
-  test("rechecks for activeStreamId before stopping and restores active lifecycle state", async () => {
-    spies.connectSandbox.mockImplementationOnce(async () => {
-      chatsInSession = [{ id: "chat-1", activeStreamId: "wrun-raced-in-1" }];
-      return {
-        stop: stopSpy,
-      };
-    });
-
+  test("busy Boxd cleanup claim defers hibernation without direct connection or mutation", async () => {
+    spies.cleanupBoxdWorkspace.mockImplementationOnce(async () => false);
     const result = await evaluateSandboxLifecycle(
       "session-1",
       "status-check-overdue",
     );
-
-    expect(result).toEqual({ action: "skipped", reason: "active-workflow" });
-    expect(spies.getChatsBySessionId).toHaveBeenCalledTimes(2);
-    expect(spies.stop).not.toHaveBeenCalled();
-
-    const updateCalls = spies.updateSession.mock.calls as unknown[][];
-    const firstPatch = updateCalls[0]?.[1] as Record<string, unknown>;
-    const finalPatch = updateCalls.at(-1)?.[1] as Record<string, unknown>;
-
-    expect(firstPatch).toEqual({
-      lifecycleState: "hibernating",
-      lifecycleError: null,
-    });
-    expect(finalPatch.lifecycleState).toBe("active");
-    expect(finalPatch.lifecycleError).toBeNull();
-    expect(finalPatch.sandboxExpiresAt).toBeInstanceOf(Date);
-    expect(finalPatch).not.toHaveProperty("lastActivityAt");
-    expect(finalPatch).not.toHaveProperty("hibernateAfter");
+    expect(result).toEqual({ action: "skipped", reason: "workspace-busy" });
+    expect(spies.cleanupBoxdWorkspace).toHaveBeenCalledWith("session-1");
+    expect(spies.connectSandbox).not.toHaveBeenCalled();
+    expect(spies.updateSession).not.toHaveBeenCalled();
   });
-
-  test("skips hibernation when lifecycle timing is refreshed before stopping", async () => {
-    spies.connectSandbox.mockImplementationOnce(async () => {
-      if (!sessionRecord) {
-        throw new Error("sessionRecord must be set");
-      }
-
-      const refreshedAt = new Date();
-      sessionRecord = {
-        ...sessionRecord,
-        lastActivityAt: refreshedAt,
-        hibernateAfter: new Date(refreshedAt.getTime() + 60_000),
-      };
-
-      return {
-        stop: stopSpy,
-      };
-    });
-
-    const result = await evaluateSandboxLifecycle(
-      "session-1",
-      "status-check-overdue",
-    );
-
-    expect(result).toEqual({ action: "skipped", reason: "not-due-yet" });
-    expect(spies.stop).not.toHaveBeenCalled();
-
-    const updateCalls = spies.updateSession.mock.calls as unknown[][];
-    const firstPatch = updateCalls[0]?.[1] as Record<string, unknown>;
-    const finalPatch = updateCalls.at(-1)?.[1] as Record<string, unknown>;
-
-    expect(firstPatch).toEqual({
-      lifecycleState: "hibernating",
-      lifecycleError: null,
-    });
-    expect(finalPatch.lifecycleState).toBe("active");
-    expect(finalPatch.lifecycleError).toBeNull();
-    expect(finalPatch.sandboxExpiresAt).toBeInstanceOf(Date);
-    expect(finalPatch).not.toHaveProperty("lastActivityAt");
-    expect(finalPatch).not.toHaveProperty("hibernateAfter");
+  test("not-due Boxd workspace does not begin cleanup", async () => {
+    sessionRecord = {
+      ...sessionRecord!,
+      hibernateAfter: new Date(Date.now() + 60_000),
+    };
+    expect(
+      await evaluateSandboxLifecycle("session-1", "status-check-overdue"),
+    ).toEqual({ action: "skipped", reason: "not-due-yet" });
+    expect(spies.cleanupBoxdWorkspace).not.toHaveBeenCalled();
   });
-
-  test("hibernates by stopping the persistent sandbox session", async () => {
-    const result = await evaluateSandboxLifecycle(
-      "session-1",
-      "status-check-overdue",
-    );
-
-    expect(result).toEqual({ action: "hibernated" });
-    expect(spies.connectSandbox).toHaveBeenCalledTimes(1);
-    expect(spies.stop).toHaveBeenCalledTimes(1);
-
-    const updateCalls = spies.updateSession.mock.calls as unknown[][];
-    const firstPatch = updateCalls[0]?.[1] as Record<string, unknown>;
-    const finalPatch = updateCalls.at(-1)?.[1] as Record<string, unknown>;
-
-    expect(firstPatch.lifecycleState).toBe("hibernating");
-    expect(finalPatch).toEqual(
-      expect.objectContaining({
-        lifecycleState: "hibernated",
-        snapshotUrl: null,
-        snapshotCreatedAt: null,
-        sandboxState: {
-          type: "modal",
-          volumeName: "entry-workspace-session-1",
-        },
-      }),
-    );
+  test("hibernation delegates entirely to verified Boxd cleanup", async () => {
+    expect(
+      await evaluateSandboxLifecycle("session-1", "status-check-overdue"),
+    ).toEqual({ action: "hibernated" });
+    expect(spies.cleanupBoxdWorkspace).toHaveBeenCalledWith("session-1");
+    expect(spies.connectSandbox).not.toHaveBeenCalled();
+    expect(spies.updateSession).not.toHaveBeenCalled();
   });
+  test.each([
+    {
+      type: "modal" as const,
+      sandboxId: "legacy-modal",
+      volumeName: "legacy-volume",
+      expiresAt: Date.now() + 600_000,
+    },
+    {
+      type: "novita" as const,
+      sandboxId: "legacy-novita",
+      expiresAt: Date.now() + 600_000,
+    },
+  ])(
+    "retired reference bypasses lifecycle billing, stop and clear (%o)",
+    async (sandboxState) => {
+      sessionRecord = { ...sessionRecord!, sandboxState };
+      expect(
+        await evaluateSandboxLifecycle("session-1", "status-check-overdue"),
+      ).toEqual({ action: "skipped", reason: "retired-workspace-retained" });
+      expect(spies.connectSandbox).not.toHaveBeenCalled();
+      expect(spies.cleanupBoxdWorkspace).not.toHaveBeenCalled();
+      expect(spies.updateSession).not.toHaveBeenCalled();
+      expect(sessionRecord!.sandboxState).toEqual(sandboxState);
+    },
+  );
 });
