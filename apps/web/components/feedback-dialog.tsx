@@ -67,6 +67,7 @@ export function FeedbackDialog({
   const [message, setMessage] = useState(preset?.message ?? "");
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
+  const submission = useRef<{ body: string; key: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   function handleOpenChange(nextOpen: boolean) {
@@ -87,16 +88,23 @@ export function FeedbackDialog({
     setError(null);
     setSubmitting(true);
     try {
+      const body = JSON.stringify({
+        category,
+        sentiment,
+        title: title.trim() || null,
+        message: message.trim(),
+      });
+      if (submission.current?.body !== body) {
+        submission.current = { body, key: crypto.randomUUID() };
+      }
       const res = await fetch("/api/feedback", {
         method: "POST",
         signal: AbortSignal.timeout(30_000),
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          category,
-          sentiment,
-          title: title.trim() || null,
-          message: message.trim(),
-        }),
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": submission.current.key,
+        },
+        body,
       });
 
       if (!res.ok) {
@@ -104,6 +112,7 @@ export function FeedbackDialog({
         return;
       }
 
+      submission.current = null;
       toast.success("Feedback submitted", {
         description: "Thank you for helping improve Entry.",
       });

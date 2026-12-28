@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { getServerSession } from "@/lib/session/get-server-session";
 import { db } from "@/lib/db/client";
 import { feedback } from "@/lib/db/schema";
@@ -11,6 +12,8 @@ import {
 import { nanoid } from "nanoid";
 
 const ALLOWED_METHODS = ["POST", "OPTIONS"] as const;
+const IDEMPOTENCY_KEY =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export async function POST(req: Request) {
   try {
@@ -33,18 +36,48 @@ export async function POST(req: Request) {
       );
     }
 
-    const id = "fb_" + nanoid(16);
-    await db.insert(feedback).values({
-      id,
-      userId: session?.user?.id ?? null,
-      userEmail: session?.user?.email ?? null,
-      userName: session?.user?.name ?? session?.user?.username ?? null,
+    const key = req.headers.get("Idempotency-Key");
+    if (key !== null && !IDEMPOTENCY_KEY.test(key)) {
+      return Response.json(
+        { error: "Invalid idempotency key" },
+        { status: 400, headers: rl.headers },
+      );
+    }
+    const payload = {
       category: category ?? "general",
       sentiment: sentiment ?? "good",
       title: title ? String(title).slice(0, 200) : null,
-      message: String(message).slice(0, 5000),
+      message: message.slice(0, 5000),
+    };
+    const userId = session?.user?.id ?? null;
+    // Scope the logical receipt to the authenticated actor and exact stored
+    // payload. The primary key arbitrates concurrent retries atomically.
+    const id = key
+      ? "fb_i_" +
+        createHash("sha256")
+          .update(
+            JSON.stringify([
+              "entry-feedback-v1",
+              userId,
+              key.toLowerCase(),
+              payload,
+            ]),
+          )
+          .digest("hex")
+      : "fb_" + nanoid(16);
+    const insert = db.insert(feedback).values({
+      id,
+      userId,
+      userEmail: session?.user?.email ?? null,
+      userName: session?.user?.name ?? session?.user?.username ?? null,
+      ...payload,
       status: "new",
     });
+    if (key) {
+      await insert.onConflictDoNothing({ target: feedback.id });
+    } else {
+      await insert;
+    }
 
     return Response.json({ success: true, id }, { headers: rl.headers });
   } catch (error) {

@@ -16,7 +16,16 @@ import SkillsPage from "../../app/settings/skills/page";
 const query = new URLSearchParams(location.search);
 const state = query.get("state") ?? "ready";
 const initialPath = query.get("path") ?? "/settings/connections";
-const ready = state === "ready" || state === "denied" || state === "partial";
+const ready = [
+  "ready",
+  "denied",
+  "partial",
+  "unconfigured",
+  "search-pending",
+  "invalid",
+  "expired-denied",
+  "expired-unconfigured",
+].includes(state);
 const now = "2026-01-01T00:00:00.000Z";
 const fakeServer = {
   id: "fixture",
@@ -115,12 +124,45 @@ const fixtureFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
         connectedCount: ready ? 2 : 0,
       });
     case "/api/composio/toolkits":
+      if (state === "search-pending" && raw.includes("q=pending"))
+        return new Promise<Response>(() => {});
+      if (state === "invalid")
+        return Response.json({ toolkits: [fakeToolkit], sharedAccounts: [] });
       return Response.json({
-        configured: true,
-        toolkits: ready ? [fakeToolkit] : [],
+        configured:
+          state !== "unconfigured" && state !== "expired-unconfigured",
+        toolkits: state.startsWith("expired-")
+          ? [
+              {
+                ...fakeToolkit,
+                isConnected: true,
+                status: "EXPIRED",
+                connectedAccountId: "fixture-expired",
+                accounts: [
+                  {
+                    id: "fixture-expired-row",
+                    connectedAccountId: "fixture-expired",
+                    toolkitSlug: fakeToolkit.slug,
+                    alias: "Fixture expired",
+                    accountType: "PRIVATE",
+                    status: "EXPIRED",
+                    isDefault: true,
+                    isDisabled: false,
+                    lastError: null,
+                    ownerUserId: "fixture",
+                    isSharedWithMe: false,
+                    createdAt: now,
+                    updatedAt: now,
+                  },
+                ],
+              },
+            ]
+          : ready
+            ? [fakeToolkit]
+            : [],
         connectedCount: ready ? 2 : 0,
         sharedAccounts: [],
-        planRestricted: state === "denied",
+        planRestricted: state === "denied" || state === "expired-denied",
         upgradeReason: "Fixture plan restriction",
       });
     case "/api/settings/mcp-servers":
