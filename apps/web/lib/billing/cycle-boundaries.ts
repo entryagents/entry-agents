@@ -80,27 +80,32 @@ export function addAnchoredUtcMonths(
  * Reports the recorded paid pass, not a recurring usage/pacing window.
  * A legacy account without provider periods has a single pass starting at
  * its last billing cycle anchor. Advancing it with now would invent a renewal.
- * Preserve explicit end-only records without fabricating a start.
+ * Provider period metadata alone is not evidence of a paid pass.
  */
 export function resolvePaidPassPeriod(params: {
   cadence: BillingCycleCadence;
   billingCycleAnchor?: Date | string | number | null;
   currentPeriodStart?: Date | string | number | null;
   currentPeriodEnd?: Date | string | number | null;
-}): { periodStart: Date | null; periodEnd: Date } | null {
+}): { periodStart: Date; periodEnd: Date } | null {
   if (params.cadence === "free") return null;
 
   const anchor = toValidDate(params.billingCycleAnchor);
+  if (!anchor) return null;
   const start = toValidDate(params.currentPeriodStart);
   const end = toValidDate(params.currentPeriodEnd);
 
-  if (end && (!start || end.getTime() > start.getTime())) {
-    // A subsequent recorded cycle anchor can supersede old provider metadata.
-    if (!anchor || anchor.getTime() < end.getTime()) {
-      return { periodStart: start, periodEnd: end };
-    }
+  // Successful collection writes the cycle anchor and the recorded start
+  // together. A different or missing start can be provider metadata from
+  // an unpaid next period or stale metadata after a manual plan assignment.
+  if (
+    start &&
+    end &&
+    anchor.getTime() === start.getTime() &&
+    end.getTime() > start.getTime()
+  ) {
+    return { periodStart: start, periodEnd: end };
   }
-  if (!anchor) return null;
   return {
     periodStart: anchor,
     periodEnd:

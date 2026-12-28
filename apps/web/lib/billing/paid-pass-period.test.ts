@@ -49,7 +49,7 @@ test("weekly and calendar monthly pass expiry is fixed in UTC", () => {
   }
 });
 
-test("recorded provider expiry wins over a calculated period; no fake start for end-only evidence", () => {
+test("recorded provider expiry wins only when its start matches a recorded cycle anchor", () => {
   const currentPeriodStart = "2026-02-15T11:00:00.000Z";
   const currentPeriodEnd = "2026-03-17T12:00:00.000Z";
   const full = resolvePaidPassPeriod({
@@ -64,8 +64,22 @@ test("recorded provider expiry wins over a calculated period; no fake start for 
     cadence: "monthly",
     currentPeriodEnd,
   });
-  expect(partial?.periodStart).toBeNull();
-  expect(partial?.periodEnd.toISOString()).toBe(currentPeriodEnd);
+  expect(partial).toBeNull();
+  expect(
+    resolvePaidPassPeriod({
+      cadence: "monthly",
+      currentPeriodStart,
+      currentPeriodEnd,
+    }),
+  ).toBeNull();
+  const anchoredPartial = resolvePaidPassPeriod({
+    cadence: "monthly",
+    billingCycleAnchor: currentPeriodStart,
+    currentPeriodEnd,
+  });
+  expect(anchoredPartial?.periodEnd.toISOString()).toBe(
+    "2026-03-15T11:00:00.000Z",
+  );
 });
 
 test("unknown or free records do not synthesize a new period", () => {
@@ -98,4 +112,30 @@ test("a later recorded cycle anchor supersedes an older expired period", () => {
   });
   expect(pass?.periodStart?.toISOString()).toBe("2026-04-01T00:00:00.000Z");
   expect(pass?.periodEnd.toISOString()).toBe("2026-05-01T00:00:00.000Z");
+});
+
+test("a newer manual monthly anchor overrides the previous weekly provider period even if they overlap", () => {
+  const currentPeriodStart = "2026-12-13T01:36:40.540Z";
+  const currentPeriodEnd = "2026-12-20T01:36:40.540Z";
+  const billingCycleAnchor = "2026-12-20T01:23:46.403Z";
+  const period = resolvePaidPassPeriod({
+    cadence: "monthly",
+    billingCycleAnchor,
+    currentPeriodStart,
+    currentPeriodEnd,
+  });
+  expect(period?.periodStart?.toISOString()).toBe(billingCycleAnchor);
+  expect(period?.periodEnd.toISOString()).toBe("2027-01-20T01:23:46.403Z");
+});
+
+test("provider-announced next period without a new collection does not advance the pass", () => {
+  const billingCycleAnchor = "2026-12-01T00:00:00.000Z";
+  const period = resolvePaidPassPeriod({
+    cadence: "monthly",
+    billingCycleAnchor,
+    currentPeriodStart: "2027-01-01T00:00:00.000Z",
+    currentPeriodEnd: "2027-02-01T00:00:00.000Z",
+  });
+  expect(period?.periodStart?.toISOString()).toBe(billingCycleAnchor);
+  expect(period?.periodEnd.toISOString()).toBe("2027-01-01T00:00:00.000Z");
 });

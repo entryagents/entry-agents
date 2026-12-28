@@ -167,7 +167,7 @@ export async function GET(req: Request) {
       giftedExpiresAt: breakdown.giftedExpiresAt,
       topUpExpiresAt: null,
       billingCycleAnchor: anchorDate?.toISOString() ?? null,
-      currentPeriodStart: resolvedPeriod?.periodStart?.toISOString() ?? null,
+      currentPeriodStart: resolvedPeriod?.periodStart.toISOString() ?? null,
       currentPeriodEnd: resolvedPeriod?.periodEnd.toISOString() ?? null,
       subscriptionStatus: userMeta?.subscriptionStatus ?? null,
       cancelAtPeriodEnd: Boolean(userMeta?.cancelAtPeriodEnd),
