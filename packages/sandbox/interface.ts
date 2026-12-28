@@ -161,6 +161,10 @@ export interface Sandbox {
    */
   readonly timeout?: number;
 
+  /** Optional kernel-confined, bounded file access for user-facing workspace APIs. */
+  readWorkspaceFile?(relativePath: string, maxBytes: number): Promise<Buffer>;
+  writeWorkspaceFile?(relativePath: string, content: Buffer): Promise<void>;
+
   readFile(path: string, encoding: "utf-8"): Promise<string>;
   readFileBuffer(path: string): Promise<Buffer>;
   writeFile(path: string, content: string, encoding: "utf-8"): Promise<void>;
