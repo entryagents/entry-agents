@@ -45,3 +45,36 @@ export function normalizeGlobalSkillRefs(value: unknown): GlobalSkillRef[] {
   const parsed = globalSkillRefsSchema.safeParse(value);
   return parsed.success ? parsed.data : [];
 }
+
+/** A successful response must confirm the entire canonical intended replacement. */
+export function assertConfirmedGlobalSkillRefs(
+  value: unknown,
+  expected?: GlobalSkillRef[],
+): GlobalSkillRef[] {
+  const parsed = globalSkillRefsSchema.safeParse(value);
+  if (
+    !parsed.success ||
+    !Array.isArray(value) ||
+    value.length !== parsed.data.length ||
+    parsed.data.some(
+      (ref, index) =>
+        value[index]?.source !== ref.source ||
+        value[index]?.skillName !== ref.skillName,
+    )
+  )
+    throw new Error("Installed skills are unconfirmed");
+  if (expected !== undefined) {
+    const intended = globalSkillRefsSchema.safeParse(expected);
+    if (
+      !intended.success ||
+      intended.data.length !== parsed.data.length ||
+      intended.data.some(
+        (ref, index) =>
+          ref.source !== parsed.data[index]?.source ||
+          ref.skillName !== parsed.data[index]?.skillName,
+      )
+    )
+      throw new Error("Installed skills did not match the requested change");
+  }
+  return parsed.data;
+}

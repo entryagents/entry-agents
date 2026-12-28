@@ -31,7 +31,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useUserPreferences } from "@/hooks/use-user-preferences";
 import {
   globalSkillRefSchema,
-  globalSkillRefsSchema,
   type GlobalSkillRef,
 } from "@/lib/skills/global-skill-refs";
 import { fetcher } from "@/lib/swr";
@@ -107,9 +106,9 @@ export function SkillsSection() {
   const {
     preferences,
     loading: prefsLoading,
-    error: prefsError,
+    hasError: prefsError,
     updatePreferences,
-    refreshPreferences,
+    refreshInstalledSkills,
   } = useUserPreferences();
 
   const [activeTab, setActiveTab] = useState<"builtin" | "github">("builtin");
@@ -126,12 +125,15 @@ export function SkillsSection() {
   const [formError, setFormError] = useState<string | null>(null);
   const [isMutating, setIsMutating] = useState(false);
   const mutationInFlight = useRef(false);
-  const [writeUncertain, setWriteUncertain] = useState(false);
+  const [uncertainRefs, setUncertainRefs] = useState<GlobalSkillRef[] | null>(
+    null,
+  );
+  const writeUncertain = uncertainRefs !== null;
   const confirmedRefs = useMemo(
     () =>
       readInstalledSkills(preferences?.globalSkillRefs, {
         loading: prefsLoading,
-        error: prefsError,
+        hasError: prefsError,
         writeUncertain,
       }),
     [preferences?.globalSkillRefs, prefsLoading, prefsError, writeUncertain],
@@ -173,15 +175,28 @@ export function SkillsSection() {
     setIsMutating(false);
   };
   const retryPreferences = async () => {
+    if (mutationInFlight.current) return;
+    mutationInFlight.current = true;
+    setIsMutating(true);
     try {
-      const result = await refreshPreferences();
-      if (
-        globalSkillRefsSchema.safeParse(result?.preferences?.globalSkillRefs)
-          .success
-      )
-        setWriteUncertain(false);
+      // Never repeat a PATCH implicitly. After ambiguous completion, require
+      // a fresh read that confirms the requested list, not cached preferences.
+      await refreshInstalledSkills(uncertainRefs ?? undefined);
+      setUncertainRefs(null);
+      setFormError(null);
     } catch {
-      // SWR records the failed refresh; keep edits disabled.
+      // Keep the list unavailable or the prior write unconfirmed.
+    } finally {
+      endMutation();
+    }
+  };
+
+  const saveSkillRefs = async (nextRefs: GlobalSkillRef[]) => {
+    try {
+      await updatePreferences({ globalSkillRefs: nextRefs });
+    } catch (error) {
+      setUncertainRefs(nextRefs);
+      throw error;
     }
   };
 
@@ -245,14 +260,13 @@ export function SkillsSection() {
             ...globalSkillRefs,
             { source: preset.source, skillName: preset.skillName },
           ];
-      await updatePreferences({ globalSkillRefs: nextRefs });
+      await saveSkillRefs(nextRefs);
       toast.success(
         installed
           ? `Removed ${preset.skillName} from GitHub skills`
           : `Added ${preset.skillName} (${preset.source})`,
       );
     } catch {
-      setWriteUncertain(true);
       toast.error("Failed to update GitHub skills");
     } finally {
       endMutation();
@@ -286,16 +300,13 @@ export function SkillsSection() {
 
     if (!beginMutation()) return;
     try {
-      await updatePreferences({
-        globalSkillRefs: [...globalSkillRefs, parsed.data],
-      });
+      await saveSkillRefs([...globalSkillRefs, parsed.data]);
       setRepoInput("");
       setSkillNameInput("");
       toast.success(
         `Installed /${parsed.data.skillName} from ${parsed.data.source}`,
       );
     } catch {
-      setWriteUncertain(true);
       setFormError("Failed to save skill to preferences.");
     } finally {
       endMutation();
@@ -306,14 +317,11 @@ export function SkillsSection() {
     if (!beginMutation()) return;
     try {
       const removed = globalSkillRefs[index];
-      await updatePreferences({
-        globalSkillRefs: globalSkillRefs.filter((_, i) => i !== index),
-      });
+      await saveSkillRefs(globalSkillRefs.filter((_, i) => i !== index));
       if (removed) {
         toast.success(`Removed /${removed.skillName}`);
       }
     } catch {
-      setWriteUncertain(true);
       toast.error("Failed to remove skill");
     } finally {
       endMutation();
@@ -379,7 +387,9 @@ export function SkillsSection() {
         >
           {prefsLoading
             ? "Loading installed GitHub skills…"
-            : "Installed skills unavailable. Refresh before making changes."}
+            : writeUncertain
+              ? "Previous save unconfirmed. Recheck installed skills before making changes."
+              : "Installed skills unavailable. Refresh before making changes."}
           {!prefsLoading && (
             <Button
               size="sm"

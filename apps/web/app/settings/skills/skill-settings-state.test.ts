@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { readInstalledSkills } from "./skill-settings-state";
+import { FetchError } from "@/lib/swr";
 
 describe("installed skill replacement safety", () => {
-  const verified = { loading: false, error: null, writeUncertain: false };
+  const verified = { loading: false, hasError: false, writeUncertain: false };
   const saved = [{ source: "fixture/original", skillName: "existing" }];
 
   test("unknown and malformed lists never become verified empty lists", () => {
@@ -24,7 +25,8 @@ describe("installed skill replacement safety", () => {
   test("blocks stale cached lists, loading and uncertain writes", () => {
     for (const state of [
       { ...verified, loading: true },
-      { ...verified, error: "unavailable" },
+      { ...verified, hasError: true },
+      { ...verified, hasError: Boolean(new FetchError("", 503)) },
       { ...verified, writeUncertain: true },
     ]) {
       expect(readInstalledSkills(saved, state)).toBeNull();
