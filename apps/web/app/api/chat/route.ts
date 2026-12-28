@@ -52,7 +52,7 @@ export async function POST(req: Request) {
   }
   const userId = authResult.userId;
   const [botVerification, parsedBody, session] = await Promise.all([
-    checkBotProtection(),
+    checkBotProtection("chat"),
     parseChatRequestBody(req),
     Promise.resolve(authResult.session),
   ]);

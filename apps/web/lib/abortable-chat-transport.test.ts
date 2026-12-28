@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { UIMessage } from "ai";
+import { BotVerificationUnavailableError } from "./bot-protection/turnstile-client";
 import {
   AbortableChatTransport,
   STREAM_RECONNECT_MAX_DURATION_MS,
@@ -812,4 +813,319 @@ describe("active workflow run id across reconnects", () => {
       globalThis.fetch = realFetch;
     }
   });
+});
+
+describe("selfhost proof-bound POST uncertainty", () => {
+  for (const failure of ["network", "503", "403"] as const) {
+    test(`does not re-POST ${failure} when a durable receipt is missing`, async () => {
+      const mode = process.env.NEXT_PUBLIC_ENTRY_BOT_PROTECTION;
+      const sitekey = process.env.NEXT_PUBLIC_TURNSTILE_SITEKEY;
+      process.env.NEXT_PUBLIC_ENTRY_BOT_PROTECTION = "turnstile";
+      process.env.NEXT_PUBLIC_TURNSTILE_SITEKEY = "test-sitekey";
+      let posts = 0,
+        reads = 0;
+      try {
+        const transport = new AbortableChatTransport<UIMessage>({
+          api: "/api/chat",
+          body: { sessionId: "s", chatId: "c" },
+          fetch: asFetch(async (input, init) => {
+            if (input === "/api/chat" && init?.method === "POST") {
+              posts++;
+              expect(
+                new Headers(init.headers).has(
+                  "x-entry-local-selfhost-new-turn",
+                ),
+              ).toBe(false);
+              if (failure === "network") throw new TypeError("Failed to fetch");
+              return new Response("Temporary error", {
+                status: Number(failure),
+              });
+            }
+            reads++;
+            return Response.json({
+              isStreaming: true,
+              chat: { activeStreamId: "unrelated" },
+              messages: [],
+            });
+          }),
+        });
+        await expect(
+          transport
+            .sendMessages({
+              trigger: "submit-message",
+              chatId: "c",
+              messages: [
+                {
+                  id: "new-u",
+                  role: "user",
+                  parts: [{ type: "text", text: "hi" }],
+                },
+              ],
+            })
+            .then(readAllChunks),
+        ).rejects.toThrow();
+        expect(posts).toBe(1);
+        expect(reads).toBe(1); // No attachment to an unrelated active run.
+      } finally {
+        if (mode === undefined)
+          delete process.env.NEXT_PUBLIC_ENTRY_BOT_PROTECTION;
+        else process.env.NEXT_PUBLIC_ENTRY_BOT_PROTECTION = mode;
+        if (sitekey === undefined)
+          delete process.env.NEXT_PUBLIC_TURNSTILE_SITEKEY;
+        else process.env.NEXT_PUBLIC_TURNSTILE_SITEKEY = sitekey;
+      }
+    });
+  }
+});
+
+async function inSelfhostMode(run: () => Promise<void>) {
+  const old = {
+    node: process.env.NODE_ENV,
+    mode: process.env.NEXT_PUBLIC_ENTRY_BOT_PROTECTION,
+    key: process.env.NEXT_PUBLIC_TURNSTILE_SITEKEY,
+  };
+  const env = process.env as Record<string, string | undefined>;
+  env.NODE_ENV = "production";
+  process.env.NEXT_PUBLIC_ENTRY_BOT_PROTECTION = "turnstile";
+  process.env.NEXT_PUBLIC_TURNSTILE_SITEKEY = "fixture-sitekey";
+  try {
+    await run();
+  } finally {
+    for (const [key, value] of [
+      ["NODE_ENV", old.node],
+      ["NEXT_PUBLIC_ENTRY_BOT_PROTECTION", old.mode],
+      ["NEXT_PUBLIC_TURNSTILE_SITEKEY", old.key],
+    ] as const) {
+      if (value === undefined) delete env[key];
+      else env[key] = value;
+    }
+  }
+}
+
+describe("selfhost exact receipt and human-tool boundaries", () => {
+  test("lost POST response attaches only after exact new user receipt; GET does not replay", async () =>
+    inSelfhostMode(async () => {
+      let posts = 0,
+        snapshots = 0,
+        streams = 0;
+      const transport = new AbortableChatTransport<UIMessage>({
+        api: "/api/chat",
+        body: { sessionId: "s", chatId: "c" },
+        fetch: asFetch(async (input, init) => {
+          if (input === "/api/chat" && init?.method === "POST") {
+            posts++;
+            throw new TypeError("lost");
+          }
+          if (input === "/api/sessions/s/chats/c") {
+            snapshots++;
+            return Response.json({
+              status: "running",
+              isStreaming: true,
+              chat: { activeStreamId: "current" },
+              messages: [{ id: "u", role: "user" }],
+            });
+          }
+          if (String(input).startsWith("/api/chat/c/stream")) {
+            streams++;
+            return makeSseResponse(
+              [{ type: "start", messageId: "a" }, { type: "finish" }],
+              "current",
+            );
+          }
+          throw new Error("unexpected fixture request");
+        }),
+      });
+      const chunks = await readAllChunks(
+        await transport.sendMessages({
+          trigger: "submit-message",
+          chatId: "c",
+          messages: [
+            { id: "u", role: "user", parts: [{ type: "text", text: "hi" }] },
+          ],
+        }),
+      );
+      expect(chunks.some((c) => c.type === "finish")).toBe(true);
+      expect([posts, snapshots, streams]).toEqual([1, 1, 1]);
+    }));
+
+  test("403 native same-proof replay denial recovers prior accepted exact user turn", async () =>
+    inSelfhostMode(async () => {
+      let posts = 0,
+        snapshots = 0,
+        streams = 0;
+      const transport = new AbortableChatTransport<UIMessage>({
+        api: "/api/chat",
+        body: { sessionId: "s", chatId: "c" },
+        fetch: asFetch(async (input, init) => {
+          if (input === "/api/chat" && init?.method === "POST") {
+            posts++;
+            return new Response("Access denied", { status: 403 });
+          }
+          if (input === "/api/sessions/s/chats/c") {
+            snapshots++;
+            return Response.json({
+              status: "running",
+              isStreaming: true,
+              chat: { activeStreamId: "current" },
+              messages: [{ id: "u", role: "user" }],
+            });
+          }
+          if (String(input).startsWith("/api/chat/c/stream")) {
+            streams++;
+            return makeSseResponse(
+              [{ type: "start", messageId: "a" }, { type: "finish" }],
+              "current",
+            );
+          }
+          throw new Error("unexpected fixture request");
+        }),
+      });
+      const chunks = await readAllChunks(
+        await transport.sendMessages({
+          trigger: "submit-message",
+          chatId: "c",
+          messages: [
+            { id: "u", role: "user", parts: [{ type: "text", text: "hi" }] },
+          ],
+        }),
+      );
+      expect(chunks.some((c) => c.type === "finish")).toBe(true);
+      expect([posts, snapshots, streams]).toEqual([1, 1, 1]);
+    }));
+
+  test("approval and question answers each dispatch exactly once; uncertainty is not mistaken for an old user receipt", async () =>
+    inSelfhostMode(async () => {
+      const user = {
+        id: "u",
+        role: "user",
+        parts: [{ type: "text", text: "hi" }],
+      } as UIMessage;
+      for (const part of [
+        {
+          type: "tool-execute",
+          toolCallId: "t1",
+          state: "approval-responded",
+          input: {},
+          approval: { id: "a1", approved: true },
+        },
+        {
+          type: "tool-ask_user_question",
+          toolCallId: "t2",
+          state: "output-available",
+          input: {},
+          output: { answer: "yes" },
+        },
+      ]) {
+        const assistant = {
+          id: "a",
+          role: "assistant",
+          parts: [part],
+        } as UIMessage;
+        let posts = 0,
+          reads = 0;
+        const transport = new AbortableChatTransport<UIMessage>({
+          api: "/api/chat",
+          body: { sessionId: "s", chatId: "c" },
+          fetch: asFetch(async (input, init) => {
+            if (input === "/api/chat" && init?.method === "POST") {
+              posts++;
+              const body = JSON.parse(String(init.body));
+              expect(body.messages.at(-1).parts[0]).toEqual(part);
+              expect(
+                new Headers(init.headers).has(
+                  "x-entry-local-selfhost-new-turn",
+                ),
+              ).toBe(false);
+              if (posts === 1)
+                return makeSseResponse([
+                  { type: "start", messageId: "next" },
+                  { type: "finish" },
+                ]);
+              throw new TypeError("unknown dispatch");
+            }
+            reads++;
+            return Response.json({
+              isStreaming: true,
+              chat: { activeStreamId: "old" },
+              messages: [user],
+            });
+          }),
+        });
+        const options = {
+          trigger: "submit-message" as const,
+          chatId: "c",
+          messages: [user, assistant],
+        };
+        const chunks = await readAllChunks(
+          await transport.sendMessages(options),
+        );
+        expect(chunks.some((c) => c.type === "finish")).toBe(true);
+        await expect(
+          transport.sendMessages(options).then(readAllChunks),
+        ).rejects.toThrow("unknown dispatch");
+        expect([posts, reads]).toEqual([2, 0]); // two explicit fixture calls, never automatic replay
+      }
+    }));
+
+  test("verification failure and user stop after dispatched POST do not retry or attach", async () =>
+    inSelfhostMode(async () => {
+      let attempts = 0,
+        reads = 0;
+      const unavailable = new AbortableChatTransport<UIMessage>({
+        api: "/api/chat",
+        body: { sessionId: "s", chatId: "c" },
+        fetch: asFetch(async (input, init) => {
+          if (input === "/api/chat" && init?.method === "POST") {
+            attempts++;
+            throw new BotVerificationUnavailableError();
+          }
+          reads++;
+          throw new Error("unexpected read");
+        }),
+      });
+      const options = {
+        trigger: "submit-message" as const,
+        chatId: "c",
+        messages: [
+          {
+            id: "u",
+            role: "user",
+            parts: [{ type: "text", text: "hi" }],
+          } as UIMessage,
+        ],
+      };
+      await expect(
+        unavailable.sendMessages(options).then(readAllChunks),
+      ).rejects.toBeInstanceOf(BotVerificationUnavailableError);
+      expect([attempts, reads]).toEqual([1, 0]);
+      let entered!: () => void;
+      const dispatched = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const stopped = new AbortableChatTransport<UIMessage>({
+        api: "/api/chat",
+        body: { sessionId: "s", chatId: "c" },
+        fetch: asFetch(async (input, init) => {
+          if (input === "/api/chat" && init?.method === "POST") {
+            attempts++;
+            entered();
+            await new Promise((_resolve, reject) => {
+              init.signal?.addEventListener(
+                "abort",
+                () => reject(new DOMException("stopped", "AbortError")),
+                { once: true },
+              );
+            });
+          }
+          reads++;
+          throw new Error("unexpected read");
+        }),
+      });
+      const consuming = stopped.sendMessages(options).then(readAllChunks);
+      const observed = consuming.catch(() => undefined);
+      await dispatched;
+      stopped.abort();
+      await observed;
+      expect([attempts, reads]).toEqual([2, 0]); // failed preparation + stopped dispatch, no retries
+    }));
 });

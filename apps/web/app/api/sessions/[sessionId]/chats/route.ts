@@ -1,4 +1,5 @@
 import { after } from "next/server";
+import { checkSelfhostBotProtection } from "@/lib/botid";
 import type { WebAgentUIMessage } from "@/app/types";
 import { isIsolatedRunSession } from "@/lib/chat/follow-up-constraints";
 import { sanitizeMessageForDatabase } from "@/lib/chat/sanitize-db-message";
@@ -136,6 +137,13 @@ export async function POST(req: Request, context: RouteContext) {
     if (sessionContext.sessionRecord.status === "archived") {
       return Response.json({ error: "Session is archived" }, { status: 400 });
     }
+  }
+
+  // This endpoint can durably save a prompt and start a workflow directly,
+  // bypassing /api/chat. In self-host builds require its own action proof
+  // after auth, ownership and initial-message validation and before writes.
+  if ((await checkSelfhostBotProtection("child_chat_create")).isBot) {
+    return Response.json({ error: "Access denied" }, { status: 403 });
   }
 
   if (requestedChatId && !initialMessage) {

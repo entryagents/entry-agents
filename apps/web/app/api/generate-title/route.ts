@@ -79,7 +79,7 @@ export async function POST(req: Request) {
     return Response.json({ error: "Not authenticated" }, { status: 401 });
   }
 
-  const botVerification = await checkBotProtection();
+  const botVerification = await checkBotProtection("generate_title");
   if (botVerification.isBot) {
     return Response.json({ error: "Access denied" }, { status: 403 });
   }
