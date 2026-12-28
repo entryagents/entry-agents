@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 import { withBotId } from "botid/next/config";
 import { withWorkflow } from "workflow/next";
+import { releaseBuildIdentity } from "./lib/release-build-identity.ts";
 
 // Workflow bundler: the sandbox adapters (@boxd-sh/sdk, node:fs in
 // packages/sandbox/local) and the drizzle postgres client are ONLY ever
@@ -11,6 +12,7 @@ process.env.WORKFLOW_ALLOW_UNSAFE_FLOW_BUNDLE =
   process.env.WORKFLOW_ALLOW_UNSAFE_FLOW_BUNDLE ?? "1";
 
 const nextConfig: NextConfig = {
+  ...releaseBuildIdentity(process.env),
   poweredByHeader: false,
   images: {
     remotePatterns: [

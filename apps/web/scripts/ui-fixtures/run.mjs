@@ -1490,6 +1490,68 @@ async function transcriptCheck(page, viewport, theme, state, name) {
   }
   return metrics;
 }
+async function workspaceHeaderCheck(page, viewport, _theme, _state, name) {
+  const show = '.sable-topbar [aria-label="Show workspace"]';
+  const hide = '.sable-topbar [aria-label="Hide workspace"]';
+  await page.wait(`document.querySelector(${JSON.stringify(show)})`);
+  const measure = (selector) =>
+    page.evaluate(`(() => {
+      const button = document.querySelector(${JSON.stringify(selector)});
+      const wrapper = button.parentElement;
+      const rect = button.getBoundingClientRect(), outer = wrapper.getBoundingClientRect();
+      return { button: rect.width, wrapper: outer.width, height: rect.height,
+        visible: getComputedStyle(wrapper).visibility === "visible",
+        inert: wrapper.inert, coarse: matchMedia("(pointer: coarse)").matches };
+    })()`);
+  const closed = await measure(show);
+  equal(
+    closed.wrapper,
+    closed.button,
+    "Workspace icon's actual target must not be clipped",
+  );
+  equal(
+    closed.button,
+    closed.coarse ? 36 : 28,
+    "Preserve Sable pointer-specific button size",
+  );
+  await focus(page, show);
+  await press(page, "Enter");
+  await page.wait(`document.querySelector(${JSON.stringify(hide)})`);
+  await delay(350);
+  const opened = await measure(hide);
+  if (viewport.width < 1024) {
+    equal(
+      opened.visible,
+      true,
+      "Workspace overlay retains visible header toggle",
+    );
+    equal(
+      opened.inert,
+      false,
+      "Workspace overlay toggle is not inert at tablet widths",
+    );
+    equal(
+      opened.wrapper,
+      opened.button,
+      "Opened touch target must not be clipped",
+    );
+    await focus(page, hide);
+    await press(page, "Enter");
+    await page.wait(`document.querySelector(${JSON.stringify(show)})`);
+  } else {
+    equal(opened.wrapper, 0, "Desktop rail owns close action");
+    equal(
+      await page.evaluate(
+        `(() => {const button=document.querySelector(${JSON.stringify(hide)}); button.focus(); return document.activeElement === button;})()`,
+      ),
+      false,
+      "Folded duplicate is not keyboard focusable",
+    );
+  }
+  await capture(page, name);
+  return { closed, opened };
+}
+
 async function usageCheckRepair(page, viewport, _theme, state, name) {
   const card = ".sable-cmp-card";
   const field = card + " textarea";
@@ -3234,6 +3296,32 @@ try {
         );
       }
     }
+  for (const viewport of [
+    ...viewports,
+    {
+      name: "tablet900",
+      width: 900,
+      height: 800,
+      mobile: true,
+      panelWidth: "100%",
+    },
+    {
+      name: "tablet1023",
+      width: 1023,
+      height: 800,
+      mobile: false,
+      panelWidth: "100%",
+    },
+  ]) {
+    await runCase(
+      origin,
+      "usage-check",
+      viewport,
+      "light",
+      "workspace-header",
+      workspaceHeaderCheck,
+    );
+  }
   for (const viewport of viewports) {
     for (const theme of ["light", "dark"]) {
       for (const state of ["repair-transport-idle", "repair-billing-busy"]) {

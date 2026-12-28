@@ -244,7 +244,7 @@
 .sable-topbar .topbar-panel {
   display: flex;
   flex-shrink: 0;
-  width: 28px;
+  width: var(--tb-icon-size, 28px);
   overflow: hidden;
   transition:
     width calc(var(--tb-d-3) * 1.3) var(--tb-ease-out),
@@ -258,6 +258,8 @@
     margin-left: -2px;
     opacity: 0;
     pointer-events: none;
+    /* Match the desktop rail breakpoint, including keyboard navigation. */
+    visibility: hidden;
   }
 }
 
@@ -282,9 +284,13 @@
 }
 
 @media (pointer: coarse) {
+  .sable-topbar {
+    --tb-icon-size: 36px;
+  }
+
   .sable-topbar .topbar-icon-btn,
   .sable-topbar .topbar-home {
-    width: 36px;
-    height: 36px;
+    width: var(--tb-icon-size);
+    height: var(--tb-icon-size);
   }
 }
