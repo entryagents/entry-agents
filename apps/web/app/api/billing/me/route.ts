@@ -109,18 +109,21 @@ export async function GET(req: Request) {
   const expiresAt = resolvedPeriod?.periodEnd.toISOString() ?? null;
 
   const { getSandboxPlanPolicy } = await import("@/lib/billing/sandbox-limits");
-  const { getUserSandboxUsageSummary } =
+  const { getUserSandboxUsageSummaryForBillingDisplay } =
     await import("@/lib/billing/sandbox-overflow-ledger");
   const sandboxPolicy = getSandboxPlanPolicy(state.plan, isAdmin);
-  const sandboxUsage = await getUserSandboxUsageSummary({
-    userId: session.user.id,
-    planId: state.plan,
-    isAdmin,
-    billingCycleAnchor: anchorDate,
-    billingAnchorAt: userMeta?.billingAnchorAt,
-    currentPeriodStart: userMeta?.currentPeriodStart,
-    currentPeriodEnd: userMeta?.currentPeriodEnd,
-  }).catch(() => null);
+  const sandboxUsage = await getUserSandboxUsageSummaryForBillingDisplay(
+    {
+      userId: session.user.id,
+      planId: state.plan,
+      isAdmin,
+      billingCycleAnchor: anchorDate,
+      billingAnchorAt: userMeta?.billingAnchorAt,
+      currentPeriodStart: userMeta?.currentPeriodStart,
+      currentPeriodEnd: userMeta?.currentPeriodEnd,
+    },
+    breakdown,
+  ).catch(() => null);
 
   let dailyPromptsUsed: number | null = null;
   if (typeof plan.dailyPromptLimit === "number" && plan.dailyPromptLimit > 0) {

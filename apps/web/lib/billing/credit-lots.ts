@@ -52,12 +52,18 @@ async function loadActiveLots(tx: LotTx, userId: string) {
 }
 
 export async function syncPlanPool(tx: LotTx, userId: string): Promise<void> {
+  const planPool = sql`coalesce((select sum(${creditLots.remainingCents}) from ${creditLots} where ${creditLots.userId} = ${userId} and ${creditLots.kind} = 'plan'), 0)::int`;
   await tx
     .update(users)
-    .set({
-      planGrantBalanceCents: sql`coalesce((select sum(${creditLots.remainingCents}) from ${creditLots} where ${creditLots.userId} = ${userId} and ${creditLots.kind} = 'plan'), 0)::int`,
-    })
-    .where(eq(users.id, userId));
+    .set({ planGrantBalanceCents: planPool })
+    // Avoid creating a new MVCC row and WAL merely to repeat the same value.
+    // IS DISTINCT FROM preserves exact reconciliation even for null values.
+    .where(
+      and(
+        eq(users.id, userId),
+        sql`${users.planGrantBalanceCents} is distinct from ${planPool}`,
+      ),
+    );
 }
 
 export function planPeriodEndFor(
