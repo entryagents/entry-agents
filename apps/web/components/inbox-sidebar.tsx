@@ -26,6 +26,7 @@ import { SessionChildChats } from "@/components/sidebar/session-child-chats";
 import { SidebarProjectsSection } from "@/components/sidebar-projects-section";
 import { useBillingMe } from "@/components/sidebar-billing-widget";
 import { usePathname, useRouter } from "next/navigation";
+import { prefetchOnFastConnection } from "@/lib/navigation-prefetch";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BranchPickerDialog } from "@/components/branch-picker-dialog";
 import { FeedbackDialog } from "@/components/feedback-dialog";
@@ -54,6 +55,10 @@ import {
 import { useSidebar } from "@/components/ui/sidebar";
 import { useSession } from "@/hooks/use-session";
 import type { SessionWithUnread } from "@/hooks/use-sessions";
+import {
+  resolveSidebarShareChatId,
+  type SidebarShareRoute,
+} from "@/lib/chat/sidebar-share-target";
 import { filterInteractiveHistory } from "@/lib/sessions/interactive-history";
 import { signOut } from "@/lib/auth/actions";
 import type { Project } from "@/lib/db/schema";
@@ -66,6 +71,7 @@ type InboxSidebarProps = {
   archivedCount: number;
   sessionsLoading: boolean;
   activeSessionId: string;
+  activeRouteChat?: SidebarShareRoute;
   pendingSessionId: string | null;
   onSessionClick: (session: SessionWithUnread) => void;
   onSessionPrefetch: (session: SessionWithUnread) => void;
@@ -120,6 +126,7 @@ export function InboxSidebar({
   archivedCount,
   sessionsLoading,
   activeSessionId,
+  activeRouteChat = null,
   pendingSessionId,
   onSessionClick,
   onSessionPrefetch,
@@ -481,8 +488,8 @@ export function InboxSidebar({
         <div className="mt-0.5 px-1.5">
           <button
             type="button"
-            onMouseEnter={() => router.prefetch("/github")}
-            onFocus={() => router.prefetch("/github")}
+            onMouseEnter={() => prefetchOnFastConnection(router, "/github")}
+            onFocus={() => prefetchOnFastConnection(router, "/github")}
             onClick={() => {
               if (isMobile) setOpenMobile(false);
               router.push("/github");
@@ -510,8 +517,10 @@ export function InboxSidebar({
         <div className="mt-0.5 px-1.5">
           <button
             type="button"
-            onMouseEnter={() => router.prefetch("/automations")}
-            onFocus={() => router.prefetch("/automations")}
+            onMouseEnter={() =>
+              prefetchOnFastConnection(router, "/automations")
+            }
+            onFocus={() => prefetchOnFastConnection(router, "/automations")}
             onClick={() => {
               if (isMobile) setOpenMobile(false);
               router.push("/automations");
@@ -621,6 +630,10 @@ export function InboxSidebar({
                   <div key={sessionItem.id}>
                     <SessionRow
                       session={sessionItem}
+                      shareChatId={resolveSidebarShareChatId(
+                        sessionItem,
+                        activeRouteChat,
+                      )}
                       isActive={sessionItem.id === activeSessionId}
                       isPending={sessionItem.id === pendingSessionId}
                       folders={customProjects}
@@ -668,6 +681,10 @@ export function InboxSidebar({
                       <div key={sessionItem.id}>
                         <SessionRow
                           session={sessionItem}
+                          shareChatId={resolveSidebarShareChatId(
+                            sessionItem,
+                            activeRouteChat,
+                          )}
                           isActive={sessionItem.id === activeSessionId}
                           isPending={sessionItem.id === pendingSessionId}
                           folders={customProjects}
@@ -728,6 +745,10 @@ export function InboxSidebar({
                   <div key={sessionItem.id}>
                     <SessionRow
                       session={sessionItem}
+                      shareChatId={resolveSidebarShareChatId(
+                        sessionItem,
+                        activeRouteChat,
+                      )}
                       isActive={sessionItem.id === activeSessionId}
                       isPending={sessionItem.id === pendingSessionId}
                       onSessionClick={handleSessionClick}
@@ -780,12 +801,12 @@ export function InboxSidebar({
                   <button
                     type="button"
                     onMouseEnter={() => {
-                      router.prefetch("/settings/usage");
-                      router.prefetch("/settings/profile");
+                      prefetchOnFastConnection(router, "/settings/usage");
+                      prefetchOnFastConnection(router, "/settings/profile");
                     }}
                     onFocus={() => {
-                      router.prefetch("/settings/usage");
-                      router.prefetch("/settings/profile");
+                      prefetchOnFastConnection(router, "/settings/usage");
+                      prefetchOnFastConnection(router, "/settings/profile");
                     }}
                     className={`flex h-9 min-w-0 flex-1 items-center gap-2 rounded-xl px-2 text-left transition-colors duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer ${
                       profileMenuOpen
@@ -849,8 +870,12 @@ export function InboxSidebar({
                   <div className="border-t border-border py-1">
                     <button
                       type="button"
-                      onMouseEnter={() => router.prefetch("/settings/usage")}
-                      onFocus={() => router.prefetch("/settings/usage")}
+                      onMouseEnter={() =>
+                        prefetchOnFastConnection(router, "/settings/usage")
+                      }
+                      onFocus={() =>
+                        prefetchOnFastConnection(router, "/settings/usage")
+                      }
                       onClick={() => {
                         setProfileMenuOpen(false);
                         if (isMobile) setOpenMobile(false);
@@ -866,8 +891,12 @@ export function InboxSidebar({
 
                     <button
                       type="button"
-                      onMouseEnter={() => router.prefetch("/settings/profile")}
-                      onFocus={() => router.prefetch("/settings/profile")}
+                      onMouseEnter={() =>
+                        prefetchOnFastConnection(router, "/settings/profile")
+                      }
+                      onFocus={() =>
+                        prefetchOnFastConnection(router, "/settings/profile")
+                      }
                       onClick={() => {
                         setProfileMenuOpen(false);
                         if (isMobile) setOpenMobile(false);

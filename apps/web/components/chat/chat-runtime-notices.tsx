@@ -1,6 +1,7 @@
 "use client";
 
-import { Loader2, Lock, RefreshCw } from "lucide-react";
+import { Info, Loader2, Lock, RefreshCw } from "lucide-react";
+import { cn } from "@/lib/utils";
 import { toFriendlyChatErrorText } from "@/lib/chat/friendly-error";
 import { ChatNotice, chatNoticeActionClass } from "./chat-notice";
 import {
@@ -50,11 +51,13 @@ export function ChatReconnectNotice() {
 
 export function ChatComposerGateNotice({
   reason,
+  transient = false,
   onRetry,
   onViewOptions,
   onSwitchToFreeModel,
 }: {
   reason: string | null;
+  transient?: boolean;
   onRetry?: () => void;
   onViewOptions?: () => void;
   onSwitchToFreeModel?: () => void;
@@ -62,7 +65,8 @@ export function ChatComposerGateNotice({
   return (
     <ChatNotice
       inline
-      icon={Lock}
+      className={transient ? "py-1" : undefined}
+      icon={transient ? Info : Lock}
       title={reason || "Chat is temporarily unavailable."}
       action={
         onRetry || onViewOptions || onSwitchToFreeModel ? (
@@ -71,9 +75,9 @@ export function ChatComposerGateNotice({
               <button
                 type="button"
                 onClick={onRetry}
-                className={chatNoticeActionClass}
+                className={cn(chatNoticeActionClass, transient && "min-h-7")}
               >
-                Retry status
+                {transient ? "Retry" : "Retry status"}
               </button>
             )}
             {onViewOptions && (

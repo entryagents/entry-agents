@@ -7,6 +7,7 @@ import type { CreateSessionInput } from "@/hooks/use-sessions";
 
 type SessionsShellContextValue = {
   openNewSessionDialog: () => void;
+  reportActiveChat?: (target: { sessionId: string; chatId: string }) => void;
   createSession: (input: CreateSessionInput) => Promise<{
     session: { id: string };
     chat: { id: string };
@@ -44,4 +45,8 @@ export function useSessionsShell() {
   }
 
   return context;
+}
+
+export function useOptionalSessionsShell() {
+  return useContext(SessionsShellContext);
 }

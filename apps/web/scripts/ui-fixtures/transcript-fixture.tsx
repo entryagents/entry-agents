@@ -1,7 +1,11 @@
 import { ChatMessageFeed } from "@/components/chat/chat-message-feed";
 import { OpenFileProvider } from "@/components/tool-call/open-file-context";
 import { SessionRow } from "@/components/sidebar/session-row";
-import { SidebarProvider } from "@/components/ui/sidebar";
+import {
+  Sidebar,
+  SidebarProvider,
+  SidebarTrigger,
+} from "@/components/ui/sidebar";
 import type { WebAgentUIMessage } from "@/app/types";
 import type { SessionWithUnread } from "@/hooks/use-sessions";
 import type { ModelOption } from "@/lib/model-options";
@@ -142,6 +146,34 @@ export function TranscriptFixture({
   width: string;
   record: (kind: string, value?: unknown) => void;
 }) {
+  if (surface === "sidebar-row" && state === "repair-share") {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (text: string) => record("clipboard", text) },
+    });
+    return (
+      <SidebarProvider>
+        <Sidebar>
+          <div className="pt-12 px-2">
+            <SessionRow
+              session={session}
+              shareChatId="fixture-older-chat"
+              isActive
+              isPending={false}
+              onSessionClick={(s) => record("session-open", s.id)}
+              onSessionPrefetch={() => {}}
+              onRenameSession={async (id, title) =>
+                record("rename", { id, title })
+              }
+              onArchiveSession={(s) => record("archive", s.id)}
+              onUnarchiveSession={(s) => record("unarchive", s.id)}
+            />
+          </div>
+        </Sidebar>
+        <SidebarTrigger />
+      </SidebarProvider>
+    );
+  }
   if (surface === "sidebar-row")
     return (
       <SidebarProvider>

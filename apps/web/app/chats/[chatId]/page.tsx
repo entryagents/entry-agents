@@ -99,11 +99,23 @@ function normalizeStoredMessage(m: {
   } as WebAgentUIMessage;
 }
 
+// Catalog metadata is useful for first paint on warm instances but must not
+// hold a readable transcript hostage to a slow/unavailable gateway. The
+// existing authenticated /api/models query hydrates options and account state
+// independently and remains the authority for selectable models.
+const INITIAL_MODEL_OPTIONS_BUDGET_MS = 120;
+
 async function getInitialModels() {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await fetchAvailableLanguageModelsWithCachedContext();
-  } catch {
-    return [];
+    return await Promise.race([
+      fetchAvailableLanguageModelsWithCachedContext().catch(() => []),
+      new Promise<[]>((resolve) => {
+        timer = setTimeout(() => resolve([]), INITIAL_MODEL_OPTIONS_BUDGET_MS);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 
@@ -155,13 +167,11 @@ async function ChatPageContent({ params }: ChatPageProps) {
   const chatPromise = getChatByIdWithRetry(chatId);
   const headersPromise = headers();
   const messagesPromise = getChatMessages(chatId);
-  const modelsPromise = getInitialModels();
   const preferencesPromise = sessionPromise
     .then((s) => (s?.user ? getUserPreferences(s.user.id) : null))
     .catch(() => null);
 
   void messagesPromise.catch(() => {});
-  void modelsPromise.catch(() => {});
 
   const [session, chat] = await Promise.all([sessionPromise, chatPromise]);
   if (!session?.user) {
@@ -194,6 +204,8 @@ async function ChatPageContent({ params }: ChatPageProps) {
     redirect("/");
   }
 
+  // Do not start the optional gateway/catalog reads for an unauthorized chat.
+  const modelsPromise = getInitialModels();
   const [
     requestHeaders,
     dbMessages,

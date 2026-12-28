@@ -2,15 +2,7 @@
 
 import type { AskUserQuestionInput } from "@entry-agents/agent";
 import { isToolUIPart, type FileUIPart } from "ai";
-import {
-  Archive,
-  ArrowDown,
-  Check,
-  Copy,
-  Link2,
-  Loader2,
-  Share2,
-} from "lucide-react";
+import { Archive, ArrowDown, Loader2 } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -49,8 +41,14 @@ import { dedupeMessageList } from "@/lib/chat/dedupe-message-reasoning";
 import { mergePreservingLocalWork } from "@/lib/chat/merge-preserving-local-work";
 import { consumePendingInitialPrompt } from "@/lib/chat/pending-initial-prompt";
 import { SubagentThreadView } from "@/components/team/subagent-thread-view";
+import { ShareDialog } from "@/components/chat/share-dialog";
 import { ChatMessageFeed } from "@/components/chat/chat-message-feed";
 import { ChatNotice } from "@/components/chat/chat-notice";
+import { useOptionalSessionsShell } from "@/app/sessions/sessions-shell-context";
+import {
+  resolveComposerGate,
+  showHeaderContext,
+} from "@/lib/chat/composer-gate";
 import {
   ChatComposerGateNotice,
   ChatReconnectNotice,
@@ -111,7 +109,6 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
 
 import { ContextUsageHeaderButton } from "@/components/context-usage-header-button";
@@ -316,6 +313,7 @@ function SandboxInputOverlay({
   onUnarchive,
   freeTierBlocked,
   freeTierBlockedReason,
+  transientGate,
   onSwitchToFreeModel,
   onViewOptions,
   onRetryGate,
@@ -330,6 +328,7 @@ function SandboxInputOverlay({
    * only, so it never lets a blocked send silently look like it worked. */
   freeTierBlocked: boolean;
   freeTierBlockedReason: string | null;
+  transientGate?: boolean;
   onSwitchToFreeModel?: () => void;
   onViewOptions?: () => void;
   onRetryGate?: () => void;
@@ -340,6 +339,7 @@ function SandboxInputOverlay({
     return (
       <ChatComposerGateNotice
         reason={freeTierBlockedReason}
+        transient={transientGate}
         onRetry={onRetryGate}
         onViewOptions={onViewOptions}
         onSwitchToFreeModel={onSwitchToFreeModel}
@@ -404,213 +404,6 @@ function SandboxInputOverlay({
   return null;
 }
 
-function ShareDialog({
-  sessionId,
-  chatId,
-  initialShareId,
-  externalOpen,
-  onExternalOpenChange,
-}: {
-  sessionId: string;
-  chatId: string;
-  initialShareId: string | null;
-  externalOpen?: boolean;
-  onExternalOpenChange?: (open: boolean) => void;
-}) {
-  const [internalOpen, setInternalOpen] = useState(false);
-  const open = externalOpen ?? internalOpen;
-  const setOpen = onExternalOpenChange ?? setInternalOpen;
-  const [shareId, setShareId] = useState(initialShareId);
-  const [isLoading, setIsLoading] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [baseUrl, setBaseUrl] = useState<string | null>(
-    process.env.NEXT_PUBLIC_VERCEL_PROJECT_PRODUCTION_URL
-      ? `https://${process.env.NEXT_PUBLIC_VERCEL_PROJECT_PRODUCTION_URL}`
-      : null,
-  );
-
-  useEffect(() => {
-    if (!baseUrl) {
-      setBaseUrl(window.location.origin);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- run once on mount
-  }, []);
-
-  const shareUrl = shareId && baseUrl ? `${baseUrl}/shared/${shareId}` : null;
-
-  useEffect(() => {
-    let active = true;
-    setShareId(initialShareId);
-    setCopied(false);
-    setError(null);
-
-    const loadShareId = async () => {
-      try {
-        const res = await fetch(
-          `/api/sessions/${sessionId}/chats/${chatId}/share`,
-        );
-        if (!res.ok) {
-          return;
-        }
-        const data = (await res.json()) as { shareId: string | null };
-        if (!active) {
-          return;
-        }
-        setShareId(data.shareId);
-      } catch {
-        // Ignore silent refresh errors in dialog state; user action still works.
-      }
-    };
-
-    void loadShareId();
-
-    return () => {
-      active = false;
-    };
-  }, [sessionId, chatId, initialShareId]);
-
-  async function enableSharing() {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(
-        `/api/sessions/${sessionId}/chats/${chatId}/share`,
-        {
-          method: "POST",
-        },
-      );
-      if (!res.ok) {
-        setError("Failed to enable sharing");
-        return;
-      }
-      const data = (await res.json()) as { shareId: string };
-      setShareId(data.shareId);
-    } catch {
-      setError("Failed to enable sharing");
-    } finally {
-      setIsLoading(false);
-    }
-  }
-
-  async function disableSharing() {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const res = await fetch(
-        `/api/sessions/${sessionId}/chats/${chatId}/share`,
-        {
-          method: "DELETE",
-        },
-      );
-      if (!res.ok) {
-        setError("Failed to disable sharing");
-        return;
-      }
-      setShareId(null);
-      setCopied(false);
-    } catch {
-      setError("Failed to disable sharing");
-    } finally {
-      setIsLoading(false);
-    }
-  }
-
-  function copyLink() {
-    if (!shareUrl) return;
-    navigator.clipboard.writeText(shareUrl).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
-  }
-
-  const isExternallyControlled = externalOpen !== undefined;
-
-  return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      {!isExternallyControlled && (
-        <DialogTrigger asChild>
-          <Button variant="ghost" size="sm">
-            <Share2 className="h-4 w-4 mr-2" />
-            Share
-          </Button>
-        </DialogTrigger>
-      )}
-      <DialogContent showCloseButton={false}>
-        <DialogHeader>
-          <DialogTitle>Share chat</DialogTitle>
-          <DialogDescription>
-            Anyone with the link can view this chat in read-only mode.
-          </DialogDescription>
-        </DialogHeader>
-        {error ? <p className="text-sm text-destructive">{error}</p> : null}
-        {shareId ? (
-          <>
-            <div className="flex w-full min-w-0 flex-col gap-2 sm:flex-row sm:items-center">
-              <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-md border bg-muted px-3 py-2 text-sm">
-                <Link2 className="h-4 w-4 shrink-0 text-muted-foreground" />
-                <span className="min-w-0 flex-1 truncate">{shareUrl}</span>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={copyLink}
-                className="w-full sm:w-auto sm:shrink-0"
-              >
-                {copied ? (
-                  <>
-                    <Check className="mr-2 h-4 w-4" />
-                    Copied
-                  </>
-                ) : (
-                  <>
-                    <Copy className="mr-2 h-4 w-4" />
-                    Copy link
-                  </>
-                )}
-              </Button>
-            </div>
-            <DialogFooter className="sm:justify-between">
-              <Button
-                variant="ghost"
-                size="sm"
-                className="text-destructive hover:text-destructive"
-                onClick={() => void disableSharing()}
-                disabled={isLoading}
-              >
-                {isLoading ? (
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                ) : null}
-                Revoke link
-              </Button>
-              <DialogClose asChild>
-                <Button variant="outline" size="sm">
-                  Close
-                </Button>
-              </DialogClose>
-            </DialogFooter>
-          </>
-        ) : (
-          <DialogFooter>
-            <Button
-              onClick={() => void enableSharing()}
-              disabled={isLoading}
-              className="w-full"
-            >
-              {isLoading ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              ) : (
-                <Link2 className="mr-2 h-4 w-4" />
-              )}
-              Create share link
-            </Button>
-          </DialogFooter>
-        )}
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 export function SessionChatContent({
   initialIsOnlyChatInSession,
   messageDurationMap,
@@ -642,7 +435,6 @@ export function SessionChatContent({
     string | null
   >(null);
   const [mobileArchiveDialogOpen, setMobileArchiveDialogOpen] = useState(false);
-  const [mobileShareOpen, setMobileShareOpen] = useState(false);
   const [copiedAssistantMessageId, setCopiedAssistantMessageId] = useState<
     string | null
   >(null);
@@ -872,6 +664,10 @@ export function SessionChatContent({
     freePlanModelId,
     freeTierAllowedModelIds,
   } = useSessionChatMetadataContext();
+  const reportActiveChat = useOptionalSessionsShell()?.reportActiveChat;
+  useEffect(() => {
+    reportActiveChat?.({ sessionId: session.id, chatId: chatInfo.id });
+  }, [reportActiveChat, session.id, chatInfo.id]);
   const isOnline = useSyncExternalStore(
     useCallback((callback: () => void) => {
       if (typeof window === "undefined") return () => {};
@@ -926,7 +722,11 @@ export function SessionChatContent({
       }
     : null;
 
-  const composerGate = freeTierGate ?? creditGate ?? paidModelGate;
+  const composerGate = resolveComposerGate(
+    freeTierGate,
+    creditGate,
+    paidModelGate,
+  );
   const {
     chat,
     contextLimit,
@@ -4026,7 +3826,11 @@ export function SessionChatContent({
   return (
     <>
       {/* Chats without active composer controls retain access to context. */}
-      {(isArchivedReview || isArchived || composerGate) &&
+      {showHeaderContext({
+        archived: isArchived,
+        archivedReview: isArchivedReview,
+        gate: composerGate,
+      }) &&
         headerActionsNode &&
         createPortal(
           <ContextUsageHeaderButton
@@ -4060,17 +3864,17 @@ export function SessionChatContent({
       )}
       <div className="flex h-full min-w-0 overflow-hidden">
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          {/* Share dialog (triggered from header) */}
-          <ShareDialog
-            sessionId={session.id}
-            chatId={chatInfo.id}
-            initialShareId={null}
-            externalOpen={mobileShareOpen || shareRequested}
-            onExternalOpenChange={(open) => {
-              setMobileShareOpen(open);
-              if (!open) setShareRequested(false);
-            }}
-          />
+          {/* Managed chats are intentionally absent from the normal sidebar. */}
+          {(session.kind === "automation" || session.kind === "pr_review") &&
+            shareRequested && (
+              <ShareDialog
+                key={chatInfo.id}
+                sessionId={session.id}
+                chatId={chatInfo.id}
+                open
+                onOpenChange={setShareRequested}
+              />
+            )}
 
           <ForkTurnDialog
             candidate={forkTurnCandidate}
@@ -4363,7 +4167,9 @@ export function SessionChatContent({
                       onRunShellCommand={handleRunShellCommand}
                       contextInfo={composerContextInfo}
                       contextUsageSlot={
-                        !isMobileViewport && !isArchived && !composerGate ? (
+                        !isMobileViewport &&
+                        !isArchived &&
+                        (!composerGate || composerGate.transient) ? (
                           <ContextUsageHeaderButton
                             variant="panel"
                             messages={renderMessages}
@@ -4447,6 +4253,7 @@ export function SessionChatContent({
                               : undefined
                           }
                           freeTierBlocked={Boolean(composerGate)}
+                          transientGate={composerGate?.transient}
                           freeTierBlockedReason={composerGate?.reason ?? null}
                           onSwitchToFreeModel={
                             !freeTierGate &&

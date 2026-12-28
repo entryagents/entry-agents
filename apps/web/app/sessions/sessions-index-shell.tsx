@@ -1,6 +1,7 @@
 "use client";
 
-import { Lock } from "lucide-react";
+import { ChatComposerGateNotice } from "@/components/chat/chat-runtime-notices";
+import { resolveComposerGate } from "@/lib/chat/composer-gate";
 import { fetchReviewFixDraft } from "@/components/github/review-fix-draft-dialog";
 import {
   parseReviewFixQuery,
@@ -307,17 +308,13 @@ export function SessionsIndexShell() {
 
   const composerGate = useMemo(
     () =>
-      freeTierGate ??
-      (creditGate?.blocked
-        ? {
-            reason: creditGate.reason ?? "Upgrade your plan to continue.",
-          }
-        : null) ??
-      (isPaidModelBlockedForFreeUser
-        ? {
-            reason: PAID_MODEL_UPGRADE_MESSAGE,
-          }
-        : null),
+      resolveComposerGate(
+        freeTierGate,
+        creditGate,
+        isPaidModelBlockedForFreeUser
+          ? { reason: PAID_MODEL_UPGRADE_MESSAGE }
+          : null,
+      ),
     [creditGate, freeTierGate, isPaidModelBlockedForFreeUser],
   );
 
@@ -684,43 +681,30 @@ export function SessionsIndexShell() {
               initialDraftText={reviewFixDraft?.prompt ?? paramPrompt}
               overlaySlot={
                 composerGate ? (
-                  <div className="absolute inset-0 z-20 flex flex-wrap items-center justify-center gap-2 rounded-2xl bg-background/80 px-4 backdrop-blur-md">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (
-                          freeTierGate ||
-                          (creditGate?.blocked && !creditGate.kind)
-                        )
-                          void globalMutate("/api/models");
-                        else router.push("/pricing");
-                      }}
-                      className="flex items-center gap-2 rounded-full bg-background px-4 py-2 text-sm font-medium text-foreground shadow-md ring-1 ring-border transition-colors hover:bg-muted cursor-pointer"
-                    >
-                      <Lock className="h-4 w-4 shrink-0" />
-                      <span>
-                        {composerGate.reason ||
-                          "Chat is temporarily unavailable."}
-                        {(freeTierGate ||
-                          (creditGate?.blocked && !creditGate.kind)) &&
-                          " · Retry status"}
-                      </span>
-                    </button>
-                    {!freeTierGate &&
+                  <ChatComposerGateNotice
+                    reason={composerGate.reason}
+                    transient={composerGate.transient}
+                    onRetry={
+                      freeTierGate || composerGate.transient
+                        ? () => {
+                            void globalMutate("/api/models");
+                          }
+                        : undefined
+                    }
+                    onViewOptions={
+                      !freeTierGate && !composerGate.transient
+                        ? () => router.push("/pricing")
+                        : undefined
+                    }
+                    onSwitchToFreeModel={
+                      !freeTierGate &&
                       !creditGate?.blocked &&
                       isPaidModelBlockedForFreeUser &&
-                      unlockedFreeModelId && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setSelectedModelId(unlockedFreeModelId)
-                          }
-                          className="rounded-full border border-border bg-muted/60 px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:bg-muted cursor-pointer"
-                        >
-                          Use free model
-                        </button>
-                      )}
-                  </div>
+                      unlockedFreeModelId
+                        ? () => setSelectedModelId(unlockedFreeModelId)
+                        : undefined
+                    }
+                  />
                 ) : null
               }
             />

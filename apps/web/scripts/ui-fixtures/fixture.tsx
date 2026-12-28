@@ -3,6 +3,16 @@ import { installPublicFixture } from "./public-ui-fixture";
 import { TranscriptFixture } from "./transcript-fixture";
 import { ChatNoticesFixture } from "./chat-notices-fixture";
 import { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
+import { ChatComposerGateNotice } from "@/components/chat/chat-runtime-notices";
+import { useModelOptions } from "@/hooks/use-model-options";
+import {
+  resolveComposerGate,
+  showHeaderContext,
+} from "@/lib/chat/composer-gate";
+import { SessionHeader } from "@/app/sessions/[sessionId]/chats/[chatId]/session-header";
+import { SessionLayoutContext } from "@/app/sessions/[sessionId]/session-layout-context";
+import { SidebarProvider } from "@/components/ui/sidebar";
 import { installManagedFixture } from "./managed-fixture";
 import type { UIMessage } from "ai";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
@@ -145,6 +155,164 @@ const contextMessages: WebAgentUIMessage[] = [
     },
   },
 ];
+
+function UsageCheckBody() {
+  const { creditGate, freeTierGate } = useModelOptions({
+    initialModelOptions: [model],
+  });
+  const { mutate } = useSWRConfig();
+  const { headerActionsRef } = useGitPanel();
+  const [headerNode, setHeaderNode] = useState<HTMLDivElement | null>(null);
+  useEffect(() => setHeaderNode(headerActionsRef.current), [headerActionsRef]);
+  const [busy, setBusy] = useState(state.includes("busy"));
+  const mobile = useIsMobile();
+  const gate = resolveComposerGate(freeTierGate, creditGate, null);
+  const contextInfo = useModelSelectorContextInfo({
+    messages: contextMessages,
+    modelId: model.id,
+    modelOptions: [model],
+    isBusy: busy,
+  });
+  return (
+    <main style={{ width, maxWidth: "100%" }}>
+      <SessionHeader />
+      {headerNode &&
+        showHeaderContext({
+          archived: false,
+          archivedReview: false,
+          gate,
+        }) &&
+        createPortal(
+          <ContextUsageHeaderButton
+            variant="popover"
+            messages={contextMessages}
+            modelId={model.id}
+            modelOptions={[model]}
+          />,
+          headerNode,
+        )}
+      <div className="p-2">
+        <ChatComposer
+          isArchived={false}
+          isChatInFlight={busy}
+          hasPendingResponse={busy}
+          composerGate={gate}
+          modelId={model.id}
+          reasoningEffort="high"
+          modelOptions={[model]}
+          modelOptionsLoading={false}
+          isFreeTierLocked={false}
+          freePlanModelId={null}
+          freeTierAllowedModelIds={[]}
+          onModelChange={noop}
+          onReasoningEffortChange={noop}
+          onUpgradeRequired={() => record("upgrade")}
+          permissionMode="ask"
+          isTogglingPermissionMode={false}
+          onPermissionModeChange={() => record("permission")}
+          files={[]}
+          filesLoading={false}
+          skills={[]}
+          skillsLoading={false}
+          pendingQuestions={[]}
+          hasPendingQuestion={false}
+          onSubmitQuestionAnswers={noop}
+          onCancelQuestion={noop}
+          queuedCount={0}
+          inboxUnreadCount={0}
+          isSendingInbox={false}
+          onSubmitMessage={(v) => {
+            record("send", v);
+            return true;
+          }}
+          onEnqueueMessage={(v) => {
+            record("queue", v);
+            return true;
+          }}
+          onSendInboxMessage={async (v) => {
+            record("inbox", v);
+            return true;
+          }}
+          onStopStream={() => {
+            record("stop");
+            setBusy(false);
+          }}
+          initialDraftText="Preserve draft"
+          contextInfo={contextInfo}
+          contextUsageSlot={
+            !mobile && (!gate || gate.transient) ? (
+              <ContextUsageHeaderButton
+                variant="panel"
+                messages={contextMessages}
+                modelId={model.id}
+                modelOptions={[model]}
+                onOpenContextPanel={noop}
+              />
+            ) : null
+          }
+          overlaySlot={
+            gate && (
+              <ChatComposerGateNotice
+                reason={gate.reason}
+                transient={gate.transient}
+                onRetry={() => {
+                  fixtureUsageAvailable = true;
+                  void mutate("/api/models");
+                }}
+              />
+            )
+          }
+        />
+      </div>
+    </main>
+  );
+}
+function UsageCheckFixture() {
+  return (
+    <SWRConfig
+      value={{
+        provider: () => new Map(),
+        shouldRetryOnError: false,
+        revalidateOnFocus: false,
+        revalidateOnReconnect: false,
+      }}
+    >
+      <SidebarProvider defaultOpen={false}>
+        <GitPanelProvider>
+          <SessionLayoutContext.Provider
+            value={{
+              session: {
+                id: "fixture-session",
+                title: "Build Multi-Creator Video Platform",
+                repoName: null,
+                repoOwner: null,
+                cloneUrl: null,
+                branch: null,
+                status: "running",
+                kind: "interactive",
+                prNumber: null,
+                prStatus: null,
+                linesAdded: 0,
+                linesRemoved: 0,
+              },
+              chats: [],
+              chatsLoading: false,
+              createChat: () => {
+                throw new Error("Fixture only");
+              },
+              switchChat: noop,
+              deleteChat: async () => {},
+              renameChat: async () => {},
+              renameSessionTitle: async () => {},
+            }}
+          >
+            <UsageCheckBody />
+          </SessionLayoutContext.Provider>
+        </GitPanelProvider>
+      </SidebarProvider>
+    </SWRConfig>
+  );
+}
 
 function ComposerFixture() {
   return (
@@ -401,6 +569,9 @@ const commitFiles: DiffFile[] = [
 
 // No API request can reach Entry. Server actions are separately replaced at
 // bundling time; the browser driver also blocks every non-loopback request.
+let fixtureUsageAvailable = false;
+let fixtureShareId: string | null = null;
+let fixtureShareChecks = 0;
 let fixtureCreditMultiplier = 0.5;
 let fixtureCreditBalance: number | null = 320;
 let fixtureCreditAccount = "fixture-credit-owner";
@@ -434,6 +605,49 @@ window.fetch = Object.assign(
     if (url.origin !== location.origin)
       throw new Error("Unexpected fixture network origin");
     record("fetch", url.pathname);
+    if (surface === "usage-check" && url.pathname === "/api/models") {
+      if (!fixtureUsageAvailable && state.includes("transport"))
+        return Response.json({ error: "fixture unavailable" }, { status: 503 });
+      return Response.json({
+        models: [
+          {
+            id: model.id,
+            name: model.label,
+            context_window: model.contextWindow,
+          },
+        ],
+        creditGate: fixtureUsageAvailable
+          ? null
+          : {
+              blocked: true,
+              kind: null,
+              reason:
+                "Account usage is temporarily unavailable. Retry shortly.",
+            },
+      });
+    }
+    if (
+      surface === "sidebar-row" &&
+      state === "repair-share" &&
+      url.pathname.endsWith("/share")
+    ) {
+      const method = init?.method ?? "GET";
+      record("share-request", { path: url.pathname, method });
+      if (method === "GET") {
+        if (++fixtureShareChecks === 1)
+          return Response.json({ error: "fixture failure" }, { status: 503 });
+        return Response.json({ shareId: fixtureShareId });
+      }
+      if (method === "POST") {
+        fixtureShareId = "fixture-share";
+        return Response.json({ shareId: fixtureShareId });
+      }
+      if (method === "DELETE") {
+        fixtureShareId = null;
+        return Response.json({ success: true });
+      }
+    }
+
     if (state.startsWith("credit-notice")) {
       if (url.pathname === "/api/auth/info") {
         return Response.json({
@@ -637,6 +851,14 @@ createRoot(root).render(
               <RemainingFixture />
             </ReviewProvider>
           </GitPanelProvider>
+        </Providers>
+      </PathnameContext.Provider>
+    </AppRouterContext.Provider>
+  ) : surface === "usage-check" ? (
+    <AppRouterContext.Provider value={router}>
+      <PathnameContext.Provider value="/fixture">
+        <Providers>
+          <UsageCheckFixture />
         </Providers>
       </PathnameContext.Provider>
     </AppRouterContext.Provider>
