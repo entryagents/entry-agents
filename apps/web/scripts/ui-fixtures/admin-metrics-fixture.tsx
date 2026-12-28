@@ -522,6 +522,73 @@ window.fetch = Object.assign(
           },
         },
       });
+    if (url.pathname === "/api/admin/boxd-provider-costs") {
+      const window = {
+        start: "2026-12-01T00:00:00Z",
+        end: "2026-12-28T17:00:00Z",
+      };
+      const base = {
+        count: 1,
+        deletedCount: 0,
+        costMicro: 100000,
+        deletedCostMicro: 0,
+        vcpuHours: 2,
+        ramGibHours: 3,
+        diskGibHours: 4,
+      };
+      return Response.json({
+        configured: true,
+        window,
+        retailDebitCents: 125,
+        provider:
+          state === "provider-unavailable"
+            ? null
+            : {
+                window,
+                fetchedAt: fixtureDate,
+                currency: "eur",
+                rates: {
+                  vcpuHourMicro: 39000,
+                  ramGibHourMicro: 12000,
+                  diskGibHourMicro: 80,
+                },
+                totalCostMicro: 31800000,
+                meteringComplete: false,
+                charges: {
+                  status: state === "provider-partial" ? "partial" : "complete",
+                  amountMicro: 31700000,
+                },
+                hostingConfigured: true,
+                attributionAvailable: true,
+                groups: {
+                  workspace: { ...base, costMicro: 1000000 },
+                  hosting: { ...base, costMicro: 120000 },
+                  unattributed: {
+                    ...base,
+                    count: 22058,
+                    deletedCount: 22051,
+                    costMicro: 30680000,
+                    deletedCostMicro: 30400000,
+                  },
+                },
+                liveCosts: [
+                  {
+                    id: "fixture-machine",
+                    costMicro: 1000000,
+                    complete: false,
+                    category: "workspace",
+                  },
+                  {
+                    id: "fixture-host",
+                    costMicro: 120000,
+                    complete: false,
+                    category: "hosting",
+                  },
+                ],
+                liveCostsTruncated: false,
+              },
+      });
+    }
     if (url.pathname === "/api/admin/sandbox-costs")
       return Response.json({
         fetchedAt: fixtureDate,

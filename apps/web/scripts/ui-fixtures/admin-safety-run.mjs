@@ -69,6 +69,11 @@ try {
         screen,
       })),
     ),
+    ...["provider-partial", "provider-unavailable"].map((state) => ({
+      v: viewports[0],
+      state,
+      screen: "sandboxes",
+    })),
     ...["chats", "danger", "sandboxes"].map((screen) => ({
       v: viewports[0],
       state: "denied",
@@ -105,12 +110,21 @@ try {
         );
       } else if (screen === "sandboxes")
         await page.wait(
-          'document.querySelector("main")?.innerText.includes("Live Boxd VMs")',
+          'document.querySelector("main")?.innerText.includes("Live Boxd machines")',
         );
       else
         await page.wait(
           'document.querySelector("main")?.innerText.includes("Infrastructure maintenance")',
         );
+      if (screen === "sandboxes" && state !== "denied") {
+        await page.wait(
+          state === "provider-unavailable"
+            ? 'document.querySelector("main")?.innerText.includes("Provider telemetry unavailable")'
+            : state === "provider-partial"
+              ? 'document.querySelector("main")?.innerText.includes("Partial ledger")'
+              : 'document.querySelector("main")?.innerText.includes("Posted Boxd charges") && document.querySelector("main")?.innerText.includes("EUR")',
+        );
+      }
       const data = await page.evaluate(
         `(()=>{const main=document.querySelector("main");return {text:main.innerText,bodyOverflow:document.documentElement.scrollWidth>innerWidth,mainOverflow:main.scrollWidth>main.clientWidth,buttons:[...main.querySelectorAll("button")].filter(e=>e.getClientRects().length).map(e=>({text:e.textContent.trim(),disabled:e.disabled})),calls:window.fixtureCalls};})()`,
       );
@@ -150,6 +164,15 @@ try {
         assert.equal(
           data.buttons.filter((x) => x.text === "Delete" && !x.disabled).length,
           1,
+        );
+        assert.ok(
+          data.text.includes("Metered estimate") &&
+            data.text.includes("Posted Boxd charges") &&
+            data.text.includes("Entry overflow booked"),
+        );
+        assert.ok(!data.text.includes("Projected monthly infra"));
+        assert.ok(
+          data.buttons.some((x) => x.text === "Protected" && x.disabled),
         );
         assert.ok(
           data.text.includes("Verification required") &&

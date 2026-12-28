@@ -267,6 +267,26 @@ describe("verified cleanup exact-machine ownership", () => {
     expect(steps).toEqual([]);
   });
 
+  test("configured host cannot enter even exact isolated verified deletion canary", async () => {
+    const old = process.env.ENTRY_HOSTING_BOXD_MACHINE_ID;
+    try {
+      process.env.ENTRY_HOSTING_BOXD_MACHINE_ID = REPLACEMENT_MACHINE;
+      const before = structuredClone(row);
+      await expect(
+        cleanupBoxdWorkspace(SESSION_ID, {
+          expectedMachineId: REPLACEMENT_MACHINE,
+        }),
+      ).rejects.toBeInstanceOf(realCore.VerifiedDeleteDisabledError);
+      expect(row).toEqual(before);
+      expect(transaction).not.toHaveBeenCalled();
+      expect(connectSandbox).not.toHaveBeenCalled();
+      expect(destroy).not.toHaveBeenCalled();
+    } finally {
+      if (old === undefined) delete process.env.ENTRY_HOSTING_BOXD_MACHINE_ID;
+      else process.env.ENTRY_HOSTING_BOXD_MACHINE_ID = old;
+    }
+  });
+
   test("a matching machine keeps the verified archive-before-destroy flow", async () => {
     const options = { expectedMachineId: REPLACEMENT_MACHINE };
     expect(await cleanupBoxdWorkspace(SESSION_ID, options)).toBe(true);

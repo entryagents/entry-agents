@@ -7,6 +7,7 @@ import {
   Folder,
   FolderOpen,
   Loader2,
+  RefreshCw,
   Search,
   X,
 } from "lucide-react";
@@ -15,6 +16,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -223,17 +225,19 @@ const TreeRow = memo(function TreeRow({
 export function WorkspaceFileTree({
   files,
   filesLoading = false,
+  filesError = null,
   hasSandbox = true,
   diffFiles = [],
   activeFilePath,
   onOpenFile,
   onPrefetchFile,
-  onRefresh: _onRefresh,
+  onRefresh,
   onMentionInChat,
   className,
 }: {
   files: FileSuggestion[] | null | undefined;
   filesLoading?: boolean;
+  filesError?: string | null;
   hasSandbox?: boolean;
   diffFiles?: DiffFile[];
   activeFilePath?: string | null;
@@ -245,6 +249,9 @@ export function WorkspaceFileTree({
 }) {
   const [filter, setFilter] = useState("");
   const [visibleLimit, setVisibleLimit] = useState(250);
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshInFlight = useRef(false);
+  const pendingFocusPath = useRef<string | null>(null);
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(
     () => new Set(),
   );
@@ -253,8 +260,25 @@ export function WorkspaceFileTree({
   const treeRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    pendingFocusPath.current = null;
     setVisibleLimit(250);
   }, [filter]);
+
+  const handleRefresh = async () => {
+    if (!onRefresh || !hasSandbox || filesLoading || refreshInFlight.current)
+      return;
+    refreshInFlight.current = true;
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } catch {
+      // The file-list hook exposes the failure; do not replace prior files
+      // with an empty list or treat a failed refresh as success.
+    } finally {
+      refreshInFlight.current = false;
+      setRefreshing(false);
+    }
+  };
 
   const changes = useMemo(() => {
     const fileSet = new Set<string>();
@@ -374,23 +398,45 @@ export function WorkspaceFileTree({
     const target = focusPath ?? activeFilePath ?? null;
     if (!target) return 0;
     const idx = rows.findIndex((r) => r.node.path === target);
-    return idx >= 0 ? idx : 0;
-  }, [rows, focusPath, activeFilePath]);
+    return idx >= 0 && idx < visibleLimit ? idx : 0;
+  }, [rows, focusPath, activeFilePath, visibleLimit]);
+
+  const focusRenderedRow = useCallback((path: string) => {
+    const target = treeRef.current?.querySelector<HTMLElement>(
+      `[data-key="${CSS.escape(path)}"]`,
+    );
+    if (!target) return false;
+    target.focus();
+    return true;
+  }, []);
+
+  useLayoutEffect(() => {
+    const path = pendingFocusPath.current;
+    if (!path) return;
+    if (focusRenderedRow(path) || !rows.some((row) => row.node.path === path)) {
+      pendingFocusPath.current = null;
+    }
+  }, [rows, visibleLimit, focusPath, focusRenderedRow]);
 
   const focusRowAt = useCallback(
     (idx: number) => {
-      const row = rows[Math.max(0, Math.min(rows.length - 1, idx))];
+      const targetIndex = Math.max(0, Math.min(rows.length - 1, idx));
+      const row = rows[targetIndex];
       if (!row) return;
       setFocusPath(row.node.path);
-      requestAnimationFrame(() => {
-        treeRef.current
-          ?.querySelector<HTMLElement>(
-            `[data-key="${CSS.escape(row.node.path)}"]`,
-          )
-          ?.focus({ preventScroll: true });
-      });
+      if (!focusRenderedRow(row.node.path)) {
+        pendingFocusPath.current = row.node.path;
+        if (targetIndex >= visibleLimit) {
+          setVisibleLimit((prev) =>
+            Math.min(
+              rows.length,
+              Math.max(prev, Math.ceil((targetIndex + 1) / 250) * 250),
+            ),
+          );
+        }
+      }
     },
-    [rows],
+    [rows, visibleLimit, focusRenderedRow],
   );
 
   const onTreeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -424,7 +470,9 @@ export function WorkspaceFileTree({
         break;
       case "End":
         e.preventDefault();
-        focusRowAt(rows.length - 1);
+        // End targets the visible page, avoiding an eager 5,000-row render.
+        // ArrowDown at the boundary mounts the next page and then focuses it.
+        focusRowAt(Math.min(rows.length, visibleLimit) - 1);
         break;
       case "ArrowRight":
         e.preventDefault();
@@ -491,29 +539,56 @@ export function WorkspaceFileTree({
           ) : null}
         </label>
 
-        {expandedPaths.size > 0 ? (
+        {expandedPaths.size > 0 || (onRefresh && hasSandbox) ? (
           <span className="rail-bar-actions">
-            <button
-              type="button"
-              className="rail-btn"
-              onClick={() => setExpandedPaths(new Set())}
-              aria-label="Collapse folders"
-              title="Collapse folders"
-            >
-              <ChevronsDownUp
-                size={13.5}
-                strokeWidth={1.6}
-                aria-hidden="true"
-              />
-            </button>
+            {expandedPaths.size > 0 && (
+              <button
+                type="button"
+                className="rail-btn"
+                onClick={() => setExpandedPaths(new Set())}
+                aria-label="Collapse folders"
+                title="Collapse folders"
+              >
+                <ChevronsDownUp
+                  size={13.5}
+                  strokeWidth={1.6}
+                  aria-hidden="true"
+                />
+              </button>
+            )}
+            {onRefresh && hasSandbox && (
+              <button
+                type="button"
+                className="rail-btn"
+                onClick={() => void handleRefresh()}
+                disabled={filesLoading || refreshing}
+                aria-busy={refreshing}
+                aria-label="Refresh files"
+                title="Refresh files"
+              >
+                <RefreshCw
+                  size={13.5}
+                  strokeWidth={1.6}
+                  aria-hidden="true"
+                  className={refreshing ? "animate-spin" : undefined}
+                />
+              </button>
+            )}
           </span>
         ) : null}
       </div>
 
       {/* Tree rows */}
       <div className="rail-scroll">
-        {filesLoading && (files?.length ?? 0) === 0 ? (
-          <div className="rail-loading">
+        {filesError && files && hasSandbox && (
+          <p role="alert" className="px-3 py-2 text-xs text-muted-foreground">
+            Could not refresh files. Showing last loaded files.
+          </p>
+        )}
+        {!hasSandbox ? (
+          <p className="rail-empty">Workspace not active yet.</p>
+        ) : filesLoading && files == null ? (
+          <div role="status" className="rail-loading">
             <Loader2
               size={14}
               strokeWidth={1.6}
@@ -522,14 +597,18 @@ export function WorkspaceFileTree({
             />
             <span>Reading the folder</span>
           </div>
-        ) : rows.length === 0 ? (
-          <p className="rail-empty">
-            {q
-              ? "Nothing matches this filter."
-              : hasSandbox
-                ? "This folder is empty."
-                : "Workspace not active yet."}
+        ) : files == null ? (
+          <p role="alert" className="rail-empty">
+            Could not load files.
           </p>
+        ) : rows.length === 0 ? (
+          filesError ? null : (
+            <p className="rail-empty">
+              {q
+                ? "Nothing matches this filter."
+                : "No repository files listed."}
+            </p>
+          )
         ) : (
           <div
             ref={treeRef}

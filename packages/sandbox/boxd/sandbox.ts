@@ -1,4 +1,7 @@
-import { deleteAndConfirmBoxdMachine } from "./machine-identity.ts";
+import {
+  assertNotProtectedHostingMachine,
+  deleteAndConfirmBoxdMachine,
+} from "./machine-identity.ts";
 import type {
   Boxd,
   DirEntry,
@@ -87,6 +90,7 @@ export class BoxdSandbox implements Sandbox {
     private readonly passiveProxyDomains = new Map<number, string>(),
     private allocatedVcpus?: number,
   ) {
+    assertNotProtectedHostingMachine(this.machineId);
     this.resumeAllowed = options?.resume !== false;
     this.workingDirectory = options?.workingDirectory ?? BOXD_WORKING_DIRECTORY;
     this.hooks = options?.hooks;
@@ -94,6 +98,7 @@ export class BoxdSandbox implements Sandbox {
   }
 
   private assertRunning() {
+    assertNotProtectedHostingMachine(this.machineId);
     if (this.stopped) throw new Error("boxd sandbox is stopped");
   }
 
@@ -163,6 +168,7 @@ export class BoxdSandbox implements Sandbox {
   }
 
   async stat(path: string): Promise<SandboxStats> {
+    assertNotProtectedHostingMachine(this.machineId);
     await this.ensureWorkingDir(this.workingDirectory);
     const result = await this.client.machines.exec(this.machineId, {
       command: ["stat", "-c", "%F|%s|%Y", path],
@@ -181,6 +187,7 @@ export class BoxdSandbox implements Sandbox {
   }
 
   async access(path: string): Promise<void> {
+    assertNotProtectedHostingMachine(this.machineId);
     await this.ensureWorkingDir(this.workingDirectory);
     const result = await this.client.machines.exec(this.machineId, {
       command: ["test", "-e", path],
@@ -210,6 +217,7 @@ export class BoxdSandbox implements Sandbox {
     path: string,
     _options: { withFileTypes: true },
   ): Promise<Dirent[]> {
+    assertNotProtectedHostingMachine(this.machineId);
     const listing = await this.client.machines.files.listDir(
       this.machineId,
       path,
@@ -560,8 +568,10 @@ export class BoxdSandbox implements Sandbox {
   }
 
   async pause(): Promise<void> {
+    assertNotProtectedHostingMachine(this.machineId);
     if (this.stopped) return;
     await this.hooks?.beforeStop?.(this);
+    assertNotProtectedHostingMachine(this.machineId);
     await this.client.machines.pause(this.machineId);
   }
 
@@ -600,20 +610,24 @@ export class BoxdSandbox implements Sandbox {
   }
 
   async destroy(): Promise<void> {
+    assertNotProtectedHostingMachine(this.machineId);
     await this.hooks?.beforeStop?.(this);
     await deleteAndConfirmBoxdMachine(this.client, this.machineId);
     this.stopped = true;
   }
 
   async stop(): Promise<void> {
+    assertNotProtectedHostingMachine(this.machineId);
     if (this.stopped) return;
     await this.hooks?.beforeStop?.(this);
+    assertNotProtectedHostingMachine(this.machineId);
     // A plain stop preserves the disk. Only verified lifecycle cleanup may destroy.
     await this.client.machines.stop(this.machineId);
     this.stopped = true;
   }
 
   async killCommand(cmdId: string): Promise<void> {
+    assertNotProtectedHostingMachine(this.machineId);
     if (this.stopped) {
       return;
     }
@@ -650,6 +664,7 @@ export class BoxdSandbox implements Sandbox {
   }
 
   domain(port: number): string {
+    assertNotProtectedHostingMachine(this.machineId);
     if (!this.resumeAllowed) {
       const domain = this.passiveProxyDomains.get(port);
       if (!domain) throw new Error("No existing proxy route for preview port");
@@ -916,6 +931,7 @@ export class BoxdSandbox implements Sandbox {
       ...(safeName ? { name: safeName } : {}),
       isolated: true,
     });
+    assertNotProtectedHostingMachine(forked.id);
     return {
       machineId: forked.id,
       machineName: forked.name,
@@ -931,6 +947,7 @@ export class BoxdSandbox implements Sandbox {
   async getInfo(): Promise<SandboxInfo> {
     this.assertRunning();
     const machine = await this.client.machines.get(this.machineId);
+    assertNotProtectedHostingMachine(machine.id);
     return {
       status: machine.status,
       vcpu: machine.resources.vcpu,
@@ -950,6 +967,7 @@ export class BoxdSandbox implements Sandbox {
     machineName: string;
     allocatedVcpus?: number;
   } {
+    assertNotProtectedHostingMachine(this.machineId);
     return {
       type: "boxd",
       machineId: this.machineId,

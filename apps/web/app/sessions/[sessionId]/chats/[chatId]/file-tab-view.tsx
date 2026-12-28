@@ -29,6 +29,10 @@ import { fetcher } from "@/lib/swr";
 import { cn } from "@/lib/utils";
 import { useGitPanel } from "./git-panel-context";
 import { useSessionChatMetadataContext } from "./session-chat-context";
+import {
+  filePreviewFailureText,
+  resolveFilePreview,
+} from "./workspace/file-preview-state";
 
 type ViewMode = "preview" | "code";
 
@@ -79,10 +83,11 @@ export function FileTabView() {
   const { session } = useSessionChatMetadataContext();
   const { resolvedTheme } = useTheme();
 
-  const [copied, setCopied] = useState(false);
-  const [viewMode, setViewMode] = useState<ViewMode>(() =>
-    focusedFilePath ? getDefaultViewMode(focusedFilePath) : "code",
-  );
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [viewOverride, setViewOverride] = useState<{
+    key: string;
+    mode: ViewMode;
+  } | null>(null);
   const wrapLines = useMemo(
     () =>
       focusedFilePath
@@ -99,16 +104,34 @@ export function FileTabView() {
     return `/api/sessions/${session.id}/files/content?${params.toString()}`;
   }, [focusedFilePath, session.id]);
 
-  const { data, error, isLoading } = useSWR<WorkspaceFileContentResponse>(
-    requestUrl,
-    fetcher,
-    {
-      revalidateOnFocus: false,
-      shouldRetryOnError: false,
-      dedupingInterval: 10_000,
-      keepPreviousData: true,
-    },
+  const {
+    data: receivedData,
+    error,
+    isLoading,
+    isValidating,
+    mutate,
+  } = useSWR<WorkspaceFileContentResponse>(requestUrl, fetcher, {
+    revalidateOnFocus: false,
+    shouldRetryOnError: false,
+    dedupingInterval: 10_000,
+    keepPreviousData: false,
+  });
+
+  const preview = resolveFilePreview(
+    focusedFilePath,
+    receivedData,
+    error,
+    isLoading,
   );
+  const data = preview.data;
+  const copied = requestUrl !== null && copiedKey === requestUrl;
+  const viewMode =
+    requestUrl && viewOverride?.key === requestUrl
+      ? viewOverride.mode
+      : getDefaultViewMode(focusedFilePath ?? "");
+  const setViewMode = (mode: ViewMode) => {
+    if (requestUrl) setViewOverride({ key: requestUrl, mode });
+  };
 
   const language = useMemo(
     () => (focusedFilePath ? getFileLanguage(focusedFilePath) : "Plain Text"),
@@ -121,16 +144,19 @@ export function FileTabView() {
   }, [data]);
 
   const handleCopy = useCallback(async () => {
-    if (!data?.content) return;
+    if (!data?.content || !requestUrl) return;
     try {
       await navigator.clipboard.writeText(data.content);
-      setCopied(true);
+      setCopiedKey(requestUrl);
       toast.success("File content copied to clipboard");
-      setTimeout(() => setCopied(false), 2000);
+      setTimeout(
+        () => setCopiedKey((key) => (key === requestUrl ? null : key)),
+        2000,
+      );
     } catch {
       toast.error("Failed to copy file content");
     }
-  }, [data?.content]);
+  }, [data?.content, requestUrl]);
 
   const baseFileOptions = useMemo(
     () => ({
@@ -159,7 +185,7 @@ export function FileTabView() {
   }
 
   const fileName = focusedFilePath.split("/").pop() ?? focusedFilePath;
-  const errorMessage = error?.message ?? null;
+
   const binaryPreview = data?.contentBase64
     ? `data:${data.mimeType ?? "application/octet-stream"};base64,${data.contentBase64}`
     : null;
@@ -180,12 +206,15 @@ export function FileTabView() {
   const hasPreviewSupport = supportsPreview(focusedFilePath);
 
   return (
-    <div className="flex h-full flex-col bg-background">
+    <div className="flex h-full min-w-0 flex-col bg-background">
       {/* Enhanced Toolbar */}
       <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-2 gap-2 flex-wrap">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 max-w-full items-center gap-2">
           <FileTypeIcon path={fileName} className="h-4 w-4 shrink-0" />
-          <span className="shrink-0 text-sm font-semibold font-mono">
+          <span
+            className="min-w-0 truncate text-sm font-semibold font-mono"
+            title={focusedFilePath}
+          >
             {fileName}
           </span>
           <span className="truncate text-xs text-muted-foreground hidden sm:inline">
@@ -202,7 +231,7 @@ export function FileTabView() {
           )}
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex max-w-full flex-wrap items-center gap-1">
           {/* Preview vs Code segmented toggle */}
           {hasPreviewSupport && data?.content && (
             <div className="flex items-center rounded-md border border-border bg-muted/40 p-0.5 mr-1">
@@ -211,6 +240,7 @@ export function FileTabView() {
                 variant="ghost"
                 size="sm"
                 onClick={() => setViewMode("preview")}
+                aria-pressed={viewMode === "preview"}
                 className={cn(
                   "h-6 px-2 text-xs gap-1 cursor-pointer",
                   viewMode === "preview" &&
@@ -225,6 +255,7 @@ export function FileTabView() {
                 variant="ghost"
                 size="sm"
                 onClick={() => setViewMode("code")}
+                aria-pressed={viewMode === "code"}
                 className={cn(
                   "h-6 px-2 text-xs gap-1 cursor-pointer",
                   viewMode === "code" &&
@@ -302,21 +333,33 @@ export function FileTabView() {
 
       {/* Content */}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {isLoading && (
-          <div className="flex h-32 items-center justify-center text-xs text-muted-foreground">
+        {preview.status === "loading" && (
+          <div
+            role="status"
+            className="flex h-32 items-center justify-center text-xs text-muted-foreground"
+          >
             Loading file…
           </div>
         )}
 
-        {errorMessage && (
-          <div className="px-4 py-8 text-center">
-            <p className="text-sm text-red-600 dark:text-red-400">
-              {errorMessage}
-            </p>
+        {preview.status === "unavailable" && (
+          <div
+            role="alert"
+            className="flex flex-col items-center gap-2 px-4 py-8 text-center text-xs text-muted-foreground"
+          >
+            <p>{filePreviewFailureText(error)}</p>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isValidating}
+              onClick={() => void mutate().catch(() => {})}
+            >
+              Retry
+            </Button>
           </div>
         )}
 
-        {!isLoading && !errorMessage && data && (
+        {data && (
           <div className="h-full">
             {binaryKind === "image" && binaryPreview ? (
               <div className="flex min-h-full items-center justify-center p-6 bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] [background-size:16px_16px] dark:bg-[radial-gradient(#27272a_1px,transparent_1px)]">

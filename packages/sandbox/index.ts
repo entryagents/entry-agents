@@ -202,3 +202,13 @@ export {
   matchesVerifiedDeleteArchive,
   type VerifiedDeleteScope,
 } from "./boxd/delete-receipt.ts";
+
+export type {
+  BoxdProviderCostReport,
+  BoxdCostWindow,
+  BoxdMeteredMachine,
+} from "./boxd/provider-costs.ts";
+export async function fetchBoxdProviderCosts(now?: number) {
+  const m = await import("./boxd/provider-costs.ts");
+  return m.fetchBoxdProviderCosts(now);
+}

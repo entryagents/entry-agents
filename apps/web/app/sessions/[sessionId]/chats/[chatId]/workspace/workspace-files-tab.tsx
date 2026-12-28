@@ -41,6 +41,7 @@ interface WorkspaceFilesTabProps {
   sessionId: string;
   files: FileSuggestion[] | null | undefined;
   filesLoading: boolean;
+  filesError?: string | null;
   hasSandbox?: boolean;
   refreshFiles?: () => void;
   diffFiles?: DiffFile[];
@@ -53,6 +54,7 @@ export function WorkspaceFilesTab({
   sessionId,
   files,
   filesLoading,
+  filesError = null,
   hasSandbox = true,
   refreshFiles,
   diffFiles = [],
@@ -270,8 +272,9 @@ export function WorkspaceFilesTab({
         ) : (
           <div className="rail-col min-h-0 flex-1">
             <WorkspaceFileTree
-              files={files ?? []}
+              files={files}
               filesLoading={filesLoading}
+              filesError={filesError}
               hasSandbox={hasSandbox}
               diffFiles={diffFiles}
               activeFilePath={selectedFile}

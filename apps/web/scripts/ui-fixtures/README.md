@@ -43,3 +43,14 @@ node apps/web/scripts/ui-fixtures/run.mjs --match=workspace-mobile320-light-reco
 Both commands should exit nonzero with a geometry failure. Only the disposable fixture document gets the injected stylesheet; production CSS is never edited. This distinguishes real layout detection from an inventory/snapshot that only records class names.
 
 A future continuity fixture should simulate a server accepting a queued message, dropping the acknowledgement, then remounting/reloading the composer before retry. The current retry identity is held in a React ref; this harness does not claim to fix duplicate submission across reload and must not simulate automatic resend without a durable idempotency contract.
+
+### File preview identity and retry
+
+Run `node scripts/ui-fixtures/file-preview-run.mjs` from `apps/web` (using
+the existing `BUN` and `UI_FIXTURE_CHROME` options if needed). The actual
+main chat file tab and Sable Files rail are covered at 320, 375 and 1440 px.
+A synthetic file switch holds the second GET, injects an empty-message 503
+and a mismatched success receipt, then verifies explicit keyboard retry,
+correct clipboard contents, denied clipboard behavior, no overflow, and
+rail Escape navigation. All network requests are fixture-local; no
+sandbox, provider, or production credentials are used.

@@ -5,17 +5,11 @@ import {
 } from "@entry-agents/sandbox";
 import { eq, isNotNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
-import {
-  BUILDER_SNAPSHOT_RETENTION_DAYS,
-  getSandboxRuntimeHandle,
-} from "@/lib/billing/sandbox-limits";
+import { BUILDER_SNAPSHOT_RETENTION_DAYS } from "@/lib/billing/sandbox-limits";
 import { db } from "@/lib/db/client";
 import { projects, sessions, users } from "@/lib/db/schema";
 import { isUserAdmin } from "@/lib/db/users";
 import {
-  BOXD_RATES,
-  computeMachineHourlyCostUsd,
-  computeSnapshotCostUsd,
   getMaxSavedSnapshotsForUser,
   reapExpiredBoxdSnapshots,
 } from "@/lib/sandbox/snapshot-retention";
@@ -42,41 +36,62 @@ export async function GET() {
 
   try {
     const nowMs = Date.now();
-    const [liveMachines, liveSnapshots, dbSessions] = await Promise.all([
-      listAllBoxdMachines().catch(() => []),
-      listAllBoxdSnapshots().catch(() => []),
-      db
-        .select({
-          sessionId: sessions.id,
-          userId: sessions.userId,
-          projectId: sessions.projectId,
-          title: sessions.title,
-          sandboxState: sessions.sandboxState,
-          lastActivityAt: sessions.lastActivityAt,
-          snapshotUrl: sessions.snapshotUrl,
-          snapshotCreatedAt: sessions.snapshotCreatedAt,
-          username: users.username,
-          userPlan: users.plan,
-          isAdmin: users.isAdmin,
-          billingCycleAnchor: users.billingCycleAnchor,
-          projectName: projects.name,
-        })
-        .from(sessions)
-        .innerJoin(users, eq(sessions.userId, users.id))
-        .leftJoin(projects, eq(sessions.projectId, projects.id))
-        .where(andOrNonArchived()),
-    ]);
+    const hostingId =
+      process.env.ENTRY_HOSTING_BOXD_MACHINE_ID?.trim() || undefined;
+    const [machineInventory, snapshotInventory, dbSessions] = await Promise.all(
+      [
+        listAllBoxdMachines().catch(() => null),
+        listAllBoxdSnapshots().catch(() => null),
+        db
+          .select({
+            sessionId: sessions.id,
+            userId: sessions.userId,
+            projectId: sessions.projectId,
+            title: sessions.title,
+            sandboxState: sessions.sandboxState,
+            lastActivityAt: sessions.lastActivityAt,
+            snapshotUrl: sessions.snapshotUrl,
+            snapshotCreatedAt: sessions.snapshotCreatedAt,
+            username: users.username,
+            userPlan: users.plan,
+            isAdmin: users.isAdmin,
+            billingCycleAnchor: users.billingCycleAnchor,
+            projectName: projects.name,
+          })
+          .from(sessions)
+          .innerJoin(users, eq(sessions.userId, users.id))
+          .leftJoin(projects, eq(sessions.projectId, projects.id))
+          .where(andOrNonArchived()),
+      ],
+    );
 
+    const liveMachines = machineInventory ?? [];
+    const liveSnapshots = snapshotInventory ?? [];
     const machineToSession = new Map<string, (typeof dbSessions)[number]>();
+    const conflictingMachineOwners = new Set<string>();
     const snapshotToSessions = new Map<
       string,
       Array<(typeof dbSessions)[number]>
     >();
 
     for (const row of dbSessions) {
-      const handle = getSandboxRuntimeHandle(row.sandboxState);
-      if (handle) {
-        machineToSession.set(handle, row);
+      const state = row.sandboxState;
+      const handle =
+        state?.type === "boxd" && "machineId" in state
+          ? state.machineId
+          : undefined;
+      if (handle && !conflictingMachineOwners.has(handle)) {
+        const existing = machineToSession.get(handle);
+        if (existing && existing.userId !== row.userId) {
+          conflictingMachineOwners.add(handle);
+          machineToSession.delete(handle);
+        } else if (
+          !existing ||
+          (row.lastActivityAt?.getTime() ?? 0) >
+            (existing.lastActivityAt?.getTime() ?? 0)
+        ) {
+          machineToSession.set(handle, row);
+        }
       }
       if (row.snapshotUrl) {
         const list = snapshotToSessions.get(row.snapshotUrl) ?? [];
@@ -108,8 +123,8 @@ export async function GET() {
       }>
     >();
     for (const m of liveMachines) {
-      const owner =
-        machineToSession.get(m.id) ?? machineToSession.get(m.name) ?? null;
+      if (hostingId && m.id === hostingId) continue;
+      const owner = machineToSession.get(m.id) ?? null;
       if (!owner) continue;
       const activityMs =
         owner.lastActivityAt?.getTime() ??
@@ -149,14 +164,8 @@ export async function GET() {
     );
 
     const machines = liveMachines.map((m) => {
-      const owner =
-        machineToSession.get(m.id) ?? machineToSession.get(m.name) ?? null;
-      const cost = computeMachineHourlyCostUsd({
-        status: m.status,
-        vcpu: m.vcpu,
-        memoryMb: m.memoryMb,
-        diskGb: m.diskGb,
-      });
+      const isHosting = Boolean(hostingId && m.id === hostingId);
+      const owner = isHosting ? null : (machineToSession.get(m.id) ?? null);
       const idleTier = owner
         ? (ownerMachineRanks.get(owner.userId)?.get(m.id) ?? "primary")
         : null;
@@ -167,28 +176,30 @@ export async function GET() {
         id: m.id,
         name: m.name,
         status: m.status,
-        vcpu: m.vcpu ?? BOXD_RATES.defaultVcpu,
-        memoryMb: m.memoryMb ?? BOXD_RATES.defaultMemoryMb,
-        diskGb: m.diskGb ?? BOXD_RATES.defaultDiskGb,
+        vcpu: m.vcpu ?? null,
+        memoryMb: m.memoryMb ?? null,
+        diskGb: m.diskGb ?? null,
         createdAt: m.createdAt ?? null,
         ownerUsername: owner?.username ?? null,
         ownerPlan: owner?.userPlan ?? null,
         sessionId: owner?.sessionId ?? null,
         projectName: owner?.projectName ?? null,
-        isOrphaned: owner === null,
+        isOrphaned: !isHosting && owner === null,
+        isHosting,
         idleTier,
         billingMode,
-        computePerHr: cost.computePerHr,
-        diskPerHr: cost.diskPerHr,
-        totalPerHr: cost.totalPerHr,
-        projectedPerMonth: cost.totalPerHr * 24 * 30,
       };
     });
 
     const snapshots = liveSnapshots.map((s) => {
       const owners = snapshotToSessions.get(s.name) ?? [];
       const primary = owners[0] ?? null;
-      const cost = computeSnapshotCostUsd(s.sizeBytes);
+      const sizeGib =
+        typeof s.sizeBytes === "number" &&
+        Number.isFinite(s.sizeBytes) &&
+        s.sizeBytes > 0
+          ? s.sizeBytes / 1024 ** 3
+          : null;
       const createdMs = s.createdAt
         ? Date.parse(s.createdAt)
         : primary?.snapshotCreatedAt
@@ -209,8 +220,8 @@ export async function GET() {
         status: s.status,
         createdAt:
           s.createdAt ?? primary?.snapshotCreatedAt?.toISOString() ?? null,
-        sizeGib: cost.sizeGib,
-        isEstimatedSize: cost.isEstimated,
+        sizeGib,
+        isEstimatedSize: sizeGib === null,
         ageDays,
         daysRemaining,
         isExpired: ageDays > BUILDER_SNAPSHOT_RETENTION_DAYS,
@@ -219,9 +230,6 @@ export async function GET() {
         ownerPlan: primary?.userPlan ?? null,
         sessionCount: owners.length,
         projectName: primary?.projectName ?? null,
-        costPerDay: cost.perDay,
-        costPer14Days: cost.per14Days,
-        costPerMonth: cost.perMonth,
       };
     });
 
@@ -237,8 +245,6 @@ export async function GET() {
         runningVms: number;
         snapshotCount: number;
         snapshotGib: number;
-        vmCostPerHr: number;
-        snapshotCostPerMonth: number;
       }
     >();
 
@@ -258,8 +264,6 @@ export async function GET() {
           runningVms: 0,
           snapshotCount: 0,
           snapshotGib: 0,
-          vmCostPerHr: 0,
-          snapshotCostPerMonth: 0,
         };
         userMap.set(username, entry);
       }
@@ -268,8 +272,7 @@ export async function GET() {
 
     for (const m of machines) {
       if (!m.ownerUsername) continue;
-      const ownerRow =
-        machineToSession.get(m.id) ?? machineToSession.get(m.name);
+      const ownerRow = machineToSession.get(m.id);
       const u = ensureUser(
         m.ownerUsername,
         m.ownerPlan ?? "free",
@@ -279,7 +282,6 @@ export async function GET() {
       if (m.status.toLowerCase() === "running") {
         u.runningVms += 1;
       }
-      u.vmCostPerHr += m.totalPerHr;
     }
 
     for (const s of snapshots) {
@@ -291,28 +293,18 @@ export async function GET() {
         Boolean(ownerRow?.isAdmin),
       );
       u.snapshotCount += 1;
-      u.snapshotGib += s.sizeGib;
-      u.snapshotCostPerMonth += s.costPerMonth;
+      u.snapshotGib += s.sizeGib ?? 0;
     }
 
-    const perUser = [...userMap.values()]
-      .map((u) => ({
-        ...u,
-        projectedMonthlyUsd: u.vmCostPerHr * 24 * 30 + u.snapshotCostPerMonth,
-      }))
-      .sort((a, b) => b.projectedMonthlyUsd - a.projectedMonthlyUsd);
-
-    const runningVmCount = machines.filter(
+    const perUser = [...userMap.values()].sort(
+      (a, b) => b.activeVms - a.activeVms || b.snapshotCount - a.snapshotCount,
+    );
+    const workspaceMachines = machines.filter((m) => !m.isHosting);
+    const runningVmCount = workspaceMachines.filter(
       (m) => m.status.toLowerCase() === "running",
     ).length;
-    const totalVmPerHr = machines.reduce((sum, m) => sum + m.totalPerHr, 0);
-    const totalSnapshotGib = snapshots.reduce((sum, s) => sum + s.sizeGib, 0);
-    const totalSnapshotPerDay = snapshots.reduce(
-      (sum, s) => sum + s.costPerDay,
-      0,
-    );
-    const totalSnapshotPerMonth = snapshots.reduce(
-      (sum, s) => sum + s.costPerMonth,
+    const totalSnapshotGib = snapshots.reduce(
+      (sum, s) => sum + (s.sizeGib ?? 0),
       0,
     );
     const expiredSnapshotCount = snapshots.filter((s) => s.isExpired).length;
@@ -320,65 +312,65 @@ export async function GET() {
     const orphanedSnapshotCount = snapshots.filter((s) => s.isOrphaned).length;
 
     const r2Config = getR2Config();
-    const r2Objects = r2Config
-      ? await r2ListObjects(r2Config, "workspaces/").catch(() => [])
-      : [];
+    const r2Inventory = r2Config
+      ? await r2ListObjects(r2Config, "workspaces/").catch(() => null)
+      : null;
+    const r2Objects = r2Inventory ?? [];
     const r2TotalBytes = r2Objects.reduce((sum, o) => sum + o.bytes, 0);
     const r2TotalGb = r2TotalBytes / 1024 ** 3;
     const r2BillableGb = Math.max(0, r2TotalGb - R2_FREE_TIER_GB);
     const r2MonthlyUsd = r2BillableGb * R2_PRICE_PER_GB_MONTH;
 
-    return NextResponse.json({
-      fetchedAt: new Date(nowMs).toISOString(),
-      rates: BOXD_RATES,
-      retentionDays: BUILDER_SNAPSHOT_RETENTION_DAYS,
-      summary: {
-        totalMachines: machines.length,
-        runningMachines: runningVmCount,
-        idleMachines: machines.length - runningVmCount,
-        orphanedMachines: orphanedMachineCount,
-        totalSnapshots: snapshots.length,
-        expiredSnapshots: expiredSnapshotCount,
-        orphanedSnapshots: orphanedSnapshotCount,
-        totalSnapshotGib,
-        vmBurnPerHrUsd: totalVmPerHr,
-        snapshotBurnPerDayUsd: totalSnapshotPerDay,
-        projectedMonthlyVmUsd: totalVmPerHr * 24 * 30,
-        projectedMonthlySnapshotUsd: totalSnapshotPerMonth,
-        projectedMonthlyR2Usd: r2MonthlyUsd,
-        projectedMonthlyTotalUsd:
-          totalVmPerHr * 24 * 30 + totalSnapshotPerMonth + r2MonthlyUsd,
-        r2Configured: r2Config !== null,
-        r2Bucket: r2Config?.bucket ?? null,
-        r2ObjectCount: r2Objects.length,
-        r2TotalGb,
-        r2FreeTierGb: R2_FREE_TIER_GB,
-      },
-      perUser,
-      machines,
-      snapshots,
-      r2Workspaces: r2Objects.map((o) => ({
-        key: o.key,
-        sizeMb: o.bytes / 1024 ** 2,
-        lastModified: o.lastModified,
-      })),
-    });
-  } catch (error) {
-    console.error("[admin/sandbox-costs] Failed to load telemetry:", error);
     return NextResponse.json(
       {
-        error:
-          error instanceof Error
-            ? error.message
-            : "Failed to load sandbox costs",
+        fetchedAt: new Date(nowMs).toISOString(),
+        retentionDays: BUILDER_SNAPSHOT_RETENTION_DAYS,
+        summary: {
+          totalMachines: workspaceMachines.length,
+          runningMachines: runningVmCount,
+          idleMachines: workspaceMachines.length - runningVmCount,
+          hostingMachines: machines.length - workspaceMachines.length,
+          machineInventoryAvailable: machineInventory !== null,
+          snapshotInventoryAvailable: snapshotInventory !== null,
+          orphanedMachines: orphanedMachineCount,
+          totalSnapshots: snapshots.length,
+          expiredSnapshots: expiredSnapshotCount,
+          orphanedSnapshots: orphanedSnapshotCount,
+          totalSnapshotGib,
+          projectedMonthlyR2Usd: r2MonthlyUsd,
+          r2Configured: r2Config !== null,
+          r2InventoryAvailable: r2Inventory !== null,
+          r2Bucket: r2Config?.bucket ?? null,
+          r2ObjectCount: r2Objects.length,
+          r2TotalGb,
+          r2FreeTierGb: R2_FREE_TIER_GB,
+        },
+        perUser,
+        machines,
+        snapshots,
+        r2Workspaces: r2Objects.map((o) => ({
+          key: o.key,
+          sizeMb: o.bytes / 1024 ** 2,
+          lastModified: o.lastModified,
+        })),
       },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
+  } catch {
+    console.error("[admin/sandbox-costs] Failed to load inventory");
+    return NextResponse.json(
+      { error: "Sandbox inventory unavailable" },
       { status: 500 },
     );
   }
 }
 
 function andOrNonArchived() {
-  return or(isNotNull(sessions.snapshotUrl), ne(sessions.status, "archived"));
+  return or(
+    isNotNull(sessions.snapshotUrl),
+    ne(sessions.status, "archived"),
+    sql`${sessions.sandboxState}->>'type' = 'boxd'`,
+  );
 }
 
 const adminActionSchema = z.discriminatedUnion("action", [
@@ -469,6 +461,15 @@ export async function POST(req: Request) {
       );
     }
 
+    if (
+      process.env.ENTRY_HOSTING_BOXD_MACHINE_ID?.trim() ===
+      parsed.data.machineId
+    ) {
+      return NextResponse.json(
+        { error: "Hosting machine is protected" },
+        { status: 409 },
+      );
+    }
     const [tracked] = await db
       .select({ id: sessions.id })
       .from(sessions)
