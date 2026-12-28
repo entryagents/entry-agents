@@ -1,7 +1,9 @@
 import "server-only";
 
+import { recordedPeriodEndAt } from "@/lib/admin/subscription-reporting";
+
 import { and, desc, eq, gte, inArray } from "drizzle-orm";
-import { addOneCalendarMonth, getPlanDefinition } from "@/lib/billing/plans";
+import { getPlanDefinition } from "@/lib/billing/plans";
 import { resolveSandboxVcpusForPlan } from "@/lib/billing/sandbox-limits";
 import { db } from "./client";
 import {
@@ -151,7 +153,7 @@ export interface AdminUserBillingAndUsageTelemetry {
   billingCustomerCode: string | null;
   billingSubscriptionCode: string | null;
   billingCycleAnchor: string | null;
-  nextRenewalAt: string | null;
+  recordedPeriodEndAt: string | null;
   activeBillingRunId: string | null;
   activeBillingRunClaimedAt: string | null;
   dailyMessages24h: number;
@@ -832,9 +834,6 @@ export async function getAdminUserDeepTelemetry(
 
   const planDef = getPlanDefinition(userRow.plan);
   const anchorIso = toIsoOrNull(userRow.billingCycleAnchor);
-  const nextRenewalAt = anchorIso
-    ? toIsoOrNull(addOneCalendarMonth(anchorIso))
-    : null;
   const sandboxVcpus = resolveSandboxVcpusForPlan({
     planId: planDef.id,
     isAdmin: userRow.isAdmin,
@@ -1250,7 +1249,7 @@ export async function getAdminUserDeepTelemetry(
       billingCustomerCode: userRow.billingCustomerCode ?? null,
       billingSubscriptionCode: userRow.billingSubscriptionCode ?? null,
       billingCycleAnchor: anchorIso,
-      nextRenewalAt,
+      recordedPeriodEndAt: recordedPeriodEndAt(userRow.currentPeriodEnd),
       activeBillingRunId: userRow.activeBillingRunId ?? null,
       activeBillingRunClaimedAt: toIsoOrNull(userRow.activeBillingRunClaimedAt),
       dailyMessages24h,

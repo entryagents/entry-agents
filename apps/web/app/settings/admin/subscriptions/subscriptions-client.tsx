@@ -70,7 +70,7 @@ export function AdminSubscriptionsTabs({
 
   function handleExportSubscribersCsv() {
     const header =
-      "username,email,plan,balance_usd,grant_usd,msgs_24h,spend_5h_usd,spend_7d_usd,spend_30d_usd,next_renewal,sandbox_vcpus";
+      "username,email,plan,balance_usd,grant_usd,msgs_24h,spend_5h_usd,spend_7d_usd,spend_30d_usd,recorded_period_end,sandbox_vcpus";
     const rows = filteredSubscribers.map((sub) =>
       [
         JSON.stringify(sub.username),
@@ -82,7 +82,7 @@ export function AdminSubscriptionsTabs({
         (sub.spend5hCents / 100).toFixed(2),
         (sub.spend7dCents / 100).toFixed(2),
         (sub.spend30dCents / 100).toFixed(2),
-        sub.nextRenewalAt ?? "",
+        sub.recordedPeriodEndAt ?? "",
         sub.sandboxVcpus,
       ].join(","),
     );
@@ -132,8 +132,8 @@ export function AdminSubscriptionsTabs({
                 Subscriptions &amp; usage
               </h2>
               <p className="text-xs text-muted-foreground">
-                Plan tiers, billing cycles, credit balances, 24h message caps,
-                and sandbox vCPU allocation
+                Plan tiers, credit balances, usage and recorded period ends.
+                Period ends are not scheduled charges.
               </p>
             </div>
 
@@ -218,7 +218,9 @@ export function AdminSubscriptionsTabs({
                   <th className="px-4 py-2.5 font-medium">
                     Spend (5h / 7d / 30d)
                   </th>
-                  <th className="px-4 py-2.5 font-medium">Renewal</th>
+                  <th className="px-4 py-2.5 font-medium">
+                    Recorded period end
+                  </th>
                   <th className="px-4 py-2.5 font-medium">Sandbox</th>
                 </tr>
               </thead>
@@ -292,7 +294,7 @@ export function AdminSubscriptionsTabs({
                         {formatUsd(sub.spend30dCents)}
                       </td>
                       <td className="px-4 py-2.5 font-mono tabular-nums text-muted-foreground">
-                        {formatShortDate(sub.nextRenewalAt)}
+                        {formatShortDate(sub.recordedPeriodEndAt)}
                       </td>
                       <td className="px-4 py-2.5 font-mono tabular-nums text-muted-foreground">
                         <span>{sub.sandboxVcpus} vCPU</span>

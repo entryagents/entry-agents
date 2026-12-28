@@ -1,7 +1,7 @@
 import "server-only";
 
 import { and, desc, eq, gt, gte, sql } from "drizzle-orm";
-import { getPlanDefinition } from "@/lib/billing/plans";
+import { getPlanDefinition, PLAN_IDS, type PlanId } from "@/lib/billing/plans";
 import { db } from "@/lib/db/client";
 import {
   accounts,
@@ -34,10 +34,9 @@ export interface CreditLotKindSummary {
 }
 
 export interface PlanEconomicsRow {
-  planId: "free" | "plus" | "entry";
+  planId: PlanId;
   planName: string;
   users: number;
-  mrrUsd: number;
   llmSpend30dUsd: number;
   usageEvents30d: number;
   avgSpendPerUserUsd: number;
@@ -101,11 +100,7 @@ export interface AdminDeepAnalytics {
     topups30dCents: number;
     grants30dCents: number;
     refunds30dCents: number;
-    estimatedMrrCents: number;
-    estimatedRevenue30dUsd: number;
     llmCost30dUsd: number;
-    netContribution30dUsd: number;
-    grossMarginPct: number;
     planEconomics: PlanEconomicsRow[];
     lotsByKind: CreditLotKindSummary[];
     dailyFlow30d: DailyCreditFlowPoint[];
@@ -576,28 +571,17 @@ export async function getAdminDeepAnalytics(
     };
   });
 
-  // --- Process Plan Unit Economics & Gross Margin ---
-  const planBuckets = new Map<
-    "free" | "plus" | "entry",
-    { users: number; mrrCents: number; llmSpend30dUsd: number; events: number }
-  >([
-    ["free", { users: 0, mrrCents: 0, llmSpend30dUsd: 0, events: 0 }],
-    ["plus", { users: 0, mrrCents: 0, llmSpend30dUsd: 0, events: 0 }],
-    ["entry", { users: 0, mrrCents: 0, llmSpend30dUsd: 0, events: 0 }],
-  ]);
+  // --- Recorded usage by stored plan ---
+  const planBuckets = new Map(
+    PLAN_IDS.map((id) => [id, { users: 0, llmSpend30dUsd: 0, events: 0 }]),
+  );
 
-  let estimatedMrrCents = 0;
   for (const row of planUserRows) {
     const def = getPlanDefinition(row.plan);
     const count = Number(row.count) || 0;
-    const bucket = planBuckets.get(def.id as "free" | "plus" | "entry");
+    const bucket = planBuckets.get(def.id);
     if (bucket) {
       bucket.users += count;
-      if (def.id !== "free") {
-        const mrrAdd = count * def.priceUsdCents;
-        bucket.mrrCents += mrrAdd;
-        estimatedMrrCents += mrrAdd;
-      }
     }
   }
 
@@ -607,23 +591,28 @@ export async function getAdminDeepAnalytics(
     const spend = Number(row.spendUsd) || 0;
     const events = Number(row.events) || 0;
     llmCost30dUsd += spend;
-    const bucket = planBuckets.get(def.id as "free" | "plus" | "entry");
+    const bucket = planBuckets.get(def.id);
     if (bucket) {
       bucket.llmSpend30dUsd += spend;
       bucket.events += events;
     }
   }
 
-  const planEconomics: PlanEconomicsRow[] = (
-    ["free", "plus", "entry"] as const
-  ).map((planId) => {
+  const planEconomics: PlanEconomicsRow[] = PLAN_IDS.filter((id) => {
+    const bucket = planBuckets.get(id)!;
+    return (
+      id === "free" ||
+      bucket.users > 0 ||
+      bucket.events > 0 ||
+      bucket.llmSpend30dUsd > 0
+    );
+  }).map((planId) => {
     const def = getPlanDefinition(planId);
     const b = planBuckets.get(planId)!;
     return {
       planId,
       planName: def.name,
       users: b.users,
-      mrrUsd: Math.round(b.mrrCents) / 100,
       llmSpend30dUsd: Math.round(b.llmSpend30dUsd * 100) / 100,
       usageEvents30d: b.events,
       avgSpendPerUserUsd:
@@ -631,15 +620,7 @@ export async function getAdminDeepAnalytics(
     };
   });
 
-  const estimatedRevenue30dUsd =
-    Math.round(estimatedMrrCents + topups30dCents) / 100;
   const roundedLlmCost30dUsd = Math.round(llmCost30dUsd * 100) / 100;
-  const netContribution30dUsd =
-    Math.round((estimatedRevenue30dUsd - roundedLlmCost30dUsd) * 100) / 100;
-  const grossMarginPct =
-    estimatedRevenue30dUsd > 0
-      ? Math.round((netContribution30dUsd / estimatedRevenue30dUsd) * 1000) / 10
-      : 0;
 
   // --- Process Error Taxonomy ---
   const dailyErrMap = new Map<
@@ -873,11 +854,7 @@ export async function getAdminDeepAnalytics(
       topups30dCents,
       grants30dCents,
       refunds30dCents,
-      estimatedMrrCents,
-      estimatedRevenue30dUsd,
       llmCost30dUsd: roundedLlmCost30dUsd,
-      netContribution30dUsd,
-      grossMarginPct,
       planEconomics,
       lotsByKind,
       dailyFlow30d,

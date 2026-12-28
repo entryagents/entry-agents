@@ -7,14 +7,6 @@ import { AdminSubscriptionsTabs } from "./subscriptions-client";
 
 export const dynamic = "force-dynamic";
 
-function formatUsd(cents: number): string {
-  const usd = cents / 100;
-  return `$${usd.toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
 export default async function AdminSubscriptionsPage() {
   const [overview, deepAnalytics, paymentTelemetry] = await Promise.all([
     getAdminSubscriptionOverview(),
@@ -81,12 +73,12 @@ export default async function AdminSubscriptionsPage() {
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <AdminStatCard
-          label="Estimated MRR"
-          value={formatUsd(overview.estimatedMrrCents)}
+          label="Recent payment records"
+          value={paymentTelemetry.totalPayments.toLocaleString("en-US")}
         />
         <AdminStatCard
-          label="Active paid passes"
-          value={overview.paidCount.toLocaleString("en-US")}
+          label="Stored non-free tiers"
+          value={overview.nonFreeCount.toLocaleString("en-US")}
         />
         <AdminStatCard
           label="Free users"
