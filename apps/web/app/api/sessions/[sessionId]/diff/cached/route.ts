@@ -23,6 +23,7 @@ export async function GET(_req: Request, context: RouteContext) {
   const { sessionId } = await context.params;
 
   const sessionContext = await requireOwnedSession({
+    includeCachedDiff: true,
     userId: authResult.userId,
     sessionId,
   });

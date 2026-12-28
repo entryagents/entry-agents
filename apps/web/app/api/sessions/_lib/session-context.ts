@@ -2,9 +2,8 @@ import * as sessionsDb from "@/lib/db/sessions";
 import { getServerSession } from "@/lib/session/get-server-session";
 import { isUserAdmin } from "@/lib/db/users";
 
-export type SessionRecord = NonNullable<
-  Awaited<ReturnType<typeof sessionsDb.getSessionById>>
->;
+export type SessionRecord = sessionsDb.SessionWithoutCachedDiff;
+type FullSessionRecord = sessionsDb.SessionRecord;
 export type ChatRecord = NonNullable<
   Awaited<ReturnType<typeof sessionsDb.getChatById>>
 >;
@@ -19,10 +18,10 @@ type AuthenticatedUserResult =
       response: Response;
     };
 
-type OwnedSessionResult =
+type OwnedSessionResult<T = SessionRecord> =
   | {
       ok: true;
-      sessionRecord: SessionRecord;
+      sessionRecord: T;
     }
   | {
       ok: false;
@@ -41,6 +40,7 @@ type OwnedSessionChatResult =
     };
 
 interface RequireOwnedSessionParams {
+  includeCachedDiff?: boolean;
   userId: string;
   sessionId: string;
   forbiddenMessage?: string;
@@ -53,7 +53,10 @@ interface RequireOwnedSessionChatParams {
   forbiddenMessage?: string;
 }
 
-interface RequireOwnedSessionWithSandboxGuardParams extends RequireOwnedSessionParams {
+interface RequireOwnedSessionWithSandboxGuardParams extends Omit<
+  RequireOwnedSessionParams,
+  "includeCachedDiff"
+> {
   sandboxGuard: (sandboxState: SessionRecord["sandboxState"]) => boolean;
   sandboxErrorMessage?: string;
   sandboxErrorStatus?: number;
@@ -78,12 +81,20 @@ export async function requireAuthenticatedUser(): Promise<AuthenticatedUserResul
   };
 }
 
+export function requireOwnedSession(
+  params: RequireOwnedSessionParams & { includeCachedDiff: true },
+): Promise<OwnedSessionResult<FullSessionRecord>>;
+export function requireOwnedSession(
+  params: RequireOwnedSessionParams,
+): Promise<OwnedSessionResult>;
 export async function requireOwnedSession(
   params: RequireOwnedSessionParams,
 ): Promise<OwnedSessionResult> {
   const { userId, sessionId, forbiddenMessage = "Forbidden" } = params;
 
-  const sessionRecord = await sessionsDb.getSessionById(sessionId);
+  const sessionRecord = await sessionsDb.getSessionById(sessionId, {
+    omitCachedDiff: true,
+  });
   if (!sessionRecord) {
     return {
       ok: false,
@@ -103,6 +114,18 @@ export async function requireOwnedSession(
     };
   }
 
+  // The heavyweight explicit diff read is authorized first. Recheck the
+  // returned row's owner; the session could disappear or change meanwhile.
+  if (params.includeCachedDiff) {
+    const fullSession = await sessionsDb.getSessionById(sessionId);
+    if (!fullSession) {
+      return { ok: false, response: toErrorResponse("Session not found", 404) };
+    }
+    if (fullSession.userId !== userId && !isAdmin) {
+      return { ok: false, response: toErrorResponse(forbiddenMessage, 403) };
+    }
+    return { ok: true, sessionRecord: fullSession };
+  }
   return {
     ok: true,
     sessionRecord,
@@ -154,7 +177,7 @@ export async function requireOwnedSessionChat(
   const { userId, sessionId, chatId, forbiddenMessage = "Forbidden" } = params;
 
   const [sessionRecord, chat] = await Promise.all([
-    sessionsDb.getSessionById(sessionId),
+    sessionsDb.getSessionById(sessionId, { omitCachedDiff: true }),
     sessionsDb.getChatById(chatId),
   ]);
 
