@@ -482,7 +482,7 @@ export async function getSessionsWithUnreadByUserId(
 }
 
 /**
- * Finds sessions stuck in the "half-archived" state a dropped background
+ * Finds non-Boxd sessions stuck in the "half-archived" state a dropped background
  * job can leave behind: status flipped to "archived" but the sandbox-stop
  * finalization (see lib/sandbox/archive-sandbox-kick.ts) never completed,
  * so lifecycleState never reached "archived" and sandboxState never got
@@ -497,17 +497,44 @@ export async function getSessionsWithUnreadByUserId(
 export async function getStuckArchivedSessions(minStuckMs = 5 * 60 * 1000) {
   const staleBefore = new Date(Date.now() - minStuckMs);
   return db
-    .select()
+    .select({ id: sessions.id })
     .from(sessions)
     .where(
       and(
         eq(sessions.status, "archived"),
         isNull(sessions.snapshotUrl),
         sql`${sessions.sandboxState} IS NOT NULL`,
+        // Boxd archives may legitimately retain a reference while verified
+        // deletion is gated. Re-kicking generic finalization cannot prove
+        // a current R2 backup; report these separately, never auto-delete.
+        sql`(${sessions.sandboxState}->>'type') IS DISTINCT FROM 'boxd'`,
         ne(sessions.lifecycleState, "archived"),
         sql`${sessions.updatedAt} < ${staleBefore.toISOString()}`,
       ),
     );
+}
+
+/**
+ * Metadata only: distinct known physical Boxd IDs referenced by archived
+ * sessions, irrespective of lifecycle or legacy snapshot metadata.
+ * A reference is not proof of provider existence, active usage, exclusivity,
+ * or a valid backup. A name-only reference is not a verified machine ID.
+ */
+export async function getRetainedArchivedBoxdMachineCount(): Promise<number> {
+  const [result] = await db
+    .select({
+      count: sql<number>`COUNT(DISTINCT ${sessions.sandboxState}->>'machineId')::int`,
+    })
+    .from(sessions)
+    .where(
+      and(
+        eq(sessions.status, "archived"),
+        sql`${sessions.sandboxState}->>'type' = 'boxd'`,
+        sql`jsonb_typeof(${sessions.sandboxState}->'machineId') = 'string'`,
+        sql`NULLIF(btrim(${sessions.sandboxState}->>'machineId'), '') IS NOT NULL`,
+      ),
+    );
+  return result?.count ?? 0;
 }
 
 export async function getArchivedSessionCountByUserId(

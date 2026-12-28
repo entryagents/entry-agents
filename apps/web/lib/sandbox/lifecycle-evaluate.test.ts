@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { VerifiedDeleteDisabledError } from "./verified-cleanup-core";
 import * as realSandbox from "@entry-agents/sandbox";
 
 mock.module("server-only", () => ({}));
@@ -125,6 +126,35 @@ describe("evaluateSandboxLifecycle", () => {
     expect(spies.connectSandbox).not.toHaveBeenCalled();
     expect(spies.updateSession).not.toHaveBeenCalled();
   });
+  test("gate-off due Boxd lifecycle is a typed skip, not failure", async () => {
+    spies.cleanupBoxdWorkspace.mockImplementationOnce(async () => {
+      throw new VerifiedDeleteDisabledError();
+    });
+    expect(
+      await evaluateSandboxLifecycle("session-1", "status-check-overdue"),
+    ).toEqual({
+      action: "skipped",
+      reason: "verified-delete-disabled",
+    });
+    expect(spies.connectSandbox).not.toHaveBeenCalled();
+    expect(spies.updateSession).not.toHaveBeenCalled();
+    expect(spies.stop).not.toHaveBeenCalled();
+  });
+
+  test("real Boxd backup failure remains a failure", async () => {
+    spies.cleanupBoxdWorkspace.mockImplementationOnce(async () => {
+      throw new Error("R2 unavailable");
+    });
+    expect(
+      await evaluateSandboxLifecycle("session-1", "status-check-overdue"),
+    ).toEqual({
+      action: "failed",
+      reason: "R2 unavailable",
+    });
+    expect(spies.connectSandbox).not.toHaveBeenCalled();
+    expect(spies.updateSession).not.toHaveBeenCalled();
+  });
+
   test("not-due Boxd workspace does not begin cleanup", async () => {
     sessionRecord = {
       ...sessionRecord!,

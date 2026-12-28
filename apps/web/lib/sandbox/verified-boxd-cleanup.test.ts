@@ -213,6 +213,22 @@ describe("verified cleanup exact-machine ownership", () => {
     expect(transaction).not.toHaveBeenCalled();
   });
 
+  test("gate-off exact machine refuses before claim, connect or deletion", async () => {
+    canaryEnabled = false;
+    const before = structuredClone(row);
+    await expect(
+      cleanupBoxdWorkspace(SESSION_ID, {
+        requireArchived: true,
+        expectedMachineId: REPLACEMENT_MACHINE,
+      }),
+    ).rejects.toBeInstanceOf(realCore.VerifiedDeleteDisabledError);
+    expect(row).toEqual(before);
+    expect(transaction).not.toHaveBeenCalled();
+    expect(connectSandbox).not.toHaveBeenCalled();
+    expect(destroy).not.toHaveBeenCalled();
+    expect(steps).toEqual([]);
+  });
+
   test("a matching machine keeps the verified archive-before-destroy flow", async () => {
     const options = { expectedMachineId: REPLACEMENT_MACHINE };
     expect(await cleanupBoxdWorkspace(SESSION_ID, options)).toBe(true);

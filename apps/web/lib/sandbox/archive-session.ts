@@ -184,6 +184,9 @@ export async function finalizeArchivedSessionSandboxInline(
           await import("./verified-boxd-cleanup");
         await cleanupBoxdWorkspace(sessionId, { requireArchived: true });
       } catch (error) {
+        const { VerifiedDeleteDisabledError } =
+          await import("./verified-cleanup-core");
+        if (error instanceof VerifiedDeleteDisabledError) return;
         console.error(
           `${logPrefix} Verified Boxd archive cleanup did not complete for session ${sessionId}:`,
           error,

@@ -643,6 +643,12 @@ export async function evaluateSandboxLifecycle(
     );
     return { action: "hibernated" };
   } catch (error) {
+    if (sandboxState.type === "boxd") {
+      const { VerifiedDeleteDisabledError } =
+        await import("./verified-cleanup-core");
+      if (error instanceof VerifiedDeleteDisabledError)
+        return { action: "skipped", reason: "verified-delete-disabled" };
+    }
     const message = error instanceof Error ? error.message : String(error);
     if (sandboxState.type !== "boxd")
       await updateSession(sessionId, {

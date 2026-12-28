@@ -1,3 +1,13 @@
+/** Expected operator safety refusal before a cleanup claim or provider call. */
+export class VerifiedDeleteDisabledError extends Error {
+  constructor() {
+    super(
+      "Verified VM deletion is disabled for this machine. Machine retained until all workspace writers can be quiesced.",
+    );
+    this.name = "VerifiedDeleteDisabledError";
+  }
+}
+
 /** Operator-only canary: never enable in a shared environment until every
  * mutable workspace path has atomic admission + background process quiescence. */
 export function isVerifiedDeleteEnabled(

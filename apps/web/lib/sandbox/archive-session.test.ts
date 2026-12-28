@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { VerifiedDeleteDisabledError } from "./verified-cleanup-core";
 
 mock.module("server-only", () => ({}));
 
@@ -427,6 +428,31 @@ describe("archive Boxd verified cleanup ownership", () => {
     expect(spies.connectSandbox).not.toHaveBeenCalled();
     expect(sessionRecord?.sandboxState).toEqual(machine);
   });
+  test("gate-off archived Boxd is a terminal skip without clearing or retrying", async () => {
+    const { archiveSandboxStopWorkflow } =
+      await import("@/app/workflows/archive-sandbox-stop");
+    const { finalizeArchivedSessionSandboxInline } =
+      await archiveSessionModulePromise;
+    sessionRecord = makeSessionRecord({
+      status: "archived",
+      sandboxState: machine,
+      snapshotUrl: "legacy-snapshot",
+    });
+    spies.cleanupBoxdWorkspace.mockImplementation(async () => {
+      throw new VerifiedDeleteDisabledError();
+    });
+    expect(await archiveSandboxStopWorkflow("session-1", "[Test]")).toEqual({
+      action: "skipped",
+      reason: "verified-delete-disabled",
+    });
+    await finalizeArchivedSessionSandboxInline("session-1", "[Test]");
+    expect(spies.cleanupBoxdWorkspace).toHaveBeenCalledTimes(2);
+    expect(spies.connectSandbox).not.toHaveBeenCalled();
+    expect(spies.updateSession).not.toHaveBeenCalled();
+    expect(sessionRecord?.sandboxState).toEqual(machine);
+    expect(sessionRecord?.snapshotUrl).toBe("legacy-snapshot");
+  });
+
   test("durable archive delegates to verified cleanup and retries failures without fallback clearing", async () => {
     const { archiveSandboxStopWorkflow } =
       await import("@/app/workflows/archive-sandbox-stop");

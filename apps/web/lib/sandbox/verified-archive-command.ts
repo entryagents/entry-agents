@@ -31,7 +31,7 @@ export function buildVerifiedArchiveCommand(
       : []),
     "curl -fsS -X PUT --upload-file " +
       shellQuote(tmp) +
-      " -H 'Content-Type: application/gzip' " +
+      " -H 'Content-Type: application/gzip' -H 'If-None-Match: *' " +
       shellQuote(put),
     "REMOTE_SHA=$(curl -fsS " +
       shellQuote(get) +
