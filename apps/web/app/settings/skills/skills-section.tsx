@@ -1,16 +1,14 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import {
   Check,
   Copy,
   Eye,
   FileCode2,
-  GitBranch,
   Plus,
   Search,
-  Terminal,
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -36,6 +34,7 @@ import {
   type GlobalSkillRef,
 } from "@/lib/skills/global-skill-refs";
 import { fetcher } from "@/lib/swr";
+import { readInstalledSkills } from "./skill-settings-state";
 import { cn } from "@/lib/utils";
 
 interface SkillsCatalogResponse {
@@ -96,15 +95,20 @@ function parseShorthandSkillInput(
 }
 
 export function SkillsSection() {
-  const { data, isLoading } = useSWR<SkillsCatalogResponse>(
-    "/api/skills/catalog",
-    fetcher,
-    { revalidateOnFocus: false },
-  );
+  const {
+    data,
+    error: catalogError,
+    isLoading,
+    mutate: refreshCatalog,
+  } = useSWR<SkillsCatalogResponse>("/api/skills/catalog", fetcher, {
+    revalidateOnFocus: false,
+  });
   const {
     preferences,
     loading: prefsLoading,
+    hasError: prefsError,
     updatePreferences,
+    refreshInstalledSkills,
   } = useUserPreferences();
 
   const [activeTab, setActiveTab] = useState<"builtin" | "github">("builtin");
@@ -120,19 +124,91 @@ export function SkillsSection() {
   const [skillNameInput, setSkillNameInput] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [isMutating, setIsMutating] = useState(false);
+  const mutationInFlight = useRef(false);
+  const [uncertainRefs, setUncertainRefs] = useState<GlobalSkillRef[] | null>(
+    null,
+  );
+  const writeUncertain = uncertainRefs !== null;
+  const confirmedRefs = useMemo(
+    () =>
+      readInstalledSkills(preferences?.globalSkillRefs, {
+        loading: prefsLoading,
+        hasError: prefsError,
+        writeUncertain,
+      }),
+    [preferences?.globalSkillRefs, prefsLoading, prefsError, writeUncertain],
+  );
+  const refsReady = confirmedRefs !== null;
+  const catalogReady =
+    !catalogError &&
+    Array.isArray(data?.builtinSkills) &&
+    Array.isArray(data?.githubPresets) &&
+    data.builtinSkills.every(
+      (skill) =>
+        skill &&
+        typeof skill.name === "string" &&
+        typeof skill.description === "string" &&
+        typeof skill.categoryLabel === "string" &&
+        Array.isArray(skill.files) &&
+        skill.files.every((file) => typeof file === "string") &&
+        typeof skill.fileCount === "number" &&
+        typeof skill.instructionsPreview === "string",
+    ) &&
+    data.githubPresets.every(
+      (preset) =>
+        preset &&
+        typeof preset.id === "string" &&
+        typeof preset.source === "string" &&
+        typeof preset.skillName === "string" &&
+        typeof preset.title === "string" &&
+        typeof preset.description === "string" &&
+        typeof preset.categoryLabel === "string",
+    );
+  const beginMutation = () => {
+    if (!refsReady || mutationInFlight.current) return false;
+    mutationInFlight.current = true;
+    setIsMutating(true);
+    return true;
+  };
+  const endMutation = () => {
+    mutationInFlight.current = false;
+    setIsMutating(false);
+  };
+  const retryPreferences = async () => {
+    if (mutationInFlight.current) return;
+    mutationInFlight.current = true;
+    setIsMutating(true);
+    try {
+      // Never repeat a PATCH implicitly. After ambiguous completion, require
+      // a fresh read that confirms the requested list, not cached preferences.
+      await refreshInstalledSkills(uncertainRefs ?? undefined);
+      setUncertainRefs(null);
+      setFormError(null);
+    } catch {
+      // Keep the list unavailable or the prior write unconfirmed.
+    } finally {
+      endMutation();
+    }
+  };
+
+  const saveSkillRefs = async (nextRefs: GlobalSkillRef[]) => {
+    try {
+      await updatePreferences({ globalSkillRefs: nextRefs });
+    } catch (error) {
+      setUncertainRefs(nextRefs);
+      throw error;
+    }
+  };
 
   const builtinSkills = useMemo(
-    () => data?.builtinSkills ?? [],
-    [data?.builtinSkills],
+    () => (catalogReady ? data!.builtinSkills : []),
+    [catalogReady, data],
   );
   const githubPresets = useMemo(
-    () => data?.githubPresets ?? [],
-    [data?.githubPresets],
+    () => (catalogReady ? data!.githubPresets : []),
+    [catalogReady, data],
   );
-  const globalSkillRefs = useMemo(
-    () => preferences?.globalSkillRefs ?? [],
-    [preferences?.globalSkillRefs],
-  );
+  const globalSkillRefs = useMemo(() => confirmedRefs ?? [], [confirmedRefs]);
 
   const filteredBuiltinSkills = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -168,7 +244,7 @@ export function SkillsSection() {
     );
 
   const handleTogglePreset = async (preset: GithubSkillPreset) => {
-    setIsMutating(true);
+    if (!beginMutation()) return;
     setFormError(null);
     try {
       const installed = isPresetInstalled(preset);
@@ -184,7 +260,7 @@ export function SkillsSection() {
             ...globalSkillRefs,
             { source: preset.source, skillName: preset.skillName },
           ];
-      await updatePreferences({ globalSkillRefs: nextRefs });
+      await saveSkillRefs(nextRefs);
       toast.success(
         installed
           ? `Removed ${preset.skillName} from GitHub skills`
@@ -193,12 +269,13 @@ export function SkillsSection() {
     } catch {
       toast.error("Failed to update GitHub skills");
     } finally {
-      setIsMutating(false);
+      endMutation();
     }
   };
 
   const handleAddCustomRepoSkill = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!refsReady || mutationInFlight.current) return;
     setFormError(null);
 
     const resolved = parseShorthandSkillInput(repoInput, skillNameInput);
@@ -221,11 +298,9 @@ export function SkillsSection() {
       return;
     }
 
-    setIsMutating(true);
+    if (!beginMutation()) return;
     try {
-      await updatePreferences({
-        globalSkillRefs: [...globalSkillRefs, parsed.data],
-      });
+      await saveSkillRefs([...globalSkillRefs, parsed.data]);
       setRepoInput("");
       setSkillNameInput("");
       toast.success(
@@ -234,70 +309,33 @@ export function SkillsSection() {
     } catch {
       setFormError("Failed to save skill to preferences.");
     } finally {
-      setIsMutating(false);
+      endMutation();
     }
   };
 
   const handleRemoveGlobalSkill = async (index: number) => {
-    setIsMutating(true);
+    if (!beginMutation()) return;
     try {
       const removed = globalSkillRefs[index];
-      await updatePreferences({
-        globalSkillRefs: globalSkillRefs.filter((_, i) => i !== index),
-      });
+      await saveSkillRefs(globalSkillRefs.filter((_, i) => i !== index));
       if (removed) {
         toast.success(`Removed /${removed.skillName}`);
       }
     } catch {
       toast.error("Failed to remove skill");
     } finally {
-      setIsMutating(false);
+      endMutation();
     }
   };
 
-  if (isLoading || prefsLoading) {
-    return <SkillsSectionSkeleton />;
-  }
-
   return (
-    <div className="space-y-6">
-      {/* Top summary bar & tab switcher */}
-      <div className="flex flex-col gap-3 rounded-xl border border-border/80 bg-card p-4 sm:flex-row sm:items-center sm:justify-between">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-md border border-border/80 bg-muted/60 px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-foreground">
-              <Terminal
-                className="h-3 w-3 text-muted-foreground"
-                strokeWidth={1.5}
-              />
-              {builtinSkills.length} built-in skills
-            </span>
-            {globalSkillRefs.length > 0 && (
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-border/80 bg-muted/60 px-2 py-0.5 font-mono text-xs tabular-nums text-muted-foreground">
-                <GitBranch className="h-3 w-3" strokeWidth={1.5} />
-                {globalSkillRefs.length} GitHub{" "}
-                {globalSkillRefs.length === 1 ? "pack" : "packs"}
-              </span>
-            )}
-          </div>
-          <p className="text-xs text-muted-foreground">
-            Invoke any skill in chat by typing{" "}
-            <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
-              /skill-name
-            </code>{" "}
-            (for example{" "}
-            <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
-              /unslop
-            </code>{" "}
-            or{" "}
-            <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
-              /frontend-design
-            </code>
-            ), or let Entry Agent load them automatically when relevant.
-          </p>
-        </div>
-
-        <div className="inline-flex shrink-0 rounded-lg border border-border/80 bg-muted/50 p-1">
+    <div className="space-y-4">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <p className="text-xs text-muted-foreground">
+          Invoke a skill with <code className="font-mono">/skill-name</code> or
+          let Entry load it automatically.
+        </p>
+        <div className="inline-flex max-w-full flex-wrap rounded-lg border border-border/80 bg-muted/50 p-1">
           <button
             type="button"
             onClick={() => setActiveTab("builtin")}
@@ -308,7 +346,7 @@ export function SkillsSection() {
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
-            Built-in catalog ({builtinSkills.length})
+            Built-in catalog{catalogReady ? ` (${builtinSkills.length})` : ""}
           </button>
           <button
             type="button"
@@ -320,11 +358,50 @@ export function SkillsSection() {
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
-            GitHub skill packs ({globalSkillRefs.length})
+            GitHub skill packs{refsReady ? ` (${globalSkillRefs.length})` : ""}
           </button>
         </div>
       </div>
 
+      {!catalogReady && (
+        <div
+          role={isLoading ? "status" : "alert"}
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-3 text-xs text-muted-foreground"
+        >
+          {isLoading ? "Loading skill catalog…" : "Skill catalog unavailable."}
+          {!isLoading && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => void refreshCatalog().catch(() => {})}
+            >
+              Retry catalog
+            </Button>
+          )}
+        </div>
+      )}
+      {activeTab === "github" && !refsReady && (
+        <div
+          role={prefsLoading ? "status" : "alert"}
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-3 text-xs text-muted-foreground"
+        >
+          {prefsLoading
+            ? "Loading installed GitHub skills…"
+            : writeUncertain
+              ? "Previous save unconfirmed. Recheck installed skills before making changes."
+              : "Installed skills unavailable. Refresh before making changes."}
+          {!prefsLoading && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={isMutating}
+              onClick={() => void retryPreferences()}
+            >
+              Retry installed skills
+            </Button>
+          )}
+        </div>
+      )}
       {activeTab === "builtin" ? (
         <div className="space-y-4">
           {/* Category filters & search */}
@@ -361,6 +438,13 @@ export function SkillsSection() {
             </div>
           </div>
 
+          {catalogReady && filteredBuiltinSkills.length === 0 && (
+            <p className="text-sm text-muted-foreground">
+              {builtinSkills.length === 0
+                ? "No built-in skills available."
+                : "No skills match your filters."}
+            </p>
+          )}
           {/* Built-in skills grid */}
           <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
             {filteredBuiltinSkills.map((skill) => {
@@ -482,7 +566,7 @@ export function SkillsSection() {
                       </p>
                     </div>
 
-                    <div className="flex items-center justify-between border-t border-border/60 pt-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
                       <span className="font-mono text-[11px] text-muted-foreground">
                         npx skills add {preset.source}
                       </span>
@@ -490,11 +574,13 @@ export function SkillsSection() {
                         type="button"
                         size="sm"
                         variant={installed ? "secondary" : "default"}
-                        disabled={isMutating}
+                        disabled={isMutating || !refsReady}
                         onClick={() => handleTogglePreset(preset)}
                         className="h-7 text-xs"
                       >
-                        {installed ? (
+                        {!refsReady ? (
+                          "Unavailable"
+                        ) : installed ? (
                           <>
                             <Check className="mr-1 h-3 w-3" strokeWidth={1.5} />
                             Installed
@@ -556,7 +642,7 @@ export function SkillsSection() {
                   className="font-mono text-xs"
                 />
               </div>
-              <Button type="submit" disabled={isMutating}>
+              <Button type="submit" disabled={isMutating || !refsReady}>
                 <Plus className="mr-1.5 h-3.5 w-3.5" strokeWidth={1.5} />
                 Add skill
               </Button>
@@ -591,7 +677,7 @@ export function SkillsSection() {
                         type="button"
                         variant="ghost"
                         size="icon-sm"
-                        disabled={isMutating}
+                        disabled={isMutating || !refsReady}
                         onClick={() => handleRemoveGlobalSkill(idx)}
                         className="text-muted-foreground hover:text-destructive"
                         aria-label={`Remove ${ref.skillName}`}

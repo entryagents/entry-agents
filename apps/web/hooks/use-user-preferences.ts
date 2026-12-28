@@ -2,9 +2,13 @@
 
 import useSWR from "swr";
 import { fetcher } from "@/lib/swr";
+import { fetchConfirmedSkillPreferences } from "@/lib/skills/skill-preference-requests";
 import type { SandboxType } from "@/components/sandbox-selector-compact";
 import type { EmailPreferences } from "@/lib/email/preferences";
-import type { GlobalSkillRef } from "@/lib/skills/global-skill-refs";
+import {
+  assertConfirmedGlobalSkillRefs,
+  type GlobalSkillRef,
+} from "@/lib/skills/global-skill-refs";
 
 export type DiffMode = "unified" | "split";
 
@@ -53,16 +57,35 @@ export function useUserPreferences() {
     }
 
     const responseData = (await res.json()) as PreferencesResponse;
-    // Optimistically update the cache
-    mutate({ preferences: responseData.preferences }, { revalidate: false });
+    if (updates.globalSkillRefs !== undefined) {
+      assertConfirmedGlobalSkillRefs(
+        responseData?.preferences?.globalSkillRefs,
+        updates.globalSkillRefs,
+      );
+    }
+    // Only cache an acknowledged, and for a skill edit confirmed, response.
+    await mutate(
+      { preferences: responseData.preferences },
+      { revalidate: false },
+    );
     return responseData.preferences;
+  };
+
+  // An explicit fresh GET, not a bound SWR mutate's possibly stale return.
+  const refreshInstalledSkills = async (expected?: GlobalSkillRef[]) => {
+    const response =
+      await fetchConfirmedSkillPreferences<PreferencesResponse>(expected);
+    await mutate(response, { revalidate: false });
+    return response;
   };
 
   return {
     preferences,
     loading: isLoading,
-    error: error?.message ?? null,
+    error: error ? error.message || "Preferences are unavailable" : null,
+    hasError: Boolean(error),
     updatePreferences,
     refreshPreferences: mutate,
+    refreshInstalledSkills,
   };
 }
