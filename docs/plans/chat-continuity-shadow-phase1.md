@@ -130,3 +130,22 @@ The locked chat projection contains only identity and lifecycle fields. Queue-or
 Queue and direct contenders share the chat lock, not universal mutual exclusion: if queue admission wins for an ID, direct admission refuses it; if the direct attempt wins before the existing queue writer, the existing queue writer does not yet consult the attempt table and can still enqueue that ID. The subsequent prepare/gate checks reject known queued provenance (raw queue ID, even malformed legacy item, or prior shadow queue receipt). An already saved user row follows existing queue dedupe. Old uninstrumented historical queue provenance is not recoverable from the new table, so the current partial foundation must not certify an unknown origin or be wired as a replacement for the old workflow. Before rollout, the route, queue consumer, Stop, first workflow gate, transcript mutation and launch-recovery contract require coordinated change; no legacy queued marker or new direct first-materialization event is written by this foundation.
 
 Verification: `lib/db/ingress-attempt-foundation.postgres.test.ts` uses the same localhost-only random disposable DB convention as the earlier queue fixture. It replays exact 0106 after the prior migrations; four independent connections prove real row-lock contention for enrollment, duplicate command and conflicting new attempt, admission+head rollback while another command waits, prepare/Stop both orders, rollback of actual preparation and cancellation, owner plan update blocked until the reservation commit, ineligible Stop/positive run observation/terminal truth, successful synthetic self-registration and read-only gate replay, stale ownership epoch and manual transfer rejection, two queue/direct producer orders, legacy ownership, exact NOWAIT SQLSTATE 55P03 when transcript deletion locks the row first, direct-row deletion revalidation, shape/unique constraints and cascade. No Workflow, customer data, cloud sandbox or paid model is involved. The previous pure-model and real queue journal fixtures remain separate regression checks.
+
+
+## Coordinated queue/direct ingress provenance (isolated)
+
+The optional internal `ingressFence: true` argument on `admitQueuedPrompt`
+now closes the proven direct-first asymmetry in the disposable fixture without
+changing production calls. It requires stable, shadow-enabled command admission
+and an exact enrolled tenant/session/head. Under the existing chat lock, new
+queue admission rejects a message ID already recorded by a direct attempt (any
+status), while previously committed queue receipts retain exact replay behavior.
+Other message IDs can still queue; a rolled-back direct transaction creates no
+phantom claim. Queue-first admission continues to prevent direct provenance.
+
+The PostgreSQL fixture exercises both lock orderings, replay of a distinct
+queued message, scoped enrollment denial and direct rollback. The old no-fence
+race remains as a reproducible control. The new argument is not passed by an
+HTTP or Workflow caller and must not be enabled on production until the full
+coordinated route, Stop, first-run gate and old-writer exclusion are verified.
+This is one ingress fence, not a complete reconnect cursor or cutover.

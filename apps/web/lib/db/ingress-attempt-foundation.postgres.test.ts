@@ -278,6 +278,7 @@ test.skipIf(!testPort)(
         db: Pick<DrizzleClient, "transaction">,
         chatId: string,
         id: string,
+        ingressFence?: true,
       ) =>
         admitQueuedPrompt(db, {
           chatId,
@@ -285,6 +286,7 @@ test.skipIf(!testPort)(
           userId: "fixture-owner",
           clientSuppliedId: true,
           shadowEnabled: true,
+          ...(ingressFence ? { ingressFence } : {}),
           prompt: {
             id,
             text: "Synthetic queued",
@@ -847,7 +849,7 @@ test.skipIf(!testPort)(
       // Queue wins same chat lock before direct admission: no new attempt.
       const qs = await enroll("queue-first");
       const q = held(A);
-      const queued = track(queue(q.db, "queue-first", "shared-queue-id"));
+      const queued = track(queue(q.db, "queue-first", "shared-queue-id", true));
       await waitHeld(q.entered, queued);
       const direct = track(
         applyIngressFoundation(
@@ -914,6 +916,112 @@ test.skipIf(!testPort)(
           paidProof,
         ),
       ).toMatchObject({ outcome: "cancelled", revision: 2 });
+
+      // Coordinated isolated writers: the direct-first winner retains
+      // exclusive provenance for this exact message; unrelated IDs still queue.
+      await observer`insert into chats(id,session_id,title,status) values ('direct-fenced','fixture-session','Direct fenced','idle'),('rollback-direct-fenced','fixture-session','Rollback direct fenced','idle'),('not-enrolled','fixture-session','Not enrolled','idle')`;
+      expect(await queue(A, "not-enrolled", "unregistered", true)).toEqual({
+        kind: "not_found",
+      });
+      const fencedScope = await enroll("direct-fenced");
+      const fenced = held(A);
+      const fencedDirect = track(
+        applyIngressFoundation(
+          fenced.db,
+          admission(fencedScope, 0, "fenced", "shared-fenced-id"),
+          paidProof,
+        ),
+      );
+      await waitHeld(fenced.entered, fencedDirect);
+      const fencedQueue = track(
+        queue(B, "direct-fenced", "shared-fenced-id", true),
+      );
+      await blocked(1);
+      fenced.release.release();
+      expect(await fencedDirect).toMatchObject({
+        outcome: "accepted",
+        revision: 1,
+      });
+      expect(await fencedQueue).toEqual({ kind: "conflict" });
+      expect(await snapshot("direct-fenced")).toMatchObject({
+        revision: "1",
+        attempts: 1,
+        queue: 0,
+        events: 0,
+      });
+      await insertUser("direct-fenced", "shared-fenced-id");
+      expect(
+        await applyIngressFoundation(
+          A,
+          { ...target(fencedScope, 1, "fenced"), type: "prepare" },
+          paidProof,
+        ),
+      ).toMatchObject({ outcome: "prepared", revision: 2 });
+      const unrelated = await queue(B, "direct-fenced", "different-id", true);
+      expect(unrelated).toMatchObject({
+        kind: "accepted",
+        receipt: { commandId: "different-id" },
+      });
+      expect(await queue(B, "direct-fenced", "different-id", true)).toEqual(
+        unrelated,
+      );
+      expect(await snapshot("direct-fenced")).toMatchObject({
+        revision: "2",
+        attempts: 1,
+        queue: 1,
+        events: 1,
+      });
+
+      // A rolled-back direct admission does not leave a phantom conflict.
+      const fencedRollbackScope = await enroll("rollback-direct-fenced");
+      const rollbackEntered = gate();
+      const rollbackRelease = gate();
+      gates.push(rollbackRelease);
+      const rolledBack = track(
+        applyIngressFoundation(
+          controlled(A, async () => {
+            rollbackEntered.release();
+            await rollbackRelease.wait;
+            throw new Error("fixture rollback");
+          }),
+          admission(
+            fencedRollbackScope,
+            0,
+            "rolled-back",
+            "shared-rollback-id",
+          ),
+          paidProof,
+        ),
+      );
+      await waitHeld(rollbackEntered, rolledBack);
+      const winningQueue = track(
+        queue(B, "rollback-direct-fenced", "shared-rollback-id", true),
+      );
+      await blocked(1);
+      rollbackRelease.release();
+      await expect(rolledBack).rejects.toThrow("fixture rollback");
+      expect(await winningQueue).toMatchObject({
+        kind: "accepted",
+        receipt: { commandId: "shared-rollback-id" },
+      });
+      expect(await snapshot("rollback-direct-fenced")).toMatchObject({
+        revision: "0",
+        attempts: 0,
+        queue: 1,
+        events: 1,
+      });
+      expect(
+        await applyIngressFoundation(
+          A,
+          admission(
+            fencedRollbackScope,
+            0,
+            "next-direct",
+            "shared-rollback-id",
+          ),
+          paidProof,
+        ),
+      ).toMatchObject({ outcome: "conflict", revision: 0 });
 
       // Existing saved user row wins: normal queue admission dedupes consumed ID.
       const ps = await enroll("prepared-first");

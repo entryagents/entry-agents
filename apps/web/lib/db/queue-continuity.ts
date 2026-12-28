@@ -2,7 +2,14 @@ import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import type { QueuedPrompt } from "@/lib/chat/queue-mutations";
 import type { DrizzleClient } from "./client-impl";
-import { chats, chatMessages, sessions, chatContinuityEvents } from "./schema";
+import {
+  chats,
+  chatMessages,
+  sessions,
+  chatContinuityEvents,
+  chatIngressAttemptHeads,
+  chatIngressAttempts,
+} from "./schema";
 
 import {
   appendContinuityEvent,
@@ -138,6 +145,8 @@ export async function admitQueuedPrompt(
     prompt: QueuedPrompt;
     clientSuppliedId: boolean;
     shadowEnabled: boolean;
+    /** Explicit isolated ingress-foundation integration only; unwired from HTTP. */
+    ingressFence?: true;
   },
 ): Promise<QueueAdmissionOutcome> {
   const { chatId, userId, sessionId, prompt } = input;
@@ -146,7 +155,8 @@ export async function admitQueuedPrompt(
   const shadow = input.shadowEnabled && input.clientSuppliedId;
   if (shadow && !isBoundedContinuityId(prompt.id)) return { kind: "invalid" };
   const hash = shadow ? payloadHash(prompt) : undefined;
-  if (shadow && !hash) return { kind: "invalid" };
+  if ((shadow && !hash) || (input.ingressFence && (!shadow || !hash)))
+    return { kind: "invalid" };
   return db.transaction(async (tx) => {
     if (shadow) {
       // The existing session deletion path orders session before chat. Take
@@ -170,6 +180,18 @@ export async function admitQueuedPrompt(
       .for("update");
     if (!row || (shadow && row.sessionId !== sessionId))
       return { kind: "not_found" };
+    if (input.ingressFence) {
+      const [head] = await tx
+        .select({
+          tenantId: chatIngressAttemptHeads.tenantId,
+          sessionId: chatIngressAttemptHeads.sessionId,
+        })
+        .from(chatIngressAttemptHeads)
+        .where(eq(chatIngressAttemptHeads.chatId, chatId))
+        .limit(1);
+      if (!head || head.tenantId !== userId || head.sessionId !== sessionId)
+        return { kind: "not_found" };
+    }
     const queued = normalizeQueuedPrompts(row.queuedPrompts);
     if (shadow && hash) {
       const [prior] = await tx
@@ -202,6 +224,22 @@ export async function admitQueuedPrompt(
           },
         };
       }
+    }
+    // Preserve an earlier queue receipt on replay, but never acquire new
+    // queue provenance for a direct message identity. Both admissions hold
+    // the same chat lock, including through rollback or commit.
+    if (input.ingressFence) {
+      const [direct] = await tx
+        .select({ attemptId: chatIngressAttempts.attemptId })
+        .from(chatIngressAttempts)
+        .where(
+          and(
+            eq(chatIngressAttempts.chatId, chatId),
+            eq(chatIngressAttempts.userMessageId, prompt.id),
+          ),
+        )
+        .limit(1);
+      if (direct) return { kind: "conflict" };
     }
     if (input.clientSuppliedId) {
       if (queued.some((item) => item.id === prompt.id))
