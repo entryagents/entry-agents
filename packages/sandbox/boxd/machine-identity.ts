@@ -58,3 +58,17 @@ export async function inspectBoxdMachineByName(client: Boxd, name: string) {
     vcpus: machine.resources?.vcpu,
   };
 }
+
+/** Isolated verified-delete canary only. The caller supplies a no-retry
+ * client. A lost/failed DELETE acknowledgement is never equivalent to success,
+ * even if a later GET returns 404 (permission changes can mask existence). */
+export async function deleteVerifiedBoxdMachineOnce(client: Boxd, id: string) {
+  const current = await client.machines.get(id);
+  if (current.id !== id) throw new Error("Boxd machine identity changed");
+  await client.machines.delete(id);
+  for (let attempt = 0; attempt < 6; attempt++) {
+    if (!(await getBoxdMachineOrNull(client, id))) return;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  throw new Error("Boxd deletion not confirmed; machine handle retained");
+}

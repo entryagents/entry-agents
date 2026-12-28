@@ -17,6 +17,7 @@ import type { BoxdState } from "./state.ts";
 import { BoxdSandbox } from "./sandbox.ts";
 import {
   getBoxdMachineOrNull,
+  deleteVerifiedBoxdMachineOnce,
   inspectBoxdMachineByName,
   BoxdMachineNotFoundError,
 } from "./machine-identity.ts";
@@ -769,4 +770,9 @@ export async function deleteAllBoxdMachines(): Promise<{
 /** Server-only support diagnostic; never allocates, resumes or deletes. */
 export async function inspectExistingBoxdMachine(name: string) {
   return inspectBoxdMachineByName(getSharedBoxdClient(), name);
+}
+
+/** No transport retries of this destructive canary call. */
+export async function deleteVerifiedExistingBoxdMachine(machineId: string) {
+  return deleteVerifiedBoxdMachineOnce(getSharedBoxdClient(true), machineId);
 }

@@ -184,3 +184,8 @@ export type {
   BoxdAllocationScope,
   BoxdCreatedCandidate,
 } from "./boxd/allocation-evidence.ts";
+
+export async function deleteVerifiedExistingBoxdMachine(machineId: string) {
+  const m = await import("./boxd/connect.ts");
+  return m.deleteVerifiedExistingBoxdMachine(machineId);
+}
