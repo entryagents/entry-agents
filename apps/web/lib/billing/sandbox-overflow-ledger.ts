@@ -10,7 +10,10 @@ import {
   users,
   workflowRuns,
 } from "@/lib/db/schema";
-import { getUserCreditBreakdown } from "./credit-ledger";
+import {
+  getUserCreditBreakdown,
+  type UserCreditBreakdown,
+} from "./credit-ledger";
 import { spendFromLots } from "./credit-lots";
 import { resolveBillingPeriod } from "./cycle-boundaries";
 import { getPlanDefinition } from "./plans";
@@ -48,12 +51,7 @@ export interface UserSandboxUsageSummary {
   runway: SandboxRunwaySnapshot;
 }
 
-/**
- * Computes a user's current-cycle weighted (vCPU-equivalent) sandbox usage,
- * live integer runway across 1x4 / 2x8 / 4x16, and billing mode
- * (`included` | `overflow` | `blocked`) anchored to `[periodStart, periodEnd)`.
- */
-export async function getUserSandboxUsageSummary(params: {
+type UserSandboxUsageSummaryParams = {
   userId: string;
   planId: string | null | undefined;
   isAdmin?: boolean;
@@ -62,7 +60,40 @@ export async function getUserSandboxUsageSummary(params: {
   currentPeriodStart?: Date | string | null;
   currentPeriodEnd?: Date | string | null;
   activeTotalVcpus?: number;
-}): Promise<UserSandboxUsageSummary> {
+};
+
+/**
+ * Computes a user's current-cycle weighted (vCPU-equivalent) sandbox usage,
+ * live integer runway across 1x4 / 2x8 / 4x16, and billing mode
+ * (`included` | `overflow` | `blocked`) anchored to `[periodStart, periodEnd)`.
+ * Admission and metering always load a fresh credit breakdown.
+ */
+export function getUserSandboxUsageSummary(
+  params: UserSandboxUsageSummaryParams,
+): Promise<UserSandboxUsageSummary> {
+  return computeUserSandboxUsageSummary(params, () =>
+    getUserCreditBreakdown(params.userId, { isAdmin: Boolean(params.isAdmin) }),
+  );
+}
+
+/**
+ * Presentation only: reuse the billing route's already-loaded, same-owner
+ * breakdown so the balances and runway in that response agree. Never use
+ * this entry point to admit, extend, or charge a workspace.
+ */
+export function getUserSandboxUsageSummaryForBillingDisplay(
+  params: UserSandboxUsageSummaryParams,
+  breakdown: UserCreditBreakdown,
+): Promise<UserSandboxUsageSummary> {
+  return computeUserSandboxUsageSummary(params, () =>
+    Promise.resolve(breakdown),
+  );
+}
+
+async function computeUserSandboxUsageSummary(
+  params: UserSandboxUsageSummaryParams,
+  loadBreakdown: () => Promise<UserCreditBreakdown>,
+): Promise<UserSandboxUsageSummary> {
   const policyConfig = await getSandboxPolicyConfig();
   const plan = getPlanDefinition(params.planId);
   const includedSeconds = getIncludedSandboxSecondsForPlan(
@@ -119,7 +150,7 @@ export async function getUserSandboxUsageSummary(params: {
           isNotNull(sessions.sandboxState),
         ),
       ),
-    getUserCreditBreakdown(params.userId, { isAdmin: Boolean(params.isAdmin) }),
+    loadBreakdown(),
   ]);
 
   let usedWeightedSeconds = Math.max(

@@ -17,6 +17,12 @@ mock.module("@/lib/db/users", () => ({
     return true;
   },
 }));
+const breakdown = {
+  planCreditCents: 0,
+  freeCreditCents: 0,
+  purchasedCreditCents: 1234,
+};
+const loadBreakdown = mock(() => breakdown);
 mock.module("@/lib/billing/credit-ledger", () => ({
   enforcePlanExpiry: expire,
   getUsageWindowTotals: () => ({
@@ -24,11 +30,7 @@ mock.module("@/lib/billing/credit-ledger", () => ({
     last7DaysCents: 0,
     last30DaysCents: 0,
   }),
-  getUserCreditBreakdown: () => ({
-    planCreditCents: 0,
-    freeCreditCents: 0,
-    purchasedCreditCents: 1234,
-  }),
+  getUserCreditBreakdown: loadBreakdown,
 }));
 const userMeta = {
   billingAnchorAt: null,
@@ -49,8 +51,11 @@ mock.module("@/lib/db/client", () => ({
     }),
   },
 }));
+const displaySandboxSummary = mock(
+  async (_params: unknown, _breakdown: unknown) => null,
+);
 mock.module("@/lib/billing/sandbox-overflow-ledger", () => ({
-  getUserSandboxUsageSummary: async () => null,
+  getUserSandboxUsageSummaryForBillingDisplay: displaySandboxSummary,
 }));
 
 const { GET } = await import("./route");
@@ -124,4 +129,17 @@ test("no cycle anchor means no known pass even if provider supplies full future 
   expect(body.currentPeriodStart).toBeNull();
   expect(body.currentPeriodEnd).toBeNull();
   expect(body.expiresAt).toBeNull();
+});
+
+test("billing route shares the same breakdown with its display-only workspace projection", async () => {
+  failRoleLookup = false;
+  loadBreakdown.mockClear();
+  displaySandboxSummary.mockClear();
+  const response = await GET(new Request("https://entry.test/api/billing/me"));
+  expect(response.status).toBe(200);
+  expect(loadBreakdown).toHaveBeenCalledTimes(1);
+  expect(displaySandboxSummary).toHaveBeenCalledTimes(1);
+  const [params, snapshot] = displaySandboxSummary.mock.calls[0];
+  expect(params).toMatchObject({ userId: "admin-test", isAdmin: true });
+  expect(snapshot).toBe(breakdown);
 });
