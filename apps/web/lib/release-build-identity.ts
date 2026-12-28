@@ -5,10 +5,7 @@ const SHA_PATTERN = /^[0-9a-f]{40}$/;
 // This is an operator-supplied immutable source identity, not request input.
 // Without the explicit release marker, leave ordinary Next builds untouched.
 export function releaseBuildIdentity(
-  env: Pick<
-    NodeJS.ProcessEnv,
-    "ENTRY_SELF_HOST_RELEASE_SHA" | "NEXT_DEPLOYMENT_ID" | "VERCEL"
-  >,
+  env: Readonly<Record<string, string | undefined>>,
 ): Pick<NextConfig, "deploymentId" | "generateBuildId"> {
   const sha = env.ENTRY_SELF_HOST_RELEASE_SHA;
   if (sha === undefined) {
