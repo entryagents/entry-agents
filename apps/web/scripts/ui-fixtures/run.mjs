@@ -1490,6 +1490,184 @@ async function transcriptCheck(page, viewport, theme, state, name) {
   }
   return metrics;
 }
+async function usageCheckRepair(page, viewport, _theme, state, name) {
+  const card = ".sable-cmp-card";
+  const field = card + " textarea";
+  await bodyContains(page, "Usage check unavailable");
+  assert.equal(
+    await page.evaluate(
+      "document.querySelector('.sable-topbar .topbar-actions-slot').children.length",
+    ),
+    0,
+    "Temporary usage failure does not move Context to header",
+  );
+  assert.equal(
+    await page.evaluate(
+      "!!document.querySelector('.sable-topbar [aria-label=\"More chat options\"]')",
+    ),
+    false,
+    "Normal header has no redundant Share menu",
+  );
+  assert.equal(
+    await page.evaluate("document.querySelector('.sable-cmp-card form').inert"),
+    false,
+  );
+  assert.equal(
+    await page.evaluate(
+      "document.querySelector('.sable-cmp-card textarea').disabled",
+    ),
+    false,
+  );
+  assert.equal(
+    await page.evaluate(
+      "document.querySelector('.sable-cmp-card textarea').placeholder",
+    ),
+    "",
+  );
+  assert.equal(
+    await page.evaluate(
+      "document.querySelector('.sable-cmp-card textarea').value",
+    ),
+    "Preserve draft",
+  );
+  assert.equal(
+    await page.evaluate(
+      "document.querySelector('[aria-label=\"Attach files\"]').disabled",
+    ),
+    false,
+    "Local draft attachments remain available",
+  );
+  await focus(page, field);
+  await page.send("Input.insertText", { text: " more" });
+  const draft = await page.evaluate(
+    "document.querySelector('.sable-cmp-card textarea').value",
+  );
+  await press(page, "Enter");
+  assert.equal(
+    await page.evaluate(
+      "window.fixtureCalls.filter(c=>['send','queue','inbox','upgrade'].includes(c[0])).length",
+    ),
+    0,
+  );
+  assert.ok(
+    await page.evaluate(
+      "document.querySelector('.sable-cmp-card [data-chat-notice]').getBoundingClientRect().height <= 40",
+    ),
+    "Short transient status row",
+  );
+  if (state.includes("busy")) {
+    await capture(page, name + "-active");
+    await activate(
+      page,
+      "document.querySelector('[aria-label=\"Stop response\"]')",
+    );
+    await page.wait("window.fixtureCalls.some(c=>c[0]==='stop')");
+  }
+  await page.wait(
+    "document.querySelector('[aria-label=\"Send message\"]').disabled",
+  );
+  const trigger = "[data-composer-model]";
+  await focus(page, trigger);
+  await press(page, "Enter");
+  const panel = viewport.mobile
+    ? "[data-slot=drawer-content]"
+    : "[data-slot=popover-content]";
+  await page.wait("document.querySelector(" + JSON.stringify(panel) + ")");
+  await bodyContains(page, "Context");
+  await press(page, "Escape");
+  await page.wait("!document.querySelector(" + JSON.stringify(panel) + ")");
+  assert.equal(
+    await page.evaluate("document.documentElement.scrollWidth <= innerWidth"),
+    true,
+  );
+  await capture(page, name);
+  await activate(page, byText("button", "Retry"));
+  await page.wait(
+    "!document.body.innerText.includes('Usage check unavailable')",
+  );
+  assert.equal(
+    await page.evaluate(
+      "document.querySelector('.sable-cmp-card textarea').value",
+    ),
+    draft,
+    "Draft retained after successful Retry",
+  );
+  await focus(page, field);
+  await press(page, "Enter");
+  await page.wait("window.fixtureCalls.some(c=>c[0]==='send')");
+  return { draft, recovered: true };
+}
+async function shareRepair(page, viewport, _theme, _state, name) {
+  if (viewport.mobile) {
+    await activate(
+      page,
+      "document.querySelector('[data-slot=sidebar-trigger]')",
+    );
+    await page.wait(
+      "document.querySelector('[data-slot=sidebar][data-mobile=true]')",
+    );
+  }
+  await page.wait("document.querySelector('.side-row-action')");
+  assert.equal(
+    await page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='share-request').length",
+    ),
+    0,
+  );
+  await activate(page, "document.querySelector('.side-row-action')");
+  await bodyContains(page, "Rename chat");
+  await activate(page, byText("[role=menuitem]", "Share chat"));
+  await bodyContains(page, "Couldn't check the share link.");
+  assert.equal(
+    await page.evaluate(
+      "!![...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Create share link')",
+    ),
+    false,
+    "Unknown share status cannot present create action",
+  );
+  await activate(page, byText("button", "Retry"));
+  await bodyContains(page, "Create share link");
+  await activate(page, byText("button", "Create share link"));
+  await bodyContains(page, "/shared/fixture-share");
+  await activate(page, byText("button", "Copy link"));
+  await page.wait("window.fixtureCalls.some(c=>c[0]==='clipboard')");
+  await capture(page, name);
+  await activate(page, byText("button", "Revoke link"));
+  await bodyContains(page, "Create share link");
+  await press(page, "Escape");
+  await page.wait("!document.querySelector('[data-slot=dialog-content]')");
+  await page.wait("document.activeElement.matches('.side-row-action')");
+  if (viewport.mobile)
+    assert.equal(
+      await page.evaluate(
+        "!!document.querySelector('[data-slot=sidebar][data-mobile=true]')",
+      ),
+      true,
+      "Share dismissal keeps sidebar open",
+    );
+  const requests = await page.evaluate(
+    "window.fixtureCalls.filter(c=>c[0]==='share-request').map(c=>c[1])",
+  );
+  assert.deepEqual(
+    requests.map((r) => r.method),
+    ["GET", "GET", "POST", "DELETE"],
+  );
+  assert.equal(
+    requests.every(
+      (r) =>
+        r.path ===
+        "/api/sessions/fixture-session/chats/fixture-older-chat/share",
+    ),
+    true,
+    "Exact old active chat, not latest",
+  );
+  assert.equal(
+    await page.evaluate("document.documentElement.scrollWidth <= innerWidth"),
+    true,
+  );
+  return { requests };
+}
+
 async function sidebarRowCheck(page, viewport, theme, state, name) {
   const row = "document.querySelector('.side-row-open')";
   await page.wait(row);
@@ -3056,6 +3234,28 @@ try {
         );
       }
     }
+  for (const viewport of viewports) {
+    for (const theme of ["light", "dark"]) {
+      for (const state of ["repair-transport-idle", "repair-billing-busy"]) {
+        await runCase(
+          origin,
+          "usage-check",
+          viewport,
+          theme,
+          state,
+          usageCheckRepair,
+        );
+      }
+      await runCase(
+        origin,
+        "sidebar-row",
+        viewport,
+        theme,
+        "repair-share",
+        shareRepair,
+      );
+    }
+  }
   for (const state of ["pending", "compacting", "awaiting", "unknown-cache"]) {
     await runCase(
       origin,

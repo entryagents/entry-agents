@@ -113,4 +113,31 @@ describe("composer responsive interaction layout", () => {
     expect(html).not.toContain("blur-[4px]");
     expect(html).not.toContain("blur-[2px]");
   });
+  test("unverified billing is a send-only gate; editable draft, model selector and Stop stay available", () => {
+    const gate = { reason: "Usage check unavailable", transient: true };
+    const idle = renderToStaticMarkup(
+      <ChatComposer
+        {...defaultProps}
+        composerGate={gate}
+        initialDraftText="Keep this draft"
+      />,
+    );
+    expect(idle).not.toContain("inert");
+    expect(idle).not.toContain('placeholder="Usage check unavailable"');
+    expect(idle).toContain("Keep this draft");
+    expect(idle).toMatch(/<button[^>]*aria-label="Send message"[^>]*disabled/);
+    const active = renderToStaticMarkup(
+      <ChatComposer
+        {...defaultProps}
+        composerGate={gate}
+        isChatInFlight
+        hasPendingResponse
+        initialDraftText="Keep this draft"
+      />,
+    );
+    expect(active).not.toContain("inert");
+    expect(active).toContain('aria-label="Stop response"');
+    expect(active).not.toContain('aria-label="Queue message"');
+    expect(active).not.toContain('aria-label="Send to agent inbox"');
+  });
 });

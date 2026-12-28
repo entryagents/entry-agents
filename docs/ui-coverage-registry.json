@@ -29,8 +29,8 @@
   "counts": {
     "pages": 54,
     "routeFiles": 74,
-    "componentFiles": 350,
-    "modalHosts": 70,
+    "componentFiles": 351,
+    "modalHosts": 72,
     "renderers": 23,
     "railTabs": 8
   },
@@ -930,6 +930,7 @@
         "components/chat/sable-explore-run.tsx",
         "components/chat/sable-tiles.tsx",
         "components/chat/sable-turn-view.tsx",
+        "components/chat/share-dialog.tsx",
         "components/chat/smoothed-stream-parts.tsx",
         "components/chat/timeline-stamp.tsx",
         "components/chat/timeline-tail.tsx",
@@ -1072,6 +1073,7 @@
         "components/billing/upgrade-limit-modal.tsx",
         "components/branch-picker-dialog.tsx",
         "components/chat/conversation-find-bar.tsx",
+        "components/chat/share-dialog.tsx",
         "components/chat/workspace-recovery-notice.tsx",
         "components/close-pr-dialog.tsx",
         "components/command-palette.tsx",
@@ -1100,6 +1102,7 @@
         "components/session-drawer.tsx",
         "components/sessions/quick-switch.tsx",
         "components/sidebar-projects-section.tsx",
+        "components/sidebar/session-row.tsx",
         "components/snippet-chip.tsx",
         "components/text-attachments-preview.tsx",
         "components/ui/command.tsx",
@@ -1260,6 +1263,10 @@
           "markers": ["role=dialog"]
         },
         {
+          "sourceFile": "components/chat/share-dialog.tsx",
+          "markers": ["Dialog", "DialogContent", "named-file"]
+        },
+        {
           "sourceFile": "components/chat/workspace-recovery-notice.tsx",
           "markers": ["FeedbackDialog"]
         },
@@ -1382,6 +1389,10 @@
         {
           "sourceFile": "components/sidebar-projects-section.tsx",
           "markers": ["CreateProjectDialog"]
+        },
+        {
+          "sourceFile": "components/sidebar/session-row.tsx",
+          "markers": ["ShareDialog"]
         },
         {
           "sourceFile": "components/snippet-chip.tsx",

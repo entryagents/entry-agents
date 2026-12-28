@@ -110,6 +110,8 @@ export interface ChatComposerHandle {
 export interface ChatComposerGate {
   title?: string | null;
   reason?: string | null;
+  /** Unverified account status blocks spending, not draft editing or Stop. */
+  transient?: boolean;
 }
 
 interface ChatComposerProps {
@@ -209,6 +211,8 @@ export const ChatComposer = memo(
     },
     ref,
   ) {
+    const hardLocked =
+      isArchived || Boolean(composerGate && !composerGate.transient);
     const [input, setInput] = useState(
       () => initialDraftText?.trim() || readChatDraft(chatId),
     );
@@ -543,8 +547,12 @@ export const ChatComposer = memo(
 
     const inlineQuestion = useInlineQuestion({
       questions: hasPendingQuestion ? pendingQuestions : emptyQuestions,
-      onSubmit: onSubmitQuestionAnswers,
-      onCancel: onCancelQuestion,
+      onSubmit: (answers) => {
+        if (!composerGate) onSubmitQuestionAnswers(answers);
+      },
+      onCancel: () => {
+        if (!composerGate) onCancelQuestion();
+      },
       textareaValue: input,
       onTextareaChange: setInput,
     });
@@ -853,10 +861,8 @@ export const ChatComposer = memo(
               />
             ) : (
               <form
-                className={
-                  isArchived || Boolean(composerGate) ? "opacity-60" : undefined
-                }
-                inert={isArchived || Boolean(composerGate)}
+                className={hardLocked ? "opacity-60" : undefined}
+                inert={hardLocked}
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (showInlineQuestion) return;
@@ -1008,7 +1014,11 @@ export const ChatComposer = memo(
                   </div>
                 )}
 
-                {showInlineQuestion && inlineQuestion.questionHeaderUI}
+                {showInlineQuestion && (
+                  <div inert={Boolean(composerGate)}>
+                    {inlineQuestion.questionHeaderUI}
+                  </div>
+                )}
 
                 <div className="px-4 pb-2 pt-3">
                   <div className="relative">
@@ -1036,12 +1046,7 @@ export const ChatComposer = memo(
                       ref={inputRef}
                       value={input}
                       placeholder={
-                        composerGate
-                          ? composerGate.reason ||
-                            "Free tier ended — upgrade your account to use Entry"
-                          : showInlineQuestion
-                            ? inlineQuestion.placeholder
-                            : ""
+                        showInlineQuestion ? inlineQuestion.placeholder : ""
                       }
                       rows={1}
                       onFocus={handleTextareaFocus}
@@ -1068,7 +1073,7 @@ export const ChatComposer = memo(
                           !e.altKey
                         ) {
                           e.preventDefault();
-                          if (!isTogglingPermissionMode) {
+                          if (!isTogglingPermissionMode && !composerGate) {
                             if (planMode) {
                               setPlanMode(false);
                               onPermissionModeChange("ask");
@@ -1088,7 +1093,7 @@ export const ChatComposer = memo(
                           !e.shiftKey
                         ) {
                           e.preventDefault();
-                          inlineQuestion.handleNext();
+                          if (!composerGate) inlineQuestion.handleNext();
                           return;
                         }
                         if (!isShellMode && handleSuggestionsKeyDown(e)) {
@@ -1195,7 +1200,7 @@ export const ChatComposer = memo(
                           addTextAttachment(pastedText);
                         }
                       }}
-                      disabled={isArchived || Boolean(composerGate)}
+                      disabled={hardLocked}
                       className={`relative block w-full resize-none overflow-y-auto bg-transparent leading-6 text-foreground placeholder:text-muted-foreground focus:outline-none ${
                         isShellMode
                           ? "font-mono text-[13.5px] [font-variant-ligatures:none]"
@@ -1212,7 +1217,9 @@ export const ChatComposer = memo(
                     elapsedSeconds={recordingElapsedSeconds}
                     audioLevels={recordingAudioLevels}
                     onCancel={handleVoiceCancel}
-                    onConfirm={() => void handleVoiceConfirm()}
+                    onConfirm={() => {
+                      if (!composerGate) void handleVoiceConfirm();
+                    }}
                   />
                 ) : (
                   <div className="composer-controls">
@@ -1224,7 +1231,7 @@ export const ChatComposer = memo(
                         onClick={openFilePicker}
                         data-composer-icon=""
                         aria-label="Attach files"
-                        disabled={isArchived}
+                        disabled={hardLocked}
                         className="h-8 w-8 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
                       >
                         <Paperclip className="h-4 w-4" />
@@ -1272,14 +1279,18 @@ export const ChatComposer = memo(
                         onChange={onPermissionModeChange}
                         planMode={planMode}
                         onPlanModeChange={setPlanMode}
-                        disabled={isArchived || isTogglingPermissionMode}
+                        disabled={
+                          isArchived ||
+                          isTogglingPermissionMode ||
+                          Boolean(composerGate)
+                        }
                       />
                       <Button
                         type="button"
                         variant="ghost"
                         size="icon"
                         onClick={handleMicClick}
-                        disabled={isArchived}
+                        disabled={isArchived || Boolean(composerGate)}
                         data-composer-icon=""
                         aria-label="Start voice input"
                         className="h-8 w-8 rounded-full text-muted-foreground transition-colors hover:text-foreground"
@@ -1287,7 +1298,7 @@ export const ChatComposer = memo(
                         <Mic className="size-4" strokeWidth={1.6} />
                       </Button>
 
-                      {showInlineQuestion ? (
+                      {showInlineQuestion && !composerGate?.transient ? (
                         <Button
                           type="button"
                           size="sm"
@@ -1295,7 +1306,10 @@ export const ChatComposer = memo(
                             e.preventDefault();
                             inlineQuestion.handleNext();
                           }}
-                          disabled={!inlineQuestion.hasCurrentAnswer}
+                          disabled={
+                            !inlineQuestion.hasCurrentAnswer ||
+                            Boolean(composerGate)
+                          }
                           className="h-8 rounded-full bg-primary px-3 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-30"
                         >
                           <Check className="h-3 w-3" />
@@ -1306,7 +1320,8 @@ export const ChatComposer = memo(
                             {inlineQuestion.buttonLabel}
                           </span>
                         </Button>
-                      ) : isBusy && !hasComposerContent ? (
+                      ) : isBusy &&
+                        (!hasComposerContent || composerGate?.transient) ? (
                         <Button
                           type="button"
                           size="icon"
@@ -1373,56 +1388,59 @@ export const ChatComposer = memo(
                           </TooltipContent>
                         </Tooltip>
                       )}
-                      {isBusy && !isShellMode && input.trim().length > 0 && (
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <span className="relative inline-flex">
-                              <Button
-                                type="button"
-                                size="icon"
-                                variant="secondary"
-                                disabled={
-                                  isArchived ||
-                                  Boolean(composerGate) ||
-                                  isSendingInbox ||
-                                  savingSubmission ||
-                                  images.length > 0 ||
-                                  textAttachments.length > 0 ||
-                                  selectedSkills.length > 0
-                                }
-                                onClick={async () => {
-                                  const text = input.trim();
-                                  if (!text) return;
-                                  const accepted =
-                                    await onSendInboxMessage(text);
-                                  if (accepted) {
-                                    setInput((current) =>
-                                      current.trim() === text ? "" : current,
-                                    );
-                                    inputRef.current?.blur();
+                      {isBusy &&
+                        !composerGate?.transient &&
+                        !isShellMode &&
+                        input.trim().length > 0 && (
+                          <Tooltip>
+                            <TooltipTrigger asChild>
+                              <span className="relative inline-flex">
+                                <Button
+                                  type="button"
+                                  size="icon"
+                                  variant="secondary"
+                                  disabled={
+                                    isArchived ||
+                                    Boolean(composerGate) ||
+                                    isSendingInbox ||
+                                    savingSubmission ||
+                                    images.length > 0 ||
+                                    textAttachments.length > 0 ||
+                                    selectedSkills.length > 0
                                   }
-                                }}
-                                className="h-8 w-8 rounded-full border border-primary/30 bg-primary/10 text-primary hover:bg-primary/20"
-                                data-composer-icon=""
-                                aria-label="Send to agent inbox"
-                              >
-                                <Inbox className="h-4 w-4" />
-                              </Button>
-                              {inboxUnreadCount > 0 && (
-                                <span
-                                  className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-none text-primary-foreground ring-2 ring-background"
-                                  aria-hidden="true"
+                                  onClick={async () => {
+                                    const text = input.trim();
+                                    if (!text) return;
+                                    const accepted =
+                                      await onSendInboxMessage(text);
+                                    if (accepted) {
+                                      setInput((current) =>
+                                        current.trim() === text ? "" : current,
+                                      );
+                                      inputRef.current?.blur();
+                                    }
+                                  }}
+                                  className="h-8 w-8 rounded-full border border-primary/30 bg-primary/10 text-primary hover:bg-primary/20"
+                                  data-composer-icon=""
+                                  aria-label="Send to agent inbox"
                                 >
-                                  {inboxUnreadCount}
-                                </span>
-                              )}
-                            </span>
-                          </TooltipTrigger>
-                          <TooltipContent side="top">
-                            Send to agent inbox (agent reads on next step)
-                          </TooltipContent>
-                        </Tooltip>
-                      )}
+                                  <Inbox className="h-4 w-4" />
+                                </Button>
+                                {inboxUnreadCount > 0 && (
+                                  <span
+                                    className="absolute -top-1 -right-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-none text-primary-foreground ring-2 ring-background"
+                                    aria-hidden="true"
+                                  >
+                                    {inboxUnreadCount}
+                                  </span>
+                                )}
+                              </span>
+                            </TooltipTrigger>
+                            <TooltipContent side="top">
+                              Send to agent inbox (agent reads on next step)
+                            </TooltipContent>
+                          </Tooltip>
+                        )}
                     </div>
                   </div>
                 )}

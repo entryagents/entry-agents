@@ -246,36 +246,42 @@ export function SessionHeader() {
           className="topbar-actions-slot inline-flex"
         />
 
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              className="topbar-icon-btn opacity-70 hover:opacity-100"
-              aria-label="More chat options"
+        {(session.kind === "pr_review" || session.kind === "automation") && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                className="topbar-icon-btn opacity-70 hover:opacity-100"
+                aria-label="More chat options"
+              >
+                <MoreHorizontal
+                  size={15}
+                  strokeWidth={1.6}
+                  aria-hidden="true"
+                />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              className="entry-workspace-menu w-44"
             >
-              <MoreHorizontal size={15} strokeWidth={1.6} aria-hidden="true" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="end"
-            className="entry-workspace-menu w-44"
-          >
-            {sourceHref && (
-              <DropdownMenuItem asChild>
-                <Link href={sourceHref}>
-                  <ArrowUpRight className="mr-2 size-3.5" strokeWidth={1.5} />
-                  {session.kind === "pr_review"
-                    ? "Open PR reviews"
-                    : "Open automations"}
-                </Link>
+              {sourceHref && (
+                <DropdownMenuItem asChild>
+                  <Link href={sourceHref}>
+                    <ArrowUpRight className="mr-2 size-3.5" strokeWidth={1.5} />
+                    {session.kind === "pr_review"
+                      ? "Open PR reviews"
+                      : "Open automations"}
+                  </Link>
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuItem onClick={() => setShareRequested(true)}>
+                <Share2 className="mr-2 size-3.5" strokeWidth={1.5} />
+                Share chat
               </DropdownMenuItem>
-            )}
-            <DropdownMenuItem onClick={() => setShareRequested(true)}>
-              <Share2 className="mr-2 size-3.5" strokeWidth={1.5} />
-              Share chat
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
 
         {!session.archivedReview && (
           <span

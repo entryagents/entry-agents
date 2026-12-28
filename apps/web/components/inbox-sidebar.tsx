@@ -55,6 +55,10 @@ import {
 import { useSidebar } from "@/components/ui/sidebar";
 import { useSession } from "@/hooks/use-session";
 import type { SessionWithUnread } from "@/hooks/use-sessions";
+import {
+  resolveSidebarShareChatId,
+  type SidebarShareRoute,
+} from "@/lib/chat/sidebar-share-target";
 import { filterInteractiveHistory } from "@/lib/sessions/interactive-history";
 import { signOut } from "@/lib/auth/actions";
 import type { Project } from "@/lib/db/schema";
@@ -67,6 +71,7 @@ type InboxSidebarProps = {
   archivedCount: number;
   sessionsLoading: boolean;
   activeSessionId: string;
+  activeRouteChat?: SidebarShareRoute;
   pendingSessionId: string | null;
   onSessionClick: (session: SessionWithUnread) => void;
   onSessionPrefetch: (session: SessionWithUnread) => void;
@@ -121,6 +126,7 @@ export function InboxSidebar({
   archivedCount,
   sessionsLoading,
   activeSessionId,
+  activeRouteChat = null,
   pendingSessionId,
   onSessionClick,
   onSessionPrefetch,
@@ -624,6 +630,10 @@ export function InboxSidebar({
                   <div key={sessionItem.id}>
                     <SessionRow
                       session={sessionItem}
+                      shareChatId={resolveSidebarShareChatId(
+                        sessionItem,
+                        activeRouteChat,
+                      )}
                       isActive={sessionItem.id === activeSessionId}
                       isPending={sessionItem.id === pendingSessionId}
                       folders={customProjects}
@@ -671,6 +681,10 @@ export function InboxSidebar({
                       <div key={sessionItem.id}>
                         <SessionRow
                           session={sessionItem}
+                          shareChatId={resolveSidebarShareChatId(
+                            sessionItem,
+                            activeRouteChat,
+                          )}
                           isActive={sessionItem.id === activeSessionId}
                           isPending={sessionItem.id === pendingSessionId}
                           folders={customProjects}
@@ -731,6 +745,10 @@ export function InboxSidebar({
                   <div key={sessionItem.id}>
                     <SessionRow
                       session={sessionItem}
+                      shareChatId={resolveSidebarShareChatId(
+                        sessionItem,
+                        activeRouteChat,
+                      )}
                       isActive={sessionItem.id === activeSessionId}
                       isPending={sessionItem.id === pendingSessionId}
                       onSessionClick={handleSessionClick}

@@ -7,6 +7,7 @@ import {
   Loader2,
   MoreHorizontal,
   Pencil,
+  Share2,
   X,
 } from "lucide-react";
 import {
@@ -17,6 +18,7 @@ import {
   useState,
   type CSSProperties,
 } from "react";
+import { ShareDialog } from "@/components/chat/share-dialog";
 import { getValidRenameTitle } from "@/components/inbox-sidebar-rename";
 import {
   DropdownMenu,
@@ -39,6 +41,7 @@ const sessionRowPerformanceStyle: CSSProperties = {
 
 type SessionRowProps = {
   session: SessionWithUnread;
+  shareChatId?: string | null;
   isActive: boolean;
   isPending: boolean;
   folders?: Project[];
@@ -56,6 +59,7 @@ type SessionRowProps = {
 
 export const SessionRow = memo(function SessionRow({
   session,
+  shareChatId = session.latestChatId,
   isActive,
   isPending,
   folders,
@@ -76,6 +80,9 @@ export const SessionRow = memo(function SessionRow({
   const [renameValue, setRenameValue] = useState(session.title);
   const [renamePending, setRenamePending] = useState(false);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const [sharingChatId, setSharingChatId] = useState<string | null>(null);
+  const actionTriggerRef = useRef<HTMLButtonElement>(null);
+  const openingShareRef = useRef(false);
 
   useEffect(() => {
     if (!isRenaming) {
@@ -147,6 +154,7 @@ export const SessionRow = memo(function SessionRow({
       <DropdownMenu open={moveMenuOpen} onOpenChange={setMoveMenuOpen}>
         <DropdownMenuTrigger asChild>
           <button
+            ref={actionTriggerRef}
             type="button"
             className="side-row-action inline-flex size-7 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring"
             aria-label={`Actions for ${session.title}`}
@@ -159,6 +167,9 @@ export const SessionRow = memo(function SessionRow({
           align="end"
           sideOffset={4}
           className="entry-workspace-menu w-52"
+          onCloseAutoFocus={(event) => {
+            if (openingShareRef.current) event.preventDefault();
+          }}
         >
           {hasRepo && onOpenBranchPicker ? (
             <DropdownMenuItem
@@ -179,6 +190,17 @@ export const SessionRow = memo(function SessionRow({
               <span>Rename chat</span>
             </DropdownMenuItem>
           ) : null}
+          {shareChatId && (
+            <DropdownMenuItem
+              onSelect={() => {
+                openingShareRef.current = true;
+                setSharingChatId(shareChatId);
+              }}
+            >
+              <Share2 className="size-3.5" strokeWidth={1.5} />
+              <span>Share chat</span>
+            </DropdownMenuItem>
+          )}
           {folders && folders.length > 0 && onMoveSessionToFolder
             ? folders.map((folder) => {
                 const isCurrent = session.projectId === folder.id;
@@ -328,7 +350,29 @@ export const SessionRow = memo(function SessionRow({
     </div>
   );
 
-  return rowButton;
+  return (
+    <>
+      {rowButton}
+      {sharingChatId && (
+        <ShareDialog
+          key={sharingChatId}
+          sessionId={session.id}
+          chatId={sharingChatId}
+          open
+          onOpenChange={(open) => {
+            if (!open) setSharingChatId(null);
+          }}
+          onCloseAutoFocus={(event) => {
+            openingShareRef.current = false;
+            if (actionTriggerRef.current?.isConnected) {
+              event.preventDefault();
+              actionTriggerRef.current.focus();
+            }
+          }}
+        />
+      )}
+    </>
+  );
 }, areSessionRowsEqual);
 
 function areSessionRowsEqual(
@@ -341,6 +385,8 @@ function areSessionRowsEqual(
 
   return (
     prev.session.id === next.session.id &&
+    prev.shareChatId === next.shareChatId &&
+    prev.session.latestChatId === next.session.latestChatId &&
     prev.session.title === next.session.title &&
     prev.session.kind === next.session.kind &&
     prev.session.status === next.session.status &&

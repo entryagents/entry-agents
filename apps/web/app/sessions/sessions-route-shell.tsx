@@ -60,6 +60,10 @@ export function SessionsRouteShell({
   const router = useRouter();
   const params = useParams<{ sessionId?: string; chatId?: string }>();
   const [newSessionOpen, setNewSessionOpen] = useState(false);
+  const [confirmedActiveChat, setConfirmedActiveChat] = useState<{
+    sessionId: string;
+    chatId: string;
+  } | null>(null);
   const [optimisticActiveSessionId, setOptimisticActiveSessionId] = useState<
     string | null
   >(null);
@@ -86,7 +90,9 @@ export function SessionsRouteShell({
     typeof params.sessionId === "string"
       ? params.sessionId
       : routeChatId
-        ? (sessions.find((s) => s.latestChatId === routeChatId)?.id ?? null)
+        ? confirmedActiveChat?.chatId === routeChatId
+          ? confirmedActiveChat.sessionId
+          : (sessions.find((s) => s.latestChatId === routeChatId)?.id ?? null)
         : null;
 
   const {
@@ -257,6 +263,7 @@ export function SessionsRouteShell({
     () => ({
       openNewSessionDialog,
       createSession,
+      reportActiveChat: setConfirmedActiveChat,
     }),
     [createSession, openNewSessionDialog],
   );
@@ -291,6 +298,13 @@ export function SessionsRouteShell({
               archivedCount={archivedCount}
               sessionsLoading={sessionsLoading}
               activeSessionId={activeSessionId}
+              activeRouteChat={
+                routeChatId
+                  ? routeSessionId
+                    ? { sessionId: routeSessionId, chatId: routeChatId }
+                    : "unresolved"
+                  : null
+              }
               pendingSessionId={pendingSessionId}
               onSessionClick={handleSessionClick}
               onSessionPrefetch={handleSessionPrefetch}
