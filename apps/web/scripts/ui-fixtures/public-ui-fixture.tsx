@@ -94,6 +94,10 @@ export function installPublicFixture(state: string, record: RecordCall) {
         typeof init?.body === "string"
       ) {
         record("feedback-submit", JSON.parse(init.body));
+        record(
+          "feedback-idempotency-key",
+          new Headers(init.headers).get("Idempotency-Key"),
+        );
         feedbackAttempts++;
         if (state !== "feedback" && feedbackAttempts === 1) {
           record("feedback-timeout-signal", init.signal instanceof AbortSignal);

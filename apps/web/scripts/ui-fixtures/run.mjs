@@ -2752,6 +2752,12 @@ async function publicCheck(page, viewport, theme, state, name) {
       })),
       "Only the two expected mocked requests",
     );
+    const retryKeys = await page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='feedback-idempotency-key').map(c=>c[1])",
+    );
+    equal(retryKeys.length, 2, "One key per request");
+    assert.match(retryKeys[0], /^[0-9a-f-]{36}$/);
+    equal(retryKeys[0], retryKeys[1], "Identical draft reuses the receipt key");
     await openFeedback();
     equal(
       await page.evaluate(

@@ -6,32 +6,46 @@ import {
 } from "@/components/chat/workspace-recovery-policy";
 
 const rows: Record<string, unknown>[] = [];
+let actor = "fixture-owner";
 mock.module("@/lib/session/get-server-session", () => ({
-  getServerSession: async () => ({ user: { id: "fixture-owner" } }),
+  getServerSession: async () => ({ user: { id: actor } }),
 }));
 mock.module("@/lib/db/client", () => ({
   db: {
     insert: (table: Table) => {
       expect(getTableName(table)).toBe("feedback");
       return {
-        values: async (row: Record<string, unknown>) => {
-          rows.push(row);
-        },
+        values: (row: Record<string, unknown>) => ({
+          // Drizzle insert builders are deliberately lazy PromiseLike queries.
+          // oxlint-disable-next-line unicorn/no-thenable
+          then(resolve: () => void) {
+            rows.push(row);
+            resolve();
+          },
+          async onConflictDoNothing() {
+            if (!rows.some((existing) => existing.id === row.id))
+              rows.push(row);
+          },
+        }),
       };
     },
   },
 }));
 const { POST } = await import("./route");
-const post = (body: object) =>
+const post = (body: object, key?: string) =>
   POST(
     new Request("https://fixture.invalid/api/feedback", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(key === undefined ? {} : { "Idempotency-Key": key }),
+      },
       body: JSON.stringify(body),
     }),
   );
 beforeEach(() => {
   rows.length = 0;
+  actor = "fixture-owner";
 });
 
 test("recovery preset is accepted as existing neutral bug feedback, with only the authorized caller identity", async () => {
@@ -111,4 +125,43 @@ test("recovery context allows only recognized opaque chat paths and never origin
       getWorkspaceRecoveryReportPreset("retired-provider", path).message,
     ).not.toContain("Chat:");
   }
+});
+
+test("feedback replay returns one receipt after an ambiguous delivery or concurrent submissions", async () => {
+  const body = { message: "Synthetic feedback" };
+  const key = "01234567-89ab-4cde-8fab-0123456789ab";
+  const first = await post(body, key);
+  expect(first.status).toBe(200);
+  const receipt = await first.json();
+  const retry = await post(body, key.toUpperCase());
+  expect(await retry.json()).toEqual(receipt);
+  const concurrent = await Promise.all([post(body, key), post(body, key)]);
+  for (const result of concurrent) {
+    expect(result.status).toBe(200);
+    expect(await result.json()).toEqual(receipt);
+  }
+  expect(rows).toHaveLength(1);
+
+  const edited = await post({ message: "Edited feedback" }, key);
+  expect((await edited.json()).id).not.toBe(receipt.id);
+  actor = "fixture-other";
+  const other = await post(body, key);
+  expect((await other.json()).id).not.toBe(receipt.id);
+  expect(rows).toHaveLength(3);
+  expect(rows.at(-1)?.userId).toBe("fixture-other");
+
+  const newKey = "01234567-89ab-4cde-8fab-0123456789ac";
+  expect((await post(body, newKey)).status).toBe(200);
+  expect(rows).toHaveLength(4);
+});
+
+test("malformed replay keys fail closed; legacy requests remain independent", async () => {
+  for (const key of ["", "invalid", "01234567-89ab-1cde-8fab-0123456789ab"]) {
+    expect((await post({ message: "Synthetic" }, key)).status).toBe(400);
+  }
+  expect(rows).toHaveLength(0);
+  expect((await post({ message: "Synthetic" })).status).toBe(200);
+  expect((await post({ message: "Synthetic" })).status).toBe(200);
+  expect(rows).toHaveLength(2);
+  expect(rows[0]?.id).not.toBe(rows[1]?.id);
 });
