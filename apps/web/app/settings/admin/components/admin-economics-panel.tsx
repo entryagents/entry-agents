@@ -72,13 +72,15 @@ function PlanEconomicsTooltip({
           </span>
         </div>
         <div className="flex items-center justify-between gap-4">
-          <span className="font-sans text-muted-foreground">Avg / user</span>
+          <span className="font-sans text-muted-foreground">
+            Avg / current user
+          </span>
           <span className="text-muted-foreground">
             {formatUsdNum(row.avgSpendPerUserUsd)}
           </span>
         </div>
         <div className="flex items-center justify-between gap-4">
-          <span className="font-sans text-muted-foreground">30d turns</span>
+          <span className="font-sans text-muted-foreground">Usage events</span>
           <span className="text-muted-foreground">
             {formatCount(row.usageEvents30d)}
           </span>
@@ -556,10 +558,10 @@ export function AdminEconomicsPanel({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
             <div>
               <h3 className="text-sm font-medium text-foreground">
-                Recorded plan usage (30d)
+                Recorded usage by current tier (30d)
               </h3>
               <p className="text-xs text-muted-foreground">
-                Recorded LLM usage costs by plan. Not cash revenue.
+                Usage grouped by current tier, not tier at time of use.
               </p>
             </div>
             <div className="flex items-center gap-3 text-xs text-muted-foreground">
@@ -620,10 +622,10 @@ export function AdminEconomicsPanel({
                       30d LLM cost
                     </th>
                     <th className="py-2 px-3 text-right font-medium">
-                      Avg / user
+                      Avg / current user
                     </th>
                     <th className="py-2 pl-3 text-right font-medium">
-                      30d turns
+                      Usage events
                     </th>
                   </tr>
                 </thead>

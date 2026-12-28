@@ -70,7 +70,7 @@ export function AdminPaymentTelemetryPanel({
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <BreakdownCard
           title="By currency"
-          subtitle="Share of completed checkouts by billed currency"
+          subtitle="Share of payment records by billed currency"
           rows={telemetry.byCurrency}
         />
         <BreakdownCard
@@ -80,7 +80,7 @@ export function AdminPaymentTelemetryPanel({
         />
         <BreakdownCard
           title="By purchase type"
-          subtitle="One-time passes, top-ups, and legacy renewals"
+          subtitle="Passes, top-ups, and legacy classifications"
           rows={telemetry.byKind}
         />
       </div>
@@ -89,11 +89,12 @@ export function AdminPaymentTelemetryPanel({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
           <div>
             <h3 className="text-sm font-medium text-foreground">
-              Recent completed payments
+              Recent payment records
             </h3>
             <p className="text-xs text-muted-foreground">
-              {telemetry.totalPayments.toLocaleString("en-US")} recorded charges
-              totalling {formatUsd(telemetry.totalUsdCents)}
+              {telemetry.totalPayments.toLocaleString("en-US")} records (up to
+              200) · {formatUsd(telemetry.totalUsdCents)} reported · test/live
+              unverified
             </p>
           </div>
         </div>
@@ -117,7 +118,7 @@ export function AdminPaymentTelemetryPanel({
                     colSpan={6}
                     className="px-4 py-8 text-center text-muted-foreground"
                   >
-                    No completed payments recorded yet
+                    No payment records yet
                   </td>
                 </tr>
               ) : (
