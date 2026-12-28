@@ -116,6 +116,7 @@ export type WorkspacePanelProps = GitPanelProps & {
   devServer: DevServerControls;
   files: FileSuggestion[] | null;
   filesLoading?: boolean;
+  filesError?: string | null;
   refreshFiles?: () => void;
   isWorkspaceExpanded?: boolean;
   onToggleWorkspaceExpand?: () => void;
@@ -146,6 +147,7 @@ export function WorkspacePanel({
   devServer,
   files,
   filesLoading = false,
+  filesError = null,
   refreshFiles,
   messages = [],
   contextMessages,
@@ -350,6 +352,7 @@ export function WorkspacePanel({
                   sessionId={gitPanelProps.session.id}
                   files={files}
                   filesLoading={filesLoading}
+                  filesError={filesError}
                   hasSandbox={gitPanelProps.hasSandbox}
                   refreshFiles={refreshFiles}
                   diffFiles={diffFiles}

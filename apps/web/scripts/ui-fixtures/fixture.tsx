@@ -1,3 +1,4 @@
+import { installFileTreeFixture } from "./workspace-file-tree-fixture";
 import { installWorkspaceRemainingFixture } from "./workspace-remaining-fixture";
 import { installPublicFixture } from "./public-ui-fixture";
 import { TranscriptFixture } from "./transcript-fixture";
@@ -837,10 +838,20 @@ const RemainingFixture =
   surface === "workspace-extra"
     ? installWorkspaceRemainingFixture(state, width, reviewProps, record)
     : null;
+const FileTreeFixture =
+  surface === "file-tree" ? installFileTreeFixture(state) : null;
 const PublicFixture =
   surface === "public-ui" ? installPublicFixture(state, record) : null;
 createRoot(root).render(
-  PublicFixture ? (
+  FileTreeFixture ? (
+    <AppRouterContext.Provider value={router}>
+      <PathnameContext.Provider value="/fixture">
+        <Providers>
+          <FileTreeFixture />
+        </Providers>
+      </PathnameContext.Provider>
+    </AppRouterContext.Provider>
+  ) : PublicFixture ? (
     <PublicFixture />
   ) : RemainingFixture ? (
     <AppRouterContext.Provider value={router}>

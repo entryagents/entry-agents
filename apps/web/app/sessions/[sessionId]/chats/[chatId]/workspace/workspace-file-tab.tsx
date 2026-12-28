@@ -4,6 +4,7 @@ import { File as DiffsFile } from "@pierre/diffs/react";
 import { ArrowLeft, AtSign, Check, Copy } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
+import { toast } from "sonner";
 import type { WorkspaceFileContentResponse } from "@/app/api/sessions/[sessionId]/files/content/route";
 import { useTheme } from "@/app/providers";
 import { FileTypeIcon } from "@/components/file-type-icons";
@@ -12,6 +13,10 @@ import { formatBytes } from "@/components/workspace/workspace-file-stats";
 import { getFileOptions } from "@/lib/diffs-config";
 import { fetcher } from "@/lib/swr";
 import { splitFileSegments } from "./sable-rail-helpers";
+import {
+  filePreviewFailureText,
+  resolveFilePreview,
+} from "./file-preview-state";
 
 type WorkspaceFileTabProps = {
   sessionId: string;
@@ -47,7 +52,7 @@ export function WorkspaceFileTab({
   const rootRef = useRef<HTMLDivElement>(null);
 
   const [mdView, setMdView] = useState<MdView>("rendered");
-  const [copiedPath, setCopiedPath] = useState(false);
+  const [copiedPath, setCopiedPath] = useState<string | null>(null);
   const [imageDims, setImageDims] = useState<[number, number] | null>(null);
   const [imageFailed, setImageFailed] = useState(false);
 
@@ -62,7 +67,7 @@ export function WorkspaceFileTab({
     setMdView("rendered");
     setImageDims(null);
     setImageFailed(false);
-    setCopiedPath(false);
+    setCopiedPath(null);
   }, [filePath]);
 
   useEffect(() => {
@@ -74,16 +79,22 @@ export function WorkspaceFileTab({
     return `/api/sessions/${sessionId}/files/content?${params.toString()}`;
   }, [sessionId, filePath]);
 
-  const { data, error, isLoading } = useSWR<WorkspaceFileContentResponse>(
-    queryUrl,
-    fetcher,
-    {
-      revalidateOnFocus: false,
-      shouldRetryOnError: false,
-      dedupingInterval: 10_000,
-      keepPreviousData: true,
-    },
-  );
+  const {
+    data: receivedData,
+    error,
+    isLoading,
+    isValidating,
+    mutate,
+  } = useSWR<WorkspaceFileContentResponse>(queryUrl, fetcher, {
+    revalidateOnFocus: false,
+    shouldRetryOnError: false,
+    dedupingInterval: 10_000,
+    keepPreviousData: false,
+  });
+
+  const preview = resolveFilePreview(filePath, receivedData, error, isLoading);
+  const data = preview.data;
+  const copied = copiedPath === queryUrl;
 
   const fileOptions = useMemo(
     () => ({
@@ -105,11 +116,17 @@ export function WorkspaceFileTab({
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(data.content)}`;
   }, [isSvg, data?.content]);
 
-  const handleCopyPath = () => {
-    if (typeof navigator === "undefined" || !navigator.clipboard) return;
-    void navigator.clipboard.writeText(filePath);
-    setCopiedPath(true);
-    setTimeout(() => setCopiedPath(false), 1500);
+  const handleCopyPath = async () => {
+    try {
+      await navigator.clipboard.writeText(filePath);
+      setCopiedPath(queryUrl);
+      setTimeout(
+        () => setCopiedPath((key) => (key === queryUrl ? null : key)),
+        1500,
+      );
+    } catch {
+      toast.error("Failed to copy file path");
+    }
   };
 
   const formattedSize =
@@ -181,11 +198,11 @@ export function WorkspaceFileTab({
         <button
           type="button"
           className="rail-btn"
-          onClick={handleCopyPath}
+          onClick={() => void handleCopyPath()}
           aria-label="Copy path"
-          title={copiedPath ? "Copied" : "Copy path"}
+          title={copied ? "Copied" : "Copy path"}
         >
-          {copiedPath ? (
+          {copied ? (
             <Check size={14} strokeWidth={1.7} aria-hidden="true" />
           ) : (
             <Copy size={14} strokeWidth={1.6} aria-hidden="true" />
@@ -223,12 +240,26 @@ export function WorkspaceFileTab({
       </div>
 
       <div className="rail-scroll fp-body">
-        {error ? (
-          <p className="rail-empty">
-            {error.message || "Could not load this file."}
-          </p>
-        ) : isLoading || !data ? (
-          <div className="flex h-32 items-center justify-center text-xs text-muted-foreground">
+        {preview.status === "unavailable" ? (
+          <div
+            role="alert"
+            className="rail-empty flex flex-col items-center gap-2"
+          >
+            <p>{filePreviewFailureText(error)}</p>
+            <button
+              type="button"
+              className="sable-btn-sm"
+              disabled={isValidating}
+              onClick={() => void mutate().catch(() => {})}
+            >
+              Retry
+            </button>
+          </div>
+        ) : !data ? (
+          <div
+            role="status"
+            className="flex h-32 items-center justify-center text-xs text-muted-foreground"
+          >
             Loading file…
           </div>
         ) : isImage && imageSrc ? (

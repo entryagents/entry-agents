@@ -17,6 +17,8 @@ import type { BoxdState } from "./state.ts";
 import { BoxdSandbox } from "./sandbox.ts";
 import {
   getBoxdMachineOrNull,
+  isProtectedHostingMachine,
+  assertNotProtectedHostingMachine,
   deleteVerifiedBoxdMachineOnce,
   inspectBoxdMachineByName,
   BoxdMachineNotFoundError,
@@ -87,6 +89,7 @@ async function verifyAndEnforceBoxdMachineSize(
 
   // Re-fetch authoritative machine info first (create() responses can lag on resources)
   const fresh = await client.machines.get(machine.id).catch(() => machine);
+  assertNotProtectedHostingMachine(fresh.id);
   if (machineMatchesSize(fresh, expected)) {
     return fresh;
   }
@@ -101,6 +104,7 @@ async function verifyAndEnforceBoxdMachineSize(
     });
     await client.machines.waitUntilReady(machine.id, { timeout: 60_000 });
     const verified = await client.machines.get(machine.id);
+    assertNotProtectedHostingMachine(verified.id);
     if (machineMatchesSize(verified, expected)) {
       return verified;
     }
@@ -414,6 +418,7 @@ export async function connectBoxd(
   state: BoxdState,
   options?: ConnectOptions,
 ): Promise<Sandbox> {
+  if (state.machineId) assertNotProtectedHostingMachine(state.machineId);
   if (!isBoxdConfigured())
     throw new Error("boxd is not configured: set BOXD_API_KEY or BOXD_TOKEN");
   const client = getSharedBoxdClient();
@@ -433,6 +438,7 @@ export async function connectBoxd(
       ? await getBoxdMachineOrNull(client, name)
       : null;
 
+  if (machine) assertNotProtectedHostingMachine(machine.id);
   if (!machine && state.machineId)
     throw new BoxdMachineNotFoundError(state.machineId);
   if (!name && machine?.name) {
@@ -491,6 +497,10 @@ export async function connectBoxd(
       }
       if (!machine) throw error;
     }
+    // Provider create responses and collision fallback may identify a
+    // different physical machine. Never attach the configured hosting VM,
+    // including before publishing an allocation receipt or setup.
+    assertNotProtectedHostingMachine(machine.id);
     // A name collision or preexisting machine is NOT a successful creation
     // receipt. A failed receipt write must stop setup, not trigger fallback.
     if (createdDirectly && options?.boxdAllocationEvidence)
@@ -620,10 +630,12 @@ export async function connectBoxd(
     onWarn: (msg) => console.warn(msg),
   });
   machine = recovery.machine;
+  assertNotProtectedHostingMachine(machine.id);
 
   // Always verify that the booted/reconnected Boxd VM matches the exact requested
   // size class (1x4 / 2x8 / 4x16); auto-resize and re-verify if mismatched.
   machine = await verifyAndEnforceBoxdMachineSize(client, machine, options);
+  assertNotProtectedHostingMachine(machine.id);
 
   await client.machines
     .setBotProtection(machine.id, false)
@@ -697,23 +709,36 @@ export async function listAllBoxdMachines(): Promise<
   const client = getSharedBoxdClient();
   const machines = await client.machines.list();
   return machines.map((m) => {
-    const raw = m as unknown as {
-      config?: { vcpu?: number; memory?: number; disk?: number };
-    };
     return {
       id: m.id,
       name: m.name,
       status: m.status,
       createdAt: m.createdAt ? String(m.createdAt) : undefined,
-      vcpu: raw.config?.vcpu,
-      memoryMb: raw.config?.memory,
-      diskGb: raw.config?.disk,
+      vcpu: m.resources?.vcpu,
+      memoryMb:
+        typeof m.resources?.memoryBytes === "number"
+          ? m.resources.memoryBytes / 1024 ** 2
+          : undefined,
+      diskGb:
+        typeof m.resources?.diskBytes === "number"
+          ? m.resources.diskBytes / 1024 ** 3
+          : undefined,
     };
   });
 }
 
 export async function deleteBoxdMachine(machineId: string): Promise<void> {
+  assertNotProtectedHostingMachine(machineId);
   const client = getSharedBoxdClient();
+  // SDK also accepts provider names for some identifiers; when a host is
+  // configured, resolve and guard the immutable ID rather than guessing.
+  if (process.env.ENTRY_HOSTING_BOXD_MACHINE_ID?.trim()) {
+    const machine = await client.machines.get(machineId);
+    if (!machine.id) throw new Error("Boxd machine identity unverified");
+    assertNotProtectedHostingMachine(machine.id);
+    await client.machines.delete(machine.id);
+    return;
+  }
   await client.machines.delete(machineId);
 }
 
@@ -757,6 +782,7 @@ export async function deleteAllBoxdMachines(): Promise<{
   const machines = await client.machines.list();
   let deletedCount = 0;
   for (const m of machines) {
+    if (isProtectedHostingMachine(m.id)) continue;
     try {
       await client.machines.delete(m.id);
       deletedCount++;
@@ -779,6 +805,7 @@ export async function inspectExistingBoxdMachine(name: string) {
 /** Capture the positive provider scope and use that exact no-retry client for
  * the single DELETE after the caller has persisted the durable receipt. */
 export async function prepareVerifiedExistingBoxdDeletion(machineId: string) {
+  assertNotProtectedHostingMachine(machineId);
   const endpoint = process.env.BOXD_BASE_URL ?? process.env.BOXD_API_URL;
   const client = getSharedBoxdClient(true);
   const scope = await captureVerifiedDeleteScope(client, endpoint, machineId);

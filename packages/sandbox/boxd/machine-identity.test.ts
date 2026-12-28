@@ -96,3 +96,61 @@ test("masked 404 or lost delete acknowledgement is never success or retried", as
     );
   }
 });
+
+test("exact hosting ID is refused by generic and verified delete before any provider operation", async () => {
+  const old = process.env.ENTRY_HOSTING_BOXD_MACHINE_ID;
+  const calls: string[] = [];
+  const client = {
+    machines: {
+      get: async () => {
+        calls.push("get");
+        throw { grpcCode: 5 };
+      },
+      delete: async () => {
+        calls.push("delete");
+      },
+    },
+  } as unknown as Boxd;
+  try {
+    process.env.ENTRY_HOSTING_BOXD_MACHINE_ID = "fixture-host";
+    await expect(
+      deleteAndConfirmBoxdMachine(client, "fixture-host"),
+    ).rejects.toThrow("Hosting machine is protected");
+    await expect(
+      deleteVerifiedBoxdMachineOnce(client, "fixture-host"),
+    ).rejects.toThrow("Hosting machine is protected");
+    expect(calls).toEqual([]);
+  } finally {
+    if (old === undefined) delete process.env.ENTRY_HOSTING_BOXD_MACHINE_ID;
+    else process.env.ENTRY_HOSTING_BOXD_MACHINE_ID = old;
+  }
+});
+
+test("configured host alias cannot bypass lower-level delete helpers", async () => {
+  const old = process.env.ENTRY_HOSTING_BOXD_MACHINE_ID;
+  const calls: string[] = [];
+  const client = {
+    machines: {
+      get: async (id: string) => {
+        calls.push("get:" + id);
+        return { id: "fixture-host" };
+      },
+      delete: async (id: string) => {
+        calls.push("delete:" + id);
+      },
+    },
+  } as unknown as Boxd;
+  try {
+    process.env.ENTRY_HOSTING_BOXD_MACHINE_ID = "fixture-host";
+    await expect(
+      deleteAndConfirmBoxdMachine(client, "host-alias"),
+    ).rejects.toThrow("Hosting machine is protected");
+    await expect(
+      deleteVerifiedBoxdMachineOnce(client, "host-alias"),
+    ).rejects.toThrow("Hosting machine is protected");
+    expect(calls).toEqual(["get:host-alias", "get:host-alias"]);
+  } finally {
+    if (old === undefined) delete process.env.ENTRY_HOSTING_BOXD_MACHINE_ID;
+    else process.env.ENTRY_HOSTING_BOXD_MACHINE_ID = old;
+  }
+});

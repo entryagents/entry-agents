@@ -762,6 +762,7 @@ export function SessionChatContent({
     refreshGitStatus,
     files,
     filesLoading,
+    filesError,
     refreshFiles,
     skills,
     skillsLoading,
@@ -3770,6 +3771,7 @@ export function SessionChatContent({
         onGitMessage={upsertSyntheticAssistantGitMessage}
         files={files}
         filesLoading={filesLoading}
+        filesError={filesError}
         refreshFiles={refreshFiles}
         isWorkspaceExpanded={isWorkspaceExpanded}
         onToggleWorkspaceExpand={() => setIsWorkspaceExpanded((prev) => !prev)}

@@ -577,3 +577,148 @@ test("new actual candidate receipt succeeds; separate persisted-ID reconnect rem
     else process.env.BOXD_API_KEY = oldKey;
   }
 });
+
+describe("configured production hosting VM is never a workspace", () => {
+  let priorHost: string | undefined;
+  let priorKey: string | undefined;
+  beforeEach(() => {
+    calls.length = 0;
+    priorHost = process.env.ENTRY_HOSTING_BOXD_MACHINE_ID;
+    priorKey = process.env.BOXD_API_KEY;
+    process.env.BOXD_API_KEY = "fixture-host-protection";
+    process.env.ENTRY_HOSTING_BOXD_MACHINE_ID = "vm_1";
+    machineStatus = "running";
+  });
+  afterEach(() => {
+    if (priorHost === undefined)
+      delete process.env.ENTRY_HOSTING_BOXD_MACHINE_ID;
+    else process.env.ENTRY_HOSTING_BOXD_MACHINE_ID = priorHost;
+    if (priorKey === undefined) delete process.env.BOXD_API_KEY;
+    else process.env.BOXD_API_KEY = priorKey;
+  });
+
+  test("exact hosting ID denied before even a provider lookup", async () => {
+    await expect(
+      connectBoxd(
+        { machineId: "vm_1", machineName: "entry-test" },
+        { lightweight: true },
+      ),
+    ).rejects.toThrow("Hosting machine is protected");
+    expect(calls).toEqual([]);
+  });
+
+  test.each(["running", "stopped", "hibernated", "suspended"])(
+    "legacy alias cannot attach or wake hosting VM in %s",
+    async (status) => {
+      machineStatus = status;
+      for (const options of [
+        { lightweight: true },
+        { lightweight: true, resume: false },
+        { boxdSize: "4x16" as const },
+      ]) {
+        calls.length = 0;
+        await expect(
+          connectBoxd({ machineName: "entry-test" }, options),
+        ).rejects.toThrow("Hosting machine is protected");
+        expect(calls).toEqual([
+          { method: "machines.get", args: ["entry-test"] },
+        ]);
+      }
+    },
+  );
+
+  test("create response resolving to configured host never publishes candidate receipt or runs setup", async () => {
+    const get = fakeClient.machines.get;
+    process.env.ENTRY_HOSTING_BOXD_MACHINE_ID = "vm_2";
+    fakeClient.machines.get = async () => {
+      throw { grpcCode: 5 };
+    };
+    try {
+      await expect(
+        connectBoxd(
+          { machineName: "entry-test" },
+          {
+            createIfMissing: true,
+            boxdAllocationEvidence: {
+              beforeCreate: async () => {
+                calls.push({ method: "receipt.dispatch", args: [] });
+              },
+              afterCreate: async () => {
+                calls.push({ method: "receipt.candidate", args: [] });
+              },
+            },
+          },
+        ),
+      ).rejects.toThrow("Hosting machine is protected");
+      expect(calls.map((c) => c.method)).toEqual([
+        "receipt.dispatch",
+        "machines.create",
+      ]);
+    } finally {
+      fakeClient.machines.get = get;
+    }
+  });
+
+  for (const fallback of ["get", "list"]) {
+    test(
+      "legacy create collision " + fallback + " fallback cannot attach to host",
+      async () => {
+        const { get, create, list } = fakeClient.machines;
+        let lookup = 0;
+        fakeClient.machines.get = async (name) => {
+          calls.push({ method: "machines.get", args: [name] });
+          if (++lookup === 1 || fallback === "list") throw { grpcCode: 5 };
+          // Existing fixture's provider result represents immutable host ID.
+          return {
+            id: "vm_1",
+            name: "entry-test",
+            status: "hibernated",
+            resources: {
+              vcpu: 1,
+              memoryBytes: 1024 ** 3,
+              diskBytes: 20 * 1024 ** 3,
+            },
+          };
+        };
+        fakeClient.machines.create = async () => {
+          calls.push({ method: "machines.create", args: [] });
+          throw new Error("already taken");
+        };
+        fakeClient.machines.list = async () => {
+          calls.push({ method: "machines.list", args: [] });
+          return [
+            { id: "vm_1", name: "entry-test", status: "hibernated" },
+          ] as never[];
+        };
+        try {
+          await expect(
+            connectBoxd(
+              { machineName: "entry-test" },
+              { createIfMissing: true },
+            ),
+          ).rejects.toThrow("Hosting machine is protected");
+          expect(calls.map((c) => c.method)).toEqual([
+            "machines.get",
+            "machines.create",
+            "machines.get",
+            ...(fallback === "list" ? ["machines.list"] : []),
+          ]);
+        } finally {
+          fakeClient.machines.get = get;
+          fakeClient.machines.create = create;
+          fakeClient.machines.list = list;
+        }
+      },
+    );
+  }
+
+  test("ordinary exact non-host lightweight connection remains unchanged", async () => {
+    process.env.ENTRY_HOSTING_BOXD_MACHINE_ID = "other-host";
+    const sandbox = await connectBoxd(
+      { machineId: "vm_1", machineName: "entry-test" },
+      { lightweight: true },
+    );
+    expect(sandbox.getState?.()).toMatchObject({ machineId: "vm_1" });
+    expect(calls).toEqual([{ method: "machines.get", args: ["vm_1"] }]);
+  });
+});

@@ -311,3 +311,19 @@ test("unreferenced names lack deletion proof; verified archive path protection r
     rows: fixture(),
   });
 });
+
+test("configured hosting machine is protected before any tracked lookup or cleanup", async () => {
+  const old = process.env.ENTRY_HOSTING_BOXD_MACHINE_ID;
+  try {
+    process.env.ENTRY_HOSTING_BOXD_MACHINE_ID = "fixture-host";
+    const response = await POST(
+      request({ action: "delete_machine", machineId: "fixture-host" }),
+    );
+    expect(response.status).toBe(409);
+    expect(dbCalls).toEqual([]);
+    expect(cleanupCalls).toEqual([]);
+  } finally {
+    if (old === undefined) delete process.env.ENTRY_HOSTING_BOXD_MACHINE_ID;
+    else process.env.ENTRY_HOSTING_BOXD_MACHINE_ID = old;
+  }
+});

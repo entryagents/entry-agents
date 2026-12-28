@@ -485,3 +485,50 @@ test("Boxd terminal stop writes a cancellation sentinel and targets only exact c
   );
   expect(JSON.stringify(call?.args)).toContain("/tmp/.entry_pid_boxd_123_abc");
 });
+
+test("configured host cannot construct or use a stale sandbox handle, including hooks", async () => {
+  const old = process.env.ENTRY_HOSTING_BOXD_MACHINE_ID;
+  const { client, calls } = createFakeBoxdClient();
+  let hooks = 0;
+  try {
+    // Simulates a stale local object constructed before deployment config.
+    delete process.env.ENTRY_HOSTING_BOXD_MACHINE_ID;
+    const stale = new BoxdSandbox(client, "fixture-host", "host-name", {
+      hooks: {
+        beforeStop: async () => {
+          hooks++;
+        },
+      },
+    });
+    process.env.ENTRY_HOSTING_BOXD_MACHINE_ID = "fixture-host";
+    expect(() => new BoxdSandbox(client, "fixture-host", "host-name")).toThrow(
+      "Hosting machine is protected",
+    );
+    expect(() => stale.domain(3000)).toThrow("Hosting machine is protected");
+    expect(() => stale.getState()).toThrow("Hosting machine is protected");
+    for (const action of [
+      () => stale.stop(),
+      () => stale.destroy(),
+      () => stale.pause(),
+      () => stale.exec("fixture command", "/tmp", 1000),
+      () => stale.execDetached("fixture command", "/tmp"),
+      () => stale.stat("/tmp"),
+      () => stale.access("/tmp"),
+      () => stale.readdir("/tmp", { withFileTypes: true }),
+      () => stale.readFile("/tmp/test", "utf-8"),
+      () => stale.writeFile("/tmp/test", "fixture", "utf-8"),
+      () => stale.killCommand("boxd_123_abc"),
+      () => stale.getInfo(),
+      () => stale.snapshot(),
+      () => stale.resize({ vcpu: 4 }),
+      () => stale.listProxies(),
+      () => stale.fork(),
+    ])
+      await expect(action()).rejects.toThrow("Hosting machine is protected");
+    expect(calls).toEqual([]);
+    expect(hooks).toBe(0);
+  } finally {
+    if (old === undefined) delete process.env.ENTRY_HOSTING_BOXD_MACHINE_ID;
+    else process.env.ENTRY_HOSTING_BOXD_MACHINE_ID = old;
+  }
+});

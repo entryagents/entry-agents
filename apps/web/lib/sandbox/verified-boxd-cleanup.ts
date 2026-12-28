@@ -57,6 +57,8 @@ export async function cleanupBoxdWorkspace(
     throw new VerifiedDeleteDisabledError();
   }
   const machineId = state.machineId;
+  if (process.env.ENTRY_HOSTING_BOXD_MACHINE_ID?.trim() === machineId)
+    throw new VerifiedDeleteDisabledError();
   // Keep the existing verified-cleanup prefix so all current admission gates
   // continue to recognize it. A dispatch marker is never eligible for expiry.
   const pendingDelete = session.lifecycleRunId?.startsWith(
