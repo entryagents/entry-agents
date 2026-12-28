@@ -17,6 +17,7 @@ import type {
   ComposioConnectedAccountSummary,
   ComposioToolkitCatalogItem,
 } from "@/lib/composio/client";
+import { fetcher } from "@/lib/swr";
 import { ComposioToolkitDrawer } from "./composio-toolkit-drawer";
 
 interface ComposioToolkitsResponse {
@@ -25,7 +26,7 @@ interface ComposioToolkitsResponse {
   connectedCount: number;
   categoryCounts?: Record<string, number>;
   sharedAccounts: ComposioConnectedAccountSummary[];
-  planRestricted?: boolean;
+  planRestricted: boolean;
   upgradeReason?: string | null;
   error?: string;
 }
@@ -40,9 +41,6 @@ const CATEGORIES = [
   "CRM",
   "Analytics",
 ] as const;
-
-const fetcher = (url: string) =>
-  fetch(url).then((r) => r.json() as Promise<ComposioToolkitsResponse>);
 
 export function ComposioToolkitsSectionSkeleton() {
   return (
@@ -95,14 +93,30 @@ export function ComposioToolkitsSection() {
     return `/api/composio/toolkits?${params.toString()}`;
   }, [search, category]);
 
-  const { data, mutate } = useSWR<ComposioToolkitsResponse>(queryUrl, fetcher, {
-    keepPreviousData: true,
-  });
-
-  const toolkits = useMemo(() => data?.toolkits ?? [], [data?.toolkits]);
+  const { data, error, isLoading, isValidating, mutate } =
+    useSWR<ComposioToolkitsResponse>(queryUrl, fetcher);
+  // A failed response or stale query must not become an empty catalog or
+  // enable connection commands. Never infer entitlement from missing data.
+  const snapshot =
+    !error &&
+    !isLoading &&
+    data &&
+    typeof data.configured === "boolean" &&
+    typeof data.planRestricted === "boolean" &&
+    typeof data.connectedCount === "number" &&
+    Array.isArray(data.toolkits) &&
+    Array.isArray(data.sharedAccounts)
+      ? data
+      : undefined;
+  const canConnect =
+    snapshot?.configured === true && snapshot.planRestricted === false;
+  const toolkits = useMemo(
+    () => snapshot?.toolkits ?? [],
+    [snapshot?.toolkits],
+  );
   const sharedAccounts = useMemo(
-    () => data?.sharedAccounts ?? [],
-    [data?.sharedAccounts],
+    () => snapshot?.sharedAccounts ?? [],
+    [snapshot?.sharedAccounts],
   );
   const selectedToolkit = useMemo(
     () => toolkits.find((t) => t.slug === selectedSlug) ?? null,
@@ -113,6 +127,7 @@ export function ComposioToolkitsSection() {
     slug: string,
     options?: { alias?: string; accountType?: "PRIVATE" | "SHARED" },
   ) {
+    if (!canConnect) return;
     setBusySlug(slug);
     setFeedback(null);
     try {
@@ -150,6 +165,7 @@ export function ComposioToolkitsSection() {
   }
 
   async function handleReconnect(connectedAccountId: string) {
+    if (!canConnect) return;
     setBusyAccountId(connectedAccountId);
     setFeedback(null);
     try {
@@ -293,12 +309,12 @@ export function ComposioToolkitsSection() {
         </div>
       ) : null}
 
-      {data?.planRestricted ? (
+      {snapshot?.planRestricted ? (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-card/50 px-4 py-3 text-xs">
           <div className="flex items-center gap-2 text-muted-foreground">
             <Lock className="size-3.5 shrink-0" strokeWidth={1.5} />
             <span>
-              {data.upgradeReason ||
+              {snapshot.upgradeReason ||
                 "External app integrations require a paid plan."}
             </span>
           </div>
@@ -323,13 +339,14 @@ export function ComposioToolkitsSection() {
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
+              aria-label="Search integrations"
               placeholder="Search integrations…"
               className="h-9 w-full rounded-lg border border-border/70 bg-background pl-9 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-foreground/40 focus:outline-none"
             />
           </div>
-          {typeof data?.connectedCount === "number" ? (
+          {typeof snapshot?.connectedCount === "number" ? (
             <span className="font-mono text-xs tabular-nums text-muted-foreground">
-              {data.connectedCount} connected
+              {snapshot.connectedCount} connected
             </span>
           ) : null}
         </div>
@@ -337,12 +354,13 @@ export function ComposioToolkitsSection() {
         <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
           {CATEGORIES.map((cat) => {
             const active = category === cat;
-            const count = data?.categoryCounts?.[cat];
+            const count = snapshot?.categoryCounts?.[cat];
             return (
               <button
                 key={cat}
                 type="button"
                 onClick={() => setCategory(cat)}
+                aria-pressed={active}
                 className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors duration-150 ${
                   active
                     ? "bg-foreground text-background"
@@ -365,8 +383,34 @@ export function ComposioToolkitsSection() {
         </div>
       </div>
 
+      {snapshot && !snapshot.configured ? (
+        <div
+          role="status"
+          className="rounded-lg border border-border/70 px-3 py-2 text-xs text-muted-foreground"
+        >
+          Connections unavailable
+        </div>
+      ) : null}
       {/* Crisp 2-column hairline directory */}
-      {toolkits.length === 0 ? (
+      {!snapshot ? (
+        <div className="flex min-h-16 items-center justify-between gap-2 rounded-xl border border-border/70 px-3 py-3 text-xs text-muted-foreground">
+          {isLoading && !error ? (
+            <span role="status">Loading integrations…</span>
+          ) : (
+            <>
+              <span role="alert">Integrations unavailable</span>
+              <button
+                type="button"
+                disabled={isValidating}
+                onClick={() => void mutate()}
+                className="inline-flex h-7 items-center rounded-md border border-border/70 px-2.5 font-medium text-foreground hover:bg-muted disabled:opacity-50"
+              >
+                Retry
+              </button>
+            </>
+          )}
+        </div>
+      ) : toolkits.length === 0 ? (
         <div className="rounded-xl border border-border/70 py-12 text-center text-xs text-muted-foreground">
           No integrations match your filter
         </div>
@@ -385,7 +429,7 @@ export function ComposioToolkitsSection() {
                 <button
                   type="button"
                   onClick={() => setSelectedSlug(tk.slug)}
-                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left focus-visible:outline-none"
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2"
                 >
                   <span className="relative flex size-9 shrink-0 items-center justify-center rounded-lg border border-border/70 bg-card">
                     <ToolkitBrandIcon
@@ -424,7 +468,7 @@ export function ComposioToolkitsSection() {
                 </button>
 
                 <div className="flex shrink-0 items-center gap-1.5">
-                  {!isConnected && !data?.planRestricted ? (
+                  {!isConnected && canConnect ? (
                     <button
                       type="button"
                       disabled={isBusy}
@@ -438,7 +482,7 @@ export function ComposioToolkitsSection() {
                     type="button"
                     aria-label={`Inspect ${tk.name} tools`}
                     onClick={() => setSelectedSlug(tk.slug)}
-                    className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:bg-muted hover:text-foreground"
+                    className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground/60 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-1"
                   >
                     <ChevronRight
                       className="size-4 transition-transform duration-150 group-hover:translate-x-0.5"
@@ -496,7 +540,8 @@ export function ComposioToolkitsSection() {
         onOpenChange={(open) => {
           if (!open) setSelectedSlug(null);
         }}
-        planRestricted={Boolean(data?.planRestricted)}
+        planRestricted={snapshot?.planRestricted !== false}
+        connectionUnavailable={snapshot?.configured !== true}
         busySlug={busySlug}
         busyAccountId={busyAccountId}
         onConnect={handleConnect}

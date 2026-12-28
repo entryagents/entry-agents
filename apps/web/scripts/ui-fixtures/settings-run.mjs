@@ -69,6 +69,19 @@ try {
       ["skills", "secrets"].map((path) => ({ v: viewports[0], path, state })),
     ),
     { v: viewports[0], path: "connections", state: "denied" },
+    ...[viewports[1], viewports[2]].flatMap((v) =>
+      [
+        "denied",
+        "empty",
+        "loading",
+        "error",
+        "unconfigured",
+        "invalid",
+        "search-pending",
+        "expired-denied",
+        "expired-unconfigured",
+      ].map((state) => ({ v, path: "connections", state })),
+    ),
   ];
   for (const { v, path, state } of scenarios) {
     const page = await createPage(browser, origin, v);
@@ -85,7 +98,7 @@ try {
       // Loading fixture intentionally never resolves feature APIs, auth does.
       await new Promise((resolve) => setTimeout(resolve, 250));
       const data = await page.evaluate(
-        `(()=>{const main=document.querySelector("main"),h=main.querySelector("h1"),nav=main.querySelector('nav[aria-label="Stack and tools navigation"],nav[aria-label="Extensions navigation"]');const box=e=>{const r=e.getBoundingClientRect();return {width:Math.round(r.width),height:Math.round(r.height),top:Math.round(r.top),bottom:Math.round(r.bottom)}};return {title:h.textContent,nav:nav?box(nav):null,headerHeight:nav?Math.round(nav.getBoundingClientRect().bottom-h.getBoundingClientRect().top):null,links:nav?[...nav.querySelectorAll("a")].map(a=>({href:a.getAttribute("href"),text:a.textContent,active:a.getAttribute("aria-current"),...box(a)})):[],bodyOverflow:document.documentElement.scrollWidth>innerWidth,mainOverflow:main.scrollWidth>main.clientWidth,secretMasked:document.body.innerText.includes("••••••••abc"),denied:document.body.innerText.includes("Fixture plan restriction"),connectButtons:[...main.querySelectorAll("button")].filter(b=>b.textContent.trim()==="Connect").length,calls:window.fixtureCalls,overflowNodes:[...main.querySelectorAll("*")].filter(e=>e.getBoundingClientRect().right>main.getBoundingClientRect().right+1).slice(0,8).map(e=>({tag:e.tagName,classes:e.className?.baseVal??e.className,rect:box(e)}))};})()`,
+        `(()=>{const main=document.querySelector("main"),h=main.querySelector("h1"),nav=main.querySelector('nav[aria-label="Stack and tools navigation"],nav[aria-label="Extensions navigation"]');const box=e=>{const r=e.getBoundingClientRect();return {width:Math.round(r.width),height:Math.round(r.height),top:Math.round(r.top),bottom:Math.round(r.bottom)}};return {title:h.textContent,nav:nav?box(nav):null,headerHeight:nav?Math.round(nav.getBoundingClientRect().bottom-h.getBoundingClientRect().top):null,links:nav?[...nav.querySelectorAll("a")].map(a=>({href:a.getAttribute("href"),text:a.textContent,active:a.getAttribute("aria-current"),...box(a)})):[],bodyOverflow:document.documentElement.scrollWidth>innerWidth,mainOverflow:main.scrollWidth>main.clientWidth,secretMasked:document.body.innerText.includes("••••••••abc"),denied:document.body.innerText.includes("Fixture plan restriction"),connectButtons:[...main.querySelectorAll("button")].filter(b=>b.textContent.trim()==="Connect"&&!b.disabled).length,inspectButtons:main.querySelectorAll('button[aria-label^="Inspect "]').length,bodyText:main.innerText,calls:window.fixtureCalls,overflowNodes:[...main.querySelectorAll("*")].filter(e=>e.getBoundingClientRect().right>main.getBoundingClientRect().right+1).slice(0,8).map(e=>({tag:e.tagName,classes:e.className?.baseVal??e.className,rect:box(e)}))};})()`,
       );
       assert.equal(page.errors.length, 0, page.errors.join(" "));
       assert.equal(page.blockedOrigins.length, 0);
@@ -155,6 +168,71 @@ try {
         if (state === "denied") {
           assert.ok(data.denied);
           assert.equal(data.connectButtons, 0);
+        }
+        if (path === "connections") {
+          if (state === "loading") {
+            assert.ok(data.bodyText.includes("Loading integrations"));
+            assert.ok(!data.bodyText.includes("No integrations match"));
+          }
+          if (state === "error" || state === "invalid") {
+            assert.ok(data.bodyText.includes("Integrations unavailable"));
+            assert.ok(!data.bodyText.includes("No integrations match"));
+          }
+          if (state === "empty")
+            assert.ok(data.bodyText.includes("No integrations match"));
+          if (["loading", "error", "invalid"].includes(state)) {
+            assert.equal(data.connectButtons, 0);
+            assert.equal(data.inspectButtons, 0);
+          }
+          if (state === "unconfigured") {
+            assert.ok(data.bodyText.includes("Connections unavailable"));
+            assert.equal(data.connectButtons, 0);
+            assert.equal(data.inspectButtons, 1);
+            await page.evaluate(
+              `document.querySelector('button[aria-label="Inspect Fixture app tools"]').click()`,
+            );
+            await page.wait('document.querySelector("[role=dialog]")');
+            assert.ok(
+              await page.evaluate(
+                'Array.from(document.querySelectorAll("[role=dialog] button")).some(b=>b.textContent.includes("Connection unavailable")&&b.disabled)',
+              ),
+            );
+            await page.key("Escape");
+            await page.wait('!document.querySelector("[role=dialog]")');
+          }
+          if (state.startsWith("expired-")) {
+            await page.evaluate(
+              `document.querySelector('button[aria-label="Inspect Fixture app tools"]').click()`,
+            );
+            await page.wait('document.querySelector("[role=dialog]")');
+            assert.ok(
+              await page.evaluate(
+                'Array.from(document.querySelectorAll("[role=dialog] button")).some(b=>b.textContent.includes("Reconnect")&&b.disabled)',
+              ),
+            );
+            assert.ok(
+              await page.evaluate(
+                'Array.from(document.querySelectorAll("[role=dialog] button")).some(b=>b.getAttribute("title")==="Disconnect"&&!b.disabled || b.textContent.trim()==="Disconnect"&&!b.disabled)',
+              ),
+            );
+            await page.key("Escape");
+            await page.wait('!document.querySelector("[role=dialog]")');
+          }
+          if (state === "search-pending") {
+            assert.equal(data.connectButtons, 1);
+            await page.evaluate(
+              `(()=>{const el=document.querySelector('input[aria-label="Search integrations"]');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,'pending');el.dispatchEvent(new Event('input',{bubbles:true}));})()`,
+            );
+            await page.wait(
+              'document.querySelector("main").innerText.includes("Loading integrations")',
+            );
+            assert.equal(
+              await page.evaluate(
+                'Array.from(document.querySelectorAll("main button")).filter(b=>b.textContent.trim()==="Connect"&&!b.disabled).length',
+              ),
+              0,
+            );
+          }
         }
         assert.ok(!data.calls.some((x) => x.url === "/api/plugins"));
         if (state === "ready" && path === "skills") {

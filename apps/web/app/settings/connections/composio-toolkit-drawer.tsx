@@ -33,6 +33,7 @@ export interface ComposioToolkitDrawerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   planRestricted: boolean;
+  connectionUnavailable: boolean;
   busySlug: string | null;
   busyAccountId: string | null;
   onConnect: (
@@ -53,6 +54,7 @@ export function ComposioToolkitDrawer({
   open,
   onOpenChange,
   planRestricted,
+  connectionUnavailable,
   busySlug,
   busyAccountId,
   onConnect,
@@ -150,11 +152,13 @@ export function ComposioToolkitDrawer({
             {toolkit.accounts.length === 0 ? (
               <button
                 type="button"
-                disabled={isBusy || planRestricted}
+                disabled={isBusy || planRestricted || connectionUnavailable}
                 onClick={() => void onConnect(toolkit.slug)}
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-foreground px-3 text-xs font-medium text-background transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {planRestricted ? (
+                {connectionUnavailable ? (
+                  <span>Connection unavailable</span>
+                ) : planRestricted ? (
                   <>
                     <Lock className="size-3.5" strokeWidth={1.5} />
                     <span>Upgrade to connect</span>
@@ -174,7 +178,7 @@ export function ComposioToolkitDrawer({
             ) : (
               <button
                 type="button"
-                disabled={isBusy || planRestricted}
+                disabled={isBusy || planRestricted || connectionUnavailable}
                 onClick={() => {
                   setShowAddAccount((v) => !v);
                   setAlias("");
@@ -221,7 +225,7 @@ export function ComposioToolkitDrawer({
                   </button>
                   <button
                     type="button"
-                    disabled={isBusy}
+                    disabled={isBusy || planRestricted || connectionUnavailable}
                     onClick={() =>
                       void onConnect(toolkit.slug, { alias, accountType })
                     }
@@ -307,7 +311,11 @@ export function ComposioToolkitDrawer({
                           {needsReconnect ? (
                             <button
                               type="button"
-                              disabled={accBusy}
+                              disabled={
+                                accBusy ||
+                                planRestricted ||
+                                connectionUnavailable
+                              }
                               onClick={() =>
                                 void onReconnect(acc.connectedAccountId)
                               }
