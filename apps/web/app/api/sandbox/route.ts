@@ -82,7 +82,7 @@ export async function POST(req: Request) {
     return Response.json({ error: "Not authenticated" }, { status: 401 });
   }
 
-  const botVerification = await checkBotProtection();
+  const botVerification = await checkBotProtection("sandbox_create");
   if (botVerification.isBot) {
     return Response.json({ error: "Access denied" }, { status: 403 });
   }
@@ -264,7 +264,7 @@ export async function DELETE(req: Request) {
     return authResult.response;
   }
 
-  const botVerification = await checkBotProtection();
+  const botVerification = await checkBotProtection("sandbox_delete");
   if (botVerification.isBot) {
     return Response.json({ error: "Access denied" }, { status: 403 });
   }

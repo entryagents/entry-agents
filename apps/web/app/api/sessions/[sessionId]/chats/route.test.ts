@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { issueCdata } from "@/lib/bot-protection/turnstile";
 mock.module("server-only", () => ({}));
 const realLibSessionContext =
   await import("@/app/api/sessions/_lib/session-context");
@@ -68,6 +69,39 @@ const initialChatCalls: Array<{ chat: unknown; message: unknown }> = [];
 let initialChatCreated = true;
 let initialWriteFails = false;
 const afterTasks: Array<() => Promise<void>> = [];
+let protectedHeaders = new Headers();
+let botIdCalls = 0;
+let starts = 0;
+let claims = 0;
+const digests = new Set<string>();
+const fixtureIdentity = { userId: "user-1", sessionId: "auth-session-1" };
+mock.module("botid/server", () => ({
+  checkBotId: async () => {
+    botIdCalls++;
+    return { isBot: false };
+  },
+}));
+mock.module("next/headers", () => ({ headers: async () => protectedHeaders }));
+mock.module("@/lib/bot-protection/turnstile-session", () => ({
+  readTurnstileIdentity: async () => fixtureIdentity,
+}));
+mock.module("@/lib/bot-protection/turnstile-replay", () => ({
+  claimTurnstileDigest: async (_url: string, digest: string) => {
+    if (digests.has(digest)) return false;
+    digests.add(digest);
+    return true;
+  },
+}));
+mock.module("workflow/api", () => ({
+  start: async () => {
+    starts++;
+    return { runId: "fixture-run" };
+  },
+  getRun: () => ({ cancel: async () => undefined }),
+}));
+mock.module("@/app/workflows/chat", () => ({
+  runAgentWorkflow: () => undefined,
+}));
 mock.module("next/server", () => ({
   after: (task: () => Promise<void>) => {
     afterTasks.push(task);
@@ -102,6 +136,11 @@ mock.module("@/lib/db/sessions", () => ({
     return chatSummaries;
   },
   getChatById: async () => existingChat,
+  claimChatActiveStreamId: async () => {
+    claims++;
+    return true;
+  },
+  setChatRunStatus: async () => undefined,
   createChatWithInitialMessage: async (chat: unknown, message: unknown) => {
     initialChatCalls.push({ chat, message });
     if (initialWriteFails) throw new Error("DB down");
@@ -171,6 +210,11 @@ describe("/api/sessions/[sessionId]/chats", () => {
     createChatCalls.length = 0;
     initialChatCalls.length = 0;
     afterTasks.length = 0;
+    protectedHeaders = new Headers();
+    botIdCalls = 0;
+    starts = 0;
+    claims = 0;
+    digests.clear();
     initialChatCreated = true;
     initialWriteFails = false;
   });
@@ -381,5 +425,138 @@ describe("/api/sessions/[sessionId]/chats", () => {
       },
     ]);
     expect(body.chat.id).toBe("generated-chat-id");
+  });
+  test("selfhost exact child proof gates atomic prompt write and workflow dispatch, while legacy stays unchanged", async () => {
+    const { POST } = await routeModulePromise;
+    const input = {
+      id: "child",
+      initialMessage: {
+        id: "prompt",
+        role: "user",
+        parts: [{ type: "text", text: "hi" }],
+      },
+    };
+    expect((await POST(createJsonRequest(input), createContext())).status).toBe(
+      200,
+    );
+    expect(botIdCalls).toBe(0); // Vercel child route did not previously use BotID.
+    initialChatCalls.length = 0;
+    afterTasks.length = 0;
+    const fixtureEnv = {
+      ENTRY_WORKFLOW_BACKEND: "postgres",
+      WORKFLOW_TARGET_WORLD: "@workflow/world-postgres",
+      ENTRY_BOT_PROTECTION: "turnstile",
+      NEXT_PUBLIC_ENTRY_BOT_PROTECTION: "turnstile",
+      NEXT_PUBLIC_TURNSTILE_SITEKEY: "fixture-public-sitekey",
+      TURNSTILE_SECRET: "fixture-private-not-real",
+      TURNSTILE_CDATA_SECRET: "11".repeat(32),
+      TURNSTILE_REPLAY_POSTGRES_URL:
+        "postgresql://entry_turnstile_replay:fixture@127.0.0.1:12345/entry_turnstile_replay",
+      BETTER_AUTH_URL: "https://entry.example.com",
+    };
+    const env = process.env as Record<string, string | undefined>;
+    const previous = Object.fromEntries(
+      Object.keys(fixtureEnv).map((key) => [key, env[key]]),
+    );
+    const originalFetch = globalThis.fetch;
+    Object.assign(env, fixtureEnv);
+    let siteverifyCalls = 0;
+    let action: "chat" | "child_chat_create" = "chat";
+    globalThis.fetch = (async (url: string) => {
+      expect(url).toBe(
+        "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+      );
+      siteverifyCalls++;
+      return Response.json({
+        success: true,
+        hostname: "entry.example.com",
+        action,
+        challenge_ts: new Date().toISOString(),
+        cdata: issueCdata(
+          Buffer.from(fixtureEnv.TURNSTILE_CDATA_SECRET, "hex"),
+          { ...fixtureIdentity, action, hostname: "entry.example.com" },
+        ),
+      });
+    }) as unknown as typeof fetch;
+    try {
+      protectedHeaders = new Headers({ origin: "https://entry.example.com" });
+      expect(
+        (await POST(createJsonRequest(input), createContext())).status,
+      ).toBe(403);
+      expect([
+        initialChatCalls.length,
+        afterTasks.length,
+        siteverifyCalls,
+      ]).toEqual([0, 0, 0]);
+      protectedHeaders.set("x-entry-turnstile-token", "fixture-token");
+      authResult = { ok: false, response: Response.json({}, { status: 401 }) };
+      expect(
+        (await POST(createJsonRequest(input), createContext())).status,
+      ).toBe(401);
+      authResult = { ok: true, userId: "user-1" };
+      ownedSessionResult = {
+        ok: false,
+        response: Response.json({}, { status: 403 }),
+      };
+      expect(
+        (await POST(createJsonRequest(input), createContext())).status,
+      ).toBe(403);
+      ownedSessionResult = { ok: true, sessionRecord: { id: "session-1" } };
+      expect(
+        (
+          await POST(
+            createJsonRequest({
+              ...input,
+              initialMessage: { id: "bad", role: "assistant", parts: [] },
+            }),
+            createContext(),
+          )
+        ).status,
+      ).toBe(400);
+      expect([
+        initialChatCalls.length,
+        afterTasks.length,
+        siteverifyCalls,
+      ]).toEqual([0, 0, 0]);
+      expect(
+        (await POST(createJsonRequest(input), createContext())).status,
+      ).toBe(403);
+      expect([
+        initialChatCalls.length,
+        afterTasks.length,
+        siteverifyCalls,
+      ]).toEqual([0, 0, 1]);
+      action = "child_chat_create";
+      expect(
+        (await POST(createJsonRequest(input), createContext())).status,
+      ).toBe(200);
+      expect([
+        initialChatCalls.length,
+        afterTasks.length,
+        siteverifyCalls,
+      ]).toEqual([1, 1, 2]);
+      await afterTasks[0]();
+      expect([starts, claims]).toEqual([1, 1]);
+      expect(
+        (await POST(createJsonRequest(input), createContext())).status,
+      ).toBe(403);
+      expect([
+        initialChatCalls.length,
+        afterTasks.length,
+        starts,
+        claims,
+      ]).toEqual([1, 1, 1, 1]);
+      delete env.TURNSTILE_SECRET;
+      protectedHeaders.set("x-entry-turnstile-token", "fresh");
+      expect(
+        (await POST(createJsonRequest(input), createContext())).status,
+      ).toBe(403);
+    } finally {
+      globalThis.fetch = originalFetch;
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete env[key];
+        else env[key] = value;
+      }
+    }
   });
 });

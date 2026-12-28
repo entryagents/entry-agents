@@ -1,28 +1,20 @@
 import { initBotId } from "botid/client/core";
+import { getClientBotMode } from "@/lib/bot-protection/client-mode";
+import { botIdProtectedRoutes } from "@/lib/bot-protection/manifest";
+import { installTurnstileFetch } from "@/lib/bot-protection/turnstile-client";
 
-export const botIdProtectedRoutes = [
-  // AI text-generation endpoints
-  { path: "/api/chat", method: "POST" },
-  { path: "/api/generate-pr", method: "POST" },
-  { path: "/api/generate-title", method: "POST" },
-  { path: "/api/sessions/*/generate-commit-message", method: "POST" },
+export { botIdProtectedRoutes };
 
-  // Resource-intensive endpoints
-  { path: "/api/sandbox", method: "POST" },
-  { path: "/api/sessions", method: "POST" },
-  { path: "/api/transcribe", method: "POST" },
-  { path: "/api/transcribe/token", method: "POST" },
-  { path: "/api/tts", method: "POST" },
-];
-
-/**
- * Vercel BotID client-side initialization.
- *
- * Declares which routes require bot-detection challenge headers so the
- * server-side `checkBotId()` calls in each handler can verify the request.
- *
- * @see https://vercel.com/docs/botid/get-started
- */
-initBotId({
-  protect: botIdProtectedRoutes,
-});
+// Next runs this module before React hydration. Keep the Vercel path's
+// exact existing route list and initialization untouched by default.
+const mode = getClientBotMode();
+if (mode === "vercel") {
+  initBotId({ protect: botIdProtectedRoutes });
+} else if (typeof window !== "undefined") {
+  installTurnstileFetch(
+    window,
+    document,
+    mode,
+    process.env.NEXT_PUBLIC_TURNSTILE_SITEKEY,
+  );
+}
