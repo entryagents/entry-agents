@@ -212,3 +212,11 @@ export async function fetchBoxdProviderCosts(now?: number) {
   const m = await import("./boxd/provider-costs.ts");
   return m.fetchBoxdProviderCosts(now);
 }
+
+// Bounded user-facing workspace file operations
+export {
+  MAX_WORKSPACE_PREVIEW_BYTES,
+  MAX_WORKSPACE_DOWNLOAD_BYTES,
+  WorkspaceFileAccessError,
+  type WorkspaceFileAccessErrorCode,
+} from "./workspace-file-access.ts";

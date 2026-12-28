@@ -21,6 +21,8 @@ import type {
 } from "../interface.ts";
 import type { ConnectOptions } from "../factory.ts";
 import { BOXD_WORKING_DIRECTORY } from "./config.ts";
+import { WorkspaceFileAccessError } from "../workspace-file-access.ts";
+import { runWorkspaceFileOperation } from "./workspace-file-transport.ts";
 import {
   buildDetachedSpawnScript,
   buildKillProcessScript,
@@ -136,6 +138,38 @@ export class BoxdSandbox implements Sandbox {
       env = { ...env, VERCEL_TOKEN: this.vercelToken };
     }
     return env;
+  }
+
+  async readWorkspaceFile(
+    relativePath: string,
+    maxBytes: number,
+  ): Promise<Buffer> {
+    this.assertRunning();
+    if (typeof this.client.machines.streamExec !== "function") {
+      throw new WorkspaceFileAccessError("unsupported");
+    }
+    return runWorkspaceFileOperation(
+      (options) => this.client.machines.streamExec(this.machineId, options),
+      this.workingDirectory,
+      relativePath,
+      { kind: "read", maxBytes },
+    );
+  }
+
+  async writeWorkspaceFile(
+    relativePath: string,
+    content: Buffer,
+  ): Promise<void> {
+    this.assertRunning();
+    if (typeof this.client.machines.streamExec !== "function") {
+      throw new WorkspaceFileAccessError("unsupported");
+    }
+    await runWorkspaceFileOperation(
+      (options) => this.client.machines.streamExec(this.machineId, options),
+      this.workingDirectory,
+      relativePath,
+      { kind: "write", content },
+    );
   }
 
   async readFile(path: string, _encoding: "utf-8"): Promise<string> {
