@@ -33,6 +33,8 @@ mock.module("@/lib/skills-cache", () => ({
   setCachedSkills: async () => {},
 }));
 
+const isManagedReviewClosed = mock(async (_scope: unknown) => false);
+mock.module("@/lib/db/pr-review-closure", () => ({ isManagedReviewClosed }));
 const { resolveChatSandboxRuntime } = await import("./chat-sandbox-runtime");
 
 const getKickedSessionId = (): string | null => state.kickedSessionId;
@@ -213,5 +215,85 @@ describe("resolveChatSandboxRuntime instant startup", () => {
     expect(result.workingDirectory).toBe("/workspace");
     expect(result.currentBranch).toBe("feature-branch");
     expect(result.skills.length).toBeGreaterThan(0);
+  });
+});
+
+describe("managed PR closure startup", () => {
+  const scope = {
+    userId: "u",
+    sessionId: "s",
+    chatId: "c",
+    prReviewRunId: "review",
+    workflowRunId: "run",
+    originWorkflowRunId: "run",
+  };
+  const archived = {
+    id: "s",
+    userId: "u",
+    title: "Fixture",
+    status: "archived",
+    kind: "pr_review",
+    prStatus: "merged",
+    sandboxState: null,
+  };
+  test("authoritative closed or merged review returns serializable cancellation without provisioning", async () => {
+    for (const prStatus of ["closed", "merged"]) {
+      state.mockSession = { ...archived, prStatus };
+      isManagedReviewClosed.mockResolvedValueOnce(true);
+      const result = await resolveChatSandboxRuntime({
+        userId: "u",
+        sessionId: "s",
+        managedReview: scope,
+      });
+      expect(result).toEqual({
+        cancelledReason: "managed_pr_closed",
+        didSetupWorkspace: false,
+        sessionTitle: "Fixture",
+        skills: [],
+      });
+      const serialized = JSON.stringify(result);
+      expect(JSON.parse(serialized)).toEqual(result);
+      expect(isManagedReviewClosed).toHaveBeenCalledWith(scope);
+    }
+  });
+  test("archived normal, automation, open PR, unverified review and cross-owner remain errors", async () => {
+    isManagedReviewClosed.mockClear();
+    for (const session of [
+      { ...archived, kind: "interactive" },
+      { ...archived, kind: "automation" },
+      { ...archived, prStatus: "open" },
+      { ...archived, userId: "wrong" },
+      null,
+    ]) {
+      state.mockSession = session;
+      await expect(
+        resolveChatSandboxRuntime({
+          userId: "u",
+          sessionId: "s",
+          managedReview: scope,
+        }),
+      ).rejects.toThrow();
+    }
+    expect(isManagedReviewClosed).not.toHaveBeenCalled();
+    state.mockSession = archived;
+    await expect(
+      resolveChatSandboxRuntime({ userId: "u", sessionId: "s" }),
+    ).rejects.toThrow("Session is archived");
+    await expect(
+      resolveChatSandboxRuntime({
+        userId: "u",
+        sessionId: "s",
+        managedReview: { ...scope, userId: "wrong" },
+      }),
+    ).rejects.toThrow("Session is archived");
+    expect(isManagedReviewClosed).not.toHaveBeenCalled();
+    await expect(
+      resolveChatSandboxRuntime({
+        userId: "u",
+        sessionId: "s",
+        managedReview: scope,
+      }),
+    ).rejects.toThrow("Session is archived");
+    expect(isManagedReviewClosed).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,5 +1,6 @@
 import type { discoverSkills } from "@entry-agents/agent";
 import type { SandboxState } from "@entry-agents/sandbox";
+import type { ManagedReviewRunScope } from "@/lib/db/pr-review-closure";
 import type { getSessionById } from "@/lib/db/sessions";
 import { IMAGE_UPLOADS_DIR } from "@/lib/sandbox/uploads-gitignore";
 import { withoutUndefined } from "@/app/workflows/serialization";
@@ -9,6 +10,7 @@ type SessionRecord = NonNullable<Awaited<ReturnType<typeof getSessionById>>>;
 type DiscoveredSkills = Awaited<ReturnType<typeof discoverSkills>>;
 
 export type ResolvedChatSandboxRuntime = {
+  cancelledReason?: "managed_pr_closed";
   sandboxState?: SandboxState;
   /**
    * Present only when a live sandbox was actually connected this turn.
@@ -44,6 +46,7 @@ async function cachedSessionSkills(params: {
 }
 
 type ReadySessionSandbox = {
+  cancelledReason?: "managed_pr_closed";
   session: SessionRecord;
   didSetupWorkspace: boolean;
   /** True only when a usable sandbox is up right now. */
@@ -57,6 +60,7 @@ async function getReadySessionSandbox(params: {
   sessionId: string;
   userId: string;
   sandboxFreeOnly?: boolean;
+  managedReview?: ManagedReviewRunScope;
 }): Promise<ReadySessionSandbox> {
   const { getSessionById } = await import("@/lib/db/sessions");
   const session = await getSessionById(params.sessionId);
@@ -67,6 +71,24 @@ async function getReadySessionSandbox(params: {
     throw new Error("Unauthorized");
   }
   if (session.status === "archived") {
+    if (
+      params.managedReview &&
+      params.managedReview.userId === params.userId &&
+      params.managedReview.sessionId === params.sessionId &&
+      session.kind === "pr_review" &&
+      (session.prStatus === "closed" || session.prStatus === "merged")
+    ) {
+      const { isManagedReviewClosed } =
+        await import("@/lib/db/pr-review-closure");
+      if (await isManagedReviewClosed(params.managedReview)) {
+        return {
+          session,
+          didSetupWorkspace: false,
+          liveSandbox: false,
+          cancelledReason: "managed_pr_closed",
+        };
+      }
+    }
     throw new Error("Session is archived");
   }
 
@@ -178,15 +200,26 @@ export async function resolveChatSandboxRuntime(params: {
   userId: string;
   sessionId: string;
   sandboxFreeOnly?: boolean;
+  managedReview?: ManagedReviewRunScope;
 }): Promise<ResolvedChatSandboxRuntime> {
   "use step";
 
-  const { session, didSetupWorkspace, liveSandbox } =
+  const { session, didSetupWorkspace, liveSandbox, cancelledReason } =
     await getReadySessionSandbox({
       sessionId: params.sessionId,
       userId: params.userId,
       sandboxFreeOnly: params.sandboxFreeOnly,
+      managedReview: params.managedReview,
     });
+
+  if (cancelledReason) {
+    return {
+      cancelledReason,
+      didSetupWorkspace: false,
+      sessionTitle: session.title,
+      skills: [],
+    };
+  }
 
   if (params.sandboxFreeOnly) {
     return withoutUndefined({
