@@ -16,7 +16,7 @@ export class WorkspaceOperationBusyError extends Error {
  * the operation settles; do not time-expire a potentially active writer.
  */
 export async function acquireWorkspaceOperation(
-  session: SessionRecord,
+  session: Pick<SessionRecord, "id" | "userId" | "sandboxState">,
   label: string,
   terminalRequestId?: string,
 ): Promise<() => Promise<void>> {

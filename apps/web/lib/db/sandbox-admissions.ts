@@ -268,7 +268,15 @@ export async function requestSandboxAdmission(input: {
       .from(sandboxAdmissions)
       .where(eq(sandboxAdmissions.userId, input.userId));
     const allSessions = await tx
-      .select()
+      .select({
+        id: sessions.id,
+        status: sessions.status,
+        sandboxState: sessions.sandboxState,
+        projectId: sessions.projectId,
+        activeSandboxCommand: sessions.activeSandboxCommand,
+        sandboxProvisioningRunId: sessions.sandboxProvisioningRunId,
+        lifecycleState: sessions.lifecycleState,
+      })
       .from(sessions)
       .where(eq(sessions.userId, input.userId));
     // A legacy alias with the exact provider name must not be bootstrapped

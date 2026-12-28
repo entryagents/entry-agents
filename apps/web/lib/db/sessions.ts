@@ -34,6 +34,7 @@ import {
   type NewSession,
   type NewShare,
   sessions,
+  type Session,
   sandboxAdmissions,
   users,
   shares,
@@ -248,7 +249,29 @@ export async function createSessionWithInitialChat(
   }
 }
 
-export async function getSessionById(sessionId: string) {
+export type SessionWithoutCachedDiff = Omit<Session, "cachedDiff">;
+
+export function getSessionById(
+  sessionId: string,
+  options: { omitCachedDiff: true },
+): Promise<SessionWithoutCachedDiff | undefined>;
+export function getSessionById(
+  sessionId: string,
+  options?: { omitCachedDiff?: false },
+): Promise<Session | undefined>;
+export async function getSessionById(
+  sessionId: string,
+  options?: { omitCachedDiff?: boolean },
+): Promise<SessionWithoutCachedDiff | Session | undefined> {
+  // Ownership and polling do not need a potentially multi-MB Git diff.
+  // Leave full reads intact for initial hydration and the dedicated diff API.
+  if (options?.omitCachedDiff) {
+    const row = await db.query.sessions.findFirst({
+      columns: { cachedDiff: false },
+      where: eq(sessions.id, sessionId),
+    });
+    return row ? normalizeSessionRecord(row) : undefined;
+  }
   const session = await db.query.sessions.findFirst({
     where: eq(sessions.id, sessionId),
   });
@@ -312,6 +335,9 @@ export async function getSessionsByUserId(
   options?: { includeAllKinds?: boolean },
 ) {
   const records = await db.query.sessions.findMany({
+    // The callers check workspace sharing, lifecycle and capacity.
+    // Preserve every session, including legacy aliases, but omit file content.
+    columns: { cachedDiff: false },
     where: options?.includeAllKinds
       ? eq(sessions.userId, userId)
       : and(eq(sessions.userId, userId), eq(sessions.kind, "interactive")),

@@ -1,12 +1,14 @@
-import { getChatById, getSessionById } from "@/lib/db/sessions";
+import {
+  getChatById,
+  getSessionById,
+  type SessionWithoutCachedDiff,
+} from "@/lib/db/sessions";
 import { isSandboxActive } from "@/lib/sandbox/utils";
 import { getServerSession } from "@/lib/session/get-server-session";
 
 export type ResponseFormat = "json" | "text";
 
-export type SessionRecord = NonNullable<
-  Awaited<ReturnType<typeof getSessionById>>
->;
+export type SessionRecord = SessionWithoutCachedDiff;
 export type ChatRecord = NonNullable<Awaited<ReturnType<typeof getChatById>>>;
 
 type AuthenticatedUserResult =
@@ -103,7 +105,7 @@ export async function requireOwnedSessionChat(
   } = params;
 
   const [sessionRecord, chat] = await Promise.all([
-    getSessionById(sessionId),
+    getSessionById(sessionId, { omitCachedDiff: true }),
     getChatById(chatId),
   ]);
 
@@ -160,7 +162,9 @@ export async function requireOwnedChatById(
     };
   }
 
-  const sessionRecord = await getSessionById(chat.sessionId);
+  const sessionRecord = await getSessionById(chat.sessionId, {
+    omitCachedDiff: true,
+  });
   if (!sessionRecord || sessionRecord.userId !== userId) {
     return {
       ok: false,
