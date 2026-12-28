@@ -63,6 +63,13 @@ try {
   browser = await launchChrome(join(tmp, "profile"));
   const scenarios = [
     ...viewports.flatMap((v) =>
+      ["skills-error", "skills-malformed", "ready"].map((state) => ({
+        v,
+        path: "skills",
+        state,
+      })),
+    ),
+    ...viewports.flatMap((v) =>
       routes.map((path) => ({ v, path, state: "ready" })),
     ),
     ...["loading", "error", "empty"].flatMap((state) =>
@@ -80,13 +87,15 @@ try {
     ),
     ...viewports.map((v) => ({ v, path: "profile", state: "stale-usage" })),
   ];
-  for (const { v, path, state } of process.argv.includes("--stale-only")
-    ? scenarios.filter((x) => x.state === "stale-draft")
-    : process.argv.includes("--profile-only")
-      ? scenarios.filter((x) => x.path === "profile")
-      : process.argv.includes("--models-only")
-        ? scenarios.filter((x) => x.path === "models")
-        : scenarios) {
+  for (const { v, path, state } of process.argv.includes("--skills-only")
+    ? scenarios.filter((x) => x.path === "skills")
+    : process.argv.includes("--stale-only")
+      ? scenarios.filter((x) => x.state === "stale-draft")
+      : process.argv.includes("--profile-only")
+        ? scenarios.filter((x) => x.path === "profile")
+        : process.argv.includes("--models-only")
+          ? scenarios.filter((x) => x.path === "models")
+          : scenarios) {
     const page = await createPage(browser, origin, v);
     try {
       const query = new URLSearchParams({
@@ -127,8 +136,55 @@ try {
             preferences: "Preferences",
             models: "Models",
             usage: "Usage",
+            skills: "Agent skills",
           }[path],
         );
+        if (path === "skills") {
+          await page.evaluate(
+            '[...document.querySelectorAll("main button")].find(b=>b.textContent.includes("GitHub skill packs")).click()',
+          );
+          await page.wait('document.querySelector("main #skill-repo-source")');
+          const blocked = await page.evaluate(
+            '[...document.querySelectorAll("main button")].find(b=>b.textContent.includes("Add skill")).disabled',
+          );
+          assert.equal(
+            blocked,
+            state !== "ready",
+            "Unknown saved skill list must never enable replacement PATCH",
+          );
+          if (state !== "ready") {
+            await page.evaluate(
+              'window.fixtureRecover();[...document.querySelectorAll("main button")].find(b=>b.textContent.trim()==="Retry installed skills").click()',
+            );
+            await page.wait(
+              '!([...document.querySelectorAll("main button")].find(b=>b.textContent.includes("Add skill")).disabled)',
+            );
+          }
+          await page.evaluate(
+            '[...document.querySelectorAll("main button")].find(b=>b.textContent.trim()==="Install").click()',
+          );
+          await page.wait('window.fixtureCalls.some(x=>x.method==="PATCH")');
+          const patches = await page.evaluate(
+            'window.fixtureCalls.filter(x=>x.method==="PATCH")',
+          );
+          assert.deepEqual(
+            patches.map((x) => x.body),
+            [
+              {
+                globalSkillRefs: [
+                  { source: "fixture/original", skillName: "existing" },
+                  { source: "fixture/new", skillName: "new" },
+                ],
+              },
+            ],
+          );
+          assert.equal(
+            await page.evaluate(
+              "document.documentElement.scrollWidth>innerWidth",
+            ),
+            false,
+          );
+        }
         if (path === "profile") {
           if (state === "ready" || state === "stale-usage")
             assert.ok(/Total prompts\s+123/.test(data.text));

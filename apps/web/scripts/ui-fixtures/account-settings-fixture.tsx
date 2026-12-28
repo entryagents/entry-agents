@@ -11,6 +11,7 @@ import ProfilePage from "../../app/settings/profile/page";
 import PreferencesPage from "../../app/settings/preferences/page";
 import ModelsPage from "../../app/settings/models/page";
 import UsagePage from "../../app/settings/usage/page";
+import SkillsPage from "../../app/settings/skills/page";
 
 const query = new URLSearchParams(location.search);
 const state = query.get("state") ?? "ready";
@@ -31,7 +32,7 @@ const prefs = {
   alertSoundEnabled: false,
   publicUsageEnabled: false,
   guidedFrontendWorkflowEnabled: false,
-  globalSkillRefs: [],
+  globalSkillRefs: [{ source: "fixture/original", skillName: "existing" }],
   enabledModelIds: ["fixture/model"],
   emailPreferences: { taskCompleted: false, taskFailed: true },
 };
@@ -109,6 +110,14 @@ window.fetch = Object.assign(
       if (
         path === "/api/settings/preferences" &&
         method === "PATCH" &&
+        Array.isArray(body?.globalSkillRefs)
+      ) {
+        prefs.globalSkillRefs = body.globalSkillRefs;
+        return Response.json({ preferences: prefs });
+      }
+      if (
+        path === "/api/settings/preferences" &&
+        method === "PATCH" &&
         Object.keys(body ?? {}).length === 1 &&
         typeof body.compactionThreshold === "number"
       ) {
@@ -133,8 +142,29 @@ window.fetch = Object.assign(
     if (currentState === "loading") return new Promise<Response>(() => {});
     if (currentState === "error")
       return Response.json({ error: "Fixture unavailable" }, { status: 503 });
-    if (path === "/api/settings/preferences")
+    if (path === "/api/settings/preferences") {
+      if (currentState === "skills-error")
+        return Response.json({ error: "Unavailable" }, { status: 503 });
+      if (currentState === "skills-malformed")
+        return Response.json({
+          preferences: { ...prefs, globalSkillRefs: null },
+        });
       return Response.json({ preferences: prefs });
+    }
+    if (path === "/api/skills/catalog")
+      return Response.json({
+        builtinSkills: [],
+        githubPresets: [
+          {
+            id: "fixture",
+            title: "Fixture preset",
+            source: "fixture/new",
+            skillName: "new",
+            description: "Fixture",
+            categoryLabel: "UI",
+          },
+        ],
+      });
     if (path === "/api/models" || path === "/api/models/costs")
       return Response.json({ models: ready ? [model] : [] });
     if (path === "/api/usage") return Response.json(usage);
@@ -147,6 +177,7 @@ const pages = {
   "/settings/preferences": PreferencesPage,
   "/settings/models": ModelsPage,
   "/settings/usage": UsagePage,
+  "/settings/skills": SkillsPage,
 };
 function RevalidationControl() {
   const { mutate } = useSWRConfig();
