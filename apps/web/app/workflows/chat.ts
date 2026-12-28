@@ -169,6 +169,7 @@ import {
   closeStream,
   clearActiveStream,
   finalizeAbortedChatStep,
+  settleManagedReviewClosureStep,
   releaseUserBillingTurnStep,
   reconcileSessionStatusStep,
   hasAutoCommitChangesStep,
@@ -280,6 +281,7 @@ type Options = {
   automationId?: string;
   automationRunId?: string;
   prReviewRunId?: string;
+  managedReviewOriginRunId?: string;
   isMentionCustomTask?: boolean;
   maxTurnSpendCents?: number;
   /** Internal server-owned continuation inputs, never supplied by a chat client. */
@@ -430,6 +432,7 @@ type WorkflowAgentOptions = Omit<
   vercel?: SerializableVercelContext;
   sandboxControl?: SerializableSandboxControlContext;
   automationId?: string;
+  managedReviewScope?: import("@/lib/db/pr-review-closure").ManagedReviewRunScope;
   maxTurnSpendCents?: number;
   spendInputGrowthBytes?: number;
   /** Explicit caller override; when omitted, runAgentStep resolves live permissionMode from DB. */
@@ -2996,6 +2999,8 @@ export async function runAgentWorkflow(options: Options) {
   let knownTerminalFailureNotice: string | undefined;
   let continuedToNextSegment = false;
   let lostStreamOwnership = false;
+  let managedClosureSettledOriginRunId: string | undefined;
+  let managedClosureRechecks = 0;
   let totalUsage: LanguageModelUsage | undefined;
   let finalFinishReason: FinishReason | undefined;
   let completionOutcome: TurnCompletionOutcome = "incomplete";
@@ -3096,11 +3101,87 @@ export async function runAgentWorkflow(options: Options) {
     // explicit workspace action starts the machine only when needed via
     // sandboxLifecycleHooks.beforeCommand()'s live-state gate. A missing
     // workspace therefore cannot prevent a normal answer.
-    const runtimePromise = resolveChatSandboxRuntime({
-      userId: options.userId,
-      sessionId: options.sessionId,
-      ...(options.sandboxFreeOnly ? { sandboxFreeOnly: true } : {}),
-    });
+    const managedReviewScope =
+      options.prReviewRunId &&
+      !options.isMentionCustomTask &&
+      !options.automationRunId
+        ? {
+            prReviewRunId: options.prReviewRunId,
+            userId: options.userId,
+            sessionId: options.sessionId,
+            chatId: options.chatId,
+            workflowRunId,
+            originWorkflowRunId: options.isContinuationSegment
+              ? (options.managedReviewOriginRunId ??
+                options.previousWorkflowRunId ??
+                workflowRunId)
+              : workflowRunId,
+          }
+        : undefined;
+    const resolveRuntime = () =>
+      resolveChatSandboxRuntime({
+        userId: options.userId,
+        sessionId: options.sessionId,
+        ...(options.sandboxFreeOnly ? { sandboxFreeOnly: true } : {}),
+        ...(managedReviewScope ? { managedReview: managedReviewScope } : {}),
+      });
+    let runtimePromise = resolveRuntime();
+    // A joined, owner-scoped database closure is a deliberate cancellation,
+    // not a sandbox setup failure. Consume it before converting messages or
+    // calling a model. Interactive/automation paths retain parallel startup.
+    if (managedReviewScope) {
+      for (;;) {
+        const reviewRuntime = await runtimePromise.catch(async (error) => {
+          await turnBootstrapPromise.catch(() => {});
+          throw error;
+        });
+        if (reviewRuntime.cancelledReason !== "managed_pr_closed") break;
+        let settled: Awaited<ReturnType<typeof settleManagedReviewClosureStep>>;
+        try {
+          settled = await settleManagedReviewClosureStep(managedReviewScope, {
+            costUsd: pendingAssistantResponse.metadata?.totalMessageCost ?? 0,
+            durationMs: Math.max(
+              0,
+              Date.now() -
+                (options.originTurnStartedAt ?? runStartedAt.getTime()),
+            ),
+          });
+        } catch (error) {
+          lostStreamOwnership = true;
+          throw error;
+        }
+        if (settled === "not_closed") {
+          if (++managedClosureRechecks > 3)
+            throw new Error("PR closure kept changing during cancellation");
+          // Reopen won the race: resolve the newly current session rather
+          // than falsely cancelling it. No model request has started.
+          runtimePromise = resolveRuntime();
+          continue;
+        }
+        if (settled === "ownership_conflict") {
+          lostStreamOwnership = true;
+          await clearActiveStream(options.chatId, workflowRunId).catch(
+            () => {},
+          );
+        } else
+          managedClosureSettledOriginRunId =
+            managedReviewScope.originWorkflowRunId;
+        workflowStatus = "aborted";
+        skipSandboxLifecycle = true;
+        await Promise.all([
+          turnBootstrapPromise.catch(() => {}),
+          releaseUserBillingTurnStep(options.userId, workflowRunId).catch(
+            () => {},
+          ),
+        ]);
+        await sendFinish(writable)
+          .then(() => closeStream(writable))
+          .catch(() => {});
+        streamClosed = true;
+        didPersistFinalCompletion = true;
+        return;
+      }
+    }
     // turnBootstrapPromise already started in parallel with modelRuntimePromise above.
     const vercelConnectedPromise = turnBootstrapPromise.then(
       (b) => b.vercelConnected,
@@ -3347,6 +3428,7 @@ export async function runAgentWorkflow(options: Options) {
             : {}),
       ...(options.sandboxFreeOnly ? { sandboxFreeOnly: true } : {}),
       ...(options.automationId ? { automationId: options.automationId } : {}),
+      ...(managedReviewScope ? { managedReviewScope } : {}),
       ...(options.maxTurnSpendCents !== undefined
         ? { maxTurnSpendCents: options.maxTurnSpendCents }
         : {}),
@@ -3524,6 +3606,12 @@ export async function runAgentWorkflow(options: Options) {
               : {}),
             ...(options.prReviewRunId
               ? { prReviewRunId: options.prReviewRunId }
+              : {}),
+            ...(managedReviewScope
+              ? {
+                  managedReviewOriginRunId:
+                    managedReviewScope.originWorkflowRunId,
+                }
               : {}),
             ...(options.isMentionCustomTask
               ? { isMentionCustomTask: true }
@@ -3841,6 +3929,51 @@ export async function runAgentWorkflow(options: Options) {
         result.injectedSteeringMessage
       ) {
         modelMessages.push(result.injectedSteeringMessage);
+      }
+      if (
+        "managedPrClosed" in result &&
+        result.managedPrClosed &&
+        managedReviewScope
+      ) {
+        let settled: Awaited<ReturnType<typeof settleManagedReviewClosureStep>>;
+        try {
+          settled = await settleManagedReviewClosureStep(managedReviewScope, {
+            costUsd: pendingAssistantResponse.metadata?.totalMessageCost ?? 0,
+            durationMs: Math.max(0, Date.now() - originTurnStartedAt),
+          });
+        } catch (error) {
+          lostStreamOwnership = true;
+          throw error;
+        }
+        if (settled === "not_closed") {
+          if (++managedClosureRechecks > 3)
+            throw new Error("PR closure kept changing during cancellation");
+          // No model call occurred; reopen won the race, so retry preflight.
+          step--;
+          continue;
+        }
+        if (settled === "ownership_conflict") {
+          lostStreamOwnership = true;
+          workflowStatus = "aborted";
+          skipSandboxLifecycle = true;
+          await clearActiveStream(options.chatId, workflowRunId).catch(
+            () => {},
+          );
+          await releaseUserBillingTurnStep(options.userId, workflowRunId).catch(
+            () => {},
+          );
+          await sendFinish(writable)
+            .then(() => closeStream(writable))
+            .catch(() => {});
+          streamClosed = true;
+          return;
+        }
+        managedClosureSettledOriginRunId =
+          managedReviewScope.originWorkflowRunId;
+        // Atomic settlement already cleared the slot; do not persist stale
+        // sandbox state, refresh or re-kick archived workspace.
+        skipSandboxLifecycle = true;
+        sandboxState = undefined;
       }
       if (!("recoverableStepError" in result && result.recoverableStepError)) {
         pendingAssistantResponse =
@@ -4528,6 +4661,12 @@ export async function runAgentWorkflow(options: Options) {
           ...(options.prReviewRunId
             ? { prReviewRunId: options.prReviewRunId }
             : {}),
+          ...(managedReviewScope
+            ? {
+                managedReviewOriginRunId:
+                  managedReviewScope.originWorkflowRunId,
+              }
+            : {}),
           ...(options.isMentionCustomTask ? { isMentionCustomTask: true } : {}),
           ...(options.maxTurnSpendCents !== undefined
             ? { maxTurnSpendCents: options.maxTurnSpendCents }
@@ -4654,7 +4793,10 @@ export async function runAgentWorkflow(options: Options) {
     }
 
     if (wasAborted) {
-      if (pendingAssistantResponse.parts.length > 0) {
+      if (
+        !managedClosureSettledOriginRunId &&
+        pendingAssistantResponse.parts.length > 0
+      ) {
         await persistAssistantMessage(
           options.chatId,
           pendingAssistantResponse,
@@ -4663,12 +4805,18 @@ export async function runAgentWorkflow(options: Options) {
       }
 
       await Promise.all([
-        finalizeAbortedChatStep(options.chatId, workflowRunId).catch((err) => {
-          console.warn(
-            "[workflow] Best-effort finalizeAbortedChatStep failed after abort:",
-            err,
-          );
-        }),
+        ...(managedClosureSettledOriginRunId
+          ? []
+          : [
+              finalizeAbortedChatStep(options.chatId, workflowRunId).catch(
+                (err) => {
+                  console.warn(
+                    "[workflow] Best-effort finalizeAbortedChatStep failed after abort:",
+                    err,
+                  );
+                },
+              ),
+            ]),
         releaseUserBillingTurnStep(options.userId, workflowRunId).catch(
           (err) => {
             console.warn(
@@ -5435,6 +5583,9 @@ export async function runAgentWorkflow(options: Options) {
               workflowRunId,
               chatId: options.chatId,
               userId: options.userId,
+              ...(managedClosureSettledOriginRunId
+                ? { managedClosureSettledOriginRunId }
+                : {}),
               workflowStatus: finalStatus,
               assistantText,
               ...(reportedAutomationFailure
@@ -5449,7 +5600,7 @@ export async function runAgentWorkflow(options: Options) {
                 : {}),
               ...(caughtError
                 ? { errorMessage: serializeErrorForDiagnostics(caughtError) }
-                : missingManagedRunResult
+                : missingManagedRunResult && finalStatus !== "aborted"
                   ? {
                       errorMessage:
                         setupBlockedReason ??
@@ -5960,6 +6111,7 @@ const runAgentStep = async (
     const {
       permissionModeOverride,
       automationId: _stepAutoId,
+      managedReviewScope,
       maxTurnSpendCents: _stepMaxTurnSpend,
       spendInputGrowthBytes = 0,
       continuationCandidate,
@@ -5970,6 +6122,7 @@ const runAgentStep = async (
       workflowRunId,
       userId,
       sessionId,
+      ...(managedReviewScope ? { managedReviewScope } : {}),
       ...(permissionModeOverride
         ? { overridePermissionMode: permissionModeOverride }
         : {}),
@@ -5990,6 +6143,9 @@ const runAgentStep = async (
         stepCost: undefined as number | undefined,
         stepWasAborted: true,
         cancelledBeforeModelCall: true,
+        ...(preflight.cancelledReason === "managed_pr_closed"
+          ? { managedPrClosed: true as const }
+          : {}),
         checkpointPersisted: true,
         postStepCancellationChecked: true,
         failedDebits: undefined as PendingStepDebit[] | undefined,

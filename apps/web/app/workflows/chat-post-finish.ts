@@ -577,6 +577,16 @@ export async function clearActiveStream(
   }
 }
 
+export async function settleManagedReviewClosureStep(
+  scope: import("@/lib/db/pr-review-closure").ManagedReviewRunScope,
+  result: { costUsd: number; durationMs: number },
+): Promise<import("@/lib/db/pr-review-closure").ManagedClosureSettlement> {
+  "use step";
+  const { settleManagedReviewClosure } =
+    await import("@/lib/db/pr-review-closure");
+  return settleManagedReviewClosure(scope, result);
+}
+
 export async function finalizeAbortedChatStep(
   chatId: string,
   workflowRunId: string,
@@ -2003,6 +2013,7 @@ export async function continueAgentWorkflowSegmentStep(params: {
   automationId?: string;
   automationRunId?: string;
   prReviewRunId?: string;
+  managedReviewOriginRunId?: string;
   workflowRunId?: string;
   isMentionCustomTask?: boolean;
   maxTurnSpendCents?: number;
@@ -2115,7 +2126,14 @@ export async function continueAgentWorkflowSegmentStep(params: {
             ? { automationRunId: params.automationRunId }
             : {}),
           ...(params.prReviewRunId
-            ? { prReviewRunId: params.prReviewRunId }
+            ? {
+                prReviewRunId: params.prReviewRunId,
+                ...(params.managedReviewOriginRunId
+                  ? {
+                      managedReviewOriginRunId: params.managedReviewOriginRunId,
+                    }
+                  : {}),
+              }
             : {}),
           ...(params.isMentionCustomTask ? { isMentionCustomTask: true } : {}),
           ...(params.maxTurnSpendCents !== undefined
@@ -2298,6 +2316,7 @@ export async function finalizeAutomationOrPrReviewRunStep(params: {
   automationRunId?: string;
   automationId?: string;
   prReviewRunId?: string;
+  managedClosureSettledOriginRunId?: string;
   isMentionCustomTask?: boolean;
   workflowRunId: string;
   chatId: string;
@@ -2316,9 +2335,10 @@ export async function finalizeAutomationOrPrReviewRunStep(params: {
   try {
     const { finalizeAutomationOrPrReviewRun } =
       await import("@/lib/automations/finalize");
-    await finalizeAutomationOrPrReviewRun(params);
+    if (!params.managedClosureSettledOriginRunId)
+      await finalizeAutomationOrPrReviewRun(params);
     if (params.prReviewRunId) {
-      if (params.workflowRunId) {
+      if (params.workflowRunId && !params.managedClosureSettledOriginRunId) {
         const { consumeAutomaticReviewTerminal } =
           await import("@/lib/db/automatic-review-requests");
         await consumeAutomaticReviewTerminal({

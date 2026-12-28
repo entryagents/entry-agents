@@ -92,7 +92,11 @@ mock.module("workflow/api", () => ({
   start: mock(async (_fn: unknown, args: unknown[]) => {
     callOrder.push("workflow.start");
     startedPayloads.push(args[0]);
-    const nextRunId = "wrun_seg_2";
+    const nextRunId =
+      (args[0] as { previousWorkflowRunId?: string }).previousWorkflowRunId ===
+      "wrun_seg_2"
+        ? "wrun_seg_3"
+        : "wrun_seg_2";
     if (simulateCancelBeforeCas) chatRow.status = "cancelled";
     if (simulateSegment2WinsRaceBeforeCas) {
       // Simulate segment 2's claimActiveStream running before segment 1's CAS
@@ -217,6 +221,48 @@ describe("Vercel Workflow background segment chaining", () => {
         maxSteps: 2000,
       }),
     );
+  });
+
+  test("managed review's launch ID survives subsequent segment handoff", async () => {
+    const first = await continueAgentWorkflowSegmentStep({
+      chatId: "chat-1",
+      sessionId: "sess-1",
+      userId: "user-1",
+      requestUrl: "https://entry.app/api/chat",
+      authSession: null,
+      currentWorkflowRunId: "wrun_seg_1",
+      assistantId: "asst-1",
+      pendingAssistantResponse: makePendingAssistant(),
+      turnStartedAt: 1_700_000_000_000,
+      nextStepOffset: 50,
+      prReviewRunId: "review-1",
+      managedReviewOriginRunId: "wrun_seg_1",
+    });
+    expect(first.continued).toBe(true);
+    const origin = (startedPayloads[0] as { managedReviewOriginRunId: string })
+      .managedReviewOriginRunId;
+    expect(origin).toBe("wrun_seg_1");
+    const second = await continueAgentWorkflowSegmentStep({
+      chatId: "chat-1",
+      sessionId: "sess-1",
+      userId: "user-1",
+      requestUrl: "https://entry.app/api/chat",
+      authSession: null,
+      currentWorkflowRunId: "wrun_seg_2",
+      assistantId: "asst-1",
+      pendingAssistantResponse: makePendingAssistant(),
+      turnStartedAt: 1_700_000_000_000,
+      nextStepOffset: 100,
+      prReviewRunId: "review-1",
+      managedReviewOriginRunId: origin,
+    });
+    expect(second).toEqual({ continued: true, nextRunId: "wrun_seg_3" });
+    expect(chatRow.activeStreamId).toBe("wrun_seg_3");
+    expect(startedPayloads[1]).toMatchObject({
+      managedReviewOriginRunId: "wrun_seg_1",
+      previousWorkflowRunId: "wrun_seg_2",
+      isContinuationSegment: true,
+    });
   });
 
   test("continueAgentWorkflowSegmentStep succeeds without cancelling when segment 2 already promoted activeStreamId", async () => {

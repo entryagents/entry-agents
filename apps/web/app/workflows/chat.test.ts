@@ -47,6 +47,7 @@ const sleepCalls: unknown[] = [];
 let onDurableSleep: (() => void) | undefined;
 
 type TestResolvedChatSandboxRuntime = {
+  cancelledReason?: "managed_pr_closed";
   sandboxState?: {
     type: "vercel";
     sandboxName: string;
@@ -196,6 +197,12 @@ const spies = {
   cancelWorkflowRunStep: mock((_workflowRunId?: unknown) => Promise.resolve()),
   finalizeAbortedChatStep: mock((_chatId?: unknown, _workflowRunId?: unknown) =>
     Promise.resolve(),
+  ),
+  settleManagedReviewClosureStep: mock(
+    async (
+      _scope: unknown,
+      _result: unknown,
+    ): Promise<"settled" | "ownership_conflict" | "not_closed"> => "settled",
   ),
   getUnreadInboxCountStep: mock((_chatId?: unknown) =>
     Promise.resolve({ unreadCount: 0 }),
@@ -860,6 +867,10 @@ mock.module("@/lib/mcp/resolve-server-config", () => ({
   ),
 }));
 
+const testManagedReviewClosed = mock(async (_scope: unknown) => false);
+mock.module("@/lib/db/pr-review-closure", () => ({
+  isManagedReviewClosed: testManagedReviewClosed,
+}));
 mock.module("./chat-sandbox-runtime", () => ({
   ...realChatSandboxRuntime,
   resolveChatSandboxRuntime: spies.resolveChatSandboxRuntime,
@@ -928,6 +939,7 @@ const spyDefaults = new Map(
 
 beforeEach(() => {
   writtenChunks.length = 0;
+  testManagedReviewClosed.mockClear();
   mockCompactionChanged = false;
   runStatus = "running";
   testAdmin = false;
@@ -5393,6 +5405,175 @@ describe("runAgentWorkflow", () => {
         else process.env[key] = previous[key];
       }
     }
+  });
+
+  test("closed managed review startup settles cancelled without any model call or workspace kick", async () => {
+    spies.resolveChatSandboxRuntime.mockImplementationOnce(async () => ({
+      cancelledReason: "managed_pr_closed" as const,
+      didSetupWorkspace: false,
+      sessionTitle: "Fixture",
+      skills: [],
+    }));
+    await runAgentWorkflow(
+      makeOptions({
+        prReviewRunId: "review-1",
+        unattended: true,
+        readOnlyGithub: true,
+        sandboxFreeOnly: true,
+      }),
+    );
+    expect(agentStreamOptions).toHaveLength(0);
+    expect(spies.settleManagedReviewClosureStep).toHaveBeenCalledTimes(1);
+    expect(spies.finalizeAbortedChatStep).not.toHaveBeenCalled();
+    expect(spies.releaseUserBillingTurnStep).toHaveBeenCalledTimes(1);
+    expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prReviewRunId: "review-1",
+        workflowStatus: "aborted",
+        costUsd: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+      }),
+    );
+    expect(spies.kickSandboxLifecycleStep).not.toHaveBeenCalled();
+    expect(spies.notifyChatFailedStep).not.toHaveBeenCalled();
+    expect(spies.closeStream).toHaveBeenCalledTimes(1);
+    expect(testManagedReviewClosed).not.toHaveBeenCalled();
+  });
+
+  test("PR closes after workspace resolution but before next model request", async () => {
+    testManagedReviewClosed.mockResolvedValueOnce(true);
+    await runAgentWorkflow(
+      makeOptions({
+        prReviewRunId: "review-1",
+        unattended: true,
+        readOnlyGithub: true,
+      }),
+    );
+    expect(testManagedReviewClosed).toHaveBeenCalledTimes(1);
+    expect(agentStreamOptions).toHaveLength(0);
+    expect(spies.settleManagedReviewClosureStep).toHaveBeenCalledTimes(1);
+    expect(spies.finalizeAbortedChatStep).not.toHaveBeenCalled();
+    expect(spies.releaseUserBillingTurnStep).toHaveBeenCalled();
+    expect(spies.persistSandboxState).not.toHaveBeenCalled();
+    expect(spies.kickSandboxLifecycleStep).not.toHaveBeenCalled();
+    expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prReviewRunId: "review-1",
+        workflowStatus: "aborted",
+        costUsd: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+      }),
+    );
+  });
+
+  test("PR merges between two agent steps: retains prior work and charges no second inference", async () => {
+    testManagedReviewClosed
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    agentFinishReason = "tool-calls";
+    agentAssistantParts = [
+      { type: "text", text: "Reviewed first file" },
+      {
+        type: "tool-github_read",
+        state: "output-available",
+        toolCallId: "read-1",
+        input: {},
+        output: { ok: true },
+      },
+    ];
+    agentResponse = {
+      messages: [
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "tool-call",
+              toolCallId: "read-1",
+              toolName: "github_read",
+              input: {},
+            },
+          ],
+        },
+        {
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: "read-1",
+              toolName: "github_read",
+              output: { type: "json", value: { ok: true } },
+            },
+          ],
+        },
+      ],
+    };
+    await runAgentWorkflow(
+      makeOptions({
+        prReviewRunId: "review-1",
+        unattended: true,
+        readOnlyGithub: true,
+        maxSteps: 10,
+      }),
+    );
+    expect(testManagedReviewClosed).toHaveBeenCalledTimes(2);
+    expect(agentStreamOptions).toHaveLength(1);
+    expect(spies.settleManagedReviewClosureStep).toHaveBeenCalledTimes(1);
+    expect(spies.finalizeAbortedChatStep).not.toHaveBeenCalled();
+    expect(spies.persistSandboxState).not.toHaveBeenCalled();
+    expect(spies.kickSandboxLifecycleStep).not.toHaveBeenCalled();
+    expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workflowStatus: "aborted",
+        inputTokens: agentTotalUsage.inputTokens,
+        outputTokens: agentTotalUsage.outputTokens,
+      }),
+    );
+  });
+
+  test("closure read became stale when a newer stream claimed the slot: no generic finalizer", async () => {
+    spies.resolveChatSandboxRuntime.mockImplementationOnce(async () => ({
+      cancelledReason: "managed_pr_closed" as const,
+      didSetupWorkspace: false,
+      sessionTitle: "Fixture",
+      skills: [],
+    }));
+    spies.settleManagedReviewClosureStep.mockResolvedValueOnce(
+      "ownership_conflict",
+    );
+    await runAgentWorkflow(
+      makeOptions({
+        prReviewRunId: "review-1",
+        unattended: true,
+        readOnlyGithub: true,
+      }),
+    );
+    expect(agentStreamOptions).toHaveLength(0);
+    expect(spies.finalizeAbortedChatStep).not.toHaveBeenCalled();
+    expect(spies.finalizeAutomationOrPrReviewRunStep).not.toHaveBeenCalled();
+    expect(spies.releaseUserBillingTurnStep).toHaveBeenCalled();
+  });
+
+  test("PR reopened between observation and atomic settlement: re-resolves and runs normally", async () => {
+    spies.resolveChatSandboxRuntime.mockImplementationOnce(async () => ({
+      cancelledReason: "managed_pr_closed" as const,
+      didSetupWorkspace: false,
+      sessionTitle: "Fixture",
+      skills: [],
+    }));
+    spies.settleManagedReviewClosureStep.mockResolvedValueOnce("not_closed");
+    await runAgentWorkflow(
+      makeOptions({
+        prReviewRunId: "review-1",
+        unattended: true,
+        readOnlyGithub: true,
+        maxSteps: 1,
+      }),
+    );
+    expect(spies.resolveChatSandboxRuntime).toHaveBeenCalledTimes(2);
+    expect(agentStreamOptions).toHaveLength(1);
+    expect(spies.finalizeAbortedChatStep).not.toHaveBeenCalled();
   });
 
   test("forwards sandbox-free mode to runtime and blocks automatic commits even with an existing sandbox", async () => {

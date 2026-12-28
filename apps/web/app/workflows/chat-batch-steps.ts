@@ -15,6 +15,7 @@ export interface TurnBootstrapResult {
 
 export interface StepChecksResult {
   isCancelled: boolean;
+  cancelledReason?: "managed_pr_closed";
   permissionMode: PermissionMode;
   unreadInboxMessages: Array<{
     id: string;
@@ -97,37 +98,57 @@ export async function runStepPreflightChecks(params: {
   userId: string;
   sessionId: string;
   overridePermissionMode?: PermissionMode;
+  managedReviewScope?: import("@/lib/db/pr-review-closure").ManagedReviewRunScope;
 }): Promise<StepChecksResult> {
-  const [isCancelled, permissionMode, rawUnread] = await Promise.all([
-    checkChatCancelledInternal(params.chatId, params.workflowRunId),
-    params.overridePermissionMode
-      ? Promise.resolve(params.overridePermissionMode)
-      : Promise.all([
-          import("@/lib/db/sessions").then(({ getSessionById }) =>
-            getSessionById(params.sessionId),
-          ),
-          import("@/lib/db/user-preferences")
-            .then(({ getUserPreferences }) => getUserPreferences(params.userId))
-            .catch(() => null),
-        ])
-          .then(([sessionRecord, rawPreferences]) => {
-            return (
-              sessionRecord?.permissionModeOverride ??
-              rawPreferences?.defaultPermissionMode ??
-              ("ask" as PermissionMode)
-            );
-          })
-          .catch(() => "ask" as PermissionMode),
-    import("@/lib/db/inbox")
-      .then(({ getUnreadInboxMessages }) =>
-        getUnreadInboxMessages(params.chatId),
-      )
-      .catch(() => []),
-  ]);
+  const [[dbCancelled, reviewClosed], permissionMode, rawUnread] =
+    await Promise.all([
+      Promise.all([
+        checkChatCancelledInternal(params.chatId, params.workflowRunId),
+        params.managedReviewScope &&
+        params.managedReviewScope.userId === params.userId &&
+        params.managedReviewScope.sessionId === params.sessionId &&
+        params.managedReviewScope.chatId === params.chatId &&
+        params.managedReviewScope.workflowRunId === params.workflowRunId
+          ? import("@/lib/db/pr-review-closure").then(
+              ({ isManagedReviewClosed }) =>
+                isManagedReviewClosed(params.managedReviewScope!),
+            )
+          : Promise.resolve(false),
+      ]),
+      params.overridePermissionMode
+        ? Promise.resolve(params.overridePermissionMode)
+        : Promise.all([
+            import("@/lib/db/sessions").then(({ getSessionById }) =>
+              getSessionById(params.sessionId),
+            ),
+            import("@/lib/db/user-preferences")
+              .then(({ getUserPreferences }) =>
+                getUserPreferences(params.userId),
+              )
+              .catch(() => null),
+          ])
+            .then(([sessionRecord, rawPreferences]) => {
+              return (
+                sessionRecord?.permissionModeOverride ??
+                rawPreferences?.defaultPermissionMode ??
+                ("ask" as PermissionMode)
+              );
+            })
+            .catch(() => "ask" as PermissionMode),
+      import("@/lib/db/inbox")
+        .then(({ getUnreadInboxMessages }) =>
+          getUnreadInboxMessages(params.chatId),
+        )
+        .catch(() => []),
+    ]);
 
+  const isCancelled = dbCancelled || reviewClosed;
   if (isCancelled || rawUnread.length === 0) {
     return {
       isCancelled,
+      ...(reviewClosed
+        ? { cancelledReason: "managed_pr_closed" as const }
+        : {}),
       permissionMode,
       unreadInboxMessages: [],
     };
