@@ -2,6 +2,7 @@
 
 import { MessageSquare, Plus } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
+import { prefetchOnFastConnection } from "@/lib/navigation-prefetch";
 import { useSessionChats } from "@/hooks/use-session-chats";
 import { cn } from "@/lib/utils";
 
@@ -39,8 +40,12 @@ export function SessionChildChats({ sessionId }: { sessionId: string }) {
             data-on={isActive ? "" : undefined}
             className={cn("sable-child-row", isActive && "font-medium")}
             onClick={() => router.push(`/chats/${chat.id}`)}
-            onMouseEnter={() => router.prefetch(`/chats/${chat.id}`)}
-            onFocus={() => router.prefetch(`/chats/${chat.id}`)}
+            onMouseEnter={() =>
+              prefetchOnFastConnection(router, `/chats/${chat.id}`)
+            }
+            onFocus={() =>
+              prefetchOnFastConnection(router, `/chats/${chat.id}`)
+            }
           >
             <MessageSquare
               size={12}
@@ -55,8 +60,8 @@ export function SessionChildChats({ sessionId }: { sessionId: string }) {
       <button
         type="button"
         onClick={() => router.push(newChatHref, { scroll: false })}
-        onMouseEnter={() => router.prefetch(newChatHref)}
-        onFocus={() => router.prefetch(newChatHref)}
+        onMouseEnter={() => prefetchOnFastConnection(router, newChatHref)}
+        onFocus={() => prefetchOnFastConnection(router, newChatHref)}
         className="sable-child-row sable-child-new"
       >
         <Plus

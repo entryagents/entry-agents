@@ -312,7 +312,6 @@ export function SessionLayoutShell({
     string | null
   >(null);
   const [_isNavigatingChat, startChatNavigationTransition] = useTransition();
-  const prefetchedChatHrefsRef = useRef(new Set<string>());
 
   const sessionId = initialSession.id;
   const [liveTitle, setLiveTitle] = useState(initialSession.title);
@@ -417,7 +416,6 @@ export function SessionLayoutShell({
       }
 
       const href = getChatHref(chatId);
-      prefetchedChatHrefsRef.current.add(href);
       setOptimisticActiveChatId(chatId);
       startChatNavigationTransition(() => {
         router.push(href, { scroll: false });
@@ -432,23 +430,8 @@ export function SessionLayoutShell({
     }
   }, [optimisticActiveChatId, routeChatId]);
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      for (const chat of chats.slice(0, 6)) {
-        const href = getChatHref(chat.id);
-        if (prefetchedChatHrefsRef.current.has(href)) {
-          continue;
-        }
-
-        prefetchedChatHrefsRef.current.add(href);
-        router.prefetch(href);
-      }
-    }, 150);
-
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [chats, getChatHref, router]);
+  // Chat tabs and child rows prefetch on explicit intent only. Avoid a
+  // second speculative burst competing with chat restoration during mount.
 
   const activeChatId = optimisticActiveChatId ?? routeChatId;
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import { prefetchOnFastConnection } from "@/lib/navigation-prefetch";
 import { GitCompare, Pencil, Plus, X } from "lucide-react";
 import {
   type ReactNode,
@@ -105,8 +106,9 @@ export function ChatTabs({ activeChatId }: ChatTabsProps) {
         return;
       }
 
-      prefetchedChatHrefsRef.current.add(href);
-      router.prefetch(href);
+      if (prefetchOnFastConnection(router, href)) {
+        prefetchedChatHrefsRef.current.add(href);
+      }
     },
     [router],
   );

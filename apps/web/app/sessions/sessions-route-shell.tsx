@@ -1,6 +1,7 @@
 "use client";
 
 import { useParams, useRouter } from "next/navigation";
+import { prefetchOnFastConnection } from "@/lib/navigation-prefetch";
 import type { CSSProperties, ReactNode } from "react";
 import {
   memo,
@@ -144,56 +145,15 @@ export function SessionsRouteShell({
         return;
       }
 
-      prefetchedSessionHrefsRef.current.add(href);
-      router.prefetch(href);
+      if (prefetchOnFastConnection(router, href)) {
+        prefetchedSessionHrefsRef.current.add(href);
+      }
     },
     [getSessionHref, router],
   );
 
-  useEffect(() => {
-    const prefetchSidebarTargets = () => {
-      const staticTargets = ["/chats", "/settings/profile", "/settings/usage"];
-      for (const href of staticTargets) {
-        if (prefetchedSessionHrefsRef.current.has(href)) {
-          continue;
-        }
-        prefetchedSessionHrefsRef.current.add(href);
-        router.prefetch(href);
-      }
-
-      for (const session of sessions.slice(0, 15)) {
-        const href = getSessionHref(session);
-        if (prefetchedSessionHrefsRef.current.has(href)) {
-          continue;
-        }
-
-        prefetchedSessionHrefsRef.current.add(href);
-        router.prefetch(href);
-      }
-    };
-
-    const idleWindow = window as Window & {
-      requestIdleCallback?: (
-        callback: () => void,
-        opts?: { timeout: number },
-      ) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-
-    if (typeof idleWindow.requestIdleCallback === "function") {
-      const idleId = idleWindow.requestIdleCallback(prefetchSidebarTargets, {
-        timeout: 300,
-      });
-      return () => {
-        idleWindow.cancelIdleCallback?.(idleId);
-      };
-    }
-
-    const timer = window.setTimeout(prefetchSidebarTargets, 150);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [getSessionHref, router, sessions]);
+  // No bulk route prefetch on hydration: those requests can contend with the
+  // active chat. Explicit hover/focus above is the only speculative trigger.
 
   const handleRenameSession = useCallback(
     async (targetSessionId: string, title: string) => {
