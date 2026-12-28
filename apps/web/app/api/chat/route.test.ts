@@ -108,6 +108,8 @@ const updateChatSpy = mock(async () => {
   routeEvents.push("update-chat");
 });
 
+let botRequestHeaders = new Headers();
+mock.module("next/headers", () => ({ headers: async () => botRequestHeaders }));
 const originalFetch = globalThis.fetch;
 
 globalThis.fetch = (async (_input: RequestInfo | URL) => {
@@ -316,6 +318,7 @@ function createValidRequest() {
 describe("/api/chat route", () => {
   beforeEach(() => {
     managedPlanAllowed = true;
+    botRequestHeaders = new Headers();
     isSandboxActive = true;
     existingRunStatus = "completed";
     getRunShouldThrow = false;
@@ -370,6 +373,61 @@ describe("/api/chat route", () => {
       status: "idle",
       lastAssistantMessageAt: null,
     };
+  });
+
+  test("selfhost exact-origin stale client receives refresh hint but never writes or launches", async () => {
+    const { POST } = await routeModulePromise;
+    const config = {
+      ENTRY_WORKFLOW_BACKEND: "postgres",
+      WORKFLOW_TARGET_WORLD: "@workflow/world-postgres",
+      ENTRY_BOT_PROTECTION: "turnstile",
+      NEXT_PUBLIC_ENTRY_BOT_PROTECTION: "turnstile",
+      NEXT_PUBLIC_TURNSTILE_SITEKEY: "fixture-sitekey",
+      TURNSTILE_SECRET: "fixture-secret",
+      TURNSTILE_CDATA_SECRET: "11".repeat(32),
+      TURNSTILE_REPLAY_POSTGRES_URL:
+        "postgresql://entry_turnstile_replay:fixture@127.0.0.1:12345/entry_turnstile_replay",
+      BETTER_AUTH_URL: "https://entry.example.com",
+    };
+    const env = process.env as Record<string, string | undefined>;
+    const previous = Object.fromEntries(
+      Object.keys(config).map((key) => [key, env[key]]),
+    );
+    Object.assign(env, config);
+    try {
+      botRequestHeaders = new Headers({ origin: "https://entry.example.com" });
+      const missing = await POST(createValidRequest());
+      expect(missing.status).toBe(403);
+      expect(await missing.json()).toEqual({
+        error: "Refresh the page to continue.",
+        code: "refresh_required",
+      });
+      botRequestHeaders.set("x-entry-turnstile-token", "malformed, token");
+      const malformed = await POST(createValidRequest());
+      expect(malformed.status).toBe(403);
+      expect(await malformed.json()).toEqual({ error: "Access denied" });
+      botRequestHeaders = new Headers({
+        origin: "https://foreign.example.com",
+      });
+      const foreign = await POST(createValidRequest());
+      expect(foreign.status).toBe(403);
+      expect(await foreign.json()).toEqual({ error: "Access denied" });
+      delete env.TURNSTILE_SECRET;
+      botRequestHeaders = new Headers({ origin: "https://entry.example.com" });
+      const misconfigured = await POST(createValidRequest());
+      expect(misconfigured.status).toBe(403);
+      expect(await misconfigured.json()).toEqual({ error: "Access denied" });
+      currentAuthSession = null;
+      expect((await POST(createValidRequest())).status).toBe(401);
+      expect(startCalls).toHaveLength(0);
+      expect(createChatMessageIfNotExistsSpy).not.toHaveBeenCalled();
+      expect(routeEvents).toHaveLength(0);
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete env[key];
+        else env[key] = value;
+      }
+    }
   });
 
   test("starts a workflow and returns a streaming response", async () => {

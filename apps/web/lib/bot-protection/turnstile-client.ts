@@ -9,6 +9,8 @@ import type { ClientBotMode } from "./client-mode";
 const SCRIPT_URL =
   "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 const SCRIPT_TIMEOUT_MS = 15_000;
+const API_POLL_INTERVAL_MS = 50;
+let callbackSequence = 0;
 const CHALLENGE_TIMEOUT_MS = 10_000;
 const WIDGET_TIMEOUT_MS = 120_000;
 
@@ -120,7 +122,6 @@ async function readChallenge(
 }
 
 export interface TurnstileAPI {
-  ready(callback: () => void): void;
   render(
     container: HTMLElement,
     options: {
@@ -130,7 +131,7 @@ export interface TurnstileAPI {
       execution: "execute";
       appearance: "interaction-only";
       theme: "auto";
-      size: "flexible";
+      size: "flexible" | "compact";
       retry: "never";
       "refresh-expired": "never";
       "refresh-timeout": "never";
@@ -151,7 +152,6 @@ type TurnstileWindow = Window & { turnstile?: TurnstileAPI };
 function isAPI(api: TurnstileAPI | undefined): api is TurnstileAPI {
   return Boolean(
     api &&
-    typeof api.ready === "function" &&
     typeof api.render === "function" &&
     typeof api.execute === "function" &&
     typeof api.remove === "function",
@@ -168,41 +168,62 @@ export function createBrowserTokenProvider(
   function load(): Promise<TurnstileAPI> {
     if (loading) return loading;
     const script = doc.createElement("script");
+    const callbacks = win as TurnstileWindow & Record<string, unknown>;
+    let callbackName: string;
+    do {
+      callbackName = `__entryTurnstileLoaded_${++callbackSequence}`;
+    } while (callbackName in callbacks);
     const promise = new Promise<TurnstileAPI>((resolve, reject) => {
       let settled = false;
+      let providerReady = false;
+      let poll: ReturnType<typeof setInterval> | undefined;
       const timer = setTimeout(() => finish(), SCRIPT_TIMEOUT_MS);
       function finish(api?: TurnstileAPI) {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        script.removeEventListener("load", ready);
+        if (poll !== undefined) clearInterval(poll);
+        script.removeEventListener("load", check);
         script.removeEventListener("error", onError);
+        if (callbacks[callbackName] === onProviderLoad)
+          delete callbacks[callbackName];
         if (api) resolve(api);
         else {
           script.remove();
           reject(new BotVerificationUnavailableError());
         }
       }
-      function ready() {
-        const api = win.turnstile;
-        if (!isAPI(api)) return finish();
-        try {
-          api.ready(() => finish(api));
-        } catch {
-          finish();
-        }
+      function check() {
+        if (providerReady && isAPI(win.turnstile)) finish(win.turnstile);
+      }
+      function onProviderLoad() {
+        providerReady = true;
+        check();
       }
       function onError() {
         finish();
       }
+
       if (isAPI(win.turnstile)) {
-        ready();
+        // An API already loaded elsewhere can be used directly. The official
+        // ready() helper must not be called on asynchronous/deferred scripts.
+        finish(win.turnstile);
       } else {
-        script.src = SCRIPT_URL;
+        // Register before append; native load is not Cloudflare API readiness.
+        // CF documents explicit rendering with an onload callback for deferred
+        // scripts. Poll only for the API methods after that provider callback,
+        // never invoke ready() on a dynamically loaded script.
+        callbacks[callbackName] = onProviderLoad;
+        const url = new URL(SCRIPT_URL);
+        url.searchParams.set("onload", callbackName);
+        script.src = url.href;
         script.async = true;
-        script.defer = true;
-        script.addEventListener("load", ready, { once: true });
+        const nonce =
+          doc.querySelector<HTMLScriptElement>("script[nonce]")?.nonce;
+        if (nonce) script.nonce = nonce;
+        script.addEventListener("load", check, { once: true });
         script.addEventListener("error", onError, { once: true });
+        poll = setInterval(check, API_POLL_INTERVAL_MS);
         try {
           doc.head.append(script);
         } catch {
@@ -315,7 +336,11 @@ export function createBrowserTokenProvider(
           execution: "execute",
           appearance: "interaction-only",
           theme: "auto",
-          size: "flexible",
+          // The provider's flexible widget needs 300px of available width.
+          size:
+            container.getBoundingClientRect().width < 300
+              ? "compact"
+              : "flexible",
           retry: "never",
           "refresh-expired": "never",
           "refresh-timeout": "never",

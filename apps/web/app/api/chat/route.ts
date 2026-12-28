@@ -58,6 +58,18 @@ export async function POST(req: Request) {
   ]);
 
   if (botVerification.isBot) {
+    // A Vercel-era tab can retain the old client bundle after a self-host
+    // cutover. Missing proof on an otherwise exact-origin authenticated
+    // request remains denied, with a concise recovery hint (never a bypass).
+    if (
+      "refreshRequired" in botVerification &&
+      botVerification.refreshRequired
+    ) {
+      return Response.json(
+        { error: "Refresh the page to continue.", code: "refresh_required" },
+        { status: 403 },
+      );
+    }
     return Response.json({ error: "Access denied" }, { status: 403 });
   }
 

@@ -43,11 +43,9 @@ export async function checkBotProtection(action?: BotAction) {
       const { headers } = await import("next/headers");
       const requestHeaders = await headers();
       const token = requestHeaders.get(TURNSTILE_TOKEN_HEADER);
-      if (
-        requestHeaders.get("origin") !== config.origin ||
-        !isTurnstileToken(token)
-      )
-        return denied;
+      if (requestHeaders.get("origin") !== config.origin) return denied;
+      if (token === null) return { ...denied, refreshRequired: true as const };
+      if (!isTurnstileToken(token)) return denied;
       const { readTurnstileIdentity } =
         await import("@/lib/bot-protection/turnstile-session");
       const identity = await readTurnstileIdentity(requestHeaders);
