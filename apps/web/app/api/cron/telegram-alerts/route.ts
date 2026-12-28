@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { getAdminModelAlerts } from "@/lib/db/admin-activity";
-import { getStuckArchivedSessions } from "@/lib/db/sessions";
+import {
+  getStuckArchivedSessions,
+  getRetainedArchivedBoxdMachineCount,
+} from "@/lib/db/sessions";
 import { kickArchiveSandboxStopWorkflow } from "@/lib/sandbox/archive-sandbox-kick";
 import { reapExpiredBoxdSnapshots } from "@/lib/sandbox/snapshot-retention";
 import { ensureAutomationSchedulerRunning } from "@/lib/automations/scheduler-control";
@@ -69,6 +72,23 @@ export async function GET(req: Request) {
     );
   }
 
+  // Verified Boxd deletion remains isolated-canary only. Count database
+  // references without issuing provider requests or retrying a permanent
+  // safety refusal. Legacy snapshot URLs do not prove a current R2 backup.
+  let retainedArchivedBoxdMachineCount: number | null = null;
+  try {
+    retainedArchivedBoxdMachineCount =
+      await getRetainedArchivedBoxdMachineCount();
+    if (retainedArchivedBoxdMachineCount > 0) {
+      console.warn(
+        "[cron/telegram-alerts] Archived Boxd machine references retained:",
+        retainedArchivedBoxdMachineCount,
+      );
+    }
+  } catch (error) {
+    console.error("[cron/telegram-alerts] retained Boxd count failed:", error);
+  }
+
   let overdueAutomationsRekicked = 0;
   try {
     const overdueAutomations = await listOverdueActiveAutomations(10);
@@ -119,6 +139,7 @@ export async function GET(req: Request) {
       ok: true,
       alertCount: alerts.length,
       stuckSessionsRekicked,
+      retainedArchivedBoxdMachineCount,
       overdueAutomationsRekicked,
       automaticReviewsReconciled,
       expiredSnapshotsDeleted,
@@ -130,6 +151,7 @@ export async function GET(req: Request) {
       {
         ok: false,
         stuckSessionsRekicked,
+        retainedArchivedBoxdMachineCount,
         expiredSnapshotsDeleted,
         legacySnapshotCleanupDisabled,
       },

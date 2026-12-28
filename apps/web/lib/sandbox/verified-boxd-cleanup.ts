@@ -14,17 +14,10 @@ import {
   isVerifiedDeleteEnabled,
   hasActiveWorkspaceWriter,
   runVerifiedCleanup,
+  VerifiedDeleteDisabledError,
 } from "./verified-cleanup-core";
 
-/** Expected operator safety refusal before a cleanup claim or provider call. */
-export class VerifiedDeleteDisabledError extends Error {
-  constructor() {
-    super(
-      "Verified VM deletion is disabled for this machine. Machine retained until all workspace writers can be quiesced.",
-    );
-    this.name = "VerifiedDeleteDisabledError";
-  }
-}
+export { VerifiedDeleteDisabledError } from "./verified-cleanup-core";
 
 /** Durable cleanup claim shared by all sessions referencing the same physical VM. */
 export async function cleanupBoxdWorkspace(

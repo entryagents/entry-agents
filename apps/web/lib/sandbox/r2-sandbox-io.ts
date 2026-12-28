@@ -210,7 +210,13 @@ export async function saveVerifiedSandboxWorkspaceToR2(params: {
     "/" +
     id +
     ".tar.gz";
-  const put = r2PresignUrl({ config, method: "PUT", key, expiresSeconds: 900 });
+  const put = r2PresignUrl({
+    config,
+    method: "PUT",
+    key,
+    expiresSeconds: 900,
+    putIfAbsent: true,
+  });
   const get = r2PresignUrl({ config, method: "GET", key, expiresSeconds: 900 });
   const tmp = "/tmp/.entry_verified_" + id + ".tar.gz";
   const prior = params.previous;
@@ -270,6 +276,17 @@ export async function saveVerifiedSandboxWorkspaceToR2(params: {
   const head = await r2HeadObject(config, key);
   if (!head.exists || bytes <= 0 || head.bytes !== bytes)
     throw new Error("R2 archive size verification failed; workspace retained");
+  // The guest readback and HEAD are not an independent host observation.
+  // Destructive cleanup must stream the full stored body, byte count and
+  // digest from R2; routine autosaves keep their existing cost bound.
+  if (
+    params.purpose !== "checkpoint" &&
+    !(await r2VerifyObjectDigest(config, key, bytes, match[2]!))
+  ) {
+    throw new Error(
+      "Independent R2 archive readback failed; workspace retained",
+    );
+  }
   return {
     snapshotUrl: R2_SNAPSHOT_PREFIX + key + "#sha256=" + match[2],
     bytes,

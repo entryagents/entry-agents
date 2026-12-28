@@ -30,7 +30,6 @@ async function finalizeArchivedSandboxStep(
 }> {
   "use step";
 
-  const { connectSandbox } = await import("@entry-agents/sandbox");
   const { getSessionById, updateSession } = await import("@/lib/db/sessions");
 
   const session = await getSessionById(sessionId);
@@ -47,11 +46,23 @@ async function finalizeArchivedSandboxStep(
   if (session.sandboxState.type === "boxd") {
     const { cleanupBoxdWorkspace } =
       await import("@/lib/sandbox/verified-boxd-cleanup");
-    return (await cleanupBoxdWorkspace(sessionId, { requireArchived: true }))
-      ? { action: "stopped" }
-      : { action: "skipped", reason: "workspace-busy" };
+    const { VerifiedDeleteDisabledError } =
+      await import("@/lib/sandbox/verified-cleanup-core");
+    try {
+      return (await cleanupBoxdWorkspace(sessionId, { requireArchived: true }))
+        ? { action: "stopped" }
+        : { action: "skipped", reason: "workspace-busy" };
+    } catch (error) {
+      // A deliberate operator safety gate cannot succeed via a Workflow
+      // retry. Preserve all recovery references. Real failures still throw.
+      if (error instanceof VerifiedDeleteDisabledError) {
+        return { action: "skipped", reason: "verified-delete-disabled" };
+      }
+      throw error;
+    }
   }
   try {
+    const { connectSandbox } = await import("@entry-agents/sandbox");
     const sandbox = await connectSandbox(session.sandboxState);
     if (sandbox.destroy) {
       await sandbox.destroy();

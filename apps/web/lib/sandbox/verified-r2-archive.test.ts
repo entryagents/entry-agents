@@ -29,7 +29,7 @@ test("verified archive preserves hidden, large and nested files and detects read
     );
     writeFileSync(
       join(bin, "curl"),
-      '#!/bin/bash\nif [[ "$*" = *"-X PUT"* ]]; then while [[ "$1" != "--upload-file" ]]; do shift; done; cp "$2" "$REMOTE"; else cat "$REMOTE"; if [[ "$CORRUPT" = 1 ]]; then printf x; fi; fi\n',
+      '#!/bin/bash\nif [[ "$*" = *"-X PUT"* ]]; then [[ "$*" = *"If-None-Match: *"* ]] || exit 22; [[ ! -e "$REMOTE" ]] || exit 22; while [[ "$1" != "--upload-file" ]]; do shift; done; cp "$2" "$REMOTE"; else cat "$REMOTE"; if [[ "$CORRUPT" = 1 ]]; then printf x; fi; fi\n',
       { mode: 0o755 },
     );
     const command = buildVerifiedArchiveCommand(
@@ -50,6 +50,9 @@ test("verified archive preserves hidden, large and nested files and detects read
     });
     expect(result.status).toBe(0);
     expect(result.stdout).toMatch(/^\d+ [a-f0-9]{64}$/);
+    const originalRemote = readFileSync(remote);
+    expect(spawnSync("bash", ["-c", command], { env }).status).not.toBe(0);
+    expect(readFileSync(remote)).toEqual(originalRemote);
     const sha = result.stdout.split(" ")[1]!;
     const same = buildVerifiedArchiveCommand(
       workspace,
@@ -83,8 +86,9 @@ test("verified archive preserves hidden, large and nested files and detects read
       Buffer.alloc(2_000_000, 42),
     );
     expect(
-      spawnSync("bash", ["-c", command], { env: { ...env, CORRUPT: "1" } })
-        .status,
+      spawnSync("bash", ["-c", command], {
+        env: { ...env, REMOTE: join(dir, "corrupt.tar.gz"), CORRUPT: "1" },
+      }).status,
     ).not.toBe(0);
     expect(
       spawnSync(

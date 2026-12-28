@@ -276,8 +276,12 @@ export function r2PresignUrl(params: {
   method: "GET" | "PUT";
   key: string;
   expiresSeconds?: number;
+  /** Bind the create-once condition to the signature; only valid for PUT. */
+  putIfAbsent?: boolean;
   now?: Date;
 }): string {
+  if (params.putIfAbsent && params.method !== "PUT")
+    throw new Error("Conditional create is only valid for PUT");
   const now = params.now ?? new Date();
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
   const dateStamp = amzDate.slice(0, 8);
@@ -293,13 +297,14 @@ export function r2PresignUrl(params: {
     .map((seg) => encodeRfc3986(seg))
     .join("/");
 
+  const signedHeaders = params.putIfAbsent ? "host;if-none-match" : "host";
   const credentialScope = `${dateStamp}/${region}/${service}/aws4_request`;
   const queryParams: Record<string, string> = {
     "X-Amz-Algorithm": "AWS4-HMAC-SHA256",
     "X-Amz-Credential": `${params.config.accessKeyId}/${credentialScope}`,
     "X-Amz-Date": amzDate,
     "X-Amz-Expires": String(expires),
-    "X-Amz-SignedHeaders": "host",
+    "X-Amz-SignedHeaders": signedHeaders,
   };
 
   const canonicalQuery = Object.entries(queryParams)
@@ -307,13 +312,14 @@ export function r2PresignUrl(params: {
     .map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`)
     .join("&");
 
-  const canonicalHeaders = `host:${host}\n`;
+  const canonicalHeaders =
+    `host:${host}\n` + (params.putIfAbsent ? "if-none-match:*\n" : "");
   const canonicalRequest = [
     params.method,
     canonicalUri,
     canonicalQuery,
     canonicalHeaders,
-    "host",
+    signedHeaders,
     "UNSIGNED-PAYLOAD",
   ].join("\n");
 
