@@ -66,12 +66,6 @@ function PlanEconomicsTooltip({
       </p>
       <div className="space-y-1 font-mono tabular-nums">
         <div className="flex items-center justify-between gap-4">
-          <span className="font-sans text-muted-foreground">Est. MRR</span>
-          <span className="text-emerald-600 dark:text-emerald-400">
-            {formatUsdNum(row.mrrUsd)}
-          </span>
-        </div>
-        <div className="flex items-center justify-between gap-4">
           <span className="font-sans text-muted-foreground">30d LLM cost</span>
           <span className="text-foreground">
             {formatUsdNum(row.llmSpend30dUsd)}
@@ -277,27 +271,18 @@ export function AdminEconomicsPanel({
         <div className="rounded-xl border border-border bg-card p-4">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-muted-foreground">
-              Est. gross margin (30d)
+              Recorded LLM cost (30d)
             </span>
             <TrendingUp
               className="size-4 text-muted-foreground"
               strokeWidth={1.5}
             />
           </div>
-          <p
-            className={`mt-2 font-mono text-2xl font-medium tracking-tight tabular-nums ${
-              economics.grossMarginPct >= 50
-                ? "text-emerald-600 dark:text-emerald-400"
-                : economics.grossMarginPct >= 0
-                  ? "text-foreground"
-                  : "text-destructive"
-            }`}
-          >
-            {economics.grossMarginPct.toFixed(1)}%
+          <p className="mt-2 font-mono text-2xl font-medium tracking-tight tabular-nums">
+            {formatUsdNum(economics.llmCost30dUsd)}
           </p>
-          <p className="mt-1 font-mono text-xs tabular-nums text-muted-foreground">
-            {formatUsdNum(economics.netContribution30dUsd)} net ·{" "}
-            {formatUsdNum(economics.llmCost30dUsd)} LLM
+          <p className="mt-1 text-xs text-muted-foreground">
+            Revenue and margin not verified
           </p>
         </div>
 
@@ -565,24 +550,19 @@ export function AdminEconomicsPanel({
         </div>
       </div>
 
-      {/* Plan Unit Economics: MRR vs 30d LLM Cost */}
+      {/* Plan usage costs */}
       {economics.planEconomics.length > 0 ? (
         <div className="overflow-hidden rounded-xl border border-border bg-card">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
             <div>
               <h3 className="text-sm font-medium text-foreground">
-                Plan unit economics (30d)
+                Recorded plan usage (30d)
               </h3>
               <p className="text-xs text-muted-foreground">
-                Estimated monthly subscription revenue compared against actual
-                30d LLM provider spend by plan tier
+                Recorded LLM usage costs by plan. Not cash revenue.
               </p>
             </div>
             <div className="flex items-center gap-3 text-xs text-muted-foreground">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="size-2 rounded-full bg-emerald-500" />
-                Est. MRR
-              </span>
               <span className="inline-flex items-center gap-1.5">
                 <span className="size-2 rounded-full bg-stone-500" />
                 30d LLM cost
@@ -621,12 +601,6 @@ export function AdminEconomicsPanel({
                     content={<PlanEconomicsTooltip />}
                   />
                   <Bar
-                    dataKey="mrrUsd"
-                    fill="#10b981"
-                    radius={[4, 4, 0, 0]}
-                    maxBarSize={28}
-                  />
-                  <Bar
                     dataKey="llmSpend30dUsd"
                     fill="#78716c"
                     radius={[4, 4, 0, 0]}
@@ -642,9 +616,6 @@ export function AdminEconomicsPanel({
                   <tr className="border-b border-border/70 text-muted-foreground">
                     <th className="py-2 pr-3 font-medium">Plan</th>
                     <th className="py-2 px-3 text-right font-medium">Users</th>
-                    <th className="py-2 px-3 text-right font-medium">
-                      Est. MRR
-                    </th>
                     <th className="py-2 px-3 text-right font-medium">
                       30d LLM cost
                     </th>
@@ -665,9 +636,6 @@ export function AdminEconomicsPanel({
                       <td className="py-2.5 px-3 text-right text-foreground">
                         {formatCount(row.users)}
                       </td>
-                      <td className="py-2.5 px-3 text-right text-emerald-600 dark:text-emerald-400">
-                        {formatUsdNum(row.mrrUsd)}
-                      </td>
                       <td className="py-2.5 px-3 text-right text-foreground">
                         {formatUsdNum(row.llmSpend30dUsd)}
                       </td>
@@ -681,26 +649,6 @@ export function AdminEconomicsPanel({
                   ))}
                 </tbody>
               </table>
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-2.5 text-xs text-muted-foreground">
-                <span>
-                  Est. 30d revenue (MRR + top-ups):{" "}
-                  <span className="font-mono font-medium tabular-nums text-foreground">
-                    {formatUsdNum(economics.estimatedRevenue30dUsd)}
-                  </span>
-                </span>
-                <span>
-                  Net contribution:{" "}
-                  <span
-                    className={`font-mono font-medium tabular-nums ${
-                      economics.netContribution30dUsd >= 0
-                        ? "text-emerald-600 dark:text-emerald-400"
-                        : "text-destructive"
-                    }`}
-                  >
-                    {formatUsdNum(economics.netContribution30dUsd)}
-                  </span>
-                </span>
-              </div>
             </div>
           </div>
         </div>

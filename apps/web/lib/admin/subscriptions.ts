@@ -1,5 +1,7 @@
 import "server-only";
 
+import { recordedPeriodEndAt } from "@/lib/admin/subscription-reporting";
+
 import { and, count, desc, eq, gte } from "drizzle-orm";
 import {
   getBachsEnvironmentStatus,
@@ -7,7 +9,6 @@ import {
 } from "@/lib/billing/bachs";
 import {
   PLAN_CATALOG,
-  addOneCalendarMonth,
   getPlanDefinition,
   resolveProductIdForPlan,
 } from "@/lib/billing/plans";
@@ -34,7 +35,7 @@ export interface AdminSubscriptionRow {
   customerCode: string | null;
   subscriptionCode: string | null;
   billingCycleAnchor: string | null;
-  nextRenewalAt: string | null;
+  recordedPeriodEndAt: string | null;
   dailyMessages24h: number;
   spend5hCents: number;
   spend7dCents: number;
@@ -66,8 +67,7 @@ export interface AdminGlobalLedgerRow {
 }
 
 export interface AdminSubscriptionOverview {
-  estimatedMrrCents: number;
-  paidCount: number;
+  nonFreeCount: number;
   freeCount: number;
   planCounts: Record<string, number>;
   totalActiveSessions: number;
@@ -114,6 +114,7 @@ export async function getAdminSubscriptionOverview(): Promise<AdminSubscriptionO
         billingCustomerCode: users.billingCustomerCode,
         billingSubscriptionCode: users.billingSubscriptionCode,
         billingCycleAnchor: users.billingCycleAnchor,
+        currentPeriodEnd: users.currentPeriodEnd,
       })
       .from(users)
       .orderBy(desc(users.createdAt))
@@ -231,8 +232,7 @@ export async function getAdminSubscriptionOverview(): Promise<AdminSubscriptionO
     activeSessionRows.map((r) => [r.userId, Number(r.total) || 0]),
   );
 
-  let estimatedMrrCents = 0;
-  let paidCount = 0;
+  let nonFreeCount = 0;
   let freeCount = 0;
   let totalActiveSessions = 0;
   let twoVcpuUsers = 0;
@@ -244,8 +244,7 @@ export async function getAdminSubscriptionOverview(): Promise<AdminSubscriptionO
     if (plan.id === "free") {
       freeCount += 1;
     } else {
-      paidCount += 1;
-      estimatedMrrCents += plan.priceUsdCents;
+      nonFreeCount += 1;
     }
 
     const activeSessions = sessionMap.get(u.id) ?? 0;
@@ -262,9 +261,8 @@ export async function getAdminSubscriptionOverview(): Promise<AdminSubscriptionO
 
     const spend = spendMap.get(u.id);
     const anchorIso = toValidIsoString(u.billingCycleAnchor);
-    const nextRenewalAt = anchorIso
-      ? toValidIsoString(addOneCalendarMonth(anchorIso))
-      : null;
+    // A billing cycle anchor is not a provider-authorized renewal date.
+    // Older grants may have no explicitly recorded end. Keep that unknown.
 
     return {
       id: u.id,
@@ -279,7 +277,7 @@ export async function getAdminSubscriptionOverview(): Promise<AdminSubscriptionO
       customerCode: u.billingCustomerCode ?? null,
       subscriptionCode: u.billingSubscriptionCode ?? null,
       billingCycleAnchor: anchorIso,
-      nextRenewalAt,
+      recordedPeriodEndAt: recordedPeriodEndAt(u.currentPeriodEnd),
       dailyMessages24h: dailyMsgMap.get(u.id) ?? 0,
       spend5hCents: spend?.spend5h ?? 0,
       spend7dCents: spend?.spend7d ?? 0,
@@ -314,8 +312,7 @@ export async function getAdminSubscriptionOverview(): Promise<AdminSubscriptionO
   );
 
   return {
-    estimatedMrrCents,
-    paidCount,
+    nonFreeCount,
     freeCount,
     planCounts,
     totalActiveSessions,
