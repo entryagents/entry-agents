@@ -170,11 +170,25 @@ const inspectExistingBoxdMachine = mock(
     found: false,
   }),
 );
+const prepareVerifiedExistingBoxdDeletion = mock(
+  async (_machineId: string) => ({
+    scope: Object.fromEntries(
+      ["endpoint", "account", "zone", "org", "machine", "owner", "name"].map(
+        (f) => [f, "a".repeat(64)],
+      ),
+    ) as import("@entry-agents/sandbox").VerifiedDeleteScope,
+    deleteAndConfirm: destroy,
+  }),
+);
+const confirmVerifiedExistingBoxdDeletion = mock(
+  async (_marker: string, _machineId: string) => false,
+);
 mock.module("@entry-agents/sandbox", () => ({
   ...realSandbox,
   connectSandbox,
   inspectExistingBoxdMachine,
-  deleteVerifiedExistingBoxdMachine: destroy,
+  prepareVerifiedExistingBoxdDeletion,
+  confirmVerifiedExistingBoxdDeletion,
 }));
 const saveVerifiedSandboxWorkspaceToR2 = mock(async (_input: unknown) => {
   steps.push("archive");
@@ -208,6 +222,8 @@ describe("verified cleanup exact-machine ownership", () => {
       destroy,
       connectSandbox,
       inspectExistingBoxdMachine,
+      prepareVerifiedExistingBoxdDeletion,
+      confirmVerifiedExistingBoxdDeletion,
       saveVerifiedSandboxWorkspaceToR2,
       verifyPreviousMachineArchive,
     ])
@@ -337,12 +353,9 @@ describe("verified cleanup exact-machine ownership", () => {
     expect(row.lifecycleState).toBe("hibernating");
     expect(row.sandboxState?.machineId).toBe(REPLACEMENT_MACHINE);
     expect(row.snapshotSizeBytes).toBe(42);
-    inspectExistingBoxdMachine.mockResolvedValueOnce({
-      found: true,
-      id: REPLACEMENT_MACHINE,
-    });
+    confirmVerifiedExistingBoxdDeletion.mockResolvedValueOnce(false);
     expect(await cleanupBoxdWorkspace(SESSION_ID)).toBe(false);
-    inspectExistingBoxdMachine.mockRejectedValueOnce(
+    confirmVerifiedExistingBoxdDeletion.mockRejectedValueOnce(
       new Error("provider unavailable"),
     );
     await expect(cleanupBoxdWorkspace(SESSION_ID)).rejects.toThrow(
@@ -351,9 +364,11 @@ describe("verified cleanup exact-machine ownership", () => {
     expect(row.lifecycleRunId).toBe(marker);
     expect(destroy).toHaveBeenCalledTimes(1);
     expect(connectSandbox).toHaveBeenCalledTimes(1);
-    expect(inspectExistingBoxdMachine).toHaveBeenCalledWith(
+    expect(confirmVerifiedExistingBoxdDeletion).toHaveBeenCalledWith(
+      marker!,
       REPLACEMENT_MACHINE,
     );
+    expect(inspectExistingBoxdMachine).not.toHaveBeenCalled();
     expect(await cleanupBoxdWorkspace(SESSION_ID)).toBe(false);
     expect(row.sandboxState?.machineId).toBe(REPLACEMENT_MACHINE);
     expect(row.lifecycleRunId).toBe(marker);
@@ -381,12 +396,89 @@ describe("verified cleanup exact-machine ownership", () => {
       bytes: row.snapshotSizeBytes,
       createdAt: row.snapshotCreatedAt,
     }).toEqual(receipt);
-    expect(inspectExistingBoxdMachine).toHaveBeenCalledTimes(4);
+    expect(confirmVerifiedExistingBoxdDeletion).toHaveBeenCalledTimes(4);
+    expect(inspectExistingBoxdMachine).not.toHaveBeenCalled();
     expect(verifyPreviousMachineArchive).not.toHaveBeenCalled();
     expect(saveVerifiedSandboxWorkspaceToR2).toHaveBeenCalledTimes(1);
     expect(row.lifecycleRunId).toBe(marker);
     expect(row.sandboxState?.machineId).toBe(REPLACEMENT_MACHINE);
     expect(destroy).toHaveBeenCalledTimes(1);
+  });
+
+  test("positive scoped deletion evidence and immutable archive settle exact marker only", async () => {
+    destroy.mockRejectedValueOnce(new Error("timeout"));
+    await expect(cleanupBoxdWorkspace(SESSION_ID)).rejects.toThrow("timeout");
+    const marker = row.lifecycleRunId!;
+    expect(marker).toStartWith("verified-cleanup:delete:v2:");
+    confirmVerifiedExistingBoxdDeletion.mockResolvedValueOnce(true);
+    verifyPreviousMachineArchive.mockResolvedValueOnce(false);
+    expect(await cleanupBoxdWorkspace(SESSION_ID)).toBe(false);
+    expect(row.lifecycleRunId).toBe(marker);
+    confirmVerifiedExistingBoxdDeletion.mockResolvedValueOnce(true);
+    verifyPreviousMachineArchive.mockResolvedValueOnce(true);
+    expect(await cleanupBoxdWorkspace(SESSION_ID)).toBe(true);
+    expect(row.lifecycleRunId).toBeNull();
+    expect(row.sandboxState).toBeNull();
+    expect(row.snapshotSizeBytes).toBe(42);
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(connectSandbox).toHaveBeenCalledTimes(1);
+    expect(verifyPreviousMachineArchive).toHaveBeenCalledTimes(2);
+  });
+
+  test("archive pointer changed during positive proof cannot finalize or replay DELETE", async () => {
+    destroy.mockRejectedValueOnce(new Error("timeout"));
+    await expect(cleanupBoxdWorkspace(SESSION_ID)).rejects.toThrow("timeout");
+    const marker = row.lifecycleRunId;
+    confirmVerifiedExistingBoxdDeletion.mockResolvedValueOnce(true);
+    verifyPreviousMachineArchive.mockImplementationOnce(async () => {
+      row.snapshotUrl = "r2:changed";
+      return true;
+    });
+    await expect(cleanupBoxdWorkspace(SESSION_ID)).rejects.toThrow(
+      "Workspace cleanup claim changed",
+    );
+    expect(row.lifecycleRunId).toBe(marker);
+    expect(row.sandboxState?.machineId).toBe(REPLACEMENT_MACHINE);
+    expect(destroy).toHaveBeenCalledTimes(1);
+  });
+
+  test("replaced archive pointer before restart cannot establish receipt proof or download", async () => {
+    destroy.mockRejectedValueOnce(new Error("timeout"));
+    await expect(cleanupBoxdWorkspace(SESSION_ID)).rejects.toThrow("timeout");
+    const marker = row.lifecycleRunId;
+    row.snapshotUrl = "r2:changed-before-restart";
+    expect(await cleanupBoxdWorkspace(SESSION_ID)).toBe(false);
+    expect(row.lifecycleRunId).toBe(marker);
+    expect(confirmVerifiedExistingBoxdDeletion).not.toHaveBeenCalled();
+    expect(verifyPreviousMachineArchive).not.toHaveBeenCalled();
+    expect(destroy).toHaveBeenCalledTimes(1);
+  });
+
+  test("legacy unbound marker cannot finalize or hash R2 even on exact GET 404", async () => {
+    destroy.mockRejectedValueOnce(new Error("timeout"));
+    await expect(cleanupBoxdWorkspace(SESSION_ID)).rejects.toThrow("timeout");
+    row.lifecycleRunId = "verified-cleanup:delete:legacy-fixture";
+    expect(await cleanupBoxdWorkspace(SESSION_ID)).toBe(false);
+    expect(row.lifecycleRunId).toBe("verified-cleanup:delete:legacy-fixture");
+    expect(inspectExistingBoxdMachine).toHaveBeenCalledWith(
+      REPLACEMENT_MACHINE,
+    );
+    expect(confirmVerifiedExistingBoxdDeletion).not.toHaveBeenCalled();
+    expect(verifyPreviousMachineArchive).not.toHaveBeenCalled();
+    expect(destroy).toHaveBeenCalledTimes(1);
+  });
+
+  test("unproven provider scope prevents persistence and dispatch", async () => {
+    prepareVerifiedExistingBoxdDeletion.mockRejectedValueOnce(
+      new Error("scope unproven"),
+    );
+    await expect(cleanupBoxdWorkspace(SESSION_ID)).rejects.toThrow(
+      "scope unproven",
+    );
+    expect(row.lifecycleState).toBe("failed");
+    expect(row.lifecycleRunId).toBeNull();
+    expect(row.sandboxState?.machineId).toBe(REPLACEMENT_MACHINE);
+    expect(destroy).not.toHaveBeenCalled();
   });
 
   test("lost transaction commit acknowledgement cannot dispatch or clear the persisted marker", async () => {

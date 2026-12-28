@@ -2,7 +2,11 @@ import "server-only";
 import {
   connectSandbox,
   inspectExistingBoxdMachine,
-  deleteVerifiedExistingBoxdMachine,
+  prepareVerifiedExistingBoxdDeletion,
+  confirmVerifiedExistingBoxdDeletion,
+  encodeVerifiedDeleteReceipt,
+  decodeVerifiedDeleteReceipt,
+  matchesVerifiedDeleteArchive,
   type Sandbox,
 } from "@entry-agents/sandbox";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
@@ -10,7 +14,10 @@ import { db } from "@/lib/db/client";
 import type { DrizzleClient } from "@/lib/db/client-impl";
 import { chats, sessions } from "@/lib/db/schema";
 import { getSessionById } from "@/lib/db/sessions";
-import { saveVerifiedSandboxWorkspaceToR2 } from "./r2-sandbox-io";
+import {
+  saveVerifiedSandboxWorkspaceToR2,
+  verifyPreviousMachineArchive,
+} from "./r2-sandbox-io";
 import { clearSandboxResumeState } from "./utils";
 import {
   isVerifiedDeleteEnabled,
@@ -159,6 +166,9 @@ export async function cleanupBoxdWorkspace(
         createdAt: session.snapshotCreatedAt,
       }
     : null;
+  let preparation:
+    | Awaited<ReturnType<typeof prepareVerifiedExistingBoxdDeletion>>
+    | undefined;
   const verifyClaim = async (
     snapshot?: { snapshotUrl: string; bytes: number },
     finish = false,
@@ -211,8 +221,14 @@ export async function cleanupBoxdWorkspace(
       )
         throw new Error("Workspace became active; retaining state");
       if (snapshot) {
-        const dispatchClaim = "verified-cleanup:delete:" + crypto.randomUUID();
+        if (!preparation)
+          throw new Error("Provider deletion scope was not captured");
         const createdAt = new Date();
+        const dispatchClaim = encodeVerifiedDeleteReceipt(
+          preparation.scope,
+          snapshot,
+          createdAt.getTime(),
+        );
         await tx
           .update(sessions)
           .set({
@@ -272,18 +288,40 @@ export async function cleanupBoxdWorkspace(
         )
       )
         return false;
-      // GET is exact-ID only; a present or mismatched result never permits
-      // another delete or wake. Provider transport errors retain the marker.
-      const observed = await inspectExistingBoxdMachine(machineId);
-      if (observed.found) return false;
-      // Do not reread the full R2 archive here: no provider observation in
-      // this path can settle the unknown outcome, and the prior verified
-      // archive receipt must remain unchanged until scoped operator settlement.
-      // A generic 404 under potentially changed organization/credentials is
-      // not authenticated stable-scope absence. Even verified R2 bytes cannot
-      // resolve that ambiguity. Retain both references for scoped operator
-      // settlement; never replay DELETE or wake the machine.
-      return false;
+      // Legacy/unbound markers never settle on a generic 404. Keep a
+      // read-only diagnostic for them; no additional archive traffic.
+      if (!decodeVerifiedDeleteReceipt(pendingDelete)) {
+        await inspectExistingBoxdMachine(machineId);
+        return false;
+      }
+      if (
+        !matchesVerifiedDeleteArchive(
+          pendingDelete,
+          {
+            snapshotUrl: expectedArchive.snapshotUrl,
+            bytes: expectedArchive.bytes,
+          },
+          expectedArchive.createdAt,
+        )
+      )
+        return false;
+      // Only an exact authenticated positive history record PLUS absence can
+      // enable a full archive readback. Failures retain the marker and handle.
+      if (
+        !(await confirmVerifiedExistingBoxdDeletion(pendingDelete, machineId))
+      )
+        return false;
+      if (
+        !(await verifyPreviousMachineArchive({
+          snapshotUrl: expectedArchive.snapshotUrl,
+          bytes: expectedArchive.bytes,
+          userId: session.userId,
+          machineId,
+        }))
+      )
+        return false;
+      await verifyClaim(undefined, true);
+      return true;
     }
     await runVerifiedCleanup<Sandbox>({
       connectExisting: async () => {
@@ -309,12 +347,17 @@ export async function cleanupBoxdWorkspace(
           projectId: session.projectId,
           machineId,
         }),
-      persistVerified: (backup) => verifyClaim(backup),
+      persistVerified: async (backup) => {
+        preparation = await prepareVerifiedExistingBoxdDeletion(machineId);
+        await verifyClaim(backup);
+      },
       // Missing under current credentials can be a masked 404. A previously
       // verified archive is not proof that the current provider scope matches.
       verifyPrevious: async () => false,
       deleteAndConfirm: async () => {
-        await deleteVerifiedExistingBoxdMachine(machineId);
+        if (!preparation)
+          throw new Error("Provider deletion scope was not captured");
+        await preparation.deleteAndConfirm();
       },
       finish: () => verifyClaim(undefined, true),
     });
