@@ -77,6 +77,31 @@ export function addAnchoredUtcMonths(
 }
 
 /**
+ * Reports the recorded paid pass, not a recurring usage/pacing window.
+ * A legacy account without provider periods has a single pass starting at
+ * its last billing cycle anchor. Advancing it with now would invent a renewal.
+ * Use the same anchor and cadence as entitlement expiry. Provider status
+ * events can change period dates without a collection, including end-only
+ * updates where the old start still matches the anchor.
+ */
+export function resolvePaidPassPeriod(params: {
+  cadence: BillingCycleCadence;
+  billingCycleAnchor?: Date | string | number | null;
+}): { periodStart: Date; periodEnd: Date } | null {
+  if (params.cadence === "free") return null;
+
+  const anchor = toValidDate(params.billingCycleAnchor);
+  if (!anchor) return null;
+  return {
+    periodStart: anchor,
+    periodEnd:
+      params.cadence === "weekly"
+        ? new Date(anchor.getTime() + SEVEN_DAYS_MS)
+        : addAnchoredUtcMonths(anchor, 1),
+  };
+}
+
+/**
  * Resolves the authoritative `[periodStart, periodEnd)` billing window:
  * 1. Primary (Paid Bachs subscriptions): trusts verified Bachs UTC boundaries
  *    (`current_period_start` / `current_period_end`, fallback `previously_billed_at` /

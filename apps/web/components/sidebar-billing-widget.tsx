@@ -424,11 +424,19 @@ export function DesktopCodexBillingStatus() {
         })}
       </div>
 
-      {data.expiresAt && new Date(data.expiresAt).getTime() > Date.now() ? (
+      {data.plan !== "free" ? (
         <div className="mt-2 flex items-center justify-between border-t border-border/50 pt-1.5 text-[11px] text-muted-foreground">
-          <span>Pass ends</span>
+          <span>
+            {!data.expiresAt
+              ? "Pass end"
+              : new Date(data.expiresAt).getTime() > Date.now()
+                ? "Pass ends"
+                : "Last pass ended"}
+          </span>
           <span className="font-mono tabular-nums text-foreground/80">
-            {formatExpirationDate(data.expiresAt)}
+            {data.expiresAt
+              ? formatExpirationDate(data.expiresAt)
+              : "Unavailable"}
           </span>
         </div>
       ) : null}
