@@ -284,11 +284,7 @@ export function SessionHeader() {
         )}
 
         {!session.archivedReview && (
-          <span
-            className="topbar-panel"
-            data-away={gitPanelOpen || undefined}
-            inert={gitPanelOpen && !isMobile ? true : undefined}
-          >
+          <span className="topbar-panel" data-away={gitPanelOpen || undefined}>
             <Tooltip>
               <TooltipTrigger asChild>
                 <button
