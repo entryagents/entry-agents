@@ -105,8 +105,6 @@ export async function GET(req: Request) {
   const resolvedPeriod = resolvePaidPassPeriod({
     cadence: plan.cadence,
     billingCycleAnchor: anchorDate,
-    currentPeriodStart: userMeta?.currentPeriodStart,
-    currentPeriodEnd: userMeta?.currentPeriodEnd,
   });
   const expiresAt = resolvedPeriod?.periodEnd.toISOString() ?? null;
 

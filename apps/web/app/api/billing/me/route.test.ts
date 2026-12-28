@@ -1,9 +1,10 @@
 import { expect, mock, test } from "bun:test";
 
 let failRoleLookup = true;
-const anchor = new Date("2026-11-27T19:41:29.000Z");
+let anchor: Date | null = new Date("2026-11-27T19:41:29.000Z");
+let plan = "entry";
 const expire = mock(async () => ({
-  plan: "entry",
+  plan,
   billingCycleAnchor: anchor,
   creditBalanceCents: 1234,
 }));
@@ -31,8 +32,8 @@ mock.module("@/lib/billing/credit-ledger", () => ({
 }));
 const userMeta = {
   billingAnchorAt: null,
-  currentPeriodStart: null,
-  currentPeriodEnd: null,
+  currentPeriodStart: null as Date | null,
+  currentPeriodEnd: null as Date | null,
   subscriptionStatus: null,
   cancelAtPeriodEnd: false,
   autoStepDownOnOverflow: true,
@@ -69,9 +70,58 @@ test("legacy administrator GET returns unchanged expired pass and retains admin 
   expect(body.plan).toBe("entry");
   expect(body.creditBalanceCents).toBe(1234);
   expect(body.planCreditCents).toBe(0);
-  expect(body.billingCycleAnchor).toBe(anchor.toISOString());
-  expect(body.currentPeriodStart).toBe(anchor.toISOString());
+  expect(body.billingCycleAnchor).toBe(anchor!.toISOString());
+  expect(body.currentPeriodStart).toBe(anchor!.toISOString());
   expect(body.currentPeriodEnd).toBe("2026-12-27T19:41:29.000Z");
   expect(body.expiresAt).toBe("2026-12-27T19:41:29.000Z");
   expect(expire).toHaveBeenCalledWith("admin-test", { isAdmin: true });
+});
+
+test("provider period-only webhook metadata never extends or shortens paid-pass display", async () => {
+  failRoleLookup = false;
+  anchor = new Date("2026-11-27T19:41:29.000Z");
+  plan = "entry";
+  // Created/updated webhook can advance end, retain old matching start,
+  // omit start, or supply an earlier end without a new charge.
+  for (const [start, end] of [
+    ["2026-11-27T19:41:29.000Z", "2026-12-27T19:41:29.000Z"],
+    ["2026-11-27T19:41:29.000Z", "2027-01-27T19:41:29.000Z"],
+    [null, "2027-01-27T19:41:29.000Z"],
+    ["2026-12-27T19:41:29.000Z", "2027-01-27T19:41:29.000Z"],
+    ["2026-11-27T19:41:29.000Z", "2026-12-01T19:41:29.000Z"],
+  ] as const) {
+    userMeta.currentPeriodStart = start ? new Date(start) : null;
+    userMeta.currentPeriodEnd = new Date(end);
+    const result = await GET(new Request("https://entry.test/api/billing/me"));
+    expect(result.status).toBe(200);
+    const body = await result.json();
+    expect(body.currentPeriodStart).toBe(anchor.toISOString());
+    expect(body.currentPeriodEnd).toBe("2026-12-27T19:41:29.000Z");
+    expect(body.expiresAt).toBe("2026-12-27T19:41:29.000Z");
+  }
+});
+
+test("later manual monthly anchor overrides overlapping old weekly metadata", async () => {
+  failRoleLookup = false;
+  anchor = new Date("2026-12-20T01:23:46.403Z");
+  plan = "sprint_monthly";
+  userMeta.currentPeriodStart = new Date("2026-12-13T01:36:40.540Z");
+  userMeta.currentPeriodEnd = new Date("2026-12-20T01:36:40.540Z");
+  const result = await GET(new Request("https://entry.test/api/billing/me"));
+  const body = await result.json();
+  expect(body.currentPeriodStart).toBe(anchor.toISOString());
+  expect(body.expiresAt).toBe("2027-01-20T01:23:46.403Z");
+});
+
+test("no cycle anchor means no known pass even if provider supplies full future metadata", async () => {
+  failRoleLookup = false;
+  anchor = null;
+  plan = "entry";
+  userMeta.currentPeriodStart = new Date("2026-12-27T19:41:29.000Z");
+  userMeta.currentPeriodEnd = new Date("2027-01-27T19:41:29.000Z");
+  const result = await GET(new Request("https://entry.test/api/billing/me"));
+  const body = await result.json();
+  expect(body.currentPeriodStart).toBeNull();
+  expect(body.currentPeriodEnd).toBeNull();
+  expect(body.expiresAt).toBeNull();
 });

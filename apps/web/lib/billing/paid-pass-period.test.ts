@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { shouldAutoRevertToFree } from "./plans";
 import {
   resolveBillingPeriod,
   resolvePaidPassPeriod,
@@ -49,39 +50,6 @@ test("weekly and calendar monthly pass expiry is fixed in UTC", () => {
   }
 });
 
-test("recorded provider expiry wins only when its start matches a recorded cycle anchor", () => {
-  const currentPeriodStart = "2026-02-15T11:00:00.000Z";
-  const currentPeriodEnd = "2026-03-17T12:00:00.000Z";
-  const full = resolvePaidPassPeriod({
-    cadence: "monthly",
-    billingCycleAnchor: currentPeriodStart,
-    currentPeriodStart,
-    currentPeriodEnd,
-  });
-  expect(full?.periodStart?.toISOString()).toBe(currentPeriodStart);
-  expect(full?.periodEnd.toISOString()).toBe(currentPeriodEnd);
-  const partial = resolvePaidPassPeriod({
-    cadence: "monthly",
-    currentPeriodEnd,
-  });
-  expect(partial).toBeNull();
-  expect(
-    resolvePaidPassPeriod({
-      cadence: "monthly",
-      currentPeriodStart,
-      currentPeriodEnd,
-    }),
-  ).toBeNull();
-  const anchoredPartial = resolvePaidPassPeriod({
-    cadence: "monthly",
-    billingCycleAnchor: currentPeriodStart,
-    currentPeriodEnd,
-  });
-  expect(anchoredPartial?.periodEnd.toISOString()).toBe(
-    "2026-03-15T11:00:00.000Z",
-  );
-});
-
 test("unknown or free records do not synthesize a new period", () => {
   expect(resolvePaidPassPeriod({ cadence: "monthly" })).toBeNull();
   expect(
@@ -89,53 +57,25 @@ test("unknown or free records do not synthesize a new period", () => {
   ).toBeNull();
   expect(
     resolvePaidPassPeriod({
-      cadence: "monthly",
-      currentPeriodStart: "2026-03-01",
-      currentPeriodEnd: "2026-02-01",
-    }),
-  ).toBeNull();
-  expect(
-    resolvePaidPassPeriod({
       cadence: "free",
       billingCycleAnchor: "2026-01-01",
-      currentPeriodEnd: "2026-03-01",
     }),
   ).toBeNull();
 });
 
-test("a later recorded cycle anchor supersedes an older expired period", () => {
-  const pass = resolvePaidPassPeriod({
-    cadence: "monthly",
-    billingCycleAnchor: "2026-04-01T00:00:00.000Z",
-    currentPeriodStart: "2026-02-01",
-    currentPeriodEnd: "2026-03-01",
-  });
-  expect(pass?.periodStart?.toISOString()).toBe("2026-04-01T00:00:00.000Z");
-  expect(pass?.periodEnd.toISOString()).toBe("2026-05-01T00:00:00.000Z");
-});
-
-test("a newer manual monthly anchor overrides the previous weekly provider period even if they overlap", () => {
-  const currentPeriodStart = "2026-12-13T01:36:40.540Z";
-  const currentPeriodEnd = "2026-12-20T01:36:40.540Z";
-  const billingCycleAnchor = "2026-12-20T01:23:46.403Z";
-  const period = resolvePaidPassPeriod({
-    cadence: "monthly",
-    billingCycleAnchor,
-    currentPeriodStart,
-    currentPeriodEnd,
-  });
-  expect(period?.periodStart?.toISOString()).toBe(billingCycleAnchor);
-  expect(period?.periodEnd.toISOString()).toBe("2027-01-20T01:23:46.403Z");
-});
-
-test("provider-announced next period without a new collection does not advance the pass", () => {
-  const billingCycleAnchor = "2026-12-01T00:00:00.000Z";
-  const period = resolvePaidPassPeriod({
-    cadence: "monthly",
-    billingCycleAnchor,
-    currentPeriodStart: "2027-01-01T00:00:00.000Z",
-    currentPeriodEnd: "2027-02-01T00:00:00.000Z",
-  });
-  expect(period?.periodStart?.toISOString()).toBe(billingCycleAnchor);
-  expect(period?.periodEnd.toISOString()).toBe("2027-01-01T00:00:00.000Z");
+test("actual expiry enforcement and pass display use identical UTC date boundaries", () => {
+  for (const [plan, cadence, anchor] of [
+    ["sprint_weekly", "weekly", "2026-03-07T10:00:00.000Z"],
+    ["entry", "monthly", "2026-01-31T14:30:00.000Z"],
+    ["builder_monthly", "monthly", "2028-01-31T08:00:00.000Z"],
+    ["sprint_monthly", "monthly", "2026-12-20T01:23:46.403Z"],
+  ] as const) {
+    const end = resolvePaidPassPeriod({
+      cadence,
+      billingCycleAnchor: anchor,
+    })!.periodEnd.getTime();
+    expect(shouldAutoRevertToFree(plan, anchor, end - 1)).toBe(false);
+    expect(shouldAutoRevertToFree(plan, anchor, end)).toBe(false);
+    expect(shouldAutoRevertToFree(plan, anchor, end + 1)).toBe(true);
+  }
 });
