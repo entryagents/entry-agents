@@ -53,41 +53,90 @@ Object.assign(window, {
   },
 });
 
-const user = { id: "fixture-user", username: "fixture", avatar: "" };
+const user = {
+  id: "fixture-user",
+  username: "fixture",
+  email: undefined,
+  avatar: "",
+};
 const now = new Date("2026-01-01T00:00:00Z");
-const sessions = Array.from({ length: 15 }, (_, index) => ({
-  id: `session-${index}`,
-  title: `Session ${index}`,
-  projectId: null,
-  status: "active",
+const sessions = Array.from(
+  { length: 15 },
+  (_, index): SessionWithUnread => ({
+    id: `session-${index}`,
+    title: `Session ${index}`,
+    projectId: null,
+    status: "completed",
+    kind: "interactive",
+    repoOwner: null,
+    repoName: null,
+    branch: null,
+    linesAdded: 0,
+    linesRemoved: 0,
+    prNumber: null,
+    prStatus: null,
+    createdAt: now,
+    lastActivityAt: now,
+    latestChatId: `other-chat-${index}`,
+    hasUnread: false,
+    hasStreaming: false,
+  }),
+);
+const chats = Array.from(
+  { length: 6 },
+  (_, index): SessionChatListItem => ({
+    id: `child-${index}`,
+    sessionId: "session-0",
+    title: `Child ${index}`,
+    hasUnread: false,
+    isStreaming: false,
+    createdAt: now,
+    status: "completed",
+    modelId: "fixture-model",
+    reasoningEffort: null,
+    activeStreamId: null,
+    activeAssistantIdentity: null,
+    lastSettledStreamId: null,
+    assistantCheckpointRevision: 0,
+    runStatusUpdatedAt: now,
+    queuedPrompts: null,
+    lastAssistantMessageAt: null,
+    updatedAt: now,
+  }),
+);
+const session: Session = {
+  ...sessions[0]!,
+  userId: user.id,
   kind: "interactive",
-  repoOwner: null,
-  repoName: null,
-  branch: null,
-  linesAdded: 0,
-  linesRemoved: 0,
-  prNumber: null,
-  prStatus: null,
-  createdAt: now,
-  lastActivityAt: now,
-  latestChatId: `other-chat-${index}`,
-  hasUnread: false,
-  hasStreaming: false,
-})) as SessionWithUnread[];
-const chats = Array.from({ length: 6 }, (_, index) => ({
-  id: `child-${index}`,
-  sessionId: "session-0",
-  title: `Child ${index}`,
-  hasUnread: false,
-  isStreaming: false,
-  createdAt: now,
-  status: "completed",
-})) as SessionChatListItem[];
-const session = {
-  ...sessions[0],
   cloneUrl: null,
+  vercelProjectId: null,
+  vercelProjectName: null,
+  vercelTeamId: null,
+  vercelTeamSlug: null,
+  isNewBranch: false,
+  autoCommitPushOverride: null,
+  autoCreatePrOverride: null,
+  autoApproveToolsOverride: null,
+  permissionModeOverride: null,
+  globalSkillRefs: [],
+  sandboxState: null,
+  lifecycleState: null,
+  lifecycleVersion: 0,
+  sandboxExpiresAt: null,
+  hibernateAfter: null,
+  lifecycleRunId: null,
+  sandboxProvisioningRunId: null,
+  lifecycleError: null,
+  migrationFailureCount: 0,
+  activeSandboxCommand: null,
+  snapshotUrl: null,
+  snapshotCreatedAt: null,
+  snapshotSizeBytes: null,
+  cachedDiff: null,
+  cachedDiffUpdatedAt: null,
   readOnlyGithub: false,
-} as Session;
+  updatedAt: now,
+};
 const initialSessionsData = { sessions, archivedCount: 0 };
 const initialChatsData = { chats, defaultModelId: null };
 const router = {
