@@ -17,9 +17,10 @@ export class SingleFlightStreamController {
   private activeKind: "send" | "resume" | null = null;
   private generation = 0;
   private suppressedFinishGenerations = new Set<number>();
+  private replacementPending = false;
 
   isActive(): boolean {
-    return this.activePromise !== null;
+    return this.activePromise !== null || this.replacementPending;
   }
 
   getActiveKind(): "send" | "resume" | null {
@@ -39,33 +40,31 @@ export class SingleFlightStreamController {
   }
 
   /**
-   * Marks the current active generation as suppressed (intentionally torn down)
-   * and waits for it to settle before returning, bounded by `settleTimeoutMs`.
+   * Schedule a handoff from the SDK finish callback, after that exact request
+   * has settled. A newer stream or suppressed generation invalidates it.
    */
-  async abortAndWaitForSettle(
-    abortFn: () => Promise<void> | void,
-    settleTimeoutMs = 1_500,
-  ): Promise<void> {
-    const prevGen = this.generation;
-    const prevPromise = this.activePromise;
-    if (prevPromise) {
-      this.suppressedFinishGenerations.add(prevGen);
+  async afterGenerationSettles(
+    gen: number,
+    callback: () => Promise<void> | void,
+  ): Promise<boolean> {
+    const pending = this.activePromise;
+    if (
+      !pending ||
+      gen !== this.generation ||
+      this.isSuppressedGeneration(gen)
+    ) {
+      return false;
     }
-
-    try {
-      await abortFn();
-    } catch {
-      // Ignore abort errors on already-dead streams
+    await pending;
+    if (
+      this.generation !== gen ||
+      this.isActive() ||
+      this.isSuppressedGeneration(gen)
+    ) {
+      return false;
     }
-
-    if (prevPromise) {
-      await Promise.race([
-        prevPromise.catch(() => {}),
-        new Promise<void>((resolve) => {
-          setTimeout(resolve, settleTimeoutMs);
-        }),
-      ]);
-    }
+    await callback();
+    return true;
   }
 
   /**
@@ -79,14 +78,46 @@ export class SingleFlightStreamController {
     kind: "send" | "resume";
     forceReplace?: boolean;
     abortPrevious?: () => Promise<void> | void;
+    settleTimeoutMs?: number;
     execute: (generation: number) => Promise<T>;
   }): Promise<{ ran: true; value: T } | { ran: false }> {
-    if (this.activePromise && !opts.forceReplace) {
+    if (this.replacementPending) {
       return { ran: false };
     }
 
-    if (this.activePromise && opts.forceReplace) {
-      await this.abortAndWaitForSettle(opts.abortPrevious ?? (() => {}));
+    const previous = this.activePromise;
+    if (previous) {
+      if (!opts.forceReplace) {
+        return { ran: false };
+      }
+      this.replacementPending = true;
+      this.suppressedFinishGenerations.add(this.generation);
+      // Fence both abort and the old parser. A late abort must not affect a
+      // successor, and a timed-out reader must never overlap a new parser.
+      const settled = Promise.all([
+        previous,
+        Promise.resolve()
+          .then(() => opts.abortPrevious?.())
+          .catch(() => {}),
+      ]);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const completed = await Promise.race([
+        settled.then(() => true),
+        new Promise<false>((resolve) => {
+          timer = setTimeout(
+            () => resolve(false),
+            opts.settleTimeoutMs ?? 1500,
+          );
+        }),
+      ]);
+      if (timer !== undefined) clearTimeout(timer);
+      if (!completed) {
+        void settled.then(() => {
+          this.replacementPending = false;
+        });
+        return { ran: false };
+      }
+      this.replacementPending = false;
     }
 
     const myGen = ++this.generation;
@@ -96,7 +127,8 @@ export class SingleFlightStreamController {
     let thrownError: unknown = null;
     let didThrow = false;
 
-    const promise = (async () => {
+    // Defer executor until the active promise is installed, including sync throws.
+    const promise = Promise.resolve().then(async () => {
       try {
         result = await opts.execute(myGen);
       } catch (err) {
@@ -110,10 +142,12 @@ export class SingleFlightStreamController {
         // Retain suppression marker briefly so trailing microtask onFinish sees it,
         // then prune to avoid unbounded growth.
         if (this.suppressedFinishGenerations.size > 16) {
-          this.suppressedFinishGenerations.clear();
+          const oldest = this.suppressedFinishGenerations.values().next().value;
+          if (oldest !== undefined)
+            this.suppressedFinishGenerations.delete(oldest);
         }
       }
-    })();
+    });
 
     this.activePromise = promise;
     await promise;
