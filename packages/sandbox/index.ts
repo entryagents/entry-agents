@@ -185,7 +185,20 @@ export type {
   BoxdCreatedCandidate,
 } from "./boxd/allocation-evidence.ts";
 
-export async function deleteVerifiedExistingBoxdMachine(machineId: string) {
+export async function prepareVerifiedExistingBoxdDeletion(machineId: string) {
   const m = await import("./boxd/connect.ts");
-  return m.deleteVerifiedExistingBoxdMachine(machineId);
+  return m.prepareVerifiedExistingBoxdDeletion(machineId);
 }
+export async function confirmVerifiedExistingBoxdDeletion(
+  marker: string,
+  machineId: string,
+) {
+  const m = await import("./boxd/connect.ts");
+  return m.confirmVerifiedExistingBoxdDeletion(marker, machineId);
+}
+export {
+  encodeVerifiedDeleteReceipt,
+  decodeVerifiedDeleteReceipt,
+  matchesVerifiedDeleteArchive,
+  type VerifiedDeleteScope,
+} from "./boxd/delete-receipt.ts";

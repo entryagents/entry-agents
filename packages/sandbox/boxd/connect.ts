@@ -21,6 +21,10 @@ import {
   inspectBoxdMachineByName,
   BoxdMachineNotFoundError,
 } from "./machine-identity.ts";
+import {
+  captureVerifiedDeleteScope,
+  proveVerifiedDeleteReceipt,
+} from "./delete-receipt.ts";
 import { ensureBoxdMachineAgentReady } from "./recovery.ts";
 import { buildToolchainBootstrapScript } from "../toolchain.ts";
 
@@ -772,7 +776,26 @@ export async function inspectExistingBoxdMachine(name: string) {
   return inspectBoxdMachineByName(getSharedBoxdClient(), name);
 }
 
-/** No transport retries of this destructive canary call. */
-export async function deleteVerifiedExistingBoxdMachine(machineId: string) {
-  return deleteVerifiedBoxdMachineOnce(getSharedBoxdClient(true), machineId);
+/** Capture the positive provider scope and use that exact no-retry client for
+ * the single DELETE after the caller has persisted the durable receipt. */
+export async function prepareVerifiedExistingBoxdDeletion(machineId: string) {
+  const endpoint = process.env.BOXD_BASE_URL ?? process.env.BOXD_API_URL;
+  const client = getSharedBoxdClient(true);
+  const scope = await captureVerifiedDeleteScope(client, endpoint, machineId);
+  return {
+    scope,
+    deleteAndConfirm: () => deleteVerifiedBoxdMachineOnce(client, machineId),
+  };
+}
+export async function confirmVerifiedExistingBoxdDeletion(
+  marker: string,
+  machineId: string,
+) {
+  const endpoint = process.env.BOXD_BASE_URL ?? process.env.BOXD_API_URL;
+  return proveVerifiedDeleteReceipt(
+    getSharedBoxdClient(true),
+    endpoint,
+    marker,
+    machineId,
+  );
 }
