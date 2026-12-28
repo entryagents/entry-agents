@@ -116,11 +116,21 @@ const tx = {
   }),
   update: mock((table: unknown) => ({
     set: (patch: Partial<TestSession>) => ({
-      where: async (_condition: SQL) => {
+      where: async (condition: SQL) => {
+        const { sql, params } = dialect.sqlToQuery(condition);
+        if (
+          sql.includes('"lifecycle_run_id" =') &&
+          !params.includes(row.lifecycleRunId)
+        )
+          return;
         if (table !== sessions) throw new Error("Unexpected fixture update");
         if (patch.snapshotUrl) steps.push("persist");
         if (patch.sandboxState === null) steps.push("clear");
-        if (patch.lifecycleState === "hibernating") steps.push("claim");
+        if (
+          patch.lifecycleState === "hibernating" &&
+          !patch.lifecycleRunId?.startsWith("verified-cleanup:delete:")
+        )
+          steps.push("claim");
         Object.assign(row, patch);
       },
     }),
@@ -146,14 +156,25 @@ mock.module("./verified-cleanup-core", () => ({
 const realSandbox = await import("@entry-agents/sandbox");
 const destroy = mock(async () => {
   steps.push("destroy");
+  expect(row.lifecycleRunId).toStartWith("verified-cleanup:delete:");
+  expect(row.snapshotUrl).not.toBeNull();
 });
 const connectSandbox = mock(async (_config: unknown) => {
   steps.push("connect");
   return { destroy };
 });
+const inspectExistingBoxdMachine = mock(
+  async (
+    _id: string,
+  ): Promise<{ found: false } | { found: true; id: string }> => ({
+    found: false,
+  }),
+);
 mock.module("@entry-agents/sandbox", () => ({
   ...realSandbox,
   connectSandbox,
+  inspectExistingBoxdMachine,
+  deleteVerifiedExistingBoxdMachine: destroy,
 }));
 const saveVerifiedSandboxWorkspaceToR2 = mock(async (_input: unknown) => {
   steps.push("archive");
@@ -186,6 +207,7 @@ describe("verified cleanup exact-machine ownership", () => {
       isVerifiedDeleteEnabled,
       destroy,
       connectSandbox,
+      inspectExistingBoxdMachine,
       saveVerifiedSandboxWorkspaceToR2,
       verifyPreviousMachineArchive,
     ])
@@ -307,6 +329,101 @@ describe("verified cleanup exact-machine ownership", () => {
     expect(row.snapshotUrl).toBeNull();
     expect(row.lifecycleState).toBe("failed");
   });
+  test("delete timeout retains durable claim; present or unavailable provider never triggers a second deletion", async () => {
+    destroy.mockRejectedValueOnce(new Error("timeout"));
+    await expect(cleanupBoxdWorkspace(SESSION_ID)).rejects.toThrow("timeout");
+    const marker = row.lifecycleRunId;
+    expect(marker).toStartWith("verified-cleanup:delete:");
+    expect(row.lifecycleState).toBe("hibernating");
+    expect(row.sandboxState?.machineId).toBe(REPLACEMENT_MACHINE);
+    expect(row.snapshotSizeBytes).toBe(42);
+    inspectExistingBoxdMachine.mockResolvedValueOnce({
+      found: true,
+      id: REPLACEMENT_MACHINE,
+    });
+    expect(await cleanupBoxdWorkspace(SESSION_ID)).toBe(false);
+    inspectExistingBoxdMachine.mockRejectedValueOnce(
+      new Error("provider unavailable"),
+    );
+    await expect(cleanupBoxdWorkspace(SESSION_ID)).rejects.toThrow(
+      "provider unavailable",
+    );
+    expect(row.lifecycleRunId).toBe(marker);
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(connectSandbox).toHaveBeenCalledTimes(1);
+    expect(inspectExistingBoxdMachine).toHaveBeenCalledWith(
+      REPLACEMENT_MACHINE,
+    );
+    expect(await cleanupBoxdWorkspace(SESSION_ID)).toBe(false);
+    expect(row.sandboxState?.machineId).toBe(REPLACEMENT_MACHINE);
+    expect(row.lifecycleRunId).toBe(marker);
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(connectSandbox).toHaveBeenCalledTimes(1);
+    expect(verifyPreviousMachineArchive).not.toHaveBeenCalled();
+    expect(saveVerifiedSandboxWorkspaceToR2).toHaveBeenCalledTimes(1);
+  });
+
+  test("repeated missing-provider observations retain receipt without rehashing archive", async () => {
+    destroy.mockRejectedValueOnce(new Error("timeout"));
+    await expect(cleanupBoxdWorkspace(SESSION_ID)).rejects.toThrow("timeout");
+    const marker = row.lifecycleRunId;
+    expect(await cleanupBoxdWorkspace(SESSION_ID)).toBe(false);
+    const receipt = {
+      url: row.snapshotUrl,
+      bytes: row.snapshotSizeBytes,
+      createdAt: row.snapshotCreatedAt,
+    };
+    for (let i = 0; i < 3; i++) {
+      expect(await cleanupBoxdWorkspace(SESSION_ID)).toBe(false);
+    }
+    expect({
+      url: row.snapshotUrl,
+      bytes: row.snapshotSizeBytes,
+      createdAt: row.snapshotCreatedAt,
+    }).toEqual(receipt);
+    expect(inspectExistingBoxdMachine).toHaveBeenCalledTimes(4);
+    expect(verifyPreviousMachineArchive).not.toHaveBeenCalled();
+    expect(saveVerifiedSandboxWorkspaceToR2).toHaveBeenCalledTimes(1);
+    expect(row.lifecycleRunId).toBe(marker);
+    expect(row.sandboxState?.machineId).toBe(REPLACEMENT_MACHINE);
+    expect(destroy).toHaveBeenCalledTimes(1);
+  });
+
+  test("lost transaction commit acknowledgement cannot dispatch or clear the persisted marker", async () => {
+    transaction.mockImplementationOnce(async (callback) => callback(tx));
+    transaction.mockImplementationOnce(async (callback) => {
+      await callback(tx);
+      throw new Error("commit acknowledgement lost");
+    });
+    await expect(cleanupBoxdWorkspace(SESSION_ID)).rejects.toThrow(
+      "commit acknowledgement lost",
+    );
+    expect(row.lifecycleRunId).toStartWith("verified-cleanup:delete:");
+    expect(row.lifecycleState).toBe("hibernating");
+    expect(row.snapshotSizeBytes).toBe(42);
+    expect(row.sandboxState?.machineId).toBe(REPLACEMENT_MACHINE);
+    expect(destroy).not.toHaveBeenCalled();
+    expect(await cleanupBoxdWorkspace(SESSION_ID)).toBe(false);
+    expect(connectSandbox).toHaveBeenCalledTimes(1);
+    expect(destroy).not.toHaveBeenCalled();
+  });
+
+  test("stale direct workspace admission rejects the durable marker even if lifecycle state changed", async () => {
+    const stale = structuredClone(row);
+    destroy.mockRejectedValueOnce(new Error("timeout"));
+    await expect(cleanupBoxdWorkspace(SESSION_ID)).rejects.toThrow("timeout");
+    row.lifecycleState = "active";
+    const { acquireWorkspaceOperation, WorkspaceOperationBusyError } =
+      await import("./workspace-operation-lease");
+    await expect(
+      acquireWorkspaceOperation(
+        stale as Parameters<typeof acquireWorkspaceOperation>[0],
+        "fixture-write",
+      ),
+    ).rejects.toBeInstanceOf(WorkspaceOperationBusyError);
+    expect(row.activeSandboxCommand).toBeNull();
+  });
+
   test("an unrelated other-owner machine does not block the exact canary workspace", async () => {
     foreignRow = foreignReference("fixture-unrelated-machine");
     const otherBefore = structuredClone(foreignRow);

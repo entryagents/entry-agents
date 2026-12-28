@@ -577,7 +577,22 @@ export async function updateSession(
   const [session] = await db
     .update(sessions)
     .set({ ...data, updatedAt: new Date() })
-    .where(eq(sessions.id, sessionId))
+    .where(
+      and(
+        eq(sessions.id, sessionId),
+        "sandboxState" in data ||
+          "lifecycleState" in data ||
+          "lifecycleRunId" in data ||
+          "snapshotUrl" in data ||
+          "snapshotSizeBytes" in data ||
+          "snapshotCreatedAt" in data
+          ? or(
+              isNull(sessions.lifecycleRunId),
+              notLike(sessions.lifecycleRunId, "verified-cleanup:delete:%"),
+            )
+          : undefined,
+      ),
+    )
     .returning();
 
   return session ? normalizeSessionRecord(session) : session;

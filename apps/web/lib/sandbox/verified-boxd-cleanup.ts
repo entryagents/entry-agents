@@ -1,14 +1,16 @@
 import "server-only";
-import { connectSandbox, type Sandbox } from "@entry-agents/sandbox";
+import {
+  connectSandbox,
+  inspectExistingBoxdMachine,
+  deleteVerifiedExistingBoxdMachine,
+  type Sandbox,
+} from "@entry-agents/sandbox";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import { db } from "@/lib/db/client";
 import type { DrizzleClient } from "@/lib/db/client-impl";
 import { chats, sessions } from "@/lib/db/schema";
 import { getSessionById } from "@/lib/db/sessions";
-import {
-  saveVerifiedSandboxWorkspaceToR2,
-  verifyPreviousMachineArchive,
-} from "./r2-sandbox-io";
+import { saveVerifiedSandboxWorkspaceToR2 } from "./r2-sandbox-io";
 import { clearSandboxResumeState } from "./utils";
 import {
   isVerifiedDeleteEnabled,
@@ -48,7 +50,17 @@ export async function cleanupBoxdWorkspace(
     throw new VerifiedDeleteDisabledError();
   }
   const machineId = state.machineId;
-  const claim = "verified-cleanup:" + Date.now() + ":" + crypto.randomUUID();
+  // Keep the existing verified-cleanup prefix so all current admission gates
+  // continue to recognize it. A dispatch marker is never eligible for expiry.
+  const pendingDelete = session.lifecycleRunId?.startsWith(
+    "verified-cleanup:delete:",
+  )
+    ? session.lifecycleRunId
+    : null;
+  let claim =
+    pendingDelete ??
+    "verified-cleanup:" + Date.now() + ":" + crypto.randomUUID();
+  let dispatched = Boolean(pendingDelete);
   const machineReference = and(
     sql`${sessions.sandboxState}->>'type' = 'boxd'`,
     sql`${sessions.sandboxState}->>'machineId' = ${machineId}`,
@@ -86,16 +98,28 @@ export async function cleanupBoxdWorkspace(
       return null;
     if (await hasOtherOwnerReference(tx)) return null;
     if (
+      pendingDelete &&
+      group.some(
+        (s) =>
+          s.lifecycleRunId !== pendingDelete ||
+          s.lifecycleState !== "hibernating",
+      )
+    )
+      return null;
+    if (
       hasActiveWorkspaceWriter(group) ||
       group.some(
         (s) =>
           s.lifecycleState === "migrating" ||
           s.lifecycleState === "provisioning" ||
           s.lifecycleState === "restoring" ||
-          (s.lifecycleState === "hibernating" &&
-            (!s.lifecycleRunId?.startsWith("verified-cleanup:") ||
-              Date.now() - Number(s.lifecycleRunId.split(":")[1]) <
-                30 * 60_000)),
+          (!pendingDelete &&
+            (s.lifecycleRunId?.startsWith("verified-cleanup:delete:") ||
+              (s.lifecycleState === "hibernating" &&
+                (!s.lifecycleRunId?.startsWith("verified-cleanup:") ||
+                  !Number.isFinite(Number(s.lifecycleRunId.split(":")[1])) ||
+                  Date.now() - Number(s.lifecycleRunId.split(":")[1]) <
+                    30 * 60_000)))),
       )
     )
       return null;
@@ -116,6 +140,7 @@ export async function cleanupBoxdWorkspace(
       )
     )
       return null;
+    if (pendingDelete) return group;
     await tx
       .update(sessions)
       .set({
@@ -127,11 +152,18 @@ export async function cleanupBoxdWorkspace(
     return group;
   });
   if (!acquire) return false;
+  let expectedArchive = pendingDelete
+    ? {
+        snapshotUrl: session.snapshotUrl,
+        bytes: session.snapshotSizeBytes,
+        createdAt: session.snapshotCreatedAt,
+      }
+    : null;
   const verifyClaim = async (
     snapshot?: { snapshotUrl: string; bytes: number },
     finish = false,
   ) => {
-    await db.transaction(async (tx) => {
+    const committed = await db.transaction(async (tx) => {
       const group = await tx
         .select()
         .from(sessions)
@@ -148,6 +180,12 @@ export async function cleanupBoxdWorkspace(
             s.lifecycleState !== "hibernating" ||
             s.activeSandboxCommand ||
             s.sandboxProvisioningRunId ||
+            !acquire.some((old) => old.id === s.id) ||
+            (expectedArchive !== null &&
+              (s.snapshotUrl !== expectedArchive.snapshotUrl ||
+                s.snapshotSizeBytes !== expectedArchive.bytes ||
+                s.snapshotCreatedAt?.getTime() !==
+                  expectedArchive.createdAt?.getTime())) ||
             s.lastActivityAt?.getTime() !==
               acquire.find((old) => old.id === s.id)?.lastActivityAt?.getTime(),
         )
@@ -172,15 +210,20 @@ export async function cleanupBoxdWorkspace(
         )
       )
         throw new Error("Workspace became active; retaining state");
-      if (snapshot)
+      if (snapshot) {
+        const dispatchClaim = "verified-cleanup:delete:" + crypto.randomUUID();
+        const createdAt = new Date();
         await tx
           .update(sessions)
           .set({
             snapshotUrl: snapshot.snapshotUrl,
             snapshotSizeBytes: snapshot.bytes,
-            snapshotCreatedAt: new Date(),
+            snapshotCreatedAt: createdAt,
+            lifecycleRunId: dispatchClaim,
           })
-          .where(whereMachine);
+          .where(and(whereMachine, eq(sessions.lifecycleRunId, claim)));
+        return { dispatchClaim, createdAt, snapshot };
+      }
       if (finish)
         for (const row of group) {
           await tx
@@ -199,8 +242,49 @@ export async function cleanupBoxdWorkspace(
             );
         }
     });
+    // Do not call the provider until the transaction acknowledgement arrives.
+    // If acknowledgement is lost after commit, the old-claim catch cannot clear
+    // the new marker; later reconciliation still uses read-only inspection.
+    if (committed) {
+      claim = committed.dispatchClaim;
+      dispatched = true;
+      expectedArchive = {
+        snapshotUrl: committed.snapshot.snapshotUrl,
+        bytes: committed.snapshot.bytes,
+        createdAt: committed.createdAt,
+      };
+    }
   };
   try {
+    if (pendingDelete) {
+      if (
+        !expectedArchive?.snapshotUrl ||
+        !expectedArchive.bytes ||
+        !expectedArchive.createdAt ||
+        acquire.some(
+          (s) =>
+            s.snapshotUrl !== expectedArchive!.snapshotUrl ||
+            s.snapshotSizeBytes !== expectedArchive!.bytes ||
+            s.snapshotCreatedAt?.getTime() !==
+              expectedArchive!.createdAt!.getTime() ||
+            (s.lastActivityAt?.getTime() ?? 0) >
+              expectedArchive!.createdAt!.getTime(),
+        )
+      )
+        return false;
+      // GET is exact-ID only; a present or mismatched result never permits
+      // another delete or wake. Provider transport errors retain the marker.
+      const observed = await inspectExistingBoxdMachine(machineId);
+      if (observed.found) return false;
+      // Do not reread the full R2 archive here: no provider observation in
+      // this path can settle the unknown outcome, and the prior verified
+      // archive receipt must remain unchanged until scoped operator settlement.
+      // A generic 404 under potentially changed organization/credentials is
+      // not authenticated stable-scope absence. Even verified R2 bytes cannot
+      // resolve that ambiguity. Retain both references for scoped operator
+      // settlement; never replay DELETE or wake the machine.
+      return false;
+    }
     await runVerifiedCleanup<Sandbox>({
       connectExisting: async () => {
         try {
@@ -226,40 +310,27 @@ export async function cleanupBoxdWorkspace(
           machineId,
         }),
       persistVerified: (backup) => verifyClaim(backup),
-      verifyPrevious: async () => {
-        if (
-          !session.snapshotCreatedAt ||
-          acquire.some(
-            (s) =>
-              (s.lastActivityAt?.getTime() ?? 0) >
-              session.snapshotCreatedAt!.getTime(),
-          )
-        )
-          return false;
-        return await verifyPreviousMachineArchive({
-          snapshotUrl: session.snapshotUrl,
-          bytes: session.snapshotSizeBytes,
-          userId: session.userId,
-          machineId,
-        });
-      },
-      deleteAndConfirm: async (sandbox) => {
-        if (!sandbox.destroy)
-          throw new Error("Provider cannot confirm deletion");
-        await sandbox.destroy();
+      // Missing under current credentials can be a masked 404. A previously
+      // verified archive is not proof that the current provider scope matches.
+      verifyPrevious: async () => false,
+      deleteAndConfirm: async () => {
+        await deleteVerifiedExistingBoxdMachine(machineId);
       },
       finish: () => verifyClaim(undefined, true),
     });
     return true;
   } catch (error) {
-    // Keep the handle and any already committed verified archive for retry.
+    // Before dispatch, the machine remains available for a fresh backup.
+    // After dispatch, even timeout is an unknown outcome: never reopen the
+    // workspace or replay DELETE. Stable authenticated scope is needed to reconcile it.
     await db
       .update(sessions)
       .set({
-        lifecycleState: "failed",
-        lifecycleRunId: null,
-        lifecycleError:
-          error instanceof Error && error.name === "VerifiedBackupSizeLimit"
+        lifecycleState: dispatched ? "hibernating" : "failed",
+        lifecycleRunId: dispatched ? claim : null,
+        lifecycleError: dispatched
+          ? "Workspace deletion unconfirmed; verified archive and machine handle retained."
+          : error instanceof Error && error.name === "VerifiedBackupSizeLimit"
             ? error.message
             : "Verified workspace cleanup failed; machine handle retained. Retry after checking R2 availability and workspace status.",
       })

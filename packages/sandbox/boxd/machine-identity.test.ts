@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { Boxd } from "@boxd-sh/sdk";
 import {
   deleteAndConfirmBoxdMachine,
+  deleteVerifiedBoxdMachineOnce,
   getBoxdMachineOrNull,
 } from "./machine-identity.ts";
 test("provider not-found is definitive; transport failures never imply absence", async () => {
@@ -51,4 +52,47 @@ test("inspection performs only get by exact name and returns authoritative resou
     vcpus: 2,
   });
   expect(calls).toEqual(["entry-fixture"]);
+});
+
+test("verified delete requires positive exact ID and acknowledged single dispatch before absence", async () => {
+  const calls: string[] = [];
+  const client = {
+    machines: {
+      get: async (id: string) => {
+        calls.push("get:" + id);
+        if (calls.length > 1) throw { grpcCode: 5 };
+        return { id };
+      },
+      delete: async (id: string) => {
+        calls.push("delete:" + id);
+      },
+    },
+  } as unknown as Boxd;
+  await deleteVerifiedBoxdMachineOnce(client, "vm");
+  expect(calls).toEqual(["get:vm", "delete:vm", "get:vm"]);
+});
+
+test("masked 404 or lost delete acknowledgement is never success or retried", async () => {
+  for (const fault of ["before", "mismatch", "delete-404", "delete-timeout"]) {
+    const calls: string[] = [];
+    const client = {
+      machines: {
+        get: async (id: string) => {
+          calls.push("get");
+          if (fault === "before") throw { grpcCode: 5 };
+          return { id: fault === "mismatch" ? "other" : id };
+        },
+        delete: async () => {
+          calls.push("delete");
+          throw { grpcCode: fault === "delete-404" ? 5 : 14 };
+        },
+      },
+    } as unknown as Boxd;
+    await expect(
+      deleteVerifiedBoxdMachineOnce(client, "vm"),
+    ).rejects.toBeDefined();
+    expect(calls).toEqual(
+      fault.startsWith("delete") ? ["get", "delete"] : ["get"],
+    );
+  }
 });
