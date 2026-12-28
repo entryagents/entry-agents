@@ -5,7 +5,7 @@ import {
   getUserCreditBreakdown,
 } from "@/lib/billing/credit-ledger";
 import { isUserAdmin } from "@/lib/db/users";
-import { addOneCalendarMonth, getPlanDefinition } from "@/lib/billing/plans";
+import { getPlanDefinition } from "@/lib/billing/plans";
 
 /**
  * Lightweight "what plan am I on / how much credit do I have left" read,
@@ -100,28 +100,15 @@ export async function GET(req: Request) {
   const anchorDate = state.billingCycleAnchor
     ? new Date(state.billingCycleAnchor)
     : null;
-  const isPaidPlan = state.plan && state.plan !== "free";
-  const { resolveBillingPeriod } =
+  const { resolvePaidPassPeriod } =
     await import("@/lib/billing/cycle-boundaries");
-  const resolvedPeriod =
-    isPaidPlan && (anchorDate || userMeta?.currentPeriodEnd)
-      ? resolveBillingPeriod({
-          cadence: plan.cadence,
-          billingAnchorAt: userMeta?.billingAnchorAt ?? anchorDate,
-          bachs:
-            userMeta?.currentPeriodStart && userMeta?.currentPeriodEnd
-              ? {
-                  currentPeriodStart: userMeta.currentPeriodStart,
-                  currentPeriodEnd: userMeta.currentPeriodEnd,
-                }
-              : null,
-        })
-      : null;
-  const expiresAt = resolvedPeriod
-    ? resolvedPeriod.periodEnd.toISOString()
-    : anchorDate && isPaidPlan
-      ? addOneCalendarMonth(anchorDate).toISOString()
-      : null;
+  const resolvedPeriod = resolvePaidPassPeriod({
+    cadence: plan.cadence,
+    billingCycleAnchor: anchorDate,
+    currentPeriodStart: userMeta?.currentPeriodStart,
+    currentPeriodEnd: userMeta?.currentPeriodEnd,
+  });
+  const expiresAt = resolvedPeriod?.periodEnd.toISOString() ?? null;
 
   const { getSandboxPlanPolicy } = await import("@/lib/billing/sandbox-limits");
   const { getUserSandboxUsageSummary } =
@@ -180,7 +167,7 @@ export async function GET(req: Request) {
       giftedExpiresAt: breakdown.giftedExpiresAt,
       topUpExpiresAt: null,
       billingCycleAnchor: anchorDate?.toISOString() ?? null,
-      currentPeriodStart: resolvedPeriod?.periodStart.toISOString() ?? null,
+      currentPeriodStart: resolvedPeriod?.periodStart?.toISOString() ?? null,
       currentPeriodEnd: resolvedPeriod?.periodEnd.toISOString() ?? null,
       subscriptionStatus: userMeta?.subscriptionStatus ?? null,
       cancelAtPeriodEnd: Boolean(userMeta?.cancelAtPeriodEnd),

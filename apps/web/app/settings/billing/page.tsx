@@ -184,8 +184,8 @@ export default function SettingsBillingPage() {
         giftedCreditCents -
         planCreditCents,
     );
-  const renewalDays = getDaysUntil(billing.expiresAt);
-  const hasFutureRenewal = renewalDays !== null && Boolean(billing.expiresAt);
+  const passDays = getDaysUntil(billing.expiresAt);
+  const passExpired = Boolean(billing.expiresAt) && passDays === null;
   const username = session?.user?.username ?? "entry-user";
 
   return (
@@ -516,17 +516,26 @@ export default function SettingsBillingPage() {
               Credit balance
             </h2>
             <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-muted-foreground">
-              {hasFutureRenewal ? (
+              {passDays !== null ? (
                 <>
                   Your current pass expires in{" "}
                   <span className="font-semibold text-foreground tabular-nums">
-                    {renewalDays} {renewalDays === 1 ? "day" : "days"}
+                    {passDays} {passDays === 1 ? "day" : "days"}
                   </span>
                   .{" "}
                 </>
+              ) : isPaidPlan && passExpired ? (
+                <>
+                  Your last pass ended.
+                  {billing.isAdmin ? " Admin access is unchanged." : ""}{" "}
+                </>
+              ) : isPaidPlan ? (
+                <>Pass end unavailable. </>
               ) : null}
               {isPaidPlan
-                ? `Includes ${formatUsdCents(grantCents)} in model credit for this pass. Unused pass credit expires at the end of the pass.`
+                ? passDays !== null
+                  ? `Includes ${formatUsdCents(grantCents)} in model credit for this pass. Unused pass credit expires at the end of the pass.`
+                  : "Unused pass credit expires at the end of the pass."
                 : `Includes ${formatUsdCents(grantCents || 50)} in starter credit.`}
             </p>
           </div>

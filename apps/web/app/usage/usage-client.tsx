@@ -103,18 +103,26 @@ export function UsageClient() {
 
                 <div className="mt-6 space-y-2 border-t border-(--l-border) pt-4 text-xs text-(--l-fg-2)">
                   <div className="flex justify-between">
-                    <span>Monthly credit grant</span>
+                    <span>Plan credit allowance</span>
                     <span className="font-mono font-medium tabular-nums text-(--l-fg)">
                       {billing?.creditGrantCents
                         ? formatUsdCents(billing.creditGrantCents)
                         : "$0"}
                     </span>
                   </div>
-                  {billing?.expiresAt ? (
+                  {billing && billing.plan !== "free" ? (
                     <div className="flex justify-between">
-                      <span>Subscription expiry</span>
+                      <span>
+                        {!billing.expiresAt
+                          ? "Pass end"
+                          : new Date(billing.expiresAt).getTime() > Date.now()
+                            ? "Pass ends"
+                            : "Last pass ended"}
+                      </span>
                       <span className="font-mono font-medium tabular-nums text-(--l-fg)">
-                        {formatExpirationDate(billing.expiresAt)}
+                        {billing.expiresAt
+                          ? formatExpirationDate(billing.expiresAt)
+                          : "Unavailable"}
                       </span>
                     </div>
                   ) : null}
