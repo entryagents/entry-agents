@@ -46,6 +46,7 @@
     "@vercel/analytics": "^1.4.1",
     "@vercel/oidc": "^2.0.0",
     "@workflow/ai": "5.0.11",
+    "@workflow/world-postgres": "5.9.0",
     "ai": "catalog:",
     "arctic": "^3.7.0",
     "better-auth": "^1.7.22",

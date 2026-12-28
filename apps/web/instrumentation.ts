@@ -2,19 +2,8 @@ const WORKFLOW_HOOKS_REGISTERED_KEY = Symbol.for(
   "entry-agents.workflow.lifecycleHooksRegistered",
 );
 
-export async function register(): Promise<void> {
-  if (process.env.NEXT_RUNTIME !== "nodejs") {
-    return;
-  }
-
-  const g = globalThis as Record<PropertyKey, unknown>;
-  if (g[WORKFLOW_HOOKS_REGISTERED_KEY]) {
-    return;
-  }
-  g[WORKFLOW_HOOKS_REGISTERED_KEY] = true;
-
+async function registerWorkflowHooks(): Promise<void> {
   const { registerLifecycleHooks } = await import("workflow/api");
-
   registerLifecycleHooks({
     async onRunFailed({ run, workflowName, error }) {
       if (!workflowName.includes("runAgentWorkflow")) {
@@ -94,4 +83,36 @@ export async function register(): Promise<void> {
       }
     },
   });
+}
+
+export async function register(): Promise<void> {
+  if (process.env.NEXT_RUNTIME !== "nodejs") return;
+  const g = globalThis as Record<PropertyKey, unknown>;
+
+  // Next's build instrumentation is skipped by Next itself. At runtime,
+  // validate opt-in (or missing non-Vercel production backend) before any
+  // Workflow API import can resolve a World. Ordinary Vercel stays unchanged.
+  const selfHosted =
+    process.env.ENTRY_WORKFLOW_BACKEND !== undefined ||
+    process.env.WORKFLOW_TARGET_WORLD === "@workflow/world-postgres" ||
+    (process.env.NODE_ENV === "production" &&
+      !process.env.VERCEL_DEPLOYMENT_ID);
+  const workerStartup = selfHosted
+    ? await import("@/lib/workflow-postgres-startup")
+    : null;
+  workerStartup?.shouldStartPostgresWorkflowWorker(process.env);
+
+  if (!g[WORKFLOW_HOOKS_REGISTERED_KEY]) {
+    g[WORKFLOW_HOOKS_REGISTERED_KEY] = registerWorkflowHooks();
+  }
+  await (g[WORKFLOW_HOOKS_REGISTERED_KEY] as Promise<void>);
+
+  await workerStartup?.startConfiguredWorkflowWorker(
+    process.env,
+    g,
+    async () => {
+      const { getWorld } = await import("workflow/runtime");
+      return getWorld();
+    },
+  );
 }

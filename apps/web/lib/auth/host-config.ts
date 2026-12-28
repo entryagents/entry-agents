@@ -27,9 +27,55 @@ function getWildcardHostPattern(host: string): string | null {
   return `*.${host}`;
 }
 
+function getSelfHostedAuthOrigin(env: NodeJS.ProcessEnv): URL | null {
+  if (
+    env.ENTRY_WORKFLOW_BACKEND !== "postgres" ||
+    env.NODE_ENV !== "production"
+  ) {
+    return null;
+  }
+  const invalid = () =>
+    new Error(
+      "Self-host production requires a canonical HTTPS BETTER_AUTH_URL",
+    );
+  // Require an ordinary public DNS hostname (not a literal IP, private
+  // suffix, arbitrary port, encoded authority, userinfo or URL backslash).
+  if (
+    !env.BETTER_AUTH_URL ||
+    !/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*\/?$/i.test(
+      env.BETTER_AUTH_URL,
+    )
+  ) {
+    throw invalid();
+  }
+  let url: URL;
+  try {
+    url = new URL(env.BETTER_AUTH_URL);
+  } catch {
+    throw invalid();
+  }
+  if (
+    url.protocol !== "https:" ||
+    !url.hostname ||
+    /(?:^|\.)(?:localhost|local|internal|lan|home|test|invalid)$/i.test(
+      url.hostname,
+    ) ||
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash
+  ) {
+    throw invalid();
+  }
+  return url;
+}
+
 export function getAuthBaseURLFallback(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
+  const selfHostedOrigin = getSelfHostedAuthOrigin(env);
+  if (selfHostedOrigin) return selfHostedOrigin.origin;
   if (env.BETTER_AUTH_URL) {
     return env.BETTER_AUTH_URL;
   }
@@ -45,6 +91,9 @@ export function getAuthBaseURLFallback(
 export function getAllowedAuthHosts(
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
+  const selfHostedOrigin = getSelfHostedAuthOrigin(env);
+  if (selfHostedOrigin) return [selfHostedOrigin.host];
+
   // In Vercel production, pin OAuth host resolution to the canonical
   // BETTER_AUTH_URL host (e.g. entry-agents.dev) so requests arriving on
   // www. or *.vercel.app aliases never send unregistered redirect_uri values
