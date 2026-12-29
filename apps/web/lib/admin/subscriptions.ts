@@ -11,6 +11,7 @@ import {
   PLAN_CATALOG,
   getPlanDefinition,
   resolveProductIdForPlan,
+  shouldAutoRevertToFree,
 } from "@/lib/billing/plans";
 import { resolveSandboxVcpusForPlan } from "@/lib/billing/sandbox-limits";
 import { db } from "@/lib/db/client";
@@ -29,6 +30,7 @@ export interface AdminSubscriptionRow {
   isAdmin: boolean;
   planId: string;
   planName: string;
+  passExpired: boolean;
   priceUsdCents: number;
   creditBalanceCents: number;
   subscriptionGrantCents: number;
@@ -239,7 +241,12 @@ export async function getAdminSubscriptionOverview(): Promise<AdminSubscriptionO
   const planCounts: Record<string, number> = {};
 
   const subscribers: AdminSubscriptionRow[] = allUsers.map((u) => {
-    const plan = getPlanDefinition(u.plan);
+    const passExpired = shouldAutoRevertToFree(
+      u.plan,
+      u.billingCycleAnchor,
+      now,
+    );
+    const plan = getPlanDefinition(passExpired && !u.isAdmin ? "free" : u.plan);
     planCounts[plan.id] = (planCounts[plan.id] ?? 0) + 1;
     if (plan.id === "free") {
       freeCount += 1;
@@ -271,9 +278,11 @@ export async function getAdminSubscriptionOverview(): Promise<AdminSubscriptionO
       isAdmin: u.isAdmin,
       planId: plan.id,
       planName: plan.name,
+      passExpired,
       priceUsdCents: plan.priceUsdCents,
       creditBalanceCents: u.creditBalanceCents,
-      subscriptionGrantCents: u.planGrantBalanceCents,
+      subscriptionGrantCents:
+        passExpired && !u.isAdmin ? 0 : u.planGrantBalanceCents,
       customerCode: u.billingCustomerCode ?? null,
       subscriptionCode: u.billingSubscriptionCode ?? null,
       billingCycleAnchor: anchorIso,

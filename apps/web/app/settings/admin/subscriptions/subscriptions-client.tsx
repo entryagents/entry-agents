@@ -213,7 +213,9 @@ export function AdminSubscriptionsTabs({
                 <tr>
                   <th className="px-4 py-2.5 font-medium">User</th>
                   <th className="px-4 py-2.5 font-medium">Plan</th>
-                  <th className="px-4 py-2.5 font-medium">Balance / Grant</th>
+                  <th className="px-4 py-2.5 font-medium">
+                    Recorded balance / grant
+                  </th>
                   <th className="px-4 py-2.5 font-medium">24h Msgs</th>
                   <th className="px-4 py-2.5 font-medium">
                     Spend (5h / 7d / 30d)
@@ -257,6 +259,13 @@ export function AdminSubscriptionsTabs({
                         <span className="inline-flex items-center rounded border border-border bg-muted/40 px-1.5 py-0.5 text-xs font-medium text-foreground">
                           {sub.planName}
                         </span>
+                        {sub.passExpired && (
+                          <div className="mt-0.5 text-xs text-muted-foreground">
+                            {sub.isAdmin
+                              ? "Pass ended · Admin access"
+                              : "Pass ended"}
+                          </div>
+                        )}
                         {sub.subscriptionCode && (
                           <div className="mt-0.5 text-xs text-muted-foreground">
                             {sub.subscriptionCode.slice(0, 14)}

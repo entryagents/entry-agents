@@ -32,80 +32,65 @@ export async function getUserBillingState(
   userId: string,
   opts?: { isAdmin?: boolean; skipAutoRevert?: boolean },
 ): Promise<UserBillingState | null> {
-  const [row] = await db
-    .select({
-      plan: users.plan,
-      creditBalanceCents: users.creditBalanceCents,
-      planGrantBalanceCents: users.planGrantBalanceCents,
-      billingCycleAnchor: users.billingCycleAnchor,
-      billingCustomerCode: users.billingCustomerCode,
-      billingSubscriptionCode: users.billingSubscriptionCode,
-      isAdmin: users.isAdmin,
-    })
+  const selection = {
+    plan: users.plan,
+    creditBalanceCents: users.creditBalanceCents,
+    planGrantBalanceCents: users.planGrantBalanceCents,
+    billingCycleAnchor: users.billingCycleAnchor,
+    billingCustomerCode: users.billingCustomerCode,
+    billingSubscriptionCode: users.billingSubscriptionCode,
+    isAdmin: users.isAdmin,
+  };
+  let [row] = await db
+    .select(selection)
     .from(users)
     .where(eq(users.id, userId));
+  if (!row) return null;
 
-  if (!row) {
-    return null;
-  }
-
-  const effectiveIsAdmin = opts?.isAdmin ?? row.isAdmin ?? false;
-  if (!opts?.skipAutoRevert && !effectiveIsAdmin) {
-    const { shouldAutoRevertToFree } = await import("@/lib/billing/plans");
-    if (shouldAutoRevertToFree(row.plan, row.billingCycleAnchor)) {
-      const previousPlan = row.plan;
-      const atomicResult = await db.transaction(async (tx) => {
-        const [revertedUser] = await tx
-          .update(users)
-          .set({
-            plan: "free",
-            billingSubscriptionCode: null,
-            billingCycleAnchor: null,
-          })
-          .where(and(eq(users.id, userId), sql`${users.plan} != 'free'`))
-          .returning({
-            balance: users.creditBalanceCents,
-          });
-
-        if (!revertedUser) {
-          return null;
-        }
-
-        const prepared = await prepareLots(tx, userId);
-        const ended = await expirePlanLots(
-          tx,
-          userId,
-          prepared.balanceCents,
-          "Subscription ended - unused plan credit expired",
-        );
-        const expired = prepared.expiredCents + ended.expiredCents;
-        const updated = { creditBalanceCents: ended.balanceCents };
-
-        return {
-          expiredCents: expired,
-          balanceAfterCents: updated.creditBalanceCents,
-        };
-      });
-
-      if (atomicResult) {
-        console.info(
-          "[billing] auto-revert to free: 1-month subscription cycle expired",
-          {
-            userId,
-            previousPlan,
-            expiredGrantCents: atomicResult.expiredCents,
-          },
-        );
-        return {
-          plan: "free",
-          creditBalanceCents: atomicResult.balanceAfterCents,
-          planGrantBalanceCents: 0,
-          billingCycleAnchor: null,
-          billingCustomerCode: row.billingCustomerCode,
-          billingSubscriptionCode: null,
-        };
+  const { shouldAutoRevertToFree } = await import("@/lib/billing/plans");
+  if (
+    !opts?.skipAutoRevert &&
+    !opts?.isAdmin &&
+    !row.isAdmin &&
+    shouldAutoRevertToFree(row.plan, row.billingCycleAnchor)
+  ) {
+    const result = await db.transaction(async (tx) => {
+      // Charge fulfillment locks the same user row. Recheck the current
+      // entitlement under that lock before expiring any grant.
+      const [current] = await tx
+        .select(selection)
+        .from(users)
+        .where(eq(users.id, userId))
+        .for("update");
+      if (!current) return null;
+      if (
+        current.isAdmin ||
+        !shouldAutoRevertToFree(current.plan, current.billingCycleAnchor)
+      ) {
+        return current;
       }
-    }
+
+      const prepared = await prepareLots(tx, userId);
+      await expirePlanLots(
+        tx,
+        userId,
+        prepared.balanceCents,
+        "Subscription ended - unused plan credit expired",
+      );
+      const [updated] = await tx
+        .update(users)
+        .set({
+          plan: "free",
+          planGrantBalanceCents: 0,
+          billingSubscriptionCode: null,
+          billingCycleAnchor: null,
+        })
+        .where(eq(users.id, userId))
+        .returning(selection);
+      return updated;
+    });
+    if (!result) return null;
+    row = result;
   }
 
   const { normalizePlanId } = await import("@/lib/billing/plans");
@@ -981,63 +966,59 @@ export async function findUserIdByBillingCustomerCode(
  * monthly grants) revert to Free.
  */
 export async function downgradeToFreeOnSubscriptionEnd(
-  customerCode: string,
+  _customerCode: string,
   subscriptionCode: string,
+  opts?: { markCanceled?: boolean },
 ): Promise<{ downgraded: boolean; userId?: string }> {
-  const [row] = await db
-    .select({
-      id: users.id,
-      plan: users.plan,
-      billingSubscriptionCode: users.billingSubscriptionCode,
-    })
-    .from(users)
-    .where(
-      customerCode
-        ? or(
-            eq(users.billingCustomerCode, customerCode),
-            eq(users.billingSubscriptionCode, subscriptionCode),
-          )
-        : eq(users.billingSubscriptionCode, subscriptionCode),
+  if (!subscriptionCode) return { downgraded: false };
+  const { shouldDowngradeOnSubscriptionDisable } =
+    await import("@/lib/billing/plans");
+  return db.transaction(async (tx) => {
+    // A customer may have an old and a replacement pass. Match the exact
+    // subscription and lock before reading plan/grant state. PG rechecks the
+    // predicate after concurrent charge fulfillment releases this row lock.
+    const rows = await tx
+      .select({
+        id: users.id,
+        plan: users.plan,
+        billingSubscriptionCode: users.billingSubscriptionCode,
+      })
+      .from(users)
+      .where(eq(users.billingSubscriptionCode, subscriptionCode))
+      .limit(2)
+      .for("update");
+    if (rows.length !== 1) return { downgraded: false };
+    const row = rows[0]!;
+    if (
+      !shouldDowngradeOnSubscriptionDisable(
+        row.plan,
+        row.billingSubscriptionCode,
+        subscriptionCode,
+      )
+    ) {
+      return { downgraded: false, userId: row.id };
+    }
+    const prepared = await prepareLots(tx, row.id);
+    await expirePlanLots(
+      tx,
+      row.id,
+      prepared.balanceCents,
+      "Subscription ended - unused plan credit expired",
     );
-
-  if (!row) {
-    return { downgraded: false };
-  }
-
-  // Policy (shouldDowngradeOnSubscriptionDisable, in plans.ts): a
-  // disable for a subscription the user is no longer on (they
-  // re-subscribed on a new code) never kicks them off, and repeat
-  // deliveries for an already-Free user are a no-op.
-  const shouldDowngrade = (
-    await import("@/lib/billing/plans")
-  ).shouldDowngradeOnSubscriptionDisable(
-    row.plan,
-    row.billingSubscriptionCode,
-    subscriptionCode,
-  );
-  if (!shouldDowngrade) {
-    return { downgraded: false, userId: row.id };
-  }
-
-  await db
-    .update(users)
-    .set({
-      plan: "free",
-      billingSubscriptionCode: null,
-      billingCycleAnchor: null,
-    })
-    .where(eq(users.id, row.id));
-
-  // Subscription credit expires with the plan; unexpired paid top-ups survive.
-  const pool = await expireGrantPoolOnPlanEnd(row.id);
-  if (pool.expiredCents > 0) {
-    console.info("[billing] subscription ended: expired unused grant credit", {
-      userId: row.id,
-      expiredCents: pool.expiredCents,
-    });
-  }
-
-  return { downgraded: true, userId: row.id };
+    await tx
+      .update(users)
+      .set({
+        plan: "free",
+        billingSubscriptionCode: null,
+        billingCycleAnchor: null,
+        planGrantBalanceCents: 0,
+        ...(opts?.markCanceled
+          ? { subscriptionStatus: "canceled", cancelAtPeriodEnd: false }
+          : {}),
+      })
+      .where(eq(users.id, row.id));
+    return { downgraded: true, userId: row.id };
+  });
 }
 
 /**

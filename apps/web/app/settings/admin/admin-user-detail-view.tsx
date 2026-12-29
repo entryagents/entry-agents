@@ -809,22 +809,31 @@ export function AdminUserDetailView({ userId }: { userId: string }) {
           {/* Top-level KPI strip */}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <AdminStatCard
-              label="Credit balance"
+              label="Recorded balance"
               value={formatUsdCents(data.profile.creditBalanceCents)}
               description={
                 data.deepTelemetry
-                  ? `${data.deepTelemetry.creditLots.filter((l) => l.remainingCents > 0).length.toLocaleString("en-US")} active lots`
+                  ? `${data.deepTelemetry.creditLots.filter((l) => !l.expired && l.remainingCents > 0).length.toLocaleString("en-US")} active lots`
                   : undefined
               }
             />
             <AdminStatCard
-              label="All-time spend"
-              value={`${formatUsd(data.profile.estimatedCostUsd)}${data.profile.hasUnpricedUsage ? "+" : ""}`}
-              description={
-                data.deepTelemetry
-                  ? `30d: ${formatUsdCents(data.deepTelemetry.billingAndUsage.spend30dCents)}`
-                  : undefined
+              label={
+                data.deepTelemetry?.billingAndUsage.monthlyCreditReport
+                  ? `${new Date(data.deepTelemetry.billingAndUsage.monthlyCreditReport.start).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" })} · posted debits`
+                  : "Monthly posted debits"
               }
+              value={
+                data.deepTelemetry?.billingAndUsage.monthlyCreditReport
+                  ? formatUsdCents(
+                      data.deepTelemetry.billingAndUsage.monthlyCreditReport
+                        .modelDebitCents +
+                        data.deepTelemetry.billingAndUsage.monthlyCreditReport
+                          .sandboxDebitCents,
+                    )
+                  : "Unavailable"
+              }
+              description={`All-time estimated cost: ${formatUsd(data.profile.estimatedCostUsd)}${data.profile.hasUnpricedUsage ? "+" : ""}`}
             />
             <AdminStatCard
               label="Total tokens"

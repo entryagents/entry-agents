@@ -96,15 +96,36 @@ export function UserCreditLotsCard({ deep }: { deep: AdminUserDeepTelemetry }) {
       <CardHeader className="pb-3">
         <div className="flex items-center gap-2">
           <Wallet className="size-4 text-muted-foreground" strokeWidth={1.5} />
-          <CardTitle className="text-base font-medium">
-            Credit lots &amp; expiration schedule
-          </CardTitle>
+          <CardTitle className="text-base font-medium">Credit grants</CardTitle>
         </div>
         <CardDescription className="text-xs">
-          Per-grant credit buckets in FEFO consumption order
+          Available and historical credit grants
         </CardDescription>
       </CardHeader>
       <CardContent>
+        <div className="mb-3 rounded-lg border border-border/70 p-3 text-sm">
+          <div className="font-medium">
+            {deep.billingAndUsage.monthlyCreditReport
+              ? `${new Date(deep.billingAndUsage.monthlyCreditReport.start).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" })} · UTC`
+              : "Monthly usage"}
+          </div>
+          {deep.billingAndUsage.monthlyCreditReport ? (
+            <div className="mt-1 text-xs text-muted-foreground">
+              Models{" "}
+              {formatUsdCents(
+                deep.billingAndUsage.monthlyCreditReport.modelDebitCents,
+              )}
+              {" · "} Workspace overflow{" "}
+              {formatUsdCents(
+                deep.billingAndUsage.monthlyCreditReport.sandboxDebitCents,
+              )}
+            </div>
+          ) : (
+            <div className="text-xs text-muted-foreground">
+              Monthly usage unavailable
+            </div>
+          )}
+        </div>
         {deep.creditLots.length === 0 ? (
           <p className="text-sm text-muted-foreground">
             No credit lots recorded yet
@@ -127,7 +148,12 @@ export function UserCreditLotsCard({ deep }: { deep: AdminUserDeepTelemetry }) {
                       {lot.kind}
                     </TableCell>
                     <TableCell className="text-right font-mono tabular-nums">
-                      {formatUsdCents(lot.remainingCents)}
+                      {formatUsdCents(lot.expired ? 0 : lot.remainingCents)}
+                      {lot.expired && (
+                        <div className="text-xs text-muted-foreground">
+                          Expired
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell className="text-right font-mono tabular-nums text-muted-foreground">
                       {formatUsdCents(lot.originalCents)}

@@ -5,6 +5,14 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
+import useSWR from "swr";
+import type { getMonthlyCreditReport } from "@/lib/billing/monthly-report";
+import { currentReportingMonth } from "@/lib/billing/monthly-report-period";
+import {
+  isCurrentMonthlyReceipt,
+  needsExpiredPassRefresh,
+  nextBillingBoundaryDelay,
+} from "./billing-display-clock";
 import { EntryMark } from "@/components/entry-mark";
 import {
   formatExpirationDate,
@@ -58,6 +66,46 @@ export default function SettingsBillingPage() {
   const { session } = useSession();
   const accountId = session?.user?.id;
   const previousAccount = useRef(accountId);
+  const [clock, setClock] = useState(() => Date.now());
+  const now = Date.now();
+  const reportMonth = currentReportingMonth(new Date(now)).start.toISOString();
+  const needsPassRefresh = needsExpiredPassRefresh(billing, now);
+  const expiryReceiptKey =
+    needsPassRefresh && billing
+      ? `${accountId}:${billing.plan}:${billing.expiresAt}`
+      : null;
+  useEffect(() => {
+    const update = () => setClock(Date.now());
+    const timer = window.setTimeout(
+      update,
+      nextBillingBoundaryDelay(billing, Date.now()),
+    );
+    window.addEventListener("focus", update);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", update);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [billing, clock]);
+  useEffect(() => {
+    if (expiryReceiptKey) void refreshBilling().catch(() => {});
+  }, [expiryReceiptKey, refreshBilling]);
+  const { data: monthlyReport, error: monthlyError } = useSWR(
+    accountId
+      ? (["/api/billing/monthly", accountId, reportMonth] as const)
+      : null,
+    async ([url, owner]) => {
+      const response = await fetch(url, { cache: "no-store" });
+      if (!response.ok) throw new Error("Monthly usage unavailable");
+      const report = (await response.json()) as Awaited<
+        ReturnType<typeof getMonthlyCreditReport>
+      >;
+      if (report.userId !== owner) throw new Error("Billing account changed");
+      return report;
+    },
+    { refreshInterval: 30000 },
+  );
   const searchParams = useSearchParams();
   const requestedTopup = readTopupPickerIntent(searchParams);
   const [isCheckingOut, setIsCheckingOut] = useState<number | null>(null);
@@ -97,13 +145,14 @@ export default function SettingsBillingPage() {
     if (
       !billing ||
       billingError ||
+      needsPassRefresh ||
       billing.plan === "free" ||
       handledTopupIntent.current === requestedTopup
     )
       return;
     handledTopupIntent.current = requestedTopup;
     setTopupPickerAccount(accountId ?? null);
-  }, [accountId, billing, billingError, requestedTopup]);
+  }, [accountId, billing, billingError, needsPassRefresh, requestedTopup]);
 
   useEffect(() => {
     if (
@@ -116,7 +165,13 @@ export default function SettingsBillingPage() {
   }, [showTopupPicker, requestedTopup]);
 
   const handleTopup = async (amountCents: number) => {
-    if (checkoutInFlight.current || billingError || !billing) return;
+    if (
+      checkoutInFlight.current ||
+      billingError ||
+      needsPassRefresh ||
+      !billing
+    )
+      return;
     checkoutInFlight.current = true;
     setIsCheckingOut(amountCents);
     let redirecting = false;
@@ -172,6 +227,31 @@ export default function SettingsBillingPage() {
       </div>
     );
 
+  // An expired non-admin receipt cannot verify the current plan or balance.
+  // The server rechecks expiry and returns Free (or a replacement pass); never
+  // synthesize a balance or allow a stale paid receipt to start checkout.
+  if (needsPassRefresh) {
+    return (
+      <div className="space-y-3 py-8">
+        <h1 className="text-xl font-semibold">Billing</h1>
+        <p role="status" className="text-sm text-muted-foreground">
+          Pass ended.{" "}
+          {billingError
+            ? "Billing temporarily unavailable."
+            : "Updating your plan and balance…"}
+        </p>
+        {billingError && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void retryBilling()}
+          >
+            Retry
+          </Button>
+        )}
+      </div>
+    );
+  }
   const isPaidPlan = billing.plan !== "free";
   const isWeeklyPass = billing.plan.endsWith("_weekly");
   const passCycleLabel = isWeeklyPass ? "7-day pass" : "monthly pass";
@@ -179,7 +259,7 @@ export default function SettingsBillingPage() {
   const planPriceLabel = isNgn
     ? `₦${resolvePlanNairaPrice(billing.plan, priceCents).toLocaleString("en-NG")}`
     : formatUsdCents(priceCents);
-  const passCycleSuffix = !isPaidPlan ? "/ forever" : `/ ${passCycleLabel}`;
+  const passCycleSuffix = !isPaidPlan ? "· No renewal" : `/ ${passCycleLabel}`;
   const grantCents = billing.creditGrantCents ?? 0;
   const topUpBalanceCents = billing.topUpBalanceCents ?? 0;
   const giftedCreditCents = billing.giftedCreditCents ?? 0;
@@ -241,6 +321,7 @@ export default function SettingsBillingPage() {
             <div className="flex flex-wrap items-baseline gap-2">
               <span className="text-base font-semibold text-foreground">
                 {billing.planName} {isPaidPlan ? "Pass" : "Plan"}
+                {isPaidPlan && passExpired ? " · Ended" : ""}
               </span>
               <span className="font-mono text-sm tabular-nums text-muted-foreground">
                 {planPriceLabel} {passCycleSuffix}
@@ -249,8 +330,12 @@ export default function SettingsBillingPage() {
 
             <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-muted-foreground">
               {isPaidPlan
-                ? `Includes ${formatUsdCents(grantCents)} in model credit for this ${passCycleLabel}. One-time payment, no automatic renewal.`
-                : `Includes ${formatUsdCents(grantCents || 50)} in starter credit. Upgrade for full model access and cloud VM hours.`}
+                ? passExpired
+                  ? billing.isAdmin
+                    ? "Your pass ended. Admin access is unchanged."
+                    : "Your pass ended."
+                  : "One-time payment. No automatic renewal."
+                : "Permanent plan. Starter credit does not renew."}
             </p>
             {isPaidPlan ? (
               <p className="mt-2 max-w-xl text-xs leading-relaxed text-muted-foreground">
@@ -278,6 +363,35 @@ export default function SettingsBillingPage() {
         </div>
       </section>
 
+      <section className="rounded-xl border border-border bg-card p-4">
+        <h2 className="text-sm font-semibold">This month · UTC</h2>
+        {monthlyReport &&
+        isCurrentMonthlyReceipt(monthlyReport, accountId, now) &&
+        !monthlyError ? (
+          <dl className="mt-3 grid grid-cols-2 gap-3 text-sm">
+            <div>
+              <dt className="text-xs text-muted-foreground">
+                Model credit debited
+              </dt>
+              <dd className="font-mono tabular-nums">
+                {formatUsdCents(monthlyReport.modelDebitCents)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-muted-foreground">
+                Workspace overflow
+              </dt>
+              <dd className="font-mono tabular-nums">
+                {formatUsdCents(monthlyReport.sandboxDebitCents)}
+              </dd>
+            </div>
+          </dl>
+        ) : (
+          <p className="mt-1 text-xs text-muted-foreground">
+            {monthlyError ? "Monthly usage unavailable." : "Loading…"}
+          </p>
+        )}
+      </section>
       {billing.usageWindows && !billing.isAdmin ? (
         <section
           className="rounded-xl border border-border bg-card p-5 space-y-3"
@@ -556,7 +670,7 @@ export default function SettingsBillingPage() {
                 ? passDays !== null
                   ? `Includes ${formatUsdCents(grantCents)} in model credit for this pass. Unused pass credit expires at the end of the pass.`
                   : "Unused pass credit expires at the end of the pass."
-                : `Includes ${formatUsdCents(grantCents || 50)} in starter credit.`}
+                : "Your remaining credit is shown below."}
             </p>
           </div>
 

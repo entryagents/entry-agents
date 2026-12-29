@@ -57,6 +57,7 @@ test.skipIf(!port)(
         throw new Error("Unexpected network in disposable billing fixture");
       }) as unknown as typeof fetch;
       const {
+        downgradeToFreeOnSubscriptionEnd,
         enforcePlanExpiry,
         getUserBillingState,
         getUserCreditBreakdown,
@@ -81,6 +82,111 @@ test.skipIf(!port)(
       const [expiryLedger] =
         await observer`select count(*)::int as n,sum(amount_cents)::int as cents from credit_transactions where user_id='fixture-expired' and type='grant_expiry'`;
       expect(expiryLedger).toEqual({ n: 1, cents: -10 });
+      // A replacement pass commits after the stale expiry read but before the
+      // expiry transaction obtains the owner lock. Never downgrade the new pass.
+      await observer`insert into users(id,username,plan,credit_balance_cents,plan_grant_balance_cents,billing_cycle_anchor) values ('fixture-replacement','replacement','builder_monthly',10,10,now()-interval '60 days')`;
+      let expiryRead: ReturnType<typeof getUserBillingState> | undefined;
+      await observer.begin(async (tx) => {
+        await tx`update users set billing_cycle_anchor=now(),credit_balance_cents=20,plan_grant_balance_cents=20 where id='fixture-replacement'`;
+        expiryRead = getUserBillingState("fixture-replacement");
+        // Wait for the competing query to be blocked by the owner row lock,
+        // rather than guessing that an arbitrary sleep starts the race.
+        const deadline = Date.now() + 3000;
+        let blocked = false;
+        while (Date.now() < deadline) {
+          await tx`select pg_stat_clear_snapshot()`;
+          const [activity] =
+            await tx`select exists(select 1 from pg_stat_activity where datname=current_database() and wait_event_type='Lock') as blocked`;
+          if (activity?.blocked) {
+            blocked = true;
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        expect(blocked).toBe(true);
+      });
+      const replacement = await expiryRead;
+      expect(replacement?.plan).toBe("builder_monthly");
+      expect(replacement?.creditBalanceCents).toBe(20);
+      expect(replacement?.planGrantBalanceCents).toBe(20);
+      const [replacementLedger] =
+        await observer`select count(*)::int as n from credit_transactions where user_id='fixture-replacement' and type='grant_expiry'`;
+      expect(replacementLedger?.n).toBe(0);
+
+      // A deleted webhook for an old subscription races a replacement
+      // collection. Its status and grant cannot overwrite the replacement.
+      await observer`insert into users(id,username,plan,credit_balance_cents,plan_grant_balance_cents,billing_cycle_anchor,billing_subscription_code,billing_customer_code,subscription_status) values ('fixture-webhook','webhook','builder_monthly',10,10,now(),'sub-old','customer-old','active')`;
+      let deletion:
+        | ReturnType<typeof downgradeToFreeOnSubscriptionEnd>
+        | undefined;
+      await observer.begin(async (tx) => {
+        await tx`update users set billing_subscription_code='sub-new',credit_balance_cents=20,plan_grant_balance_cents=20 where id='fixture-webhook'`;
+        deletion = downgradeToFreeOnSubscriptionEnd("customer-old", "sub-old", {
+          markCanceled: true,
+        });
+        const deadline = Date.now() + 3000;
+        let blocked = false;
+        while (Date.now() < deadline) {
+          await tx`select pg_stat_clear_snapshot()`;
+          const [activity] =
+            await tx`select exists(select 1 from pg_stat_activity where datname=current_database() and wait_event_type='Lock') as blocked`;
+          if (activity?.blocked) {
+            blocked = true;
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        expect(blocked).toBe(true);
+      });
+      expect((await deletion)?.downgraded).toBe(false);
+      const [webhookUser] =
+        await observer`select plan,billing_subscription_code,credit_balance_cents,plan_grant_balance_cents,subscription_status from users where id='fixture-webhook'`;
+      expect(webhookUser).toEqual({
+        plan: "builder_monthly",
+        billing_subscription_code: "sub-new",
+        credit_balance_cents: 20,
+        plan_grant_balance_cents: 20,
+        subscription_status: "active",
+      });
+      // Matching event expires only the plan grant, and status commits with it.
+      const canceled = await downgradeToFreeOnSubscriptionEnd(
+        "customer-old",
+        "sub-new",
+        { markCanceled: true },
+      );
+      expect(canceled.downgraded).toBe(true);
+      const [canceledUser] =
+        await observer`select plan,plan_grant_balance_cents,credit_balance_cents,subscription_status from users where id='fixture-webhook'`;
+      expect(canceledUser).toEqual({
+        plan: "free",
+        plan_grant_balance_cents: 0,
+        credit_balance_cents: 0,
+        subscription_status: "canceled",
+      });
+      expect(
+        (await downgradeToFreeOnSubscriptionEnd("customer-old", "sub-new"))
+          .downgraded,
+      ).toBe(false);
+
+      // Posted monthly debits report only the authenticated owner's UTC
+      // calendar month; grants and prior/next month rows are not usage.
+      await observer`insert into credit_transactions(id,user_id,type,amount_cents,balance_after_cents,created_at) values
+        ('fixture-month-usage','fixture-replacement','usage_debit',-5,15,'2026-12-01T00:00:00Z'),
+        ('fixture-month-overflow','fixture-replacement','sandbox_overflow',-2,13,'2026-12-31T23:59:59Z'),
+        ('fixture-month-grant','fixture-replacement','subscription_grant',50,63,'2026-12-02T00:00:00Z'),
+        ('fixture-previous-month','fixture-replacement','usage_debit',-99,1,'2026-11-30T23:59:59Z'),
+        ('fixture-next-month','fixture-replacement','usage_debit',-99,1,'2027-01-01T00:00:00Z'),
+        ('fixture-other-owner','fixture-admin','usage_debit',-99,1,'2026-12-02T00:00:00Z')`;
+      const { getMonthlyCreditReport } = await import("./monthly-report");
+      const monthly = await getMonthlyCreditReport(
+        "fixture-replacement",
+        new Date("2026-12-27T00:00:00Z"),
+      );
+      expect(monthly.modelDebitCents).toBe(5);
+      expect(monthly.sandboxDebitCents).toBe(2);
+      expect(monthly.start).toBe("2026-12-01T00:00:00.000Z");
+      expect(monthly.end).toBe("2027-01-01T00:00:00.000Z");
+
       // Both admission snapshots are real and each reports 1 cent available.
       const [firstAdmission, secondAdmission] = await Promise.all([
         getUserBillingState("fixture-race"),

@@ -26,7 +26,9 @@ export function UserCreditRunwayCard({
         ? Math.floor(creditBalanceCents / dailyBurnCents)
         : null;
 
-  const activeLots = deep.creditLots.filter((lot) => lot.remainingCents > 0);
+  const activeLots = deep.creditLots.filter(
+    (lot) => lot.remainingCents > 0 && !lot.expired,
+  );
   const nowMs = Date.now();
   const nextExpiringLot = activeLots
     .filter((lot) => lot.expiresAt !== null)
