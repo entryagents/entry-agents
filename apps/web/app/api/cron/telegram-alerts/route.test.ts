@@ -9,8 +9,10 @@ const reap = mock(async () => ({
   legacyCleanupDisabled: true,
 }));
 const alerts = mock(async () => []);
-const receiptSchedule = mock(async()=>0);
-mock.module("@/lib/sandbox/verified-cleanup-maintenance-schedule",()=>({schedulePendingReceiptSettlements:receiptSchedule}));
+const receiptSchedule = mock(async () => 0);
+mock.module("@/lib/sandbox/verified-cleanup-maintenance-schedule", () => ({
+  schedulePendingReceiptSettlements: receiptSchedule,
+}));
 mock.module("@/lib/db/sessions", () => ({
   getRetainedArchivedBoxdMachineCount: count,
   getStuckArchivedSessions: stuck,
@@ -40,7 +42,8 @@ const { GET } = await import("./route");
 describe("authenticated archived-reference reconciliation", () => {
   beforeEach(() => {
     process.env.CRON_SECRET = "fixture-secret";
-    for (const spy of [count, stuck, kick, reap, alerts, receiptSchedule]) spy.mockClear();
+    for (const spy of [count, stuck, kick, reap, alerts, receiptSchedule])
+      spy.mockClear();
   });
   afterEach(() => {
     if (originalSecret === undefined) delete process.env.CRON_SECRET;

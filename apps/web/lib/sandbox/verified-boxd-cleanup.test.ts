@@ -85,7 +85,10 @@ const tx = {
     from: (table: unknown) => ({
       where: (condition: SQL) => {
         if (table === chats) {
-          expect(Object.keys(projection ?? {}).sort()).toEqual(["activeStreamId", "status"]);
+          expect(Object.keys(projection ?? {}).sort()).toEqual([
+            "activeStreamId",
+            "status",
+          ]);
           return Promise.resolve([]);
         }
         if (table !== sessions) throw new Error("Unexpected fixture table");

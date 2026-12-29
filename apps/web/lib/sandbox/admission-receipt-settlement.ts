@@ -17,8 +17,7 @@ export type AdmissionReceiptCandidate = {
   machineName: string;
   group: readonly { id: string; lifecycleVersion: number }[];
 };
-const sha = (value: string) =>
-  createHash("sha256").update(value).digest("hex");
+const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 const lagMs = 25 * 60_000;
 const oldestMs = 365 * 24 * 60 * 60_000;
 function state(row: CandidateSession) {
@@ -101,7 +100,10 @@ export function selectAdmissionReceiptCandidates(input: {
       machineId,
       marker,
       machineName: s.machineName,
-      group: group.map(({ id, lifecycleVersion }) => ({ id, lifecycleVersion })),
+      group: group.map(({ id, lifecycleVersion }) => ({
+        id,
+        lifecycleVersion,
+      })),
     });
   }
   // Bounded per maintenance pass. A seeded ordering lets subsequent passes

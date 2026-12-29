@@ -95,7 +95,10 @@ export async function GET(req: Request) {
       await import("@/lib/sandbox/verified-cleanup-maintenance-schedule");
     receiptSettlementsScheduled = await schedulePendingReceiptSettlements();
   } catch (error) {
-    console.error("[cron/telegram-alerts] receipt reconciliation failed:", error);
+    console.error(
+      "[cron/telegram-alerts] receipt reconciliation failed:",
+      error,
+    );
   }
 
   let overdueAutomationsRekicked = 0;
