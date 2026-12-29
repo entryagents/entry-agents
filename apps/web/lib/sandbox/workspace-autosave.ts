@@ -10,6 +10,27 @@ import {
 } from "./workspace-autosave-core";
 import { saveVerifiedSandboxWorkspaceToR2 } from "./r2-sandbox-io";
 
+// Both locked reads must use the same CAS fields. Large cached Git diffs do
+// not participate in checkpoint publication or sandbox connection.
+const checkpointSessionFields = {
+  id: sessions.id,
+  userId: sessions.userId,
+  status: sessions.status,
+  projectId: sessions.projectId,
+  repoOwner: sessions.repoOwner,
+  repoName: sessions.repoName,
+  sandboxState: sessions.sandboxState,
+  snapshotUrl: sessions.snapshotUrl,
+  snapshotCreatedAt: sessions.snapshotCreatedAt,
+  snapshotSizeBytes: sessions.snapshotSizeBytes,
+  lifecycleVersion: sessions.lifecycleVersion,
+  lifecycleRunId: sessions.lifecycleRunId,
+  lifecycleState: sessions.lifecycleState,
+  lastActivityAt: sessions.lastActivityAt,
+  sandboxProvisioningRunId: sessions.sandboxProvisioningRunId,
+  activeSandboxCommand: sessions.activeSandboxCommand,
+};
+
 class CheckpointPublicationMismatchError extends Error {
   constructor() {
     super("Checkpoint publication did not update every checked member");
@@ -22,7 +43,7 @@ class CheckpointPublicationMismatchError extends Error {
 export async function checkpointBoxdWorkspace(
   sessionId: string,
 ): Promise<"saved" | "busy" | "unavailable"> {
-  const current = await getSessionById(sessionId);
+  const current = await getSessionById(sessionId, { omitCachedDiff: true });
   const state = current?.sandboxState;
   if (
     !current ||
@@ -40,7 +61,7 @@ export async function checkpointBoxdWorkspace(
   const started = new Date();
   const group = await db.transaction(async (tx) => {
     const rows = await tx
-      .select()
+      .select(checkpointSessionFields)
       .from(sessions)
       .where(scope)
       .orderBy(sessions.id)
@@ -116,7 +137,7 @@ export async function checkpointBoxdWorkspace(
     });
     return await db.transaction(async (tx) => {
       const rows = await tx
-        .select()
+        .select(checkpointSessionFields)
         .from(sessions)
         .where(scope)
         .orderBy(sessions.id)
