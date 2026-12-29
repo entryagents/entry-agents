@@ -1,5 +1,4 @@
 import { getClientBotMode } from "@/lib/bot-protection/client-mode";
-import { BotVerificationUnavailableError } from "@/lib/bot-protection/turnstile-client";
 import { acknowledgeUserMessage } from "@/lib/chat/message-acknowledgment";
 import type { UIMessage } from "ai";
 import {
@@ -56,7 +55,7 @@ function getRequestUrl(input: Parameters<FetchFunction>[0]): string {
   return input.url;
 }
 
-function isProofBoundChatPost(url: string): boolean {
+function isSelfhostChatPost(url: string): boolean {
   if (getClientBotMode() === "vercel") return false;
   try {
     const base =
@@ -468,11 +467,9 @@ export class AbortableChatTransport<
 
         if (!isStream) {
           const isPost = (init?.method ?? "GET").toUpperCase() === "POST";
-          const proofBoundPost = isPost && isProofBoundChatPost(url);
+          const selfhostPost = isPost && isSelfhostChatPost(url);
           const postFetchSignal = isPost ? sendSignal : combinedSignal;
-          const localHeaders = proofBoundPost
-            ? new Headers(init?.headers)
-            : null;
+          const localHeaders = selfhostPost ? new Headers(init?.headers) : null;
           const isNewSubmit =
             localHeaders?.get(LOCAL_SELFHOST_NEW_TURN) === "1";
           localHeaders?.delete(LOCAL_SELFHOST_NEW_TURN);
@@ -515,19 +512,17 @@ export class AbortableChatTransport<
 
               if (
                 (response.status === 409 ||
-                  (proofBoundPost && response.status === 403)) &&
+                  (selfhostPost && response.status === 403)) &&
                 identifiers &&
-                (!proofBoundPost || identifiers.newUserTurn) &&
+                (!selfhostPost || identifiers.newUserTurn) &&
                 !readSignal.aborted
               ) {
-                // The browser itself can repeat a POST with the *same* proof
-                // after a dropped response; the atomically redeemed proof
-                // then gets 403 even though the first request ran. Recover
-                // only using the exact durable user row, never a fresh POST.
+                // A denied retry can arrive after an earlier POST succeeded.
+                // Recover only the exact durable user row, never a fresh POST.
                 const reconciled = await probeExistingRunAfterPostFailure(
                   identifiers,
                   combinedSignal,
-                  proofBoundPost,
+                  selfhostPost,
                 );
                 if (reconciled) {
                   return reconciled;
@@ -539,9 +534,9 @@ export class AbortableChatTransport<
                 Date.now() < deadline &&
                 !combinedSignal.aborted
               ) {
-                if (proofBoundPost) {
+                if (selfhostPost) {
                   // A transient response may have arrived after irreversible
-                  // dispatch. A fresh proof is not permission to replay it.
+                  // dispatch. A transient error is not permission to replay it.
                   // Recover only a newly submitted exact, persisted user turn.
                   if (identifiers?.newUserTurn) {
                     const reconciled = await probeExistingRunAfterPostFailure(
@@ -575,11 +570,8 @@ export class AbortableChatTransport<
               if (combinedSignal.aborted || Date.now() >= deadline) {
                 throw error;
               }
-              if (proofBoundPost) {
-                if (
-                  !(error instanceof BotVerificationUnavailableError) &&
-                  identifiers?.newUserTurn
-                ) {
+              if (selfhostPost) {
+                if (identifiers?.newUserTurn) {
                   const reconciled = await probeExistingRunAfterPostFailure(
                     identifiers,
                     combinedSignal,
@@ -748,7 +740,7 @@ export class AbortableChatTransport<
         const prepared = await options.prepareSendMessagesRequest?.(request);
         const configuredBody = resolveBody(options.body);
         const headers = mergeHeaders(request.headers, prepared?.headers);
-        if (isProofBoundChatPost(prepared?.api ?? request.api)) {
+        if (isSelfhostChatPost(prepared?.api ?? request.api)) {
           // Local transport metadata, consumed before network dispatch.
           // The pinned Workflow SDK does not include trigger in JSON body.
           headers.set(

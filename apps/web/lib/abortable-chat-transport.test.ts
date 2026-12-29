@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import type { UIMessage } from "ai";
-import { BotVerificationUnavailableError } from "./bot-protection/turnstile-client";
 import {
   AbortableChatTransport,
   STREAM_RECONNECT_MAX_DURATION_MS,
@@ -815,13 +814,11 @@ describe("active workflow run id across reconnects", () => {
   });
 });
 
-describe("selfhost proof-bound POST uncertainty", () => {
+describe("selfhost admission-bound POST uncertainty", () => {
   for (const failure of ["network", "503", "403"] as const) {
     test(`does not re-POST ${failure} when a durable receipt is missing`, async () => {
       const mode = process.env.NEXT_PUBLIC_ENTRY_BOT_PROTECTION;
-      const sitekey = process.env.NEXT_PUBLIC_TURNSTILE_SITEKEY;
-      process.env.NEXT_PUBLIC_ENTRY_BOT_PROTECTION = "turnstile";
-      process.env.NEXT_PUBLIC_TURNSTILE_SITEKEY = "test-sitekey";
+      process.env.NEXT_PUBLIC_ENTRY_BOT_PROTECTION = "selfhost-rate";
       let posts = 0,
         reads = 0;
       try {
@@ -870,9 +867,6 @@ describe("selfhost proof-bound POST uncertainty", () => {
         if (mode === undefined)
           delete process.env.NEXT_PUBLIC_ENTRY_BOT_PROTECTION;
         else process.env.NEXT_PUBLIC_ENTRY_BOT_PROTECTION = mode;
-        if (sitekey === undefined)
-          delete process.env.NEXT_PUBLIC_TURNSTILE_SITEKEY;
-        else process.env.NEXT_PUBLIC_TURNSTILE_SITEKEY = sitekey;
       }
     });
   }
@@ -882,19 +876,16 @@ async function inSelfhostMode(run: () => Promise<void>) {
   const old = {
     node: process.env.NODE_ENV,
     mode: process.env.NEXT_PUBLIC_ENTRY_BOT_PROTECTION,
-    key: process.env.NEXT_PUBLIC_TURNSTILE_SITEKEY,
   };
   const env = process.env as Record<string, string | undefined>;
   env.NODE_ENV = "production";
-  process.env.NEXT_PUBLIC_ENTRY_BOT_PROTECTION = "turnstile";
-  process.env.NEXT_PUBLIC_TURNSTILE_SITEKEY = "fixture-sitekey";
+  process.env.NEXT_PUBLIC_ENTRY_BOT_PROTECTION = "selfhost-rate";
   try {
     await run();
   } finally {
     for (const [key, value] of [
       ["NODE_ENV", old.node],
       ["NEXT_PUBLIC_ENTRY_BOT_PROTECTION", old.mode],
-      ["NEXT_PUBLIC_TURNSTILE_SITEKEY", old.key],
     ] as const) {
       if (value === undefined) delete env[key];
       else env[key] = value;
@@ -948,7 +939,7 @@ describe("selfhost exact receipt and human-tool boundaries", () => {
       expect([posts, snapshots, streams]).toEqual([1, 1, 1]);
     }));
 
-  test("403 native same-proof replay denial recovers prior accepted exact user turn", async () =>
+  test("403 selfhost admission denial recovers prior accepted exact user turn", async () =>
     inSelfhostMode(async () => {
       let posts = 0,
         snapshots = 0,
@@ -1067,7 +1058,7 @@ describe("selfhost exact receipt and human-tool boundaries", () => {
       }
     }));
 
-  test("verification failure and user stop after dispatched POST do not retry or attach", async () =>
+  test("ambiguous network failure and user stop do not retry or attach", async () =>
     inSelfhostMode(async () => {
       let attempts = 0,
         reads = 0;
@@ -1077,7 +1068,7 @@ describe("selfhost exact receipt and human-tool boundaries", () => {
         fetch: asFetch(async (input, init) => {
           if (input === "/api/chat" && init?.method === "POST") {
             attempts++;
-            throw new BotVerificationUnavailableError();
+            throw new TypeError("network unavailable");
           }
           reads++;
           throw new Error("unexpected read");
@@ -1096,8 +1087,8 @@ describe("selfhost exact receipt and human-tool boundaries", () => {
       };
       await expect(
         unavailable.sendMessages(options).then(readAllChunks),
-      ).rejects.toBeInstanceOf(BotVerificationUnavailableError);
-      expect([attempts, reads]).toEqual([1, 0]);
+      ).rejects.toBeInstanceOf(TypeError);
+      expect([attempts, reads]).toEqual([1, 1]);
       let entered!: () => void;
       const dispatched = new Promise<void>((resolve) => {
         entered = resolve;
@@ -1126,6 +1117,6 @@ describe("selfhost exact receipt and human-tool boundaries", () => {
       await dispatched;
       stopped.abort();
       await observed;
-      expect([attempts, reads]).toEqual([2, 0]); // failed preparation + stopped dispatch, no retries
+      expect([attempts, reads]).toEqual([2, 1]); // prior ambiguous dispatch checked once; stopped dispatch is not retried
     }));
 });

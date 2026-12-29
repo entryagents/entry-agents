@@ -1,3 +1,4 @@
+import { botDeniedResponse } from "@/lib/bot-protection/ingress-denial";
 import { connectSandbox, type SandboxState } from "@entry-agents/sandbox";
 import {
   requireAuthenticatedUser,
@@ -25,9 +26,8 @@ export async function POST(req: Request) {
   }
 
   const botVerification = await checkBotProtection("sandbox_extend");
-  if (botVerification.isBot) {
-    return Response.json({ error: "Access denied" }, { status: 403 });
-  }
+  const ingressDenial = botDeniedResponse(botVerification);
+  if (ingressDenial) return ingressDenial;
 
   const limited = await checkRateLimit({
     key: rateLimitKey(["sandbox-extend", authResult.userId]),

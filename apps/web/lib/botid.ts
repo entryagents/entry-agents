@@ -1,14 +1,11 @@
 import { checkBotId } from "botid/server";
+import { isBotAction, type BotAction } from "@/lib/bot-protection/manifest";
 import {
-  isBotAction,
-  isTurnstileToken,
   readBotEnvironment,
   resolveBotMode,
-  resolveTurnstileConfig,
-  TURNSTILE_TOKEN_HEADER,
-  verifyTurnstile,
-  type BotAction,
-} from "@/lib/bot-protection/turnstile";
+  resolveIngressConfig,
+  isAllowedIngressOrigin,
+} from "@/lib/bot-protection/ingress-config";
 
 /**
  * Shared Vercel BotID server-side configuration.
@@ -36,40 +33,30 @@ export async function checkBotProtection(action?: BotAction) {
   const mode = resolveBotMode(env);
   if (mode !== "vercel") {
     const denied = { isHuman: false, isBot: true, isVerifiedBot: false };
-    if (mode !== "turnstile" || !isBotAction(action)) return denied;
-    const config = resolveTurnstileConfig(env);
-    if (!config) return denied;
+    if (mode !== "selfhost-rate" || !isBotAction(action)) return denied;
+    const config = resolveIngressConfig(env);
+    if (!config) return { ...denied, ingressStatus: 503 as const };
     try {
       const { headers } = await import("next/headers");
       const requestHeaders = await headers();
-      const token = requestHeaders.get(TURNSTILE_TOKEN_HEADER);
-      if (requestHeaders.get("origin") !== config.origin) return denied;
-      if (token === null) return { ...denied, refreshRequired: true as const };
-      if (!isTurnstileToken(token)) return denied;
-      const { readTurnstileIdentity } =
-        await import("@/lib/bot-protection/turnstile-session");
-      const identity = await readTurnstileIdentity(requestHeaders);
+      if (!isAllowedIngressOrigin(config, requestHeaders)) return denied;
+      const { readIngressIdentity } =
+        await import("@/lib/bot-protection/ingress-session");
+      const identity = await readIngressIdentity(requestHeaders);
       if (!identity) return denied;
-      const { claimTurnstileDigest } =
-        await import("@/lib/bot-protection/turnstile-replay");
-      const allowed = await verifyTurnstile(
-        {
-          config,
-          identity,
-          action,
-          origin: requestHeaders.get("origin"),
-          token,
-        },
-        {
-          fetch,
-          claim: (digest) => claimTurnstileDigest(config.replayUrl, digest),
-        },
-      );
-      return allowed
-        ? { isHuman: true, isBot: false, isVerifiedBot: false }
-        : denied;
+      const { admitIngress } =
+        await import("@/lib/bot-protection/ingress-limit");
+      const outcome = await admitIngress(config, identity, action);
+      // Server-side admission is not a human-verification claim.
+      return outcome === "allowed"
+        ? { isHuman: false, isBot: false, isVerifiedBot: false }
+        : {
+            ...denied,
+            ingressStatus:
+              outcome === "limited" ? (429 as const) : (503 as const),
+          };
     } catch {
-      return denied;
+      return { ...denied, ingressStatus: 503 as const };
     }
   }
 

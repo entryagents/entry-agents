@@ -105,7 +105,7 @@ Use an always-on Linux VM or server with Node.js, persistent storage, a private 
 
 Do not set `WORKFLOW_POSTGRES_SKIP_WORKERS=1`, any Vercel deployment ID, or use the same application DB endpoint. The [startup validator](../apps/web/lib/workflow-postgres-startup.ts) enforces these constraints.
 
-3. Configure ingress bot protection before compiling. Entry's self-host path uses Turnstile: set `ENTRY_BOT_PROTECTION=turnstile` for runtime and `NEXT_PUBLIC_ENTRY_BOT_PROTECTION=turnstile` for build. Provision `NEXT_PUBLIC_TURNSTILE_SITEKEY`, `TURNSTILE_SECRET`, `TURNSTILE_CDATA_SECRET` and `TURNSTILE_REPLAY_POSTGRES_URL` using the [dedicated replay database setup](../ops/selfhost/turnstile-replay.md). Follow that guide's SQL/bootstrap, cleanup and real-token validation steps; keep public admissions closed until this passes.
+3. Configure authenticated ingress before compiling. Self-hosting uses `ENTRY_BOT_PROTECTION=selfhost-rate` at runtime and `NEXT_PUBLIC_ENTRY_BOT_PROTECTION=selfhost-rate` at build. Provision the private `ENTRY_INGRESS_POSTGRES_URL` and `ENTRY_INGRESS_SCOPE_SECRET` using the [dedicated ingress database setup](../ops/selfhost/ingress-limit.md). Keep public admissions closed until startup validation and the release checks pass. This limits authenticated request rates; it does not identify humans. Retain edge abuse protection for anonymous endpoints.
 4. Build in a separate builder or with sufficient resources, using the same revision and correct public build-time variables, with isolated build-only configuration instead of production secrets. From the repository root, set `ENTRY_SELF_HOST_RELEASE_SHA` to the exact 40-character Git commit used for the build; use that same immutable release identity for the Workflow deployment.
 
 ```sh

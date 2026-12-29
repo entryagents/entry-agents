@@ -1,3 +1,4 @@
+import { botDeniedResponse } from "@/lib/bot-protection/ingress-denial";
 import { after } from "next/server";
 import { checkSelfhostBotProtection } from "@/lib/botid";
 import type { WebAgentUIMessage } from "@/app/types";
@@ -140,11 +141,12 @@ export async function POST(req: Request, context: RouteContext) {
   }
 
   // This endpoint can durably save a prompt and start a workflow directly,
-  // bypassing /api/chat. In self-host builds require its own action proof
+  // bypassing /api/chat. In self-host builds require its own server-side ingress admission
   // after auth, ownership and initial-message validation and before writes.
-  if ((await checkSelfhostBotProtection("child_chat_create")).isBot) {
-    return Response.json({ error: "Access denied" }, { status: 403 });
-  }
+  const ingressDenial = botDeniedResponse(
+    await checkSelfhostBotProtection("child_chat_create"),
+  );
+  if (ingressDenial) return ingressDenial;
 
   if (requestedChatId && !initialMessage) {
     const existing = await getChatById(requestedChatId);

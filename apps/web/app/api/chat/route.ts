@@ -1,3 +1,4 @@
+import { botDeniedResponse } from "@/lib/bot-protection/ingress-denial";
 import {
   createUIMessageStreamResponse,
   generateId,
@@ -58,21 +59,8 @@ export async function POST(req: Request) {
     Promise.resolve(authResult.session),
   ]);
 
-  if (botVerification.isBot) {
-    // A Vercel-era tab can retain the old client bundle after a self-host
-    // cutover. Missing proof on an otherwise exact-origin authenticated
-    // request remains denied, with a concise recovery hint (never a bypass).
-    if (
-      "refreshRequired" in botVerification &&
-      botVerification.refreshRequired
-    ) {
-      return Response.json(
-        { error: "Refresh the page to continue.", code: "refresh_required" },
-        { status: 403 },
-      );
-    }
-    return Response.json({ error: "Access denied" }, { status: 403 });
-  }
+  const ingressDenial = botDeniedResponse(botVerification);
+  if (ingressDenial) return ingressDenial;
 
   if (!parsedBody.ok) {
     return parsedBody.response;

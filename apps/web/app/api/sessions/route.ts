@@ -1,3 +1,4 @@
+import { botDeniedResponse } from "@/lib/bot-protection/ingress-denial";
 import { after } from "next/server";
 import { nanoid } from "nanoid";
 import {
@@ -215,9 +216,8 @@ export async function POST(req: Request) {
   }
 
   const botVerification = await checkBotProtection("session_create");
-  if (botVerification.isBot) {
-    return Response.json({ error: "Access denied" }, { status: 403 });
-  }
+  const ingressDenial = botDeniedResponse(botVerification);
+  if (ingressDenial) return ingressDenial;
 
   const limited = await checkRateLimit({
     key: rateLimitKey(["sessions-create", session.user.id]),
