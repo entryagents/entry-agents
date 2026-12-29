@@ -7,6 +7,7 @@ import type {
   UIMessage,
 } from "ai";
 import type { webAgent } from "./config";
+import type { GatewayRouteEvidence } from "@/lib/chat/sdk-step-receipt";
 import type { ReviewSubmissionDiagnostic } from "@/lib/review/review-submission";
 
 export type WebAgent = typeof webAgent;
@@ -27,6 +28,8 @@ export type WebAgentStepCostBreakdown = {
   finishReason: FinishReason;
   rawFinishReason?: string;
   usage?: LanguageModelUsage;
+  /** Exact committed managed-Gateway route observation; absent if unverified. */
+  gatewayRouteEvidence?: GatewayRouteEvidence;
   /** Gateway/catalog-estimated cost of this single step, in USD. */
   cost?: number;
   /** Names of tools invoked during this step, if any (e.g. ["bash", "write"]). */

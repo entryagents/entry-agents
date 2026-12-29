@@ -106,6 +106,7 @@ import { enrichUsageWithProviderCache } from "@/lib/chat/usage-extract";
 import {
   isSdkStepReceiptCollection,
   projectSdkStepReceipt,
+  readManagedGatewayRouteEvidence,
 } from "@/lib/chat/sdk-step-receipt";
 import { estimateStepCost } from "./gateway-metadata";
 import {
@@ -8790,7 +8791,21 @@ const runAgentStep = async (
     // Per-step breakdown for the "what made up this cost" dropdown on the
     // usage pill -- one entry per model step in this turn, carrying the
     // model, token usage, estimated cost, and which tools it called.
+    // Only the default, operator-configured web Gateway is the trusted
+    // source of the opaque receipt. Alternative per-call gateways may emit
+    // identically shaped headers; do not learn from them. Extract once from
+    // each exact SDK response, never a previous step or reconstructed stream.
+    const managedGateway =
+      Boolean(process.env.GATEWAY_BASE_URL) &&
+      !(
+        typeof fullAgentOptions.model === "object" &&
+        fullAgentOptions.model?.gatewayConfig
+      );
     const newStepBreakdown: WebAgentStepCostBreakdown[] = steps.map((step) => {
+      const gatewayRouteEvidence = readManagedGatewayRouteEvidence(
+        step.response?.headers,
+        managedGateway,
+      );
       const targetStepNumber =
         existingStepBreakdown.length + step.stepNumber + 1;
       const liveStep = liveStepBreakdown.find(
@@ -8802,6 +8817,7 @@ const runAgentStep = async (
         finishReason: step.finishReason,
         rawFinishReason: step.rawFinishReason,
         usage: step.usage,
+        ...(gatewayRouteEvidence ? { gatewayRouteEvidence } : {}),
         cost: estimateStepCost(
           step.providerMetadata,
           modelId,

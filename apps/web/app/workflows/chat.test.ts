@@ -2604,6 +2604,210 @@ describe("runAgentWorkflow", () => {
     },
   );
 
+  test.each(["valid", "missing", "malformed", "override", "mixed"] as const)(
+    "actual Gateway route evidence stream persistence (%s)",
+    async (kind) => {
+      const originalFetch = globalThis.fetch;
+      const priorUrl = process.env.GATEWAY_BASE_URL;
+      const priorKey = process.env.GATEWAY_API_KEY;
+      process.env.GATEWAY_BASE_URL = "https://fixture.invalid/v1";
+      process.env.GATEWAY_API_KEY = "fixture-only";
+      const expected = {
+        routeIdentity: `gre1_route_${"a".repeat(64)}`,
+        revision: `gre1_rev_${"b".repeat(64)}`,
+        tariffIdentity: `gre1_tariff_${"c".repeat(64)}`,
+      };
+      const headers = {
+        "content-type": "text/event-stream",
+        "x-gateway-route-identity": expected.routeIdentity,
+        "x-gateway-route-revision": expected.revision,
+        ...(kind === "missing"
+          ? {}
+          : {
+              "x-gateway-tariff-identity":
+                kind === "malformed"
+                  ? expected.tariffIdentity + ", forged"
+                  : expected.tariffIdentity,
+            }),
+        "x-unrelated-private-header": "DO-NOT-PERSIST-FIXTURE",
+      };
+      mockModelCostCatalog = [
+        {
+          id: "gpt-4",
+          name: "Fixture",
+          modelType: "language",
+          cost: { input: 1, output: 2 },
+        },
+      ];
+      mockAvailableLanguageModels = [
+        {
+          ...mockModelCostCatalog[0]!,
+          protocols: ["openai-chat"],
+        },
+      ];
+      let requests = 0;
+      let sdkStepsPromise:
+        | PromiseLike<
+            ReadonlyArray<{ response: { headers?: Record<string, string> } }>
+          >
+        | undefined;
+      const chunk = {
+        id: "fixture",
+        object: "chat.completion.chunk",
+        model: "gpt-4",
+        created: 1,
+      };
+      const frame = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
+      globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+        expect(String(input)).toBe(
+          kind === "override"
+            ? "https://override.invalid/v1/chat/completions"
+            : "https://fixture.invalid/v1/chat/completions",
+        );
+        requests++;
+        const toolStep = kind === "mixed" && requests === 1;
+        return new Response(
+          [
+            frame({
+              ...chunk,
+              choices: [
+                {
+                  index: 0,
+                  delta: toolStep
+                    ? {
+                        role: "assistant",
+                        tool_calls: [
+                          {
+                            index: 0,
+                            id: "fixture-call",
+                            type: "function",
+                            function: { name: "fixture_tool", arguments: "{}" },
+                          },
+                        ],
+                      }
+                    : { role: "assistant", content: "Fixture receipt" },
+                  finish_reason: null,
+                },
+              ],
+            }),
+            frame({
+              ...chunk,
+              choices: [
+                {
+                  index: 0,
+                  delta: {},
+                  finish_reason: toolStep ? "tool_calls" : "stop",
+                },
+              ],
+            }),
+            frame({
+              ...chunk,
+              choices: [],
+              usage: {
+                prompt_tokens: 10,
+                completion_tokens: 5,
+                total_tokens: 15,
+              },
+            }),
+            "data: [DONE]\n\n",
+          ].join(""),
+          {
+            headers:
+              kind === "mixed" && requests === 2
+                ? { "content-type": "text/event-stream" }
+                : headers,
+          },
+        );
+      }) as typeof fetch;
+      sdkStreamFixture = () => {
+        const selection = agentStreamOptions.at(-1)?.model as {
+          id: string;
+          gatewayConfig?: { baseURL: string; apiKey: string };
+        };
+        const model = sharedProvider(selection.id, {
+          protocol: "openai-chat",
+          config: selection.gatewayConfig,
+        });
+        const result = realAiModule.streamText({
+          model,
+          prompt: "Fixture",
+          maxRetries: 0,
+          stopWhen: realAiModule.stepCountIs(kind === "mixed" ? 2 : 1),
+          tools: {
+            fixture_tool: realAiModule.tool({
+              inputSchema: z.object({}),
+              execute: async () => ({ ok: true }),
+            }),
+          },
+        });
+        sdkStepsPromise = result.steps;
+        return result;
+      };
+      try {
+        await runAgentWorkflow(
+          makeOptions(
+            kind === "override"
+              ? {
+                  agentOptions: {
+                    model: {
+                      id: "gpt-4",
+                      gatewayConfig: {
+                        baseURL: "https://override.invalid/v1",
+                        apiKey: "fixture-only",
+                      },
+                    },
+                  },
+                }
+              : {},
+          ),
+        );
+        expect(requests).toBe(kind === "mixed" ? 2 : 1);
+        const sdkSteps = await sdkStepsPromise!;
+        expect(
+          sdkSteps[0]?.response.headers?.["x-gateway-route-identity"],
+        ).toBe(expected.routeIdentity);
+        if (kind === "mixed") {
+          expect(sdkSteps).toHaveLength(2);
+          expect(
+            sdkSteps[1]?.response.headers?.["x-gateway-route-identity"],
+          ).toBeUndefined();
+        }
+        const checkpoint = spies.persistAssistantMessageInternal.mock.calls.at(
+          -1,
+        )?.[1] as WebAgentUIMessage;
+        const final = spies.persistFinalAssistantMessage.mock.calls.at(
+          -1,
+        )?.[1] as WebAgentUIMessage;
+        for (const message of [checkpoint, final]) {
+          const step = message.metadata?.stepBreakdown?.[0];
+          expect(step?.gatewayRouteEvidence).toEqual(
+            kind === "valid" || kind === "mixed" ? expected : undefined,
+          );
+          if (kind === "mixed") {
+            expect(message.metadata?.stepBreakdown).toHaveLength(2);
+            expect(
+              message.metadata?.stepBreakdown?.[1]?.gatewayRouteEvidence,
+            ).toBeUndefined();
+          }
+          expect(step?.cost).toBeCloseTo(0.00002, 8);
+          expect(JSON.stringify(message)).not.toContain(
+            "DO-NOT-PERSIST-FIXTURE",
+          );
+          expect(JSON.stringify(message)).not.toContain("fixture-only");
+        }
+        expect(
+          meteredDebits.mock.calls.reduce((sum, c) => sum + c[1], 0),
+        ).toBeCloseTo(kind === "mixed" ? 0.00004 : 0.00002, 8);
+      } finally {
+        globalThis.fetch = originalFetch;
+        if (priorUrl === undefined) delete process.env.GATEWAY_BASE_URL;
+        else process.env.GATEWAY_BASE_URL = priorUrl;
+        if (priorKey === undefined) delete process.env.GATEWAY_API_KEY;
+        else process.env.GATEWAY_API_KEY = priorKey;
+      }
+    },
+  );
+
   test.each([false, true])(
     "actual OpenAI-compatible wire missing finish_reason after reasoning uses bounded recovery (persistent=%s)",
     async (persistent) => {
