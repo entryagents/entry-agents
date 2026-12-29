@@ -1,96 +1,199 @@
-# Entry Agents
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="apps/web/public/logo-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="apps/web/public/logo-light.png">
+    <img src="apps/web/public/entry-logo.png" alt="Entry Agents" width="88" height="88">
+  </picture>
 
-Entry Agents is a durable cloud platform for autonomous software-building agents. Start from a blank workspace, uploaded files, a plain-language prompt, or a GitHub repository. Agent orchestration and model calls run on the Next.js / Workflow DevKit server host, while workspace tools execute remotely inside isolated cloud Linux sandboxes with filesystem, shell, package management, live port previews, and optional Git delivery.
+  <h1>Entry Agents</h1>
+  <p><strong>Build in the cloud. Keep your work moving when you go offline.</strong></p>
 
-Production deployment: https://entry-agents.dev  
-Machine-readable docs: https://entry-agents.dev/llms.txt · https://entry-agents.dev/llms-full.txt
+  <p>
+    <a href="https://entry-agents.dev/get-started"><strong>Start building</strong></a> ·
+    <a href="https://entry-agents.dev/guide">Builder guide</a> ·
+    <a href="https://entry-agents.dev/pricing">Pricing</a> ·
+    <a href="https://entry-agents.dev/model">Models</a>
+  </p>
 
-## Architecture
+  <p>
+    <a href="LICENSE.md"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-2ea44f?style=flat-square"></a>
+    <img alt="Next.js 16" src="https://img.shields.io/badge/Next.js-16-000000?style=flat-square&logo=next.js&logoColor=white">
+    <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white">
+    <img alt="React 19" src="https://img.shields.io/badge/React-19-087EA4?style=flat-square&logo=react&logoColor=white">
+    <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-4169E1?style=flat-square&logo=postgresql&logoColor=white">
+    <img alt="pnpm workspace" src="https://img.shields.io/badge/pnpm-11-F69220?style=flat-square&logo=pnpm&logoColor=white">
+  </p>
+</div>
 
-```text
-+------------------------------+     +-------------------------------+     +------------------------------+
-| Web & Durable Workflows      | --> | Agent Runtime                 | --> | Sandbox Provider Registry    |
-| apps/web (Next.js 16 +       |     | packages/agent (AI SDK 6      |     | packages/sandbox             |
-| Workflow DevKit + Drizzle +  |     | ToolLoopAgent + 30+ tools +   |     | (boxd cloud VMs, local dev)  |
-| Better Auth + SSE resume)    |     | subagents + micro-compaction) |     |                              |
-+------------------------------+     +-------------------------------+     +------------------------------+
+Entry is an open-source, cloud-based coding-agent workspace. Give an AI agent a task and a real Linux environment where it can read and edit files, run commands, test software, preview applications and deliver changes back to a GitHub repository.
+
+Entry is built with Nigerian developers in mind, where unreliable electricity, inconsistent connectivity and limited hardware can interrupt a good day of building. Durable execution separates the agent's work from the browser connection. Leave the tab, reconnect later and pick up the work that the server has saved. Runs still obey model, time, credit and workspace limits.
+
+## What you can do
+
+| Capability                     | What it means                                                                                                                          |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| **Cloud coding**               | Start with a prompt, files or a GitHub repository, then work with an agent in an isolated Linux workspace.                             |
+| **Durable execution**          | Agent turns execute on the server as workflows. The chat reconnects to the saved run and its output.                                   |
+| **Workspace tools**            | Inspect and edit files, execute shell commands, install dependencies, run tests and use port-based previews.                           |
+| **Models and context**         | Select supported models and reasoning options from the Entry Gateway catalog, with context management and usage visibility.            |
+| **GitHub**                     | Connect repositories, inspect changes and create commits or pull requests through configured, authorized integrations.                 |
+| **PR reviews and automations** | Configure automated repository reviews and scheduled agent tasks, with eligibility and cost controls.                                  |
+| **Steering and follow-ups**    | Send instructions while a turn is running, or queue a follow-up rather than restarting a healthy run.                                  |
+| **Workspace continuity**       | Restore saved workspace archives when recovery evidence is available. A failed restore is not treated as a successful empty workspace. |
+
+Capabilities depend on the configured providers, user permissions, plan and deployment. For current availability and limits, see the [hosted builder guide](https://entry-agents.dev/guide) and [pricing page](https://entry-agents.dev/pricing). This README describes the source repository; a merge into `main` is not proof that the change is deployed on the hosted service.
+
+## How Entry works
+
+```mermaid
+flowchart LR
+    UI["Web client<br/>chat · workspace · settings"]
+    API["Next.js API<br/>auth · admission · billing"]
+    WF["Durable Workflow<br/>agent turns · recovery"]
+    AG["Agent runtime<br/>AI SDK · tools · context"]
+    GW["Entry Gateway<br/>models · pricing"]
+    VM["Boxd<br/>isolated Linux VM"]
+    DB[("Application PostgreSQL<br/>chats · credits · receipts")]
+    R2[("Private R2<br/>workspace archives")]
+
+    UI --> API
+    API --> WF
+    WF --> AG
+    AG --> GW
+    AG --> VM
+    API --> DB
+    WF --> DB
+    VM --> R2
+    WF -. "resumable output" .-> UI
 ```
 
-- **Agent turns run inside Workflow DevKit (`use workflow` / `use step`)** rather than tying execution to a browser HTTP connection. Client reloads and network drops reconnect to the active durable stream.
-- **Sandboxes are capability-driven (`SandboxCapabilities`) and disposable**, separating workflow durability and chat persistence from the underlying VM lifecycle.
-- **Context & Prompt-Cache Management** uses a cache-stabilized system prompt, bounded tool outputs (`read`, `bash`, `grep`, `glob`, `dir_list`, `web_fetch`), Tier-1 tool-result micro-compaction, and durable Tier-2 compaction checkpoints (`compaction_checkpoints`).
+The browser, workflow engine, model gateway and sandbox are separate layers. A VM can be unavailable even when the chat exists. Likewise, a recorded sandbox reference is not evidence that a machine is still running or has been deleted.
 
-## Monorepo Layout
+- **Web:** Next.js 16 App Router, React 19, Tailwind CSS, Better Auth and Drizzle.
+- **Agent:** Vercel AI SDK 6, ToolLoopAgent, scoped tools and subagents, cache-aware context and compaction.
+- **Execution:** Workflow DevKit with a supported self-hosted PostgreSQL World; Boxd provides cloud workspaces.
+- **Storage:** Application PostgreSQL (Neon-compatible), with optional Cloudflare R2 workspace archives.
+- **Model routing:** Entry Gateway is a separate service, not a package in this monorepo.
 
-```text
-apps/
-  web/              # Next.js 16 App Router UI, API routes, durable workflows, Drizzle schema
-  desktop/          # Tauri 2 desktop client wrapper
-  desktop-backend/  # Dedicated backend service for desktop auth and APIs
-packages/
-  agent/            # @entry-agents/agent: deepAgent loop, tools, subagents, skills, compaction
-  sandbox/          # @entry-agents/sandbox: provider registry (boxd, local) & capabilities
-  shared/           # @entry-agents/shared: shared cross-package utilities
-  tsconfig/         # @entry-agents/tsconfig: shared TypeScript configurations
-docs/
-  agents/           # Architecture notes, code style, and lessons learned
-```
+For the full architecture, including boundaries and source entry points, read [How to understand this codebase](HOW_TO_UNDERSTAND_THIS_CODEBASE.md).
 
-See [HOW_TO_UNDERSTAND_THIS_CODEBASE.md](HOW_TO_UNDERSTAND_THIS_CODEBASE.md) and [docs/agents/architecture.md](docs/agents/architecture.md) for detailed module diagrams.
+## Getting started
 
-## Getting Started
+### Use the hosted application
 
-### Prerequisites
+1. [Sign in](https://entry-agents.dev/login).
+2. Start a new chat. Connect a GitHub repository if you want to work with existing code.
+3. Describe the goal and select a model. Review any requested permissions.
+4. Open the workspace to inspect files, check changes or preview the application.
 
-- **Node.js 24.x** (`engines.node` in [package.json](package.json))
-- **pnpm 11.x** (`packageManager` in [package.json](package.json))
-- **Bun** (for running `bun test` unit/integration test suites)
+A practical prompt:
 
-### Setup
+> Build a small responsive application. Keep the implementation simple, run the relevant tests, explain any remaining limitations, and show me the changes before creating a pull request.
 
-1. Install dependencies from the repository root:
+### Run the source locally
 
-   ```bash
-   pnpm install
-   ```
+You need:
 
-2. Configure environment variables for the web app using [apps/web/.env.example](apps/web/.env.example):
+- Node.js **24.x**
+- pnpm **11.5.1**, as pinned in the root `package.json`
+- Bun **1.3.12** for the test suites
+- An isolated PostgreSQL development database and authorized development provider credentials for the features you plan to exercise
 
-   ```bash
-   cp apps/web/.env.example apps/web/.env.local
-   ```
-
-   Fill in the required values (`POSTGRES_URL`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `NEXT_PUBLIC_SITE_URL`, `GATEWAY_BASE_URL`, `GATEWAY_API_KEY`, `BOXD_API_KEY` / `BOXD_TOKEN`, plus OAuth provider credentials).
-
-3. Start the web development server:
-
-   ```bash
-   pnpm web
-   ```
-
-### Common Commands
+Clone the repository and install dependencies:
 
 ```bash
-pnpm web                       # Start Next.js dev server for apps/web
-pnpm check                     # Lint and format check (Ultracite: oxlint + oxfmt)
-pnpm fix                       # Auto-fix lint and formatting issues
-pnpm typecheck                 # Type-check all workspace packages via Turborepo
-pnpm test:isolated             # Run isolated Bun test suite
-pnpm --dir apps/web db:check   # Verify Drizzle schema & migration sync
-pnpm run ci                    # Full local check: lint/format, typecheck, tests, db:check
+git clone https://github.com/entryagents/entry-agents.git
+cd entry-agents
+pnpm install --frozen-lockfile
+cp apps/web/.env.example apps/web/.env.local
 ```
 
-## Self-Hosting Caveats
+Fill in the development environment using [the example configuration](apps/web/.env.example). Use `http://localhost:3000` for the local site/auth URL and configure matching OAuth callbacks. Never use production credentials in a local checkout.
 
-Self-hosting a complete deployment requires external infrastructure configured in [apps/web/.env.example](apps/web/.env.example):
+| Configuration                                                   | Purpose                                                                                                      |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `POSTGRES_URL`                                                  | Application database                                                                                         |
+| `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `NEXT_PUBLIC_SITE_URL` | Authentication and site origin                                                                               |
+| `GATEWAY_BASE_URL`, `GATEWAY_API_KEY`                           | Authorized model routing                                                                                     |
+| `BOXD_API_KEY` or `BOXD_TOKEN`                                  | Authorized cloud workspace provider                                                                          |
+| OAuth and GitHub App credentials                                | Sign-in, repository access and webhooks                                                                      |
+| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`     | Optional private workspace archive storage (see [archive rollout notes](docs/workspace-autosave-rollout.md)) |
+| Bachs, Redis/KV, search, MCP and email settings                 | Optional integration and operational features                                                                |
 
-- **Postgres (Neon recommended):** Stores auth sessions, chats, durable compaction checkpoints, and billing records.
-- **Entry Gateway (`GATEWAY_BASE_URL`, `GATEWAY_API_KEY`):** Private OpenAI-compatible/AI SDK model routing gateway expected by default model definitions.
-- **Boxd (`BOXD_API_KEY` / `BOXD_TOKEN`):** Cloud VM sandbox provider (`packages/sandbox/boxd`). The `local` provider (`packages/sandbox/local`) is strictly for local development or desktop usage without VM isolation.
-- **Auth & Optional Integrations:** Vercel / Google / GitHub OAuth for sign-in, GitHub App credentials for repo clone/PR workflows, Bachs credentials for paid credit checkout, and Parallel/Composio keys for search and external connectors.
+Initialize a **disposable development database**, then launch the app:
 
-## License & Upstream Attribution
+```bash
+# The migration script reads POSTGRES_URL from its environment.
+# Only run this against the database you provisioned for development.
+(cd apps/web && node --env-file=.env.local lib/db/migrate.ts)
+pnpm web
+```
 
-Licensed under the MIT License — see [LICENSE.md](LICENSE.md).
+Open [http://localhost:3000](http://localhost:3000). A full agent turn needs the configured model gateway; real sandbox work requires authorized Boxd access. The local sandbox adapter is for trusted development, tests and desktop contexts, not multi-tenant production isolation. Prefer fixtures to paid provider requests when developing.
 
-This project is derived from [`vercel-labs/open-agents`](https://github.com/vercel-labs/open-agents) (Copyright (c) 2026 Vercel, Inc.) and substantially extended for durable execution, Boxd cloud workspaces, multi-tier compaction, billing, and desktop support.
+## Repository structure
+
+```text
+entry-agents/
+├── apps/
+│   ├── web/                # Product UI, HTTP APIs and durable workflows
+│   ├── desktop/            # Existing Tauri desktop application
+│   ├── desktop-backend/    # Dedicated desktop backend
+│   └── entry-desktop/      # Separate desktop client implementation
+├── packages/
+│   ├── agent/              # Agent runtime, tools, skills and subagents
+│   ├── sandbox/            # Sandbox contracts, providers and workspace I/O
+│   ├── shared/             # Shared utilities
+│   └── tsconfig/           # TypeScript configuration
+├── docs/                   # Architecture, rollout and engineering notes
+├── ops/                    # Self-host operations and maintenance
+└── scripts/                # Build, test and maintenance helpers
+```
+
+The web application is the primary contributor entry point. Desktop variants are separate workspaces, not drop-in replacements for its workflow/API implementation.
+
+## Development commands
+
+Run these from the repository root unless the command specifies a directory:
+
+```bash
+pnpm web                        # Web development server
+pnpm check                      # Lint and formatting
+pnpm fix                        # Apply lint and formatting fixes
+pnpm typecheck                  # Workspace type checking
+pnpm test:isolated               # Run Bun test files in isolation
+pnpm --dir apps/web db:check     # Validate schema and migration consistency
+pnpm run ci                     # Complete local CI pipeline
+```
+
+For database schema changes, use `pnpm --dir apps/web db:generate` and commit the generated migration and metadata. Never push schema changes directly into a shared database.
+
+See [Contributing](CONTRIBUTING.md) for focused tests, conventions, UI quality and PR review expectations.
+
+## Self-hosting and deployment
+
+The repository includes a Next.js deployment path and an explicit self-hosted PostgreSQL Workflow World path. Hosting the web server is separate from creating customer workspace VMs. For self-hosted production, the entry point validates a dedicated loopback workflow database, separate from application PostgreSQL, with encrypted workflow data and an explicit deployment identity. See [workflow startup validation](apps/web/lib/workflow-postgres-startup.ts) and [Boxd operational cost accounting](docs/operations/boxd-costs.md).
+
+Treat deployment as its own verification step: use isolated databases, private secrets, provider credentials scoped to their role, and verified workload handoff. Production builds can run database migrations. Build with the correct environment; do not point preview builds at production.
+
+Workspace backups and destructive cleanup involve additional safety gates. Read [verified cleanup rollout](docs/verified-boxd-cleanup-rollout.md) and [workspace autosave rollout](docs/workspace-autosave-rollout.md) before changing them. Do not enable destructive canaries or backup garbage collection globally from a quick-start guide.
+
+## Documentation
+
+| Resource                                                             | Purpose                                          |
+| -------------------------------------------------------------------- | ------------------------------------------------ |
+| [Codebase guide](HOW_TO_UNDERSTAND_THIS_CODEBASE.md)                 | System map, data flow and navigation by task     |
+| [Agent instructions](AGENTS.md)                                      | Repository-specific contributor and coding rules |
+| [Code style](docs/agents/code-style.md)                              | TypeScript, validation and module conventions    |
+| [Lessons learned](docs/agents/lessons-learned.md)                    | Engineering failures and regression lessons      |
+| [Durable context architecture](docs/durable-context-architecture.md) | Compaction, continuation and context contracts   |
+| [Review bot reliability](docs/review-bot-reliability.md)             | Review lifecycle, evidence and publication       |
+| [Security policy](SECURITY.md)                                       | Reporting vulnerabilities responsibly            |
+| [Contributing](CONTRIBUTING.md)                                      | Local verification, migrations and PR workflow   |
+
+Machine-readable product docs: [llms.txt](https://entry-agents.dev/llms.txt) · [llms-full.txt](https://entry-agents.dev/llms-full.txt).
+
+## License
+
+Entry Agents is licensed under the [MIT License](LICENSE.md). It is derived from [vercel-labs/open-agents](https://github.com/vercel-labs/open-agents) (Copyright © 2026 Vercel, Inc.) and extended with durable cloud execution, workspace management, billing, reviews and automation. Thank you to the upstream and open-source contributors who made it possible.
