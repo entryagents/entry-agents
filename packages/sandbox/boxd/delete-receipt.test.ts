@@ -6,6 +6,7 @@ import {
   encodeVerifiedDeleteReceipt,
   matchesVerifiedDeleteArchive,
   proveVerifiedDeleteReceipt,
+  proveLegacyDeletedBoxdReference,
 } from "./delete-receipt.ts";
 
 const dispatch = Date.parse("2026-12-28T15:00:00Z");
@@ -281,4 +282,148 @@ test("transport failure cannot substitute for definitive absence", async () => {
   await expect(
     proveVerifiedDeleteReceipt(f.client, endpoint, f.marker, id, now),
   ).rejects.toBeDefined();
+});
+
+const legacyExact = {
+  machineId: id,
+  machineName: "fixture-name",
+  since: dispatch,
+};
+test("legacy proof reconciles exact deleted external VM without prior backup receipt or DELETE", async () => {
+  const f = await settled();
+  expect(
+    await proveLegacyDeletedBoxdReference(
+      f.client,
+      endpoint,
+      "fixture-org",
+      "host",
+      legacyExact,
+      now,
+    ),
+  ).toBe(true);
+  expect(f.calls.map((c) => c[0])).toEqual([
+    "account",
+    "config",
+    "orgs",
+    "usage",
+    "orgUsage",
+    "get",
+  ]);
+});
+test("legacy proof refuses before provider when scope or immutable machine ID is invalid", async () => {
+  const f = await settled();
+  for (const [host, org, protectedId, exact] of [
+    [undefined, "fixture-org", "host", legacyExact],
+    [endpoint, undefined, "host", legacyExact],
+    [endpoint, "fixture-org", undefined, legacyExact],
+    [endpoint, "fixture-org", id, legacyExact],
+    [
+      endpoint,
+      "fixture-org",
+      "host",
+      { ...legacyExact, machineId: "fixture-name" },
+    ],
+    [endpoint, "fixture-org", "host", { ...legacyExact, since: now - 1000 }],
+    [
+      endpoint,
+      "fixture-org",
+      "host",
+      { ...legacyExact, since: now - 32 * 86400_000 },
+    ],
+  ] as const)
+    expect(
+      await proveLegacyDeletedBoxdReference(
+        f.client,
+        host,
+        org,
+        protectedId,
+        exact,
+        now,
+      ),
+    ).toBe(false);
+  expect(f.calls).toEqual([]);
+});
+test.each([
+  "no-admin",
+  "unknown-owner",
+  "wrong-id",
+  "wrong-name",
+  "hibernated",
+  "incomplete",
+  "old-window",
+  "wrong-org",
+  "missing",
+  "duplicate",
+  "different-owner",
+  "report-incomplete",
+  "still-live",
+] as const)("legacy proof refuses %s", async (mode) => {
+  const f = await settled();
+  const p = f.provider;
+  const entry = p.report.machines[0] as typeof p.usage;
+  switch (mode) {
+    case "no-admin":
+      p.orgs[0]!.isAdmin = false;
+      break;
+    case "unknown-owner":
+      p.usage.ownerId = "";
+      break;
+    case "wrong-id":
+      p.usage.machineId = "other";
+      break;
+    case "wrong-name":
+      p.usage.name = "other";
+      break;
+    case "hibernated":
+      p.usage.status = "hibernated";
+      break;
+    case "incomplete":
+      p.usage.complete = false;
+      break;
+    case "old-window":
+      p.usage.period.end = new Date(now - 60000);
+      break;
+    case "wrong-org":
+      p.report.orgId = "other";
+      break;
+    case "missing":
+      p.report.machines = [];
+      break;
+    case "duplicate":
+      p.report.machines.push(entry);
+      break;
+    case "different-owner":
+      entry.ownerId = "other";
+      break;
+    case "report-incomplete":
+      entry.complete = false;
+      break;
+    case "still-live":
+      p.getError = undefined;
+      break;
+  }
+  expect(
+    await proveLegacyDeletedBoxdReference(
+      f.client,
+      endpoint,
+      "fixture-org",
+      "host",
+      legacyExact,
+      now,
+    ),
+  ).toBe(false);
+});
+test("legacy provider timeout is not deletion evidence", async () => {
+  const f = await settled();
+  f.provider.getError = new Error("timeout");
+  await expect(
+    proveLegacyDeletedBoxdReference(
+      f.client,
+      endpoint,
+      "fixture-org",
+      "host",
+      legacyExact,
+      now,
+    ),
+  ).rejects.toThrow("timeout");
 });

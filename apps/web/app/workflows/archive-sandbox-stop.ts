@@ -1,3 +1,4 @@
+import type { ScheduledLegacyDeletedReference } from "@/lib/sandbox/legacy-deleted-reference";
 import type { ScheduledReceiptSettlement } from "@/lib/sandbox/admission-receipt-settlement";
 import {
   canOperateOnSandbox,
@@ -25,7 +26,9 @@ import {
 async function finalizeArchivedSandboxStep(
   sessionId: string,
   logPrefix: string,
-  receiptSettlement?: ScheduledReceiptSettlement,
+  receiptSettlement?:
+    | ScheduledReceiptSettlement
+    | ScheduledLegacyDeletedReference,
 ): Promise<{
   action: "stopped" | "already-clear" | "skipped";
   reason?: string;
@@ -35,6 +38,19 @@ async function finalizeArchivedSandboxStep(
   if (receiptSettlement) {
     if (receiptSettlement.sessionId !== sessionId)
       return { action: "skipped", reason: "receipt-session-mismatch" };
+    if ("kind" in receiptSettlement) {
+      if (receiptSettlement.kind !== "legacy-deleted-reference")
+        return { action: "skipped", reason: "unknown-reconciliation-kind" };
+      const { settleLegacyDeletedReference } =
+        await import("@/lib/sandbox/legacy-deleted-reference");
+      try {
+        return (await settleLegacyDeletedReference(receiptSettlement))
+          ? { action: "stopped" }
+          : { action: "skipped", reason: "legacy-deletion-unconfirmed" };
+      } catch {
+        return { action: "skipped", reason: "legacy-deletion-unconfirmed" };
+      }
+    }
     const { settleScheduledReceipt } =
       await import("@/lib/sandbox/verified-cleanup-maintenance");
     try {
@@ -125,7 +141,9 @@ async function finalizeArchivedSandboxStep(
 export async function archiveSandboxStopWorkflow(
   sessionId: string,
   logPrefix: string,
-  receiptSettlement?: ScheduledReceiptSettlement,
+  receiptSettlement?:
+    | ScheduledReceiptSettlement
+    | ScheduledLegacyDeletedReference,
 ) {
   "use workflow";
   return finalizeArchivedSandboxStep(sessionId, logPrefix, receiptSettlement);

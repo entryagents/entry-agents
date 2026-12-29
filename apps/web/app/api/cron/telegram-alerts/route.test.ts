@@ -10,6 +10,10 @@ const reap = mock(async () => ({
 }));
 const alerts = mock(async () => []);
 const receiptSchedule = mock(async () => 0);
+const legacySchedule = mock(async () => 1);
+mock.module("@/lib/sandbox/legacy-deleted-reference-schedule", () => ({
+  scheduleLegacyDeletedReferences: legacySchedule,
+}));
 mock.module("@/lib/sandbox/verified-cleanup-maintenance-schedule", () => ({
   schedulePendingReceiptSettlements: receiptSchedule,
 }));
@@ -42,7 +46,15 @@ const { GET } = await import("./route");
 describe("authenticated archived-reference reconciliation", () => {
   beforeEach(() => {
     process.env.CRON_SECRET = "fixture-secret";
-    for (const spy of [count, stuck, kick, reap, alerts, receiptSchedule])
+    for (const spy of [
+      count,
+      stuck,
+      kick,
+      reap,
+      alerts,
+      receiptSchedule,
+      legacySchedule,
+    ])
       spy.mockClear();
   });
   afterEach(() => {
@@ -68,6 +80,8 @@ describe("authenticated archived-reference reconciliation", () => {
     expect(kick).toHaveBeenCalledWith("legacy-only", "[Cron reconciliation]");
     expect(count).toHaveBeenCalledTimes(1);
     expect(receiptSchedule).toHaveBeenCalledTimes(1);
+    expect(legacySchedule).toHaveBeenCalledTimes(1);
+    expect(result.legacyReferenceSettlementsScheduled).toBe(1);
     // Existing snapshot-retention path remains independent of this count.
     expect(reap).toHaveBeenCalledTimes(1);
   });
@@ -91,5 +105,6 @@ describe("authenticated archived-reference reconciliation", () => {
     expect(kick).not.toHaveBeenCalled();
     expect(reap).not.toHaveBeenCalled();
     expect(receiptSchedule).not.toHaveBeenCalled();
+    expect(legacySchedule).not.toHaveBeenCalled();
   });
 });
