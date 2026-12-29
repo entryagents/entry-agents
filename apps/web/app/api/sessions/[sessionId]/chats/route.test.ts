@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
-import { issueCdata } from "@/lib/bot-protection/turnstile";
 mock.module("server-only", () => ({}));
 const realLibSessionContext =
   await import("@/app/api/sessions/_lib/session-context");
@@ -73,7 +72,8 @@ let protectedHeaders = new Headers();
 let botIdCalls = 0;
 let starts = 0;
 let claims = 0;
-const digests = new Set<string>();
+let ingressCalls = 0;
+let ingressOutcome: "allowed" | "limited" | "unavailable" = "unavailable";
 const fixtureIdentity = { userId: "user-1", sessionId: "auth-session-1" };
 mock.module("botid/server", () => ({
   checkBotId: async () => {
@@ -82,14 +82,19 @@ mock.module("botid/server", () => ({
   },
 }));
 mock.module("next/headers", () => ({ headers: async () => protectedHeaders }));
-mock.module("@/lib/bot-protection/turnstile-session", () => ({
-  readTurnstileIdentity: async () => fixtureIdentity,
+mock.module("@/lib/bot-protection/ingress-session", () => ({
+  readIngressIdentity: async () => fixtureIdentity,
 }));
-mock.module("@/lib/bot-protection/turnstile-replay", () => ({
-  claimTurnstileDigest: async (_url: string, digest: string) => {
-    if (digests.has(digest)) return false;
-    digests.add(digest);
-    return true;
+mock.module("@/lib/bot-protection/ingress-limit", () => ({
+  admitIngress: async (
+    _config: unknown,
+    identity: unknown,
+    action: unknown,
+  ) => {
+    expect(identity).toEqual(fixtureIdentity);
+    expect(action).toBe("child_chat_create");
+    ingressCalls++;
+    return ingressOutcome;
   },
 }));
 mock.module("workflow/api", () => ({
@@ -214,7 +219,8 @@ describe("/api/sessions/[sessionId]/chats", () => {
     botIdCalls = 0;
     starts = 0;
     claims = 0;
-    digests.clear();
+    ingressCalls = 0;
+    ingressOutcome = "unavailable";
     initialChatCreated = true;
     initialWriteFails = false;
   });
@@ -426,7 +432,7 @@ describe("/api/sessions/[sessionId]/chats", () => {
     ]);
     expect(body.chat.id).toBe("generated-chat-id");
   });
-  test("selfhost exact child proof gates atomic prompt write and workflow dispatch, while legacy stays unchanged", async () => {
+  test("selfhost child ingress gates prompt write/dispatch; legacy Vercel unchanged", async () => {
     const { POST } = await routeModulePromise;
     const input = {
       id: "child",
@@ -439,56 +445,30 @@ describe("/api/sessions/[sessionId]/chats", () => {
     expect((await POST(createJsonRequest(input), createContext())).status).toBe(
       200,
     );
-    expect(botIdCalls).toBe(0); // Vercel child route did not previously use BotID.
+    expect(botIdCalls).toBe(0);
     initialChatCalls.length = 0;
     afterTasks.length = 0;
-    const fixtureEnv = {
+    const config = {
       ENTRY_WORKFLOW_BACKEND: "postgres",
       WORKFLOW_TARGET_WORLD: "@workflow/world-postgres",
-      ENTRY_BOT_PROTECTION: "turnstile",
-      NEXT_PUBLIC_ENTRY_BOT_PROTECTION: "turnstile",
-      NEXT_PUBLIC_TURNSTILE_SITEKEY: "fixture-public-sitekey",
-      TURNSTILE_SECRET: "fixture-private-not-real",
-      TURNSTILE_CDATA_SECRET: "11".repeat(32),
-      TURNSTILE_REPLAY_POSTGRES_URL:
-        "postgresql://entry_turnstile_replay:fixture@127.0.0.1:12345/entry_turnstile_replay",
+      ENTRY_BOT_PROTECTION: "selfhost-rate",
+      NEXT_PUBLIC_ENTRY_BOT_PROTECTION: "selfhost-rate",
+      ENTRY_INGRESS_SCOPE_SECRET: "11".repeat(32),
+      ENTRY_INGRESS_POSTGRES_URL:
+        "postgresql://entry_ingress:fixture@127.0.0.1:12345/entry_ingress",
       BETTER_AUTH_URL: "https://entry.example.com",
     };
     const env = process.env as Record<string, string | undefined>;
     const previous = Object.fromEntries(
-      Object.keys(fixtureEnv).map((key) => [key, env[key]]),
+      Object.keys(config).map((key) => [key, env[key]]),
     );
-    const originalFetch = globalThis.fetch;
-    Object.assign(env, fixtureEnv);
-    let siteverifyCalls = 0;
-    let action: "chat" | "child_chat_create" = "chat";
-    globalThis.fetch = (async (url: string) => {
-      expect(url).toBe(
-        "https://challenges.cloudflare.com/turnstile/v0/siteverify",
-      );
-      siteverifyCalls++;
-      return Response.json({
-        success: true,
-        hostname: "entry.example.com",
-        action,
-        challenge_ts: new Date().toISOString(),
-        cdata: issueCdata(
-          Buffer.from(fixtureEnv.TURNSTILE_CDATA_SECRET, "hex"),
-          { ...fixtureIdentity, action, hostname: "entry.example.com" },
-        ),
-      });
-    }) as unknown as typeof fetch;
+    Object.assign(env, config);
     try {
-      protectedHeaders = new Headers({ origin: "https://entry.example.com" });
+      protectedHeaders = new Headers({ origin: "https://foreign.example.com" });
       expect(
         (await POST(createJsonRequest(input), createContext())).status,
       ).toBe(403);
-      expect([
-        initialChatCalls.length,
-        afterTasks.length,
-        siteverifyCalls,
-      ]).toEqual([0, 0, 0]);
-      protectedHeaders.set("x-entry-turnstile-token", "fixture-token");
+      protectedHeaders = new Headers({ origin: "https://entry.example.com" });
       authResult = { ok: false, response: Response.json({}, { status: 401 }) };
       expect(
         (await POST(createJsonRequest(input), createContext())).status,
@@ -516,43 +496,43 @@ describe("/api/sessions/[sessionId]/chats", () => {
       expect([
         initialChatCalls.length,
         afterTasks.length,
-        siteverifyCalls,
+        ingressCalls,
       ]).toEqual([0, 0, 0]);
+      ingressOutcome = "limited";
       expect(
         (await POST(createJsonRequest(input), createContext())).status,
-      ).toBe(403);
+      ).toBe(429);
+      ingressOutcome = "unavailable";
+      expect(
+        (await POST(createJsonRequest(input), createContext())).status,
+      ).toBe(503);
       expect([
         initialChatCalls.length,
         afterTasks.length,
-        siteverifyCalls,
-      ]).toEqual([0, 0, 1]);
-      action = "child_chat_create";
+        ingressCalls,
+      ]).toEqual([0, 0, 2]);
+      ingressOutcome = "allowed";
       expect(
         (await POST(createJsonRequest(input), createContext())).status,
       ).toBe(200);
       expect([
         initialChatCalls.length,
         afterTasks.length,
-        siteverifyCalls,
-      ]).toEqual([1, 1, 2]);
+        ingressCalls,
+      ]).toEqual([1, 1, 3]);
       await afterTasks[0]();
       expect([starts, claims]).toEqual([1, 1]);
+      delete env.ENTRY_INGRESS_SCOPE_SECRET;
       expect(
         (await POST(createJsonRequest(input), createContext())).status,
-      ).toBe(403);
+      ).toBe(503);
       expect([
         initialChatCalls.length,
         afterTasks.length,
         starts,
         claims,
       ]).toEqual([1, 1, 1, 1]);
-      delete env.TURNSTILE_SECRET;
-      protectedHeaders.set("x-entry-turnstile-token", "fresh");
-      expect(
-        (await POST(createJsonRequest(input), createContext())).status,
-      ).toBe(403);
     } finally {
-      globalThis.fetch = originalFetch;
       for (const [key, value] of Object.entries(previous)) {
         if (value === undefined) delete env[key];
         else env[key] = value;

@@ -1,3 +1,4 @@
+import { botDeniedResponse } from "@/lib/bot-protection/ingress-denial";
 import { connectSandbox } from "@entry-agents/sandbox";
 import {
   DEFAULT_SANDBOX_PROVIDER,
@@ -83,9 +84,8 @@ export async function POST(req: Request) {
   }
 
   const botVerification = await checkBotProtection("sandbox_create");
-  if (botVerification.isBot) {
-    return Response.json({ error: "Access denied" }, { status: 403 });
-  }
+  const ingressDenial = botDeniedResponse(botVerification);
+  if (ingressDenial) return ingressDenial;
 
   const limited = await checkRateLimit({
     key: rateLimitKey(["sandbox-create", session.user.id]),
@@ -266,9 +266,8 @@ export async function DELETE(req: Request) {
   }
 
   const botVerification = await checkBotProtection("sandbox_delete");
-  if (botVerification.isBot) {
-    return Response.json({ error: "Access denied" }, { status: 403 });
-  }
+  const ingressDenial = botDeniedResponse(botVerification);
+  if (ingressDenial) return ingressDenial;
 
   const limited = await checkRateLimit({
     key: rateLimitKey(["sandbox-delete", authResult.userId]),

@@ -101,6 +101,15 @@ export async function register(): Promise<void> {
     ? await import("@/lib/workflow-postgres-startup")
     : null;
   workerStartup?.shouldStartPostgresWorkflowWorker(process.env);
+  if (selfHosted) {
+    const { readBotEnvironment, resolveIngressConfig } =
+      await import("@/lib/bot-protection/ingress-config");
+    const config = resolveIngressConfig(readBotEnvironment());
+    if (!config) throw new Error("Invalid self-host ingress configuration");
+    const { validateIngressStore } =
+      await import("@/lib/bot-protection/ingress-limit");
+    await validateIngressStore(config);
+  }
 
   if (!g[WORKFLOW_HOOKS_REGISTERED_KEY]) {
     g[WORKFLOW_HOOKS_REGISTERED_KEY] = registerWorkflowHooks();

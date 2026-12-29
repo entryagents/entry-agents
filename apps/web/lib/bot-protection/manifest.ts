@@ -15,8 +15,6 @@ export const BOT_ACTIONS = {
   tts: "tts",
 } as const;
 export type BotAction = (typeof BOT_ACTIONS)[keyof typeof BOT_ACTIONS];
-export const TURNSTILE_TOKEN_HEADER = "x-entry-turnstile-token";
-export const TURNSTILE_CHALLENGE_PATH = "/api/bot-verification/challenge";
 const ACTIONS: ReadonlySet<string> = new Set(Object.values(BOT_ACTIONS));
 
 export function isBotAction(value: unknown): value is BotAction {

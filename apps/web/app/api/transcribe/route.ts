@@ -1,3 +1,4 @@
+import { botDeniedResponse } from "@/lib/bot-protection/ingress-denial";
 import { checkBotProtection } from "@/lib/botid";
 import { checkRateLimit, rateLimitKey } from "@/lib/rate-limit";
 import { getServerSession } from "@/lib/session/get-server-session";
@@ -27,9 +28,8 @@ export async function POST(req: Request) {
   }
 
   const botVerification = await checkBotProtection("transcribe");
-  if (botVerification.isBot) {
-    return Response.json({ error: "Access denied" }, { status: 403 });
-  }
+  const ingressDenial = botDeniedResponse(botVerification);
+  if (ingressDenial) return ingressDenial;
 
   const limited = await checkRateLimit({
     key: rateLimitKey(["transcribe", session.user.id]),

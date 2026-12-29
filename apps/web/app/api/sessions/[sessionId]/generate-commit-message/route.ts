@@ -1,3 +1,4 @@
+import { botDeniedResponse } from "@/lib/bot-protection/ingress-denial";
 import { connectSandbox } from "@entry-agents/sandbox";
 import { generateText } from "ai";
 import {
@@ -22,9 +23,8 @@ export async function POST(
   }
 
   const botVerification = await checkBotProtection("commit_message");
-  if (botVerification.isBot) {
-    return Response.json({ error: "Access denied" }, { status: 403 });
-  }
+  const ingressDenial = botDeniedResponse(botVerification);
+  if (ingressDenial) return ingressDenial;
 
   const limited = await checkRateLimit({
     key: rateLimitKey(["generate-commit-message", session.user.id]),

@@ -113,6 +113,16 @@ const updateChatSpy = mock(async () => {
 
 let botRequestHeaders = new Headers();
 mock.module("next/headers", () => ({ headers: async () => botRequestHeaders }));
+let ingressOutcome: "allowed" | "limited" | "unavailable" = "unavailable";
+mock.module("@/lib/bot-protection/ingress-session", () => ({
+  readIngressIdentity: async () =>
+    currentAuthSession
+      ? { userId: currentAuthSession.user.id, sessionId: "fixture-session" }
+      : null,
+}));
+mock.module("@/lib/bot-protection/ingress-limit", () => ({
+  admitIngress: async () => ingressOutcome,
+}));
 const originalFetch = globalThis.fetch;
 
 globalThis.fetch = (async (_input: RequestInfo | URL) => {
@@ -379,18 +389,16 @@ describe("/api/chat route", () => {
     };
   });
 
-  test("selfhost exact-origin stale client receives refresh hint but never writes or launches", async () => {
+  test("selfhost rate/origin failures never write or launch", async () => {
     const { POST } = await routeModulePromise;
     const config = {
       ENTRY_WORKFLOW_BACKEND: "postgres",
       WORKFLOW_TARGET_WORLD: "@workflow/world-postgres",
-      ENTRY_BOT_PROTECTION: "turnstile",
-      NEXT_PUBLIC_ENTRY_BOT_PROTECTION: "turnstile",
-      NEXT_PUBLIC_TURNSTILE_SITEKEY: "fixture-sitekey",
-      TURNSTILE_SECRET: "fixture-secret",
-      TURNSTILE_CDATA_SECRET: "11".repeat(32),
-      TURNSTILE_REPLAY_POSTGRES_URL:
-        "postgresql://entry_turnstile_replay:fixture@127.0.0.1:12345/entry_turnstile_replay",
+      ENTRY_BOT_PROTECTION: "selfhost-rate",
+      NEXT_PUBLIC_ENTRY_BOT_PROTECTION: "selfhost-rate",
+      ENTRY_INGRESS_SCOPE_SECRET: "11".repeat(32),
+      ENTRY_INGRESS_POSTGRES_URL:
+        "postgresql://entry_ingress:fixture@127.0.0.1:12345/entry_ingress",
       BETTER_AUTH_URL: "https://entry.example.com",
     };
     const env = process.env as Record<string, string | undefined>;
@@ -399,34 +407,33 @@ describe("/api/chat route", () => {
     );
     Object.assign(env, config);
     try {
-      botRequestHeaders = new Headers({ origin: "https://entry.example.com" });
-      const missing = await POST(createValidRequest());
-      expect(missing.status).toBe(403);
-      expect(await missing.json()).toEqual({
-        error: "Refresh the page to continue.",
-        code: "refresh_required",
-      });
-      botRequestHeaders.set("x-entry-turnstile-token", "malformed, token");
-      const malformed = await POST(createValidRequest());
-      expect(malformed.status).toBe(403);
-      expect(await malformed.json()).toEqual({ error: "Access denied" });
+      botRequestHeaders = new Headers();
+      expect((await POST(createValidRequest())).status).toBe(403);
       botRequestHeaders = new Headers({
         origin: "https://foreign.example.com",
       });
-      const foreign = await POST(createValidRequest());
-      expect(foreign.status).toBe(403);
-      expect(await foreign.json()).toEqual({ error: "Access denied" });
-      delete env.TURNSTILE_SECRET;
+      expect((await POST(createValidRequest())).status).toBe(403);
+      botRequestHeaders = new Headers({
+        origin: "https://entry.example.com",
+        "sec-fetch-site": "cross-site",
+      });
+      expect((await POST(createValidRequest())).status).toBe(403);
       botRequestHeaders = new Headers({ origin: "https://entry.example.com" });
-      const misconfigured = await POST(createValidRequest());
-      expect(misconfigured.status).toBe(403);
-      expect(await misconfigured.json()).toEqual({ error: "Access denied" });
+      ingressOutcome = "limited";
+      const limited = await POST(createValidRequest());
+      expect(limited.status).toBe(429);
+      expect(limited.headers.get("Retry-After")).toBe("60");
+      ingressOutcome = "unavailable";
+      expect((await POST(createValidRequest())).status).toBe(503);
+      delete env.ENTRY_INGRESS_SCOPE_SECRET;
+      expect((await POST(createValidRequest())).status).toBe(503);
       currentAuthSession = null;
       expect((await POST(createValidRequest())).status).toBe(401);
       expect(startCalls).toHaveLength(0);
       expect(createChatMessageIfNotExistsSpy).not.toHaveBeenCalled();
       expect(routeEvents).toHaveLength(0);
     } finally {
+      ingressOutcome = "unavailable";
       for (const [key, value] of Object.entries(previous)) {
         if (value === undefined) delete env[key];
         else env[key] = value;

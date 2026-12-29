@@ -1,19 +1,17 @@
 import "server-only";
-import type { TurnstileIdentity } from "./turnstile";
-
-/** The existing route authentication remains authoritative. Here we bind
- * bot attestations to the exact Better Auth session, not a client-supplied ID. */
-export async function readTurnstileIdentity(
+export type IngressIdentity = { userId: string; sessionId: string };
+/** Re-read the exact authenticated session; do not use request-supplied IDs. */
+export async function readIngressIdentity(
   headers: Headers,
-): Promise<TurnstileIdentity | null> {
+): Promise<IngressIdentity | null> {
   try {
     const { auth } = await import("@/lib/auth/config");
     const session = await auth.api.getSession({
       headers,
       query: { disableCookieCache: true },
     });
-    const userId = session?.user?.id;
     const sessionId = session?.session?.id;
+    const userId = session?.user?.id;
     if (
       !userId ||
       !sessionId ||
