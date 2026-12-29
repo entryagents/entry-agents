@@ -204,67 +204,76 @@ export async function reserveStagedCredit(
 ) {
   if (!validScope(scope) || !validMicros(maximumMicros) || maximumMicros <= 0)
     return { outcome: "invalid" as const };
-  return db.transaction(async (tx) => {
-    const { now, prepared } = await prepareLockedAccount(tx, scope.owner);
-    const existing = await readHold(tx, scope);
-    if (existing)
-      return matches(existing, scope) &&
-        existing.maximumMicros === maximumMicros
-        ? { outcome: "duplicate" as const, state: existing.state }
-        : { outcome: "conflict" as const };
-    const active = await loadActive(tx, scope.owner);
-    if (!active || active.rows.length >= MAX_HOLDS)
-      return { outcome: "capacity" as const };
-    // A verified but unsettled financial effect indicates the account's
-    // admission assumptions no longer hold. Never spend more until resolved.
-    if (active.rows.some((row) => row.state === "blocked"))
-      return { outcome: "blocked_account" as const };
-    const [account] = await tx
-      .select({ carry: users.billingAccruedMicros })
-      .from(users)
-      .where(eq(users.id, scope.owner));
-    if (!account || account.carry < 0 || account.carry >= MICROS_PER_CENT)
-      return { outcome: "invalid" as const };
-    if (
-      availableMicros(prepared.balanceCents, account.carry) -
-        outstandingMicros(active.rows) <
-      BigInt(maximumMicros)
-    )
-      return { outcome: "insufficient" as const };
-    const lots = await tx
-      .select()
-      .from(creditLots)
-      .where(eq(creditLots.userId, scope.owner))
-      .limit(MAX_LOTS + 1);
-    if (lots.length > MAX_LOTS) return { outcome: "capacity" as const };
-    // Whole-cent reserve is conservative for any possible sub-cent carry.
-    // Reserve from the exact original lots once; never mint a refund lot.
-    const maxCents = Math.ceil(maximumMicros / MICROS_PER_CENT);
-    const available = lots.map((l) => ({
-      ...l,
-      remainingCents: Math.max(
-        0,
-        l.remainingCents - (active.byLot.get(l.id) ?? 0),
-      ),
-    }));
-    const plan = allocateSpend(available, maxCents, now);
-    if (plan.overflowCents > 0) return { outcome: "insufficient" as const };
-    const id = holdId(scope);
-    await tx
-      .insert(holds)
-      .values({ id, ...scope, maximumMicros, state: "held" });
-    await tx.insert(allocations).values(
-      plan.takes.map((take, sequence) => ({
-        holdId: id,
-        owner: scope.owner,
-        lotId: take.id,
-        sequence,
-        reservedCents: take.cents,
-        expiresAt: lots.find((l) => l.id === take.id)!.expiresAt,
-      })),
-    );
-    return { outcome: "reserved" as const };
-  });
+  return db.transaction((tx) =>
+    reserveStagedCreditTx(tx, scope, maximumMicros),
+  );
+}
+
+/** Staged compound operations may compose this exact hold reservation in
+ * their own owner-locked transaction. No external work is authorized here. */
+export async function reserveStagedCreditTx(
+  tx: Tx,
+  scope: CreditHoldScope,
+  maximumMicros: number,
+) {
+  if (!validScope(scope) || !validMicros(maximumMicros) || maximumMicros <= 0)
+    return { outcome: "invalid" as const };
+  const { now, prepared } = await prepareLockedAccount(tx, scope.owner);
+  const existing = await readHold(tx, scope);
+  if (existing)
+    return matches(existing, scope) && existing.maximumMicros === maximumMicros
+      ? { outcome: "duplicate" as const, state: existing.state }
+      : { outcome: "conflict" as const };
+  const active = await loadActive(tx, scope.owner);
+  if (!active || active.rows.length >= MAX_HOLDS)
+    return { outcome: "capacity" as const };
+  // A verified but unsettled financial effect indicates the account's
+  // admission assumptions no longer hold. Never spend more until resolved.
+  if (active.rows.some((row) => row.state === "blocked"))
+    return { outcome: "blocked_account" as const };
+  const [account] = await tx
+    .select({ carry: users.billingAccruedMicros })
+    .from(users)
+    .where(eq(users.id, scope.owner));
+  if (!account || account.carry < 0 || account.carry >= MICROS_PER_CENT)
+    return { outcome: "invalid" as const };
+  if (
+    availableMicros(prepared.balanceCents, account.carry) -
+      outstandingMicros(active.rows) <
+    BigInt(maximumMicros)
+  )
+    return { outcome: "insufficient" as const };
+  const lots = await tx
+    .select()
+    .from(creditLots)
+    .where(eq(creditLots.userId, scope.owner))
+    .limit(MAX_LOTS + 1);
+  if (lots.length > MAX_LOTS) return { outcome: "capacity" as const };
+  // Whole-cent reserve is conservative for any possible sub-cent carry.
+  // Reserve from the exact original lots once; never mint a refund lot.
+  const maxCents = Math.ceil(maximumMicros / MICROS_PER_CENT);
+  const available = lots.map((l) => ({
+    ...l,
+    remainingCents: Math.max(
+      0,
+      l.remainingCents - (active.byLot.get(l.id) ?? 0),
+    ),
+  }));
+  const plan = allocateSpend(available, maxCents, now);
+  if (plan.overflowCents > 0) return { outcome: "insufficient" as const };
+  const id = holdId(scope);
+  await tx.insert(holds).values({ id, ...scope, maximumMicros, state: "held" });
+  await tx.insert(allocations).values(
+    plan.takes.map((take, sequence) => ({
+      holdId: id,
+      owner: scope.owner,
+      lotId: take.id,
+      sequence,
+      reservedCents: take.cents,
+      expiresAt: lots.find((l) => l.id === take.id)!.expiresAt,
+    })),
+  );
+  return { outcome: "reserved" as const };
 }
 
 /** Exactly one dispatch authorization. Lost acknowledgement never means
