@@ -20,6 +20,7 @@ type TestSession = {
     machineName: string;
   } | null;
   lifecycleState: string;
+  lifecycleVersion: number;
   lifecycleError: string | null;
   lifecycleRunId: string | null;
   activeSandboxCommand: null;
@@ -42,6 +43,7 @@ function sessionFor(machineId: string): TestSession {
       machineName: machineId,
     },
     lifecycleState: "active",
+    lifecycleVersion: 0,
     lifecycleError: null,
     lifecycleRunId: null,
     activeSandboxCommand: null,
@@ -82,12 +84,15 @@ const tx = {
   select: (projection?: Record<string, unknown>) => ({
     from: (table: unknown) => ({
       where: (condition: SQL) => {
-        if (table === chats) return Promise.resolve([]);
+        if (table === chats) {
+          expect(Object.keys(projection ?? {}).sort()).toEqual(["activeStreamId", "status"]);
+          return Promise.resolve([]);
+        }
         if (table !== sessions) throw new Error("Unexpected fixture table");
         const { sql, params } = dialect.sqlToQuery(condition);
         if (!sql.includes("->>'machineId' =") || !params.includes(USER_ID))
           throw new Error("Unexpected cleanup ownership predicate");
-        if (projection) {
+        if (projection && "conflict" in projection) {
           if (
             Object.keys(projection).join(",") !== "conflict" ||
             !sql.includes('"user_id" <>')
@@ -106,6 +111,8 @@ const tx = {
             },
           };
         }
+        expect(projection).toBeDefined();
+        expect(Object.keys(projection ?? {})).not.toContain("cachedDiff");
         const current = row.sandboxState?.machineId;
         return {
           orderBy: () => ({

@@ -89,6 +89,15 @@ export async function GET(req: Request) {
     console.error("[cron/telegram-alerts] retained Boxd count failed:", error);
   }
 
+  let receiptSettlementsScheduled = 0;
+  try {
+    const { schedulePendingReceiptSettlements } =
+      await import("@/lib/sandbox/verified-cleanup-maintenance-schedule");
+    receiptSettlementsScheduled = await schedulePendingReceiptSettlements();
+  } catch (error) {
+    console.error("[cron/telegram-alerts] receipt reconciliation failed:", error);
+  }
+
   let overdueAutomationsRekicked = 0;
   try {
     const overdueAutomations = await listOverdueActiveAutomations(10);
@@ -140,6 +149,7 @@ export async function GET(req: Request) {
       alertCount: alerts.length,
       stuckSessionsRekicked,
       retainedArchivedBoxdMachineCount,
+      receiptSettlementsScheduled,
       overdueAutomationsRekicked,
       automaticReviewsReconciled,
       expiredSnapshotsDeleted,

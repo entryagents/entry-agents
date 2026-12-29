@@ -440,7 +440,7 @@ export async function requestSandboxAdmission(input: {
     throw new SandboxAdmissionRecoveryRequiredError();
   if (result.status === "not-queued")
     throw new SandboxCapacityUnavailableError(
-      "All available workspace capacity is occupied; retry when a workspace finishes.",
+      "Workspace capacity is occupied or held by an unconfirmed previous workspace. Retry after capacity is released.",
     );
   if (result.status === "impossible")
     throw new SandboxCapacityUnavailableError(
