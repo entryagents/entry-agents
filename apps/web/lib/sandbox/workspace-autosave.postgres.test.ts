@@ -10,6 +10,7 @@ const port = Number(process.env.ENTRY_AUTOSAVE_TEST_PORT);
 test.skipIf(!Number.isInteger(port) || port < 1 || port > 65535)(
   "immutable checkpoint publishes only for the same locked workspace generation",
   async () => {
+    let checkpointQueries: string[] | undefined;
     const sql = postgres({
       host: "127.0.0.1",
       port,
@@ -19,6 +20,9 @@ test.skipIf(!Number.isInteger(port) || port < 1 || port > 65535)(
       max: 8,
       connect_timeout: 3,
       onnotice: () => {},
+      debug: (_connection, query) => {
+        checkpointQueries?.push(query);
+      },
     });
     const db = drizzle(sql, { schema });
     let afterLockedSelection: (() => Promise<unknown>) | undefined;
@@ -35,13 +39,13 @@ test.skipIf(!Number.isInteger(port) || port < 1 || port > 65535)(
               get(transaction, key, innerReceiver) {
                 if (key !== "select" || !afterLockedSelection)
                   return Reflect.get(transaction, key, innerReceiver);
-                return () => ({
+                return (fields: Parameters<typeof transaction.select>[0]) => ({
                   from: (table: typeof schema.sessions) => ({
                     where: (condition: SQL | undefined) => ({
                       orderBy: (column: typeof schema.sessions.id) => ({
                         for: async (lock: "update") => {
                           const locked = await transaction
-                            .select()
+                            .select(fields)
                             .from(table)
                             .where(condition)
                             .orderBy(column)
@@ -119,6 +123,12 @@ test.skipIf(!Number.isInteger(port) || port < 1 || port > 65535)(
           machineName: `fixture-${scenario}`,
         });
         await sql`insert into sessions(id,user_id,project_id,title,status,sandbox_state,lifecycle_state,snapshot_url,snapshot_created_at,snapshot_size_bytes,last_activity_at) values (${scenario},'u','p','fixture','completed',${state}::jsonb,'active',${oldSnapshot},'2026-01-01',11,'2026-01-01')`;
+        if (scenario === "normal") {
+          // A deliberately large Git diff must remain stored but never be
+          // transferred in the checkpoint's initial, locking or CAS reads.
+          await sql`update sessions set cached_diff = jsonb_build_object('patch', repeat('x', 1048576)) where id = ${scenario}`;
+          checkpointQueries = [];
+        }
         duringUpload = async () => {
           expect((await row(scenario)).activeSandboxCommand?.cmdId).toMatch(
             /^autosave:/,
@@ -144,6 +154,24 @@ test.skipIf(!Number.isInteger(port) || port < 1 || port > 65535)(
           }
         };
         const result = await checkpointBoxdWorkspace(scenario);
+        if (scenario === "normal") {
+          const selects = checkpointQueries!.filter((query) =>
+            /^select\b/i.test(query),
+          );
+          checkpointQueries = undefined;
+          // Three production reads plus the fixture's marker check, which
+          // deliberately uses the same omitCachedDiff lookup.
+          expect(selects).toHaveLength(4);
+          expect(
+            selects.filter((query) => /for update\b/i.test(query)),
+          ).toHaveLength(2);
+          expect(
+            selects.every((query) => !query.includes('"cached_diff"')),
+          ).toBe(true);
+          const [stored] =
+            await sql`select octet_length(cached_diff::text) as bytes from sessions where id = ${scenario}`;
+          expect(stored?.bytes).toBeGreaterThan(1048576);
+        }
         const after = await row(scenario);
         expect(after.activeSandboxCommand).toBeNull();
         results[scenario] = { result, pointer: after.snapshotUrl };
