@@ -59,7 +59,10 @@ import {
   resolveSidebarShareChatId,
   type SidebarShareRoute,
 } from "@/lib/chat/sidebar-share-target";
-import { filterInteractiveHistory } from "@/lib/sessions/interactive-history";
+import {
+  filterInteractiveHistory,
+  shouldShowStandaloneHistory,
+} from "@/lib/sessions/interactive-history";
 import { signOut } from "@/lib/auth/actions";
 import type { Project } from "@/lib/db/schema";
 import type { Session as AuthSession } from "@/lib/session/types";
@@ -673,7 +676,10 @@ export function InboxSidebar({
                 )}
               />
 
-              {standaloneSessions.length > 0 ? (
+              {shouldShowStandaloneHistory(
+                standaloneSessions.length,
+                archivedCount,
+              ) ? (
                 <div className="space-y-0.5">
                   <div className="flex h-7 items-center justify-between px-2">
                     <span className="text-[11.5px] font-medium text-muted-foreground">
@@ -684,6 +690,7 @@ export function InboxSidebar({
                         type="button"
                         onClick={() => setShowArchived(true)}
                         title={`View archived chats (${archivedCount})`}
+                        aria-label={`View archived chats (${archivedCount})`}
                         className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground/80 transition-colors hover:bg-foreground/[0.04] hover:text-foreground cursor-pointer tabular-nums"
                       >
                         <Archive

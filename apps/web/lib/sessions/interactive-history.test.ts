@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { filterInteractiveHistory } from "./interactive-history";
+import {
+  filterInteractiveHistory,
+  shouldShowStandaloneHistory,
+} from "./interactive-history";
 
 const mixedCache = [
   { id: "active", kind: "interactive", status: "running" },
@@ -23,4 +26,12 @@ test("normal chat list excludes managed/desktop/unknown rows even from stale cac
   expect(
     filterInteractiveHistory(mixedCache, "archived").map(({ id }) => id),
   ).toEqual(["archive"]);
+});
+
+test("archive navigation remains reachable without standalone active chats", () => {
+  expect(shouldShowStandaloneHistory(0, 1)).toBe(true);
+  expect(shouldShowStandaloneHistory(0, 30)).toBe(true);
+  expect(shouldShowStandaloneHistory(1, 0)).toBe(true);
+  expect(shouldShowStandaloneHistory(1, 1)).toBe(true);
+  expect(shouldShowStandaloneHistory(0, 0)).toBe(false);
 });
