@@ -5,6 +5,8 @@ import { PgDialect } from "drizzle-orm/pg-core";
 let admin: boolean;
 let actor: string | null;
 let listCalls: number;
+let machineListCalls: number;
+let inventoryRows: unknown[] | null;
 let deleteCalls: string[];
 let r2Calls: string[];
 let r2ConfigCalls: number;
@@ -51,7 +53,11 @@ mock.module("@/lib/session/get-server-session", () => ({
 mock.module("@/lib/db/users", () => ({ isUserAdmin: async () => admin }));
 mock.module("@entry-agents/sandbox", () => ({
   listAllBoxdMachines: async () => {
-    throw new Error("Unexpected machine request");
+    machineListCalls++;
+    if (!inventoryRows) throw new Error("Unexpected machine request");
+    return [
+      { id: "listed", name: "listed-machine", status: "running", vcpu: 1 },
+    ];
   },
   listAllBoxdSnapshots: async () => {
     listCalls++;
@@ -70,6 +76,10 @@ mock.module("@entry-agents/sandbox", () => ({
 mock.module("@/lib/billing/sandbox-limits", () => ({
   BUILDER_SNAPSHOT_RETENTION_DAYS: 14,
   getSandboxRuntimeHandle: () => null,
+  getSandboxPlanPolicy: (plan: string) =>
+    plan === "scale_monthly"
+      ? { maxConcurrentActiveVms: 6, maxConcurrentVcpus: 8 }
+      : { maxConcurrentActiveVms: 1, maxConcurrentVcpus: 1 },
 }));
 mock.module("@/lib/sandbox/snapshot-retention", () => ({
   BOXD_RATES: {},
@@ -80,11 +90,15 @@ mock.module("@/lib/sandbox/snapshot-retention", () => ({
     throw new Error("Unexpected cost compute");
   },
   getMaxSavedSnapshotsForUser: () => {
-    throw new Error("Unexpected snapshot quota read");
+    if (!inventoryRows) throw new Error("Unexpected snapshot quota read");
+    return 3;
   },
   reapExpiredBoxdSnapshots: async () => {
     throw new Error("Unexpected reaper");
   },
+}));
+mock.module("@/lib/billing/sandbox-overflow-ledger", () => ({
+  getUserSandboxUsageSummary: async () => ({ billingMode: "included" }),
 }));
 mock.module("@/lib/sandbox/r2-workspace", () => ({
   getR2Config: () => {
@@ -143,6 +157,20 @@ mock.module("@/lib/db/client", () => ({
     }),
     select: () => ({
       from: (table: Table) => ({
+        innerJoin: () => ({
+          leftJoin: () => ({
+            where: async (condition: SQL) => {
+              const query = dialect.sqlToQuery(condition);
+              dbCalls.push({
+                table: getTableName(table),
+                sql: query.sql,
+                params: query.params,
+              });
+              if (!inventoryRows) throw new Error("Unexpected inventory query");
+              return inventoryRows;
+            },
+          }),
+        }),
         where: (condition: SQL) => ({
           limit: async () => {
             const query = dialect.sqlToQuery(condition);
@@ -158,7 +186,7 @@ mock.module("@/lib/db/client", () => ({
     }),
   },
 }));
-const { POST } = await import("./route");
+const { GET, POST } = await import("./route");
 const request = (body: unknown) =>
   new Request("https://fixture.invalid/api/admin/sandbox-costs", {
     method: "POST",
@@ -169,6 +197,8 @@ beforeEach(() => {
   actor = "admin";
   admin = true;
   listCalls = 0;
+  machineListCalls = 0;
+  inventoryRows = null;
   deleteCalls = [];
   r2Calls = [];
   r2ConfigCalls = 0;
@@ -326,4 +356,84 @@ test("configured hosting machine is protected before any tracked lookup or clean
     if (old === undefined) delete process.env.ENTRY_HOSTING_BOXD_MACHINE_ID;
     else process.env.ENTRY_HOSTING_BOXD_MACHINE_ID = old;
   }
+});
+
+test("admin capacity diagnostic reuses one inventory read, never mutates omitted references, and rejects non-admin", async () => {
+  const owner = {
+    userId: "fixture-owner",
+    username: "fixture-owner",
+    userPlan: "scale_monthly",
+    isAdmin: false,
+    billingCycleAnchor: new Date(),
+    snapshotUrl: null,
+    lastActivityAt: null,
+  };
+  inventoryRows = [
+    {
+      ...owner,
+      sessionId: "first",
+      sandboxState: { type: "boxd", machineId: "listed", allocatedVcpus: 1 },
+    },
+    {
+      ...owner,
+      sessionId: "second",
+      sandboxState: { type: "boxd", machineId: "omitted" },
+    },
+    {
+      ...owner,
+      sessionId: "alias",
+      sandboxState: { type: "boxd", machineId: "omitted" },
+    },
+    {
+      ...owner,
+      sessionId: "legacy",
+      sandboxState: { type: "modal", sandboxId: "retired" },
+    },
+    {
+      ...owner,
+      userId: "expired-owner",
+      username: "expired-owner",
+      billingCycleAnchor: new Date(Date.now() - 90 * 86400000),
+      sessionId: "expired",
+      sandboxState: { type: "boxd", machineId: "expired-omitted" },
+    },
+  ];
+  const before = structuredClone(inventoryRows);
+  admin = false;
+  expect((await GET()).status).toBe(401);
+  expect(machineListCalls).toBe(0);
+  expect(dbCalls).toEqual([]);
+  admin = true;
+  const response = await GET();
+  expect(response.status).toBe(200);
+  const data = await response.json();
+  expect(data.retainedCapacity).toMatchObject([
+    {
+      userId: owner.userId,
+      exactBoxdIds: 2,
+      listedExactIds: 1,
+      unlistedExactIds: 1,
+      unknownBoxdSize: 1,
+      retiredSessionRefs: 1,
+      localMaxVms: 6,
+      localMaxVcpus: 8,
+    },
+    {
+      userId: "expired-owner",
+      exactBoxdIds: 1,
+      unlistedExactIds: 1,
+      localMaxVms: 1,
+      localMaxVcpus: 1,
+    },
+  ]);
+  expect(machineListCalls).toBe(1);
+  expect(listCalls).toBe(1);
+  expect(dbCalls).toHaveLength(1);
+  expect(dbCalls[0]?.sql).toContain(
+    `"sessions"."sandbox_state"->>'type' in ('boxd', 'modal', 'novita')`,
+  );
+  expect(deleteCalls).toEqual([]);
+  expect(cleanupCalls).toEqual([]);
+  expect(inventoryRows).toEqual(before);
+  expect(rows).toEqual(fixture());
 });

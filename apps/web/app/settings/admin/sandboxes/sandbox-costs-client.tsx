@@ -28,6 +28,9 @@ type SandboxCostsResponse = {
     r2TotalGb: number;
     r2FreeTierGb: number;
   };
+  retainedCapacity?: Array<
+    import("@/lib/sandbox/retained-capacity-diagnostics").RetainedCapacityDiagnostic
+  >;
   perUser: Array<{
     username: string;
     plan: string;
@@ -488,6 +491,72 @@ export function SandboxCostsClient() {
           </div>
         </div>
       </div>
+      {data.retainedCapacity?.length ? (
+        <details className="rounded-xl border border-border bg-card p-4">
+          <summary className="cursor-pointer text-sm font-medium">
+            Retained workspace references · capacity diagnostics
+          </summary>
+          <p className="mt-2 text-xs text-muted-foreground">
+            Plan VM/vCPU limits are separate from Boxd organization capacity. An
+            unlisted ID is not verified deleted; admission may retain it until
+            recovery is proven. Counts exclude pending queue reservations.
+          </p>
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="text-muted-foreground">
+                <tr>
+                  <th className="py-2 pr-3 font-medium">Owner</th>
+                  <th className="py-2 pr-3 font-medium">Boxd IDs</th>
+                  <th className="py-2 pr-3 font-medium">Listed / unlisted</th>
+                  <th className="py-2 pr-3 font-medium">Unbound names</th>
+                  <th className="py-2 pr-3 font-medium">Unknown size</th>
+                  <th className="py-2 pr-3 font-medium">Retired refs</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {data.retainedCapacity.map((owner) => (
+                  <tr key={owner.userId}>
+                    <td className="py-2 pr-3">
+                      {owner.username}
+                      <span className="block text-muted-foreground">
+                        Plan cap: {owner.localMaxVms} VMs /{" "}
+                        {owner.localMaxVcpus} vCPUs
+                      </span>
+                      {owner.protectedHostingRefs ? (
+                        <span className="block text-muted-foreground">
+                          Protected host reference
+                        </span>
+                      ) : null}
+                      {owner.conflictingOwnerIds ? (
+                        <span className="block text-muted-foreground">
+                          Conflicting owner reference
+                        </span>
+                      ) : null}
+                    </td>
+                    <td className="py-2 pr-3 tabular-nums">
+                      {owner.exactBoxdIds}
+                    </td>
+                    <td className="py-2 pr-3 tabular-nums">
+                      {owner.listedExactIds === null
+                        ? "Unavailable"
+                        : `${owner.listedExactIds} / ${owner.unlistedExactIds}`}
+                    </td>
+                    <td className="py-2 pr-3 tabular-nums">
+                      {owner.unresolvedBoxdNames}
+                    </td>
+                    <td className="py-2 pr-3 tabular-nums">
+                      {owner.unknownBoxdSize}
+                    </td>
+                    <td className="py-2 pr-3 tabular-nums">
+                      {owner.retiredSessionRefs}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      ) : null}
       {/* Per-user cost & snapshot cap table */}
       <section className="rounded-xl border border-border/80 bg-card">
         <div className="border-b border-border/80 px-5 py-3.5">
