@@ -24,7 +24,6 @@ function createChat(
     assistantCheckpointRevision: 0,
     status: "idle",
     runStatusUpdatedAt: null,
-    queuedPrompts: null,
     lastAssistantMessageAt: null,
     createdAt: now,
     updatedAt: now,

@@ -947,13 +947,14 @@ export async function getChatsBySessionId(sessionId: string) {
   });
 }
 
-export type ChatSummary = typeof chats.$inferSelect & {
+export type ChatSummary = Omit<typeof chats.$inferSelect, "queuedPrompts"> & {
   hasUnread: boolean;
   isStreaming: boolean;
 };
 
 /**
- * Returns chats with per-user unread flags for sidebar rendering.
+ * Returns sidebar/status metadata with per-user unread flags. Rich queued
+ * payloads belong to the selected chat's separately authorized queue endpoint.
  */
 export async function getChatSummariesBySessionId(
   sessionId: string,
@@ -972,7 +973,6 @@ export async function getChatSummariesBySessionId(
       assistantCheckpointRevision: chats.assistantCheckpointRevision,
       status: chats.status,
       runStatusUpdatedAt: chats.runStatusUpdatedAt,
-      queuedPrompts: chats.queuedPrompts,
       lastAssistantMessageAt: chats.lastAssistantMessageAt,
       createdAt: chats.createdAt,
       updatedAt: chats.updatedAt,

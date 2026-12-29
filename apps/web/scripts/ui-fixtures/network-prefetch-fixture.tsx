@@ -99,7 +99,6 @@ const chats = Array.from(
     lastSettledStreamId: null,
     assistantCheckpointRevision: 0,
     runStatusUpdatedAt: now,
-    queuedPrompts: null,
     lastAssistantMessageAt: null,
     updatedAt: now,
   }),

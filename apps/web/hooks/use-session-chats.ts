@@ -5,7 +5,7 @@ import useSWR, { useSWRConfig } from "swr";
 import type { Chat } from "@/lib/db/schema";
 import { fetcherNoStore } from "@/lib/swr";
 
-export type SessionChatListItem = Chat & {
+export type SessionChatListItem = Omit<Chat, "queuedPrompts"> & {
   hasUnread: boolean;
   isStreaming: boolean;
 };
