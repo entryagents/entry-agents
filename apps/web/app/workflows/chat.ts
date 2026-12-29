@@ -808,6 +808,9 @@ async function resolveChatModelRuntime(params: {
   latestPromptText?: string;
   modelCreditTariff?: string;
   legacyContinuation?: boolean;
+  /** Concrete selection from the server-owned previous segment, never from
+   * the chat request. Re-admission may reject it but must not reroute it. */
+  continuationModel?: { modelId: string; selectedModelId?: string };
 }): Promise<ChatModelRuntime | UsageBlocked> {
   "use step";
 
@@ -819,8 +822,11 @@ async function resolveChatModelRuntime(params: {
   // restricted "use workflow" bundle even when it's only ever called
   // from this "use step" function -- same reasoning as
   // performAgentCommitAndPush/checkVercelConnectedStep/etc. above.
-  const { resolveChatModelSelection, resolveLiveModelId } =
-    await import("../api/chat/_lib/model-selection");
+  const {
+    resolveChatModelSelection,
+    resolveExactChatModelSelection,
+    resolveLiveModelId,
+  } = await import("../api/chat/_lib/model-selection");
 
   const [sessions, chats, prefs] = await Promise.all([
     import("@/lib/db/sessions"),
@@ -865,7 +871,10 @@ async function resolveChatModelRuntime(params: {
         params.requestUrl,
       )
     : null;
-  const requestedModelId = params.overrideModelId ?? chat.modelId;
+  const requestedModelId = params.continuationModel
+    ? (params.continuationModel.selectedModelId ??
+      params.continuationModel.modelId)
+    : (params.overrideModelId ?? chat.modelId);
   const requestedReasoningEffort =
     params.overrideReasoningEffort !== undefined
       ? params.overrideReasoningEffort
@@ -1075,7 +1084,7 @@ async function resolveChatModelRuntime(params: {
     );
   let effectiveRequestedModelId = selectedModelId;
   let autoModeAllowed = true;
-  if (selectedModelId === "auto") {
+  if (selectedModelId === "auto" && !params.continuationModel) {
     const { getAutoModeEnabled } = await import("@/lib/db/platform-settings");
     autoModeAllowed = await getAutoModeEnabled().catch(() => true);
     if (autoModeAllowed) {
@@ -1117,11 +1126,16 @@ async function resolveChatModelRuntime(params: {
 
   const [mainModelSelection, requestedSubagentModelSelection] =
     await Promise.all([
-      resolveChatModelSelection({
-        selectedModelId: effectiveRequestedModelId,
-        reasoningEffort: requestedReasoningEffort,
-        missingModelLabel: "Selected model",
-      }),
+      params.continuationModel
+        ? resolveExactChatModelSelection({
+            modelId: params.continuationModel.modelId,
+            reasoningEffort: requestedReasoningEffort,
+          })
+        : resolveChatModelSelection({
+            selectedModelId: effectiveRequestedModelId,
+            reasoningEffort: requestedReasoningEffort,
+            missingModelLabel: "Selected model",
+          }),
       preferences?.defaultSubagentModelId
         ? resolveChatModelSelection({
             selectedModelId: sanitizeSelectedModelIdForSession(
@@ -1134,6 +1148,13 @@ async function resolveChatModelRuntime(params: {
         : Promise.resolve(undefined),
     ]);
 
+  if (!mainModelSelection) {
+    return {
+      blockedCode: "SETUP_BLOCKED",
+      blockedNotice:
+        "The model used for this turn is no longer available. Send a new message to continue with an available model.",
+    };
+  }
   let subagentModelSelection = requestedSubagentModelSelection;
 
   // Requested-model access is not proof of concrete provider eligibility:
@@ -1201,6 +1222,7 @@ async function resolveChatModelRuntime(params: {
   // persist the healed model to the chat row so it never fails again.
   // Never overwrite an explicit "auto" selection while Auto mode is enabled.
   if (
+    !params.continuationModel &&
     !params.overrideModelId &&
     (selectedModelId !== "auto" || !autoModeAllowed) &&
     chat &&
@@ -2896,6 +2918,15 @@ export async function runAgentWorkflow(options: Options) {
         .map((part) => part.text)
         .join("\n")
     : "";
+  const continuationModel =
+    options.isContinuationSegment && options.modelId
+      ? {
+          modelId: options.modelId,
+          ...(options.selectedModelId !== undefined
+            ? { selectedModelId: options.selectedModelId }
+            : {}),
+        }
+      : undefined;
   const modelRuntimePromise = resolveChatModelRuntime({
     userId: options.userId,
     sessionId: options.sessionId,
@@ -2904,6 +2935,7 @@ export async function runAgentWorkflow(options: Options) {
     authSession: options.authSession,
     workflowRunId,
     ...(latestPromptText ? { latestPromptText } : {}),
+    ...(continuationModel ? { continuationModel } : {}),
     ...(options.isContinuationSegment && options.modelCreditTariff
       ? { modelCreditTariff: options.modelCreditTariff }
       : {}),
@@ -3311,7 +3343,9 @@ export async function runAgentWorkflow(options: Options) {
       turnBootstrap;
 
     selectedModelId = options.selectedModelId ?? modelRuntime.selectedModelId;
-    modelId = options.modelId ?? modelRuntime.modelId;
+    modelId = continuationModel
+      ? modelRuntime.modelId
+      : (options.modelId ?? modelRuntime.modelId);
     let remainingBalanceCents = modelRuntime.startingBalanceCents;
     let remainingWindowBudgetCents = modelRuntime.windowBudgetCents;
     let billedTurnSpendMicros = options.isContinuationSegment
@@ -3387,7 +3421,9 @@ export async function runAgentWorkflow(options: Options) {
       // prepareStep/auto-compaction never falls back to a stale hardcoded
       // window when a newly-added gateway model has its metadata set.
       model: attachLiveModelContextWindow(
-        options.agentOptions?.model ?? modelRuntime.agentOptions.model,
+        continuationModel
+          ? modelRuntime.agentOptions.model
+          : (options.agentOptions?.model ?? modelRuntime.agentOptions.model),
         modelCostCatalog,
       ),
       ...(options.agentOptions?.subagentModel !== undefined ||

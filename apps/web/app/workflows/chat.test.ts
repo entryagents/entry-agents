@@ -3,7 +3,7 @@ import { inspect } from "node:util";
 import type { LanguageModelUsage, UIMessageChunk } from "ai";
 import { MockLanguageModelV3, simulateReadableStream } from "ai/test";
 import { z } from "zod";
-import type { AvailableModelCost } from "@/lib/models";
+import type { AvailableModel, AvailableModelCost } from "@/lib/models";
 import type { WebAgentUIMessage } from "@/app/types";
 import {
   createSyntheticTerminalTextReceipt,
@@ -849,16 +849,19 @@ let mockModelCostCatalog: Array<{
   cost?: AvailableModelCost;
 }> = [];
 
+const defaultMockAvailableLanguageModels: AvailableModel[] = [
+  {
+    id: "gateway/latest-model",
+    name: "Latest Gateway Model",
+    modelType: "language",
+    isLatest: true,
+  },
+];
+let mockAvailableLanguageModels = defaultMockAvailableLanguageModels;
+
 mock.module("@/lib/models-with-context", () => ({
   fetchAvailableLanguageModels: mock(() =>
-    Promise.resolve([
-      {
-        id: "gateway/latest-model",
-        name: "Latest Gateway Model",
-        modelType: "language",
-        isLatest: true,
-      },
-    ]),
+    Promise.resolve(mockAvailableLanguageModels),
   ),
   resolveLatestGatewayModelId: mock(() =>
     Promise.resolve("gateway/latest-model"),
@@ -1032,6 +1035,7 @@ beforeEach(() => {
   agentRawFinishReason = "provider_stop";
   agentTotalUsage = { inputTokens: 10, outputTokens: 5, totalTokens: 15 };
   mockModelCostCatalog = [];
+  mockAvailableLanguageModels = defaultMockAvailableLanguageModels;
   agentResponseMessages = [
     { role: "assistant", content: [{ type: "text", text: "Hello!" }] },
   ];
@@ -1190,6 +1194,90 @@ describe("subagent history immutable prefix", () => {
 });
 
 describe("runAgentWorkflow", () => {
+  test.each(["available", "disabled", "missing"] as const)(
+    "Auto continuation retains exact provider and billing model or blocks: %s",
+    async (availability) => {
+      const pinnedId = "fixture/pinned-model";
+      const newRouteId = "gateway/latest-model";
+      const pinned = {
+        id: pinnedId,
+        name: "Previously selected model",
+        modelType: "language",
+        cost: { input: 1, output: 2 },
+      } satisfies AvailableModel;
+      const newRoute = {
+        id: newRouteId,
+        name: "Latest model",
+        modelType: "language",
+        cost: { input: 10, output: 20 },
+      } satisfies AvailableModel;
+      testChatRecord.modelId = "auto";
+      testModelDealsConfig.autoRoute = {
+        ...testModelDealsConfig.autoRoute,
+        offPeakFlashModelId: newRouteId,
+        peakFlashModelId: newRouteId,
+        plannerModelId: newRouteId,
+      };
+      mockAvailableLanguageModels =
+        availability === "missing" ? [newRoute] : [newRoute, pinned];
+      mockModelCostCatalog = [newRoute, pinned];
+      if (availability === "disabled") testDisabledModels.add(pinnedId);
+      agentStreamParts = [
+        { type: "start-step" },
+        ...agentStreamParts,
+        { type: "finish-step", finishReason: "stop", usage: agentTotalUsage },
+      ];
+      const savedPart = { type: "text", text: "Saved progress" };
+      await runAgentWorkflow(
+        makeOptions({
+          selectedModelId: "auto",
+          modelId: pinnedId,
+          isContinuationSegment: true,
+          inputMessagesPersisted: true,
+          previousWorkflowRunId: "wrun_previous",
+          assistantId: "assistant-1",
+          messages: [
+            {
+              id: "user-1",
+              role: "user",
+              parts: [{ type: "text", text: "Continue work" }],
+            },
+            {
+              id: "assistant-1",
+              role: "assistant",
+              parts: [savedPart],
+              metadata: { selectedModelId: "auto", modelId: pinnedId },
+            },
+          ],
+        }),
+      );
+      const final = spies.persistFinalAssistantMessage.mock.calls.at(-1)?.[1];
+      expect(final).toMatchObject({
+        metadata: { selectedModelId: "auto", modelId: pinnedId },
+      });
+      if (availability === "available") {
+        expect(agentStreamAttempts).toBe(1);
+        expect(agentStreamOptions[0]?.model).toMatchObject({ id: pinnedId });
+        expect(meteredDebits.mock.calls).toHaveLength(1);
+        expect(meteredDebits.mock.calls[0]?.[2]).toMatchObject({
+          modelId: pinnedId,
+        });
+        expect(meteredDebits.mock.calls[0]?.[1]).toBeCloseTo(0.00002, 8);
+        const usage = spies.recordWorkflowUsage.mock.calls as unknown[][];
+        expect(usage.at(-1)?.[1]).toBe(pinnedId);
+      } else {
+        expect(agentStreamAttempts).toBe(0);
+        expect(meteredDebits).not.toHaveBeenCalled();
+        expect(spies.resolveChatSandboxRuntime).not.toHaveBeenCalled();
+        expect(final).toMatchObject({
+          parts: [savedPart],
+          metadata: { turnErrorCode: "SETUP_BLOCKED" },
+        });
+      }
+      expect(modelEligibilityReads).not.toContain("auto");
+    },
+  );
+
   test.each([
     {
       name: "capacity beats daily, model and balance",
