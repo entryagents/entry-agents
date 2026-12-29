@@ -19,6 +19,7 @@ import {
   attachImageArtifactCandidate,
   confirmImageArtifact,
   settleImageDispatch,
+  readSettledImageDispatch,
   type ImageDispatchIdentity,
 } from "./image-dispatch-store";
 
@@ -206,8 +207,19 @@ export async function createGatewayImageContext(
             );
             break;
           } catch {
-            if (n === 2) throw new Error("image_settlement_unconfirmed");
+            // A transport error can occur after the atomic transaction
+            // commits. Exhaust the bounded DB retries, never the provider.
           }
+        }
+        if (!settled) {
+          // Independently verify the exact already-paid image. No writes or
+          // new provider effects are permitted on this read-only path.
+          settled = await readSettledImageDispatch(
+            claim,
+            verified.receiptId,
+            verified.costMicros,
+            pointer,
+          ).catch(() => null);
         }
         if (!settled) throw new Error("image_settlement_unconfirmed");
         // Even a lost DB acknowledgement re-observed as a duplicate is this
