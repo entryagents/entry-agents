@@ -146,7 +146,7 @@ describe("/api/sandbox/status lifecycle safety net", () => {
     expect(updateCalls).toHaveLength(0);
   });
 
-  test("recovers failed lifecycle state when runtime sandbox is still active", async () => {
+  test("a persisted runtime handle does not clear an unverified failed lifecycle", async () => {
     const { GET } = await routeModulePromise;
 
     sessionRecord.lifecycleState = "failed";
@@ -160,16 +160,23 @@ describe("/api/sandbox/status lifecycle safety net", () => {
       status: string;
       hasSnapshot: boolean;
       lifecycle: { state: string | null };
+      noticeReceipt: {
+        sessionId: string;
+        lifecycleVersion: number;
+        blocked: boolean;
+      };
     };
 
     expect(response.ok).toBe(true);
     expect(payload.status).toBe("active");
     expect(payload.hasSnapshot).toBe(false);
-    expect(payload.lifecycle.state).toBe("active");
-    expect(updateCalls).toHaveLength(1);
-    expect(updateCalls[0]?.sessionId).toBe("session-1");
-    expect(updateCalls[0]?.patch.lifecycleState).toBe("active");
-    expect(updateCalls[0]?.patch.lifecycleError).toBeNull();
+    expect(payload.lifecycle.state).toBe("failed");
+    expect(payload.noticeReceipt).toEqual({
+      sessionId: "session-1",
+      lifecycleVersion: 10,
+      blocked: true,
+    });
+    expect(updateCalls).toHaveLength(0);
     expect(kickCalls).toHaveLength(0);
   });
 });

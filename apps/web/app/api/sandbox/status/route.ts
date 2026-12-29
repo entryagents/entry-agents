@@ -2,12 +2,10 @@ import {
   requireAuthenticatedUser,
   requireOwnedSession,
 } from "@/app/api/sessions/_lib/session-context";
-import { getChatsBySessionId, updateSession } from "@/lib/db/sessions";
+import { getChatsBySessionId } from "@/lib/db/sessions";
 import { SANDBOX_EXPIRES_BUFFER_MS } from "@/lib/sandbox/config";
-import {
-  getLifecycleDueAtMs,
-  getSandboxExpiresAtDate,
-} from "@/lib/sandbox/lifecycle";
+import { getLifecycleDueAtMs } from "@/lib/sandbox/lifecycle";
+import { hasRetainedLegacyWorkspace } from "@/lib/sandbox/provisioning-blockers";
 import { kickSandboxLifecycleWorkflow } from "@/lib/sandbox/lifecycle-kick";
 import {
   hasPausedSandboxState,
@@ -25,6 +23,11 @@ export type SandboxStatusResponse = {
     checkpointMayBeStale: boolean;
   };
   lifecycleVersion: number;
+  noticeReceipt?: {
+    sessionId: string;
+    lifecycleVersion: number;
+    blocked: boolean;
+  };
   lifecycle: {
     serverTime: number;
     state: string | null;
@@ -56,7 +59,7 @@ export async function GET(req: Request): Promise<Response> {
   }
 
   const { sessionRecord } = sessionContext;
-  let effectiveSessionRecord = sessionRecord;
+  const effectiveSessionRecord = sessionRecord;
   const retired = isRetiredSandboxState(sessionRecord.sandboxState);
   const hasRuntimeState =
     !retired && hasRuntimeSandboxState(sessionRecord.sandboxState);
@@ -77,18 +80,9 @@ export async function GET(req: Request): Promise<Response> {
 
   const isActive = hasRuntimeState && !isExpired;
 
-  // If the lifecycle evaluator previously failed but runtime state is still
-  // active, recover lifecycle state so UI does not get stuck in "Paused".
-  if (isActive && sessionRecord.lifecycleState === "failed") {
-    const recoveredSession = await updateSession(sessionRecord.id, {
-      lifecycleState: "active",
-      lifecycleError: null,
-      sandboxExpiresAt: getSandboxExpiresAtDate(sessionRecord.sandboxState),
-    });
-    if (recoveredSession) {
-      effectiveSessionRecord = recoveredSession;
-    }
-  }
+  // A persisted runtime handle is not provider reachability or an archive
+  // receipt. Never clear failed lifecycle state from this metadata-only GET.
+  // Reconnection and verified reconciliation own those state transitions.
 
   // Safety net: if the sandbox has stale runtime state (expired or overdue for
   // hibernation), kick the lifecycle to clean up DB state in the background —
@@ -131,6 +125,25 @@ export async function GET(req: Request): Promise<Response> {
           effectiveSessionRecord.snapshotCreatedAt.getTime(),
     },
     lifecycleVersion: effectiveSessionRecord.lifecycleVersion,
+    noticeReceipt: {
+      sessionId: effectiveSessionRecord.id,
+      lifecycleVersion: effectiveSessionRecord.lifecycleVersion,
+      blocked: Boolean(
+        effectiveSessionRecord.lifecycleError ||
+        effectiveSessionRecord.sandboxProvisioningRunId ||
+        effectiveSessionRecord.lifecycleRunId?.startsWith(
+          "verified-cleanup:",
+        ) ||
+        hasRetainedLegacyWorkspace(effectiveSessionRecord.sandboxState) ||
+        [
+          "failed",
+          "provisioning",
+          "hibernating",
+          "restoring",
+          "migrating",
+        ].includes(effectiveSessionRecord.lifecycleState ?? ""),
+      ),
+    },
     lifecycle: {
       serverTime: Date.now(),
       state: effectiveSessionRecord.lifecycleState,
