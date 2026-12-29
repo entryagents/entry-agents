@@ -46,7 +46,7 @@ Capabilities depend on the configured providers, user permissions, plan and depl
 
 ## Deploy your own Entry
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fentryagents%2Fentry-agents&root-directory=apps%2Fweb&project-name=entry-agents)
+[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fentryagents%2Fentry-agents&root-directory=apps%2Fweb&project-name=entry-agents&env=POSTGRES_URL,BETTER_AUTH_SECRET&envDescription=Use%20a%20fresh%20isolated%20application%20database%20and%20unique%20authentication%20secret.%20Configure%20the%20remaining%20settings%20in%20the%20deployment%20guide.&envLink=https%3A%2F%2Fgithub.com%2Fentryagents%2Fentry-agents%2Fblob%2Fmain%2Fdocs%2FDEPLOYMENT.md%231-before-you-start-both-routes)
 
 Follow the [deployment guide](docs/DEPLOYMENT.md) for Vercel-managed Workflow or a self-hosted PostgreSQL Workflow backend. It includes a copyable setup prompt for AI coding agents. The button opens Vercel setup; configure your own services before launching.
 
