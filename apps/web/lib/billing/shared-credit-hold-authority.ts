@@ -48,6 +48,12 @@ function validScope(scope: CreditHoldScope): boolean {
   return (
     identifier(scope.owner) &&
     identifier(scope.attempt) &&
+    // The main-step namespace has one canonical owner/attempt identity.
+    // Sibling debit references and malformed variants are never independent holds.
+    (!scope.attempt.startsWith("wrun_") ||
+      !scope.attempt.includes(":main-step:") ||
+      (scope.producer === "language" &&
+        mainStepBillingFamily(scope.attempt) === scope.attempt)) &&
     ["language", "image", "sandbox", "compaction", "other"].includes(
       scope.producer,
     ) &&
@@ -198,6 +204,74 @@ async function validateHeldAllocation(
     : { ok: false, reason: "allocation_incomplete" };
 }
 
+/** Existing runAgentStep reference family. This identifies a debit,
+ * not the provider invocation: the latter still needs an exact receipt.
+ */
+export function mainStepBillingFamily(reference: string): string | null {
+  const match =
+    /^(wrun_[A-Za-z0-9_.-]{1,123}:main-step:[1-9][0-9]{0,7}(?::retry:[1-9][0-9]{0,7})?)(?::(?:midstream|final))?$/.exec(
+      reference,
+    );
+  return match?.[1] ?? null;
+}
+function mainStepScopeFamily(scope: CreditHoldScope): string | null {
+  return scope.producer === "language" &&
+    mainStepBillingFamily(scope.attempt) === scope.attempt
+    ? scope.attempt
+    : null;
+}
+function familyReferences(base: string): string[] {
+  return [base, `${base}:midstream`, `${base}:final`];
+}
+async function hasLegacyMainStepDebit(
+  tx: Tx,
+  scope: CreditHoldScope,
+): Promise<boolean> {
+  const base = mainStepScopeFamily(scope);
+  if (!base) return false;
+  const [found] = await tx
+    .select({ id: billingUsageEvents.id })
+    .from(billingUsageEvents)
+    .where(
+      and(
+        eq(billingUsageEvents.userId, scope.owner),
+        inArray(billingUsageEvents.reference, familyReferences(base)),
+      ),
+    )
+    .limit(1);
+  return Boolean(found);
+}
+
+/** Call only under the existing ledger's owner row lock. A staged hold,
+ * including terminal/unknown, is not permission for the legacy debit
+ * path to charge the same logical attempt. Never silently forgive a
+ * post-effect legacy debit; the caller must retain/reconcile its evidence.
+ * Runtime remains hard-off until all old producer admission is fenced.
+ */
+export async function assertLegacyMainStepFamilyUnclaimedTx(
+  tx: Tx,
+  owner: string,
+  reference: string,
+): Promise<void> {
+  const base = mainStepBillingFamily(reference);
+  if (!base) return;
+  const [row] = await tx
+    .select({ id: holds.id })
+    .from(holds)
+    .where(
+      and(
+        eq(holds.owner, owner),
+        eq(holds.attempt, base),
+        eq(holds.producer, "language"),
+      ),
+    )
+    .limit(1);
+  if (row)
+    throw new Error(
+      "Legacy main-step debit requires shared receipt reconciliation",
+    );
+}
+
 export async function reserveStagedCredit(
   scope: CreditHoldScope,
   maximumMicros: number,
@@ -224,6 +298,8 @@ export async function reserveStagedCreditTx(
     return matches(existing, scope) && existing.maximumMicros === maximumMicros
       ? { outcome: "duplicate" as const, state: existing.state }
       : { outcome: "conflict" as const };
+  if (await hasLegacyMainStepDebit(tx, scope))
+    return { outcome: "legacy_debit_present" as const };
   const active = await loadActive(tx, scope.owner);
   if (!active || active.rows.length >= MAX_HOLDS)
     return { outcome: "capacity" as const };
@@ -288,6 +364,8 @@ export async function transitionStagedCredit(
     const row = await readHold(tx, scope);
     if (!row || !matches(row, scope)) return { outcome: "conflict" as const };
     if (action === "dispatch" && row.state === "held") {
+      if (await hasLegacyMainStepDebit(tx, scope))
+        return { outcome: "legacy_debit_present" as const };
       // Reserve and dispatch are separate durable boundaries. Revalidate
       // before granting the one-shot effect authorization: a legacy
       // bypass, expiry or another blocked receipt may have intervened.
@@ -410,6 +488,10 @@ export async function settleStagedCredit(
         .where(eq(holds.id, row.id));
       return { outcome: "blocked" as const, reason };
     };
+    // Legacy midstream/final may have written between a staged reservation
+    // and the receipt. Preserve the verified receipt as blocked, never debit again.
+    if (await hasLegacyMainStepDebit(tx, scope))
+      return block("legacy_debit_present");
     if (receipt.billedMicros > row.maximumMicros)
       return block("receipt_exceeds_bound");
     const [account] = await tx
@@ -453,7 +535,7 @@ export async function settleStagedCredit(
     }
     // A verified known-zero receipt incurs no liability and may release its
     // hold even after expiry. Missing/unknown receipts never enter this path.
-    const reference = `shared-hold:${row.id}`;
+    const reference = mainStepScopeFamily(scope) ?? `shared-hold:${row.id}`;
     const [inserted] = await tx
       .insert(billingUsageEvents)
       .values({
