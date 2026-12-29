@@ -244,12 +244,18 @@ let testSessionRecord: {
   autoCreatePrOverride: boolean | null;
   repoOwner: string | null;
   repoName: string | null;
+  permissionModeOverride?: "ask" | "autoAccept" | "fullAccess" | null;
 };
+let sessionReadProbe: Array<{ lean: boolean; elapsedMs: number }> | null = null;
 let testChatRecord: {
   id: string;
   sessionId: string;
   modelId: string | null;
+  status?: string;
+  activeStreamId?: string | null;
 };
+let chatReadProbe: Array<{ control: boolean; elapsedMs: number }> | null = null;
+const monitorReleaseSpy = mock(async (_user?: string, _run?: string) => {});
 let testPreferences: {
   defaultModelId: string;
   defaultSubagentModelId: string | null;
@@ -647,12 +653,36 @@ mock.module("@entry-agents/agent", () => ({
 
 mock.module("@/lib/db/sessions", () => ({
   ...realDbSessions,
-  getChatById: async () => testChatRecord,
+  getChatById: async (_id?: string, options?: { runControlOnly?: boolean }) => {
+    if (!chatReadProbe) return testChatRecord;
+    const control = options?.runControlOnly === true;
+    const start = performance.now();
+    // Synthetic transfer-delay fixture only; actual PG wire measured separately.
+    await new Promise((resolve) => setTimeout(resolve, control ? 3 : 75));
+    chatReadProbe.push({ control, elapsedMs: performance.now() - start });
+    return control
+      ? {
+          status: testChatRecord.status,
+          activeStreamId: testChatRecord.activeStreamId,
+        }
+      : testChatRecord;
+  },
   getChatMessageByIdForChat: async (messageId: string, chatId: string) =>
     chatId === "chat-1" && testStoredAssistantRow?.id === messageId
       ? testStoredAssistantRow
       : undefined,
-  getSessionById: async () => testSessionRecord,
+  getSessionById: async (
+    _id: string,
+    options?: { omitCachedDiff?: boolean },
+  ) => {
+    if (!sessionReadProbe) return testSessionRecord;
+    const lean = options?.omitCachedDiff === true;
+    const start = performance.now();
+    // Synthetic transfer delay only; actual PG wire bytes measured separately.
+    await new Promise((resolve) => setTimeout(resolve, lean ? 3 : 90));
+    sessionReadProbe.push({ lean, elapsedMs: performance.now() - start });
+    return testSessionRecord;
+  },
 }));
 
 mock.module("@/lib/db/user-preferences", () => ({
@@ -754,7 +784,7 @@ mock.module("@/lib/billing/credit-ledger", () => ({
   claimUserBillingTurn: mock(() => Promise.resolve(true)),
   heartbeatUserBillingTurn: mock(() => Promise.resolve()),
   recordBillableUsage: meteredDebits,
-  releaseUserBillingTurn: mock(() => Promise.resolve()),
+  releaseUserBillingTurn: monitorReleaseSpy,
 }));
 
 let testConcurrencyCode:
@@ -945,6 +975,9 @@ const spyDefaults = new Map(
 
 beforeEach(() => {
   writtenChunks.length = 0;
+  sessionReadProbe = null;
+  chatReadProbe = null;
+  monitorReleaseSpy.mockClear();
   testManagedReviewClosed.mockClear();
   mockCompactionChanged = false;
   runStatus = "running";
@@ -1716,6 +1749,342 @@ describe("runAgentWorkflow", () => {
     expect(spies.persistAssistantMessageInternal).toHaveBeenCalledTimes(2);
     expect(spies.persistAssistantMessage).not.toHaveBeenCalled();
   });
+
+  test("runtime session control reads omit unused cached diff without changing live permission or provider/tool work", async () => {
+    sessionReadProbe = [];
+    testSessionRecord.permissionModeOverride = "ask";
+    mockModelCostCatalog = [
+      {
+        id: "gpt-4",
+        name: "Synthetic Gateway Model",
+        modelType: "language",
+        cost: { input: 1, output: 2 },
+      },
+    ];
+    let providerCalls = 0,
+      toolCalls = 0;
+    const model = new MockLanguageModelV3({
+      modelId: "gpt-4",
+      doStream: async () => {
+        const n = ++providerCalls;
+        const withTool = n < 5;
+        if (n === 1) testSessionRecord.permissionModeOverride = "autoAccept";
+        return {
+          stream: simulateReadableStream({
+            initialDelayInMs: null,
+            chunkDelayInMs: null,
+            chunks: [
+              { type: "stream-start", warnings: [] },
+              { type: "text-start", id: `text-${n}` },
+              { type: "text-delta", id: `text-${n}`, delta: `Output ${n}` },
+              { type: "text-end", id: `text-${n}` },
+              ...(withTool
+                ? ([
+                    {
+                      type: "tool-call",
+                      toolCallId: `fixture-call-${n}`,
+                      toolName: "fixture_tool",
+                      input: JSON.stringify({ n }),
+                    },
+                  ] as const)
+                : []),
+              {
+                type: "finish",
+                finishReason: {
+                  unified: withTool ? "tool-calls" : "stop",
+                  raw: withTool ? "tool_calls" : "stop",
+                },
+                usage: {
+                  inputTokens: {
+                    total: 10,
+                    noCache: 10,
+                    cacheRead: 0,
+                    cacheWrite: undefined,
+                  },
+                  outputTokens: { total: 5, text: 5, reasoning: 0 },
+                },
+              },
+            ],
+          }),
+        };
+      },
+    });
+    sdkStreamFixture = () =>
+      realAiModule.streamText({
+        model,
+        prompt: "Synthetic local provider",
+        stopWhen: realAiModule.stepCountIs(1),
+        tools: {
+          fixture_tool: realAiModule.tool({
+            inputSchema: z.object({ n: z.number() }),
+            execute: async ({ n }) => {
+              toolCalls++;
+              return { ok: true, n };
+            },
+          }),
+        },
+      });
+    const start = performance.now();
+    await runAgentWorkflow(makeOptions({ maxSteps: 8 }));
+    const elapsed = performance.now() - start;
+    const observations = sessionReadProbe!;
+    console.log(
+      "SESSION_CONTROL_BENCH",
+      JSON.stringify({
+        elapsedMs: Math.round(elapsed),
+        reads: observations.length,
+        full: observations.filter((r) => !r.lean).length,
+        lean: observations.filter((r) => r.lean).length,
+        totalReadMs: Math.round(
+          observations.reduce((n, r) => n + r.elapsedMs, 0),
+        ),
+        providerCalls,
+        toolCalls,
+      }),
+    );
+    expect(providerCalls).toBe(5);
+    expect(toolCalls).toBe(4);
+    expect(sleepCalls).toHaveLength(0);
+    expect(agentStreamOptions.map((o) => o.permissionMode)).toEqual([
+      "ask",
+      "autoAccept",
+      "autoAccept",
+      "autoAccept",
+      "autoAccept",
+    ]);
+    expect(meteredDebits.mock.calls.map((c) => c[2].billingReference)).toEqual(
+      [1, 2, 3, 4, 5].map((n) => `wrun_test-123:main-step:${n}`),
+    );
+    expect(meteredDebits.mock.calls.map((c) => c[1])).toEqual([
+      0.00002, 0.00002, 0.00002, 0.00002, 0.00002,
+    ]);
+    const final = spies.persistFinalAssistantMessage.mock.calls.at(
+      -1,
+    )?.[1] as WebAgentUIMessage;
+    expect(final.metadata?.totalMessageUsage).toMatchObject({
+      inputTokens: 50,
+      outputTokens: 25,
+    });
+    expect(final.metadata?.turnError).toBeUndefined();
+    expect(final.parts).toContainEqual(
+      expect.objectContaining({ type: "text", text: "Output 5" }),
+    );
+    expect(observations.length).toBeGreaterThanOrEqual(6);
+    // Only the benchmark's comparison mode is configurable; production has no flag.
+    if (process.env.ENTRY_LATENCY_BASELINE_FIXTURE === "1")
+      expect(observations.filter((r) => r.lean)).toHaveLength(0);
+    else expect(observations.filter((r) => r.lean)).toHaveLength(6);
+  });
+
+  test("run-control reads omit rich queued prompts while model/tool and billing remain unchanged", async () => {
+    chatReadProbe = [];
+    testChatRecord.status = "running";
+    testChatRecord.activeStreamId = "wrun_test-123";
+    mockModelCostCatalog = [
+      {
+        id: "gpt-4",
+        name: "Synthetic",
+        modelType: "language",
+        cost: { input: 1, output: 2 },
+      },
+    ];
+    let providerCalls = 0,
+      toolCalls = 0;
+    const model = new MockLanguageModelV3({
+      modelId: "gpt-4",
+      doStream: async () => {
+        const n = ++providerCalls,
+          withTool = n < 3;
+        return {
+          stream: simulateReadableStream({
+            initialDelayInMs: n === 1 ? 1300 : null,
+            chunkDelayInMs: null,
+            chunks: [
+              { type: "stream-start", warnings: [] },
+              { type: "text-start", id: `text-${n}` },
+              { type: "text-delta", id: `text-${n}`, delta: `Output ${n}` },
+              { type: "text-end", id: `text-${n}` },
+              ...(withTool
+                ? ([
+                    {
+                      type: "tool-call",
+                      toolCallId: `fixture-call-${n}`,
+                      toolName: "fixture_tool",
+                      input: JSON.stringify({ n }),
+                    },
+                  ] as const)
+                : []),
+              {
+                type: "finish",
+                finishReason: {
+                  unified: withTool ? "tool-calls" : "stop",
+                  raw: withTool ? "tool_calls" : "stop",
+                },
+                usage: {
+                  inputTokens: {
+                    total: 10,
+                    noCache: 10,
+                    cacheRead: 0,
+                    cacheWrite: undefined,
+                  },
+                  outputTokens: { total: 5, text: 5, reasoning: 0 },
+                },
+              },
+            ],
+          }),
+        };
+      },
+    });
+    sdkStreamFixture = () =>
+      realAiModule.streamText({
+        model,
+        prompt: "Synthetic local provider",
+        stopWhen: realAiModule.stepCountIs(1),
+        tools: {
+          fixture_tool: realAiModule.tool({
+            inputSchema: z.object({ n: z.number() }),
+            execute: async ({ n }) => {
+              toolCalls++;
+              return { ok: true, n };
+            },
+          }),
+        },
+      });
+    const start = performance.now();
+    await runAgentWorkflow(makeOptions({ maxSteps: 5 }));
+    const elapsed = performance.now() - start;
+    const reads = chatReadProbe!;
+    console.log(
+      "CHAT_CONTROL_BENCH",
+      JSON.stringify({
+        elapsedMs: Math.round(elapsed),
+        reads: reads.length,
+        full: reads.filter((r) => !r.control).length,
+        control: reads.filter((r) => r.control).length,
+        totalReadMs: Math.round(reads.reduce((n, r) => n + r.elapsedMs, 0)),
+        providerCalls,
+        toolCalls,
+      }),
+    );
+    expect(providerCalls).toBe(3);
+    expect(toolCalls).toBe(2);
+    expect(sleepCalls).toHaveLength(0);
+    expect(monitorReleaseSpy).not.toHaveBeenCalled();
+    expect(meteredDebits.mock.calls.map((c) => c[2].billingReference)).toEqual(
+      [1, 2, 3].map((n) => `wrun_test-123:main-step:${n}`),
+    );
+    expect(meteredDebits.mock.calls.map((c) => c[1])).toEqual([
+      0.00002, 0.00002, 0.00002,
+    ]);
+    const final = spies.persistFinalAssistantMessage.mock.calls.at(
+      -1,
+    )?.[1] as WebAgentUIMessage;
+    expect(final.metadata?.totalMessageUsage).toMatchObject({
+      inputTokens: 30,
+      outputTokens: 15,
+    });
+    expect(final.metadata?.turnError).toBeUndefined();
+    expect(final.parts).toContainEqual(
+      expect.objectContaining({ type: "text", text: "Output 3" }),
+    );
+    expect(reads.length).toBeGreaterThanOrEqual(10);
+    if (process.env.ENTRY_CANCEL_LATENCY_BASELINE_FIXTURE === "1")
+      expect(reads.filter((r) => r.control)).toHaveLength(0);
+    else expect(reads.filter((r) => !r.control)).toHaveLength(1);
+  });
+
+  test.each([
+    {
+      name: "superseded",
+      status: "running",
+      active: "wrun_successor",
+      stops: true,
+    },
+    {
+      name: "cancelled",
+      status: "cancelled",
+      active: "wrun_test-123",
+      stops: true,
+    },
+    { name: "empty stream string", status: "running", active: "", stops: true },
+    { name: "null stream", status: "running", active: null, stops: false },
+  ])(
+    "cooperative stop monitor preserves exact old-run release behavior: $name",
+    async (fixture) => {
+      chatReadProbe = [];
+      testChatRecord.status = "running";
+      testChatRecord.activeStreamId = "wrun_test-123";
+      mockModelCostCatalog = [
+        {
+          id: "gpt-4",
+          name: "Synthetic",
+          modelType: "language",
+          cost: { input: 1, output: 2 },
+        },
+      ];
+      const model = new MockLanguageModelV3({
+        modelId: "gpt-4",
+        doStream: async () => {
+          testChatRecord.activeStreamId = fixture.active;
+          testChatRecord.status = fixture.status;
+          return {
+            stream: simulateReadableStream({
+              initialDelayInMs: 1600,
+              chunkDelayInMs: null,
+              chunks: [
+                { type: "stream-start", warnings: [] },
+                { type: "text-start", id: "answer" },
+                { type: "text-delta", id: "answer", delta: "Local result" },
+                { type: "text-end", id: "answer" },
+                {
+                  type: "finish",
+                  finishReason: { unified: "stop", raw: "stop" },
+                  usage: {
+                    inputTokens: {
+                      total: 10,
+                      noCache: 10,
+                      cacheRead: 0,
+                      cacheWrite: undefined,
+                    },
+                    outputTokens: { total: 0, text: 0, reasoning: 0 },
+                  },
+                },
+              ],
+            }),
+          };
+        },
+      });
+      sdkStreamFixture = () =>
+        realAiModule.streamText({
+          model,
+          prompt: "Synthetic local provider",
+          stopWhen: realAiModule.stepCountIs(1),
+        });
+      await runAgentWorkflow(makeOptions({ maxSteps: 3 }));
+      expect(agentStreamAttempts).toBe(1);
+      if (fixture.stops)
+        expect(monitorReleaseSpy).toHaveBeenCalledWith(
+          "user-1",
+          "wrun_test-123",
+        );
+      else expect(monitorReleaseSpy).not.toHaveBeenCalled();
+      expect(monitorReleaseSpy.mock.calls).not.toContainEqual([
+        "user-1",
+        "wrun_successor",
+      ]);
+      if (fixture.stops)
+        expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+      else {
+        const final = spies.persistFinalAssistantMessage.mock.calls.at(
+          -1,
+        )?.[1] as WebAgentUIMessage;
+        expect(final.parts).toContainEqual(
+          expect.objectContaining({ type: "text", text: "Local result" }),
+        );
+      }
+      expect(sleepCalls).toHaveLength(0);
+    },
+  );
 
   test("real SDK receipts preserve completed tool work and the continuation reply", async () => {
     mockModelCostCatalog = [

@@ -828,7 +828,8 @@ async function resolveChatModelRuntime(params: {
     import("@/lib/db/user-preferences"),
   ]);
   const [sessionRecord, chat, rawPreferences] = await Promise.all([
-    sessions.getSessionById(params.sessionId),
+    // Model/entitlement resolution never consumes repository diff contents.
+    sessions.getSessionById(params.sessionId, { omitCachedDiff: true }),
     chats.getChatById(params.chatId),
     prefs.getUserPreferences(params.userId).catch((error) => {
       console.error("Failed to load user preferences:", error);
@@ -9640,7 +9641,9 @@ function startStopMonitor(
       // merely because activeStreamId is null/undefined (e.g. when
       // claimActiveStream degraded gracefully on a transient DB blip).
       try {
-        const chat = await withMonitorTimeout(() => getChatById(chatId));
+        const chat = await withMonitorTimeout(() =>
+          getChatById(chatId, { runControlOnly: true }),
+        );
         if (shouldStop || abortController.signal.aborted) return;
         if (
           chat &&

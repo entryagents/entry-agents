@@ -37,7 +37,7 @@ export async function checkChatCancelledInternal(
   const [dbCancelled, runCancelled] = await Promise.all([
     import("@/lib/db/sessions")
       .then(async ({ getChatById }) => {
-        const chat = await getChatById(chatId);
+        const chat = await getChatById(chatId, { runControlOnly: true });
         if (!chat) return true;
         if (chat.status === "cancelled") return true;
         if (
@@ -119,7 +119,9 @@ export async function runStepPreflightChecks(params: {
         ? Promise.resolve(params.overridePermissionMode)
         : Promise.all([
             import("@/lib/db/sessions").then(({ getSessionById }) =>
-              getSessionById(params.sessionId),
+              // Keep the permission read live on every step; the cached Git
+              // diff can be multi-MB and is never consulted by this check.
+              getSessionById(params.sessionId, { omitCachedDiff: true }),
             ),
             import("@/lib/db/user-preferences")
               .then(({ getUserPreferences }) =>

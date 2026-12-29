@@ -930,10 +930,32 @@ export async function createChatWithInitialMessage(
   });
 }
 
-export async function getChatById(chatId: string) {
-  return db.query.chats.findFirst({
-    where: eq(chats.id, chatId),
-  });
+export type ChatRunControl = Pick<
+  typeof chats.$inferSelect,
+  "status" | "activeStreamId"
+>;
+export function getChatById(
+  chatId: string,
+  options: { runControlOnly: true },
+): Promise<ChatRunControl | undefined>;
+export function getChatById(
+  chatId: string,
+  options?: { runControlOnly?: false },
+): Promise<typeof chats.$inferSelect | undefined>;
+export async function getChatById(
+  chatId: string,
+  options?: { runControlOnly?: boolean },
+): Promise<ChatRunControl | typeof chats.$inferSelect | undefined> {
+  // Workflow cancellation polls only these two control fields. Do not
+  // repeatedly fetch rich queued prompt payloads on their one-second path.
+  // Ordinary reads, ownership checks and the queue API retain the full row.
+  if (options?.runControlOnly) {
+    return db.query.chats.findFirst({
+      columns: { status: true, activeStreamId: true },
+      where: eq(chats.id, chatId),
+    });
+  }
+  return db.query.chats.findFirst({ where: eq(chats.id, chatId) });
 }
 
 /**
