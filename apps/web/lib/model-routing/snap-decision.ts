@@ -501,7 +501,9 @@ function readChoice<T extends string>(
     return null;
   const selected = probs[answer.choice as T] as number;
   if (
-    Math.abs(selected - answer.confidence) > 0.011 ||
+    // Snap supplies a calibrated confidence separately from its distribution.
+    // Both must support the choice, but they need not be numerically equal.
+    selected < 0.7 ||
     Math.abs(options.reduce((sum, k) => sum + (probs[k] as number), 0) - 1) >
       0.011 ||
     options.some((k) => (probs[k] as number) > selected)
