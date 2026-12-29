@@ -93,6 +93,7 @@ function ReviewSettings({
   config,
   onSaved,
   canEnable,
+  caseAlias,
   onClose,
 }: {
   owner: string;
@@ -100,6 +101,7 @@ function ReviewSettings({
   config: RepoReviewConfigDto;
   onSaved: (c: RepoReviewConfigDto) => void;
   canEnable: boolean;
+  caseAlias?: boolean;
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(config);
@@ -176,12 +178,18 @@ function ReviewSettings({
       <div className="managed-dialog-body space-y-4 px-5 py-4">
         {!config.id ? (
           <p className="text-xs leading-relaxed text-muted-foreground">
-            No personal settings saved. Installed repositories may use automatic
-            installation defaults. Save explicit settings to choose repository
-            behavior.
+            No settings saved for this repository. Installed repos may review
+            non-draft PRs by default; drafts need opt-in. Former owner settings
+            are not inherited.
           </p>
         ) : null}
-        {!canEnable ? (
+        {caseAlias ? (
+          <ManagedHubNotice title="Older configuration uses different casing">
+            Paid triggers are held. Turn both triggers off to save an opt-out;
+            contact support to resolve the older entry.
+          </ManagedHubNotice>
+        ) : null}
+        {!canEnable && !caseAlias ? (
           <ManagedHubNotice title="Review triggers are restricted">
             You can turn off automatic reviews and comment triggers, then save.
             New review triggers are unavailable until access is restored.
@@ -558,13 +566,13 @@ export function GitHubPrReviewsPanel({
     data: configData,
     error: configError,
     mutate: refreshConfig,
-  } = useSWR<{ config: RepoReviewConfigDto; access: ManagedFeatureAccess }>(
-    configUrl,
-    fetcherNoStore,
-    {
-      revalidateOnFocus: true,
-    },
-  );
+  } = useSWR<{
+    config: RepoReviewConfigDto;
+    access: ManagedFeatureAccess;
+    caseAlias?: boolean;
+  }>(configUrl, fetcherNoStore, {
+    revalidateOnFocus: true,
+  });
 
   const currentHistoryKey = useRef(historyUrl);
   useEffect(() => {
@@ -868,7 +876,8 @@ export function GitHubPrReviewsPanel({
               owner={owner}
               repo={repo}
               config={configData.config}
-              canEnable={configData.access.allowed}
+              canEnable={configData.access.allowed && !configData.caseAlias}
+              caseAlias={configData.caseAlias}
               onClose={() => setSettingsOpen(false)}
               onSaved={(config) =>
                 void refreshConfig({ ...configData, config })

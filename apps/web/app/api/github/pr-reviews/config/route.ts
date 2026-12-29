@@ -4,9 +4,13 @@ import { z } from "zod";
 import { requireAuthenticatedUser } from "@/app/api/chat/_lib/chat-context";
 import {
   getRepoReviewConfig,
+  getRepoReviewDispatchPolicy,
+  hasRepoReviewConfigCaseAlias,
   upsertRepoReviewConfig,
 } from "@/lib/db/automations";
 
+import { getUserOctokit } from "@/lib/github/client";
+import { resolveReviewConfigIdentity } from "@/lib/github/review-config-identity";
 import { verifyReviewRepoAccess } from "@/lib/github/review-repo-access";
 
 export const dynamic = "force-dynamic";
@@ -42,12 +46,14 @@ export async function GET(req: Request) {
     );
   }
 
-  const [config, access] = await Promise.all([
+  const [config, access, caseAlias] = await Promise.all([
     getRepoReviewConfig(auth.userId, owner, repo),
     getUserManagedFeatureAccess(auth.userId, "prReviews"),
+    hasRepoReviewConfigCaseAlias(auth.userId, owner, repo),
   ]);
   return Response.json({
     access,
+    caseAlias,
     config: config ?? {
       id: "",
       repoOwner: owner,
@@ -99,10 +105,57 @@ export async function PUT(req: Request) {
       { status: 403 },
     );
   }
+  // Resolve the current canonical repository path, not the request alias.
+  // GitHub can redirect old names after a transfer or rename; do not migrate,
+  // copy, or activate a paid configuration on a different ownership path.
+  const repository = await (async () => {
+    const octokit = await getUserOctokit(auth.userId);
+    if (!octokit) return null;
+    const result = await octokit.rest.repos.get({
+      owner: d.repoOwner,
+      repo: d.repoName,
+      request: { signal: AbortSignal.timeout(10_000) },
+    });
+    return result.data;
+  })().catch(() => null);
+  if (!repository) {
+    return Response.json(
+      { error: "Repository verification unavailable. No settings saved." },
+      { status: 503 },
+    );
+  }
+  const identity = resolveReviewConfigIdentity(
+    d,
+    access.repositoryId,
+    repository,
+  );
+  if (!identity) {
+    return Response.json(
+      {
+        error:
+          "Repository identity changed or access could not be verified. Reopen the current repository before saving. No settings saved.",
+      },
+      { status: 409 },
+    );
+  }
+  // A differently cased legacy row is ambiguous, not consent to enable a
+  // second paid trigger. A canonical explicit opt-out remains available.
+  if (
+    (d.enabled || d.triggerOnMention) &&
+    (await getRepoReviewDispatchPolicy(identity.repoOwner, identity.repoName))
+      .caseAlias
+  ) {
+    return Response.json(
+      {
+        error:
+          "A differently cased review configuration exists. No settings copied or paid triggers enabled. Disable both triggers to save an explicit opt-out; contact support to resolve the older configuration.",
+      },
+      { status: 409 },
+    );
+  }
   const config = await upsertRepoReviewConfig({
     userId: auth.userId,
-    repoOwner: d.repoOwner,
-    repoName: d.repoName,
+    ...identity,
     enabled: d.enabled,
     autoReviewDrafts: d.autoReviewDrafts,
     triggerOnMention: d.triggerOnMention,

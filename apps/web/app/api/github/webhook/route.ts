@@ -11,7 +11,7 @@ import { updateSession } from "@/lib/db/sessions";
 import { db } from "@/lib/db/client";
 import { sessions } from "@/lib/db/schema";
 import { triggerPrReviewRun } from "@/lib/automations/runner";
-import { listRepoReviewConfigsByRepo } from "@/lib/db/automations";
+import { getRepoReviewDispatchPolicy } from "@/lib/db/automations";
 import { archiveSession } from "@/lib/sandbox/archive-session";
 import { findUserIdByGitHubAccount } from "@/lib/db/users";
 import { resolveEntryUsersForRepoInstallation } from "@/lib/github/installation-users";
@@ -235,7 +235,18 @@ async function handleIssueCommentWebhook(
 
   // Cheap DB lookups first: if nothing can be triggered for this repo, do not
   // burn a token mint + GitHub API call on the permission gate.
-  const configs = await listRepoReviewConfigsByRepo(repoOwner, repoName);
+  const { configs, caseAlias } = await getRepoReviewDispatchPolicy(
+    repoOwner,
+    repoName,
+  );
+  if (caseAlias) {
+    return Response.json({
+      ok: true,
+      event: "issue_comment",
+      triggered: 0,
+      reason: "review-config-case-ambiguous",
+    });
+  }
   const mentionConfigs = configs.filter((c) => c.triggerOnMention);
   const isPr = Boolean(payload.issue.pull_request);
 
@@ -357,7 +368,18 @@ async function handlePullRequestReviewCommentWebhook(
 
   // Cheap config lookup first (matches handleIssueCommentWebhook): skip the
   // permission gate's token mint + API call when nothing can be triggered.
-  const configs = await listRepoReviewConfigsByRepo(repoOwner, repoName);
+  const { configs, caseAlias } = await getRepoReviewDispatchPolicy(
+    repoOwner,
+    repoName,
+  );
+  if (caseAlias) {
+    return Response.json({
+      ok: true,
+      event: "pull_request_review_comment",
+      triggered: 0,
+      reason: "review-config-case-ambiguous",
+    });
+  }
   const mentionConfigs = configs.filter((c) => c.triggerOnMention);
   if (
     mentionConfigs.length === 0 &&
@@ -496,7 +518,16 @@ async function handlePullRequestWebhook(
     const isBotSender =
       payload.sender?.type === "Bot" ||
       Boolean(payload.sender?.login?.endsWith("[bot]"));
-    const allConfigs = await listRepoReviewConfigsByRepo(repoOwner, repoName);
+    const { configs: allConfigs, caseAlias } =
+      await getRepoReviewDispatchPolicy(repoOwner, repoName);
+    if (caseAlias) {
+      return Response.json({
+        ok: true,
+        event: "pull_request",
+        reviewsTriggered: 0,
+        reason: "review-config-case-ambiguous",
+      });
+    }
     const configs = allConfigs.filter((config) => config.enabled);
     let reviewsTriggered = 0;
 

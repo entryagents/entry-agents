@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, lt, ne, or, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
+import { classifyReviewDispatchRows } from "@/lib/github/review-config-identity";
 import { db } from "./client";
 import {
   AUTOMATIC_REVIEW_BILLING_RETRY_REASON,
@@ -375,6 +376,28 @@ export async function getRepoReviewConfig(
   });
 }
 
+/** A case alias is not a current webhook config. Detect only same-user,
+ * same normalized repository path; never inspect or copy former-owner rows. */
+export async function hasRepoReviewConfigCaseAlias(
+  userId: string,
+  repoOwner: string,
+  repoName: string,
+): Promise<boolean> {
+  const alias = await db.query.repoReviewConfigs.findFirst({
+    columns: { id: true },
+    where: and(
+      eq(repoReviewConfigs.userId, userId),
+      sql`lower(${repoReviewConfigs.repoOwner}) = ${repoOwner.toLowerCase()}`,
+      sql`lower(${repoReviewConfigs.repoName}) = ${repoName.toLowerCase()}`,
+      or(
+        ne(repoReviewConfigs.repoOwner, repoOwner),
+        ne(repoReviewConfigs.repoName, repoName),
+      ),
+    ),
+  });
+  return Boolean(alias);
+}
+
 export async function listEnabledRepoReviewConfigs(
   repoOwner: string,
   repoName: string,
@@ -386,6 +409,21 @@ export async function listEnabledRepoReviewConfigs(
       eq(repoReviewConfigs.enabled, true),
     ),
   });
+}
+
+/** Dispatch policy: case aliases are unresolved evidence, never eligible
+ * paid configs. Read aliases and exact rows in one snapshot. */
+export async function getRepoReviewDispatchPolicy(
+  repoOwner: string,
+  repoName: string,
+): Promise<{ configs: RepoReviewConfigRow[]; caseAlias: boolean }> {
+  const rows = await db.query.repoReviewConfigs.findMany({
+    where: and(
+      sql`lower(${repoReviewConfigs.repoOwner}) = ${repoOwner.toLowerCase()}`,
+      sql`lower(${repoReviewConfigs.repoName}) = ${repoName.toLowerCase()}`,
+    ),
+  });
+  return classifyReviewDispatchRows(rows, repoOwner, repoName);
 }
 
 export async function listRepoReviewConfigsByRepo(

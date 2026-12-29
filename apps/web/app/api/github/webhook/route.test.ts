@@ -1,3 +1,4 @@
+import { classifyReviewDispatchRows } from "@/lib/github/review-config-identity";
 import { createHmac } from "crypto";
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import * as realDbClient from "@/lib/db/client";
@@ -86,6 +87,7 @@ mock.module("@/lib/automations/runner", () => ({
     return { triggered: true };
   },
 }));
+let dispatchCaseVariant: "disabled" | "enabled" | "mixed" | null = null;
 let repoReviewConfigs: Array<{
   userId: string;
   triggerOnMention: boolean;
@@ -98,7 +100,29 @@ let repoReviewConfigs: Array<{
 ];
 mock.module("@/lib/db/automations", () => ({
   listEnabledRepoReviewConfigs: async () => [],
-  listRepoReviewConfigsByRepo: async () => repoReviewConfigs,
+  getRepoReviewDispatchPolicy: async (repoOwner: string, repoName: string) => {
+    const exactRows = repoReviewConfigs.map((row) => ({
+      ...row,
+      repoOwner,
+      repoName,
+    }));
+    const alias = {
+      userId: "legacy-user",
+      triggerOnMention: dispatchCaseVariant !== "disabled",
+      enabled: dispatchCaseVariant !== "disabled",
+      repoOwner: repoOwner.toUpperCase(),
+      repoName,
+    };
+    return classifyReviewDispatchRows(
+      dispatchCaseVariant === "mixed"
+        ? [...exactRows, alias]
+        : dispatchCaseVariant
+          ? [alias]
+          : exactRows,
+      repoOwner,
+      repoName,
+    );
+  },
 }));
 
 let installationsByInstallationId: Array<{ userId: string }> = [];
@@ -709,3 +733,46 @@ describe("POST /api/github/webhook (pull_request_review_comment @mentions)", () 
     expect(triggerPrReviewRunCalls).toHaveLength(0);
   });
 });
+
+test.each(["disabled", "enabled", "mixed"] as const)(
+  "case-ambiguous %s policy holds all three paid webhook paths before dispatch",
+  async (variant) => {
+    process.env.GITHUB_WEBHOOK_SECRET = WEBHOOK_SECRET;
+    dispatchCaseVariant = variant;
+    reviewPermitted = true;
+    triggerPrReviewRunCalls.length = 0;
+    canTriggerReviewCalls.length = 0;
+    try {
+      const issue = {
+        ...issueCommentPayload("@entry-agents review"),
+        installation: { id: 9901 },
+      };
+      const pr = openedPullRequestPayload(false);
+      const comment = {
+        action: "created",
+        installation: { id: 9901 },
+        repository: { name: "entry-agents", owner: { login: "entryagents" } },
+        pull_request: { number: 42 },
+        comment: {
+          body: "@entry-agents review",
+          author_association: "COLLABORATOR",
+        },
+        sender: { login: "thirdbase1", type: "User" },
+      };
+      for (const res of [
+        await postIssueCommentEvent(issue),
+        await postPullRequestEvent(pr),
+        await postPullRequestReviewCommentEvent(comment),
+      ]) {
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({
+          reason: "review-config-case-ambiguous",
+        });
+      }
+      expect(triggerPrReviewRunCalls).toHaveLength(0);
+      expect(canTriggerReviewCalls).toHaveLength(0);
+    } finally {
+      dispatchCaseVariant = null;
+    }
+  },
+);
