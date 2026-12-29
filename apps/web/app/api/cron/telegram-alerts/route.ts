@@ -101,6 +101,18 @@ export async function GET(req: Request) {
     );
   }
 
+  let legacyReferenceSettlementsScheduled = 0;
+  try {
+    const { scheduleLegacyDeletedReferences } =
+      await import("@/lib/sandbox/legacy-deleted-reference-schedule");
+    legacyReferenceSettlementsScheduled =
+      await scheduleLegacyDeletedReferences();
+  } catch {
+    console.warn(
+      "[cron/telegram-alerts] Legacy reference reconciliation unavailable",
+    );
+  }
+
   let overdueAutomationsRekicked = 0;
   try {
     const overdueAutomations = await listOverdueActiveAutomations(10);
@@ -153,6 +165,7 @@ export async function GET(req: Request) {
       stuckSessionsRekicked,
       retainedArchivedBoxdMachineCount,
       receiptSettlementsScheduled,
+      legacyReferenceSettlementsScheduled,
       overdueAutomationsRekicked,
       automaticReviewsReconciled,
       expiredSnapshotsDeleted,

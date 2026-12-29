@@ -26,6 +26,7 @@ import {
 import {
   captureVerifiedDeleteScope,
   proveVerifiedDeleteReceipt,
+  proveLegacyDeletedBoxdReference,
 } from "./delete-receipt.ts";
 import { ensureBoxdMachineAgentReady } from "./recovery.ts";
 import { buildToolchainBootstrapScript } from "../toolchain.ts";
@@ -824,5 +825,20 @@ export async function confirmVerifiedExistingBoxdDeletion(
     endpoint,
     marker,
     machineId,
+  );
+}
+
+export async function confirmLegacyDeletedBoxdReference(exact: {
+  machineId: string;
+  machineName: string;
+  since: number;
+}) {
+  const endpoint = process.env.BOXD_BASE_URL ?? process.env.BOXD_API_URL;
+  return proveLegacyDeletedBoxdReference(
+    getSharedBoxdClient(true),
+    endpoint,
+    process.env.ENTRY_BOXD_BILLING_ORG_ID?.trim(),
+    process.env.ENTRY_HOSTING_BOXD_MACHINE_ID?.trim(),
+    exact,
   );
 }

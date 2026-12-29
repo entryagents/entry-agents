@@ -196,6 +196,14 @@ export async function confirmVerifiedExistingBoxdDeletion(
   const m = await import("./boxd/connect.ts");
   return m.confirmVerifiedExistingBoxdDeletion(marker, machineId);
 }
+export async function confirmLegacyDeletedBoxdReference(exact: {
+  machineId: string;
+  machineName: string;
+  since: number;
+}) {
+  const m = await import("./boxd/connect.ts");
+  return m.confirmLegacyDeletedBoxdReference(exact);
+}
 export {
   encodeVerifiedDeleteReceipt,
   decodeVerifiedDeleteReceipt,
