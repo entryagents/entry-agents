@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { nanoid } from "nanoid";
 import { db } from "@/lib/db/client";
 import {
@@ -298,6 +298,88 @@ export async function getOwnedSettledImageArtifact(
   return isImageArtifactPointer({ userId, operationId: id }, pointer)
     ? { sessionId: row.sessionId, chatId: row.chatId, pointer }
     : null;
+}
+
+/** Read-only reconciliation of a lost settlement acknowledgement from the
+ * current invocation, which already holds the exact verified provider receipt
+ * and authenticated R2 readback. The atomic ledger transaction must have
+ * published all three records. This is not a claim or authorization to
+ * dispatch or spend, and does not recover a new tool invocation. */
+export async function readSettledImageDispatch(
+  claim: ImageClaim,
+  receiptId: string,
+  receiptMicros: number,
+  pointer: ImageArtifactPointer,
+): Promise<{ balanceCents: number; duplicate: true } | null> {
+  if (
+    !/^[a-zA-Z0-9_.:-]{16,128}$/.test(receiptId) ||
+    !Number.isSafeInteger(receiptMicros) ||
+    receiptMicros <= 0 ||
+    receiptMicros !== claim.priceMicros ||
+    !isImageArtifactPointer(
+      { userId: claim.userId, operationId: claim.id },
+      pointer,
+    )
+  )
+    return null;
+  const reference = `image:${claim.id}`;
+  const [row] = await db
+    .select({ balanceCents: users.creditBalanceCents })
+    .from(attempts)
+    .innerJoin(users, eq(users.id, attempts.userId))
+    .innerJoin(
+      billingUsageEvents,
+      and(
+        eq(billingUsageEvents.userId, attempts.userId),
+        eq(billingUsageEvents.reference, reference),
+        eq(billingUsageEvents.modelId, claim.modelId),
+        eq(billingUsageEvents.costMicros, receiptMicros),
+      ),
+    )
+    .innerJoin(
+      usageEvents,
+      and(
+        eq(usageEvents.id, reference),
+        eq(usageEvents.userId, attempts.userId),
+        eq(usageEvents.source, "web"),
+        eq(usageEvents.agentType, "image"),
+        eq(usageEvents.provider, claim.provider),
+        eq(usageEvents.modelId, claim.modelId),
+        // Cost telemetry uses a PostgreSQL real (float4) column. Compare
+        // to the same stored representation, not a reconstructed integer.
+        eq(usageEvents.costUsd, sql`${receiptMicros / 1_000_000}::real`),
+        eq(usageEvents.inputTokens, 0),
+        eq(usageEvents.cachedInputTokens, 0),
+        isNull(usageEvents.cacheWriteInputTokens),
+        eq(usageEvents.outputTokens, 0),
+        eq(usageEvents.toolCallCount, 0),
+        eq(usageEvents.sessionId, claim.sessionId),
+        eq(usageEvents.chatId, claim.chatId),
+        eq(usageEvents.workflowRunId, claim.workflowRunId),
+      ),
+    )
+    .where(
+      and(
+        eq(attempts.id, claim.id),
+        eq(attempts.userId, claim.userId),
+        eq(attempts.sessionId, claim.sessionId),
+        eq(attempts.chatId, claim.chatId),
+        eq(attempts.workflowRunId, claim.workflowRunId),
+        eq(attempts.messageId, claim.messageId),
+        eq(attempts.modelId, claim.modelId),
+        eq(attempts.provider, claim.provider),
+        eq(attempts.priceMicros, receiptMicros),
+        eq(attempts.status, "settled"),
+        eq(attempts.gatewayReceiptId, receiptId),
+        eq(attempts.artifactKey, pointer.key),
+        eq(attempts.artifactSha256, pointer.sha256),
+        eq(attempts.artifactBytes, pointer.bytes),
+        isNotNull(attempts.artifactVerifiedAt),
+        isNotNull(attempts.settledAt),
+      ),
+    )
+    .limit(1);
+  return row ? { balanceCents: row.balanceCents, duplicate: true } : null;
 }
 
 /**
