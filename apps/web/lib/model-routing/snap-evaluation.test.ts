@@ -64,7 +64,9 @@ test("each paired round covers all task summaries and balances even if stopped",
       const budget = f.id.split("_").at(-1)!;
       byBudget.set(budget, (byBudget.get(budget) ?? 0) + 1);
     }
-    expect([...byBudget.values()]).toEqual(Array(10).fill(10));
+    expect([...byBudget.values()]).toEqual(
+      Array.from({ length: 10 }, () => 10),
+    );
     for (let offset = 0; offset < 100; offset += 10) {
       const block = group.slice(offset, offset + 10);
       expect(new Set(block.map((f) => JSON.stringify(f.expected))).size).toBe(
