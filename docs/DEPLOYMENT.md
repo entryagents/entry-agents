@@ -11,9 +11,9 @@ Choose one route:
 
 Both use the same Entry agent code and application database schema. Do not mix their Workflow backends.
 
-[Start Vercel setup](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fentryagents%2Fentry-agents&root-directory=apps%2Fweb&project-name=entry-agents) · [Self-host setup](#2b-deploy-on-your-linux-host-self-hosted-workflow) · [Copy the AI-agent prompt](#deploy-with-an-ai-agent)
+[Start Vercel setup](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fentryagents%2Fentry-agents&root-directory=apps%2Fweb&project-name=entry-agents&env=POSTGRES_URL,BETTER_AUTH_SECRET&envDescription=Use%20a%20fresh%20isolated%20application%20database%20and%20unique%20authentication%20secret.%20Configure%20the%20remaining%20settings%20in%20the%20deployment%20guide.&envLink=https%3A%2F%2Fgithub.com%2Fentryagents%2Fentry-agents%2Fblob%2Fmain%2Fdocs%2FDEPLOYMENT.md%231-before-you-start-both-routes) · [Self-host setup](#2b-deploy-on-your-linux-host-self-hosted-workflow) · [Copy the AI-agent prompt](#deploy-with-an-ai-agent)
 
-The Vercel link opens project setup; it does not provision your provider accounts or configure secrets for you.
+The Vercel link opens project setup and requests the application database URL and authentication secret. It does not provision provider accounts or fill secret values. Configure the remaining settings below.
 
 ## 1. Before you start (both routes)
 
@@ -21,7 +21,7 @@ The Vercel link opens project setup; it does not provision your provider account
 2. Install Node.js 24 and pnpm 11.5.1. Install Bun 1.3.12 if running the full test suite.
 3. Create a fresh [Neon PostgreSQL](https://neon.tech/) database or isolated development branch. Use a separate database for every production/preview environment.
 4. Set up an authorized, compatible Entry Gateway account with a model catalog and a low spend limit. Your model credentials belong on the gateway, not in the browser. The [gateway source](https://github.com/thirdbase1/entry-gateway) is a separate project.
-5. Obtain your own [Boxd](https://boxd.sh/) workspace credentials and create a private [Cloudflare R2](https://developers.cloudflare.com/r2/) bucket for workspace archives. Skip neither for a production coding workspace.
+5. Obtain your own [Boxd](https://boxd.sh/) workspace credentials and create a private [Cloudflare R2](https://developers.cloudflare.com/r2/) bucket for workspace archives. For a production coding workspace, configure both. A text-only instance may omit the workspace provider and archive storage.
 
 For a direct local/self-host clone:
 
@@ -37,16 +37,18 @@ pnpm install --frozen-lockfile
 cp apps/web/.env.example apps/web/.env.local
 ```
 
-Fill the server-side variables through your host's secret store (or the ignored `.env.local` for development). Never commit or paste live keys into an agent conversation. Set your own public origin and gateway; the example defaults to localhost and deliberately does not point at the hosted service.
+Fill the server-side variables through your host's secret store (or the ignored `.env.local` for development). Never commit or paste live keys into an agent conversation. Set your own public origin and gateway; the example defaults to localhost and deliberately does not point at the hosted service. Optional integrations are commented out. Only uncomment the complete group for a feature you intend to enable.
 
-| Variable names                                                                | What to configure                                                              |
-| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `POSTGRES_URL`                                                                | Application database connection.                                               |
-| `BETTER_AUTH_URL`, `NEXT_PUBLIC_SITE_URL`                                     | Your actual public HTTPS origin (local URL for development).                   |
-| `BETTER_AUTH_SECRET`                                                          | Unique, securely generated auth secret.                                        |
-| `GATEWAY_BASE_URL`, `GATEWAY_API_KEY`                                         | Authorized gateway's API base (including `/v1`) and key.                       |
-| `BOXD_API_KEY` **or** `BOXD_TOKEN`                                            | Workspace provider credential. `BOXD_BASE_URL` only for a non-default cluster. |
-| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | Your private workspace archive bucket and scoped credentials.                  |
+| Variable names                                                                | What to configure                                                                                                                                                                     |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POSTGRES_URL`                                                                | Application database connection.                                                                                                                                                      |
+| `BETTER_AUTH_URL`, `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_APP_URL`              | Same actual public HTTPS origin for all three (localhost in development); the app URL also controls integration, email and automation links.                                          |
+| `BETTER_AUTH_SECRET`                                                          | Unique, securely generated auth secret.                                                                                                                                               |
+| `GATEWAY_BASE_URL`, `GATEWAY_API_KEY`                                         | Authorized gateway's API base (including `/v1`) and key.                                                                                                                              |
+| `BOXD_API_KEY` **or** `BOXD_TOKEN`                                            | Workspace provider credential. `BOXD_BASE_URL` only for the intended explicit endpoint; leave unset for default SDK behavior. The older `BOXD_API_URL` is an alias, not a second URL. |
+| `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | Your private workspace archive bucket and scoped credentials, with optional `R2_ENDPOINT` override.                                                                                   |
+
+For a Boxd-hosted deployment, explicitly configure `ENTRY_HOSTING_BOXD_MACHINE_ID` to protect the dedicated host from workspace lifecycle operations. For public production, configure Redis (`REDIS_URL` or `KV_URL`) and verify that rate limiting works; without Redis, the application rate limiter can fail open. Keep access restricted until verified.
 
 Generate your own auth secret in a private terminal (for example, `openssl rand -base64 32`) and copy it directly to the secret store. Set up at least one OAuth sign-in provider. Google is an uncomplicated starting point: `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`; register the callback at your origin plus `/api/auth/callback/google`. A standalone GitHub OAuth app uses `GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET` and `NEXT_PUBLIC_GITHUB_OAUTH_CLIENT_ID`, with callback `/api/auth/callback/github`. Alternatively, configure the Vercel sign-in or GitHub App client described in [the environment example](../apps/web/.env.example). Do not enter client secrets into public variables.
 
@@ -123,13 +125,22 @@ Entry already registers the PostgreSQL worker in its Node instrumentation. Consu
 
 ## 3. Optional features (configure only what you use)
 
-| Feature                                               | Variable names                                                                                                                                                                                               |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| GitHub install, clone, commit, PR and review webhooks | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `NEXT_PUBLIC_GITHUB_APP_SLUG`, `GITHUB_WEBHOOK_SECRET`; use your app's own webhook URL ending `/api/github/webhook`, installation permissions and event settings. |
-| Paid AI web search                                    | `PARALLEL_API_KEY`, optionally `EXA_API_KEY`, `WEB_SEARCH_POLICY`, `WEB_SEARCH_MAX_COST_MICRO_USD`.                                                                                                          |
-| Payments                                              | `BACHS_API_KEY`, `BACHS_BASE_URL`, `BACHS_WEBHOOK_SECRET`, `BACHS_PRODUCT_IDS`. Use test credentials until verified.                                                                                         |
-| Email                                                 | `RESEND_API_KEY`, `EMAIL_FROM`, `EMAIL_REPLY_TO`.                                                                                                                                                            |
-| Rate limiting / cron / alerts                         | `REDIS_URL` or `KV_URL`, `CRON_SECRET`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALERT_CHAT_ID`.                                                                                                                      |
+| Feature                                                                   | Configure only if used                                                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub installation, PR review and webhooks                               | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `NEXT_PUBLIC_GITHUB_APP_SLUG`, `GITHUB_WEBHOOK_SECRET`. Use your own app's webhook and permissions.                                                                                                              |
+| External applications and integrations                                    | `COMPOSIO_API_KEY`, plus `COMPOSIO_WEBHOOK_SECRET` when receiving integration webhooks. `INTEGRATION_PROVIDER=composio` is the supported registry choice; Executor is not registered.                                                                       |
+| Paid web search                                                           | `PARALLEL_API_KEY` or `EXA_API_KEY` with explicit `WEB_SEARCH_POLICY` and a matching `WEB_SEARCH_MAX_COST_MICRO_USD` ceiling. The default 1000 permits Parallel; Exa Lite needs at least 4000, Exa Auto 7000. Provider-side budget limits remain necessary. |
+| Tool-output compression, summarization and Auto complexity classification | `SCALEDOWN_API_KEY`.                                                                                                                                                                                                                                        |
+| Voice input and text-to-speech                                            | `DEEPGRAM_API_KEY`.                                                                                                                                                                                                                                         |
+| Legacy direct image generation                                            | Both `IMAGE_GEN_API_URL` and `IMAGE_GEN_API_KEY`, **or** `OPENAI_API_KEY` with the custom pair unset; optional `IMAGE_GEN_MODEL` and `BLOB_READ_WRITE_TOKEN`. Gateway image migration is not ready for ordinary activation.                                 |
+| Paid plans                                                                | `BACHS_API_KEY`, `BACHS_WEBHOOK_SECRET`, optional `BACHS_BASE_URL` and your own product mapping described below. Use isolated test credentials until verified.                                                                                              |
+| Transactional email                                                       | `RESEND_API_KEY`, your verified `EMAIL_FROM` and own `EMAIL_REPLY_TO` together. Blank sender/reply values can fall back to the hosted Entry service's addresses.                                                                                            |
+| Scheduled maintenance and alerts                                          | `CRON_SECRET`, optional `TELEGRAM_BOT_TOKEN` plus `TELEGRAM_ALERT_CHAT_ID`.                                                                                                                                                                                 |
+| Gateway admin metrics and provider cost reporting                         | `GATEWAY_METRICS_BEARER_KEY` where needed (server-only; distinct from inference credentials), or authentic Vercel runtime OIDC. Optional `ENTRY_BOXD_BILLING_ORG_ID` for your organization and exact host identity.                                         |
+
+**Paid plans:** before enabling Bachs, supply your own `BACHS_PRODUCT_IDS` JSON object keyed by `sprint_weekly`, `sprint_monthly`, `builder_weekly`, `builder_monthly`, `scale_weekly`, and `scale_monthly`, or configure their six individual environment variables listed in the template. Do not rely on the hosted service's historical product defaults. The older `BACHS_LIVE_API_KEY`, `BACHS_LIVE_WEBHOOK_SECRET`, `BACHS_PLUS_PRODUCT_ID`, and `BACHS_BUILDER_PRODUCT_ID` are compatibility aliases, not additional credentials required in a new instance.
+
+**Compatibility:** use the canonical names in the example. `APP_URL` is an old fallback for some automation links; `DATABASE_URL` is a historical metrics-only fallback when `POSTGRES_URL` is absent, not a replacement for the application database. Do not enable retired providers, destructive rollout flags, or operational audit/test controls as part of ordinary deployment.
 
 See [`.env.example`](../apps/web/.env.example) for further integrations. Keep ingress private or access-restricted during initial setup. Sign in normally once to create your own account. For the first administrator of your new isolated instance, the authorized database operator can enable `users.is_admin` on exactly one row after verifying your OAuth identity and immutable user ID. Do not enable it for other accounts, bypass authentication or mint ad hoc sessions. Reauthenticate, verify the Admin settings page, and only then open public registration. If enabling email, set your own verified sender domain and reply address.
 
