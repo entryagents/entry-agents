@@ -60,6 +60,8 @@ let canaryEnabled = true;
 let changeAfterRead = false;
 let foreignRow: TestSession | null = null;
 let foreignAppearsDuringArchive = false;
+let expectWorkspaceLeaseRead = false;
+let workspaceLeaseReads = 0;
 const foreignChecks: Array<{ sql: string; params: unknown[] }> = [];
 function foreignReference(machineId: string): TestSession {
   return {
@@ -114,8 +116,28 @@ const tx = {
             },
           };
         }
-        expect(projection).toBeDefined();
-        expect(Object.keys(projection ?? {})).not.toContain("cachedDiff");
+        if (expectWorkspaceLeaseRead) {
+          // Only this test's direct-operation lease uses the original full
+          // group read. Keep cleanup's projection assertion strict elsewhere.
+          expect(projection).toBeUndefined();
+          workspaceLeaseReads++;
+        } else {
+          expect(Object.keys(projection ?? {}).sort()).toEqual([
+            "activeSandboxCommand",
+            "id",
+            "lastActivityAt",
+            "lifecycleRunId",
+            "lifecycleState",
+            "lifecycleVersion",
+            "projectId",
+            "sandboxProvisioningRunId",
+            "sandboxState",
+            "snapshotCreatedAt",
+            "snapshotSizeBytes",
+            "snapshotUrl",
+            "status",
+          ]);
+        }
         const current = row.sandboxState?.machineId;
         return {
           orderBy: () => ({
@@ -224,6 +246,8 @@ describe("verified cleanup exact-machine ownership", () => {
     changeAfterRead = false;
     foreignRow = null;
     foreignAppearsDuringArchive = false;
+    expectWorkspaceLeaseRead = false;
+    workspaceLeaseReads = 0;
     foreignChecks.length = 0;
     steps.length = 0;
     for (const spy of [
@@ -564,12 +588,18 @@ describe("verified cleanup exact-machine ownership", () => {
     row.lifecycleState = "active";
     const { acquireWorkspaceOperation, WorkspaceOperationBusyError } =
       await import("./workspace-operation-lease");
-    await expect(
-      acquireWorkspaceOperation(
-        stale as Parameters<typeof acquireWorkspaceOperation>[0],
-        "fixture-write",
-      ),
-    ).rejects.toBeInstanceOf(WorkspaceOperationBusyError);
+    expectWorkspaceLeaseRead = true;
+    try {
+      await expect(
+        acquireWorkspaceOperation(
+          stale as Parameters<typeof acquireWorkspaceOperation>[0],
+          "fixture-write",
+        ),
+      ).rejects.toBeInstanceOf(WorkspaceOperationBusyError);
+    } finally {
+      expectWorkspaceLeaseRead = false;
+    }
+    expect(workspaceLeaseReads).toBe(1);
     expect(row.activeSandboxCommand).toBeNull();
   });
 
