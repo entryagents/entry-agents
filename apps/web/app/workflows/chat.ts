@@ -6959,12 +6959,21 @@ const runAgentStep = async (
       sandboxLifecycleHooks: {
         beforeCommand: beforeWorkspaceCommand,
         onCommandStart: async (info) => {
-          const { updateSession } = await import("@/lib/db/sessions");
+          const { recordOwnedActiveSandboxCommand } =
+            await import("@/lib/db/sessions");
           try {
-            await updateSession(sessionId, {
-              activeSandboxCommand: { ...info, workflowRunId },
-              lastActivityAt: new Date(),
+            const recorded = await recordOwnedActiveSandboxCommand({
+              sessionId,
+              userId,
+              chatId,
+              workflowRunId,
+              command: info,
             });
+            if (!recorded) {
+              console.warn(
+                `[sandbox-lifecycle] Active command record not replaced for session ${sessionId}; ownership or workspace marker changed.`,
+              );
+            }
           } catch (error) {
             console.warn(
               `[sandbox-lifecycle] Failed to persist active command for session ${sessionId}:`,
@@ -6973,22 +6982,18 @@ const runAgentStep = async (
           }
         },
         onCommandEnd: async (cmdId) => {
-          const { getSessionById, updateSession } =
+          const { clearOwnedActiveSandboxCommand } =
             await import("@/lib/db/sessions");
           try {
-            const current = await getSessionById(sessionId);
-            // Only clear if it's still the same command -- avoids
-            // clobbering a newer in-flight command's record in a race
-            // where onCommandEnd for an old command resolves after a
-            // new one already started (shouldn't normally happen since
-            // bash tool calls are sequential per session, but cheap to
-            // guard against).
-            if (current?.activeSandboxCommand?.cmdId === cmdId) {
-              await updateSession(sessionId, {
-                activeSandboxCommand: null,
-                lastActivityAt: new Date(),
-              });
-            }
+            // Exact atomic compare-and-clear; a late callback must never
+            // erase a newer command or a manual/backup writer marker.
+            await clearOwnedActiveSandboxCommand({
+              sessionId,
+              userId,
+              workflowRunId,
+              cmdId,
+              touchActivity: true,
+            });
           } catch (error) {
             console.warn(
               `[sandbox-lifecycle] Failed to clear active command for session ${sessionId}:`,
