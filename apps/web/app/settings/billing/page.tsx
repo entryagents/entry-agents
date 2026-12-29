@@ -1,11 +1,16 @@
 "use client";
 
-import { ExternalLink, Info, Loader2, Plus } from "lucide-react";
+import { ChevronDown, Loader2, Plus } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { toast } from "sonner";
 import useSWR from "swr";
+import { BillingActionScope } from "./billing-action-scope";
+import {
+  hasMatchingCreditBreakdown,
+  outstandingCreditCents,
+} from "./billing-balance-display";
 import type { getMonthlyCreditReport } from "@/lib/billing/monthly-report";
 import { currentReportingMonth } from "@/lib/billing/monthly-report-period";
 import {
@@ -13,7 +18,6 @@ import {
   needsExpiredPassRefresh,
   nextBillingBoundaryDelay,
 } from "./billing-display-clock";
-import { EntryMark } from "@/components/entry-mark";
 import {
   formatExpirationDate,
   useBillingMe,
@@ -120,7 +124,7 @@ export default function SettingsBillingPage() {
     currency: "NGN" | "USD";
   } | null>(null);
   const [savingPreference, setSavingPreference] = useState(false);
-  const checkoutInFlight = useRef(false);
+  const [actions] = useState(() => new BillingActionScope());
   const handledTopupIntent = useRef<number | null>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   const isNgn = billing?.detectedCurrency === "NGN";
@@ -128,6 +132,13 @@ export default function SettingsBillingPage() {
     (topupCurrency?.accountId === accountId
       ? topupCurrency?.currency
       : undefined) ?? (isNgn ? "NGN" : "USD");
+
+  useLayoutEffect(() => {
+    const deactivate = actions.activate(accountId);
+    setIsCheckingOut(null);
+    setSavingPreference(false);
+    return deactivate;
+  }, [accountId, actions]);
 
   useEffect(() => {
     if (previousAccount.current === accountId) return;
@@ -165,14 +176,13 @@ export default function SettingsBillingPage() {
   }, [showTopupPicker, requestedTopup]);
 
   const handleTopup = async (amountCents: number) => {
-    if (
-      checkoutInFlight.current ||
-      billingError ||
-      needsPassRefresh ||
-      !billing
-    )
+    if (billingError || needsPassRefresh || !balanceVerified || !billing)
       return;
-    checkoutInFlight.current = true;
+    const ticket = actions.begin("checkout", accountId);
+    if (!ticket || billing.userId !== ticket.accountId) {
+      if (ticket) actions.finish(ticket);
+      return;
+    }
     setIsCheckingOut(amountCents);
     let redirecting = false;
     try {
@@ -188,6 +198,7 @@ export default function SettingsBillingPage() {
         checkoutUrl?: string;
         error?: string;
       } | null;
+      if (!actions.isCurrent(ticket)) return;
       if (!res.ok) {
         toast.error(data?.error ?? "Failed to create top-up checkout");
         return;
@@ -196,10 +207,11 @@ export default function SettingsBillingPage() {
       window.location.href = data.checkoutUrl;
       redirecting = true;
     } catch {
-      toast.error("An unexpected error occurred starting checkout");
+      if (actions.isCurrent(ticket)) {
+        toast.error("An unexpected error occurred starting checkout");
+      }
     } finally {
-      if (!redirecting) {
-        checkoutInFlight.current = false;
+      if (!redirecting && actions.finish(ticket)) {
         setIsCheckingOut(null);
       }
     }
@@ -264,43 +276,81 @@ export default function SettingsBillingPage() {
   const topUpBalanceCents = billing.topUpBalanceCents ?? 0;
   const giftedCreditCents = billing.giftedCreditCents ?? 0;
   const totalAvailableCents = Math.max(0, billing.creditBalanceCents);
-  const planCreditCents =
-    billing.planCreditCents ??
-    (isPaidPlan
-      ? Math.min(
-          grantCents,
-          Math.max(
-            0,
-            totalAvailableCents - topUpBalanceCents - giftedCreditCents,
-          ),
-        )
-      : 0);
-  const freeCreditCents =
-    billing.freeCreditCents ??
-    Math.max(
-      0,
-      totalAvailableCents -
-        topUpBalanceCents -
-        giftedCreditCents -
-        planCreditCents,
-    );
+  const balanceVerified = hasMatchingCreditBreakdown(billing);
+  const outstandingCents = balanceVerified
+    ? outstandingCreditCents(billing.creditBalanceCents)
+    : 0;
+  const planCreditCents = billing.planCreditCents ?? 0;
+  const freeCreditCents = billing.freeCreditCents ?? 0;
   const passDays = getDaysUntil(billing.expiresAt);
   const passExpired = Boolean(billing.expiresAt) && passDays === null;
-  const username = session?.user?.username ?? "entry-user";
-
+  const sandbox = billing.sandboxUsage;
+  const availableMonth =
+    monthlyReport &&
+    isCurrentMonthlyReceipt(monthlyReport, accountId, now) &&
+    !monthlyError
+      ? monthlyReport
+      : null;
+  const grantRows = [
+    ...(isPaidPlan || planCreditCents > 0
+      ? [
+          {
+            name: isWeeklyPass ? "7-day pass" : "Pass credit",
+            cents: planCreditCents,
+            expires:
+              planCreditCents > 0 && billing.expiresAt
+                ? formatExpirationDate(billing.expiresAt)
+                : planCreditCents > 0
+                  ? "Unavailable"
+                  : "No active credit",
+          },
+        ]
+      : []),
+    ...(!isPaidPlan || freeCreditCents > 0
+      ? [
+          {
+            name: "Starter credit",
+            cents: freeCreditCents,
+            expires:
+              freeCreditCents > 0
+                ? billing.freeExpiresAt
+                  ? formatExpirationDate(billing.freeExpiresAt)
+                  : "Unavailable"
+                : "No active credit",
+          },
+        ]
+      : []),
+    ...(giftedCreditCents > 0
+      ? [
+          {
+            name: "Gifted credit",
+            cents: giftedCreditCents,
+            expires: billing.giftedExpiresAt
+              ? formatExpirationDate(billing.giftedExpiresAt)
+              : "Unavailable",
+          },
+        ]
+      : []),
+    {
+      name: "Purchased credit",
+      cents: topUpBalanceCents,
+      expires: "Never expires",
+    },
+  ];
   return (
-    <div className="space-y-6 md:max-w-4xl">
-      <h1 className="text-2xl font-semibold tracking-tight text-foreground md:text-xl">
+    <div className="space-y-3 md:max-w-3xl" data-billing-layout="compact">
+      <h1 className="text-xl font-semibold tracking-tight text-foreground">
         Billing
       </h1>
-
       {billingError ? (
         <div
           role="alert"
-          className="rounded-lg border border-destructive/30 p-3 text-sm"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 p-3 text-sm"
         >
-          Showing last-known billing data. Checkout and preference changes are
-          paused until it refreshes.{" "}
+          <span>
+            Showing last-known billing data. Checkout and preference changes are
+            paused.
+          </span>
           <Button
             type="button"
             variant="outline"
@@ -311,406 +361,88 @@ export default function SettingsBillingPage() {
           </Button>
         </div>
       ) : null}
-      {/* Current Plan Section */}
-      <section className="space-y-2.5">
-        <h2 className="text-sm font-medium text-muted-foreground">
-          Current plan
-        </h2>
-        <div className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5 md:flex-row md:items-center md:justify-between">
-          <div>
-            <div className="flex flex-wrap items-baseline gap-2">
-              <span className="text-base font-semibold text-foreground">
-                {billing.planName} {isPaidPlan ? "Pass" : "Plan"}
-                {isPaidPlan && passExpired ? " · Ended" : ""}
-              </span>
-              <span className="font-mono text-sm tabular-nums text-muted-foreground">
+
+      <section
+        aria-label="Current plan and credit balance"
+        className="overflow-hidden rounded-xl border border-border bg-card"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 p-4">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-muted-foreground">
+              Current plan
+            </div>
+            <div className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+              <h2 className="text-lg font-semibold tracking-tight">
+                {billing.planName}
+                {isPaidPlan ? " Pass" : " Plan"}
+                {passExpired ? " · Ended" : ""}
+              </h2>
+              <span className="text-xs tabular-nums text-muted-foreground">
                 {planPriceLabel} {passCycleSuffix}
               </span>
             </div>
-
-            <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-muted-foreground">
-              {isPaidPlan
-                ? passExpired
-                  ? billing.isAdmin
-                    ? "Your pass ended. Admin access is unchanged."
-                    : "Your pass ended."
-                  : "One-time payment. No automatic renewal."
-                : "Permanent plan. Starter credit does not renew."}
+            <p className="mt-1 text-xs text-muted-foreground">
+              {!isPaidPlan
+                ? "Permanent plan · Starter credit does not renew"
+                : passExpired && billing.isAdmin
+                  ? "Pass ended · Admin access unchanged"
+                  : passDays !== null && billing.expiresAt
+                    ? `Ends ${formatExpirationDate(billing.expiresAt)} · ${passDays} ${passDays === 1 ? "day" : "days"} left`
+                    : "Pass end unavailable"}
             </p>
-            {isPaidPlan ? (
-              <p className="mt-2 max-w-xl text-xs leading-relaxed text-muted-foreground">
-                A new pass starts when payment is confirmed and replaces your
-                current period and unused pass credit. Purchased Extra Credits
-                are kept.
+            {isPaidPlan && !passExpired ? (
+              <p className="mt-1 text-xs text-muted-foreground">
+                One-time payment · No automatic renewal
               </p>
             ) : null}
           </div>
-
-          <div className="flex shrink-0 flex-wrap items-center gap-2.5">
-            <Button asChild size="sm" variant="outline" className="rounded-lg">
-              <Link href="/pricing">
-                View plans
-                <ExternalLink className="ml-1.5 size-3.5" strokeWidth={1.5} />
-              </Link>
-            </Button>
-
-            <Button asChild size="sm" className="rounded-lg">
-              <Link href="/pricing">
-                {isPaidPlan ? "Start new pass" : "Upgrade"}
-              </Link>
-            </Button>
-          </div>
+          <Button asChild size="sm" variant="outline">
+            <Link href="/pricing">{isPaidPlan ? "View plans" : "Upgrade"}</Link>
+          </Button>
         </div>
-      </section>
-
-      <section className="rounded-xl border border-border bg-card p-4">
-        <h2 className="text-sm font-semibold">This month · UTC</h2>
-        {monthlyReport &&
-        isCurrentMonthlyReceipt(monthlyReport, accountId, now) &&
-        !monthlyError ? (
-          <dl className="mt-3 grid grid-cols-2 gap-3 text-sm">
-            <div>
-              <dt className="text-xs text-muted-foreground">
-                Model credit debited
-              </dt>
-              <dd className="font-mono tabular-nums">
-                {formatUsdCents(monthlyReport.modelDebitCents)}
-              </dd>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border p-4">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-muted-foreground">
+              {billingError ? "Last-known credit balance" : "Available credit"}
             </div>
-            <div>
-              <dt className="text-xs text-muted-foreground">
-                Workspace overflow
-              </dt>
-              <dd className="font-mono tabular-nums">
-                {formatUsdCents(monthlyReport.sandboxDebitCents)}
-              </dd>
+            <div className="mt-1 font-mono text-3xl font-semibold tracking-tight tabular-nums">
+              {balanceVerified ? formatUsdCents(totalAvailableCents) : "—"}
             </div>
-          </dl>
-        ) : (
-          <p className="mt-1 text-xs text-muted-foreground">
-            {monthlyError ? "Monthly usage unavailable." : "Loading…"}
-          </p>
-        )}
-      </section>
-      {billing.usageWindows && !billing.isAdmin ? (
-        <section
-          className="rounded-xl border border-border bg-card p-5 space-y-3"
-          aria-label="Model credit usage limits"
-        >
-          <h2 className="text-base font-semibold">Model credit usage limits</h2>
-          <p className="text-sm text-muted-foreground">
-            Window availability is separate from your credit balance. A request
-            can be blocked when a limit is reached even if credit remains.
-          </p>
-          <div className="grid gap-3 sm:grid-cols-3">
-            {(
-              [
-                ["5-hour window", billing.usageWindows.fiveHour],
-                ["7-day window", billing.usageWindows.weekly],
-                ["Pass window", billing.usageWindows.monthly],
-              ] as const
-            ).map(([label, window]) => (
-              <div
-                key={label}
-                className="rounded-lg border border-border p-3 space-y-1"
-              >
-                <div className="text-sm font-medium">{label}</div>
-                <div className="text-sm tabular-nums">
-                  {formatUsdCents(
-                    Math.max(0, window.limitCents - window.usedCents),
-                  )}{" "}
-                  of {formatUsdCents(window.limitCents)} remaining
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  {window.resetsAt
-                    ? `${label === "Pass window" ? "Pass ends" : "Next reset"}: ${new Date(window.resetsAt).toLocaleString()}`
-                    : "No reset time currently recorded"}
-                </p>
-              </div>
-            ))}
-          </div>
-        </section>
-      ) : null}
-      {/* Workspace Compute Section */}
-      {billing.sandboxUsage ? (
-        <section className="rounded-xl border border-border bg-card p-5">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-            <div className="space-y-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base font-semibold text-foreground">
-                  Cloud workspaces
-                </h2>
-                <span
-                  className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium ${
-                    billing.sandboxUsage.billingMode === "blocked"
-                      ? "border-destructive/30 bg-destructive/10 text-destructive"
-                      : "border-border bg-muted/50 text-foreground"
-                  }`}
-                >
-                  {billing.sandboxUsage.billingMode === "included"
-                    ? "Included hours"
-                    : billing.sandboxUsage.billingMode === "overflow"
-                      ? "Using credit balance"
-                      : "VM limit reached"}
-                </span>
-              </div>
-              <p className="max-w-xl text-sm leading-relaxed text-muted-foreground">
-                {isPaidPlan
-                  ? `Includes ${billing.sandboxUsage.includedHours} vCPU-hrs per ${passCycleLabel}. Additional VM hours draw from your credit balance (${formatUsdCents(billing.sandboxUsage.standardOverflowCentsPerHour)}/hr${billing.heavyVmAllowed ? ` · ${formatUsdCents(billing.sandboxUsage.heavyOverflowCentsPerHour)}/hr on 2x8 · ${formatUsdCents(billing.sandboxUsage.ultraOverflowCentsPerHour ?? 48)}/hr on 4x16` : ""}).`
-                  : `Includes ${billing.sandboxUsage.includedHours} vCPU-hrs (1 vCPU · 4 GB · 100 GB). Upgrade to Sprint (${isNgn ? "₦2,000/wk" : "$1.50/wk"}) for 6 vCPU-hrs included and balance-backed extra hours.`}
+            {!balanceVerified ? (
+              <p className="mt-1 text-xs text-muted-foreground">
+                Credit details updating.
               </p>
-            </div>
-            <div className="shrink-0 text-left sm:text-right tabular-nums">
-              <div className="text-sm font-semibold text-foreground">
-                {billing.sandboxUsage.usedHours.toFixed(1)}h /{" "}
-                {billing.sandboxUsage.includedHours} vCPU-hrs included
-              </div>
-              <div className="text-xs text-muted-foreground">
-                Up to {billing.maxConcurrentVms ?? 1} concurrent{" "}
-                {(billing.maxConcurrentVms ?? 1) === 1 ? "VM" : "VMs"}
-                {billing.heavyVmAllowed
-                  ? ` (${billing.maxConcurrentVcpus ?? 8} active vCPUs · 1 / 2 / 4 vCPU)`
-                  : ""}
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-4 space-y-2.5">
-            <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-              <div
-                className={`h-full rounded-full transition-[width] duration-200 ${
-                  billing.sandboxUsage.billingMode === "blocked"
-                    ? "bg-destructive"
-                    : "bg-foreground"
-                }`}
-                style={{
-                  width: `${Math.min(
-                    100,
-                    billing.sandboxUsage.includedHours > 0
-                      ? Math.round(
-                          (billing.sandboxUsage.usedHours /
-                            billing.sandboxUsage.includedHours) *
-                            100,
-                        )
-                      : 100,
-                  )}%`,
-                }}
-              />
-            </div>
-
-            {billing.sandboxUsage.runway ? (
-              <div
-                className={`grid grid-cols-1 gap-2 pt-1 text-xs tabular-nums ${
-                  billing.heavyVmAllowed ? "sm:grid-cols-3" : "sm:grid-cols-2"
-                }`}
-              >
-                {billing.heavyVmAllowed ? (
-                  <>
-                    <div className="rounded-lg border border-border/70 bg-muted/25 px-3 py-2.5">
-                      <div className="text-muted-foreground">
-                        1 vCPU · 4 GB (1×)
-                      </div>
-                      <div className="mt-0.5 font-medium text-foreground">
-                        {billing.sandboxUsage.runway.inOverflow
-                          ? `${billing.sandboxUsage.runway.bySize["1x4"].overflowLabel} balance runway`
-                          : `${billing.sandboxUsage.runway.bySize["1x4"].includedLabel} included left`}
-                      </div>
-                    </div>
-                    <div className="rounded-lg border border-border/70 bg-muted/25 px-3 py-2.5">
-                      <div className="text-muted-foreground">
-                        2 vCPU · 8 GB (2×)
-                      </div>
-                      <div className="mt-0.5 font-medium text-foreground">
-                        {billing.sandboxUsage.runway.inOverflow
-                          ? `${billing.sandboxUsage.runway.bySize["2x8"].overflowLabel} balance runway`
-                          : `${billing.sandboxUsage.runway.bySize["2x8"].includedLabel} included left`}
-                      </div>
-                    </div>
-                    <div className="rounded-lg border border-border/70 bg-muted/25 px-3 py-2.5">
-                      <div className="text-muted-foreground">
-                        4 vCPU · 16 GB (4×)
-                      </div>
-                      <div className="mt-0.5 font-medium text-foreground">
-                        {billing.sandboxUsage.runway.inOverflow
-                          ? `${billing.sandboxUsage.runway.bySize["4x16"].overflowLabel} balance runway`
-                          : `${billing.sandboxUsage.runway.bySize["4x16"].includedLabel} included left`}
-                      </div>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div className="rounded-lg border border-border/70 bg-muted/25 px-3 py-2.5">
-                      <div className="text-muted-foreground">
-                        {billing.sandboxUsage.runway.inOverflow
-                          ? "Overflow this cycle"
-                          : "Included remaining"}
-                      </div>
-                      <div className="mt-0.5 font-medium text-foreground">
-                        {billing.sandboxUsage.runway.inOverflow
-                          ? `${Math.max(0, billing.sandboxUsage.usedHours - billing.sandboxUsage.includedHours).toFixed(1)}h (${billing.isAdmin ? "Admin exempt · $0.00" : `$${(billing.sandboxUsage.overflowCentsThisCycle / 100).toFixed(2)} from balance`})`
-                          : `${billing.sandboxUsage.runway.bySize["1x4"].includedLabel} left at 1 vCPU · 4 GB`}
-                      </div>
-                    </div>
-                    <div className="rounded-lg border border-border/70 bg-muted/25 px-3 py-2.5">
-                      <div className="text-muted-foreground">
-                        {billing.isAdmin
-                          ? "Balance runway"
-                          : "Balance runway (1 vCPU · $0.12/hr)"}
-                      </div>
-                      <div className="mt-0.5 font-medium text-foreground">
-                        {billing.isAdmin
-                          ? "Unlimited (Admin)"
-                          : billing.plan !== "free"
-                            ? `${billing.sandboxUsage.runway.bySize["1x4"].overflowLabel} available`
-                            : "Upgrade to Sprint for balance overflow"}
-                      </div>
-                    </div>
-                  </>
-                )}
-              </div>
-            ) : null}
-
-            {billing.heavyVmAllowed ? (
-              <label
-                htmlFor="auto-step-down-overflow"
-                aria-label="Auto-step down to 1 vCPU before overflow"
-                className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs"
-              >
-                <div>
-                  <div className="font-medium text-foreground">
-                    Auto-step down to 1 vCPU before overflow
-                  </div>
-                  <div className="text-muted-foreground">
-                    Automatically drops 2x8 and 4x16 workspaces back to 1x4 (
-                    {formatUsdCents(
-                      billing.sandboxUsage.standardOverflowCentsPerHour,
-                    )}
-                    /hr) when included vCPU-hours run out.
-                  </div>
-                </div>
-                <input
-                  id="auto-step-down-overflow"
-                  type="checkbox"
-                  checked={billing.autoStepDownOnOverflow ?? true}
-                  disabled={savingPreference || Boolean(billingError)}
-                  onChange={async (e) => {
-                    const checked = e.target.checked;
-                    setSavingPreference(true);
-                    try {
-                      const res = await fetch("/api/billing/me", {
-                        method: "PATCH",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({
-                          autoStepDownOnOverflow: checked,
-                        }),
-                      });
-                      if (!res.ok) throw new Error("Preference not saved");
-                      await refreshBilling(
-                        (current) =>
-                          current
-                            ? { ...current, autoStepDownOnOverflow: checked }
-                            : current,
-                        { revalidate: false },
-                      );
-                      triggerBillingSync();
-                      toast.success(
-                        checked
-                          ? "Auto-step down enabled before paid overflow"
-                          : "Auto-step down disabled",
-                      );
-                    } catch {
-                      toast.error("Could not update preference");
-                      void refreshBilling();
-                    } finally {
-                      setSavingPreference(false);
-                    }
-                  }}
-                  className="size-4 shrink-0 rounded border-border"
-                />
-              </label>
-            ) : null}
-
-            {billing.sandboxUsage.overflowCentsThisCycle > 0 ? (
-              <p className="text-xs text-muted-foreground tabular-nums">
-                Overflow compute billed from balance this cycle:{" "}
-                <span className="font-medium text-foreground">
-                  {formatUsdCents(billing.sandboxUsage.overflowCentsThisCycle)}
-                </span>
+            ) : outstandingCents > 0 ? (
+              <p className="mt-1 text-xs text-muted-foreground">
+                Outstanding usage: {formatUsdCents(outstandingCents)}. New
+                credit covers this first.
               </p>
             ) : null}
           </div>
-        </section>
-      ) : null}
-
-      {/* Credit Balance Section */}
-      <section className="rounded-xl border border-border bg-card p-5">
-        <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
-          <div>
-            <h2 className="text-base font-semibold text-foreground">
-              Credit balance
-            </h2>
-            <p className="mt-1.5 max-w-xl text-sm leading-relaxed text-muted-foreground">
-              {passDays !== null ? (
-                <>
-                  Your current pass expires in{" "}
-                  <span className="font-semibold text-foreground tabular-nums">
-                    {passDays} {passDays === 1 ? "day" : "days"}
-                  </span>
-                  .{" "}
-                </>
-              ) : isPaidPlan && passExpired ? (
-                <>
-                  Your last pass ended.
-                  {billing.isAdmin ? " Admin access is unchanged." : ""}{" "}
-                </>
-              ) : isPaidPlan ? (
-                <>Pass end unavailable. </>
-              ) : null}
-              {isPaidPlan
-                ? passDays !== null
-                  ? `Includes ${formatUsdCents(grantCents)} in model credit for this pass. Unused pass credit expires at the end of the pass.`
-                  : "Unused pass credit expires at the end of the pass."
-                : "Your remaining credit is shown below."}
-            </p>
-          </div>
-
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {isPaidPlan ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                aria-expanded={showTopupPicker}
-                aria-controls="billing-topup-picker"
-                disabled={Boolean(billingError) && !showTopupPicker}
-                onClick={() =>
-                  setTopupPickerAccount(
-                    showTopupPicker ? null : (accountId ?? null),
-                  )
-                }
-                className="cursor-pointer rounded-lg"
-              >
-                <Plus className="mr-1.5 size-3.5" strokeWidth={1.5} />
-                Add credit
-              </Button>
-            ) : (
-              <Button
-                asChild
-                size="sm"
-                variant="outline"
-                className="rounded-lg"
-              >
-                <Link href="/pricing">Upgrade</Link>
-              </Button>
-            )}
-          </div>
+          {isPaidPlan ? (
+            <Button
+              type="button"
+              size="sm"
+              aria-expanded={showTopupPicker}
+              aria-controls="billing-topup-picker"
+              disabled={
+                (Boolean(billingError) || !balanceVerified) && !showTopupPicker
+              }
+              onClick={() =>
+                setTopupPickerAccount(
+                  showTopupPicker ? null : (accountId ?? null),
+                )
+              }
+            >
+              <Plus className="mr-1 size-3.5" strokeWidth={1.5} /> Add credit
+            </Button>
+          ) : null}
         </div>
-
         {isPaidPlan && showTopupPicker ? (
           <div
             id="billing-topup-picker"
             ref={pickerRef}
-            className="mt-4 flex flex-wrap items-center gap-2 rounded-lg border border-border/70 bg-muted/30 p-3"
+            className="flex flex-wrap items-center gap-2 border-t border-border p-3"
           >
             <span className="mr-1 text-xs font-medium text-muted-foreground">
               Select top-up amount
@@ -720,7 +452,11 @@ export default function SettingsBillingPage() {
               <select
                 aria-label="Checkout currency"
                 value={selectedTopupCurrency}
-                disabled={isCheckingOut !== null || Boolean(billingError)}
+                disabled={
+                  isCheckingOut !== null ||
+                  Boolean(billingError) ||
+                  !balanceVerified
+                }
                 onChange={(event) =>
                   setTopupCurrency({
                     accountId,
@@ -741,7 +477,11 @@ export default function SettingsBillingPage() {
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={isCheckingOut !== null || Boolean(billingError)}
+                  disabled={
+                    isCheckingOut !== null ||
+                    Boolean(billingError) ||
+                    !balanceVerified
+                  }
                   onClick={() => void handleTopup(amount)}
                   className="h-7 cursor-pointer rounded-md bg-background px-2.5 font-mono text-xs font-medium tabular-nums"
                 >
@@ -757,209 +497,341 @@ export default function SettingsBillingPage() {
             })}
           </div>
         ) : null}
+      </section>
 
-        {/* Entry Obsidian Cloud Credit Card + Breakdown Rows (side-by-side on desktop) */}
-        <div className="mt-6 grid grid-cols-1 gap-6 md:grid-cols-[260px_1fr] md:items-center">
-          <div className="relative flex aspect-[1.62/1] w-full max-w-[304px] md:max-w-[260px] flex-col justify-between overflow-hidden rounded-2xl border border-white/10 bg-neutral-950 p-5 text-white shadow-sm">
-            {/* Subtle diagonal card sheen */}
+      <section
+        aria-label="Monthly posted usage"
+        className="rounded-xl border border-border bg-card p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-semibold">This month</h2>
+          <span className="text-xs text-muted-foreground">
+            {new Date(reportMonth).toLocaleDateString("en-US", {
+              month: "long",
+              year: "numeric",
+              timeZone: "UTC",
+            })}{" "}
+            · UTC
+          </span>
+        </div>
+        {availableMonth ? (
+          <dl className="mt-3 grid grid-cols-2 gap-3">
+            <div className="min-w-0">
+              <dt className="text-xs text-muted-foreground">
+                Model credit debited
+              </dt>
+              <dd className="mt-1 font-mono text-lg font-semibold tabular-nums">
+                {formatUsdCents(availableMonth.modelDebitCents)}
+              </dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-xs text-muted-foreground">
+                Workspace overflow
+              </dt>
+              <dd className="mt-1 font-mono text-lg font-semibold tabular-nums">
+                {formatUsdCents(availableMonth.sandboxDebitCents)}
+              </dd>
+            </div>
+          </dl>
+        ) : (
+          <p className="mt-2 text-xs text-muted-foreground">
+            {monthlyError ? "Monthly usage unavailable." : "Loading…"}
+          </p>
+        )}
+      </section>
+
+      <section
+        aria-label="Credit grants and expiration"
+        className="rounded-xl border border-border bg-card px-4 py-3"
+      >
+        <h3 className="text-xs font-medium text-muted-foreground">
+          Credit grants
+        </h3>
+        {balanceVerified ? (
+          <dl className="mt-2 divide-y divide-border/60">
+            {grantRows.map((row) => (
+              <div
+                key={row.name}
+                className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 py-2 text-sm"
+              >
+                <dt className="min-w-0">
+                  <span className="font-medium">{row.name}</span>
+                  <span className="mt-0.5 block text-xs text-muted-foreground">
+                    {row.expires}
+                  </span>
+                </dt>
+                <dd className="font-mono tabular-nums">
+                  {formatUsdCents(row.cents)}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        ) : (
+          <p className="mt-1 text-xs text-muted-foreground">
+            Waiting for matching plan and credit details.
+          </p>
+        )}
+        {isPaidPlan ? (
+          <details className="group mt-2 border-t border-border/60 pt-2 text-xs text-muted-foreground">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-medium">
+              Pass terms{" "}
+              <ChevronDown className="size-3.5 group-open:rotate-180" />
+            </summary>
+            <p className="mt-2 leading-relaxed">
+              Includes {formatUsdCents(grantCents)} in model credit. A confirmed
+              new pass replaces the current period and unused pass credit.
+              Purchased credit is kept.
+            </p>
+          </details>
+        ) : null}
+      </section>
+
+      {billing.usageWindows && !billing.isAdmin ? (
+        <details
+          className="group rounded-xl border border-border bg-card p-4"
+          aria-label="Model credit usage limits"
+        >
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold">Model limits</h2>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {[
+                  ["5h", billing.usageWindows.fiveHour],
+                  ["7d", billing.usageWindows.weekly],
+                  ["Pass", billing.usageWindows.monthly],
+                ]
+                  .map(([label, window]) => {
+                    const w = window as NonNullable<
+                      typeof billing.usageWindows
+                    >["fiveHour"];
+                    return `${label} ${formatUsdCents(Math.max(0, w.limitCents - w.usedCents))}`;
+                  })
+                  .join(" · ")}{" "}
+                remaining
+              </p>
+            </div>
+            <ChevronDown className="size-4 shrink-0 text-muted-foreground group-open:rotate-180" />
+          </summary>
+          <dl className="mt-3 divide-y divide-border">
+            {(
+              [
+                ["5-hour window", billing.usageWindows.fiveHour],
+                ["7-day window", billing.usageWindows.weekly],
+                ["Pass window", billing.usageWindows.monthly],
+              ] as const
+            ).map(([label, window]) => (
+              <div
+                key={label}
+                className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 py-2 text-sm"
+              >
+                <dt>
+                  {label}
+                  <span className="mt-0.5 block text-xs text-muted-foreground">
+                    {window.resetsAt
+                      ? `${label === "Pass window" ? "Pass ends" : "Next reset"}: ${new Date(window.resetsAt).toLocaleString()}`
+                      : "Reset unavailable"}
+                  </span>
+                </dt>
+                <dd className="text-right font-mono tabular-nums">
+                  {formatUsdCents(
+                    Math.max(0, window.limitCents - window.usedCents),
+                  )}
+                  <span className="block text-xs text-muted-foreground">
+                    of {formatUsdCents(window.limitCents)}
+                  </span>
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <p className="mt-2 text-xs text-muted-foreground">
+            Window limits can block requests even when credit remains.
+          </p>
+        </details>
+      ) : null}
+
+      {sandbox ? (
+        <section
+          aria-label="Cloud workspace usage"
+          className="rounded-xl border border-border bg-card p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold">Cloud workspaces</h2>
+            <span className="rounded-md border border-border px-2 py-0.5 text-xs font-medium">
+              {sandbox.billingMode === "included"
+                ? "Included hours"
+                : sandbox.billingMode === "overflow"
+                  ? "Using credit balance"
+                  : "VM limit reached"}
+            </span>
+          </div>
+          <div className="mt-3 flex flex-wrap items-baseline justify-between gap-2 text-xs text-muted-foreground">
+            <span>
+              <strong className="font-mono text-sm text-foreground">
+                {sandbox.usedHours.toFixed(1)} / {sandbox.includedHours}
+              </strong>{" "}
+              vCPU-hrs
+            </span>
+            <span>
+              {billing.maxConcurrentVms ?? 1} concurrent{" "}
+              {(billing.maxConcurrentVms ?? 1) === 1 ? "VM" : "VMs"}
+              {billing.heavyVmAllowed
+                ? ` · ${billing.maxConcurrentVcpus ?? 8} vCPUs`
+                : ""}
+            </span>
+          </div>
+          <div
+            className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted"
+            role="progressbar"
+            aria-label="Included workspace hours used"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.min(
+              100,
+              sandbox.includedHours > 0
+                ? Math.round((sandbox.usedHours / sandbox.includedHours) * 100)
+                : 100,
+            )}
+          >
             <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 bg-[linear-gradient(125deg,rgba(255,255,255,0.07)_0%,rgba(255,255,255,0.015)_42%,transparent_43%,transparent_100%)]"
+              className="h-full rounded-full bg-foreground"
+              style={{
+                width: `${Math.min(100, sandbox.includedHours > 0 ? Math.round((sandbox.usedHours / sandbox.includedHours) * 100) : 100)}%`,
+              }}
             />
-            {/* Delicate layered cloud silhouettes */}
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 304 188"
-              fill="none"
-              className="pointer-events-none absolute inset-0 h-full w-full"
-            >
-              <path
-                d="M174 146h92c13.255 0 24-10.297 24-23 0-11.88-9.39-21.656-21.45-22.878C264.86 84.56 250.56 73 233.5 73c-15.49 0-28.69 9.52-33.86 22.92C196.45 94.68 192.86 94 189 94c-14.912 0-27 11.64-27 26 0 14.36 12.088 26 27 26h-15Z"
-                fill="white"
-                fillOpacity="0.045"
-              />
-              <path
-                d="M204 170h78c10.493 0 19-8.059 19-18s-8.507-18-19-18c-.94 0-1.86.065-2.76.19C275.34 123.59 264.93 116 252.6 116c-11.65 0-21.66 6.76-26.07 16.43-2.31-.92-4.85-1.43-7.53-1.43-11.046 0-20 8.507-20 19 0 10.493 8.954 20 20 20h-15Z"
-                fill="white"
-                fillOpacity="0.06"
-              />
-              <path
-                d="M-12 162h54c7.732 0 14-5.82 14-13 0-6.77-5.6-12.33-12.78-12.94C40.91 128.43 33.42 123 24.5 123c-8.28 0-15.39 4.7-18.54 11.42C4.29 133.82 2.45 133.5 0.5 133.5c-8.008 0-14.5 6.044-14.5 13.5 0 7.456 6.492 15 14.5 15H-12Z"
-                fill="white"
-                fillOpacity="0.035"
-              />
-            </svg>
-
-            <div className="relative flex items-start justify-between gap-3">
-              <span className="font-mono text-[11px] tracking-wide text-white/65">
-                entry {billing.planName.toLowerCase()}
-              </span>
-              {/* Metallic Entry Cloud chip emblem */}
-              <span className="flex h-7 w-9 items-center justify-center rounded-md border border-white/25 bg-white/12 shadow-inner">
-                <EntryMark className="size-4 text-white" />
-              </span>
-            </div>
-
-            <div className="relative">
-              <p className="font-mono text-2xl font-semibold tracking-tight tabular-nums text-white sm:text-[26px]">
-                {formatUsdCents(totalAvailableCents)}
-              </p>
-              <p className="mt-1.5 truncate text-xs text-white/75">
-                {username}
-              </p>
-            </div>
           </div>
-
-          {/* Separated Credit Breakdown Rows */}
-          <div className="space-y-1 text-sm">
-            {isPaidPlan ? (
-              <div className="flex items-center justify-between rounded-lg px-3 py-2">
-                <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                  {isWeeklyPass ? "7-day pass credit" : "Monthly pass credit"}
-                  <Info
-                    className="size-3.5 text-muted-foreground/70"
-                    strokeWidth={1.5}
+          <p className="mt-2 text-xs text-muted-foreground">
+            {billing.isAdmin
+              ? "Admin exempt from workspace overflow charges."
+              : isPaidPlan
+                ? `Extra workspace hours draw from credit at ${formatUsdCents(sandbox.standardOverflowCentsPerHour)}/hr (1 vCPU).`
+                : "Free workspaces stop at the included limit. Upgrade for balance-backed extra hours."}
+          </p>
+          <details className="group mt-3 border-t border-border pt-3">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-xs font-medium">
+              Workspace details{" "}
+              <ChevronDown className="size-3.5 text-muted-foreground group-open:rotate-180" />
+            </summary>
+            <div className="mt-2 space-y-3 text-xs text-muted-foreground">
+              <p>
+                {isPaidPlan
+                  ? `Included capacity per ${passCycleLabel}.`
+                  : "1 vCPU · 4 GB · 100 GB."}
+                {billing.heavyVmAllowed
+                  ? ` 2 vCPU ${formatUsdCents(sandbox.heavyOverflowCentsPerHour)}/hr · 4 vCPU ${formatUsdCents(sandbox.ultraOverflowCentsPerHour ?? 48)}/hr.`
+                  : ""}
+              </p>
+              {sandbox.runway ? (
+                <dl className="space-y-2">
+                  {(billing.heavyVmAllowed
+                    ? (["1x4", "2x8", "4x16"] as const)
+                    : (["1x4"] as const)
+                  ).map((size) => (
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-1"
+                      key={size}
+                    >
+                      <dt>
+                        {size === "1x4"
+                          ? "1 vCPU · 4 GB"
+                          : size === "2x8"
+                            ? "2 vCPU · 8 GB"
+                            : "4 vCPU · 16 GB"}
+                      </dt>
+                      <dd className="font-medium text-foreground">
+                        {billing.isAdmin
+                          ? "Admin exempt"
+                          : sandbox.runway?.inOverflow
+                            ? sandbox.runway.bySize[size].overflowLabel
+                            : sandbox.runway?.bySize[size].includedLabel}
+                        {!billing.isAdmin
+                          ? sandbox.runway?.inOverflow
+                            ? " balance runway"
+                            : " included left"
+                          : ""}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              ) : null}
+              {sandbox.overflowCentsThisCycle > 0 ? (
+                <p>
+                  Overflow charged this usage cycle:{" "}
+                  <span className="font-medium text-foreground">
+                    {formatUsdCents(sandbox.overflowCentsThisCycle)}
+                  </span>
+                </p>
+              ) : null}
+              {billing.heavyVmAllowed ? (
+                <label
+                  htmlFor="auto-step-down-overflow"
+                  aria-label="Auto-step down to 1 vCPU before overflow"
+                  className="flex cursor-pointer items-center justify-between gap-3 border-t border-border pt-3 text-xs"
+                >
+                  <div>
+                    <div className="font-medium text-foreground">
+                      Auto-step down to 1 vCPU before overflow
+                    </div>
+                    <div className="text-muted-foreground">
+                      Drops larger workspaces to 1x4 (
+                      {formatUsdCents(sandbox.standardOverflowCentsPerHour)}
+                      /hr) when included hours end.
+                    </div>
+                  </div>
+                  <input
+                    id="auto-step-down-overflow"
+                    type="checkbox"
+                    checked={billing.autoStepDownOnOverflow ?? true}
+                    disabled={savingPreference || Boolean(billingError)}
+                    onChange={async (e) => {
+                      const checked = e.target.checked;
+                      const ticket = actions.begin("preference", accountId);
+                      if (!ticket || billing.userId !== ticket.accountId) {
+                        if (ticket) actions.finish(ticket);
+                        return;
+                      }
+                      setSavingPreference(true);
+                      try {
+                        const res = await fetch("/api/billing/me", {
+                          method: "PATCH",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({
+                            autoStepDownOnOverflow: checked,
+                          }),
+                        });
+                        if (!actions.isCurrent(ticket)) return;
+                        if (!res.ok) throw new Error("Preference not saved");
+                        await refreshBilling(
+                          (current) =>
+                            current?.userId === ticket.accountId &&
+                            actions.isCurrent(ticket)
+                              ? { ...current, autoStepDownOnOverflow: checked }
+                              : current,
+                          { revalidate: false },
+                        );
+                        if (!actions.isCurrent(ticket)) return;
+                        triggerBillingSync();
+                        toast.success(
+                          checked
+                            ? "Auto-step down enabled before paid overflow"
+                            : "Auto-step down disabled",
+                        );
+                      } catch {
+                        if (actions.isCurrent(ticket)) {
+                          toast.error("Could not update preference");
+                          void refreshBilling();
+                        }
+                      } finally {
+                        if (actions.finish(ticket)) setSavingPreference(false);
+                      }
+                    }}
+                    className="size-4 shrink-0 rounded border-border"
                   />
-                </span>
-                <span className="font-mono text-sm tabular-nums text-foreground">
-                  {planCreditCents > grantCents
-                    ? formatUsdCents(planCreditCents)
-                    : `${formatUsdCents(planCreditCents)} / ${formatUsdCents(grantCents)}`}
-                </span>
-              </div>
-            ) : null}
-
-            <div className="flex items-center justify-between rounded-lg bg-muted/25 px-3 py-2">
-              <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                Free credit
-                <Info
-                  className="size-3.5 text-muted-foreground/70"
-                  strokeWidth={1.5}
-                />
-              </span>
-              <span className="font-mono text-sm tabular-nums text-foreground">
-                {formatUsdCents(freeCreditCents)}
-              </span>
+                </label>
+              ) : null}
             </div>
-
-            {giftedCreditCents > 0 ? (
-              <div className="flex items-center justify-between rounded-lg bg-muted/25 px-3 py-2">
-                <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                  Gifted credit
-                  <Info
-                    className="size-3.5 text-muted-foreground/70"
-                    strokeWidth={1.5}
-                  />
-                </span>
-                <span className="font-mono text-sm tabular-nums text-foreground">
-                  {formatUsdCents(giftedCreditCents)}
-                </span>
-              </div>
-            ) : null}
-
-            <div className="flex items-center justify-between rounded-lg bg-muted/40 px-3 py-2">
-              <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-                Purchased credit
-                <Info
-                  className="size-3.5 text-muted-foreground/70"
-                  strokeWidth={1.5}
-                />
-              </span>
-              <span className="font-mono text-sm tabular-nums text-foreground">
-                {formatUsdCents(topUpBalanceCents)}
-              </span>
-            </div>
-
-            <div className="flex items-center justify-between rounded-lg bg-muted/70 px-3 py-2 font-medium">
-              <span className="text-foreground">Total available credit</span>
-              <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
-                {formatUsdCents(totalAvailableCents)}
-              </span>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Credit Expiration Schedule Section */}
-      <section className="rounded-xl border border-border bg-card p-5 sm:p-6 md:p-5">
-        <h2 className="text-base font-semibold text-foreground">
-          Credit expiration schedule
-        </h2>
-
-        <div className="mt-4 overflow-x-auto">
-          <table className="w-full text-left text-sm">
-            <thead>
-              <tr className="border-b border-border/60 text-xs text-muted-foreground">
-                <th className="pb-2.5 font-medium">Type</th>
-                <th className="pb-2.5 font-medium">Credit balance</th>
-                <th className="pb-2.5 text-right font-medium">Expiration</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border/50">
-              {isPaidPlan ? (
-                <tr>
-                  <td className="py-3 md:py-2 font-medium text-foreground">
-                    {isWeeklyPass ? "7-day pass" : "monthly pass"}
-                  </td>
-                  <td className="py-3 md:py-2 font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
-                    {planCreditCents > grantCents
-                      ? formatUsdCents(planCreditCents)
-                      : `${formatUsdCents(planCreditCents)} / ${formatUsdCents(grantCents)}`}
-                  </td>
-                  <td className="py-3 md:py-2 text-right font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
-                    {billing.expiresAt
-                      ? formatExpirationDate(billing.expiresAt)
-                      : "Unavailable"}
-                  </td>
-                </tr>
-              ) : null}
-              {!isPaidPlan || freeCreditCents > 0 ? (
-                <tr>
-                  <td className="py-3 md:py-2 font-medium text-foreground">
-                    Free
-                  </td>
-                  <td className="py-3 md:py-2 font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
-                    {formatUsdCents(freeCreditCents)}
-                  </td>
-                  <td className="py-3 md:py-2 text-right font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
-                    {billing.freeExpiresAt
-                      ? formatExpirationDate(billing.freeExpiresAt)
-                      : "30 days"}
-                  </td>
-                </tr>
-              ) : null}
-              {giftedCreditCents > 0 ? (
-                <tr>
-                  <td className="py-3 md:py-2 font-medium text-foreground">
-                    Gifted
-                  </td>
-                  <td className="py-3 md:py-2 font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
-                    {formatUsdCents(giftedCreditCents)}
-                  </td>
-                  <td className="py-3 md:py-2 text-right font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
-                    {billing.giftedExpiresAt
-                      ? formatExpirationDate(billing.giftedExpiresAt)
-                      : "90 days"}
-                  </td>
-                </tr>
-              ) : null}
-              {topUpBalanceCents > 0 ? (
-                <tr>
-                  <td className="py-3 md:py-2 font-medium text-foreground">
-                    Purchased
-                  </td>
-                  <td className="py-3 md:py-2 font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
-                    {formatUsdCents(topUpBalanceCents)}
-                  </td>
-                  <td className="py-3 md:py-2 text-right font-mono text-xs tabular-nums text-muted-foreground sm:text-sm">
-                    Never expires
-                  </td>
-                </tr>
-              ) : null}
-            </tbody>
-          </table>
-        </div>
-      </section>
+          </details>
+        </section>
+      ) : null}
     </div>
   );
 }

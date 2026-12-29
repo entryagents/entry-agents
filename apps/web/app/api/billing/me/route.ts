@@ -1,10 +1,8 @@
 import { getServerSession } from "@/lib/session/get-server-session";
 import {
-  enforcePlanExpiry,
-  getUsageWindowTotals,
-  getUserCreditBreakdown,
+  getUserBillingReceipt,
+  getUsageWindowTotalsForBillingDisplay,
 } from "@/lib/billing/credit-ledger";
-import { isUserAdmin } from "@/lib/db/users";
 import { getPlanDefinition } from "@/lib/billing/plans";
 
 /**
@@ -21,27 +19,23 @@ export async function GET(req: Request) {
       ? "NGN"
       : "USD";
 
-  // OWN expiry enforcement (see enforcePlanExpiry): a lapsed
-  // subscriber's plan reverts to Free on their next billing-page visit,
-  // not just on their next chat turn. Admins are exempt.
-  let isAdmin: boolean;
-  try {
-    isAdmin = await isUserAdmin(session.user.id);
-  } catch {
-    // Role lookup failure must not downgrade an administrator through
-    // enforcePlanExpiry on an ordinary sidebar read.
+  // Entitlement, role, balance, lots and pass metadata must come from one
+  // owner-locked receipt even when a collection commits during this read.
+  const state = await getUserBillingReceipt(session.user.id).catch(
+    () => undefined,
+  );
+  if (state === undefined) {
     return Response.json(
       { error: "Billing account temporarily unavailable" },
       { status: 503 },
     );
   }
-  const state = await enforcePlanExpiry(session.user.id, { isAdmin });
   if (!state) {
     return Response.json({ error: "User not found" }, { status: 404 });
   }
-
+  const isAdmin = state.isAdmin;
   const plan = getPlanDefinition(state.plan);
-  const breakdown = await getUserCreditBreakdown(session.user.id, { isAdmin });
+  const breakdown = state.breakdown;
 
   let usageWindows: {
     mode?: "rolling" | "fixed";
@@ -58,7 +52,10 @@ export async function GET(req: Request) {
     };
   } | null = null;
   if (plan.usageWindows) {
-    const totals = await getUsageWindowTotals(session.user.id);
+    const totals = await getUsageWindowTotalsForBillingDisplay(
+      session.user.id,
+      state,
+    );
     usageWindows = {
       mode: totals.mode ?? "rolling",
       fiveHour: {
@@ -78,24 +75,6 @@ export async function GET(req: Request) {
       },
     };
   }
-
-  const [{ eq }, { db }, { users }] = await Promise.all([
-    import("drizzle-orm"),
-    import("@/lib/db/client"),
-    import("@/lib/db/schema"),
-  ]);
-  const [userMeta] = await db
-    .select({
-      billingAnchorAt: users.billingAnchorAt,
-      currentPeriodStart: users.currentPeriodStart,
-      currentPeriodEnd: users.currentPeriodEnd,
-      subscriptionStatus: users.subscriptionStatus,
-      cancelAtPeriodEnd: users.cancelAtPeriodEnd,
-      autoStepDownOnOverflow: users.autoStepDownOnOverflow,
-    })
-    .from(users)
-    .where(eq(users.id, session.user.id))
-    .limit(1);
 
   const anchorDate = state.billingCycleAnchor
     ? new Date(state.billingCycleAnchor)
@@ -118,9 +97,9 @@ export async function GET(req: Request) {
       planId: state.plan,
       isAdmin,
       billingCycleAnchor: anchorDate,
-      billingAnchorAt: userMeta?.billingAnchorAt,
-      currentPeriodStart: userMeta?.currentPeriodStart,
-      currentPeriodEnd: userMeta?.currentPeriodEnd,
+      billingAnchorAt: state.billingAnchorAt,
+      currentPeriodStart: state.currentPeriodStart,
+      currentPeriodEnd: state.currentPeriodEnd,
     },
     breakdown,
   ).catch(() => null);
@@ -128,10 +107,12 @@ export async function GET(req: Request) {
   let dailyPromptsUsed: number | null = null;
   if (typeof plan.dailyPromptLimit === "number" && plan.dailyPromptLimit > 0) {
     try {
-      const [{ and, gte, sql }, { usageEvents }] = await Promise.all([
-        import("drizzle-orm"),
-        import("@/lib/db/schema"),
-      ]);
+      const [{ and, eq, gte, sql }, { usageEvents }, { db }] =
+        await Promise.all([
+          import("drizzle-orm"),
+          import("@/lib/db/schema"),
+          import("@/lib/db/client"),
+        ]);
       const now = new Date();
       const utcStart = new Date(
         Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()),
@@ -171,9 +152,9 @@ export async function GET(req: Request) {
       billingCycleAnchor: anchorDate?.toISOString() ?? null,
       currentPeriodStart: resolvedPeriod?.periodStart.toISOString() ?? null,
       currentPeriodEnd: resolvedPeriod?.periodEnd.toISOString() ?? null,
-      subscriptionStatus: userMeta?.subscriptionStatus ?? null,
-      cancelAtPeriodEnd: Boolean(userMeta?.cancelAtPeriodEnd),
-      autoStepDownOnOverflow: userMeta?.autoStepDownOnOverflow ?? true,
+      subscriptionStatus: state.subscriptionStatus ?? null,
+      cancelAtPeriodEnd: Boolean(state.cancelAtPeriodEnd),
+      autoStepDownOnOverflow: state.autoStepDownOnOverflow ?? true,
       expiresAt,
       usageWindows,
       maxConcurrentVms: sandboxPolicy.maxConcurrentActiveVms,

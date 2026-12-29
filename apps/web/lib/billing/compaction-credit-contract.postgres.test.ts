@@ -60,7 +60,10 @@ test.skipIf(!port)(
         downgradeToFreeOnSubscriptionEnd,
         enforcePlanExpiry,
         getUserBillingState,
+        getUserBillingReceipt,
         getUserCreditBreakdown,
+        getUsageWindowTotals,
+        getUsageWindowTotalsForBillingDisplay,
         recordBillableUsage,
       } = await import("./credit-ledger");
       // Actual expiry reconciliation, not a mock of the effective plan:
@@ -167,6 +170,66 @@ test.skipIf(!port)(
         (await downgradeToFreeOnSubscriptionEnd("customer-old", "sub-new"))
           .downgraded,
       ).toBe(false);
+
+      // Display reads must see either the whole old wallet or the whole
+      // replacement pass. Hold the collection owner lock while the actual
+      // receipt reader starts; it must wait and read all new fields together.
+      await observer`insert into users(id,username,plan,credit_balance_cents,plan_grant_balance_cents,billing_cycle_anchor,is_admin) values ('fixture-receipt','receipt','free',2,0,null,false),('fixture-receipt-expired','receipt-expired','builder_monthly',15,10,now()-interval '60 days',false)`;
+      await observer`insert into credit_lots(id,user_id,kind,original_cents,remaining_cents,expires_at) values ('fixture-receipt-existing','fixture-receipt','purchased',2,2,now()+interval '30 days'),('fixture-receipt-expired-plan','fixture-receipt-expired','plan',10,10,now()+interval '30 days'),('fixture-receipt-expired-topup','fixture-receipt-expired','purchased',5,5,now()+interval '30 days')`;
+      const oldReceipt = await getUserBillingReceipt("fixture-receipt");
+      expect(oldReceipt?.plan).toBe("free");
+      expect(oldReceipt?.creditBalanceCents).toBe(2);
+      expect(oldReceipt?.breakdown.planCreditCents).toBe(0);
+      let pendingReceipt: ReturnType<typeof getUserBillingReceipt> | undefined;
+      await observer.begin(async (tx) => {
+        await tx`update users set plan='builder_monthly',credit_balance_cents=1002,plan_grant_balance_cents=1000,billing_cycle_anchor=now(),subscription_status='active' where id='fixture-receipt'`;
+        await tx`insert into credit_lots(id,user_id,kind,original_cents,remaining_cents,expires_at) values ('fixture-receipt-new-plan','fixture-receipt','plan',1000,1000,now()+interval '30 days')`;
+        pendingReceipt = getUserBillingReceipt("fixture-receipt");
+        const deadline = Date.now() + 3000;
+        let blocked = false;
+        while (Date.now() < deadline) {
+          await tx`select pg_stat_clear_snapshot()`;
+          const [activity] =
+            await tx`select exists(select 1 from pg_stat_activity where datname=current_database() and wait_event_type='Lock') as blocked`;
+          if (activity?.blocked) {
+            blocked = true;
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        expect(blocked).toBe(true);
+      });
+      const receipt = await pendingReceipt;
+      expect(receipt?.plan).toBe("builder_monthly");
+      expect(receipt?.creditBalanceCents).toBe(1002);
+      expect(receipt?.breakdown.totalBalanceCents).toBe(1002);
+      expect(receipt?.breakdown.planCreditCents).toBe(1000);
+      expect(receipt?.breakdown.purchasedCreditCents).toBe(2);
+      expect(receipt?.subscriptionStatus).toBe("active");
+      expect(receipt?.billingCycleAnchor).toBeInstanceOf(Date);
+      // A receipt sampled before a collection keeps that pass's usage
+      // boundaries even if the current row now belongs to a new pass.
+      await observer`insert into credit_transactions(id,user_id,type,amount_cents,balance_after_cents,created_at) values ('fixture-receipt-prior-usage','fixture-receipt','usage_debit',-7,0,now()-interval '12 hours')`;
+      const currentUsageWindows = await getUsageWindowTotals("fixture-receipt");
+      expect(currentUsageWindows.last30DaysCents).toBe(0);
+      const priorUsageWindows = await getUsageWindowTotalsForBillingDisplay(
+        "fixture-receipt",
+        { plan: "entry", billingCycleAnchor: new Date(Date.now() - 86400000) },
+      );
+      expect(priorUsageWindows.last30DaysCents).toBe(7);
+      const endedReceipt = await getUserBillingReceipt(
+        "fixture-receipt-expired",
+      );
+      expect(endedReceipt?.plan).toBe("free");
+      expect(endedReceipt?.billingCycleAnchor).toBeNull();
+      expect(endedReceipt?.breakdown.planCreditCents).toBe(0);
+      expect(endedReceipt?.breakdown.purchasedCreditCents).toBe(5);
+      expect(endedReceipt?.creditBalanceCents).toBe(5);
+      const adminReceipt = await getUserBillingReceipt("fixture-admin");
+      expect(adminReceipt?.isAdmin).toBe(true);
+      expect(adminReceipt?.plan).toBe("builder_monthly");
+      expect(adminReceipt?.creditBalanceCents).toBe(5);
+      expect(await getUserBillingReceipt("missing-fixture")).toBeNull();
 
       // Posted monthly debits report only the authenticated owner's UTC
       // calendar month; grants and prior/next month rows are not usage.

@@ -3,34 +3,33 @@ import { expect, mock, test } from "bun:test";
 let failRoleLookup = true;
 let anchor: Date | null = new Date("2026-11-27T19:41:29.000Z");
 let plan = "entry";
-const expire = mock(async () => ({
-  plan,
-  billingCycleAnchor: anchor,
-  creditBalanceCents: 1234,
-}));
-mock.module("@/lib/session/get-server-session", () => ({
-  getServerSession: async () => ({ user: { id: "admin-test" } }),
-}));
-mock.module("@/lib/db/users", () => ({
-  isUserAdmin: async () => {
-    if (failRoleLookup) throw new Error("Transient role read error");
-    return true;
-  },
-}));
 const breakdown = {
   planCreditCents: 0,
   freeCreditCents: 0,
   purchasedCreditCents: 1234,
 };
-const loadBreakdown = mock(() => breakdown);
+const loadReceipt = mock(async () => {
+  if (failRoleLookup) throw new Error("Transient locked receipt read error");
+  return {
+    plan,
+    billingCycleAnchor: anchor,
+    creditBalanceCents: 1234,
+    isAdmin: true,
+    breakdown,
+    ...userMeta,
+  };
+});
+mock.module("@/lib/session/get-server-session", () => ({
+  getServerSession: async () => ({ user: { id: "admin-test" } }),
+}));
+const displayWindowTotals = mock((_owner: string, _receipt: unknown) => ({
+  last5HoursCents: 0,
+  last7DaysCents: 0,
+  last30DaysCents: 0,
+}));
 mock.module("@/lib/billing/credit-ledger", () => ({
-  enforcePlanExpiry: expire,
-  getUsageWindowTotals: () => ({
-    last5HoursCents: 0,
-    last7DaysCents: 0,
-    last30DaysCents: 0,
-  }),
-  getUserCreditBreakdown: loadBreakdown,
+  getUserBillingReceipt: loadReceipt,
+  getUsageWindowTotalsForBillingDisplay: displayWindowTotals,
 }));
 const userMeta = {
   billingAnchorAt: null,
@@ -40,13 +39,22 @@ const userMeta = {
   cancelAtPeriodEnd: false,
   autoStepDownOnOverflow: true,
 };
-mock.module("@/lib/db/schema", () => ({ users: { id: {} } }));
-mock.module("drizzle-orm", () => ({ eq: () => ({}) }));
+const usageEvents = { userId: "usage-owner", createdAt: "usage-timestamp" };
+mock.module("@/lib/db/schema", () => ({ usageEvents }));
+const eq = mock((field: unknown, value: unknown) => ["eq", field, value]);
+const gte = mock((field: unknown, value: unknown) => ["gte", field, value]);
+mock.module("drizzle-orm", () => ({
+  eq,
+  gte,
+  and: (...args: unknown[]) => args,
+  sql: (parts: TemplateStringsArray) => parts.join(""),
+}));
+const dailyCount = mock(async (_predicate: unknown) => [{ count: 3 }]);
 mock.module("@/lib/db/client", () => ({
   db: {
     select: () => ({
       from: () => ({
-        where: () => ({ limit: async () => [userMeta] }),
+        where: dailyCount,
       }),
     }),
   },
@@ -63,7 +71,7 @@ const { GET } = await import("./route");
 test("billing read fails closed when admin role verification fails; no expiry write", async () => {
   const result = await GET(new Request("https://entry.test/api/billing/me"));
   expect(result.status).toBe(503);
-  expect(expire).not.toHaveBeenCalled();
+  expect(loadReceipt).toHaveBeenCalledTimes(1);
 });
 
 test("legacy administrator GET returns unchanged expired pass and retains admin access", async () => {
@@ -81,7 +89,11 @@ test("legacy administrator GET returns unchanged expired pass and retains admin 
   expect(body.currentPeriodStart).toBe(anchor!.toISOString());
   expect(body.currentPeriodEnd).toBe("2026-12-27T19:41:29.000Z");
   expect(body.expiresAt).toBe("2026-12-27T19:41:29.000Z");
-  expect(expire).toHaveBeenCalledWith("admin-test", { isAdmin: true });
+  expect(loadReceipt).toHaveBeenCalledWith("admin-test");
+  expect(displayWindowTotals).toHaveBeenCalledWith(
+    "admin-test",
+    expect.objectContaining({ plan: "entry", billingCycleAnchor: anchor }),
+  );
 });
 
 test("provider period-only webhook metadata never extends or shortens paid-pass display", async () => {
@@ -135,11 +147,11 @@ test("no cycle anchor means no known pass even if provider supplies full future 
 
 test("billing route shares the same breakdown with its display-only workspace projection", async () => {
   failRoleLookup = false;
-  loadBreakdown.mockClear();
+  loadReceipt.mockClear();
   displaySandboxSummary.mockClear();
   const response = await GET(new Request("https://entry.test/api/billing/me"));
   expect(response.status).toBe(200);
-  expect(loadBreakdown).toHaveBeenCalledTimes(1);
+  expect(loadReceipt).toHaveBeenCalledTimes(1);
   expect(displaySandboxSummary).toHaveBeenCalledTimes(1);
   const [params, snapshot] = displaySandboxSummary.mock.calls[0];
   expect(params).toMatchObject({ userId: "admin-test", isAdmin: true });
@@ -158,4 +170,47 @@ test("billing quote currency and account identity are bound to authenticated res
   expect(body.detectedCurrency).toBe("NGN");
   expect(body.userId).toBe("admin-test");
   expect(response.headers.get("Cache-Control")).toContain("private, no-store");
+});
+
+test("purchase racing an existing read cannot mix old plan and new grant balance", async () => {
+  failRoleLookup = false;
+  plan = "free";
+  anchor = null;
+  const purchasedAt = new Date("2026-12-28T12:00:00.000Z");
+  loadReceipt.mockImplementationOnce(async () => ({
+    plan: "builder_monthly",
+    billingCycleAnchor: purchasedAt,
+    creditBalanceCents: 1000,
+    isAdmin: true,
+    breakdown: {
+      planCreditCents: 1000,
+      freeCreditCents: 0,
+      purchasedCreditCents: 0,
+    },
+    ...userMeta,
+  }));
+  const response = await GET(new Request("https://entry.test/api/billing/me"));
+  const body = await response.json();
+  expect(response.status).toBe(200);
+  expect(body.plan).toBe("builder_monthly");
+  expect(body.creditBalanceCents).toBe(1000);
+  expect(body.planCreditCents).toBe(1000);
+  expect(body.billingCycleAnchor).toBe(purchasedAt.toISOString());
+});
+
+test("Free plan daily prompt count reads only the authenticated user's UTC day", async () => {
+  failRoleLookup = false;
+  plan = "free";
+  anchor = null;
+  dailyCount.mockClear();
+  const response = await GET(new Request("https://entry.test/api/billing/me"));
+  const body = await response.json();
+  expect(response.status).toBe(200);
+  expect(body.dailyPromptLimit).toBe(5);
+  expect(body.dailyPromptsUsed).toBe(3);
+  expect(dailyCount).toHaveBeenCalledTimes(1);
+  expect(eq).toHaveBeenCalledWith(usageEvents.userId, "admin-test");
+  expect(gte).toHaveBeenCalledWith(usageEvents.createdAt, expect.any(Date));
+  const dayStart = gte.mock.calls.at(-1)?.[1] as Date;
+  expect(dayStart.toISOString().slice(11)).toBe("00:00:00.000Z");
 });

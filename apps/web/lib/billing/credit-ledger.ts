@@ -349,6 +349,23 @@ export const setUserGoatWindowMode = setUserEntryWindowMode;
 export async function getUsageWindowTotals(
   userId: string,
 ): Promise<UsageWindowTotals> {
+  return computeUsageWindowTotals(userId);
+}
+
+/** Presentation only: the billing page already has the exact plan and anchor
+ * from its owner-locked receipt. Do not reload a possibly newer pass for
+ * window boundaries. Posted usage itself remains a separate observation. */
+export async function getUsageWindowTotalsForBillingDisplay(
+  userId: string,
+  receipt: Pick<UserBillingState, "plan" | "billingCycleAnchor">,
+): Promise<UsageWindowTotals> {
+  return computeUsageWindowTotals(userId, receipt);
+}
+
+async function computeUsageWindowTotals(
+  userId: string,
+  receipt?: Pick<UserBillingState, "plan" | "billingCycleAnchor">,
+): Promise<UsageWindowTotals> {
   const now = Date.now();
   const mode = await getUserEntryWindowMode(userId);
   const {
@@ -359,21 +376,25 @@ export async function getUsageWindowTotals(
   const { rollingPlanResetTimestamp, passResetReporting } =
     await import("./window-reset-reporting");
 
-  const userRow = await db
-    .select({
-      billingCycleAnchor: users.billingCycleAnchor,
-      plan: users.plan,
-    })
-    .from(users)
-    .where(eq(users.id, userId))
-    .limit(1);
+  const state =
+    receipt ??
+    (
+      await db
+        .select({
+          billingCycleAnchor: users.billingCycleAnchor,
+          plan: users.plan,
+        })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1)
+    )[0];
 
-  const plan = getPlanDefinition(userRow[0]?.plan);
+  const plan = getPlanDefinition(state?.plan);
 
   // Never fall back to users.createdAt (which would sum lifetime spend if
   // billingCycleAnchor is null). Bound fallback to 1 calendar month ago.
   const oneMonthAgoMs = subtractOneCalendarMonth(now).getTime();
-  const billingCycleAnchor = userRow[0]?.billingCycleAnchor ?? null;
+  const billingCycleAnchor = state?.billingCycleAnchor ?? null;
   const rawAnchorMs = billingCycleAnchor?.getTime() ?? oneMonthAgoMs;
   const anchorMs = Math.max(rawAnchorMs, oneMonthAgoMs);
 
@@ -1091,6 +1112,12 @@ export async function getUserCreditBreakdown(
     return summarizeLots(tx, userId);
   });
 
+  return buildCreditBreakdown(lots);
+}
+
+function buildCreditBreakdown(
+  lots: Awaited<ReturnType<typeof summarizeLots>>,
+): UserCreditBreakdown {
   const byKind = new Map(lots.map((l) => [l.kind, l]));
   const pick = (kind: "plan" | "free" | "gifted" | "purchased") => {
     const lot = byKind.get(kind);
@@ -1115,4 +1142,68 @@ export async function getUserCreditBreakdown(
     giftedExpiresAt: gifted.expiresAt,
     purchasedExpiresAt: purchased.expiresAt,
   };
+}
+
+/** Billing display receipt: entitlement, role, wallet and lot detail from the
+ * same owner lock used by collection and spending. Metering projections
+ * loaded later are independently sampled, not a settlement receipt. */
+export async function getUserBillingReceipt(userId: string) {
+  const { normalizePlanId, shouldAutoRevertToFree } = await import("./plans");
+  const selection = {
+    plan: users.plan,
+    creditBalanceCents: users.creditBalanceCents,
+    billingCycleAnchor: users.billingCycleAnchor,
+    isAdmin: users.isAdmin,
+    billingAnchorAt: users.billingAnchorAt,
+    currentPeriodStart: users.currentPeriodStart,
+    currentPeriodEnd: users.currentPeriodEnd,
+    subscriptionStatus: users.subscriptionStatus,
+    cancelAtPeriodEnd: users.cancelAtPeriodEnd,
+    autoStepDownOnOverflow: users.autoStepDownOnOverflow,
+  };
+  return db.transaction(async (tx) => {
+    const [locked] = await tx
+      .select(selection)
+      .from(users)
+      .where(eq(users.id, userId))
+      .for("update");
+    if (!locked) return null;
+    // Evaluate time after acquiring the lock, including delayed collections.
+    const now = new Date();
+    const prepared = await prepareLots(tx, userId, now);
+    if (
+      !locked.isAdmin &&
+      shouldAutoRevertToFree(
+        locked.plan,
+        locked.billingCycleAnchor,
+        now.getTime(),
+      )
+    ) {
+      await expirePlanLots(
+        tx,
+        userId,
+        prepared.balanceCents,
+        "Subscription ended - unused plan credit expired",
+      );
+      await tx
+        .update(users)
+        .set({
+          plan: "free",
+          planGrantBalanceCents: 0,
+          billingSubscriptionCode: null,
+          billingCycleAnchor: null,
+        })
+        .where(eq(users.id, userId));
+    }
+    const [[current], lots] = await Promise.all([
+      tx.select(selection).from(users).where(eq(users.id, userId)),
+      summarizeLots(tx, userId, now),
+    ]);
+    if (!current) return null;
+    return {
+      ...current,
+      plan: normalizePlanId(current.plan) ?? "free",
+      breakdown: buildCreditBreakdown(lots),
+    };
+  });
 }

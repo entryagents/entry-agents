@@ -12,6 +12,7 @@ import { spawnSync } from "node:child_process";
 import { launchChrome, createPage } from "./chromium.mjs";
 const baseline = process.argv.includes("--baseline");
 const upgradeOnly = process.argv.includes("--upgrade-only");
+const billingOnly = process.argv.includes("--billing-only");
 const input = process.argv.find((item) => item.startsWith("--input="));
 const output = process.argv.find((item) => item.startsWith("--output="));
 const artifact = output ? resolve(output.slice(9)) : null;
@@ -121,19 +122,41 @@ try {
     { v: viewports[0], screen: "pricing", state: "free", currency: "USD" },
     { v: viewports[0], screen: "pricing", state: "error", currency: "USD" },
   ];
-  const scenarios = upgradeOnly
+  const scenarios = billingOnly
     ? viewports.flatMap((v) =>
         ["light", "dark"].flatMap((theme) =>
-          ["active", "free", "heavy", "zero"].map((state) => ({
-            v: v.width === 320 ? { ...v, height: 640 } : v,
-            screen: "upgrade",
+          [
+            "active",
+            "free",
+            "elapsed",
+            "admin-ended",
+            "loading",
+            "error",
+            "stale",
+            "topup-link",
+            "zero",
+          ].map((state) => ({
+            v,
+            screen: "billing",
             state,
             theme,
             currency: v.mobile ? "NGN" : "USD",
           })),
         ),
       )
-    : defaultScenarios;
+    : upgradeOnly
+      ? viewports.flatMap((v) =>
+          ["light", "dark"].flatMap((theme) =>
+            ["active", "free", "heavy", "zero"].map((state) => ({
+              v: v.width === 320 ? { ...v, height: 640 } : v,
+              screen: "upgrade",
+              state,
+              theme,
+              currency: v.mobile ? "NGN" : "USD",
+            })),
+          ),
+        )
+      : defaultScenarios;
   for (const {
     v,
     screen,
@@ -158,6 +181,8 @@ try {
         'document.querySelector("h1,[role=dialog],[role=alert]")||document.body.innerText.includes("Loading")||document.body.innerText.includes("Billing information unavailable")',
       );
       await new Promise((resolve) => setTimeout(resolve, 300));
+      if (state === "elapsed")
+        await page.wait('document.body.innerText.includes("Free Plan")');
       if (state === "stale") {
         await page.evaluate(
           screen === "accounts"
@@ -170,7 +195,7 @@ try {
           );
       }
       const data = await page.evaluate(
-        `(()=>{const main=document.querySelector("main")||document.body,dialog=document.querySelector('[role=dialog]'),region=dialog||main;return {text:region.innerText,bodyOverflow:document.documentElement.scrollWidth>innerWidth,mainOverflow:main.scrollWidth>main.clientWidth,dialogOverflow:dialog?dialog.scrollWidth>dialog.clientWidth:false,dialogHeight:dialog?Math.round(dialog.getBoundingClientRect().height):null,bodyScroll:dialog?Math.max(0,dialog.firstElementChild.scrollHeight-dialog.firstElementChild.clientHeight):null,buttons:[...region.querySelectorAll("button,a,select")].filter(e=>e.getClientRects().length).map(e=>({text:e.textContent.trim(),label:e.getAttribute("aria-label"),disabled:Boolean(e.disabled),height:Math.round(e.getBoundingClientRect().height),href:e.getAttribute("href")})),calls:window.fixtureCalls};})()`,
+        `(()=>{const main=document.querySelector("main")||document.body,dialog=document.querySelector('[role=dialog]'),region=dialog||main;return {text:region.innerText,bodyOverflow:document.documentElement.scrollWidth>innerWidth,mainOverflow:main.scrollWidth>main.clientWidth,dialogOverflow:dialog?dialog.scrollWidth>dialog.clientWidth:false,dialogHeight:dialog?Math.round(dialog.getBoundingClientRect().height):null,mainHeight:Math.round(main.scrollHeight),layoutHeight:Math.round((main.querySelector("[data-billing-layout]")||main.firstElementChild)?.getBoundingClientRect().height||0),bodyScroll:dialog?Math.max(0,dialog.firstElementChild.scrollHeight-dialog.firstElementChild.clientHeight):null,buttons:[...region.querySelectorAll("button,a,select")].filter(e=>e.getClientRects().length).map(e=>({text:e.textContent.trim(),label:e.getAttribute("aria-label"),disabled:Boolean(e.disabled),height:Math.round(e.getBoundingClientRect().height),href:e.getAttribute("href")})),calls:window.fixtureCalls};})()`,
       );
       assert.equal(page.errors.length, 0, page.errors.join(" "));
       assert.equal(page.blockedOrigins.length, 0);
@@ -179,7 +204,7 @@ try {
         await writeFile(
           join(
             artifact,
-            `${screen}-${v.width}-${state}-${currency}${upgradeOnly ? `-${theme}` : ""}.png`,
+            `${screen}-${v.width}-${state}-${currency}${upgradeOnly || billingOnly ? `-${theme}` : ""}.png`,
           ),
           await page.screenshot(),
         );
@@ -192,6 +217,45 @@ try {
           !data.bodyOverflow && !data.mainOverflow && !data.dialogOverflow,
           JSON.stringify({ screen, state, data }),
         );
+        if (billingOnly && ["free", "elapsed"].includes(state)) {
+          assert.ok(data.text.includes("Free Plan"));
+          assert.ok(data.text.includes("Starter credit does not renew"));
+          assert.ok(data.text.includes("0.3 / 2"));
+          assert.ok(data.text.includes("1 concurrent VM"));
+          assert.ok(!data.buttons.some((b) => b.text === "Add credit"));
+        }
+        if (billingOnly && state === "admin-ended") {
+          assert.ok(data.text.includes("Pass ended · Admin access unchanged"));
+          assert.ok(data.text.includes("$2.00"));
+        }
+        if (
+          billingOnly &&
+          ["active", "free", "elapsed", "admin-ended", "zero"].includes(state)
+        ) {
+          assert.ok(data.text.includes("This month"));
+          assert.ok(data.text.includes("$1.23"));
+          assert.ok(data.text.includes("$0.24"));
+          assert.ok(data.text.includes("Purchased credit"));
+        }
+        if (billingOnly && state === "active") {
+          await page.evaluate(
+            '[...document.querySelectorAll("summary")].find(e=>e.textContent.includes("Model limits")).focus()',
+          );
+          await page.key("Enter");
+          await page.wait(
+            `document.querySelector("details[aria-label='Model credit usage limits']").open`,
+          );
+          assert.ok(
+            (
+              await page.evaluate(
+                "document.querySelector(\"details[aria-label='Model credit usage limits']\").innerText",
+              )
+            ).includes(
+              "Window limits can block requests even when credit remains",
+            ),
+          );
+          await page.key("Enter");
+        }
         if (screen === "accounts" && (state === "error" || state === "stale"))
           assert.ok(
             !data.buttons.some(
