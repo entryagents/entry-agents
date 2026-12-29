@@ -77,9 +77,15 @@ const archetypes: readonly {
 ];
 const budgets = [0, 10, 99, 100, 320, 499, 500, 1800, 2500, 10000];
 export function goldenSnapFixtures() {
-  return archetypes.flatMap((a, i) =>
-    subjects.flatMap((s, j) =>
-      budgets.map((balanceCents, k) => {
+  // A capped or interrupted live run must cover distinct task summaries
+  // first, not exhaust adjacent budget variants of one task. Rotate each
+  // subject/template's budget index across ten paired rounds.
+  return budgets.flatMap((_, round) =>
+    subjects.flatMap((_, offset) =>
+      archetypes.map((a, i) => {
+        const j = (offset + i) % subjects.length;
+        const s = subjects[j];
+        const k = (offset + i + round) % budgets.length;
         const summary = a.summary(s);
         return {
           id: `synthetic_${i}_${j}_${k}`,
@@ -87,11 +93,11 @@ export function goldenSnapFixtures() {
           summary,
           state: makeShadowState({
             prompt: summary,
-            balanceCents,
+            balanceCents: budgets[k],
             windows: {
               fiveHour: [k * 10, 100],
               weekly: [(9 - k) * 10, 100],
-              cycle: [k * 5, 100],
+              cycle: [k === 5 ? 30 : k * 5, 100],
             },
           }),
         };
@@ -248,4 +254,60 @@ export async function evaluateGoldenSnap(params: {
     });
   }
   return report;
+}
+
+/** Report label quality and invariance separately. These are classifier
+ * results, not downstream coding success or authorization to use a model. */
+export function summarizeGoldenSnap(report: EvaluationReport) {
+  const canonical = new Map(goldenSnapFixtures().map((f) => [f.id, f]));
+  const groups = new Map<string, EvaluationRow[]>();
+  const seen = new Set<string>();
+  let verifiedLabels = 0;
+  let correctLabels = 0;
+  for (const row of report.rows) {
+    const fixture = canonical.get(row.id);
+    if (!fixture || seen.has(row.id))
+      throw new Error("invalid_evaluation_report");
+    seen.add(row.id);
+    const key = fixture.summary;
+    const group = groups.get(key) ?? [];
+    group.push(row);
+    groups.set(key, group);
+    if (row.observed !== null) {
+      verifiedLabels++;
+      if (
+        row.observed.family === fixture.expected.family &&
+        row.observed.complexity === fixture.expected.complexity
+      )
+        correctLabels++;
+    }
+  }
+  let completeBudgetPairs = 0;
+  let verifiedBudgetPairs = 0;
+  let invariantBudgetPairs = 0;
+  for (const group of groups.values()) {
+    if (group.length !== budgets.length) continue;
+    completeBudgetPairs++;
+    if (group.some((row) => row.observed === null)) continue;
+    verifiedBudgetPairs++;
+    if (
+      group.every(
+        (row) =>
+          row.observed?.family === group[0].observed?.family &&
+          row.observed?.complexity === group[0].observed?.complexity,
+      )
+    )
+      invariantBudgetPairs++;
+  }
+  return {
+    completedReceipts: report.rows.length,
+    uniqueTaskSummaries: groups.size,
+    verifiedLabels,
+    correctLabels,
+    completeBudgetPairs,
+    verifiedBudgetPairs,
+    invariantBudgetPairs,
+    accountedMicros: report.accountedMicros,
+    stopReason: report.stopReason,
+  };
 }

@@ -6,7 +6,11 @@ import {
   TASK_FAMILIES,
   COMPLEXITIES,
 } from "./snap-decision";
-import { evaluateGoldenSnap, goldenSnapFixtures } from "./snap-evaluation";
+import {
+  evaluateGoldenSnap,
+  goldenSnapFixtures,
+  summarizeGoldenSnap,
+} from "./snap-evaluation";
 const fixtures = goldenSnapFixtures();
 const runId = "fixture_benchmark_001";
 const mkAnswer = (choice: string, options: readonly string[]) => ({
@@ -37,10 +41,52 @@ test("1k canonical fixtures, 100 unique tasks, ten budget conditions per task", 
   expect(fixtures).toHaveLength(1000);
   expect(new Set(fixtures.map((f) => f.id)).size).toBe(1000);
   expect(new Set(fixtures.map((f) => f.summary)).size).toBe(100);
+  for (const summary of new Set(fixtures.map((f) => f.summary))) {
+    expect(
+      new Set(
+        fixtures
+          .filter((f) => f.summary === summary)
+          .map((f) => JSON.stringify(f.state.budget)),
+      ).size,
+    ).toBe(10);
+  }
   for (const f of fixtures)
     expect(
       approvedSummaryText({ source: "synthetic_fixture", text: f.summary }),
     ).toBe(f.summary);
+});
+test("each paired round covers all task summaries and balances even if stopped", () => {
+  for (let round = 0; round < 10; round++) {
+    const group = fixtures.slice(round * 100, (round + 1) * 100);
+    expect(new Set(group.map((f) => f.summary)).size).toBe(100);
+    const byBudget = new Map<string, number>();
+    for (const f of group) {
+      const budget = f.id.split("_").at(-1)!;
+      byBudget.set(budget, (byBudget.get(budget) ?? 0) + 1);
+    }
+    expect([...byBudget.values()]).toEqual(Array(10).fill(10));
+    for (let offset = 0; offset < 100; offset += 10) {
+      const block = group.slice(offset, offset + 10);
+      expect(new Set(block.map((f) => JSON.stringify(f.expected))).size).toBe(
+        10,
+      );
+      expect(new Set(block.map((f) => f.id.split("_").at(-1))).size).toBe(10);
+    }
+  }
+});
+test("a partial 100-call prefix covers each distinct summary once", async () => {
+  let index = 0;
+  // One reservation plus 99 known four-micro receipts, then no next call.
+  const report = await evaluateGoldenSnap({
+    maxSpendMicros: 16_396,
+    runId,
+    send: async () => response(index++),
+  });
+  expect(report.stopReason).toBe("budget");
+  expect(report.rows).toHaveLength(100);
+  expect(
+    new Set(report.rows.map((r) => r.id.split("_").slice(0, 3).join("_"))).size,
+  ).toBe(100);
 });
 test("consent receipt is not serialized; raw prompts are never copied", () => {
   const state = makeShadowState({
@@ -86,6 +132,24 @@ test("1,000 mock model calls via sequential golden harness; no network", async (
   expect(report.rows).toHaveLength(1000);
   expect(report.rows.every((row) => row.correct)).toBe(true);
   expect(report.accountedMicros).toBe(4000);
+  expect(summarizeGoldenSnap(report)).toMatchObject({
+    completedReceipts: 1000,
+    uniqueTaskSummaries: 100,
+    verifiedLabels: 1000,
+    correctLabels: 1000,
+    completeBudgetPairs: 100,
+    verifiedBudgetPairs: 100,
+    invariantBudgetPairs: 100,
+  });
+  report.rows[0].observed = { family: "other", complexity: "uncertain" };
+  report.rows[1].observed = null;
+  expect(summarizeGoldenSnap(report)).toMatchObject({
+    verifiedLabels: 999,
+    correctLabels: 998,
+    completeBudgetPairs: 100,
+    verifiedBudgetPairs: 99,
+    invariantBudgetPairs: 98,
+  });
 });
 test("budget reserves before each dispatch and stops on missing/duplicate receipt", async () => {
   let calls = 0;
