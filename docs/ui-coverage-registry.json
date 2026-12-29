@@ -29,7 +29,7 @@
   "counts": {
     "pages": 54,
     "routeFiles": 74,
-    "componentFiles": 351,
+    "componentFiles": 352,
     "modalHosts": 72,
     "renderers": 23,
     "railTabs": 8
@@ -431,6 +431,7 @@
         "app/settings/admin/not-found-state.tsx",
         "app/settings/admin/sandboxes/sandbox-costs-client.tsx",
         "app/settings/admin/sandboxes/sandbox-policy-controls.tsx",
+        "app/settings/admin/staged-image-model-list.tsx",
         "app/settings/admin/subscriptions/global-ledger-tab.tsx",
         "app/settings/admin/subscriptions/payment-telemetry-panel.tsx",
         "app/settings/admin/subscriptions/subscriptions-client.tsx"

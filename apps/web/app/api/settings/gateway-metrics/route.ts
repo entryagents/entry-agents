@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { isUserAdmin } from "@/lib/db/users";
 import { getSessionFromReq } from "@/lib/session/server";
 import { getMetricsSnapshotFromDb } from "@/lib/gateway/metrics-db";
+import { parseStagedImageModels } from "@/lib/media/staged-image-catalog";
 
 /**
  * Server-side proxy for the entry-gateway's OIDC-verified metrics surface.
@@ -22,6 +23,7 @@ const ALLOWED_PATHS = new Set([
   "/health",
   "/v1/debug/routes",
   "/v1/models",
+  "/staged-image-models",
 ]);
 
 const METRICS_AUTH_HEADER_NAME = "Authorization";
@@ -65,19 +67,30 @@ export async function GET(req: NextRequest) {
     headers[METRICS_AUTH_HEADER_NAME] = `Bearer ${token}`;
   }
 
-  const daily = req.nextUrl.searchParams.get("daily");
+  const stagedImages = path === "/staged-image-models";
+  // This local admin projection is not a gateway inference route.
+  const upstreamPath = stagedImages ? "/v1/debug/routes" : path;
+  const daily = stagedImages ? null : req.nextUrl.searchParams.get("daily");
   const suffix = daily ? `?daily=${encodeURIComponent(daily)}` : "";
 
   // 1. Try upstream fetch first if baseUrl is available
   if (baseUrl) {
     try {
-      const upstream = await fetch(`${baseUrl}${path}${suffix}`, {
+      const upstream = await fetch(`${baseUrl}${upstreamPath}${suffix}`, {
         headers,
         cache: "no-store",
         signal: AbortSignal.timeout(GATEWAY_OBSERVATION_TIMEOUT_MS),
       });
 
       if (upstream.ok) {
+        if (stagedImages) {
+          const models = parseStagedImageModels(await upstream.json());
+          if (models === null) throw new Error("Invalid staged catalog");
+          return Response.json(
+            { models },
+            { headers: { "Cache-Control": "no-store" } },
+          );
+        }
         const body = await upstream.text();
         return new Response(body, {
           status: upstream.status,
