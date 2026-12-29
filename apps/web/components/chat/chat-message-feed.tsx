@@ -570,8 +570,10 @@ const ChatMessageRow = memo(function ChatMessageRow({
       );
     };
 
+    // Reserve intrinsic space for the timestamp and the usage value. Only
+    // wrap the metadata group when those non-truncatable fields cannot fit.
     const footer = !isMessageStreaming ? (
-      <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border/40 pt-1.5 select-none text-xs text-muted-foreground">
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-1 gap-y-1 border-t border-border/40 pt-1.5 select-none text-xs text-muted-foreground">
         {canCopyAssistant ? (
           <div className="flex shrink-0 items-center gap-1">
             <button
@@ -620,7 +622,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
         ) : (
           <div />
         )}
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-min max-w-full flex-1 items-center justify-end gap-1">
           <TimelineStamp
             timestamp={startedAt}
             className="shrink-0 whitespace-nowrap"

@@ -27,6 +27,17 @@ const model: ModelOption = {
   shortLabel: "An extremely long model name for gateway inference",
   provider: "anthropic",
 };
+const shortModel: ModelOption = {
+  id: "fixture-short-model",
+  label: "Gemini Flash",
+  shortLabel: "Flash",
+  provider: "google",
+};
+const estimatedModel: ModelOption = {
+  ...shortModel,
+  id: "fixture-estimated-model",
+  cost: { input: 1, output: 2 },
+};
 const longPrompt = Array.from(
   { length: 24 },
   (_, i) =>
@@ -121,6 +132,56 @@ function messages(state: string): WebAgentUIMessage[] {
           },
         ]
       : []),
+  ];
+}
+function costFooterMessages(state: string): WebAgentUIMessage[] {
+  const metadata: WebAgentUIMessage["metadata"] = {
+    modelId:
+      state === "cost-footer-short" || state === "cost-footer-today"
+        ? shortModel.id
+        : state === "cost-footer-estimated"
+          ? estimatedModel.id
+          : model.id,
+    ...(state === "cost-footer-tokens" || state === "cost-footer-estimated"
+      ? {
+          totalMessageUsage: {
+            inputTokens: state === "cost-footer-estimated" ? 1000 : 999999,
+            outputTokens: state === "cost-footer-estimated" ? 1000 : 1000000,
+            totalTokens: state === "cost-footer-estimated" ? 2000 : 1999999,
+            inputTokenDetails: {
+              noCacheTokens: undefined,
+              cacheReadTokens: undefined,
+              cacheWriteTokens: undefined,
+            },
+            outputTokenDetails: {
+              textTokens: undefined,
+              reasoningTokens: undefined,
+            },
+          },
+        }
+      : state === "cost-footer-no-breakdown"
+        ? {}
+        : {
+            totalMessageCost:
+              state === "cost-footer-large"
+                ? 1234.56
+                : state === "cost-footer-zero"
+                  ? 0
+                  : 0.0123,
+          }),
+  };
+  return [
+    {
+      id: "user",
+      role: "user",
+      parts: [{ type: "text", text: "Check usage" }],
+    },
+    {
+      id: "assistant",
+      role: "assistant",
+      metadata,
+      parts: [{ type: "text", text: "Result retained." }],
+    },
   ];
 }
 function parityMessages(state: string): {
@@ -310,6 +371,7 @@ export function TranscriptFixture({
     value: { writeText: async (text: string) => record("clipboard", text) },
   });
   const openFile = (file: string) => record("open-file", file);
+  const costFooter = state.startsWith("cost-footer-");
   const parity = state.startsWith("managed-parity-")
     ? parityMessages(state)
     : undefined;
@@ -321,7 +383,11 @@ export function TranscriptFixture({
       <div className="mx-auto max-w-4xl overflow-hidden px-4 py-8">
         <OpenFileProvider onOpenFile={openFile}>
           <ChatMessageFeed
-            messages={parity?.shown ?? messages(state)}
+            messages={
+              costFooter
+                ? costFooterMessages(state)
+                : (parity?.shown ?? messages(state))
+            }
             managedTaskMessageId={parity?.taskId}
             session={
               parity
@@ -357,14 +423,21 @@ export function TranscriptFixture({
             onResendUserMessage={(id) => record("retry", id)}
             onDeleteMessage={(id) => record("delete", id)}
             onForkAssistantMessage={(id) => record("fork", id)}
-            modelOptions={[model]}
+            modelOptions={
+              costFooter ? [model, shortModel, estimatedModel] : [model]
+            }
             messageStartedAtMap={
               parity
                 ? {
                     user: "2026-12-27T00:00:00Z",
                     assistant: "2026-12-27T00:00:00Z",
                   }
-                : { assistant: "2026-12-27T00:00:00Z" }
+                : {
+                    assistant:
+                      state === "cost-footer-today"
+                        ? new Date().toISOString()
+                        : "2026-12-27T00:00:00Z",
+                  }
             }
             messageDurationMap={{ assistant: 42000 }}
           />

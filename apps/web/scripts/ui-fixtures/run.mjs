@@ -1418,6 +1418,69 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
   return geometry;
 }
 
+async function costFooterCheck(page, viewport, theme, state, name) {
+  await page.wait(
+    "document.querySelector('[data-find-msg-id=assistant] button[aria-label=\"Copy assistant response\"]')",
+  );
+  const snap = await page.evaluate(`(() => {
+    const copy=document.querySelector('[data-find-msg-id=assistant] button[aria-label="Copy assistant response"]');
+    const footer=copy.parentElement.parentElement, b=footer.getBoundingClientRect(), c=copy.getBoundingClientRect();
+    const usage=footer.querySelector('button[aria-label^="Show usage breakdown"]'), cost=usage?.querySelector('.tabular-nums'), t=footer.querySelector("time");
+    const r=cost?.getBoundingClientRect(), u=usage?.getBoundingClientRect(), tr=t?.getBoundingClientRect();
+    return {width:b.width,height:b.height,scrollWidth:footer.scrollWidth,footerRight:b.right,copyTop:c.top,usageTop:u?.top,timeTop:tr?.top,costRight:r?.right,costText:cost?.textContent,usageLabel:usage?.getAttribute('aria-label'),overflow:document.documentElement.scrollWidth>innerWidth};
+  })()`);
+  assert.ok(
+    !snap.overflow && snap.scrollWidth <= snap.width + 1,
+    "Footer contained " + JSON.stringify(snap),
+  );
+  const expected =
+    state === "cost-footer-tokens"
+      ? "1,999,999 tok"
+      : state === "cost-footer-large"
+        ? "$1,234.56"
+        : state === "cost-footer-zero"
+          ? "$0"
+          : state === "cost-footer-estimated"
+            ? "$0.0030"
+            : state === "cost-footer-no-breakdown"
+              ? undefined
+              : "$0.0123";
+  equal(snap.costText, expected, "Exact cost/token text");
+  if (
+    state === "cost-footer-short" ||
+    state === "cost-footer-today" ||
+    state === "cost-footer-zero"
+  )
+    assert.ok(
+      snap.height <= 32 && Math.abs(snap.copyTop - snap.usageTop) < 5,
+      "Common usage remains a single compact row",
+    );
+  if (state === "cost-footer-estimated")
+    assert.ok(
+      snap.usageLabel.includes(
+        "estimated base model cost before credit value adjustment",
+      ),
+    );
+  if (state === "cost-footer-no-breakdown")
+    assert.equal(snap.usageLabel, undefined);
+  if (expected) {
+    assert.ok(
+      snap.costRight <= snap.footerRight + 1,
+      "Whole value inside footer",
+    );
+    await activate(
+      page,
+      "document.querySelector('button[aria-label^=\"Show usage breakdown\"]')",
+    );
+    await bodyContains(page, "Turn Usage");
+    await press(page, "Escape");
+    await page.wait(
+      "document.activeElement.getAttribute('aria-label')?.startsWith('Show usage breakdown')",
+    );
+  }
+  await capture(page, name);
+  return snap;
+}
 async function managedParityCheck(page, viewport, theme, state, name) {
   await page.wait(
     "document.querySelector('[data-nav-msg-id=user] .sable-user-card')",
@@ -4125,6 +4188,25 @@ try {
           theme,
           state,
           chatNoticesCheck,
+        );
+  for (const viewport of viewports)
+    for (const theme of ["light", "dark"])
+      for (const state of [
+        "cost-footer-short",
+        "cost-footer-today",
+        "cost-footer-large",
+        "cost-footer-tokens",
+        "cost-footer-zero",
+        "cost-footer-estimated",
+        "cost-footer-no-breakdown",
+      ])
+        await runCase(
+          origin,
+          "transcript",
+          viewport,
+          theme,
+          state,
+          costFooterCheck,
         );
   for (const viewport of viewports)
     for (const theme of ["light", "dark"])
