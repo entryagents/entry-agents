@@ -8,6 +8,14 @@ import {
 } from "@/components/ui/sidebar";
 import type { WebAgentUIMessage } from "@/app/types";
 import type { SessionWithUnread } from "@/hooks/use-sessions";
+import {
+  buildAutomationTaskEnvelope,
+  buildReviewTaskEnvelope,
+} from "@/lib/automations/task-envelope";
+import {
+  buildManagedChatPresentation,
+  projectManagedChatMessages,
+} from "@/lib/chat/managed-chat-presentation";
 import type { ModelOption } from "@/lib/model-options";
 
 const path =
@@ -115,6 +123,110 @@ function messages(state: string): WebAgentUIMessage[] {
       : []),
   ];
 }
+function parityMessages(state: string): {
+  source: WebAgentUIMessage[];
+  shown: WebAgentUIMessage[];
+  taskId?: string;
+} {
+  const sha = "a".repeat(40);
+  const managed =
+    state === "managed-parity-review" || state === "managed-parity-automation";
+  const raw =
+    state === "managed-parity-review"
+      ? buildReviewTaskEnvelope({
+          customTask: false,
+          repoOwner: "fixture",
+          repoName: "repo",
+          prNumber: 12,
+          headSha: sha,
+          sandboxChecks: false,
+          requestedFocus: "Check the change",
+          customRules: "Fixture hidden review rules",
+        })
+      : state === "managed-parity-automation"
+        ? buildAutomationTaskEnvelope({
+            name: "Fixture",
+            prompt: "Check the build",
+            executionMode: "sandbox_free",
+            triggerType: "scheduled",
+            timezone: "Africa/Lagos",
+          })
+        : "Check the build";
+  const source: WebAgentUIMessage[] = [
+    { id: "user", role: "user", parts: [{ type: "text", text: raw }] },
+    {
+      id: "assistant",
+      role: "assistant",
+      parts: [
+        { type: "step-start" },
+        { type: "text", text: "Build result retained." },
+      ],
+    },
+    {
+      id: "followup",
+      role: "user",
+      parts: [{ type: "text", text: "Follow-up question." }],
+    },
+    {
+      id: "followup-answer",
+      role: "assistant",
+      parts: [{ type: "text", text: "Follow-up answer." }],
+    },
+  ];
+  if (state === "managed-parity-review") {
+    source[1] = {
+      id: "assistant",
+      role: "assistant",
+      parts: [
+        { type: "step-start" },
+        { type: "text", text: "Build result retained." },
+        { type: "step-start" },
+        { type: "reasoning", text: "Private terminal reasoning" },
+        { type: "text", text: "Private terminal narration" },
+        {
+          type: "tool-submit_pr_review",
+          toolCallId: "fixture-submit",
+          state: "output-available",
+          input: {},
+          output: { private: "Private terminal arguments" },
+        },
+      ] as WebAgentUIMessage["parts"],
+    };
+  }
+  const descriptor = !managed
+    ? undefined
+    : buildManagedChatPresentation(
+        state === "managed-parity-review"
+          ? {
+              kind: "pr_review",
+              repoOwner: "fixture",
+              repoName: "repo",
+              prNumber: 12,
+              headSha: sha,
+              triggerType: "pr_opened",
+              publication: {
+                runId: "review-run",
+                status: "completed",
+                verdict: "comment",
+                summary: "Verified review result.",
+                findings: [],
+                githubReviewId: "123",
+              },
+            }
+          : {
+              kind: "automation",
+              executionMode: "sandbox_free",
+              triggerType: "scheduled",
+            },
+        source,
+      );
+  const shown = projectManagedChatMessages(source, descriptor, false);
+  return {
+    source,
+    shown,
+    taskId: shown !== source ? descriptor?.taskMessageId : undefined,
+  };
+}
 const session: SessionWithUnread = {
   id: "fixture-session",
   projectId: null,
@@ -198,6 +310,9 @@ export function TranscriptFixture({
     value: { writeText: async (text: string) => record("clipboard", text) },
   });
   const openFile = (file: string) => record("open-file", file);
+  const parity = state.startsWith("managed-parity-")
+    ? parityMessages(state)
+    : undefined;
   return (
     <main
       style={{ width, maxWidth: "100%", margin: "0 auto" }}
@@ -206,7 +321,22 @@ export function TranscriptFixture({
       <div className="mx-auto max-w-4xl overflow-hidden px-4 py-8">
         <OpenFileProvider onOpenFile={openFile}>
           <ChatMessageFeed
-            messages={messages(state)}
+            messages={parity?.shown ?? messages(state)}
+            managedTaskMessageId={parity?.taskId}
+            session={
+              parity
+                ? {
+                    kind:
+                      state === "managed-parity-review" ||
+                      state === "managed-parity-unprojected"
+                        ? "pr_review"
+                        : state === "managed-parity-automation"
+                          ? "automation"
+                          : "interactive",
+                    readOnlyGithub: state === "managed-parity-readonly-github",
+                  }
+                : undefined
+            }
             isStreaming={state === "active"}
             isAwaitingInput={state === "awaiting"}
             showThinkingIndicator={state === "queued" || state === "reconnect"}
@@ -228,7 +358,14 @@ export function TranscriptFixture({
             onDeleteMessage={(id) => record("delete", id)}
             onForkAssistantMessage={(id) => record("fork", id)}
             modelOptions={[model]}
-            messageStartedAtMap={{ assistant: "2026-12-27T00:00:00Z" }}
+            messageStartedAtMap={
+              parity
+                ? {
+                    user: "2026-12-27T00:00:00Z",
+                    assistant: "2026-12-27T00:00:00Z",
+                  }
+                : { assistant: "2026-12-27T00:00:00Z" }
+            }
             messageDurationMap={{ assistant: 42000 }}
           />
         </OpenFileProvider>

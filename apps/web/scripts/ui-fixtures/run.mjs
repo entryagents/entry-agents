@@ -11,6 +11,9 @@ const webRoot = resolve(import.meta.dirname, "../..");
 const outputArg = process.argv.find((arg) => arg.startsWith("--output="));
 const mutateSpacing = process.argv.includes("--mutate=spacing");
 const newSaveBaseline = process.argv.includes("--new-save-baseline");
+const managedParityBaseline = process.argv.includes(
+  "--managed-parity-baseline",
+);
 const reviewDraftBaseline = process.argv.includes("--review-draft-baseline");
 const match = process.argv
   .find((arg) => arg.startsWith("--match="))
@@ -1413,6 +1416,116 @@ async function chatNoticesCheck(page, viewport, theme, state, name) {
   );
   await capture(page, name);
   return geometry;
+}
+
+async function managedParityCheck(page, viewport, theme, state, name) {
+  await page.wait(
+    "document.querySelector('[data-nav-msg-id=user] .sable-user-card')",
+  );
+  const managed =
+    state === "managed-parity-review" || state === "managed-parity-automation";
+  const unprojected = state === "managed-parity-unprojected";
+  const isolated =
+    managed || unprojected || state === "managed-parity-readonly-github";
+  const root = "[data-nav-msg-id=user]";
+  const snap = await page.evaluate(`(() => {
+    const root=document.querySelector('${root}'), bubble=root.querySelector('.sable-user-card');
+    const followup=document.querySelector('[data-nav-msg-id=followup]');
+    return {task:bubble.innerText, rootCopy:!!root.querySelector('button[aria-label="Copy message"]'), timestamp:root.querySelector('time')?.dateTime??null, followupActions:[...followup.querySelectorAll('button')].map(b=>b.getAttribute('aria-label')), rootActions:[...root.querySelectorAll('button')].map(b=>b.getAttribute('aria-label')), bubbleRole:bubble.getAttribute('role'), followupCopy:!!followup.querySelector('button[aria-label="Copy message"]'), forks:document.querySelectorAll('button[aria-label="Fork conversation from this response"]').length, assistantCopies:document.querySelectorAll('button[aria-label="Copy assistant response"]').length, overflow:document.documentElement.scrollWidth>innerWidth};
+  })()`);
+  assert.equal(snap.overflow, false);
+  assert.equal(snap.assistantCopies, 2);
+  assert.equal(snap.followupCopy, true);
+  assert.ok(
+    snap.followupActions.includes("Rewind to here"),
+    "Follow-up retains ordinary rewind action",
+  );
+  assert.equal(
+    snap.timestamp,
+    (managedParityBaseline && managed) || unprojected
+      ? null
+      : "2026-12-27T00:00:00.000Z",
+    "Task's recorded timestamp is retained when safe copy actions are shown",
+  );
+  assert.ok(
+    !snap.task.includes("taskType") &&
+      !snap.task.includes("Fixture hidden review rules"),
+  );
+  if (managed && managedParityBaseline) {
+    equal(snap.rootCopy, false, "Pre-fix managed task cannot copy");
+    equal(snap.forks, 2, "Pre-fix impossible managed forks offered");
+  } else if (unprojected) {
+    equal(
+      snap.rootCopy,
+      false,
+      "No new raw-copy action for unprojected managed root",
+    );
+    equal(
+      snap.rootActions,
+      [],
+      "Missing task receipt does not unlock root mutation",
+    );
+    equal(snap.forks, 0, "Isolated fork unavailable without task projection");
+  } else {
+    equal(snap.rootCopy, true, "Visible task is copyable");
+    equal(snap.forks, isolated ? 0 : 2, "Fork matches server policy");
+    await activate(
+      page,
+      `document.querySelector('${root} button[aria-label="Copy message"]')`,
+    );
+    const copied = await page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='copy-user').at(-1)[1]",
+    );
+    equal(
+      copied,
+      {
+        id: "user",
+        text:
+          state === "managed-parity-review"
+            ? "Review pull request fixture/repo #12.\n\nCommit: aaaaaaa\n\nFocus: Check the change"
+            : "Check the build",
+      },
+      "Copy projected text, never raw envelope",
+    );
+    if (managed)
+      equal(
+        snap.rootActions,
+        ["Copy message"],
+        "No edit/retry/rewind for immutable task",
+      );
+    else if (!isolated) {
+      await activate(
+        page,
+        "document.querySelector('button[aria-label=\"Fork conversation from this response\"]')",
+      );
+      equal(
+        await page.evaluate(
+          "window.fixtureCalls.filter(c=>c[0]==='fork').at(-1)[1]",
+        ),
+        "assistant",
+        "Ordinary fork callback works",
+      );
+    }
+  }
+  if (state === "managed-parity-review") {
+    const body = await page.evaluate("document.body.innerText");
+    assert.ok(body.includes("Verified review result."));
+    assert.ok(!body.includes("Private terminal"));
+    await activate(
+      page,
+      "document.querySelector('button[aria-label=\"Copy assistant response\"]')",
+    );
+    const copied = await page.evaluate(
+      "window.fixtureCalls.filter(c=>c[0]==='copy-assistant').at(-1)[1]",
+    );
+    assert.ok(
+      copied.text.includes("Build result retained.") &&
+        copied.text.includes("Verified review result.") &&
+        !copied.text.includes("Private terminal"),
+    );
+  }
+  await capture(page, name);
+  return snap;
 }
 
 async function transcriptCheck(page, viewport, theme, state, name) {
@@ -4012,6 +4125,23 @@ try {
           theme,
           state,
           chatNoticesCheck,
+        );
+  for (const viewport of viewports)
+    for (const theme of ["light", "dark"])
+      for (const state of [
+        "managed-parity-interactive",
+        "managed-parity-review",
+        "managed-parity-automation",
+        "managed-parity-unprojected",
+        "managed-parity-readonly-github",
+      ])
+        await runCase(
+          origin,
+          "transcript",
+          viewport,
+          theme,
+          state,
+          managedParityCheck,
         );
   for (const viewport of [viewports[0], viewports[2]])
     for (const theme of ["light", "dark"]) {

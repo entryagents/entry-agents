@@ -33,6 +33,8 @@ import {
   shouldRenderGitDataPart,
 } from "@/lib/chat-streaming-state";
 import { cn } from "@/lib/utils";
+import { isIsolatedRunSession } from "@/lib/chat/isolated-run-session";
+import type { Session } from "@/lib/db/schema";
 import { GitDataPartCard } from "./git-data-part-card";
 import "./sable-timeline.css";
 import type {
@@ -131,6 +133,8 @@ function getToolPartName(part: WebAgentUIMessagePart): string | undefined {
 export interface ChatMessageFeedProps {
   messages: WebAgentUIMessage[];
   managedTaskMessageId?: string;
+  /** Scope supplied by the owning session, not inferred from task text. */
+  session?: Pick<Session, "kind" | "readOnlyGithub">;
   isStreaming?: boolean;
   onOpenFile?: (filePath: string) => void;
   activeApprovalId?: string | null;
@@ -206,6 +210,8 @@ interface ChatMessageRowProps {
   startedAt: string | null;
   cwd?: string;
   readOnly: boolean;
+  immutableManagedTask: boolean;
+  projectedManagedTask: boolean;
   isActionsActive: boolean;
   onToggleActions: (messageId: string) => void;
   workspaceStatusMessage?: string;
@@ -244,6 +250,8 @@ const ChatMessageRow = memo(function ChatMessageRow({
   startedAt,
   cwd,
   readOnly,
+  immutableManagedTask,
+  projectedManagedTask,
   isActionsActive,
   onToggleActions,
   workspaceStatusMessage,
@@ -646,6 +654,14 @@ const ChatMessageRow = memo(function ChatMessageRow({
     );
   }
 
+  const canModifyUser = !readOnly && !immutableManagedTask;
+  // A managed task is immutable, but its verified display text is safe to
+  // copy. Never turn a missing/mismatched presentation into a raw-copy action.
+  const canCopyUser =
+    !readOnly &&
+    Boolean(onCopyUserMessage) &&
+    (!immutableManagedTask || projectedManagedTask);
+  const canShowUserActions = canModifyUser || canCopyUser;
   const orderedUserGroups = [
     ...groups.filter(
       (g) =>
@@ -677,7 +693,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
               className="flex min-w-0 justify-end py-2"
             >
               <div className="group flex w-fit min-w-0 max-w-[85%] sm:max-w-[80%] flex-col items-end">
-                {readOnly ? (
+                {!canShowUserActions ? (
                   <div className={userCardClass}>
                     <UserMessageFold text={p.text} />
                   </div>
@@ -703,7 +719,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
                     <UserMessageFold text={p.text} />
                   </div>
                 )}
-                {!readOnly && group.index === 0 && (
+                {canShowUserActions && group.index === 0 && (
                   <div
                     data-open={userPopoverOpen || undefined}
                     className={cn(
@@ -711,7 +727,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
                       (isActionsActive || userPopoverOpen) && "opacity-100",
                     )}
                   >
-                    {onCopyUserMessage && (
+                    {canCopyUser && onCopyUserMessage && (
                       <button
                         type="button"
                         onClick={(event) => {
@@ -728,17 +744,19 @@ const ChatMessageRow = memo(function ChatMessageRow({
                         )}
                       </button>
                     )}
-                    <UserMessageAgain
-                      messageId={m.id}
-                      isLast={isLastUserMessage}
-                      disabled={hasMessageActionInFlight}
-                      isEditing={isEditingUser}
-                      isRetrying={isResendingUser}
-                      onEditAndSendAgain={onEditUserMessage}
-                      onRetry={onResendUserMessage}
-                      onPopoverOpenChange={setUserPopoverOpen}
-                    />
-                    {onDeleteMessage && (
+                    {canModifyUser && (
+                      <UserMessageAgain
+                        messageId={m.id}
+                        isLast={isLastUserMessage}
+                        disabled={hasMessageActionInFlight}
+                        isEditing={isEditingUser}
+                        isRetrying={isResendingUser}
+                        onEditAndSendAgain={onEditUserMessage}
+                        onRetry={onResendUserMessage}
+                        onPopoverOpenChange={setUserPopoverOpen}
+                      />
+                    )}
+                    {canModifyUser && onDeleteMessage && (
                       <UserMessageRewind
                         messageId={m.id}
                         disabled={hasMessageActionInFlight}
@@ -768,6 +786,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
 export const ChatMessageFeed = memo(function ChatMessageFeed({
   messages,
   managedTaskMessageId,
+  session,
   isStreaming = false,
   onOpenFile,
   activeApprovalId = null,
@@ -804,6 +823,14 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
   isAwaitingInput = false,
   onSwitchModel,
 }: ChatMessageFeedProps) {
+  const isolatedRun = session ? isIsolatedRunSession(session) : false;
+  const managedRootId =
+    session?.kind === "automation" || session?.kind === "pr_review"
+      ? messages[0]?.role === "user"
+        ? messages[0].id
+        : undefined
+      : managedTaskMessageId;
+
   const [activeMessageActionsId, setActiveMessageActionsId] = useState<
     string | null
   >(null);
@@ -1049,7 +1076,9 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
                     onOpenSubagentTab={onOpenSubagentTab}
                     onCopyAssistantMessage={onCopyAssistantMessage}
                     isCopiedAssistant={copiedAssistantMessageId === m.id}
-                    onForkAssistantMessage={onForkAssistantMessage}
+                    onForkAssistantMessage={
+                      isolatedRun ? undefined : onForkAssistantMessage
+                    }
                     isForkingAssistant={forkingAssistantMessageId === m.id}
                     onCopyUserMessage={onCopyUserMessage}
                     isCopiedUser={copiedUserMessageId === m.id}
@@ -1077,7 +1106,9 @@ export const ChatMessageFeed = memo(function ChatMessageFeed({
                         : null)
                     }
                     cwd={cwd}
-                    readOnly={readOnly || m.id === managedTaskMessageId}
+                    readOnly={readOnly}
+                    immutableManagedTask={m.id === managedRootId}
+                    projectedManagedTask={m.id === managedTaskMessageId}
                     isActionsActive={activeMessageActionsId === m.id}
                     onToggleActions={handleToggleActions}
                     workspaceStatusMessage={

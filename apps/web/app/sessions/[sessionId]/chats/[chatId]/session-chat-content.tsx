@@ -3976,8 +3976,11 @@ export function SessionChatContent({
                         <ChatMessageFeed
                           cwd={sandboxCwd}
                           messages={presentationMessages}
+                          session={session}
                           managedTaskMessageId={
-                            managedChatPresentation?.taskMessageId
+                            presentationMessages !== renderMessages
+                              ? managedChatPresentation?.taskMessageId
+                              : undefined
                           }
                           isStreaming={effectiveStatus === "streaming"}
                           onOpenFile={openFileTab}
