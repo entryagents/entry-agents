@@ -386,3 +386,66 @@ describe("StreamDivergenceTracker", () => {
     ).toEqual({ kind: "none" });
   });
 });
+
+describe("same-run divergence regressions", () => {
+  test("unseen progress from an old run cannot trigger reconnect on a newly matched run", () => {
+    const tracker = new StreamDivergenceTracker();
+    const probe = (now: number, run: string, revision: number) =>
+      tracker.evaluate({
+        now,
+        serverUpdatedAt: new Date(now).toISOString(),
+        serverAssistantCheckpointRevision: revision,
+        serverActiveStreamId: run,
+        clientActiveWorkflowRunId: run,
+        clientLastUiChunkAt: 99_000,
+        clientLastTransportByteAt: now,
+        inFlightStartedAt: 90_000,
+        isVisibilityRecovery: false,
+      });
+    expect(probe(100_000, "wrun_old", 7)).toEqual({ kind: "none" });
+    expect(probe(102_500, "wrun_old", 8)).toEqual({ kind: "none" });
+    // A continuation updates both transport and server run identity before the poll.
+    expect(probe(105_000, "wrun_new", 9)).toEqual({ kind: "none" });
+    expect(probe(110_000, "wrun_new", 9)).toEqual({ kind: "none" });
+    // Real progress on the new run remains detectable.
+    expect(probe(112_500, "wrun_new", 10)).toEqual({ kind: "none" });
+    expect(probe(115_000, "wrun_new", 11)).toEqual({
+      kind: "reconnect",
+      reason: "server-ahead-of-stream",
+    });
+  });
+
+  test("out-of-order legacy timestamps do not count as unseen progress", () => {
+    const tracker = new StreamDivergenceTracker();
+    const probe = (now: number, serverUpdatedAt: string) =>
+      tracker.evaluate({
+        now,
+        serverUpdatedAt,
+        serverActiveStreamId: "wrun_same",
+        clientActiveWorkflowRunId: "wrun_same",
+        clientLastUiChunkAt: 99_000,
+        clientLastTransportByteAt: now,
+        inFlightStartedAt: 90_000,
+        isVisibilityRecovery: false,
+      });
+    expect(probe(100_000, "2026-12-29T00:00:02.000Z")).toEqual({
+      kind: "none",
+    });
+    expect(probe(102_500, "2026-12-29T00:00:01.000Z")).toEqual({
+      kind: "none",
+    });
+    expect(probe(105_000, "2026-12-29T00:00:02.000Z")).toEqual({
+      kind: "none",
+    });
+    expect(probe(110_000, "2026-12-29T00:00:02.000Z")).toEqual({
+      kind: "none",
+    });
+    expect(probe(112_500, "2026-12-29T00:00:03.000Z")).toEqual({
+      kind: "none",
+    });
+    expect(probe(115_000, "2026-12-29T00:00:04.000Z")).toEqual({
+      kind: "reconnect",
+      reason: "server-ahead-of-stream",
+    });
+  });
+});

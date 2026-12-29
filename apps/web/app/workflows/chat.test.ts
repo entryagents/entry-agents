@@ -1750,6 +1750,250 @@ describe("runAgentWorkflow", () => {
     expect(spies.persistAssistantMessage).not.toHaveBeenCalled();
   });
 
+  (
+    [
+      ["complete", 10000, 5, 0.01001],
+      ["explicit-zero", 0, 5, 0.00001],
+      ["missing-input", undefined, 5, 0.00001],
+      ["missing-output", 10000, undefined, 0.01],
+      ["missing-both", undefined, undefined, 0],
+    ] as const
+  ).forEach(([name, input, output, cost]) => {
+    test(`required normalized usage ${name}`, async () => {
+      mockModelCostCatalog = [
+        {
+          id: "gpt-4",
+          name: "Synthetic",
+          modelType: "language",
+          cost: { input: 1, output: 2 },
+        },
+      ];
+      let providerCalls = 0;
+      const model = new MockLanguageModelV3({
+        modelId: "gpt-4",
+        doStream: async () => {
+          providerCalls++;
+          return {
+            stream: simulateReadableStream({
+              initialDelayInMs: null,
+              chunkDelayInMs: null,
+              chunks: [
+                { type: "stream-start", warnings: [] },
+                { type: "text-start", id: "result" },
+                {
+                  type: "text-delta",
+                  id: "result",
+                  delta: "Visible verified result",
+                },
+                { type: "text-end", id: "result" },
+                {
+                  type: "finish",
+                  finishReason: { unified: "stop", raw: "stop" },
+                  usage: {
+                    inputTokens: {
+                      total: input,
+                      noCache: input,
+                      cacheRead: 0,
+                      cacheWrite: undefined,
+                    },
+                    outputTokens: { total: output, text: output, reasoning: 0 },
+                  },
+                },
+              ],
+            }),
+          };
+        },
+      });
+      sdkStreamFixture = () =>
+        realAiModule.streamText({
+          model,
+          prompt: "Synthetic required usage",
+          stopWhen: realAiModule.stepCountIs(1),
+        });
+      await runAgentWorkflow(makeOptions());
+      expect(providerCalls).toBe(1);
+      expect(
+        meteredDebits.mock.calls.reduce((sum, c) => sum + c[1], 0),
+      ).toBeCloseTo(cost, 8);
+      const final = spies.persistFinalAssistantMessage.mock.calls.at(
+        -1,
+      )?.[1] as WebAgentUIMessage;
+      expect(final.parts).toContainEqual(
+        expect.objectContaining({
+          type: "text",
+          text: "Visible verified result",
+        }),
+      );
+      if (input === undefined || output === undefined) {
+        const notice = final.metadata?.turnError;
+        expect(notice).toContain("lower bound");
+        expect(spies.persistFinalAssistantMessage.mock.calls.at(-1)?.[3]).toBe(
+          "failed",
+        );
+        expect(spies.reconcileSessionStatusStep).toHaveBeenCalledWith(
+          "session-1",
+          "failed",
+          expect.objectContaining({ finishReason: "usage_unverified" }),
+          notice,
+        );
+        const usage = spies.recordWorkflowUsage.mock.calls as unknown[][];
+        expect(usage.at(-1)?.[5]).toMatchObject({
+          status: "failed",
+          errorMessage: notice,
+        });
+        expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+        expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+      } else {
+        expect(final.metadata?.turnError).toBeUndefined();
+        expect(
+          spies.persistFinalAssistantMessage.mock.calls.at(-1)?.[3],
+        ).toBeUndefined();
+        expect(spies.reconcileSessionStatusStep).toHaveBeenCalledWith(
+          "session-1",
+          "completed",
+          expect.objectContaining({ finishReason: "stop" }),
+        );
+        const usage = spies.recordWorkflowUsage.mock.calls as unknown[][];
+        expect(usage.at(-1)?.[5]).toMatchObject({ status: "completed" });
+      }
+    });
+  });
+
+  (["interactive", "review", "automation"] as const).forEach((kind) => {
+    test(`required usage tool checkpoint ${kind}`, async () => {
+      mockModelCostCatalog = [
+        {
+          id: "gpt-4",
+          name: "Synthetic",
+          modelType: "language",
+          cost: { input: 1, output: 2 },
+        },
+      ];
+      let providerCalls = 0;
+      let toolCalls = 0;
+      const input = undefined;
+      const output = 5;
+      const cost = 0.00001;
+      const model = new MockLanguageModelV3({
+        modelId: "gpt-4",
+        doStream: async () => {
+          providerCalls++;
+          return {
+            stream: simulateReadableStream({
+              initialDelayInMs: null,
+              chunkDelayInMs: null,
+              chunks: [
+                { type: "stream-start", warnings: [] },
+                { type: "text-start", id: "result" },
+                {
+                  type: "text-delta",
+                  id: "result",
+                  delta: "Visible verified result",
+                },
+                { type: "text-end", id: "result" },
+                {
+                  type: "tool-call",
+                  toolCallId: "required-fixture-call",
+                  toolName: "fixture_tool",
+                  input: "{}",
+                },
+                {
+                  type: "finish",
+                  finishReason: { unified: "tool-calls", raw: "tool_calls" },
+                  usage: {
+                    inputTokens: {
+                      total: input,
+                      noCache: input,
+                      cacheRead: 0,
+                      cacheWrite: undefined,
+                    },
+                    outputTokens: { total: output, text: output, reasoning: 0 },
+                  },
+                },
+              ],
+            }),
+          };
+        },
+      });
+      sdkStreamFixture = () =>
+        realAiModule.streamText({
+          model,
+          prompt: "Synthetic required usage",
+          stopWhen: realAiModule.stepCountIs(1),
+          tools: {
+            fixture_tool: realAiModule.tool({
+              inputSchema: z.object({}),
+              execute: async () => {
+                toolCalls++;
+                return { ok: true };
+              },
+            }),
+          },
+        });
+      await runAgentWorkflow(
+        makeOptions(
+          kind === "review"
+            ? { prReviewRunId: "review-test", unattended: true, maxSteps: 10 }
+            : kind === "automation"
+              ? {
+                  automationRunId: "run-test",
+                  automationId: "auto-test",
+                  unattended: true,
+                  maxSteps: 10,
+                }
+              : { maxSteps: 10 },
+        ),
+      );
+      expect(toolCalls).toBe(1);
+      expect(providerCalls).toBe(1);
+      expect(
+        meteredDebits.mock.calls.reduce((sum, c) => sum + c[1], 0),
+      ).toBeCloseTo(cost, 8);
+      const final = spies.persistFinalAssistantMessage.mock.calls.at(
+        -1,
+      )?.[1] as WebAgentUIMessage;
+      expect(final.parts).toContainEqual(
+        expect.objectContaining({
+          type: "text",
+          text: "Visible verified result",
+        }),
+      );
+      if (input === undefined || output === undefined) {
+        const notice = final.metadata?.turnError;
+        expect(notice).toContain("lower bound");
+        expect(spies.persistFinalAssistantMessage.mock.calls.at(-1)?.[3]).toBe(
+          "failed",
+        );
+        expect(spies.reconcileSessionStatusStep).toHaveBeenCalledWith(
+          "session-1",
+          "failed",
+          expect.objectContaining({ finishReason: "usage_unverified" }),
+          notice,
+        );
+        const usage = spies.recordWorkflowUsage.mock.calls as unknown[][];
+        expect(usage.at(-1)?.[5]).toMatchObject({
+          status: "failed",
+          errorMessage: notice,
+        });
+        expect(spies.startNextQueuedWorkflowStep).not.toHaveBeenCalled();
+        expect(spies.runAutoCommitStep).not.toHaveBeenCalled();
+      } else expect(final.metadata?.turnError).toBeUndefined();
+      expect(final.parts).toContainEqual(
+        expect.objectContaining({
+          type: "tool-fixture_tool",
+          state: "output-available",
+        }),
+      );
+      if (kind !== "interactive")
+        expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+          expect.objectContaining({
+            workflowStatus: "failed",
+            assistantText: "",
+          }),
+        );
+    });
+  });
+
   test("runtime session control reads omit unused cached diff without changing live permission or provider/tool work", async () => {
     sessionReadProbe = [];
     testSessionRecord.permissionModeOverride = "ask";
@@ -5002,6 +5246,54 @@ describe("runAgentWorkflow", () => {
     } finally {
       console.warn = oldWarn;
     }
+  });
+
+  test("required usage survives completed-step recovery and prevents managed publication", async () => {
+    agentFinishReason = "stop";
+    agentPostFinishFault = true;
+    const marker = "Synthetic saved response";
+    agentAssistantParts = [{ type: "text", text: marker }];
+    agentResponseMessages = [];
+    agentResponse = { messages: agentResponseMessages };
+    agentStreamParts = [
+      { type: "start-step" },
+      { type: "text-start", id: "t" },
+      { type: "text-delta", id: "t", delta: marker },
+      { type: "text-end", id: "t" },
+      {
+        type: "finish-step",
+        finishReason: "stop",
+        usage: { ...agentTotalUsage, inputTokens: undefined },
+      },
+    ];
+    await runAgentWorkflow(
+      makeOptions({
+        prReviewRunId: "review-usage-recovery",
+        unattended: true,
+      }),
+    );
+    expect(agentPostFinishFaults).toBe(1);
+    expect(agentStreamAttempts).toBe(1);
+    expect(spies.persistFinalAssistantMessage).toHaveBeenCalledWith(
+      "chat-1",
+      expect.objectContaining({
+        parts: expect.arrayContaining([
+          expect.objectContaining({ type: "text", text: marker }),
+        ]),
+        metadata: expect.objectContaining({
+          turnError: expect.stringContaining("lower bound"),
+        }),
+      }),
+      "wrun_test-123",
+      "failed",
+    );
+    expect(spies.finalizeAutomationOrPrReviewRunStep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workflowStatus: "failed",
+        assistantText: "",
+        errorMessage: expect.stringContaining("complete usage"),
+      }),
+    );
   });
 
   test("other-finish completed-step recovery emits bounded provenance without replaying the partial tool", async () => {

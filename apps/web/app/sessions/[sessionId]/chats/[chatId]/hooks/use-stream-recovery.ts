@@ -294,6 +294,11 @@ export function useStreamRecovery({
             details: {
               reason: divergence.reason,
               serverUpdatedAt: serverChat.updatedAt,
+              progressSignal:
+                effectiveCheckpointRevision === undefined
+                  ? "legacy-timestamp"
+                  : "checkpoint-revision",
+              serverAssistantCheckpointRevision: effectiveCheckpointRevision,
               clientRunId: clientActiveWorkflowRunId,
               serverRunId: serverChat.activeStreamId ?? null,
               lastChunkAgeMs:

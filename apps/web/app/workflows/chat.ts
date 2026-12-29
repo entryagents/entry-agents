@@ -4382,6 +4382,16 @@ export async function runAgentWorkflow(options: Options) {
         break;
       }
 
+      if (
+        "requiredUsageUnverified" in result &&
+        result.requiredUsageUnverified &&
+        !wasAborted &&
+        !result.stepWasAborted
+      ) {
+        explicitStopCause = "usage_unverified";
+        break;
+      }
+
       if (wasAborted || result.stepWasAborted) {
         console.warn(
           `[chat-workflow] Step was aborted for chat ${options.chatId}. Stopping workflow execution immediately.`,
@@ -4902,6 +4912,10 @@ export async function runAgentWorkflow(options: Options) {
         pendingAssistantResponse.parts,
       ),
     };
+    const usageVerificationNotice =
+      explicitStopCause === "usage_unverified"
+        ? "The model did not report complete usage. Saved progress is available; the recorded cost is a lower bound."
+        : undefined;
     const isManagedAutomatedRun = Boolean(
       options.automationRunId || options.prReviewRunId,
     );
@@ -4953,7 +4967,7 @@ export async function runAgentWorkflow(options: Options) {
       ? invalidReviewSubmissionNotice
       : exhaustedMaxSteps
         ? stepBudgetNotice
-        : managedMissingTerminalNotice;
+        : (usageVerificationNotice ?? managedMissingTerminalNotice);
     terminalStopCause = resolveWorkflowStopCause({
       ...turnCompletionInput,
       hasPendingApproval: pendingAssistantResponse.parts.some(
@@ -5004,7 +5018,16 @@ export async function runAgentWorkflow(options: Options) {
             managedMissingTerminalNotice,
           )
         : null;
-    if (managedMissingTerminalNotice) {
+    if (usageVerificationNotice) {
+      pendingAssistantResponse = {
+        ...pendingAssistantResponse,
+        metadata: {
+          ...pendingAssistantResponse.metadata,
+          turnError: usageVerificationNotice,
+        },
+      };
+    }
+    if (managedMissingTerminalNotice && !usageVerificationNotice) {
       pendingAssistantResponse = {
         ...pendingAssistantResponse,
         parts: managedReceipt
@@ -5230,7 +5253,15 @@ export async function runAgentWorkflow(options: Options) {
       ).catch(() => {});
     }
 
-    if (managedMissingTerminalNotice) {
+    if (usageVerificationNotice) {
+      workflowStatus = "failed";
+      await sendStepBudgetNotice(
+        writable,
+        usageVerificationNotice,
+        false,
+      ).catch(() => {});
+    }
+    if (managedMissingTerminalNotice && !usageVerificationNotice) {
       workflowStatus = "failed";
       await sendStepBudgetNotice(
         writable,
@@ -5676,6 +5707,9 @@ export async function runAgentWorkflow(options: Options) {
                   ? {
                       errorMessage:
                         setupBlockedReason ??
+                        (terminalStopCause === "usage_unverified"
+                          ? "The model did not report complete usage; verification required."
+                          : undefined) ??
                         managedMissingTerminalNotice ??
                         (invalidReviewSubmission
                           ? invalidReviewSubmissionNotice
@@ -6149,6 +6183,7 @@ const runAgentStep = async (
     string,
     WebAgentUIMessage["parts"][number]
   >();
+  let requiredUsageUnverified = false;
   let lastStepUsage: LanguageModelUsage | undefined;
   let lastStepCost: number | undefined;
   let stepFinishReasons: WebAgentStepFinishMetadata[] = [];
@@ -8083,6 +8118,28 @@ const runAgentStep = async (
                 streamPart.providerMetadata,
               );
               lastStepUsage = enrichedStepUsage;
+              const validRequiredUsage = (tokens: number | undefined) =>
+                typeof tokens === "number" &&
+                Number.isSafeInteger(tokens) &&
+                tokens >= 0;
+              if (
+                streamPart.finishReason !== "error" &&
+                (!validRequiredUsage(enrichedStepUsage?.inputTokens) ||
+                  !validRequiredUsage(enrichedStepUsage?.outputTokens))
+              ) {
+                requiredUsageUnverified = true;
+                console.warn("[workflow] Required model usage unverified", {
+                  workflowRunId,
+                  stepNumber,
+                  modelId,
+                  missingInput: !validRequiredUsage(
+                    enrichedStepUsage?.inputTokens,
+                  ),
+                  missingOutput: !validRequiredUsage(
+                    enrichedStepUsage?.outputTokens,
+                  ),
+                });
+              }
               if (enrichedStepUsage) {
                 totalMessageUsage = totalMessageUsage
                   ? addLanguageModelUsage(totalMessageUsage, enrichedStepUsage)
@@ -8896,6 +8953,7 @@ const runAgentStep = async (
       !creditExhausted &&
       !windowExhausted &&
       !turnSpendCapped &&
+      !requiredUsageUnverified &&
       safeToRetryEmptyStep &&
       (inStreamErrorText !== undefined ||
         finishReason === "error" ||
@@ -9003,6 +9061,9 @@ const runAgentStep = async (
       rawFinishReason,
       stepUsage: rawStepUsageIncludesExisting ? lastStepUsage : stepUsage,
       stepCost: stepsCost,
+      ...(requiredUsageUnverified
+        ? { requiredUsageUnverified: true as const }
+        : {}),
       stepWasAborted: abortController.signal.aborted || postStepCancelled,
       checkpointPersisted: true,
       postStepCancellationChecked: true,
@@ -9201,6 +9262,7 @@ const runAgentStep = async (
     const mayHaveExecutedTool =
       freshPartialEvidence.toolStarted || liveStepToolParts.size > 0;
     const maySafelyRetry =
+      !requiredUsageUnverified &&
       !stepMetadataUnconfirmed &&
       canRetryInterruptedStep({
         visibleText: hasVisiblePartialText,
@@ -9330,6 +9392,9 @@ const runAgentStep = async (
         rawFinishReason: stepFinishReasons.at(-1)?.rawFinishReason,
         stepUsage: lastStepUsage,
         stepCost: lastStepCost,
+        ...(requiredUsageUnverified
+          ? { requiredUsageUnverified: true as const }
+          : {}),
         stepWasAborted: abortController.signal.aborted || postStepCancelled,
         checkpointPersisted: true,
         postStepCancellationChecked: true,

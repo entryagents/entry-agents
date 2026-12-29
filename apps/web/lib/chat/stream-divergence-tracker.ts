@@ -58,7 +58,8 @@ const DEAD_SOCKET_COOLDOWN_MS = 8_000;
  *    -> Returns `{ kind: "reconnect", reason: "dead-socket" }`.
  */
 export class StreamDivergenceTracker {
-  private lastSeenServerUpdatedAt: string | null = null;
+  private lastSeenServerUpdatedAt: number | null = null;
+  private progressRunId: string | null = null;
   private lastSeenServerRevision: number | null = null;
   private progressMode: "revision" | "legacy" | null = null;
   private lastSeenClientUiChunkAt = 0;
@@ -68,6 +69,7 @@ export class StreamDivergenceTracker {
 
   reset(): void {
     this.lastSeenServerUpdatedAt = null;
+    this.progressRunId = null;
     this.lastSeenServerRevision = null;
     this.progressMode = null;
     this.lastSeenClientUiChunkAt = 0;
@@ -92,6 +94,17 @@ export class StreamDivergenceTracker {
     const hasActiveServerStream =
       typeof serverActiveStreamId === "string" &&
       serverActiveStreamId.length > 0;
+
+    // A matched continuation may arrive between probes. Never attribute
+    // outstanding checkpoint progress from the previous run to its successor.
+    const progressRunId = hasActiveServerStream ? serverActiveStreamId : null;
+    if (this.progressRunId !== progressRunId) {
+      this.progressRunId = progressRunId;
+      this.lastSeenServerUpdatedAt = null;
+      this.lastSeenServerRevision = null;
+      this.unseenServerAdvanceCount = 0;
+      this.firstUnseenAdvanceLocalAt = null;
+    }
 
     // 1. Authoritative run handoff mismatch: server moved to a new workflow run
     //    (e.g. segment continuation) while the browser is still reading an older run.
@@ -138,13 +151,16 @@ export class StreamDivergenceTracker {
         }
         // Stale/out-of-order smaller values never rewind our baseline.
       }
-    } else if (
-      typeof serverUpdatedAt === "string" &&
-      serverUpdatedAt.length > 0 &&
-      serverUpdatedAt !== this.lastSeenServerUpdatedAt
-    ) {
-      serverAdvanced = this.lastSeenServerUpdatedAt !== null;
-      this.lastSeenServerUpdatedAt = serverUpdatedAt;
+    } else if (typeof serverUpdatedAt === "string") {
+      const timestamp = Date.parse(serverUpdatedAt);
+      if (Number.isFinite(timestamp)) {
+        if (this.lastSeenServerUpdatedAt === null) {
+          this.lastSeenServerUpdatedAt = timestamp;
+        } else if (timestamp > this.lastSeenServerUpdatedAt) {
+          serverAdvanced = true;
+          this.lastSeenServerUpdatedAt = timestamp;
+        }
+      }
     }
 
     if (clientLastUiChunkAt > this.lastSeenClientUiChunkAt) {
