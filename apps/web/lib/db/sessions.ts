@@ -7,6 +7,7 @@ import {
   eq,
   inArray,
   isNull,
+  isNotNull,
   ne,
   notLike,
   or,
@@ -962,7 +963,27 @@ export async function getChatById(
  * Get all chats for a session, ordered by most recent activity first.
  * Activity is tracked on chats.updatedAt and updated when new messages arrive.
  */
-export async function getChatsBySessionId(sessionId: string) {
+export function getChatsBySessionId(
+  sessionId: string,
+  options: { activeStreamsOnly: true },
+): Promise<Array<Pick<typeof chats.$inferSelect, "id" | "activeStreamId">>>;
+export function getChatsBySessionId(
+  sessionId: string,
+): Promise<Array<typeof chats.$inferSelect>>;
+export async function getChatsBySessionId(
+  sessionId: string,
+  options?: { activeStreamsOnly: true },
+) {
+  if (options?.activeStreamsOnly) {
+    return db.query.chats.findMany({
+      columns: { id: true, activeStreamId: true },
+      where: and(
+        eq(chats.sessionId, sessionId),
+        isNotNull(chats.activeStreamId),
+      ),
+      orderBy: [desc(chats.updatedAt), desc(chats.createdAt)],
+    });
+  }
   return db.query.chats.findMany({
     where: eq(chats.sessionId, sessionId),
     orderBy: [desc(chats.updatedAt), desc(chats.createdAt)],

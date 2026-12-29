@@ -36,7 +36,8 @@ const stopSpy = mock(async () => undefined);
 
 const spies = {
   getChatsBySessionId: mock(
-    async (_sessionId: string) => chatsInSession as never,
+    async (_sessionId: string, _options?: { activeStreamsOnly: true }) =>
+      chatsInSession as never,
   ),
   getSessionById: mock(async (_sessionId: string) => sessionRecord as never),
   updateSession: mock(
@@ -110,6 +111,9 @@ describe("evaluateSandboxLifecycle", () => {
     );
 
     expect(result).toEqual({ action: "skipped", reason: "active-workflow" });
+    expect(spies.getChatsBySessionId).toHaveBeenCalledWith("session-1", {
+      activeStreamsOnly: true,
+    });
     expect(spies.connectSandbox).not.toHaveBeenCalled();
     expect(spies.updateSession).not.toHaveBeenCalled();
     expect(spies.stop).not.toHaveBeenCalled();

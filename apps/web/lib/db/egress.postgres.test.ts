@@ -144,6 +144,7 @@ test.skipIf(!Number.isInteger(port) || port < 1 || port > 65535)(
       const { pendingTriageRows } = await import("./triage-pending");
       const {
         getChatById,
+        getChatsBySessionId,
         getChatSummariesBySessionId,
         getSessionById,
         getSessionsByUserId,
@@ -400,6 +401,34 @@ test.skipIf(!Number.isInteger(port) || port < 1 || port > 65535)(
       expect((await getChatById("c20"))?.queuedPrompts).toEqual(queue);
       expect((await getChatById("c19"))?.queuedPrompts).toEqual(queue);
       expect((await getChatById("other"))?.queuedPrompts).toEqual(queue);
+      // Active-stream lifecycle checks must not transfer large queued prompts
+      // and must still see every non-null stream pointer in this session.
+      await client`update chats set active_stream_id='wrun-c20' where id='c20'`;
+      await client`update chats set active_stream_id='wrun-c19' where id='c19'`;
+      await client`update chats set active_stream_id='wrun-other' where id='other'`;
+      const fullStreamRead = await relay.measure(() =>
+        getChatsBySessionId("s"),
+      );
+      statements.length = 0;
+      const leanStreamRead = await relay.measure(() =>
+        getChatsBySessionId("s", { activeStreamsOnly: true }),
+      );
+      expect(leanStreamRead.result).toEqual(
+        fullStreamRead.result
+          .filter((row) => row.activeStreamId !== null)
+          .map(({ id, activeStreamId }) => ({ id, activeStreamId })),
+      );
+      expect(leanStreamRead.result).toHaveLength(2);
+      expect(statements.join(" ")).not.toContain('"queued_prompts"');
+      expect(leanStreamRead.bytes).toBeLessThan(fullStreamRead.bytes / 100);
+      console.log(
+        "Active sandbox stream check bytes",
+        JSON.stringify({
+          full: fullStreamRead.bytes,
+          lean: leanStreamRead.bytes,
+        }),
+      );
+      await client`update chats set active_stream_id=null where id in ('c20','c19','other')`;
       // Actual GET and actual DB authorization guard. Only the authenticated
       // session identity and preferences are synthetic; no provider is called.
       let viewer: string | null = "u";

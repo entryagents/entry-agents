@@ -227,7 +227,9 @@ export function getLifecycleDueAtMs(source: LifecycleTimingSource): number {
 }
 
 async function hasActiveStreamForSession(sessionId: string): Promise<boolean> {
-  const chatsInSession = await getChatsBySessionId(sessionId);
+  const chatsInSession = await getChatsBySessionId(sessionId, {
+    activeStreamsOnly: true,
+  });
   const activeChats = chatsInSession.filter(
     (chat) => chat.activeStreamId !== null,
   );
