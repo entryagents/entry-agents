@@ -113,6 +113,7 @@ export const MAX_EVALUATION_MICROS = 1_000_000;
 const RESERVE_MICROS = 16_000;
 export interface EvaluationRow {
   id: string;
+  requestId: string;
   expected: DecisionLabels;
   observed: DecisionLabels | null;
   correct: boolean;
@@ -165,6 +166,8 @@ export async function evaluateGoldenSnap(params: {
   ) => Promise<unknown>;
   fixtures?: ReturnType<typeof goldenSnapFixtures>;
   timeoutMs?: number;
+  /** Optional durable sink; a failed write stops before any next request. */
+  onReceipt?: (row: EvaluationRow, accountedMicros: number) => Promise<void>;
 }): Promise<EvaluationReport> {
   if (
     !Number.isSafeInteger(params.maxSpendMicros) ||
@@ -245,13 +248,24 @@ export async function evaluateGoldenSnap(params: {
     const correct =
       observed?.family === f.expected.family &&
       observed.complexity === f.expected.complexity;
-    report.rows.push({
+    const row: EvaluationRow = {
       id: f.id,
+      requestId: receiptId,
       expected: f.expected,
       observed,
       correct,
       estimatedCostMicros: cost,
-    });
+    };
+    report.rows.push(row);
+    if (params.onReceipt)
+      await params.onReceipt(
+        {
+          ...row,
+          expected: { ...row.expected },
+          observed: row.observed ? { ...row.observed } : null,
+        },
+        report.accountedMicros,
+      );
   }
   return report;
 }

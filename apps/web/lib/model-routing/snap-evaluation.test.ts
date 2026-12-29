@@ -204,3 +204,25 @@ test("test overrides cannot substitute private fixture text", async () => {
   });
   expect(report.rows).toHaveLength(1);
 });
+
+test("durable receipt sink runs before dispatching next case and failure stops", async () => {
+  let calls = 0;
+  const persisted: string[] = [];
+  await expect(
+    evaluateGoldenSnap({
+      maxSpendMicros: 1_000_000,
+      runId,
+      send: async () => response(calls++),
+      onReceipt: async (row, accountedMicros) => {
+        expect(calls).toBe(persisted.length + 1);
+        expect(row.requestId).toBe(response(calls - 1).gateway.request_id);
+        expect(accountedMicros).toBe(calls * 4);
+        persisted.push(row.id);
+        if (persisted.length === 2)
+          throw new Error("synthetic report write failed");
+      },
+    }),
+  ).rejects.toThrow("synthetic report write failed");
+  expect(calls).toBe(2);
+  expect(persisted).toEqual([fixtures[0].id, fixtures[1].id]);
+});
