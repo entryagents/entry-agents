@@ -81,6 +81,10 @@ describe("read-only fix draft endpoint", () => {
     );
     expect(response.status).toBe(200);
     const data = await response.json();
+    expect(data.userId).toBe("user1");
+    expect(response.headers.get("Cache-Control")).toContain(
+      "private, no-store",
+    );
     expect(data.draft.selection.expectedHeadSha).toBe(head);
     expect(data.prompt).toBeUndefined();
     expect(data.workflowRunId).toBeUndefined();
@@ -97,7 +101,12 @@ describe("read-only fix draft endpoint", () => {
     );
     expect(response.status).toBe(200);
     expect(calls).toBe(2);
-    expect((await response.json()).draft.selection).toEqual(selection);
+    const data = await response.json();
+    expect(data.userId).toBe("user1");
+    expect(response.headers.get("Cache-Control")).toContain(
+      "private, no-store",
+    );
+    expect(data.draft.selection).toEqual(selection);
   });
   test("wrong chat or user, denied auth, failed status, invalid finding fail closed", async () => {
     const { GET } = await route;

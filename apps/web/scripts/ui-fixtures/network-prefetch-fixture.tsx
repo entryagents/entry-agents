@@ -13,6 +13,8 @@ import {
 } from "@/lib/sessions/list-cache";
 import { useSessionsShell } from "@/app/sessions/sessions-shell-context";
 import { Providers } from "@/app/providers";
+import { CommandPalette } from "@/components/command-palette";
+import { useSession } from "@/hooks/use-session";
 import { SessionsRouteShell } from "@/app/sessions/sessions-route-shell";
 import { SessionLayoutShell } from "@/app/sessions/[sessionId]/session-layout-shell";
 import { useSessionLayout } from "@/app/sessions/[sessionId]/session-layout-context";
@@ -176,6 +178,7 @@ type FixtureView =
 let fixtureView: FixtureView = "active";
 let fixtureTitle = "Session 0";
 let wrongReceipt = false;
+let paletteListFailure = false;
 let wrongArchiveReceipt = false;
 let heldRequest = false;
 let holdArchiveOnly = false;
@@ -290,6 +293,8 @@ const fixtureFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
         hasGitHub: false,
       });
     case "/api/sessions":
+      if (paletteListFailure)
+        return json({ error: "Fixture unavailable" }, 503);
       if (fixtureView === "signed-out")
         return json({ error: "Not authenticated" }, 401);
       if (
@@ -338,6 +343,25 @@ const fixtureFetch = async (input: RequestInfo | URL, init?: RequestInit) => {
               archivedCount: 100,
             },
       );
+    case "/api/plugins/commands":
+      if (paletteListFailure || fixtureView === "signed-out")
+        return json({ error: "Unavailable" }, 503);
+      return json({
+        userId: wrongReceipt
+          ? "wrong-viewer"
+          : fixtureView === "new-account"
+            ? secondViewer.id
+            : user.id,
+        commands: [
+          {
+            name:
+              fixtureView === "new-account"
+                ? "account-b-command"
+                : "account-a-command",
+            description: "Fixture command",
+          },
+        ],
+      });
     case "/api/sessions/session-0/chats":
       return json(initialChatsData);
     case "/api/sessions/session-1/chats":
@@ -478,6 +502,42 @@ function MinimalAccountProbe() {
   );
 }
 
+function PaletteProbe() {
+  const { session: identity } = useSession();
+  const { mutate } = useSWRConfig();
+  useEffect(() => {
+    Object.assign(window, {
+      switchPaletteAccount: (next: "active" | "new-account" | "signed-out") => {
+        fixtureView = next;
+        return mutate("/api/auth/info");
+      },
+      setPaletteListFailure: (value: boolean) => {
+        paletteListFailure = value;
+      },
+      setPaletteWrongReceipt: (value: boolean) => {
+        wrongReceipt = value;
+      },
+      holdPaletteNextResponse: () => {
+        heldRequest = true;
+        holdArchiveOnly = false;
+      },
+      openPalette: () =>
+        window.dispatchEvent(new Event("entry:open-command-palette")),
+    });
+  }, [mutate]);
+  return (
+    <AppRouterContext.Provider value={router}>
+      <PathnameContext.Provider value="/chats/fixture">
+        <div
+          id="palette-probe"
+          data-viewer={identity?.user?.id ?? "signed-out"}
+        />
+        <CommandPalette theme="dark" setTheme={() => {}} />
+      </PathnameContext.Provider>
+    </AppRouterContext.Provider>
+  );
+}
+
 function FixtureRoot() {
   const [view, setView] = useState<FixtureView>("active");
   useEffect(() => {
@@ -567,7 +627,18 @@ function FixtureRoot() {
   );
 }
 createRoot(document.querySelector("#root")!).render(
-  query.get("accountProbe") === "1" ? (
+  query.get("paletteProbe") === "1" ? (
+    <SWRConfig
+      value={{
+        provider: () => new Map(),
+        shouldRetryOnError: false,
+        revalidateOnFocus: false,
+        revalidateOnReconnect: false,
+      }}
+    >
+      <PaletteProbe />
+    </SWRConfig>
+  ) : query.get("accountProbe") === "1" ? (
     <SWRConfig
       value={{
         provider: () => new Map(),

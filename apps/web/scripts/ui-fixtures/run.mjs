@@ -11,6 +11,7 @@ const webRoot = resolve(import.meta.dirname, "../..");
 const outputArg = process.argv.find((arg) => arg.startsWith("--output="));
 const mutateSpacing = process.argv.includes("--mutate=spacing");
 const newSaveBaseline = process.argv.includes("--new-save-baseline");
+const reviewDraftBaseline = process.argv.includes("--review-draft-baseline");
 const match = process.argv
   .find((arg) => arg.startsWith("--match="))
   ?.slice("--match=".length);
@@ -2919,6 +2920,174 @@ const publicViewports = [
     panelWidth: "100%",
   },
 ];
+async function reviewDraftCheck(page, _viewport, _theme, state, _name) {
+  const snapshot = () =>
+    page.evaluate(
+      `(()=>({body:document.body.innerText,draft:document.querySelector('.sable-cmp-card textarea')?.value??null,requests:window.fixtureCalls.filter(c=>c[0]==="review-draft-request").map(c=>c[1])}))()`,
+    );
+  const typeSuffix = async () => {
+    await focus(page, ".sable-cmp-card textarea");
+    await page.evaluate(
+      "(()=>{const el=document.querySelector('.sable-cmp-card textarea');el.setSelectionRange(el.value.length,el.value.length)})()",
+    );
+    await page.send("Input.insertText", { text: " + typed edit" });
+  };
+  const noOld = async () => {
+    const s = await snapshot();
+    assert.ok(
+      !s.body.includes("Private A review prompt") &&
+        !s.draft?.includes("Private A review prompt"),
+      JSON.stringify(s),
+    );
+    return s;
+  };
+  if (state === "review-draft-url-prefill") {
+    await page.wait(
+      "document.querySelector('.sable-cmp-card textarea')?.value==='Fixture URL seed'",
+    );
+    await typeSuffix();
+    await page.evaluate("window.fixtureSwitchReviewViewer()");
+    await page.wait(
+      "document.querySelector('.sable-cmp-card textarea')?.value==='Fixture URL seed'",
+    );
+    const s = await snapshot();
+    equal(s.requests.length, 0);
+    return s;
+  }
+  await page.wait(
+    "window.fixtureCalls.filter(c=>c[0]==='review-draft-request').length===1",
+  );
+  if (state === "review-draft-mismatch") {
+    await page.evaluate("window.fixtureReleaseReviewDraft()");
+    if (reviewDraftBaseline) {
+      await page.wait(
+        "document.querySelector('.sable-cmp-card textarea')?.value.includes('Private A review prompt')",
+      );
+    } else {
+      await bodyContains(page, "Review draft account could not be verified.");
+      await noOld();
+    }
+    return await snapshot();
+  }
+  if (state === "review-draft-leave") {
+    await page.evaluate("window.fixtureLeaveReviewToPrompt()");
+    await page.wait(
+      "document.querySelector('.sable-cmp-card textarea')?.value==='Fixture URL seed'",
+    );
+    await typeSuffix();
+    await page.evaluate("window.fixtureReleaseReviewDraft()");
+    await delay(200);
+    const s = await snapshot();
+    equal(
+      s.draft,
+      "Fixture URL seed + typed edit",
+      "Late review fetch must not replace user-owned URL draft",
+    );
+    return s;
+  }
+  if (state === "review-draft-pending" || state === "review-draft-aba") {
+    await page.evaluate("window.fixtureSwitchReviewViewer()");
+    await delay(100);
+    if (state === "review-draft-aba") {
+      await page.evaluate("window.fixtureReturnReviewViewer()");
+      await delay(100);
+    }
+    if (reviewDraftBaseline) {
+      await page.evaluate("window.fixtureReleaseReviewDraft()");
+      await page.wait(
+        "document.querySelector('.sable-cmp-card textarea')?.value.includes('Private A review prompt receipt 1')",
+      );
+      return await snapshot();
+    }
+    const expected = state === "review-draft-aba" ? 3 : 2;
+    await page.wait(
+      `window.fixtureCalls.filter(c=>c[0]==='review-draft-request').length===${expected}`,
+    );
+    await page.evaluate("window.fixtureReleaseReviewDraft()");
+    await delay(100);
+    await noOld();
+    await page.evaluate("window.fixtureReleaseReviewDraft()");
+    await delay(100);
+    if (state === "review-draft-aba") {
+      await noOld();
+      await page.evaluate("window.fixtureReleaseReviewDraft()");
+      await page.wait(
+        "document.querySelector('.sable-cmp-card textarea')?.value.includes('Private A review prompt receipt 3')",
+      );
+    } else {
+      await bodyContains(page, "Review fix is not available for this account.");
+      await noOld();
+    }
+    return await snapshot();
+  }
+  await page.evaluate("window.fixtureReleaseReviewDraft()");
+  await page.wait(
+    "document.querySelector('.sable-cmp-card textarea')?.value.includes('Private A review prompt receipt 1')",
+  );
+  await typeSuffix();
+  const previous = await snapshot();
+  if (
+    state === "review-draft-same-selection" ||
+    state === "review-draft-canonical-equivalent"
+  ) {
+    await page.evaluate("window.fixtureChangeReviewUnrelatedQuery()");
+    await delay(200);
+    if (reviewDraftBaseline) {
+      equal((await snapshot()).requests.length, 2);
+      await page.evaluate("window.fixtureReleaseReviewDraft()");
+      await page.wait(
+        "document.querySelector('.sable-cmp-card textarea')?.value.includes('Private A review prompt receipt 2')",
+      );
+      assert.ok(!(await snapshot()).draft.includes("typed edit"));
+    } else {
+      const s = await snapshot();
+      equal(
+        s.requests.length,
+        1,
+        "No refetch for unchanged scoped review selection",
+      );
+      equal(s.draft, previous.draft, "Preserve current typed review draft");
+    }
+    return await snapshot();
+  }
+  if (state === "review-draft-unverified") {
+    await page.evaluate("window.fixtureClearReviewViewer()");
+    await delay(100);
+    const s = await snapshot();
+    if (reviewDraftBaseline)
+      assert.ok(
+        s.body.includes("PR #123"),
+        "Pre-fix private review metadata remains on screen",
+      );
+    else {
+      await noOld();
+      assert.ok(!s.body.includes("PR #123"));
+      assert.ok(
+        !s.body.includes("Validating review draft…"),
+        "Unverified viewer must not claim a draft fetch is active",
+      );
+      equal(s.requests.length, 1);
+    }
+    return s;
+  }
+  await page.evaluate("window.fixtureSwitchReviewViewer()");
+  await delay(100);
+  if (reviewDraftBaseline) {
+    const s = await snapshot();
+    assert.ok(s.draft?.includes("Private A review prompt receipt 1"));
+    assert.ok(s.body.includes("PR #123"));
+    return s;
+  }
+  await noOld();
+  assert.ok(!(await snapshot()).body.includes("PR #123"));
+  await page.wait(
+    "window.fixtureCalls.filter(c=>c[0]==='review-draft-request').length===2",
+  );
+  await page.evaluate("window.fixtureReleaseReviewDraft()");
+  await bodyContains(page, "Review fix is not available for this account.");
+  return await noOld();
+}
+
 async function newChatSaveCheck(page, _viewport, _theme, state, name) {
   await page.wait("document.querySelector('.sable-cmp-card textarea')");
   await delay(300);
@@ -3944,6 +4113,27 @@ try {
         "new-empty",
       ])
         await runCase(origin, "public-ui", viewport, theme, state, publicCheck);
+  for (const viewport of publicViewports)
+    for (const theme of ["light", "dark"])
+      for (const state of [
+        "review-draft-loaded",
+        "review-draft-pending",
+        "review-draft-aba",
+        "review-draft-unverified",
+        "review-draft-mismatch",
+        "review-draft-leave",
+        "review-draft-url-prefill",
+        "review-draft-same-selection",
+        "review-draft-canonical-equivalent",
+      ])
+        await runCase(
+          origin,
+          "public-ui",
+          viewport,
+          theme,
+          state,
+          reviewDraftCheck,
+        );
   for (const viewport of publicViewports)
     for (const theme of ["light", "dark"])
       for (const state of [

@@ -5,6 +5,7 @@ import { resolveComposerGate } from "@/lib/chat/composer-gate";
 import { fetchReviewFixDraft } from "@/components/github/review-fix-draft-dialog";
 import {
   parseReviewFixQuery,
+  confirmedReviewFixSchema,
   type ReviewFixDraft,
 } from "@/lib/review/fix-draft";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -85,14 +86,57 @@ export function SessionsIndexShell() {
   const paramRepoName = searchParams.get("repoName");
   const paramBranch = searchParams.get("branch");
   const paramPrompt = searchParams.get("prompt");
+  const { createSession, viewerId } = useSessionsShell();
+  const liveViewer = useRef(viewerId);
+  const viewerRevision = useRef(0);
   const reviewRunId = searchParams.get("reviewFixRunId");
-  const reviewFixKey = searchParams.toString();
-  const [loadedReviewFixDraft, setReviewFixDraft] =
-    useState<ReviewFixDraft | null>(null);
-  const [reviewFixError, setReviewFixError] = useState<string | null>(null);
-  const expectedSelection = reviewRunId
-    ? parseReviewFixQuery(new URLSearchParams(reviewFixKey), reviewRunId)
+  const reviewChatId =
+    searchParams.get("reviewChatId") ?? searchParams.get("chatId");
+  const reviewFindingIndex = searchParams.get("findingIndex");
+  const reviewHeadSha = searchParams.get("expectedHeadSha");
+  const expectedSelection = useMemo(() => {
+    if (!reviewRunId) return null;
+    const query = new URLSearchParams();
+    if (reviewChatId !== null) query.set("reviewChatId", reviewChatId);
+    if (reviewFindingIndex !== null)
+      query.set("findingIndex", reviewFindingIndex);
+    if (reviewHeadSha !== null) query.set("expectedHeadSha", reviewHeadSha);
+    return parseReviewFixQuery(query, reviewRunId);
+  }, [reviewRunId, reviewChatId, reviewFindingIndex, reviewHeadSha]);
+  const reviewSelectionKey = expectedSelection
+    ? JSON.stringify(expectedSelection)
     : null;
+  const liveReviewSelection = useRef(reviewSelectionKey);
+  const reviewSelectionRevision = useRef(0);
+  useLayoutEffect(() => {
+    if (liveReviewSelection.current !== reviewSelectionKey) {
+      liveReviewSelection.current = reviewSelectionKey;
+      reviewSelectionRevision.current++;
+    }
+  }, [reviewSelectionKey]);
+  type ReviewDraftAuthority = {
+    viewerId: string;
+    viewerRevision: number;
+    selectionKey: string;
+    selectionRevision: number;
+  };
+  const [reviewOutcome, setReviewOutcome] = useState<
+    | (ReviewDraftAuthority &
+        (
+          | { draft: ReviewFixDraft; error?: never }
+          | { error: string; draft?: never }
+        ))
+    | null
+  >(null);
+  const currentOutcome =
+    viewerId &&
+    reviewOutcome?.viewerId === viewerId &&
+    reviewOutcome.viewerRevision === viewerRevision.current &&
+    reviewOutcome.selectionKey === reviewSelectionKey &&
+    reviewOutcome.selectionRevision === reviewSelectionRevision.current
+      ? reviewOutcome
+      : null;
+  const loadedReviewFixDraft = currentOutcome?.draft;
   const reviewFixDraft =
     loadedReviewFixDraft &&
     expectedSelection &&
@@ -104,38 +148,55 @@ export function SessionsIndexShell() {
       expectedSelection.expectedHeadSha
       ? loadedReviewFixDraft
       : null;
+  const reviewFixError =
+    viewerId && reviewRunId && !expectedSelection?.expectedHeadSha
+      ? "This review fix link is missing its verified revision."
+      : (currentOutcome?.error ?? null);
   useEffect(() => {
-    setReviewFixDraft(null);
-    setReviewFixError(null);
-    if (!reviewRunId) return;
-    const selection = parseReviewFixQuery(
-      new URLSearchParams(reviewFixKey),
-      reviewRunId,
+    setReviewOutcome(null);
+    if (!viewerId || !reviewSelectionKey) return;
+    // The key is serialized from a successfully parsed selection. Use that
+    // normalized identity rather than raw URL object identity for the fetch.
+    const confirmed = confirmedReviewFixSchema.safeParse(
+      JSON.parse(reviewSelectionKey),
     );
-    if (!selection?.expectedHeadSha) {
-      setReviewFixError(
-        "This review fix link is missing its verified revision.",
-      );
-      return;
-    }
+    if (!confirmed.success) return;
+    const authority = {
+      viewerId,
+      viewerRevision: viewerRevision.current,
+      selectionKey: reviewSelectionKey,
+      selectionRevision: reviewSelectionRevision.current,
+    };
     const controller = new AbortController();
-    void fetchReviewFixDraft(selection, controller.signal)
+    const ownsReview = () =>
+      !controller.signal.aborted &&
+      liveViewer.current === authority.viewerId &&
+      viewerRevision.current === authority.viewerRevision &&
+      liveReviewSelection.current === authority.selectionKey &&
+      reviewSelectionRevision.current === authority.selectionRevision;
+    void fetchReviewFixDraft(
+      confirmed.data,
+      controller.signal,
+      false,
+      authority.viewerId,
+    )
       .then((draft) => {
-        if (!controller.signal.aborted) setReviewFixDraft(draft);
+        if (ownsReview()) setReviewOutcome({ ...authority, draft });
       })
       .catch((err: unknown) => {
-        if (!controller.signal.aborted)
-          setReviewFixError(
-            err instanceof Error
-              ? err.message
-              : "Unable to load the review fix draft.",
-          );
+        if (ownsReview())
+          setReviewOutcome({
+            ...authority,
+            error:
+              err instanceof Error
+                ? err.message
+                : "Unable to load the review fix draft.",
+          });
       });
     return () => controller.abort();
-  }, [reviewRunId, reviewFixKey]);
+  }, [viewerId, reviewSelectionKey]);
 
   const { mutate: globalMutate } = useSWRConfig();
-  const { createSession, viewerId } = useSessionsShell();
   const sessions = useSessionShellSessions();
   const sessionListMatcher = useSessionShellListMatcher();
   const {
@@ -252,8 +313,6 @@ export function SessionsIndexShell() {
     "idle" | "saving" | "opening"
   >("idle");
   const isCreating = creationPhase !== "idle";
-  const liveViewer = useRef(viewerId);
-  const viewerRevision = useRef(0);
   const submissionSequence = useRef(0);
   const activeSubmission = useRef<number | null>(null);
   const openingFromRoute = useRef<string | null>(null);
@@ -713,11 +772,11 @@ export function SessionsIndexShell() {
                       approvals; no automatic push or PR creation.
                     </p>
                   </>
-                ) : (
+                ) : viewerId ? (
                   <p role="status" className="text-muted-foreground">
                     Validating review draft…
                   </p>
-                )}
+                ) : null}
                 <button
                   className="text-xs underline"
                   type="button"

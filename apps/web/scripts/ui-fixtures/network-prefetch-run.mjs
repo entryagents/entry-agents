@@ -8,6 +8,8 @@ import { createPage, launchChrome } from "./chromium.mjs";
 
 const baseline = process.argv.includes("--baseline");
 const waterfall = process.argv.includes("--waterfall");
+const paletteProbe = process.argv.includes("--palette-probe");
+const paletteBaseline = process.argv.includes("--palette-baseline");
 const accountProbe = process.argv.includes("--account-probe");
 const input = process.argv.find((item) => item.startsWith("--input="));
 const tmp = await mkdtemp(join(tmpdir(), "entry-network-prefetch-"));
@@ -52,7 +54,7 @@ try {
   const origin = `http://127.0.0.1:${server.address().port}`;
   browser = await launchChrome(join(tmp, "profile"));
   const profiles =
-    accountProbe || waterfall
+    paletteProbe || accountProbe || waterfall
       ? ["slow"]
       : baseline
         ? ["slow"]
@@ -68,7 +70,8 @@ try {
             "fast",
           ];
   const scenarios = profiles.map((network) => ({ network, mobile: false }));
-  if (waterfall) scenarios.push({ network: "slow", mobile: true });
+  if (paletteProbe || waterfall)
+    scenarios.push({ network: "slow", mobile: true });
   else if (!baseline)
     scenarios.push(
       { network: "slow", mobile: true },
@@ -81,6 +84,128 @@ try {
       mobile,
     });
     try {
+      if (paletteProbe) {
+        await page.navigate("/index.html?paletteProbe=1&waterfall=1");
+        await page.wait(
+          "document.querySelector('#palette-probe')?.dataset.viewer==='fixture-user'",
+        );
+        const visible = () =>
+          page.evaluate(
+            `(()=>[...document.querySelectorAll('[cmdk-item]')].map(x=>x.textContent.trim()).filter(x=>x.startsWith('Session ')||x==='New account server title'||x.startsWith('/account-a-command')||x.startsWith('/account-b-command')))()`,
+          );
+        const closedCalls = await page.evaluate("window.calls.slice()");
+        assert.ok(
+          !closedCalls.some(
+            (x) =>
+              x.startsWith("/api/sessions") || x === "/api/plugins/commands",
+          ),
+        );
+        await page.evaluate("window.openPalette()");
+        await page.wait(
+          "[...document.querySelectorAll('[cmdk-item]')].some(x=>x.textContent.trim()==='Session 0')",
+        );
+        await page.wait(
+          "[...document.querySelectorAll('[cmdk-item]')].some(x=>x.textContent.trim().startsWith('/account-a-command'))",
+        );
+        const before = await visible();
+        await page.evaluate(
+          "window.setPaletteListFailure(true);window.switchPaletteAccount('new-account')",
+        );
+        await page.wait(
+          "document.querySelector('#palette-probe').dataset.viewer==='fixture-user-2'",
+        );
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        const switched = await visible();
+        if (paletteBaseline) {
+          assert.ok(switched.includes("Session 0"), JSON.stringify(switched));
+          console.log(
+            JSON.stringify({
+              mobile,
+              before,
+              switched,
+              verifiedViewer: "fixture-user-2",
+              failure: true,
+            }),
+          );
+          break;
+        }
+        assert.deepEqual(switched, []);
+        const close = async () => {
+          await page.key("Escape");
+          await page.wait("!document.querySelector('[cmdk-root]')");
+        };
+        const open = async () => {
+          await page.evaluate("window.openPalette()");
+          await page.wait("document.querySelector('[cmdk-root]')");
+        };
+        await close();
+        await page.evaluate(
+          "window.setPaletteListFailure(false);window.setPaletteWrongReceipt(true)",
+        );
+        await open();
+        await new Promise((resolve) => setTimeout(resolve, 650));
+        assert.deepEqual(await visible(), []);
+        await close();
+        await page.evaluate("window.setPaletteWrongReceipt(false)");
+        await open();
+        await page.wait(
+          "[...document.querySelectorAll('[cmdk-item]')].some(x=>x.textContent.trim()==='New account server title')",
+        );
+        await page.wait(
+          "[...document.querySelectorAll('[cmdk-item]')].some(x=>x.textContent.trim().startsWith('/account-b-command'))",
+        );
+        const recovered = await visible();
+        assert.ok(
+          recovered.every(
+            (x) =>
+              !x.startsWith("Session ") && !x.startsWith("/account-a-command"),
+          ),
+        );
+        await page.evaluate(
+          "[...document.querySelectorAll('[cmdk-item]')].find(x=>x.textContent.trim()==='New account server title').click()",
+        );
+        await page.wait("window.pushes.includes('/chats/new-account-chat')");
+        await page.wait("!document.querySelector('[cmdk-root]')");
+        await page.evaluate("window.switchPaletteAccount('active')");
+        await page.wait(
+          "document.querySelector('#palette-probe').dataset.viewer==='fixture-user'",
+        );
+        await page.evaluate("window.holdPaletteNextResponse()");
+        await open();
+        await page.wait("window.fixtureHeldCount===1");
+        await page.evaluate("window.switchPaletteAccount('new-account')");
+        await page.wait(
+          "document.querySelector('#palette-probe').dataset.viewer==='fixture-user-2'",
+        );
+        await page.wait(
+          "[...document.querySelectorAll('[cmdk-item]')].some(x=>x.textContent.trim()==='New account server title')",
+        );
+        await page.evaluate("window.releaseFixtureResponse()");
+        await new Promise((resolve) => setTimeout(resolve, 650));
+        assert.deepEqual(await visible(), recovered);
+        await page.evaluate("window.switchPaletteAccount('signed-out')");
+        await page.wait(
+          "document.querySelector('#palette-probe').dataset.viewer==='signed-out'",
+        );
+        assert.deepEqual(await visible(), []);
+        await close();
+        assert.equal(page.errors.length, 0, page.errors.join(" "));
+        assert.equal(page.blockedOrigins.length, 0);
+        console.log(
+          JSON.stringify({
+            mobile,
+            before,
+            switched,
+            recovered,
+            wrongReceiptDenied: true,
+            navigation: true,
+            oldResponseDenied: true,
+            signedOutHidden: true,
+            closedCalls,
+          }),
+        );
+        continue;
+      }
       if (accountProbe) {
         await page.navigate("/index.html?accountProbe=1&waterfall=1");
         await page.wait(

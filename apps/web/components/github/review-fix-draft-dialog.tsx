@@ -22,6 +22,7 @@ export async function fetchReviewFixDraft(
   selection: ReviewFixSelection,
   signal?: AbortSignal,
   confirm = false,
+  expectedViewerId?: string,
 ): Promise<ReviewFixDraft> {
   const path = `/api/github/pr-reviews/${encodeURIComponent(selection.runId)}/start-fix`;
   const res = await fetch(
@@ -41,9 +42,13 @@ export async function fetchReviewFixDraft(
   const result = (await res.json().catch(() => null)) as {
     draft?: ReviewFixDraft;
     error?: string;
+    userId?: string;
   } | null;
   if (!res.ok || !result?.draft)
     throw new Error(result?.error ?? "Could not verify the review. Try again.");
+  if (expectedViewerId && result.userId !== expectedViewerId) {
+    throw new Error("Review draft account could not be verified.");
+  }
   return result.draft;
 }
 
