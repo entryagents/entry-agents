@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { connectSandbox } from "@entry-agents/sandbox";
 import { db } from "@/lib/db/client";
 import { sessions } from "@/lib/db/schema";
@@ -9,6 +9,13 @@ import {
   isUnambiguousCheckpointGroup,
 } from "./workspace-autosave-core";
 import { saveVerifiedSandboxWorkspaceToR2 } from "./r2-sandbox-io";
+
+class CheckpointPublicationMismatchError extends Error {
+  constructor() {
+    super("Checkpoint publication did not update every checked member");
+    this.name = "CheckpointPublicationMismatchError";
+  }
+}
 
 /** A non-destructive checkpoint. A shared-machine CAS prevents an old checkpoint
  * replacing a newer pointer / different VM. It never authorizes deletion. */
@@ -44,6 +51,7 @@ export async function checkpointBoxdWorkspace(
       rows.some(
         (s) =>
           s.sandboxProvisioningRunId ||
+          s.lifecycleRunId?.startsWith("verified-cleanup:") ||
           ["hibernating", "migrating", "provisioning", "restoring"].includes(
             s.lifecycleState ?? "",
           ) ||
@@ -76,16 +84,25 @@ export async function checkpointBoxdWorkspace(
   });
   if (!group) return "busy";
   try {
+    // The pre-lock lookup identifies the machine group only. The locked
+    // row is authoritative for the archive namespace and connection state.
+    const before = group.find((s) => s.id === sessionId)!;
+    const lockedState = before.sandboxState;
+    if (
+      lockedState?.type !== "boxd" ||
+      !("machineId" in lockedState) ||
+      lockedState.machineId !== state.machineId
+    )
+      return "busy";
     const sandbox = await connectSandbox({
-      state,
+      state: lockedState,
       options: { createIfMissing: false, lightweight: true },
     });
-    const before = group.find((s) => s.id === sessionId)!;
     const backup = await saveVerifiedSandboxWorkspaceToR2({
       sandbox,
-      userId: current.userId,
+      userId: before.userId,
       sessionId,
-      projectId: current.projectId,
+      projectId: before.projectId,
       machineId: state.machineId,
       purpose: "checkpoint",
       ...(before.snapshotUrl && before.snapshotSizeBytes
@@ -109,16 +126,31 @@ export async function checkpointBoxdWorkspace(
         !canPublishWorkspaceCheckpoint(group, rows, sessionId, marker)
       )
         return "busy" as const;
-      await tx
+      // READ COMMITTED does not lock a predicate against new matching
+      // members. Publish solely to the exact rows validated and locked
+      // above, including archived siblings of the same workspace.
+      const checkedIds = new Set(rows.map((row) => row.id));
+      const published = await tx
         .update(sessions)
         .set({
           snapshotUrl: backup.snapshotUrl,
           snapshotCreatedAt: started,
           snapshotSizeBytes: backup.bytes,
         })
-        .where(scope);
+        .where(and(scope, inArray(sessions.id, [...checkedIds])))
+        .returning({ id: sessions.id });
+      if (
+        published.length !== checkedIds.size ||
+        published.some((row) => !checkedIds.has(row.id))
+      )
+        throw new CheckpointPublicationMismatchError();
       return "saved" as const;
     });
+  } catch (error) {
+    // Returning "busy" inside a partially applied transaction would commit
+    // some pointers. Throw to roll back all of them first.
+    if (error instanceof CheckpointPublicationMismatchError) return "busy";
+    throw error;
   } finally {
     await db
       .update(sessions)

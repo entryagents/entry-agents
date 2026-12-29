@@ -1,5 +1,13 @@
 type CheckpointRow = {
   id: string;
+  status: string;
+  projectId: string | null;
+  repoOwner: string | null;
+  repoName: string | null;
+  lifecycleVersion: number;
+  lifecycleRunId: string | null;
+  snapshotCreatedAt: Date | null;
+  snapshotSizeBytes: number | null;
   snapshotUrl: string | null;
   lastActivityAt: Date | null;
   sandboxProvisioningRunId: string | null;
@@ -20,14 +28,22 @@ export function canPublishWorkspaceCheckpoint(
       const old = before.find((s) => s.id === row.id);
       return Boolean(
         old &&
+        checkpointWorkspaceScope(row) === checkpointWorkspaceScope(old) &&
+        row.lifecycleVersion === old.lifecycleVersion &&
+        row.lifecycleState === old.lifecycleState &&
+        row.lifecycleRunId === old.lifecycleRunId &&
+        !row.lifecycleRunId?.startsWith("verified-cleanup:") &&
         row.snapshotUrl === old.snapshotUrl &&
+        row.snapshotCreatedAt?.getTime() === old.snapshotCreatedAt?.getTime() &&
+        row.snapshotSizeBytes === old.snapshotSizeBytes &&
         row.lastActivityAt?.getTime() === old.lastActivityAt?.getTime() &&
         !row.sandboxProvisioningRunId &&
         !["hibernating", "migrating", "provisioning", "restoring"].includes(
           row.lifecycleState ?? "",
         ) &&
         (row.id === sessionId
-          ? row.activeSandboxCommand?.cmdId === marker
+          ? row.status !== "archived" &&
+            row.activeSandboxCommand?.cmdId === marker
           : !row.activeSandboxCommand),
       );
     })
