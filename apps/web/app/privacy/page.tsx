@@ -40,7 +40,7 @@ const SECTIONS = [
   },
   {
     heading: "4. Usage metrics and billing records",
-    body: "We record token consumption, tool execution metadata, and credit ledger entries to calculate plan balances and enforce usage limits. Payment checkout and subscription renewals are processed through our billing provider (Bachs), and Entry Agents does not store raw payment card numbers.",
+    body: "We record token consumption, tool execution metadata, and credit ledger entries to calculate plan balances and enforce usage limits. One-time payments are processed through our billing provider (Bachs), and Entry Agents does not store raw payment card numbers.",
   },
   {
     heading: "5. Retention and workspace lifecycle",
