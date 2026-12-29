@@ -24,6 +24,7 @@ import {
   type CurrentUpgradeAttempt,
 } from "@/lib/chat/current-upgrade-attempt";
 import { createWorkspaceRefreshScheduler } from "@/lib/chat/workspace-refresh-scheduler";
+import { shouldClearWorkspaceRecoveryNotice } from "@/lib/sandbox/workspace-notice-receipt";
 import { reconcilePassiveSnapshot } from "@/lib/chat/passive-snapshot-reconciliation";
 import type { ChatRefreshResponse } from "@/app/api/sessions/[sessionId]/chats/[chatId]/route";
 import type { MergePullRequestResult } from "@/lib/github/actions/pr";
@@ -654,6 +655,7 @@ export function SessionChatContent({
     setSandboxTypeFromUnknown,
     reconnectionStatus,
     lifecycleTiming,
+    workspaceNoticeReceipt,
     syncSandboxStatus,
     attemptReconnection,
     updateSessionRepo,
@@ -1760,8 +1762,47 @@ export function SessionChatContent({
   );
 
   const [restoreError, setRestoreError] = useState<string | null>(null);
-  const [sandboxCreateError, setSandboxCreateError] =
-    useState<SandboxCreateErrorDetails | null>(null);
+  const [sandboxCreateFailure, setSandboxCreateError] = useState<
+    | (SandboxCreateErrorDetails & {
+        sessionId: string;
+        lifecycleVersion: number;
+        failedAt: number;
+      })
+    | null
+  >(null);
+  const sandboxCreateError =
+    sandboxCreateFailure?.sessionId === session.id
+      ? sandboxCreateFailure
+      : null;
+  const createSandboxAttemptRef = useRef(0);
+  const sandboxCreateSessionRef = useRef(session.id);
+  const lastCreateSessionEffectRef = useRef(session.id);
+  if (sandboxCreateSessionRef.current !== session.id) {
+    sandboxCreateSessionRef.current = session.id;
+    createSandboxAttemptRef.current++;
+  }
+  useEffect(() => {
+    if (lastCreateSessionEffectRef.current === session.id) return;
+    lastCreateSessionEffectRef.current = session.id;
+    setIsCreatingSandbox(false);
+    setSandboxCreateError((current) =>
+      current?.sessionId === session.id ? current : null,
+    );
+  }, [session.id]);
+  useEffect(() => {
+    if (
+      sandboxCreateError &&
+      shouldClearWorkspaceRecoveryNotice(
+        sandboxCreateError,
+        workspaceNoticeReceipt,
+        session.id,
+      )
+    ) {
+      setSandboxCreateError((current) =>
+        current === sandboxCreateError ? null : current,
+      );
+    }
+  }, [sandboxCreateError, workspaceNoticeReceipt, session.id]);
   const syncSettledAdmission = useCallback(() => {
     void requestStatusSync("force");
   }, [requestStatusSync]);
@@ -2770,6 +2811,16 @@ export function SessionChatContent({
 
   const _handleCreateNewSandbox = useCallback(
     async (queueId?: string) => {
+      const attempt = ++createSandboxAttemptRef.current;
+      const ownsAttempt = () =>
+        createSandboxAttemptRef.current === attempt &&
+        sandboxCreateSessionRef.current === session.id;
+      const lifecycleVersion = Math.max(
+        session.lifecycleVersion,
+        workspaceNoticeReceipt?.sessionId === session.id
+          ? workspaceNoticeReceipt.lifecycleVersion
+          : 0,
+      );
       setIsCreatingSandbox(true);
       setSandboxCreateError(null);
 
@@ -2785,6 +2836,7 @@ export function SessionChatContent({
           preferredSandboxType,
           queueId,
         );
+        if (!ownsAttempt()) return false;
         if (newSandbox.kind === "queued") {
           recordQueuedStart(newSandbox.queued);
           return false;
@@ -2795,8 +2847,15 @@ export function SessionChatContent({
         void requestStatusSync("force");
         return true;
       } catch (err) {
+        if (!ownsAttempt()) return false;
         const details = getSandboxCreateErrorDetails(err);
-        setSandboxCreateError(details);
+        setSandboxCreateError({
+          ...details,
+          sessionId: session.id,
+          lifecycleVersion,
+          failedAt: Date.now(),
+        });
+        void requestStatusSync("force");
         if (
           details.code === "SANDBOX_CAP_REACHED" ||
           details.code === "PLAN_BALANCE_EXHAUSTED"
@@ -2806,11 +2865,13 @@ export function SessionChatContent({
         console.error("Failed to create sandbox:", err);
         return false;
       } finally {
-        setIsCreatingSandbox(false);
+        if (ownsAttempt()) setIsCreatingSandbox(false);
       }
     },
     [
       session.prNumber,
+      session.lifecycleVersion,
+      workspaceNoticeReceipt,
       session.isNewBranch,
       session.cloneUrl,
       session.branch,

@@ -22,6 +22,11 @@ import { useSWRConfig } from "swr";
 import { useSessionShellListMatcher } from "@/app/sessions/sessions-shell-context";
 import type { ReconnectResponse } from "@/app/api/sandbox/reconnect/route";
 import type { SandboxStatusResponse } from "@/app/api/sandbox/status/route";
+import {
+  acceptWorkspaceNoticeReceipt,
+  readWorkspaceNoticeReceipt,
+  type WorkspaceNoticeReceipt,
+} from "@/lib/sandbox/workspace-notice-receipt";
 import type { DiffResponse } from "@/app/api/sessions/[sessionId]/diff/route";
 import type { FileSuggestion } from "@/app/api/sessions/[sessionId]/files/route";
 import type { SkillSuggestion } from "@/app/api/sessions/[sessionId]/skills/route";
@@ -214,6 +219,7 @@ type SessionChatContextValue = {
   reconnectionStatus: ReconnectionStatus;
   /** Latest lifecycle timing snapshot from the server */
   lifecycleTiming: LifecycleTimingInfo;
+  workspaceNoticeReceipt: WorkspaceNoticeReceipt | null;
   /** Refresh lifecycle status from DB without probing sandbox connectivity */
   syncSandboxStatus: () => Promise<SandboxStatusSyncResult>;
   /** Attempt to reconnect to an existing sandbox */
@@ -335,6 +341,7 @@ type SessionChatMetadataContextValue = Pick<
   | "setSandboxTypeFromUnknown"
   | "reconnectionStatus"
   | "lifecycleTiming"
+  | "workspaceNoticeReceipt"
   | "syncSandboxStatus"
   | "attemptReconnection"
   | "updateSessionRepo"
@@ -484,6 +491,8 @@ export function SessionChatProvider({
     inFlight: null,
     lastResult: "unknown",
   });
+  const [workspaceNoticeReceipt, setWorkspaceNoticeReceipt] =
+    useState<WorkspaceNoticeReceipt | null>(null);
   const [lifecycleTiming, setLifecycleTiming] = useState<LifecycleTimingInfo>(
     () => {
       const serverTimeMs = Date.now();
@@ -637,6 +646,15 @@ export function SessionChatProvider({
           }
 
           const data = (await response.json()) as SandboxStatusResponse;
+          const receipt = readWorkspaceNoticeReceipt(
+            data,
+            sessionRecord.id,
+            now,
+          );
+          if (receipt)
+            setWorkspaceNoticeReceipt((previous) =>
+              acceptWorkspaceNoticeReceipt(previous, receipt),
+            );
           setHasSnapshotState(data.hasSnapshot);
           if (!data.hasSnapshot) {
             setSessionRecord((prev) => ({
@@ -1400,6 +1418,7 @@ export function SessionChatProvider({
       setSandboxTypeFromUnknown,
       reconnectionStatus,
       lifecycleTiming,
+      workspaceNoticeReceipt,
       syncSandboxStatus,
       attemptReconnection,
       updateSessionRepo,
@@ -1437,6 +1456,7 @@ export function SessionChatProvider({
       setSandboxTypeFromUnknown,
       reconnectionStatus,
       lifecycleTiming,
+      workspaceNoticeReceipt,
       syncSandboxStatus,
       attemptReconnection,
       updateSessionRepo,
