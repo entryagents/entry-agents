@@ -155,6 +155,7 @@ export async function GET(req: Request) {
 
   return Response.json(
     {
+      userId: session.user.id,
       plan: state.plan,
       isAdmin,
       planName: plan.name,

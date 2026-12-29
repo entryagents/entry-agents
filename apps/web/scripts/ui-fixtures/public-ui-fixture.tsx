@@ -200,6 +200,8 @@ export function installPublicFixture(state: string, record: RecordCall) {
         return json({ sessions: [], archivedCount: 0 });
       if (url.pathname === "/api/billing/me")
         return json({
+          userId: signedIn.user.id,
+          detectedCurrency: "USD",
           plan: "free",
           planName: "Free",
           creditBalanceCents: 100,

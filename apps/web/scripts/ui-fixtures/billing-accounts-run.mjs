@@ -11,6 +11,7 @@ import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { launchChrome, createPage } from "./chromium.mjs";
 const baseline = process.argv.includes("--baseline");
+const upgradeOnly = process.argv.includes("--upgrade-only");
 const input = process.argv.find((item) => item.startsWith("--input="));
 const output = process.argv.find((item) => item.startsWith("--output="));
 const artifact = output ? resolve(output.slice(9)) : null;
@@ -64,7 +65,7 @@ try {
   );
   const origin = `http://127.0.0.1:${server.address().port}`;
   browser = await launchChrome(join(tmp, "profile"));
-  const scenarios = [
+  const defaultScenarios = [
     ...viewports.flatMap((v) =>
       routes.map((screen) => ({
         v,
@@ -120,14 +121,33 @@ try {
     { v: viewports[0], screen: "pricing", state: "free", currency: "USD" },
     { v: viewports[0], screen: "pricing", state: "error", currency: "USD" },
   ];
-  for (const { v, screen, state, currency } of scenarios) {
+  const scenarios = upgradeOnly
+    ? viewports.flatMap((v) =>
+        ["light", "dark"].flatMap((theme) =>
+          ["active", "free", "heavy", "zero"].map((state) => ({
+            v: v.width === 320 ? { ...v, height: 640 } : v,
+            screen: "upgrade",
+            state,
+            theme,
+            currency: v.mobile ? "NGN" : "USD",
+          })),
+        ),
+      )
+    : defaultScenarios;
+  for (const {
+    v,
+    screen,
+    state,
+    currency,
+    theme = v.mobile ? "light" : "dark",
+  } of scenarios) {
     const page = await createPage(browser, origin, v);
     try {
       const query = new URLSearchParams({
         screen,
         state,
         currency,
-        theme: v.mobile ? "light" : "dark",
+        theme,
         checkout_id: "fixture-id",
       });
       if (state === "topup-link" || state === "topup-free")
@@ -150,14 +170,17 @@ try {
           );
       }
       const data = await page.evaluate(
-        `(()=>{const main=document.querySelector("main")||document.body,dialog=document.querySelector('[role=dialog]'),region=dialog||main;return {text:region.innerText,bodyOverflow:document.documentElement.scrollWidth>innerWidth,mainOverflow:main.scrollWidth>main.clientWidth,dialogOverflow:dialog?dialog.scrollWidth>dialog.clientWidth:false,buttons:[...region.querySelectorAll("button,a,select")].filter(e=>e.getClientRects().length).map(e=>({text:e.textContent.trim(),label:e.getAttribute("aria-label"),disabled:Boolean(e.disabled),height:Math.round(e.getBoundingClientRect().height),href:e.getAttribute("href")})),calls:window.fixtureCalls};})()`,
+        `(()=>{const main=document.querySelector("main")||document.body,dialog=document.querySelector('[role=dialog]'),region=dialog||main;return {text:region.innerText,bodyOverflow:document.documentElement.scrollWidth>innerWidth,mainOverflow:main.scrollWidth>main.clientWidth,dialogOverflow:dialog?dialog.scrollWidth>dialog.clientWidth:false,dialogHeight:dialog?Math.round(dialog.getBoundingClientRect().height):null,bodyScroll:dialog?Math.max(0,dialog.firstElementChild.scrollHeight-dialog.firstElementChild.clientHeight):null,buttons:[...region.querySelectorAll("button,a,select")].filter(e=>e.getClientRects().length).map(e=>({text:e.textContent.trim(),label:e.getAttribute("aria-label"),disabled:Boolean(e.disabled),height:Math.round(e.getBoundingClientRect().height),href:e.getAttribute("href")})),calls:window.fixtureCalls};})()`,
       );
       assert.equal(page.errors.length, 0, page.errors.join(" "));
       assert.equal(page.blockedOrigins.length, 0);
       assert.ok(data.calls.every((x) => x.method === "GET"));
       if (artifact)
         await writeFile(
-          join(artifact, `${screen}-${v.width}-${state}-${currency}.png`),
+          join(
+            artifact,
+            `${screen}-${v.width}-${state}-${currency}${upgradeOnly ? `-${theme}` : ""}.png`,
+          ),
           await page.screenshot(),
         );
       if (!baseline) {
@@ -319,6 +342,56 @@ try {
             await page.screenshot(),
           );
       }
+      if (upgradeOnly && screen === "upgrade" && !baseline) {
+        if (state === "zero") {
+          assert.ok(data.text.includes("Add Extra Credits to keep working."));
+          assert.ok(!data.text.includes("Choose a one-time pass"));
+          assert.ok(
+            data.buttons.some((b) => b.href === "/settings/billing?topup=500"),
+          );
+          assert.ok(
+            !data.buttons.some((b) =>
+              b.href?.startsWith("/pricing?subscribe="),
+            ),
+          );
+        } else {
+          const tier =
+            state === "active"
+              ? "builder"
+              : state === "free"
+                ? "sprint"
+                : "scale";
+          const prices =
+            currency === "NGN"
+              ? { builder: "₦4,700", sprint: "₦2,000", scale: "₦10,800" }
+              : { builder: "$3.50", sprint: "$1.50", scale: "$8.00" };
+          const selection = data.buttons.find(
+            (b) => b.href === `/pricing?subscribe=${tier}_weekly`,
+          );
+          assert.ok(
+            selection?.text.includes(prices[tier]),
+            JSON.stringify(selection),
+          );
+          assert.ok(data.text.includes("No automatic renewal."));
+          assert.ok(
+            data.text.includes(
+              "unused pass credit; purchased Extra Credits are kept.",
+            ),
+          );
+          assert.ok(
+            await page.evaluate(
+              `(()=>{const d=document.querySelector('[role=dialog]'), body=d.firstElementChild, rect=body.getBoundingClientRect(), notice=[...body.querySelectorAll('p')].find(p=>p.textContent.includes('No automatic renewal.')), n=notice.getBoundingClientRect(); return n.top>=rect.top-1&&n.bottom<=rect.bottom+1})()`,
+            ),
+            "Required weekly payment disclosure is clipped above the primary action",
+          );
+          assert.ok(
+            data.buttons.some((b) => b.text === "7 days" && b.height >= 36),
+          );
+          assert.ok(
+            data.buttons.some((b) => b.text === "1 month" && b.height >= 36),
+          );
+        }
+      }
       if (
         screen === "upgrade" &&
         (state === "active" || state === "free" || state === "heavy")
@@ -337,6 +410,28 @@ try {
             )
           ).includes("One UTC calendar month"),
         );
+        if (upgradeOnly && !baseline) {
+          const tier =
+            state === "active"
+              ? "builder"
+              : state === "free"
+                ? "sprint"
+                : "scale";
+          const prices =
+            currency === "NGN"
+              ? { builder: "₦13,500", sprint: "₦5,400", scale: "₦33,500" }
+              : { builder: "$10.00", sprint: "$4.00", scale: "$25.00" };
+          const link = await page.evaluate(
+            `document.querySelector('a[href="/pricing?subscribe=${tier}_monthly"]').textContent`,
+          );
+          assert.ok(link.includes(prices[tier]), link);
+          assert.ok(
+            await page.evaluate(
+              `(()=>{const d=document.querySelector('[role=dialog]'), body=d.firstElementChild, rect=body.getBoundingClientRect(), notice=[...body.querySelectorAll('p')].find(p=>p.textContent.includes('No automatic renewal.')), n=notice.getBoundingClientRect(); return n.top>=rect.top-1&&n.bottom<=rect.bottom+1})()`,
+            ),
+            "Required monthly payment disclosure is clipped above the primary action",
+          );
+        }
         await page.key("Escape");
         await page.wait('!document.querySelector("[role=dialog]")');
       }
@@ -345,7 +440,15 @@ try {
           (x) => x.method === "GET",
         ),
       );
-      report.push({ width: v.width, screen, state, currency, ...data });
+      report.push({
+        width: v.width,
+        height: v.height,
+        screen,
+        state,
+        currency,
+        theme,
+        ...data,
+      });
       console.log(
         JSON.stringify({
           width: v.width,

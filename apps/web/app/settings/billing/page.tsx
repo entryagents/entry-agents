@@ -53,21 +53,41 @@ export default function SettingsBillingPage() {
     isLoading: isBillingLoading,
     error: billingError,
     mutate: refreshBilling,
+    retry: retryBilling,
   } = useBillingMe();
   const { session } = useSession();
+  const accountId = session?.user?.id;
+  const previousAccount = useRef(accountId);
   const searchParams = useSearchParams();
   const requestedTopup = readTopupPickerIntent(searchParams);
   const [isCheckingOut, setIsCheckingOut] = useState<number | null>(null);
-  const [showTopupPicker, setShowTopupPicker] = useState(false);
-  const [topupCurrency, setTopupCurrency] = useState<"NGN" | "USD" | null>(
+  const [topupPickerAccount, setTopupPickerAccount] = useState<string | null>(
     null,
   );
+  const showTopupPicker = Boolean(
+    accountId && topupPickerAccount === accountId,
+  );
+  const [topupCurrency, setTopupCurrency] = useState<{
+    accountId?: string;
+    currency: "NGN" | "USD";
+  } | null>(null);
   const [savingPreference, setSavingPreference] = useState(false);
   const checkoutInFlight = useRef(false);
   const handledTopupIntent = useRef<number | null>(null);
   const pickerRef = useRef<HTMLDivElement>(null);
   const isNgn = billing?.detectedCurrency === "NGN";
-  const selectedTopupCurrency = topupCurrency ?? (isNgn ? "NGN" : "USD");
+  const selectedTopupCurrency =
+    (topupCurrency?.accountId === accountId
+      ? topupCurrency?.currency
+      : undefined) ?? (isNgn ? "NGN" : "USD");
+
+  useEffect(() => {
+    if (previousAccount.current === accountId) return;
+    previousAccount.current = accountId;
+    setTopupCurrency(null);
+    setTopupPickerAccount(null);
+    handledTopupIntent.current = null;
+  }, [accountId]);
 
   useEffect(() => {
     if (requestedTopup === null) {
@@ -82,8 +102,8 @@ export default function SettingsBillingPage() {
     )
       return;
     handledTopupIntent.current = requestedTopup;
-    setShowTopupPicker(true);
-  }, [billing, billingError, requestedTopup]);
+    setTopupPickerAccount(accountId ?? null);
+  }, [accountId, billing, billingError, requestedTopup]);
 
   useEffect(() => {
     if (
@@ -137,7 +157,7 @@ export default function SettingsBillingPage() {
         className="space-y-3 py-8 text-sm text-muted-foreground"
       >
         <p>Billing could not be loaded. Your balance has not been verified.</p>
-        <Button type="button" onClick={() => void refreshBilling()}>
+        <Button type="button" onClick={() => void retryBilling()}>
           Retry billing
         </Button>
       </div>
@@ -205,7 +225,7 @@ export default function SettingsBillingPage() {
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => void refreshBilling()}
+            onClick={() => void retryBilling()}
           >
             Retry
           </Button>
@@ -549,7 +569,11 @@ export default function SettingsBillingPage() {
                 aria-expanded={showTopupPicker}
                 aria-controls="billing-topup-picker"
                 disabled={Boolean(billingError) && !showTopupPicker}
-                onClick={() => setShowTopupPicker((prev) => !prev)}
+                onClick={() =>
+                  setTopupPickerAccount(
+                    showTopupPicker ? null : (accountId ?? null),
+                  )
+                }
                 className="cursor-pointer rounded-lg"
               >
                 <Plus className="mr-1.5 size-3.5" strokeWidth={1.5} />
@@ -584,7 +608,10 @@ export default function SettingsBillingPage() {
                 value={selectedTopupCurrency}
                 disabled={isCheckingOut !== null || Boolean(billingError)}
                 onChange={(event) =>
-                  setTopupCurrency(event.target.value === "NGN" ? "NGN" : "USD")
+                  setTopupCurrency({
+                    accountId,
+                    currency: event.target.value === "NGN" ? "NGN" : "USD",
+                  })
                 }
                 className="rounded border border-border bg-background p-1"
               >

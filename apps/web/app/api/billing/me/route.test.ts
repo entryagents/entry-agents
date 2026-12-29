@@ -71,6 +71,8 @@ test("legacy administrator GET returns unchanged expired pass and retains admin 
   const result = await GET(new Request("https://entry.test/api/billing/me"));
   expect(result.status).toBe(200);
   const body = await result.json();
+  expect(body.userId).toBe("admin-test");
+  expect(body.detectedCurrency).toBe("USD");
   expect(body.isAdmin).toBe(true);
   expect(body.plan).toBe("entry");
   expect(body.creditBalanceCents).toBe(1234);
@@ -142,4 +144,18 @@ test("billing route shares the same breakdown with its display-only workspace pr
   const [params, snapshot] = displaySandboxSummary.mock.calls[0];
   expect(params).toMatchObject({ userId: "admin-test", isAdmin: true });
   expect(snapshot).toBe(breakdown);
+});
+
+test("billing quote currency and account identity are bound to authenticated response", async () => {
+  failRoleLookup = false;
+  const response = await GET(
+    new Request("https://entry.test/api/billing/me", {
+      headers: { "x-vercel-ip-country": "ng" },
+    }),
+  );
+  expect(response.status).toBe(200);
+  const body = await response.json();
+  expect(body.detectedCurrency).toBe("NGN");
+  expect(body.userId).toBe("admin-test");
+  expect(response.headers.get("Cache-Control")).toContain("private, no-store");
 });
